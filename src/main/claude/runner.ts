@@ -17,6 +17,7 @@ import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
 import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer } from "../runner";
+import { settingsProposal } from "../assistantPreferences";
 import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
@@ -164,15 +165,22 @@ export class ClaudeRunner implements AgentRunner {
         hooks: {
           PreToolUse: [{
             matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")})$`,
-            hooks: [async input => input.agent_id === undefined || input.hook_event_name !== "PreToolUse"
-              || !needsCurrentTurn(input.tool_name.replace(/^mcp__nimis__/, ""), input.tool_input) ? {} : {
-              hookSpecificOutput: {
-                hookEventName: "PreToolUse",
-                permissionDecision: "deny",
-                // @prompt Claude subagent delivery restriction
-                permissionDecisionReason: "Only the main agent can request explicit message delivery, manage desktop work, propose assistant settings or change a thread’s snooze.",
-                // @endprompt
-              },
+            hooks: [async input => {
+              if (input.hook_event_name !== "PreToolUse") return {};
+              const name = input.tool_name.replace(/^mcp__nimis__/, "");
+              // Check before the SDK can strip unsupported top-level fields.
+              const invalid = name === "propose_assistant_settings" && !settingsProposal.safeParse(input.tool_input).success;
+              if (!invalid && (input.agent_id === undefined || !needsCurrentTurn(name, input.tool_input))) return {};
+              return {
+                hookSpecificOutput: {
+                  hookEventName: "PreToolUse",
+                  permissionDecision: "deny",
+                  // @prompt Claude subagent delivery restriction
+                  permissionDecisionReason: invalid ? "Provide one supported assistant settings change."
+                    : "Only the main agent can request explicit message delivery, manage desktop work, propose assistant settings or change a thread’s snooze.",
+                  // @endprompt
+                },
+              };
             }],
           }],
         },

@@ -5,7 +5,7 @@ import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks }
 // The tools are plain handlers over the Backend (see TOOLS), so tests and the fake agent call the
 // same code the real session does, through `NimisMcp.call`.
 
-import { settingsChange } from "./assistantPreferences";
+import { settingsProposal } from "./assistantPreferences";
 import { beadTools } from "./beads";
 import { scheduleTools } from "./scheduleTools";
 import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
@@ -145,10 +145,7 @@ const TOOLS = {
   ...schedules,
   propose_assistant_settings: def({
     description: "Propose one change to an existing ordinary assistant. Replace instructions or add, edit or delete a personal preference (zero-based index). Only the local user can review, edit and apply. Never include secrets. No access, privacy, model or automation changes.",
-    shape: {
-      primaryId: z.string().min(1).describe("Exact assistant thread ID from list_threads or current_thread."),
-      change: settingsChange,
-    },
+    shape: settingsProposal.shape,
     run: ({ backend, self, call }, { primaryId, change }) =>
       backend.proposeAssistantSettings(self, primaryId, change, call.signal),
   }),

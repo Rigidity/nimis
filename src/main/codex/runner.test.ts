@@ -824,6 +824,10 @@ describe("CodexRunner", () => {
     runner.send({ text: "ship it", images: [] }, "msg");
     await tick();
     const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: action.name, arguments: {} };
+    if (name === "propose_assistant_settings") {
+      expect(await server.request("item/tool/call", { ...call, callId: "extra", arguments: { browserProfile: "alternate" } }).answer)
+        .toMatchObject({ result: { success: false } });
+    }
     for (const patch of [{ threadId: "child" }, { turnId: "old" }, { turnId: undefined }])
       expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
     expect(action.run).not.toHaveBeenCalled();

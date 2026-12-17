@@ -755,7 +755,8 @@ export class CodexRunner implements AgentRunner {
     // @prompt Codex stale tool request
     if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
     // @endprompt
-    const parsed = z.object(tool.shape).safeParse(p.arguments ?? {});
+    const schema = server.name === "nimis" && name === "propose_assistant_settings" ? z.strictObject(tool.shape) : z.object(tool.shape);
+    const parsed = schema.safeParse(p.arguments ?? {});
     if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);
     let args = parsed.data as Json;
     const fullName = mcpName(server.name, tool.name);

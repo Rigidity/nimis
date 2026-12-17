@@ -869,7 +869,8 @@ this.store.noteAfterCompaction(id, seq, compactionSeed(history), carried);
 [`src/main/claude/runner.ts`](src/main/claude/runner.ts)
 
 ~~~~ts
-permissionDecisionReason: "Only the main agent can request explicit message delivery, manage desktop work, propose assistant settings or change a thread’s snooze.",
+permissionDecisionReason: invalid ? "Provide one supported assistant settings change."
+  : "Only the main agent can request explicit message delivery, manage desktop work, propose assistant settings or change a thread’s snooze.",
 ~~~~
 
 ### Repository result header

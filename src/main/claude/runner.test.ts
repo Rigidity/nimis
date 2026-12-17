@@ -91,10 +91,14 @@ describe("ClaudeRunner", () => {
     const [guard] = hooks.PreToolUse;
     const matcher = new RegExp(guard.matcher);
     const parent = { hook_event_name: "PreToolUse", agent_type: "general-purpose" };
+    const proposal = { primaryId: "target", change: { action: "instructions", text: "Draft" } };
+    expect(await guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__propose_assistant_settings",
+      tool_input: { ...proposal, browserProfile: "alternate" } })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     for (const tool_name of ["mcp__nimis__manage_desktop_work", "mcp__nimis__propose_assistant_settings", "mcp__nimis__snooze_thread", "mcp__nimis__unsnooze_thread"]) {
       expect(matcher.test(tool_name)).toBe(true);
-      expect(await guard.hooks[0]({ ...parent, tool_name })).toEqual({});
-      expect(await guard.hooks[0]({ ...parent, tool_name, agent_id: "child" })).toMatchObject({
+      const tool_input = tool_name === "mcp__nimis__propose_assistant_settings" ? proposal : {};
+      expect(await guard.hooks[0]({ ...parent, tool_name, tool_input })).toEqual({});
+      expect(await guard.hooks[0]({ ...parent, tool_name, tool_input, agent_id: "child" })).toMatchObject({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" },
       });
     }

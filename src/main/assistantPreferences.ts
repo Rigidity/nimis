@@ -15,10 +15,15 @@ const changeSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("delete"), index }),
 ]);
 
-export const settingsChange = z.discriminatedUnion("action", [
+const settingsChange = z.discriminatedUnion("action", [
   ...changeSchema.options,
   z.strictObject({ action: z.literal("instructions"), text: z.string().max(MAX_INSTRUCTIONS) }),
 ]);
+
+export const settingsProposal = z.strictObject({
+  primaryId: z.string().min(1).describe("Exact assistant thread ID from list_threads or current_thread."),
+  change: settingsChange,
+});
 
 export function readPreferences(store: Store, assistantId?: string): AssistantPreferences {
   const value = store.getValue<unknown>(store.assistantKey("assistantPreferences", assistantId));
