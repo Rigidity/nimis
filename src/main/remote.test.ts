@@ -805,7 +805,15 @@ describe("paired worker roles", () => {
     const cookie = await paired(env);
     const workerRole = t.backend.createTemplate({ kind: "role", projectId: null, name: "Read", text: "Compare",
       workspace: null, model: null, permissionMode: null, effort: null, nimisLookupOnly: true });
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", workerRole });
+    const response = await call(env, "createThread", [{
+      projectId: t.project.id, prompt: "hello", workspace: "local",
+      workerRole: { id: workerRole.id, updatedAt: workerRole.updatedAt },
+    }], cookie);
+    expect(response.status).toBe(200);
+    const worker = await response.json() as { id: string };
+    expect(worker).toMatchObject({ id: expect.any(String), nimisLookupOnly: true });
+    const { id } = worker;
+    expect(t.store.getThread(id)?.nimisLookupOnly).toBe(true);
     const open = vi.spyOn(browser, "open");
     expect(await (await call(env, "getBrowser", [id], cookie)).json()).toBeNull();
     expect((await call(env, "navigateBrowser", [id, { kind: "reload" }], cookie)).status).toBe(500);
