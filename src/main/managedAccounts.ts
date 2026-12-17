@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { PromptTemplate } from "@shared/templates";
-import type { Project } from "@shared/types";
+import type { Thread } from "@shared/types";
 import { allowsIntegration, invokeIntegration, type IntegrationPolicy, type IntegrationBinding } from "./integrationAccess";
 import { callManagedMcp } from "./managedMcp";
 import type { AgentTool } from "./runner";
@@ -54,11 +54,15 @@ function keyOf({ assistantId, service, accountId, serverId }: AccountKey): strin
 export class ManagedAccounts {
   readonly #accounts = new Map<string, Registration>();
 
-  constructor(private readonly home: (id: string) => Pick<Project, "id" | "assistant"> | undefined) {}
+  constructor(private readonly store: {
+    getAssistantThread(id: string): Pick<Thread, "assistant" | "assistantId" | "projectId"> | undefined;
+  }) {}
 
   private hasHome(id: string): boolean {
-    const project = this.home(id);
-    return project?.id === id && project.assistant === true;
+    // The no-argument Store lookup selects the default home. Never use it here.
+    if (!id) return false;
+    const primary = this.store.getAssistantThread(id);
+    return primary?.assistant === true && primary.assistantId === id && primary.projectId === id;
   }
 
   register(account: AccountKey, endpoint: string, token: string, tools: readonly ManagedTool[]): void {
