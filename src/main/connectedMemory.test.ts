@@ -162,6 +162,7 @@ it.each(["forget", "revoke", "disconnect", "adapter", "mode", "reconnect", "disa
         return t.document;
       });
       expect(await memory.recall(expiring, deliver)).toBe(false);
+      expect(t.release).toHaveBeenCalledOnce();
       expect(adapter.read).toHaveBeenCalledOnce();
       expect(deliver).not.toHaveBeenCalled();
       if (action === "disconnect") {
@@ -186,17 +187,16 @@ it.each(["forget", "revoke", "disconnect", "adapter", "mode", "reconnect", "disa
   },
 );
 
-it.each(["success", "aborted", "revoked", "read failure", "receipt mismatch", "delivery failure"])(
+it.each(["success", "aborted", "read failure", "receipt mismatch", "delivery failure"])(
   "releases one document monitor after %s", async outcome => {
     const t = await setup();
     const { memory, source, adapter, permission, release, deliver } = t;
     try {
       expect(await memory.optIn(source)).toBe(true);
       if (outcome === "aborted") permission.abort();
-      if (outcome === "revoked") adapter.read.mockImplementationOnce(async () => {
-        permission.abort();
-        return t.document;
-      });
+      if (outcome === "success" || outcome === "delivery failure") {
+        release.mockImplementationOnce(() => { throw new Error("cleanup failed"); });
+      }
       if (outcome === "read failure") adapter.read.mockRejectedValueOnce(new Error("read failed"));
       deliver.mockImplementationOnce(() => {
         expect(release).not.toHaveBeenCalled();
