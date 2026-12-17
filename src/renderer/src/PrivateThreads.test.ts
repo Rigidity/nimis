@@ -19,9 +19,9 @@ vi.mock("react", async original => ({
 vi.mock("./conversation", () => ({}));
 afterEach(() => { hooks.values.length = 0; vi.unstubAllGlobals(); });
 
-function render() {
+function render(entry: "list" | "assistant" = "list") {
   hooks.index = 0;
-  const tree = PrivateDialog({ close: vi.fn(), refreshUsage: vi.fn() });
+  const tree = PrivateDialog({ entry, close: vi.fn(), refreshUsage: vi.fn() });
   type Control = { children: ReactNode; id?: string; value: string; disabled: boolean; onChange(event: unknown): void; onClick(): Promise<void> };
   const controls = new Map<string, Control>();
   function labelOf(node: ReactNode): string {
@@ -61,14 +61,15 @@ it("lets the user clear a retained name when Claude becomes unavailable", async 
   const request = vi.fn().mockResolvedValueOnce(list).mockRejectedValueOnce(Error("Model unavailable."))
     .mockResolvedValueOnce({ ...list, model: null });
   vi.stubGlobal("window", { nimis: { privateThreads: request } });
-  render();
+  render("assistant");
   await Promise.resolve();
-  render()("assistant-name").onChange({ target: { value: "New" } });
+  expect(render()("Saved")).toBeUndefined();
+  render()("private-assistant-name").onChange({ target: { value: "New" } });
   await render()("Create private assistant").onClick();
   await render()("Reload history and keep draft").onClick();
   expect(render()("Create private assistant").disabled).toBe(true);
-  expect(render()("assistant-name").value).toBe("New");
+  expect(render()("private-assistant-name").value).toBe("New");
   expect(render()("Saved").disabled).toBe(true);
-  render()("assistant-name").onChange({ target: { value: "" } });
+  render()("private-assistant-name").onChange({ target: { value: "" } });
   expect(render()("Saved").disabled).toBe(false);
 });
