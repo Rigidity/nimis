@@ -39,8 +39,8 @@ export function AssistantMemory({ assistantId, threadId, openThread }: { assista
 }
 
 function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assistantId: string; threadId: string; busy: boolean; setBusy: (value: boolean) => void; openThread: (id: string) => void }) {
-  const noteEdits = drafts.get(threadId) ?? new Autosave<{ item: NoteEdit }>(showError);
-  drafts.set(threadId, noteEdits);
+  const noteEdits = drafts.get(assistantId) ?? new Autosave<{ item: NoteEdit }>(showError);
+  drafts.set(assistantId, noteEdits);
   const { threads, projects: allProjects } = useContext(ThreadNavContext);
   const projects = useMemo(() => {
     const visible = allProjects.filter(p => !p.assistant && p.id !== NO_PROJECT);
@@ -66,10 +66,17 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
 
   useEffect(() => {
     const request = ++read.current;
-    if (!pending || !memory) window.nimis.getAssistantMemory(assistantId).then(value => { if (request === read.current) setMemory(value); })
-      .catch(e => { if (request === read.current) setError(errorText(e)); });
+    if (!pending || !memory) window.nimis.getAssistantMemory(assistantId).then(value => {
+      if (request !== read.current) return;
+      if (value.owner.assistantId !== assistantId || value.owner.primaryThreadId !== threadId) {
+        setMemory(undefined);
+        setError("Assistant changed. Reopen Memory.");
+        return;
+      }
+      setMemory(value);
+    }).catch(e => { if (request === read.current) setError(errorText(e)); });
     return () => { read.current++; };
-  }, [pending]);
+  }, [assistantId, threadId, pending]);
 
   const threadById = useMemo(() => new Map(threads.map(t => [t.id, t])), [threads]);
   const linksByEntry = useMemo(() => new Map(memory?.entries.map(({ id, note, source }) => {
@@ -84,7 +91,8 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
     read.current++;
     setBusy(true);
     try {
-      const next = await window.nimis.changeAssistantMemory(memory.version, { ...change, expectedOwner: memory.owner }, assistantId);
+      const expectedOwner = draft?.owner ?? memory.owner;
+      const next = await window.nimis.changeAssistantMemory(memory.version, { ...change, expectedOwner }, expectedOwner.assistantId);
       setMemory(next);
       if (change.action === "save") {
         setSection("Notes");
@@ -127,7 +135,7 @@ function Notebook({ assistantId, threadId, busy, setBusy, openThread }: { assist
       noteEdits.edit({}, "item", item, async ({ item }) => {
         if (!item) return;
         read.current++;
-        const next = await window.nimis.changeAssistantMemory(item.revision.version, { action: "autosave", id: item.id, note: item.note, expectedOwner: item.owner }, assistantId);
+        const next = await window.nimis.changeAssistantMemory(item.revision.version, { action: "autosave", id: item.id, note: item.note, expectedOwner: item.owner }, item.owner.assistantId);
         item.revision.version = next.version;
         setMemory(next);
       });

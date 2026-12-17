@@ -268,6 +268,32 @@ it("checks the live owner and linked conversation on every recall", async () => 
   backend.shutdown();
 });
 
+it.each(["handoff", "reset"] as const)("rejects pending and retried edits after a secondary %s", async boundary => {
+  const { backend } = await makeBackend(tempDir(), { backend: { assistantProfiles: true } });
+  const first = await backend.createAssistant({});
+  const second = await backend.createAssistant({ profile: { name: "Second", instructions: "" } });
+  const initial = backend.getAssistantMemory(second.projectId);
+  const saved = backend.changeAssistantMemory(initial.version, {
+    action: "save", id: null, note, expectedOwner: initial.owner,
+  }, second.projectId);
+  const edit = { action: "autosave" as const, id: saved.entries[0].id, note: { ...note, text: "Pending" }, expectedOwner: saved.owner };
+  const retry = (version: string) => backend.changeAssistantMemory(version, edit, edit.expectedOwner.assistantId);
+  const other = backend.getAssistantMemory(first.projectId);
+  expect(() => backend.changeAssistantMemory(other.version, edit, first.projectId)).toThrow(/session changed/);
+  if (boundary === "handoff") await backend.startNewSession(second.id);
+  else await backend.manageAssistant(second.id, "reset");
+  const current = backend.getAssistantMemory(second.projectId);
+  expect(current.owner.assistantId).toBe(second.projectId);
+  expect(current.owner.primaryThreadId === second.id).toBe(boundary === "handoff");
+  expect(current.owner).not.toEqual(saved.owner);
+  expect(() => retry(saved.version)).toThrow(/changed/);
+  expect(backend.getAssistantMemory(second.projectId)).toEqual(current);
+  expect(() => retry(current.version)).toThrow(/session changed/);
+  expect(backend.getAssistantMemory(second.projectId)).toEqual(current);
+  expect(backend.getAssistantMemory(first.projectId)).toEqual(other);
+  await backend.shutdown();
+});
+
 it("rechecks the selected home, primary and preferences across handoff and replacement", async () => {
   const dir = tempDir();
   const { backend, store, runners, results, statusOf } = await makeBackend(dir);
