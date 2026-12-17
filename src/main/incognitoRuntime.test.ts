@@ -76,7 +76,7 @@ for (const provider of ["claude", "codex"] as const) {
       expect(query).toHaveBeenCalledTimes(1);
       const settings = vi.mocked(query).mock.calls[0][0].options!;
       expect(settings).toMatchObject({
-        cwd, persistSession: false, tools: [], strictMcpConfig: true, settingSources: [],
+        cwd, persistSession: false, verbatimPrompts: true, tools: [], strictMcpConfig: true, settingSources: [],
         settings: { autoMemoryEnabled: false, disableAllHooks: true },
         env: { HOME: cwd, CLAUDE_CONFIG_DIR: cwd, TMPDIR: cwd },
       });
@@ -96,7 +96,7 @@ for (const provider of ["claude", "codex"] as const) {
       expect(args).toContain('web_search="disabled"');
       expect(args).toContain('history.persistence="none"');
       for (const request of ["item/commandExecution/requestApproval", "item/tool/call"]) {
-        expect(await server.request(request, {}).answer).toMatchObject({ result: { decision: "decline" } });
+        expect(await server.request(request, {}).answer).toMatchObject({ error: { code: -32601 } });
       }
       expect(server.requests.map((r) => r.method)).toEqual(["initialize", "thread/start", "turn/start", "turn/start"]);
       expect(server.last("thread/start")).toEqual({ cwd, ephemeral: true, model: "test", sandbox: "read-only", approvalPolicy: "never" });
@@ -136,12 +136,13 @@ for (const provider of ["claude", "codex"] as const) {
 
 it.each([{ ephemeral: true, path: "history.jsonl" }, { ephemeral: false, path: null }])(
   "refuses a persistent Codex thread before sending any content (%j)", async (thread) => {
-  server.handle("thread/start", () => ({ thread: { id: "persistent", ...thread } }));
-  const session = await (await prepareIncognitoRuntime(tempDir(), registry))({ provider: "codex", model: "test" });
-  await expect(session.send(marker)).rejects.toThrow("session ended");
-  expect(server.count("turn/start")).toBe(0);
-  expect(server.closed).toBe(true);
-});
+    server.handle("thread/start", () => ({ thread: { id: "persistent", ...thread } }));
+    const session = await (await prepareIncognitoRuntime(tempDir(), registry))({ provider: "codex", model: "test" });
+    await expect(session.send(marker)).rejects.toThrow("session ended");
+    expect(server.count("turn/start")).toBe(0);
+    expect(server.closed).toBe(true);
+  },
+);
 
 it("discards orphan state on restart without opening a provider or recovering a turn", async () => {
   const dir = tempDir();
@@ -181,4 +182,17 @@ it("retains abandoned storage until the prior writer is verified stopped", async
   await restart();
   expect(system.rows.has(100)).toBe(false);
   expect(await readdir(dir)).toEqual([]);
+});
+
+it("blocks Codex initialization when the real process registry cannot save", async () => {
+  const system = new FakeProcesses([processRow(123, 10, 123, "now")]);
+  const save = vi.fn(() => { throw new Error("unavailable"); });
+  const processes = new SessionProcesses({ load: () => [], save }, system);
+  const open = await prepareIncognitoRuntime(tempDir(), processes);
+  const session = await open({ provider: "codex", model: "test" });
+  await expect(session.send(marker)).rejects.toThrow("session ended");
+  expect(save).toHaveBeenCalledOnce();
+  expect(JSON.stringify(save.mock.calls)).not.toContain(marker);
+  expect(server.requests).toEqual([]);
+  expect(server.closed).toBe(true);
 });

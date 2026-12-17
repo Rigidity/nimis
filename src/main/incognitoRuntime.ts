@@ -26,6 +26,7 @@ export async function prepareIncognitoRuntime(dataDir: string, processes: Sessio
     const storage = await allocate();
     const cwd = storage.directory;
     const track: Track = (child) => processes.track(child, basename(cwd), provider);
+    // Require native provider binaries. Do not search user-controlled shell profiles or PATH for interpreters.
     const env = {
       HOME: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd, PATH: "/usr/bin:/bin",
       [key]: process.env[key],
@@ -86,7 +87,7 @@ function claude(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track
     options: {
       cwd, model, ...incognitoSessionOptions.claude,
       env: { ...env, CLAUDE_CONFIG_DIR: cwd, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
-      settingSources: [], settings: { disableAllHooks: true, autoMemoryEnabled: false },
+      verbatimPrompts: true, settingSources: [], settings: { disableAllHooks: true, autoMemoryEnabled: false },
       tools: [], strictMcpConfig: true, mcpServers: {}, permissionMode: "dontAsk",
       spawnClaudeCodeProcess(options) {
         if (closed) throw new Error();
@@ -140,7 +141,7 @@ function codex(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track)
   let threadId: string | undefined;
   let rejectTurn: (() => void) | undefined;
   conn.onClose(() => rejectTurn?.());
-  conn.onRequest(async () => ({ decision: "decline" }));
+  // Leave all inbound requests on CodexConnection’s default JSON-RPC rejection path.
   return {
     async send(text) {
       if (!threadId) {
