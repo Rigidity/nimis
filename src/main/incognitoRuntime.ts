@@ -1,21 +1,47 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { basename, resolve } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { ProviderId } from "@shared/types";
-import { MessageQueue } from "./claude/runner";
+import { MAX_ATTACHMENTS, type InlineUpload, type ProviderId } from "@shared/types";
+import { MAX_IMAGE_BASE64, MAX_MESSAGE_IMAGES_BASE64, sniffImageType } from "./attachments";
+import type { BrowserHost } from "./browser";
+import type { AgentInput } from "./runner";
+import { claudeContent, MessageQueue } from "./claude/runner";
 import { CodexConnection, processTransport } from "./codex/rpc";
-import { isObj } from "./codex/events";
+import { codexInput, isObj } from "./codex/events";
 import { incognitoSessionOptions, prepareIncognitoStorage } from "./incognito";
 import type { SessionChild, SessionProcesses } from "./sessionProcesses";
 
 type Track = (child: SessionChild) => Promise<boolean>;
 type Options = { provider: ProviderId; model: string };
-type Session = { send(text: string): Promise<string>; close(): Promise<void> };
+type Session = { send(input: AgentInput): Promise<string>; close(): Promise<void> };
+
+// Accept only inline image blocks. No upload IDs, filenames, paths or file-reading tools.
+function inlineImages(uploads: InlineUpload[]): AgentInput["images"] {
+  const invalid = new Error("Incognito accepts only supported inline images within the size limits.");
+  if (!Array.isArray(uploads) || uploads.length > MAX_ATTACHMENTS) throw invalid;
+  let remaining = MAX_MESSAGE_IMAGES_BASE64;
+  const images: AgentInput["images"] = [];
+  for (const upload of uploads) {
+    if (upload?.kind !== "upload" || typeof upload.data !== "string") throw invalid;
+    const { data } = upload;
+    if (data.length > MAX_IMAGE_BASE64 || data.length > remaining) throw invalid;
+    const bytes = Buffer.from(data, "base64");
+    const mediaType = sniffImageType(bytes);
+    if (!mediaType || bytes.toString("base64") !== data) throw invalid;
+    images.push({ mediaType, data });
+    remaining -= data.length;
+  }
+  return images;
+}
 
 // Initialize once under exclusive ownership of the app data directory, before any sessions open.
 // Only the owner gets a capability to send or close. There is no Thread, event bus,
 // history, tool registry, assistant memory, title generation or notification path.
-export async function prepareIncognitoRuntime(dataDir: string, processes: SessionProcesses) {
+export async function prepareIncognitoRuntime(
+  dataDir: string,
+  processes: SessionProcesses,
+  browser?: Pick<BrowserHost, "openTemporary" | "closeTemporary">,
+) {
   // Reuse the app's process registry. Only opaque directory IDs and process metadata
   // survive a crash. An unverified writer must not race directory removal.
   const { uncleared } = await processes.sweep();
@@ -26,22 +52,35 @@ export async function prepareIncognitoRuntime(dataDir: string, processes: Sessio
     if (!key || !process.env[key]) throw new Error("Incognito requires a supported provider with an API key.");
     const storage = await allocate();
     const cwd = storage.directory;
-    const track: Track = (child) => processes.track(child, basename(cwd), provider);
+    const id = basename(cwd);
+    const track: Track = (child) => processes.track(child, id, provider);
     // Support direct provider binaries. Child processes never inherit the host shell PATH.
     const env = {
       HOME: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd, PATH: "/usr/bin:/bin",
       [key]: process.env[key],
     };
     let session: Session | undefined;
+    let opening: Promise<void> | undefined;
+    let browserRequested = false;
+    async function closeBrowser() {
+      if (!browserRequested) return;
+      await opening?.catch(() => {});
+      await browser!.closeTemporary!(id);
+      browserRequested = false;
+    }
+    async function closeProvider() {
+      await session?.close();
+      session = undefined;
+      await storage.close();
+    }
     let closing: Promise<void> | undefined;
     let busy = false;
     let closed = false;
     function close() {
       closed = true;
       return closing ??= Promise.resolve().then(async () => {
-        await session?.close();
-        session = undefined;
-        await storage.close();
+        const results = await Promise.allSettled([closeProvider(), closeBrowser()]);
+        if (results.some((result) => result.status === "rejected")) throw new Error();
       }).catch(() => {
         closing = undefined;
         throw new Error("Incognito cleanup failed.");
@@ -51,12 +90,26 @@ export async function prepareIncognitoRuntime(dataDir: string, processes: Sessio
       privacy: storage.privacy,
       // Interrupt is terminal. Never resume a partially completed turn.
       close,
-      async send(text: string) {
+      async openBrowser() {
+        if (closed || !browser?.openTemporary || !browser.closeTemporary) throw new Error("Temporary browser unavailable.");
+        try {
+          browserRequested = true;
+          // Only coalesce concurrent opens. The window can close independently.
+          opening ??= Promise.resolve().then(() => browser.openTemporary!(id)).finally(() => { opening = undefined; });
+          await opening;
+          if (closed) throw new Error();
+        } catch {
+          await close();
+          throw new Error("Temporary browser unavailable.");
+        }
+      },
+      async send(text: string, uploads: InlineUpload[] = []) {
         if (closed || busy) throw new Error("Incognito session unavailable.");
+        const images = inlineImages(uploads);
         busy = true;
         try {
           session ??= provider === "claude" ? claude(cwd, env, model, track) : codex(cwd, env, model, track);
-          const answer = await session.send(text);
+          const answer = await session.send({ text, images });
           if (closed || !answer) throw new Error();
           return answer;
         } catch {
@@ -102,8 +155,8 @@ function claude(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track
     },
   });
   return {
-    async send(text) {
-      prompt.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null });
+    async send(input) {
+      prompt.push({ type: "user", message: { role: "user", content: claudeContent(input) }, parent_tool_use_id: null });
       for (;;) {
         const next = await stream.next();
         if (next.done) throw new Error();
@@ -144,7 +197,7 @@ function codex(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track)
   conn.onClose(() => rejectTurn?.());
   // Leave all inbound requests on CodexConnection’s default JSON-RPC rejection path.
   return {
-    async send(text) {
+    async send(input) {
       if (!threadId) {
         if (!(await recorded)) throw new Error();
         await conn.initialize();
@@ -168,7 +221,7 @@ function codex(cwd: string, env: NodeJS.ProcessEnv, model: string, track: Track)
             else reject();
           }
         });
-        void conn.request("turn/start", { threadId, input: [{ type: "text", text }] }, (result) => {
+        void conn.request("turn/start", { threadId, input: codexInput(input) }, (result) => {
           if (!isObj(result) || !isObj(result.turn) || typeof result.turn.id !== "string") throw new Error();
           turnId = result.turn.id;
         }).catch(reject);

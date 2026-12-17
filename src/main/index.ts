@@ -159,7 +159,9 @@ function startBackend(): void {
   backendReady.catch((err: unknown) => console.error(`[nimis] The backend didn't start: ${err instanceof Error ? err.message : String(err)}`));
 
   child.on("exit", (code) => {
+    receive = () => {};
     rpc.close("The Nimis backend stopped.");
+    browser.closeTemporaryPages();
     if (backendProcess === child) backendProcess = null;
     if (quitting) {
       backendStopped = true;
