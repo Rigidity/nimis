@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { PROVIDERS } from "../../src/shared/providers";
 
-export async function checkPrivate(main, until, restart) {
+export async function checkPrivate(main, until, restart, checkDisclosure) {
   const tag = "privatePackagedFixture782";
   const wait = expr => until(() => main(expr), expr);
   const click = async selector => {
@@ -58,7 +58,7 @@ export async function checkPrivate(main, until, restart) {
     await click('[aria-label="New private thread"]');
     await wait('!!document.getElementById("private-text")');
     assert(!await main('!!document.getElementById("private-assistant-name")'));
-    assert.match(await main(text), /Your provider may retain/);
+    assert.match(await checkDisclosure("#private-text"), /lock button to reopen/);
     await enter("#private-text", tag + "thread");
     await button("Start private thread");
     await wait(`${text}?.includes("${tag}thread reply")`);
@@ -73,9 +73,10 @@ export async function checkPrivate(main, until, restart) {
     await click('[aria-label="Settings"]');
     await button("Assistant", 'nav[aria-label="Settings sections"]');
     await click('[aria-label="New private assistant"]');
+    assert.match(await checkDisclosure("#private-assistant-name"), /manual assistant memory/);
     await enter("#private-assistant-name", tag + "name");
-    assert.match(await main(text), /Your provider may retain/);
     await button("Create private assistant");
+    assert.match(await checkDisclosure("#private-text"), /pending send/);
     await button("Edit private memory");
     await enter("#private-memory", tag + "memory");
     await button("Save memory");
