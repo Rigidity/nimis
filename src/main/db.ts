@@ -1488,13 +1488,13 @@ export class Store {
       ? this.db.prepare("SELECT * FROM threads WHERE project_id = ? ORDER BY position, created_at").all(projectId)
       : this.db.prepare("SELECT * FROM threads ORDER BY project_id, position, created_at").all();
     const links = new Map<string, ThreadLink[]>();
-    const all = projectId ? this.links("thread_id IN (SELECT id FROM threads WHERE project_id = ?)", projectId) : this.links("1 = 1");
-    for (const link of all) {
+    const visible = rows.filter(r => !this.isLocalOnly(String(r.id)));
+    for (const link of this.linksForThreads(visible.map(r => String(r.id)))) {
       const list = links.get(link.threadId);
       if (list) list.push(link);
       else links.set(link.threadId, [link]);
     }
-    return rows.filter(r => !this.isLocalOnly(String(r.id))).map((r) => this.readThread(r as Row, links.get((r as Row).id as string) ?? []));
+    return visible.map((r) => this.readThread(r as Row, links.get((r as Row).id as string) ?? []));
   }
 
   getAssistantHome(assistantId?: string): Project | undefined {

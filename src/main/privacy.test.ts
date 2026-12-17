@@ -75,6 +75,26 @@ describe("local-only conversations", () => {
     expect(localEvent({ type: "project-collapse-changed", projectId: "home", collapsed: true }, store)).toBe(true);
   });
 
+  it.each([true, false])("blocks ordinary queue access and private MCP callers (assistant %s)", async assistant => {
+    const { store, backend, project, dir } = await makeProject();
+    const home = assistant ? store.insertProject({ id: "home", name: secret, path: join(dir, "home"), assistant, setupScript: "", createdAt: 0 }) : project;
+    const t = store.insertThread({ ...row, id: "hidden", projectId: home.id, assistant, privacy: "private" });
+    const ordinary = store.insertThread({ ...row, projectId: project.id });
+    store.enqueue({ id: "draft", threadId: t.id, text: secret, fromUser: true, attachments: [], createdAt: 1 });
+    expect(backend.getQueue(t.id).items).toEqual([]);
+    backend.removeQueuedMessage("draft");
+    expect(store.getQueued("draft")?.text).toBe(secret);
+    for (const caller of [ordinary, t]) {
+      const tools = nimisMcp(backend, caller.id);
+      const list = tools.server().tools.find(x => x.name === "list_projects")!;
+      for (const result of [await tools.call("list_projects", {}), await list.run({})]) {
+        expect(!!result.isError).toBe(caller === t);
+        expect(JSON.stringify(result)).not.toContain(secret);
+        if (caller === ordinary) expect(JSON.stringify(result)).toContain(project.id);
+      }
+    }
+  });
+
   it.each([true, false])("keeps both MCP dispatch paths and desktop reads and controls outside the private conversation (assistant %s)", async assistant => {
     const { store, backend, project } = await makeProject();
     const self = store.insertThread({ ...row, projectId: project.id, assistant });

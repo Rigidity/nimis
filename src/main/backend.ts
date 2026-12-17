@@ -3863,6 +3863,7 @@ export class Backend {
   // Queue
 
   getQueue(threadId: string): ThreadQueue {
+    if (this.isLocalOnly(threadId)) return { threadId, items: [], paused: null };
     const forcing = this.forcing.get(threadId);
     return {
       threadId,
@@ -4048,7 +4049,7 @@ export class Backend {
 
   private mustQueued(id: string): StoredQueuedMessage {
     const item = this.store.getQueued(id);
-    if (!item) throw new Error("That message isn't queued any more; it may have been sent.");
+    if (!item || this.isLocalOnly(item.threadId)) throw new Error("That message isn't queued any more; it may have been sent.");
     return item;
   }
 
@@ -4104,7 +4105,7 @@ export class Backend {
 
   removeQueuedMessage(id: string): void {
     const item = this.store.getQueued(id);
-    if (!item) return;
+    if (!item || this.isLocalOnly(item.threadId)) return;
     this.store.dequeue(item.id);
     this.finishHeldEdit(id, false);
     this.forgetQueuedItem(item);
@@ -4126,6 +4127,7 @@ export class Backend {
   }
 
   reorderQueue(threadId: string, ids: string[]): void {
+    if (this.isLocalOnly(threadId)) return;
     this.store.reorderQueue(threadId, ids);
     for (const m of this.store.listQueue(threadId)) this.queueAuthors.delete(m.id);
     this.emitQueue(threadId);
