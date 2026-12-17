@@ -265,7 +265,7 @@ describe("CodexRunner", () => {
         if (version === 3) expect(extra).toMatchObject({ description: "Revised" });
         expect(inputs[0].text).toContain("first");
         // Earlier requests continue as assignments, framed as in other handoffs.
-        expect(inputs[0].text).toMatch(/^\[(user|message)\]\n> first$/m);
+        expect(inputs[0].text).toContain(`[${assistant ? "user" : "message"}]\n> first\n`);
         expect(inputs[0].text).toContain(HISTORY_RULE);
       } else if (change === "prompt") expect(inputs[0].text).toContain("instructions Nimis gives you have changed");
       else expect(inputs).toHaveLength(1);
