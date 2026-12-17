@@ -25,6 +25,13 @@ it("restores role presets when the template arrives after the draft and respects
   expect(draftChoices(initial, undefined)).toEqual(choices);
   expect(draftChoices(initial, role)).toEqual({ ...choices, permissionMode: "plan", effort: "high" });
   expect(draftChoices({ manual: choices, overrides: { effort: "low" } }, role)).toEqual({ ...choices, permissionMode: "plan" });
+  for (const workspace of ["local", "worktree"] as const) {
+    const preset = { ...role, workspace: workspace === "local" ? "worktree" as const : "local" as const };
+    expect(draftChoices(initial, preset).workspace).toBe(preset.workspace);
+    const requested = { manual: { ...choices, workspace }, overrides: { workspace } };
+    expect(draftChoices(requested, undefined).workspace).toBe(workspace);
+    expect(draftChoices(requested, preset).workspace).toBe(workspace);
+  }
   const manual = { ...choices, permissionMode: "plan" as const };
   const configured = { manual, overrides: {} };
   expect(draftChoices(configured, { ...role, permissionMode: null }).permissionMode).toBe("plan");

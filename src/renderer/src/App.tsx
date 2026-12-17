@@ -175,8 +175,8 @@ type View =
   | { kind: "thread"; threadId: string; at?: MessageFocus }
   /**
    * `request` tells one ask for a new thread from the next, so asking again applies `workspace` again.
-   * `workspace` is applied to the page; without it (a template picked in the command palette, which
-   * `templateId` names) the page keeps the one it has. With `fork`, the new thread is a fork of that
+   * Explicit workspaces override role defaults. Without one, use the restored role or a worktree.
+   * A palette template keeps any unspecified choices. With `fork`, the new thread is a fork of that
    * thread after the reply at `seq`.
    */
   | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; beadId?: string; templateId?: string; fork?: { threadId: string; seq: number } }
@@ -1318,7 +1318,7 @@ export function App() {
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
   const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? NO_PROJECT;
-  const newHere = (projectId: string, workspace: Workspace = "worktree") =>
+  const newHere = (projectId: string, workspace?: Workspace) =>
     setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
   const newThread = (projectId: string) => {
     const local = projects.find(p => p.id === projectId);
@@ -2676,7 +2676,7 @@ function NewThread({
   const [configured, configure] = useState({ manual: defaults, overrides: {} as Partial<ComposerChoices> });
   const choices = draftChoices(configured, selected);
   const choose = (patch: Partial<typeof choices>) => configure(c => ({
-    manual: { ...c.manual, ...patch }, overrides: selected ? { ...c.overrides, ...patch } : {},
+    manual: { ...c.manual, ...patch }, overrides: selection ? { ...c.overrides, ...patch } : {},
   }));
   const { permissionMode: mode, model, effort } = choices;
   const workspace = project.id === NO_PROJECT ? "local" : choices.workspace;
@@ -2686,7 +2686,11 @@ function NewThread({
   const { sending: submitting, ...guard } = useComposerSend(draftKey);
   useEffect(() => {
     // Not while it's being submitted: what it was submitted with is what it gets.
-    if (requested && !submitting && !selected?.workspace) choose({ workspace: requested });
+    // Explicit palette commands override even a role still loading. Ordinary navigation
+    // leaves a restored role in control and defaults other new threads to a worktree.
+    if (submitting) return;
+    if (requested) choose({ workspace: requested });
+    else if (!selection && !template) choose({ workspace: "worktree" });
   }, [requested, request]);
   const reply = useForkReply(parent?.id, fork?.seq);
   const open = useOpenRef();
