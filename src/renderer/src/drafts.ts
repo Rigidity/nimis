@@ -1,5 +1,5 @@
 import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
-import { NO_PROJECT } from "@shared/types";
+import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES } from "@shared/types";
 import { useCallback, useSyncExternalStore } from "react";
 
 /**
@@ -27,6 +27,30 @@ function draftOwner(key: string): { thread: string } | { project: string } | nul
 }
 
 export const roleKey = (role: PromptTemplate) => role.id + ":" + role.updatedAt;
+
+/** Store overrides with the exact role revision so reopening a draft cannot restore
+ * broader presets over a user's explicit choices. Invalid selections stay blocked. */
+export function roleDraft(key: string, overrides: Partial<ComposerChoices> = {}): string {
+  return JSON.stringify({ key, overrides });
+}
+
+export function readRoleDraft(raw: string): { key: string; overrides: Partial<ComposerChoices> } | undefined {
+  if (!raw) return;
+  try {
+    const { key, overrides } = JSON.parse(raw);
+    if (typeof key !== "string" || !overrides || typeof overrides !== "object" || Array.isArray(overrides)) return;
+    for (const [field, value] of Object.entries(overrides)) {
+      if (field === "workspace" && (value === "local" || value === "worktree")) continue;
+      if (field === "permissionMode" && PERMISSION_MODES.some(mode => mode.value === value)) continue;
+      if (field === "effort" && EFFORT_LEVELS.some(level => level.value === value)) continue;
+      if (field === "model" && typeof value === "string" && value.trim()) continue;
+      return;
+    }
+    return { key, overrides };
+  } catch {
+    return;
+  }
+}
 
 /** Apply a role even if it loads after the draft. Only explicit edits to this selection
  * override its presets. Removing a role restores the user's own choices. */
@@ -76,7 +100,11 @@ export class DraftStore {
       else storage?.removeItem(DRAFT_PREFIX + key);
       persisted = !!storage;
     } catch {
-      // Storage can be full or disabled; the draft is still kept in memory until a restart.
+      // A shorter marker can still fit at quota. Block a previously saved role
+      // instead of restoring broader presets if a new override could not be saved.
+      if (key.startsWith("role:")) {
+        try { this.storage()?.setItem(DRAFT_PREFIX + key, "!"); } catch { /* Storage unavailable. */ }
+      }
     }
     for (const listener of this.listeners.get(key) ?? []) listener();
     return persisted;

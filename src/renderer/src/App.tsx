@@ -111,7 +111,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
-import { draftChoices, roleKey, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
@@ -2687,12 +2687,12 @@ function NewThread({
   // be reselected or explicitly detached before sending, never silently run unrestricted.
   const selectionKey = "role:" + draftKey;
   const [selection] = useDraft(selectionKey);
-  const selectRole = (key: string) => {
-    if (drafts.set(selectionKey, key)) toast.dismiss(selectionKey);
+  const restored = useMemo(() => readRoleDraft(selection), [selection]);
+  const saveRole = (value: string) => {
+    if (drafts.set(selectionKey, value)) toast.dismiss(selectionKey);
     else toast.warning("Role change only kept in memory. After restarting, check the role and its limits before sending.", {
       id: selectionKey, duration: Infinity, closeButton: true,
     });
-    configure(c => ({ manual: c.manual, overrides: {} }));
   };
   const offered = useMemo(() => [
     ...templatesFor(templates, "template", project.id),
@@ -2700,7 +2700,7 @@ function NewThread({
       project.id === NO_PROJECT ? { ...t, workspace: "local" as const } : t,
     ) : []),
   ], [templates, project.id, fork]);
-  const selected = selection && templatesLoaded ? offered.find(t => t.kind === "role" && roleKey(t) === selection) : undefined;
+  const selected = restored && templatesLoaded ? offered.find(t => t.kind === "role" && roleKey(t) === restored.key) : undefined;
   const staleRole = !!selection && !selected;
   // What the thread will run with: one state, so a template's presets apply to the latest choices.
   const defaults = {
@@ -2709,11 +2709,13 @@ function NewThread({
     model: parent?.model ?? settings.defaultModel,
     effort: parent?.effort ?? settings.defaultEffort,
   };
-  const [configured, configure] = useState({ manual: defaults, overrides: {} as Partial<ComposerChoices> });
-  const choices = draftChoices(configured, selected);
-  const choose = (patch: Partial<typeof choices>) => configure(c => ({
-    manual: { ...c.manual, ...patch }, overrides: selection ? { ...c.overrides, ...patch } : {},
-  }));
+  const [manual, configure] = useState<ComposerChoices>(() => ({ ...defaults, ...restored?.overrides }));
+  const choices = draftChoices({ manual, overrides: restored?.overrides ?? {} }, selected);
+  const choose = (patch: Partial<ComposerChoices>) => {
+    configure(current => ({ ...current, ...patch }));
+    const current = readRoleDraft(drafts.get(selectionKey));
+    if (current) saveRole(roleDraft(current.key, { ...current.overrides, ...patch }));
+  };
   const { permissionMode: mode, model, effort } = choices;
   const workspace = project.id === NO_PROJECT ? "local" : choices.workspace;
   // A fork carries on its parent's session, so it runs with the parent's provider.
@@ -2746,7 +2748,7 @@ function NewThread({
     }
     if (t.kind === "role") {
       if (fork || (t.projectId !== null && t.projectId !== project.id)) return;
-      selectRole(roleKey(t));
+      saveRole(roleDraft(roleKey(t)));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
       return;
     }
@@ -2791,7 +2793,7 @@ function NewThread({
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
       if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection) {
         setPrompt("");
-        if (selection) selectRole("");
+        if (selection) saveRole("");
       }
       if (created) onCreated(created, pageOpen(draftKey));
     } catch (err) {
@@ -2834,7 +2836,7 @@ function NewThread({
         {selection && <div className="rounded-md border p-3 text-sm">
           <div className="flex items-center justify-between gap-2">
             <strong className="truncate">{selected ? "Role · " + selected.name : templatesLoaded ? "Role changed or unavailable" : "Role not yet verified"}</strong>
-            <Button variant="ghost" size="sm" disabled={submitting} onClick={() => selectRole("")}>Remove role</Button>
+            <Button variant="ghost" size="sm" disabled={submitting} onClick={() => saveRole("")}>Remove role</Button>
           </div>
           {selected ? <>
             <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{selected.text}</p>

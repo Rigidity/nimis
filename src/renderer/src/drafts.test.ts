@@ -1,6 +1,6 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
-import { draftChoices, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -36,6 +36,39 @@ it("restores role presets when the template arrives after the draft and respects
   const configured = { manual, overrides: {} };
   expect(draftChoices(configured, { ...role, permissionMode: null }).permissionMode).toBe("plan");
   expect(draftChoices(configured, undefined)).toEqual(manual);
+});
+
+it("keeps explicit Plan and Worktree overrides with the saved role revision after remount", () => {
+  const storage = memoryStorage();
+  const key = "role:" + newThreadDraftKey("project", "bead");
+  const role = { kind: "role", id: "r", projectId: null, name: "Read", text: "Read", workspace: "local",
+    permissionMode: "bypassPermissions", model: null, effort: "high", createdAt: 1, updatedAt: 2 } as const;
+  const manual = { workspace: "worktree", permissionMode: "default", model: "model", effort: "low" } as const;
+  const overrides = { permissionMode: "plan", workspace: "worktree" } as const;
+  new DraftStore(() => storage).set(key, roleDraft(roleKey(role), overrides));
+  const saved = readRoleDraft(new DraftStore(() => storage).get(key))!;
+  expect(saved.key).toBe(roleKey(role));
+  expect(saved.key).not.toBe(roleKey({ ...role, updatedAt: 3 }));
+  expect(draftChoices({ manual, overrides: saved.overrides }, role)).toEqual({ ...manual, ...overrides, effort: "high" });
+  expect(readRoleDraft(roleDraft(roleKey(role)))?.overrides).toEqual({});
+  expect(readRoleDraft("bad")).toBeUndefined();
+  expect(readRoleDraft(JSON.stringify({ key: roleKey(role), overrides: { permissionMode: "unknown" } }))).toBeUndefined();
+});
+
+it("blocks the old role after restart if the new Plan override exceeded the storage quota", () => {
+  const key = "role:" + newThreadDraftKey("project");
+  const old = roleDraft("r:1");
+  const storage = memoryStorage({ [DRAFT_PREFIX + key]: old });
+  const store = new DraftStore(() => ({ ...storage, setItem(k, value) {
+    if (value.length > old.length) throw new Error("full");
+    storage.setItem(k, value);
+  } }));
+  const updated = roleDraft("r:1", { permissionMode: "plan" });
+  expect(store.set(key, updated)).toBe(false);
+  expect(store.get(key)).toBe(updated);
+  const restored = new DraftStore(() => storage).get(key);
+  expect(restored).toBeTruthy();
+  expect(readRoleDraft(restored)).toBeUndefined();
 });
 
 describe("DraftStore", () => {
