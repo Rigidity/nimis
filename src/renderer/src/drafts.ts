@@ -34,6 +34,15 @@ export function roleDraft(key: string, overrides: Partial<ComposerChoices> = {})
   return JSON.stringify({ key, overrides });
 }
 
+/** A new preset wins where specified. Keep manual choices for every unset field. */
+export function selectRoleDraft(role: PromptTemplate, manualEdits: Partial<ComposerChoices>): string {
+  const overrides = { ...manualEdits };
+  for (const field of ["workspace", "permissionMode", "model", "effort"] as const) {
+    if (role[field] !== null) delete overrides[field];
+  }
+  return roleDraft(roleKey(role), overrides);
+}
+
 export function readRoleDraft(raw: string): { key: string; overrides: Partial<ComposerChoices> } | undefined {
   if (!raw) return;
   try {

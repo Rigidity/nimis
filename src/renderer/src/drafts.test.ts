@@ -1,6 +1,6 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
-import { draftChoices, readRoleDraft, roleDraft, roleKey, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, threadDraftKey } from "./drafts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -53,6 +53,21 @@ it("keeps explicit Plan and Worktree overrides with the saved role revision afte
   expect(readRoleDraft(roleDraft(roleKey(role)))?.overrides).toEqual({});
   expect(readRoleDraft("bad")).toBeUndefined();
   expect(readRoleDraft(JSON.stringify({ key: roleKey(role), overrides: { permissionMode: "unknown" } }))).toBeUndefined();
+});
+
+it.each(["before selection", "on another role"])("keeps Plan chosen %s when a role leaves permissions unset", order => {
+  const storage = memoryStorage();
+  const key = "role:" + newThreadDraftKey("project");
+  const role = { kind: "role", id: "second", projectId: null, name: "Read", text: "Read", workspace: null,
+    permissionMode: null, model: null, effort: "high", createdAt: 1, updatedAt: 2 } as const;
+  const manual = { workspace: "local", permissionMode: "bypassPermissions", model: "model", effort: "low" } as const;
+  const edits = { permissionMode: "plan", workspace: "worktree", effort: "medium" } as const;
+  const previous = order === "before selection" ? edits : readRoleDraft(roleDraft("first:1", edits))!.overrides;
+  new DraftStore(() => storage).set(key, selectRoleDraft(role, previous));
+  const saved = readRoleDraft(new DraftStore(() => storage).get(key))!;
+  expect(saved.key).toBe(roleKey(role));
+  expect(saved.overrides).toEqual({ permissionMode: "plan", workspace: "worktree" });
+  expect(draftChoices({ manual, overrides: saved.overrides }, role)).toEqual({ ...manual, ...edits, effort: "high" });
 });
 
 it("blocks the old role after restart if the new Plan override exceeded the storage quota", () => {

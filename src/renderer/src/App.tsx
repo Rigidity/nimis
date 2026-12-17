@@ -112,7 +112,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
-import { draftChoices, readRoleDraft, roleDraft, roleKey, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
@@ -2713,15 +2713,15 @@ function NewThread({
   ], [templates, project.id, fork]);
   const selected = restored && templatesLoaded ? offered.find(t => t.kind === "role" && roleKey(t) === restored.key) : undefined;
   const staleRole = !!selection && !selected;
-  // What the thread will run with: one state, so a template's presets apply to the latest choices.
-  const defaults = {
+  // Only persist explicit edits. Leave inherited defaults free to follow settings on remount.
+  const [defaults] = useState<ComposerChoices>(() => ({
     workspace: requested ?? "worktree",
     permissionMode: parent?.permissionMode ?? settings.defaultPermissionMode,
     model: parent?.model ?? settings.defaultModel,
     effort: parent?.effort ?? settings.defaultEffort,
-  };
-  const [manual, configure] = useState<ComposerChoices>(() => ({ ...defaults, ...restored?.overrides }));
-  const choices = draftChoices({ manual, overrides: restored?.overrides ?? {} }, selected);
+  }));
+  const [manualEdits, configure] = useState<Partial<ComposerChoices>>(() => restored?.overrides ?? {});
+  const choices = draftChoices({ manual: { ...defaults, ...manualEdits }, overrides: restored?.overrides ?? {} }, selected);
   const choose = (patch: Partial<ComposerChoices>) => {
     configure(current => ({ ...current, ...patch }));
     const current = readRoleDraft(drafts.get(selectionKey));
@@ -2759,7 +2759,7 @@ function NewThread({
     }
     if (t.kind === "role") {
       if (fork || (t.projectId !== null && t.projectId !== project.id)) return;
-      saveRole(roleDraft(roleKey(t)));
+      saveRole(selectRoleDraft(t, manualEdits));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
       return;
     }
