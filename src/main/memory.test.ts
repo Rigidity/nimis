@@ -230,13 +230,15 @@ it("checks the live owner and linked conversation on every recall", async () => 
   });
   expect(context()).toContain("orchid correction");
   expect(context()).not.toContain("orchid original");
+  // Simulate a mode returned by a newer store outside the current Thread union.
+  const unknownPrivacy = "unknown" as typeof a.privacy;
   for (const patch of [{ id: "stale" }, { projectId: "" }, { projectId: "missing" }, { assistant: false },
-    { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }]) {
+    { privacy: "private" }, { privacy: "incognito" }, { privacy: unknownPrivacy }] as const) {
     expect(memoryContext(store, { ...a, ...patch }, request)).toBeUndefined();
   }
   const primary = vi.spyOn(store, "getAssistantThread");
   for (const patch of [{ id: "replaced" }, { projectId: "another" }, { assistantId: "another" }, { cwd: "different" },
-    { privacy: "private" }, { privacy: "incognito" }]) {
+    { privacy: "private" }, { privacy: "incognito" }] as const) {
     primary.mockReturnValueOnce({ ...a, ...patch });
     expect(context()).toBeUndefined();
   }
@@ -251,7 +253,7 @@ it("checks the live owner and linked conversation on every recall", async () => 
   // Keep the owner valid while varying only the linked conversation lookup.
   const owner = vi.spyOn(store, "getAssistantThread").mockReturnValue(a);
   const get = vi.spyOn(store, "getThread");
-  for (const privacy of ["private", "incognito", "unknown"]) {
+  for (const privacy of ["private", "incognito", unknownPrivacy] as const) {
     const hidden = { ...a, privacy };
     get.mockReturnValueOnce(hidden);
     expect(context()).not.toMatch(/orchid|hidden.md|Holds/);
