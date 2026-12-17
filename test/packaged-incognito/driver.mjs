@@ -45,7 +45,9 @@ async function run() {
   const restart = process.argv.includes("--fixture-restart");
   await noHistory();
   await until(() => !sessions().length, "startup sweep");
-  for (const provider of restart ? ["codex"] : ["claude", "codex"]) {
+  // An ordinary close and an abrupt exit must both reset the selected profile.
+  const cases = restart ? [["codex", "plain"]] : [["claude", "selected"], ["claude", "plain"], ["codex", "selected"]];
+  for (const [provider, mode] of cases) {
     const settings = { providers: ["claude", "codex"], defaultModel: PROVIDERS[provider].defaultModel };
     await main("window.nimis.updateSettings(" + JSON.stringify(settings) + ")");
     app.focus({ steal: true });
@@ -70,6 +72,18 @@ async function run() {
     const disclosure = await evaluate('document.querySelector("#disclosure").innerText');
     assert(disclosure.includes(provider === "claude" ? "Anthropic API key" : "OpenAI API key"));
     assert(disclosure.includes("Incognito"));
+    assert(disclosure.includes("selected instructions"));
+    assert(!disclosure.includes("Hidden profile"));
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("select option"), o => o.value).sort()'),
+      ["", "default-home", "selected-home"]);
+    assert(await evaluate('document.querySelector("select").value === "" && !document.querySelector("select").disabled'));
+    if (mode === "selected") {
+      await evaluate(`(() => {
+        const picker = document.querySelector("select");
+        picker.value = "selected-home";
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+    }
     await evaluate(`(() => {
       localStorage.setItem("fixture", "${marker}");
       const data = new DataTransfer();
@@ -88,13 +102,16 @@ async function run() {
       await wait('!document.querySelector("[aria-label=Send]").disabled');
       await evaluate('document.querySelector("[aria-label=Send]").click()');
       await wait('document.querySelectorAll("article").length === ' + turn * 2);
-      assert.equal(await evaluate('document.querySelector("article:last-child p").textContent'), marker + provider + " synthetic reply " + turn);
+      assert.equal(await evaluate('document.querySelector("article:last-child p").textContent'), marker + provider + " " + mode + " reply " + turn);
+      assert(await evaluate('document.querySelector("select").disabled'));
+      assert.equal(await evaluate('document.querySelector("select").value'), mode === "selected" ? "selected-home" : "");
     }
     await noHistory();
     assert.equal(sessions().length, 1);
     const dir = join(profile, sessions()[0]);
     assert.equal(readFileSync(join(dir, "prompt"), "utf8"), marker + "2");
     assert(existsSync(join(dir, "attachment.png")));
+    console.log(provider, mode, "verified default opt-out, private exclusion, exact instructions and two turns");
     if (!restart && provider === "codex") {
       writeFileSync(join(state, "interrupt"), sessions()[0]);
       process.kill(process.pid, "SIGKILL");
