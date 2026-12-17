@@ -259,6 +259,9 @@ it("rechecks the selected home, primary and preferences across handoff and repla
     mkdirSync(join(thread.cwd, "notes"));
     writeFileSync(join(thread.cwd, "notes", "plan.md"), "orchid " + label);
     changePreference(store, 0, { action: "add", text: label + " style" }, thread.projectId);
+    store.setSetting("assistantMemory:" + thread.projectId, {
+      revision: 1, items: [{ id: "saved", note: { ...note, category: "Projects", text: label + " project" } }],
+    });
   }
   const query = "Recall notes: orchid";
   const done = (count: number) => waitFor(() => results(second.id).length === count && statusOf(second.id) === "idle", "secondary turn");
@@ -266,6 +269,7 @@ it("rechecks the selected home, primary and preferences across handoff and repla
   backend.sendMessage(second.id, query);
   await done(1);
   expect(context()).toContain("amber style");
+  expect(context()).toContain("amber project");
   expect(context()).not.toMatch(/orchid|indigo/);
   backend.sendUserMessage(second.id, query);
   await done(2);
@@ -274,6 +278,7 @@ it("rechecks the selected home, primary and preferences across handoff and repla
   await backend.startNewSession(second.id);
   await done(4);
   expect(context()).toContain("amber style");
+  expect(context()).toContain("amber project");
   expect(context()).not.toMatch(/orchid amber|indigo/);
   writeFileSync(join(path, "notes", "plan.md"), "orchid updated");
   backend.sendUserMessage(second.id, query);
@@ -288,7 +293,7 @@ it("rechecks the selected home, primary and preferences across handoff and repla
   expect(memoryContext(store, second, query)).toBeUndefined();
   const replacement = store.getAssistantThread(home.id)!;
   expect(memoryContext(store, { ...replacement, id: second.id }, query)).toBeUndefined();
-  expect(memoryContext(store, replacement, query)).not.toMatch(/indigo|orchid updated/);
+  expect(memoryContext(store, replacement, query)).not.toMatch(/indigo|orchid updated|amber project/);
   expect(memoryContext(store, first, query)).toContain("orchid indigo");
   await backend.shutdown();
 });
