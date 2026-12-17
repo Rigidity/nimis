@@ -1488,7 +1488,7 @@ export class Store {
     const links = new Map<string, ThreadLink[]>();
     const visible = rows.filter(r => !this.isLocalOnly(String(r.id)));
     const all = this.localIds.size
-      ? this.links("thread_id IN (SELECT value FROM json_each(?))", JSON.stringify(visible.map(r => r.id)))
+      ? this.linksForThreads(visible.map(r => String(r.id)))
       : projectId ? this.links("thread_id IN (SELECT id FROM threads WHERE project_id = ?)", projectId) : this.links("1 = 1");
     for (const link of all) {
       const list = links.get(link.threadId);

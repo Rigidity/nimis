@@ -2390,6 +2390,7 @@ export class Backend {
     const existing = this.store.findProjectByPath(path);
     if (existing?.assistant) throw new Error(`${path} is the assistant's home, not a project for threads.`);
     if (existing) return this.withGitHubRepo(existing);
+    this.checkProtectedFolder(path);
     if (!(await isGitRepo(path))) throw new Error(`${path} is not a git repository.`);
     const project = this.store.insertProject({ id: randomUUID(), name: basename(path), path, setupScript: "", createdAt: Date.now() });
     this.emit({ type: "projects-changed" });
@@ -3386,11 +3387,24 @@ export class Backend {
    * holding one (or the worktrees), where its briefing would reach every session below it, or a folder
    * with files in it that isn't a git repository already.
    */
-  private checkAssistantFolder(folder: string): void {
-    const inside = (path: string) => path === folder || path.startsWith(folder + sep);
-    if (this.store.protectedFolders().some(path => inside(path) || folder.startsWith(path + sep))) {
-      throw new Error("Folder unavailable.");
+  private checkProtectedFolder(folder: string): void {
+    const protectedFolders = this.store.protectedFolders();
+    if (!protectedFolders.length) return;
+    // Resolve the final symlink too, or the closest existing parent for a new home.
+    const key = (path: string): string => {
+      if (existsSync(path) || dirname(path) === path) return realPath(path).toLowerCase();
+      return join(key(dirname(path)), basename(path).toLowerCase());
+    };
+    const target = key(folder);
+    for (const path of protectedFolders) {
+      const other = key(path);
+      if (target === other || target.startsWith(other + sep) || other.startsWith(target + sep)) throw new Error("Folder unavailable.");
     }
+  }
+
+  private checkAssistantFolder(folder: string): void {
+    this.checkProtectedFolder(folder);
+    const inside = (path: string) => path === folder || path.startsWith(folder + sep);
     const project = this.store.listProjects().find((p) => inside(p.path));
     if (project) throw new Error(`${folder} ${project.path === folder ? "is" : "holds"} one of your projects (${project.name}). Pick a folder of its own for the assistant.`);
     if (inside(projectPath(this.getSettings().worktreesDir))) throw new Error(`${folder} holds the worktrees folder. Pick a folder of its own for the assistant.`);
@@ -6847,7 +6861,7 @@ export class Backend {
   }
 
   viewedPaths(id: string) {
-    return this.store.viewedPaths(id);
+    return this.isLocalOnly(id) ? [] : this.store.viewedPaths(id);
   }
   setViewed(id: string, key: string, text: string | null, mode?: string) {
     this.mustThread(id);

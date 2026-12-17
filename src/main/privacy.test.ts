@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, symlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -115,6 +115,13 @@ describe("local-only conversations", () => {
     await expect(backend.askAssistant("voice")).rejects.toThrow(/set up/);
     await expect(backend.createAssistant({ folder: home.path })).rejects.toThrow(/unavailable/);
     expect(existsSync(home.path)).toBe(false);
+    sh(dir, "init", "-q", home.path);
+    const alias = join(dir, "alias");
+    symlinkSync(home.path, alias, "dir");
+    await expect(backend.addProject(alias)).rejects.toThrow(/unavailable/);
+    for (const folder of [alias, join(alias, "new", "home"), join(dir, "HIDDEN")]) {
+      await expect(backend.createAssistant({ folder })).rejects.toThrow(/unavailable/);
+    }
     for (const privacy of ["private", "incognito", "unknown"]) {
       const input = { privacy, folder: join(dir, "unsupported") };
       await expect(backend.createAssistant(input)).rejects.toThrow(/unavailable/);
@@ -177,6 +184,10 @@ describe("local-only conversations", () => {
     const t = store.insertThread({ ...row, id: "hidden", projectId: home.id, assistant, privacy: "private" });
     const ordinary = store.insertThread({ ...row, projectId: project.id });
     store.enqueue({ id: "draft", threadId: t.id, text: secret, fromUser: true, attachments: [], createdAt: 1 });
+    store.setViewed(t.id, secret, "snapshot");
+    store.setViewed(ordinary.id, "visible.ts", "snapshot");
+    expect(backend.viewedPaths(t.id)).toEqual([]);
+    expect(backend.viewedPaths(ordinary.id)).toEqual(["visible.ts"]);
     expect(backend.getQueue(t.id).items).toEqual([]);
     backend.removeQueuedMessage("draft");
     expect(store.getQueued("draft")?.text).toBe(secret);
