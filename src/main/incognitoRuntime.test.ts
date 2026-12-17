@@ -228,7 +228,10 @@ for (const provider of ["claude", "codex"] as const) {
 it("refuses staged, saved, malformed and oversized attachments without ending the conversation", async () => {
   const dir = tempDir();
   const session = await (await prepareIncognitoRuntime(dir, registry))(codexOptions);
-  const large = { ...image, data: png + "A".repeat(MAX_IMAGE_BASE64 - png.length) };
+  // Pad the decoded bytes so this exercises the size limits with canonical base64.
+  const bytes = Buffer.alloc(MAX_IMAGE_BASE64 * 3 / 4);
+  Buffer.from(png, "base64").copy(bytes);
+  const large = { ...image, data: bytes.toString("base64") };
   for (const uploads of [
     [{ kind: "staged", upload: marker }], [{ kind: "file", path: marker }], [{ ...image, data: "YWJj" }],
     [{ ...image, data: png + "!" }], [{ ...large, data: large.data + "AAAA" }],
@@ -238,7 +241,7 @@ it("refuses staged, saved, malformed and oversized attachments without ending th
   }
   expect(processTransport).not.toHaveBeenCalled();
   expect(await readdir(join(dir, (await readdir(dir))[0]))).toEqual([]);
-  expect(await session.send("retry")).toBe("retry");
+  expect(await session.send("retry", Array(4).fill(large))).toBe("retry");
   await session.close();
 });
 
