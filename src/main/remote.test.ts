@@ -122,9 +122,12 @@ describe("RemoteAccess", () => {
       workspace: "local", cwd: "/tmp", worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
       permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
     });
+    env.store.insertProject({ id: "hidden-home", assistant: true, name: thread.title, path: "/a", setupScript: "", createdAt: 0 });
+    env.store.insertThread({ ...thread, assistant: true, projectId: "hidden-home", id: "hidden-assistant" });
     env.store.enqueue({ id: "queued", threadId: thread.id, text: thread.title, fromUser: true, attachments: [], createdAt: 1 });
     for (const marker of ["first", "second"]) {
       if (marker === "second") stream = await events(env, cookie);
+      env.remote.broadcast({ type: "project-collapse-changed", projectId: "hidden-home", collapsed: true });
       env.remote.broadcast({ type: "thread-updated", thread });
       env.remote.broadcast({ type: "thread-partial", threadId: thread.id, text: thread.title });
       env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });

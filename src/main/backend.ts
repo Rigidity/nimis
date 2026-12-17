@@ -3326,7 +3326,7 @@ export class Backend {
    */
   async createAssistant(input: CreateAssistantInput): Promise<Thread> {
     if (!isOrdinary(input as Pick<Thread, "privacy">)) throw new Error("Assistant unavailable.");
-    if (this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
+    if (this.store.hasPrivateHome() || this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
     const settings = this.getSettings();
     const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
     if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
@@ -3344,7 +3344,7 @@ export class Backend {
     } else {
       await prepareAssistantFolder(project.path);
     }
-    if (this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
+    if (this.store.hasPrivateHome() || this.store.listThreads().some((t) => t.assistant)) throw new Error("The assistant is already set up.");
     const now = Date.now();
     const thread = this.store.insertThread({
       id: randomUUID(),
@@ -6406,6 +6406,7 @@ export class Backend {
    */
   private usedPaths(): UsedPath[] {
     return [
+      ...this.store.protectedFolders().map(path => ({ key: diskPathKey(path), threadId: null })),
       ...this.store.listProjects().map((p) => ({ key: diskPathKey(p.path), threadId: null })),
       ...this.store.listThreads().flatMap((t) => {
         const folder = t.worktreePath ?? (t.workspace === "local" ? t.cwd : null);

@@ -829,6 +829,12 @@ export const MIGRATIONS = [
    CREATE UNIQUE INDEX default_assistant_home ON projects(default_assistant) WHERE default_assistant = 1;
    CREATE UNIQUE INDEX assistant_primary ON threads(project_id) WHERE assistant = 1;`,
   `ALTER TABLE threads ADD COLUMN privacy TEXT NOT NULL DEFAULT 'ordinary' CHECK (privacy IN ('ordinary', 'private'));
+   DROP TRIGGER events_message_text;
+   CREATE TRIGGER events_message_text AFTER INSERT ON events
+   WHEN EXISTS (SELECT 1 FROM threads WHERE id = new.thread_id AND privacy = 'ordinary') BEGIN
+     INSERT INTO message_text (thread_id, seq, text)
+     SELECT new.thread_id, new.seq, text FROM (SELECT ${replyText("new.json")} AS text) WHERE trim(text, char(32, 9, 10, 13)) <> '';
+   END;
    ALTER TABLE projects ADD COLUMN private_home INTEGER NOT NULL DEFAULT 0;
    CREATE TRIGGER private_assistant_home AFTER INSERT ON threads WHEN NEW.assistant AND NEW.privacy = 'private'
    BEGIN
@@ -1294,6 +1300,17 @@ export class Store {
     return this.localIds.has(id);
   }
 
+  hasPrivateHome(): boolean {
+    return this.privateHomes.size > 0;
+  }
+
+  /** Cleanup must protect hidden checkouts without listing their owners. */
+  protectedFolders(): string[] {
+    if (!this.localIds.size && !this.privateHomes.size) return [];
+    return this.db.prepare(`SELECT path FROM projects WHERE private_home = 1
+      UNION SELECT coalesce(worktree_path, cwd) FROM threads WHERE privacy IS NOT 'ordinary'`).all().map(row => String(row.path));
+  }
+
   isPrivateHome(id: string): boolean {
     return this.privateHomes.has(id);
   }
@@ -1396,6 +1413,7 @@ export class Store {
   }
 
   toggleProjectCollapsed(id: string): boolean {
+    if (this.isPrivateHome(id)) throw new Error("Project not found.");
     const row = this.db.prepare("UPDATE projects SET collapsed = NOT collapsed WHERE id = ? RETURNING collapsed").get(id);
     if (!row) throw new Error("Project not found.");
     return row.collapsed === 1;
@@ -2184,7 +2202,7 @@ export class Store {
                FROM message_text m
                JOIN events e ON e.thread_id = m.thread_id AND e.seq = m.seq
                JOIN threads t ON t.id = m.thread_id
-               WHERE t.privacy = 'ordinary' AND m.id IN (${matches.map((r) => r.id as number).join(", ")})`,
+               WHERE m.id IN (${matches.map((r) => r.id as number).join(", ")})`,
             )
             .all() as Row[])
         : []

@@ -1,7 +1,9 @@
+import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isOrdinary, localEvent } from "@shared/privacy";
-import { makeProject, tempDir } from "../test/helpers";
+import { makeProject, sh, tempDir } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 import { nimisMcp } from "./mcp";
 import { PairedThreads } from "./pairedThreads";
@@ -35,6 +37,10 @@ describe("local-only conversations", () => {
     expect(next.listProjects().map(p => p.id)).toEqual(["p"]);
     expect(next.listThreads().map(t => t.id)).toEqual([row.id]);
     expect(next.search(secret)).toEqual([]);
+    next.appendEvent(row.id, { kind: "user", text: "sharedword" });
+    for (let i = 0; i < 500; i++) next.appendEvent(t.id, { kind: "user", text: "sharedword" });
+    expect(next.search("sharedword").map(r => r.threadId)).toEqual([row.id]);
+    expect(next["db"].prepare("SELECT thread_id FROM message_text").all()).toEqual([{ thread_id: row.id }]);
     expect(() => next.deleteProject("home")).toThrow();
     expect(() => next.insertThread({ ...row, id: "child", parentId: t.id })).toThrow();
     expect(() => next.setWatch(row.id, t.id, ["finished"], 0)).toThrow();
@@ -47,14 +53,33 @@ describe("local-only conversations", () => {
     next["db"].close();
   });
 
-  it("keeps both MCP dispatch paths and desktop reads and controls outside the private conversation", async () => {
+  it("protects private worktrees from orphan cleanup and refuses duplicate assistant setup before writing", async () => {
+    const { backend, store, repo, project, dir } = await makeProject();
+    const path = join(backend.getSettings().worktreesDir, "repo", secret);
+    sh(repo, "worktree", "add", "-q", "-b", "test/private", path);
+    store.insertThread({ ...row, privacy: "private", projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+    expect(await backend.listDiskWorktrees()).toEqual([]);
+    await expect(backend.removeDiskWorktree(path)).rejects.toThrow();
+    expect(existsSync(path)).toBe(true);
+    store.insertProject({ id: "home", name: secret, path: join(dir, "home"), assistant: true, setupScript: "", createdAt: 0 });
+    store.insertThread({ ...row, id: "assistant", assistant: true, projectId: "home", privacy: "private" });
+    const folder = join(dir, "other");
+    await expect(backend.createAssistant({ folder })).rejects.toThrow(/already/);
+    expect(existsSync(folder)).toBe(false);
+    expect(localEvent({ type: "project-collapse-changed", projectId: "home", collapsed: true }, store)).toBe(true);
+  });
+
+  it.each([true, false])("keeps both MCP dispatch paths and desktop reads and controls outside the private conversation (assistant %s)", async assistant => {
     const { store, backend, project } = await makeProject();
-    const self = store.insertThread({ ...row, projectId: project.id });
-    const t = store.insertThread({ ...self, id: "hidden", title: secret, privacy: "private" });
+    const self = store.insertThread({ ...row, projectId: project.id, assistant });
+    const t = store.insertThread({ ...self, assistant: false, id: "hidden", title: secret, privacy: "private" });
     const event = store.appendEvent(t.id, { kind: "user", text: secret });
     expect(localEvent({ type: "thread-event", event }, store)).toBe(true);
     const tools = nimisMcp(backend, self.id);
-    expect(JSON.stringify(await tools.call("list_threads", {}))).not.toContain(secret);
+    const listed = await tools.call("list_threads", {});
+    expect(listed.isError).toBeFalsy();
+    expect(JSON.stringify(listed)).toContain(self.id);
+    expect(JSON.stringify(listed)).not.toContain(secret);
     for (const name of ["get_thread", "get_events", "send_message", "watch_thread"] as const) {
       const args = { threadId: t.id, text: "hello", events: ["finished"] };
       for (const result of [await tools.call(name, args), await tools.server().tools.find(x => x.name === name)!.run(args)]) {
@@ -62,11 +87,15 @@ describe("local-only conversations", () => {
         expect(JSON.stringify(result)).not.toContain(secret);
       }
     }
-    expect((await nimisMcp(backend, t.id).call("send_message", { threadId: self.id, text: secret })).isError).toBe(true);
+    const hidden = nimisMcp(backend, t.id);
+    const input = { threadId: self.id, text: secret };
+    expect((await hidden.call("send_message", input)).isError).toBe(true);
+    expect((await hidden.server().tools.find(x => x.name === "send_message")!.run(input)).isError).toBe(true);
     expect(backend.getEvents(self.id)).toEqual([]);
     expect(store.watchersOf(t.id)).toEqual([]);
     for (const control of [true, false]) {
       const peer = new PairedThreads(backend, store, control);
+      await expect(peer.handle({ kind: "send", id: t.id, operation: randomUUID(), revision: "", text: "hello" }, () => {})).rejects.toThrow();
       expect(peer.directory().threads.map(t => t.id)).toEqual([self.id]);
       expect(await peer.handle({ kind: "read", id: t.id, after: 0 }, () => {})).toEqual({ missingThread: true });
       await expect(peer.handle({ kind: "changes", id: t.id }, () => {})).rejects.toThrow(/unavailable/);
