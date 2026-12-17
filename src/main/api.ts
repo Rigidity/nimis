@@ -325,7 +325,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     listTemplates: () => backend.listTemplates(),
     reviewAssistantSettings: (id: string) => backend.reviewAssistantSettings(id),
     cancelAssistantSettings: (id: string) => backend.cancelAssistantSettings(id),
-    approveAssistantSettings: (id: string, text: string) => backend.approveAssistantSettings(id, text),
+    approveAssistantSettings: (id: string, text: string, creationName?: string) => backend.approveAssistantSettings(id, text, creationName),
     approveWorkerRole: (id: string, draft: TemplateInput) => backend.approveWorkerRole(id, draft),
     createTemplate: (input: TemplateInput) => backend.createTemplate(input),
     updateTemplate: (id: string, input: Partial<TemplateInput>) => backend.updateTemplate(id, input),

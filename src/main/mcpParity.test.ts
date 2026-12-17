@@ -1,5 +1,9 @@
 import { MAX_PREFERENCES } from "@shared/assistantPreferences";
 import { legacyPair } from "../test/legacyPair";
+import { PROVIDERS } from "@shared/providers";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { NO_PROJECT, type Thread } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -173,6 +177,137 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   await prompted(ask("snooze_thread", args));
 });
 
+const creation = { primaryId: null, change: { action: "create", name: "Suggested", preset: "coding", instructions: "Extra" } };
+
+it("refuses model substitution and previews an explicitly enabled Codex default", async () => {
+  const { backend, store, session, ordinary, dir } = await fixture();
+  await backend.updateSettings({ providers: ["codex"] });
+  for (const value of [undefined, null]) {
+    if (value === null) store.setSetting("defaultModel", null);
+    expect(store.readSetting("defaultModel")).toBe(value);
+    const result = session(ordinary).call("propose_assistant_settings", creation);
+    const [{ id }] = backend.pendingApprovals();
+    expect(() => backend.reviewAssistantSettings(id)).toThrow(/unavailable/);
+    backend.cancelAssistantSettings(id);
+    expect((await result).isError).toBe(true);
+  }
+  const model = PROVIDERS.codex.defaultModel;
+  await backend.updateSettings({ defaultModel: model });
+  const result = session(ordinary).call("propose_assistant_settings", creation);
+  const [{ id }] = backend.pendingApprovals();
+  const preview = backend.reviewAssistantSettings(id);
+  expect(preview).toMatchObject({ provider: "codex", model });
+  await backend.approveAssistantSettings(id, "", "New");
+  expect((await result).isError).toBeFalsy();
+  expect(store.getThread(preview.primaryId)).toMatchObject({ provider: "codex", model, permissionMode: "plan" });
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const folder = join(dir, "chosen");
+  const direct = await backend.createAssistant({ folder, permissionMode: "auto", model: PROVIDERS.claude.defaultModel,
+    profile: { name: "Direct", instructions: "" } });
+  expect(direct).toMatchObject({ provider: "claude", model: PROVIDERS.claude.defaultModel, cwd: folder, permissionMode: "auto" });
+});
+
+it("keeps existing notes out of first creation", async () => {
+  const t = await makeProject({ runner(thread, hooks) {
+    const runner = new FakeRunner(thread, hooks);
+    runner.send = () => {};
+    return runner;
+  } });
+  const { backend, store } = t;
+  onTestFinished(() => backend.shutdown());
+  const caller = await backend.createThread({ projectId: t.project.id, prompt: "Hello", workspace: "local", permissionMode: "default" });
+  await waitFor(() => t.runnerThreads.some(thread => thread.id === caller.id), "active caller");
+  const old = backend.assistantFolder();
+  mkdirSync(old);
+  writeFileSync(join(old, "notes"), "Keep");
+  const propose = () => backend.proposeAssistantSettings(caller.id, null, { action: "create", name: "First", preset: "blank" });
+  const denyLegacySetup = async () => {
+    const blocked = expect(propose()).rejects.toThrow(/not approved/);
+    const [card] = backend.pendingApprovals();
+    expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/setup unavailable/);
+    expect(() => backend.approveAssistantSettings(card.id, "", "First")).toThrow(/pending/);
+    backend.cancelAssistantSettings(card.id);
+    await blocked;
+    expect(store.getAssistantHome()).toBeUndefined();
+    expect(store.getAssistantThread()).toBeUndefined();
+    expect(readdirSync(t.dir).filter(name => name.startsWith("assistant-"))).toEqual([]);
+  };
+  store.setSetting("assistantPreferences", { revision: 1, items: ["Local only"] });
+  await denyLegacySetup();
+  store.setSetting("assistantPreferences", { revision: 2, items: [] });
+  store.setSetting("assistantDisabled", true);
+  await denyLegacySetup();
+  store.setSetting("assistantDisabled", false);
+  store.editChecklist(null, ["Existing work"], [], Date.now());
+  await denyLegacySetup();
+  store.editChecklist(null, [], [store.listChecklist(null)[0].id], Date.now());
+  const updates = backend.getSettings().assistantUpdates;
+  store.setSetting("assistantUpdates", { ...updates, enabled: true, projects: { [t.project.id]: {} } });
+  await denyLegacySetup();
+  store.setSetting("assistantUpdates", updates);
+  const pending = propose();
+  const [{ id }] = backend.pendingApprovals();
+  const preview = backend.reviewAssistantSettings(id);
+  if (preview.action !== "create") throw new Error("Expected creation");
+  expect(preview).toMatchObject({ first: true, draft: "" });
+  expect(preview.folder).not.toBe(old);
+  const saving = backend.approveAssistantSettings(id, "", "First");
+  await saving;
+  await pending;
+  expect(store.getAssistantHome()?.id).toBe(preview.home);
+  expect(store.getAssistantThread()?.id).toBe(preview.primaryId);
+  expect(readdirSync(old)).toEqual(["notes"]);
+  expect(readdirSync(preview.folder).sort()).toEqual([".git", "AGENTS.md", "CLAUDE.md"]);
+});
+
+it("invalidates even transient defaults, caller changes, cancellation and folder collisions during preparation", async () => {
+  const { backend, store, ordinary, session, dir } = await fixture();
+  for (const race of ["defaults", "permission", "cancel", "folder", "parent", "database", "user data", "concurrent"]) {
+    const parent = join(dir, race);
+    mkdirSync(parent);
+    await backend.updateSettings({ worktreesDir: join(parent, "worktrees") });
+    const result = session(ordinary).call("propose_assistant_settings", creation);
+    const [{ id }] = backend.pendingApprovals();
+    const preview = backend.reviewAssistantSettings(id);
+    if (preview.action !== "create") throw new Error("Expected creation");
+    const { folder, home, primaryId } = preview;
+    const saving = backend.approveAssistantSettings(id, "", "Edited");
+    if (race === "defaults") {
+      const effort = backend.getSettings().defaultEffort;
+      store.setSetting("defaultEffort", "high");
+      store.setSetting("defaultEffort", effort);
+    } else if (race === "permission") {
+      store.updateThread(ordinary, { permissionMode: "plan" });
+      store.updateThread(ordinary, { permissionMode: "default" });
+    } else if (race === "cancel") backend.cancelAssistantSettings(id);
+    else if (race === "folder") {
+      mkdirSync(folder);
+      writeFileSync(join(folder, "notes"), "Keep");
+    } else if (race === "parent") {
+      renameSync(parent, parent + "-old");
+      mkdirSync(parent);
+    } else if (race === "concurrent") {
+      const other = backend.assistantFolder();
+      mkdirSync(join(other, ".git"), { recursive: true });
+      await backend.createAssistant({ folder: other, profile: { name: "Other", instructions: "" } });
+    } else {
+      vi.spyOn(store, "insertThread").mockImplementationOnce(() => {
+        if (race === "user data") writeFileSync(join(folder, "notes"), "Keep");
+        throw new Error("DB failure");
+      });
+    }
+    await expect(saving).rejects.toThrow();
+    if (race !== "cancel") backend.cancelAssistantSettings(id);
+    expect((await result).isError).toBe(true);
+    expect(store.getAssistantHome(home)).toBeUndefined();
+    expect(store.getThread(primaryId)).toBeUndefined();
+    if (race === "folder" || race === "user data") {
+      expect(readdirSync(folder)).toEqual(["notes"]);
+      expect(readFileSync(join(folder, "notes"), "utf8")).toBe("Keep");
+    } else expect(existsSync(folder), race).toBe(false);
+  }
+});
+
 // Exercise provider dispatch and cached/direct calls separately. Every outcome has an
 // independent expectation so a symmetric bypass or denial also fails.
 for (const path of ["server", "direct"] as const) {
@@ -244,6 +379,85 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.getAssistantPreferences(t.home).items).toEqual([]);
   });
 
+  it.each(["ordinary", "assistant"] as const)(`${path} creates only a fresh, reviewed Plan assistant for %s`, async role => {
+    const t = await fixture();
+    const { backend, store } = t;
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions", defaultEffort: "high" });
+    const updates = { ...backend.getSettings().assistantUpdates, enabled: true, assistantId: t.home, projects: { [t.project.id]: {} } };
+    store.setSetting("assistantUpdates", updates);
+    const mcp = t.session(t[role]);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const propose = (args: Record<string, unknown> = creation) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    for (const change of [{ preset: "other" }, { instructions: "x".repeat(32000) }, { folder: "/tmp" },
+      { permissionMode: "auto" }, { grants: ["account"] }, { privacy: "private" }, { action: "delete", index: 0 }]) {
+      expect((await propose({ primaryId: null, change: { ...creation.change, ...change } })).isError).toBe(true);
+    }
+    expect((await propose({ ...creation, primaryId: t.assistant })).isError).toBe(true);
+    expect((await propose({ primaryId: null, change: { action: "instructions", text: "" } })).isError).toBe(true);
+    expect(backend.pendingApprovals()).toEqual([]);
+    const result = propose();
+    const [card] = backend.pendingApprovals();
+    expect(card).toMatchObject({ assistantProposal: true, input: {} });
+    expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
+    expect(() => backend.approveAssistantSettings(card.id, "", "Edited")).toThrow(/pending/);
+    const preview = backend.reviewAssistantSettings(card.id);
+    if (preview.action !== "create") throw new Error("Expected creation");
+    expect(preview).toMatchObject({ first: false, draft: ASSISTANT_INSTRUCTIONS + "\n\nExtra", effort: "high", model: backend.getSettings().defaultModel });
+    expect(existsSync(preview.folder)).toBe(false);
+    expect((await propose()).isError).toBe(true);
+    expect(() => backend.approveAssistantSettings(card.id, "", " ")).toThrow();
+    expect(() => backend.approveAssistantSettings(card.id, "x".repeat(32001), "Edited")).toThrow();
+    const saving = backend.approveAssistantSettings(card.id, "Edited instructions", "Edited");
+    expect(() => backend.approveAssistantSettings(card.id, "", "Replay")).toThrow(/pending/);
+    await saving;
+    const response = await result;
+    expect(response.isError).toBeFalsy();
+    expect(JSON.stringify(response)).not.toContain("Edited");
+    expect(() => backend.approveAssistantSettings(card.id, "", "Replay")).toThrow(/pending/);
+    const { home, primaryId, folder, provider, model } = preview;
+    expect(store.getAssistantThread(home)).toMatchObject({ id: primaryId, projectId: home, title: "Edited", cwd: folder, provider, model,
+      permissionMode: "plan", effort: "high", sessionId: null, status: "idle" });
+    expect(t.sessions.has(primaryId)).toBe(false);
+    expect(store.getAssistantHome()?.id).toBe(t.home);
+    expect(backend.getSettings().assistantUpdates).toEqual(updates);
+    expect(backend.getAssistantInstructions(home)).toBe("Edited instructions");
+    expect(backend.getAssistantBrowserProfile(home, primaryId).profile).toBe("home");
+    expect(backend.integrations.getAssistantIntegrationAccess(home, primaryId).grants).toEqual([]);
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} rechecks the %s caller for creation without a target`, async role => {
+    const { backend, store, session, ...ids } = await fixture();
+    const self = ids[role];
+    const mcp = session(self);
+    const cached = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const propose = () => path === "direct" ? mcp.call("propose_assistant_settings", creation) : cached.run(creation);
+    const read = store.getThread.bind(store);
+    for (const scope of ["inbound", { privacy: "private" }, { privacy: "incognito" }, { privacy: "unknown" }] as const) {
+      const result = propose();
+      const [{ id }] = backend.pendingApprovals();
+      const preview = backend.reviewAssistantSettings(id);
+      if (preview.action !== "create") throw new Error("Expected creation");
+      const restricted = scope === "inbound"
+        ? vi.spyOn(backend.desktops, "inbound").mockImplementation(key => key === self)
+        : vi.spyOn(store, "getThread").mockImplementation(key =>
+          key === self ? { ...read(key)!, ...scope } as Thread : read(key));
+      try {
+        expect(() => backend.reviewAssistantSettings(id)).toThrow(/unavailable/);
+        expect(() => backend.approveAssistantSettings(id, "", "New")).toThrow(/unavailable/);
+        backend.cancelAssistantSettings(id);
+        expect((await result).isError).toBe(true);
+        const denied = propose();
+        expect(backend.pendingApprovals()).toEqual([]);
+        expect((await denied).isError).toBe(true);
+        expect(store.getAssistantHome(preview.home)).toBeUndefined();
+        expect(store.getThread(preview.primaryId)).toBeUndefined();
+        expect(existsSync(preview.folder)).toBe(false);
+      } finally {
+        restricted.mockRestore();
+      }
+    }
+  });
+
   it(`${path} discloses a full preference list only to the local reviewer`, async () => {
     const t = await fixture();
     for (let i = 0; i < MAX_PREFERENCES; i++) {
@@ -279,17 +493,17 @@ for (const path of ["server", "direct"] as const) {
     backend.cancelAssistantSettings(missing.id);
     expect((await missing.result).content).toEqual([{ type: "text", text: "Assistant settings not approved." }]);
     const add = request({ action: "add", text: "Draft" });
-    expect(backend.reviewAssistantSettings(add.id).before).toBe("");
+    expect(backend.reviewAssistantSettings(add.id)).toMatchObject({ before: "" });
     backend.approveAssistantSettings(add.id, "First");
     expect((await add.result).isError).toBeFalsy();
     const stale = request(deletion);
-    expect(backend.reviewAssistantSettings(stale.id).before).toBe("First");
+    expect(backend.reviewAssistantSettings(stale.id)).toMatchObject({ before: "First" });
     backend.changeAssistantPreference(1, { action: "edit", index: 0, text: "Second" }, home);
     expect(() => backend.approveAssistantSettings(stale.id, "")).toThrow(/changed/);
     backend.cancelAssistantSettings(stale.id);
     expect((await stale.result).isError).toBe(true);
     const remove = request(deletion);
-    expect(backend.reviewAssistantSettings(remove.id).before).toBe("Second");
+    expect(backend.reviewAssistantSettings(remove.id)).toMatchObject({ before: "Second" });
     backend.approveAssistantSettings(remove.id, "");
     expect((await remove.result).isError).toBeFalsy();
     for (const abort of [true, false]) {
@@ -616,6 +830,7 @@ for (const path of ["server", "direct"] as const) {
     }
     t.store.updateThread(self, { permissionMode: "plan" });
     await suggest(/unavailable/);
+    await invoke("propose_assistant_settings", creation, /unavailable/);
     t.store.updateThread(self, { permissionMode: "default" });
     for (const scope of restrictions) {
       const restricted = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));

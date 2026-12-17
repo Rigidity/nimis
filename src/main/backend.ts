@@ -149,9 +149,9 @@ import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNt
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
-import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantSettingsPreview, type PreferenceChange } from "@shared/assistantPreferences";
+import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantSettingsPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
-import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
+import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
@@ -639,7 +639,8 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 
 interface AssistantProposal {
   review: () => AssistantSettingsPreview;
-  apply: (text: string) => void;
+  apply: (text: string, creationName?: string) => void | Promise<void>;
+  applying?: boolean;
   reviewed: boolean;
 }
 
@@ -2456,24 +2457,86 @@ export class Backend {
     return isOrdinary(caller) && !this.desktops.inbound(caller.id);
   }
 
-  private settingsTarget(self: string, primaryId: string) {
-    const caller = this.activeCaller(self, true);
-    const target = this.store.getThread(primaryId);
-    const home = target?.assistantId;
-    const available = (t: Thread) => this.localProposalCaller(t) && !t.assistantDisabled && t.settledAt === null
+  private availableForSettings(t: Thread) {
+    return this.localProposalCaller(t) && !t.assistantDisabled && t.settledAt === null
       && !this.changingPermissions.has(t.id) && !this.deleting.has(t.id) && this.managingAssistant !== t.id
       && !this.handoffs.has(t.id) && !this.resumes.has(t.id) && !this.pendingStops.has(t.id) && this.rotation?.id !== t.id
       && (!t.assistant || (!!t.assistantId && eligiblePrimary(t, t.assistantId) && this.store.getAssistantThread(t.assistantId)?.id === t.id));
-    if (!this.inTurn(self) || !available(caller) || !target || !target.assistant || !available(target)
-        || !home) throw new Error("Assistant settings unavailable.");
+  }
+
+  private settingsCaller(self: string) {
+    if (!this.availableForSettings(this.activeCaller(self, true)) || !this.inTurn(self)) throw new Error("Assistant settings unavailable.");
+  }
+
+  private settingsTarget(self: string, primaryId: string) {
+    this.settingsCaller(self);
+    const target = this.store.getThread(primaryId);
+    const home = target?.assistantId;
+    if (!target?.assistant || !this.availableForSettings(target) || !home) throw new Error("Assistant settings unavailable.");
     return { home, name: target.title };
   }
 
-  async proposeAssistantSettings(self: string, primaryId: string, change: PreferenceChange | { action: "instructions"; text: string },
+  async proposeAssistantSettings(self: string, primaryId: string | null,
+    change: PreferenceChange | { action: "instructions"; text: string } | AssistantCreation,
     signal = new AbortController().signal) {
     signal.throwIfAborted();
-    const { home, name } = this.settingsTarget(self, primaryId);
     if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Assistant settings unavailable.");
+    let proposal: AssistantProposal;
+    if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
+    else if (change.action !== "create" && typeof primaryId === "string") proposal = this.editProposal(self, primaryId, change);
+    else throw new Error("Assistant settings unavailable.");
+    const decision = await this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
+      "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, proposal);
+    if (!decision.allow) throw new Error("Assistant settings not approved.");
+    return "User saved assistant settings. Their edits may differ from the proposal.";
+  }
+
+  private creationProposal(self: string, change: AssistantCreation): AssistantProposal {
+    this.settingsCaller(self);
+    const draft = [change.preset === "coding" ? ASSISTANT_INSTRUCTIONS : "", change.instructions].filter(Boolean).join("\n\n");
+    if (draft.length > MAX_INSTRUCTIONS) throw new Error("Preset and instructions are too long.");
+    const home = randomUUID();
+    const primaryId = randomUUID();
+    const settings = this.getSettings();
+    const { provider, model } = threadModel({}, settings);
+    const effort = settings.defaultEffort;
+    const folder = projectPath(this.assistantFolder()) + "-" + home;
+    let destination: ReturnType<typeof freshHome>;
+    try { destination = freshHome(folder); }
+    catch { throw new Error("Assistant setup unavailable."); }
+    const defaultHome = this.store.getAssistantHome()?.id;
+    const first = !defaultHome;
+    const current = this.store.captureProposalScope([self], true);
+    const review = (): AssistantCreationPreview => {
+      this.settingsCaller(self);
+      const live = this.getSettings();
+      const raw = this.store.getSettings(DEFAULT_SETTINGS);
+      destination.validate();
+      if (!current() || this.store.getAssistantHome()?.id !== defaultHome
+          || live.worktreesDir !== settings.worktreesDir || live.defaultEffort !== effort || live.defaultModel !== model
+          || raw.defaultModel !== model || !Array.isArray(raw.providers) || !raw.providers.includes(provider)
+          || !EFFORT_LEVELS.some(e => e.value === effort)
+          || (first && (readPreferences(this.store).items.length || this.store.getValue("assistantDisabled")
+            || this.store.listChecklist(null).length || (!live.assistantUpdates.assistantId && updatesActive(live.assistantUpdates))))) {
+        throw new Error("Assistant setup unavailable. Cancel and review setup in Settings.");
+      }
+      this.checkAssistantFolder(folder);
+      return { action: "create", name: change.name, preset: change.preset, draft, home, primaryId,
+        folder, first, provider, model, effort };
+    };
+    const apply = (instructions: string, name?: string) => {
+      review();
+      if (!name || typeof name !== "string" || /[\r\n]/.test(name)) throw new Error("Invalid name.");
+      this.checkAssistantProfile({ name, instructions });
+      return destination.prepare(review, () =>
+        this.saveAssistant({ id: primaryId, projectId: home, title: name.trim(), cwd: folder, provider, model,
+          effort, permissionMode: "plan" }, { defaultAssistant: first }, instructions)).then(thread => { this.announceAssistant(thread, true); });
+    };
+    return { review, apply, reviewed: false };
+  }
+
+  private editProposal(self: string, primaryId: string, change: PreferenceChange | { action: "instructions"; text: string }): AssistantProposal {
+    const { home, name } = this.settingsTarget(self, primaryId);
     const { revision } = this.getAssistantPreferences(home);
     const current = this.store.captureProposalScope([self, primaryId, home]);
     // Never put saved text (or whether a preference index exists) in shared approval metadata.
@@ -2502,10 +2565,7 @@ export class Backend {
       }
       this.emit({ type: "assistant-settings-changed", threadId: primaryId });
     };
-    const decision = await this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
-      "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, { review, apply, reviewed: false });
-    if (!decision.allow) throw new Error("Assistant settings not approved.");
-    return "User saved assistant settings. Their edits may differ from the proposal.";
+    return { review, apply, reviewed: false };
   }
 
   reviewAssistantSettings(id: string) {
@@ -2521,10 +2581,14 @@ export class Backend {
     this.settleApproval(id, false, undefined, true);
   }
 
-  approveAssistantSettings(id: string, text: string) {
+  approveAssistantSettings(id: string, text: string, creationName?: string) {
     const proposal = this.approvals.get(id)?.assistantProposal;
-    if (!proposal?.reviewed) throw new Error("No reviewed proposal pending.");
-    proposal.apply(text);
+    if (!proposal?.reviewed || proposal.applying) throw new Error("No reviewed proposal pending.");
+    const saving = proposal.apply(text, creationName);
+    if (saving) {
+      proposal.applying = true;
+      return saving.then(() => this.settleApproval(id, true, undefined, true)).finally(() => { proposal.applying = false; });
+    }
     this.settleApproval(id, true, undefined, true);
   }
 
@@ -3608,14 +3672,18 @@ export class Backend {
     return defaultAssistantFolder(this.getSettings().worktreesDir);
   }
 
-  /** Legacy setup targets only the default. New profiles never adopt an existing home by position. */
-  async createAssistant(input: CreateAssistantInput): Promise<Thread> {
-    const { profile } = input;
-    if (!isOrdinary(input) || (profile && typeof profile === "object" && !isOrdinary(profile))) throw new Error("Assistant unavailable.");
+  private checkAssistantProfile(profile: CreateAssistantInput["profile"]) {
     if (profile !== undefined && (!profile || typeof profile.name !== "string" || !profile.name.trim()
         || profile.name.length > 100 || typeof profile.instructions !== "string" || profile.instructions.length > MAX_INSTRUCTIONS)) {
       throw new Error("Enter an assistant name and valid instructions.");
     }
+  }
+
+  /** Legacy setup targets only the default. New profiles never adopt an existing home by position. */
+  async createAssistant(input: CreateAssistantInput): Promise<Thread> {
+    const { profile } = input;
+    if (!isOrdinary(input) || (profile && typeof profile === "object" && !isOrdinary(profile))) throw new Error("Assistant unavailable.");
+    this.checkAssistantProfile(profile);
     const title = profile?.name.trim() ?? ASSISTANT_TITLE;
     const existing = profile ? profile.assistantId !== undefined : true;
     const project = existing ? this.store.getAssistantHome(profile?.assistantId) : undefined;
@@ -3635,33 +3703,37 @@ export class Backend {
     if (project && (this.store.getAssistantThread(project.id) || this.store.getAssistantHome(project.id)?.path !== project.path)) {
       throw new Error("The assistant is already set up.");
     }
+    const thread = this.saveAssistant({ id: randomUUID(), projectId: project?.id ?? randomUUID(), title, cwd: folder,
+      provider, model, permissionMode: input.permissionMode ?? settings.defaultPermissionMode, effort: settings.defaultEffort },
+      project ? undefined : { defaultAssistant: !additional }, profile?.instructions);
+    this.announceAssistant(thread, !project);
+    return thread;
+  }
+
+  private saveAssistant(fields: Pick<Thread, "id" | "projectId" | "title" | "cwd" | "provider" | "model" | "permissionMode" | "effort">,
+    newHome?: { defaultAssistant: boolean }, instructions?: string) {
     const now = Date.now();
-    const thread = this.store.setupAssistant({
-      id: randomUUID(),
-      projectId: project?.id ?? randomUUID(),
-      title,
+    return this.store.setupAssistant({
+      ...fields,
       // Named by the user, so naming leaves it alone.
       titleSource: "user",
       titledAtTurn: 0,
       status: "idle",
       workspace: "local",
-      cwd: folder,
       worktreePath: null,
       branch: null,
       sessionId: null,
-      provider,
-      model,
-      permissionMode: input.permissionMode ?? settings.defaultPermissionMode,
-      effort: settings.defaultEffort,
       costUsd: 0,
       error: null,
       createdAt: now,
       updatedAt: now,
       assistant: true,
-    }, project ? undefined : { defaultAssistant: !additional }, profile?.instructions);
-    if (!project) this.emit({ type: "projects-changed" });
+    }, newHome, instructions);
+  }
+
+  private announceAssistant(thread: Thread, newHome: boolean) {
+    if (newHome) this.emit({ type: "projects-changed" });
     this.emit({ type: "thread-updated", thread });
-    return thread;
   }
 
   private checkProtectedFolder(folder: string, allowProtectedChildren = false): void {
