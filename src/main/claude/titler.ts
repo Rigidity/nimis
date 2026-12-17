@@ -1,3 +1,4 @@
+import { rateLimitWindows } from "./events";
 import { tmpdir } from "node:os";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { renderTitlePrompt, type TitleContext, type TitleReply, type Titler, titleSystemPrompt } from "../titler";
@@ -8,7 +9,7 @@ export class ClaudeTitler implements Titler {
     return this.complete(titleSystemPrompt(context.maxWords), renderTitlePrompt(context), signal, utility);
   }
 
-  async complete(system: string, prompt: string, signal: AbortSignal, utility: { model: string }): Promise<TitleReply> {
+  async complete(system: string, prompt: string, signal: AbortSignal, utility: Pick<import("../titler").CompletionModel, "model" | "onUsage">): Promise<TitleReply> {
     const abortController = new AbortController();
     const abort = () => abortController.abort();
     signal.addEventListener("abort", abort, { once: true });
@@ -40,6 +41,10 @@ export class ClaudeTitler implements Titler {
         },
       });
       for await (const message of q) {
+        if (message.type === "rate_limit_event" && utility.onUsage) {
+          const report = rateLimitWindows(message.rate_limit_info);
+          if (report) utility.onUsage({ type: "plan-usage", ...report });
+        }
         if (message.type !== "result") continue;
         if (message.subtype !== "success" || message.is_error) {
           throw new Error(`Couldn't generate a title: ${message.subtype === "success" ? message.result : message.subtype.replaceAll("_", " ")}`);

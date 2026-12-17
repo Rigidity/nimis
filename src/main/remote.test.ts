@@ -29,6 +29,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     capture: vi.fn(async () => ({ ok: true })),
+    privateThreads: vi.fn(),
     listProjects: vi.fn(() => [{ id: "p1" }]),
     previewLocalImage: vi.fn(),
     reorderProjects: vi.fn(),
@@ -160,6 +161,21 @@ describe("RemoteAccess", () => {
       env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
       await waitFor(() => stream.text().includes(marker), "ordinary update");
       expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
+      for (const action of ["list", "open", "send", "delete"]) {
+        expect((await call(env, "privateThreads", [{ action, id: thread.id }], cookie)).status).toBe(403);
+      }
+      for (const name of ["getAssistantIntegrationAccess", "setAssistantIntegrationGrants"]) {
+        expect((await call(env, name, ["hidden-home", thread.id], cookie)).status).toBe(403);
+      }
+      expect((await call(env, "getAssistantBrowserProfile", ["hidden-home", "hidden-assistant"], cookie)).status).toBe(403);
+      expect((await call(env, "setAssistantBrowserProfile", ["hidden-home", "hidden-assistant", 0, "alternate"], cookie)).status).toBe(403);
+      expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
+      expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();
+      expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
+      expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
+      expect((await call(env, "inspectReplyMemory", ["hidden-home", thread.id, 1], cookie)).status).toBe(403);
+      expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
+      expect(env.calls.privateThreads).not.toHaveBeenCalled();
       expect((await call(env, "sendMessage", [thread.id, "hello"], cookie)).ok).toBe(false);
       expect((await call(env, "readAttachment", [thread.id, "file"], cookie)).ok).toBe(false);
       expect((await call(env, "sendQueuedMessage", ["queued"], cookie)).ok).toBe(false);
@@ -308,13 +324,13 @@ describe("RemoteAccess", () => {
     expect(env.remote.state().devices).toEqual([]);
   });
 
-  it("denies paired access to integration settings, role approval and browser placement", async () => {
+  it("denies paired access to all local-only operations", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
     const localOnly = [
       "inspectReplyMemory", "getAssistantBrowserProfile", "setAssistantBrowserProfile",
-      "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole",
+      "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "privateThreads", "placeBrowser", "approveWorkerRole",
     ];
     for (const name of [...localOnly, "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
@@ -323,6 +339,7 @@ describe("RemoteAccess", () => {
     expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
     expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
+    expect(env.calls.privateThreads).not.toHaveBeenCalled();
     expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
     expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
