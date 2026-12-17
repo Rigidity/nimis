@@ -1,5 +1,3 @@
-import { FakeBrowserHost } from "../sandbox/fakeBrowser";
-import { nimisMcp } from "./mcp";
 import { realpathSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
@@ -289,23 +287,4 @@ describe("forking a thread", { timeout: 60_000 }, () => {
     expect(setupLines(second, fork.id)).toContain(`Removed the unfinished branch ${branch}.`);
     expect(sh(second.thread(fork.id)!.worktreePath!, "rev-parse", "HEAD")).toBe(after);
   });
-});
-
-it.each(["claude", "codex"] as const)("keeps Nimis lookups only on a %s fork, including cached MCP calls", async provider => {
-  const t = await makeProject({ backend: { browser: new FakeBrowserHost(() => {}) } });
-  const role = t.backend.createTemplate({ kind: "role", projectId: null, name: "Read", text: "Compare",
-    workspace: null, model: null, permissionMode: null, effort: null, nimisLookupOnly: true });
-  const projectId = t.project.id;
-  await t.backend.updateSettings({ providers: ["claude", "codex"] });
-  const parent = await t.backend.createThread({ provider, projectId, prompt: "first", workspace: "worktree", workerRole: role, fromUser: true });
-  await waitFor(() => t.statusOf(parent.id) === "idle", "worker");
-  const [point] = await recordedPoints(t, parent.id);
-  const fork = await t.backend.createThread({ projectId, prompt: "continue", workspace: "worktree", fork: { threadId: parent.id, seq: point.seq } });
-  await waitFor(() => t.statusOf(fork.id) === "idle", "fork");
-  expect(t.thread(fork.id)).toMatchObject({ provider, nimisLookupOnly: true });
-  expect(t.runners.at(-1)!["hooks"].browser).toBeUndefined();
-  const result = await nimisMcp(t.backend, fork.id).call("send_message", { threadId: parent.id, text: "more" });
-  expect(result.isError).toBe(true);
-  expect(result.content[0].text).toMatch(/lookups only/);
-  t.backend.shutdown();
 });

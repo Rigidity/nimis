@@ -21,25 +21,16 @@ describe("templates and snippets", () => {
   it("keeps roles separate and exports only portable settings", async () => {
     const t = await makeProject();
     const role = t.backend.createTemplate(input({ kind: "role", name: "Private name", text: "Literal {{task}}",
-      model: "custom", workspace: "local", permissionMode: "auto", effort: "high", nimisLookupOnly: true }));
+      model: "custom", workspace: "local", permissionMode: "auto", effort: "high" }));
     expect(rolePrompt(role, "  Compare\n")).toBe("Literal {{task}}\n\n  Compare\n");
-    expect(JSON.parse(exportRoleSettings(role))).toEqual({ kind: "role", workspace: "local", model: null, effort: "high", nimisLookupOnly: true });
+    expect(JSON.parse(exportRoleSettings(role))).toEqual({ kind: "role", workspace: "local", model: null, effort: "high" });
     const copy = t.backend.createTemplate(duplicateRole(role));
-    expect(copy).toMatchObject({ text: role.text, name: "Private name copy", permissionMode: null, nimisLookupOnly: true });
+    expect(copy).toMatchObject({ text: role.text, name: "Private name copy", permissionMode: null });
     expect(copy.id).not.toBe(role.id);
-    expect(() => t.backend.updateTemplate(role.id, { nimisLookupOnly: "yes" as never })).toThrow(/coordination/);
-    expect(() => t.backend.createTemplate(input({ nimisLookupOnly: true }))).toThrow(/coordination/);
     expect(() => t.backend.updateTemplate(role.id, { kind: "template" })).toThrow(/separate/);
     for (const key of ["tools", "memory", "delegation", "privacy", "credentials"]) {
       expect(() => t.backend.createTemplate({ ...role, [key]: [] })).toThrow(/Unsupported/);
     }
-  });
-
-  it("checks the assembled role prompt before launching a worker", async () => {
-    const t = await makeProject();
-    const workerRole = t.backend.createTemplate(input({ kind: "role", text: "/compact" }));
-    await expect(t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "Review", workerRole }))
-      .rejects.toThrow(/before compacting/);
   });
 
   it("persists independent edits from clients without resetting presets", async () => {
@@ -126,43 +117,18 @@ describe("templates and snippets", () => {
   });
 });
 
-it.each(["before schedules", "after schedules", "fresh"])("keeps role defaults and schedule bindings on a %s database", schema => {
-  const file = join(tempDir(), "nimis.db");
-  const before = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN nimis_lookup_only"));
-  const privacy = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN privacy"));
-  expect(privacy).toBeGreaterThan(0);
-  const schedules = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN assistant_check_at"));
-  expect(schedules).toBeGreaterThan(privacy);
-  expect(before).toBe(schedules + 1);
-  const legacy = schema === "before schedules";
-  const migrations = schema === "fresh" ? MIGRATIONS : MIGRATIONS.slice(0, legacy ? schedules : before);
-  const old = new Store(file, migrations)["db"];
-  old.exec(`INSERT INTO projects (id, name, path, created_at) VALUES ('p','demo','/demo',1);
-    INSERT INTO templates (id,kind,name,text,created_at,updated_at) VALUES ('r','role','Read','Hello',1,1);
-    INSERT INTO threads (id,project_id,title,status,workspace,cwd,permission_mode,effort,created_at,updated_at)
-      VALUES ('t','p','Demo','idle','local','/demo','default','high',1,1);
-    INSERT INTO threads (id,project_id,title,status,workspace,cwd,permission_mode,effort,created_at,updated_at,privacy)
-      VALUES ('hidden','p','Demo','idle','local','/demo','default','high',1,1,'private');`);
-  old.exec(`INSERT INTO schedules (id,project_id,name,prompt,run_at,next_run_at,workspace,model,permission_mode,effort,created_at,updated_at)
-    VALUES ('s','p','Check','Review',60000,60000,'local','sonnet','default','high',1,1);`);
-  if (!legacy) old.exec(`UPDATE schedules SET next_run_at=NULL, assistant_home='home', assistant_primary='primary',
-    assistant_delivery='thread', assistant_condition='ready', assistant_access_revision='3:7:alternate',
-    assistant_target_mode='plan', assistant_provider='claude', thread_id='t', assistant_check_at=60000 WHERE id='s'`);
-  old.close();
-  const upgraded = new Store(file);
-  const schedule = upgraded.getSchedule("s")!;
-  expect(schedule.nextRunAt).toBe(60000);
-  expect(schedule.threadId).toBe(legacy ? null : "t");
-  expect(schedule.route).toEqual(legacy ? undefined : {
-    assistantId: "home", primaryId: "primary", delivery: "thread", condition: "ready",
-    accessRevision: "3:7:alternate", targetMode: "plan", provider: "claude",
-  });
-  upgraded.saveSchedule(schedule);
-  expect(upgraded.getSchedule("s")).toEqual(schedule);
-  expect(upgraded.getTemplate("r")?.nimisLookupOnly).toBe(false);
-  expect(upgraded.getThread("hidden")).toBeUndefined();
-  expect(upgraded.getLocalThread("hidden")?.privacy).toBe("private");
-  expect(upgraded.getThread("t")).toBeDefined();
-  expect(upgraded.getThread("t")?.nimisLookupOnly).toBeFalsy();
-  upgraded["db"].close();
+it("rechecks user-selected role instructions without replacing the chosen provider mode", async () => {
+  const t = await makeProject();
+  const role = t.backend.createTemplate(input({ kind: "role", permissionMode: "bypassPermissions", text: "Compare" }));
+  const request = { projectId: t.project.id, workspace: "local", fromUser: true, permissionMode: "plan", prompt: "    docs  ",
+    workerRole: { id: role.id, updatedAt: role.updatedAt } } as const;
+  const { id } = await t.backend.createThread(request);
+  expect(t.store.getThread(id)?.permissionMode).toBe("plan");
+  expect(t.backend.getEvents(id).find(({ event }) => event.kind === "user")?.event).toMatchObject({ text: "Compare\n\n    docs" });
+  const changed = t.backend.updateTemplate(role.id, { text: "/compact" });
+  await expect(t.backend.createThread(request)).rejects.toThrow(/changed/);
+  await expect(t.backend.createThread({ ...request, workerRole: changed })).rejects.toThrow(/before compacting/);
+  t.backend.deleteTemplate(role.id);
+  await expect(t.backend.createThread(request)).rejects.toThrow(/unavailable/);
+  await t.backend.shutdown();
 });

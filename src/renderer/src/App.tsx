@@ -135,7 +135,7 @@ import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
-import { insertAt, presetPatch, type ComposerChoices, rolePrompt, workerAccess, type PromptTemplate, templatesFor } from "@shared/templates";
+import { insertAt, presetPatch, type ComposerChoices, rolePrompt, ROLE_ACCESS, type PromptTemplate, templatesFor } from "@shared/templates";
 import { RoleReviewProviders, SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
@@ -2036,7 +2036,7 @@ const ThreadView = memo(function ThreadView({
   // A phone has no room beside the chat, so there the panels always open in tabs.
   const panelState: PanelState = {
     changesOpen,
-    browserOpen: !thread.nimisLookupOnly && browser.open,
+    browserOpen: browser.open,
     agentOpen: openAgent !== null,
     changes: narrow ? "tab" : changesPlacement,
     browser: narrow ? "tab" : browserPlacement,
@@ -2053,7 +2053,6 @@ const ThreadView = memo(function ThreadView({
   const showBrowser = (open: boolean) => apply(showPanel(panelState, "browser", open));
   const openLocalNow = useRef((_url: string) => {});
   openLocalNow.current = (url) => {
-    if (thread.nimisLookupOnly) return toast.info("The embedded browser is unavailable for lookup-only workers.");
     showBrowser(true);
     void window.nimis.navigateBrowser(thread.id, { kind: "url", url }).catch(showError);
   };
@@ -2078,8 +2077,8 @@ const ThreadView = memo(function ThreadView({
   // The browser opening by itself (a page Claude opened) hides the changes beside the chat as
   // opening it would, but leaves the chat on screen and the browser free to close with its page.
   useEffect(() => {
-    if (panelState.browserOpen) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
-  }, [panelState.browserOpen]);
+    if (browser.open) apply({ changesOpen: showPanel(panelState, "browser", true).changesOpen });
+  }, [browser.open]);
   // A tab whose panel closed by itself (the page closed, even while the thread was off screen) is
   // forgotten, so it doesn't come back on screen when the panel reopens. Not before the browser's
   // state has loaded, when it only looks closed.
@@ -2258,7 +2257,6 @@ const ThreadView = memo(function ThreadView({
         {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}
         {(["changes", "browser"] as const).map((id) => {
           if (id === "changes" && thread.projectId === NO_PROJECT) return null;
-          if (id === "browser" && thread.nimisLookupOnly) return null;
           const { action } = togglePanel(panelState, id);
           return (
             <IconButton key={id} label={panelActionLabel(action, id)} onClick={() => toggle(id)} className={cn(action !== "show" && "bg-accent text-foreground")}>
@@ -2336,7 +2334,6 @@ const ThreadView = memo(function ThreadView({
             )}
             <ReadAloudBar threadId={thread.id} onOpenThread={onOpenThread} />
             <TurnSettings thread={thread} />
-            {thread.nimisLookupOnly && <p className="mb-2 text-xs text-muted-foreground">{workerAccess(true)}</p>}
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
               model={thread.model} provider={thread.provider} sessionId={thread.sessionId}
@@ -2701,7 +2698,7 @@ function NewThread({
   const restored = useMemo(() => readRoleDraft(selection), [selection]);
   const saveRole = (value: string) => {
     if (drafts.set(selectionKey, value)) toast.dismiss(selectionKey);
-    else toast.warning("Role change only kept in memory. After restarting, check the role and its limits before sending.", {
+    else toast.warning("Role change only kept in memory. After restarting, check the role and its settings before sending.", {
       id: selectionKey, duration: Infinity, closeButton: true,
     });
   };
@@ -2851,12 +2848,11 @@ function NewThread({
           </div>
           {selected ? <>
             <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{selected.text}</p>
-            <p className="mt-2 text-xs text-muted-foreground">{workerAccess(selected.nimisLookupOnly)}</p>
+            <p className="mt-2 text-xs text-muted-foreground">{ROLE_ACCESS}</p>
           </> : templatesLoaded ? <p role="alert">Select the role again or remove it before starting.</p>
             : !retryTemplates && <p role="status">Waiting for worker roles to load.</p>}
         </div>}
         {retryTemplates && <p role="alert" className="text-sm">Could not load templates and roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>}
-        {parent?.nimisLookupOnly && <p className="text-xs text-muted-foreground">{workerAccess(true)}</p>}
         {!fork && <PrivateOption entry="thread" disabled={submitting} />}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>

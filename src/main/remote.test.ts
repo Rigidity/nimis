@@ -1,5 +1,3 @@
-import { FakeBrowserHost } from "../sandbox/fakeBrowser";
-import { createHandlers } from "./api";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { createConnection } from "node:net";
@@ -8,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent, RemoteAccessState } from "@shared/types";
 import { call, events, freePort, pair } from "../test/pairedClient";
-import { makeProject, tempDir, waitFor } from "../test/helpers";
+import { tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
 import { DEVICE_COOKIE, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
@@ -18,8 +16,8 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((r) => r.stop()));
 });
 
-async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal) => Promise<string> } = {},
-  store = new Store(join(tempDir(), "nimis.db"))) {
+async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal) => Promise<string> } = {}) {
+  const store = new Store(join(tempDir(), "nimis.db"));
   let now = 1_000_000;
   const changes: RemoteAccessState[] = [];
   const serveApp = vi.fn((_req, res) => {
@@ -880,36 +878,6 @@ describe("RemoteAccess", () => {
     await expect(env.remote.update({ port: 1.5 })).rejects.toThrow();
     await expect(env.remote.update({ bind: "0.0.0.0" as never })).rejects.toThrow(/Unknown address/);
     expect(env.remote.state()).toMatchObject({ bind: "localhost", port: env.port });
-  });
-});
-
-describe("paired worker roles", () => {
-  it("applies lookup-only browser limits to paired requests", async () => {
-    const browser = new FakeBrowserHost(() => {});
-    const t = await makeProject({ backend: { browser } });
-    const env = await setup({}, t.store);
-    Object.assign(env.calls, createHandlers(t.backend, {} as never));
-    await env.enable();
-    const cookie = await paired(env);
-    const workerRole = t.backend.createTemplate({ kind: "role", projectId: null, name: "Read", text: "Compare",
-      workspace: null, model: null, permissionMode: null, effort: null, nimisLookupOnly: true });
-    const response = await call(env, "createThread", [{
-      projectId: t.project.id, prompt: "hello", workspace: "local",
-      workerRole: { id: workerRole.id, updatedAt: workerRole.updatedAt },
-    }], cookie);
-    expect(response.status).toBe(200);
-    const worker = await response.json() as { id: string };
-    expect(worker).toMatchObject({ id: expect.any(String), nimisLookupOnly: true });
-    const { id } = worker;
-    expect(t.store.getThread(id)?.nimisLookupOnly).toBe(true);
-    const open = vi.spyOn(browser, "open");
-    expect(await (await call(env, "getBrowser", [id], cookie)).json()).toBeNull();
-    expect((await call(env, "navigateBrowser", [id, { kind: "reload" }], cookie)).status).toBe(500);
-    expect((await call(env, "setBrowserViewport", [id, 390], cookie)).status).toBe(500);
-    expect((await call(env, "placeBrowser", [id, {}], cookie)).status).toBe(403);
-    expect((await call(env, "closeBrowser", [id], cookie)).status).toBe(200);
-    expect(open).not.toHaveBeenCalled();
-    t.backend.shutdown();
   });
 });
 

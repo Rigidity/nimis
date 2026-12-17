@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { requiresLookupOnly, presetPatch, applyPresets, fillTemplate, insertAt, presetSummary, type PromptTemplate, templateFields, templatesFor } from "./templates";
-
-it("allows only legacy omission and explicit false to use standard coordination", () => {
-  expect(requiresLookupOnly({})).toBe(false);
-  expect(requiresLookupOnly({ nimisLookupOnly: false })).toBe(false);
-  for (const nimisLookupOnly of [true, 0, "", null, undefined]) expect(requiresLookupOnly({ nimisLookupOnly })).toBe(true);
-});
+import { presetPatch, applyPresets, fillTemplate, insertAt, presetSummary, type PromptTemplate, templateFields, templatesFor } from "./templates";
 
 it("does not turn unspecified template settings into role overrides", () => {
   expect(presetPatch({ workspace: "local", model: null, effort: null, permissionMode: null })).toEqual({ workspace: "local" });

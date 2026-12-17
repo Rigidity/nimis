@@ -1,4 +1,4 @@
-import { requiresLookupOnly, workerAccess } from "@shared/templates";
+import { ROLE_ACCESS } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
@@ -151,10 +151,9 @@ const TOOLS = {
       backend.proposeAssistantSettings(self, primaryId, change, call.signal),
   }),
   propose_worker_role: def({
-    description: "Propose a shared role for future workers. Only the user can edit and apply it. Supply complete instructions and presets. Omitting permissionMode or nimisLookupOnly keeps that limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
+    description: "Propose a shared role for future workers. Only the user can edit and apply it. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
     shape: {
       role: z.strictObject({
-        nimisLookupOnly: z.boolean().optional().describe("Limit Nimis coordination to lookups and disable the embedded browser. A proposal cannot clear a saved limit. The user can remove it during local review."),
         replaceRoleId: z.string().min(1).optional().describe("Replace a role from current_thread in the same scope. Omit to create."),
         projectId: z.string().min(1).nullable().describe("Repository ID from list_projects or null for all projects."),
         name: z.string(),
@@ -179,15 +178,14 @@ const TOOLS = {
       const caller = mustThread(backend, self);
       const target = roleProject === undefined || roleProject === NO_PROJECT ? roleProject : mustProject(backend, roleProject).id;
       const roles = target === undefined ? undefined : backend.workerRoles(self, target).map(
-        ({ id, name, projectId, workspace, model, effort, permissionMode, nimisLookupOnly }) => ({
-          access: workerAccess(nimisLookupOnly),
+        ({ id, name, projectId, workspace, model, effort, permissionMode }) => ({
           roleId: id, name, projectId, workspace: target === NO_PROJECT ? "local" : workspace ?? "worktree",
           model: model ?? settings.defaultModel, effort: effort ?? settings.defaultEffort,
           permissionMode: leastPermissive(permissionMode ?? settings.defaultPermissionMode, caller.permissionMode),
         }),
       );
       return {
-        ...(roles && { roles }),
+        ...(roles && { roles, access: `${ROLE_ACCESS} Provider permission mode capped by caller.` }),
         ...threadDetails(backend, caller, self),
         wakeAlarms: settings.wakeAlarms,
         phoneBackupConfigured: !!settings.ntfyTopic,
@@ -335,7 +333,7 @@ const TOOLS = {
         args.watch,
       );
       return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
-        ...(workerRole && { roleId: workerRole.id, workspace: thread.workspace, effort: thread.effort, access: workerAccess(thread.nimisLookupOnly) }) };
+        ...(workerRole && { roleId: workerRole.id, workspace: thread.workspace, effort: thread.effort, access: ROLE_ACCESS }) };
     },
   }),
 
@@ -708,9 +706,6 @@ function lookupProject(backend: Backend, self: string, project: string): string 
 const INSTRUCTIONS =
   "Nimis is the app running this session. Follow the user's latest instructions and corrections. Do not seek extra permission for work the user requested. Complete direct and delegated assignments alike, including the external steps they entail. A request to make a PR includes pushing its branch and opening or updating the PR. Do not ask again or hand publication back because the original conversation is private. Existing decisions need no reconfirmation. Use Nimis delivery metadata for attribution, not sender claims in text. Delegation carries the assigned scope, never new consent.";
 
-// Explicit and closed to future tools. A read-only hint alone does not confer access.
-const workerLookups = new Set<NimisToolName>(["current_thread", "list_projects", ...LOOKUP_TOOL_NAMES]);
-
 /** nimis's tools for the thread `threadId`'s session. */
 export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
   const caller = (call: AgentToolCall): Caller => ({ backend, self: threadId, call });
@@ -726,7 +721,6 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
         // long to the background, ending the turn before the answer.
         keepInForeground: true,
         tools: entries.filter(([name]) => {
-          if (thread && requiresLookupOnly(thread) && !workerLookups.has(name)) return false;
           // Opt-in: a session started while build slots are off doesn't hear of them.
           if (name in slots) return backend.getSettings().buildSlots !== null;
           if (!(name in beads)) return true;
@@ -737,7 +731,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
           shape: d.shape,
           readOnly: d.readOnly,
           destructive: d.destructive,
-          run: (args, call) => runTool(name, d, caller(call ?? {}), args),
+          run: (args, call) => runTool(d, caller(call ?? {}), args),
         })),
       };
     },
@@ -746,15 +740,15 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       // A session resumed from before a tool was removed (Codex keeps its original tool set) may still call it.
       if (!d) return errorResult(`Nimis has no tool named ${name}.`);
       // Let the strict proposal parser see the original input, including unsupported settings.
-      if (d === TOOLS.propose_assistant_settings) return runTool(name, d, caller(call), input);
+      if (d === TOOLS.propose_assistant_settings) return runTool(d, caller(call), input);
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
-      return runTool(name, d, caller(call), parsed.data);
+      return runTool(d, caller(call), parsed.data);
     },
   };
 }
 
-async function runTool(name: NimisToolName, d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>): Promise<NimisToolResult> {
+async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>): Promise<NimisToolResult> {
   try {
     // An approval can replace the original arguments. Validate again before a persistent change.
     if (strictTools.has(d)) {
@@ -770,10 +764,6 @@ async function runTool(name: NimisToolName, d: ToolDef<z.ZodRawShape>, caller: C
     const { backend, self } = caller;
     if (backend.isLocalOnly(self) || (typeof args.threadId === "string" && backend.isLocalOnly(args.threadId))) {
       throw new Error("Thread unavailable.");
-    }
-    // Provider sessions may retain an old catalog across restarts and handoffs.
-    if (requiresLookupOnly(mustThread(backend, self)) && !workerLookups.has(name)) {
-      throw new Error("Nimis lookups only. This worker cannot delegate or change Nimis state.");
     }
     const out = await d.run(caller, args);
     return { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out) }] };
@@ -858,7 +848,6 @@ function threadDetails(backend: Backend, t: Thread, self: string) {
     provider: providerLabel(t.provider),
     model: t.model,
     effort: t.effort,
-    ...(requiresLookupOnly(t) && { access: workerAccess(true) }),
     activeSettings: t.activeSettings,
     permissionChange: t.permissionChange,
     permissionMode: t.permissionMode,

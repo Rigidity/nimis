@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { IntegrationChoice } from "@shared/assistantIntegrations";
 import { z } from "zod";
 import type { Backend } from "./backend";
-import { requiresLookupOnly, type PromptTemplate } from "@shared/templates";
+import type { PromptTemplate } from "@shared/templates";
 import type { Thread } from "@shared/types";
 import { allowsIntegration, invokeIntegration, type IntegrationPolicy, type IntegrationBinding } from "./integrationAccess";
 import { callManagedMcp } from "./managedMcp";
@@ -14,7 +14,7 @@ type Primary = Pick<Thread, "id" | "assistant" | "assistantId" | "projectId">;
 export function eligiblePrimary(thread: Primary | undefined, home: string): thread is Primary {
   return !!home && thread?.assistant === true && thread.assistantId === home && thread.projectId === home
     && isOrdinary(thread)
-    && !requiresLookupOnly(thread);
+    && (!("nimisLookupOnly" in thread) || thread.nimisLookupOnly === false);
 }
 
 export type AccountKey = Omit<IntegrationBinding, "tool" | "operation">;
@@ -28,8 +28,8 @@ export function roleIntegrationPolicy(
 ): LiveIntegrationPolicy {
   return () => {
     try {
-      const role = backend.workerRoles(callerId, projectId).find(r => r.id === id && r.updatedAt === updatedAt);
-      if (!role || requiresLookupOnly(role)) return undefined;
+      const eligible = backend.workerRoles(callerId, projectId);
+      if (!eligible.some(role => role.id === id && role.updatedAt === updatedAt)) return undefined;
       const policy = current();
       return policy && Array.isArray(policy.caller) && Array.isArray(policy.role) ? policy : undefined;
     } catch {

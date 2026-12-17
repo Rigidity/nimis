@@ -20,7 +20,7 @@ function memoryStorage(initial: Record<string, string> = {}) {
 it("restores role presets when the template arrives after the draft and respects subsequent edits", () => {
   const choices = { workspace: "local", permissionMode: "bypassPermissions", model: "custom", effort: "low" } as const;
   const role = { kind: "role", id: "r", projectId: null, name: "Read", text: "Read", workspace: null, permissionMode: "plan",
-    model: null, effort: "high", createdAt: 1, updatedAt: 2, nimisLookupOnly: true } as const;
+    model: null, effort: "high", createdAt: 1, updatedAt: 2 } as const;
   const initial = { manual: choices, overrides: {} };
   expect(draftChoices(initial, undefined)).toEqual(choices);
   expect(draftChoices(initial, role)).toEqual({ ...choices, permissionMode: "plan", effort: "high" });

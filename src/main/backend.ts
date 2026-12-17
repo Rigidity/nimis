@@ -163,7 +163,7 @@ import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
-import { requiresLookupOnly, rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
+import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type Awaitable, type BrowserHost } from "./browser";
 import type { AssistantBrowserProfile } from "@shared/assistantBrowser";
@@ -2431,12 +2431,9 @@ export class Backend {
     if (typeof input.text !== "string" || !input.text.trim()) throw new Error(`Write the ${what}'s ${what === "snippet" ? "message" : "prompt"}.`);
     const projectId = input.projectId ?? null;
     if (projectId !== null && !(typeof projectId === "string" && this.store.getProject(projectId))) throw new Error("That project no longer exists.");
-    if (input.nimisLookupOnly !== undefined && (input.kind !== "role" || typeof input.nimisLookupOnly !== "boolean")) {
-      throw new Error("Unsupported Nimis coordination setting.");
-    }
     if (input.kind === "role") {
       if (projectId && this.store.getProject(projectId)?.assistant) throw new Error("Choose a repository for the role.");
-      const allowed = ["kind", "projectId", "name", "text", "workspace", "permissionMode", "model", "effort", "nimisLookupOnly", "id", "createdAt", "updatedAt"];
+      const allowed = ["kind", "projectId", "name", "text", "workspace", "permissionMode", "model", "effort", "id", "createdAt", "updatedAt"];
       if (Object.keys(input).some(key => !allowed.includes(key))) throw new Error("Unsupported worker role setting.");
     }
     if (what === "snippet") return { kind: "snippet", projectId, name, text: input.text, workspace: null, permissionMode: null, model: null, effort: null };
@@ -2449,7 +2446,6 @@ export class Backend {
     if (model !== null && !(typeof model === "string" && model.trim())) throw new Error("Choose a model, or leave the default.");
     return {
       kind: input.kind,
-      ...(input.kind === "role" && { nimisLookupOnly: input.nimisLookupOnly ?? false }),
       projectId,
       name,
       text: input.text,
@@ -2461,8 +2457,7 @@ export class Backend {
   }
 
   private localProposalCaller(caller: Thread) {
-    return isOrdinary(caller) && !requiresLookupOnly(caller)
-      && !this.desktops.inbound(caller.id);
+    return isOrdinary(caller) && !this.desktops.inbound(caller.id);
   }
 
   private settingsTarget(self: string, primaryId: string) {
@@ -2562,11 +2557,8 @@ export class Backend {
     signal.throwIfAborted();
     const current = this.checkRoleProposal(self, input, replaceId);
     if (current && current.projectId !== input.projectId) throw new Error("Worker role unavailable.");
-    // Only the local editor can clear saved limits.
-    const draft = this.roleDraft({
-      ...input, permissionMode: input.permissionMode ?? current?.permissionMode ?? null,
-      nimisLookupOnly: current?.nimisLookupOnly || input.nimisLookupOnly,
-    });
+    // Only the local editor can explicitly clear a saved permission limit.
+    const draft = this.roleDraft({ ...input, permissionMode: input.permissionMode ?? current?.permissionMode ?? null });
     const replace = current && { id: current.id, updatedAt: current.updatedAt };
     const decision = await this.requestApproval(self, "review_worker_role", {}, randomUUID(),
       "Only the user can apply a shared worker role.", signal, undefined, null, true, { draft, replace });
@@ -2581,11 +2573,10 @@ export class Backend {
     const current = this.checkRoleProposal(request.threadId, draft, replace?.id, original);
     if (current?.updatedAt !== replace?.updatedAt) throw new Error("Role changed. Cancel and request a fresh proposal.");
     // Only patch fields shown in this editor. Keep any other restrictions on the saved role.
-    const { name, text, projectId, permissionMode, model, workspace, effort, nimisLookupOnly } = this.roleDraft({
-      ...draft, nimisLookupOnly: draft.nimisLookupOnly === undefined ? original.nimisLookupOnly : draft.nimisLookupOnly,
-      permissionMode: draft.permissionMode === undefined ? current?.permissionMode ?? null : draft.permissionMode,
+    const { name, text, projectId, permissionMode, model, workspace, effort } = this.roleDraft({
+      ...draft, permissionMode: draft.permissionMode === undefined ? current?.permissionMode ?? null : draft.permissionMode,
     });
-    const fields = { name, text, projectId, permissionMode, model, workspace, effort, nimisLookupOnly };
+    const fields = { name, text, projectId, permissionMode, model, workspace, effort };
     if (current) this.updateTemplate(current.id, fields);
     else this.createTemplate({ kind: "role", ...fields });
     this.settleApproval(id, true, undefined, true);
@@ -2877,7 +2868,6 @@ export class Backend {
     if (!isOrdinary(input) || (fromThread && this.isLocalOnly(fromThread)) ||
         (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
     if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
-    if (fromThread && requiresLookupOnly(this.mustThread(fromThread))) throw new Error("Nimis lookups only. Delegation is disabled.");
     if (input.workerRole !== undefined && (!input.workerRole || input.fork)) throw new Error("Choose a role for a fresh worker.");
     const assignment = input.prompt.trim();
     if (!assignment) throw new Error("A thread needs a first message.");
@@ -2905,22 +2895,16 @@ export class Backend {
     // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
     // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
     recheckSchedule?.();
-    const permissionMode = input.permissionMode ?? settings.defaultPermissionMode;
     let prompt = assignment;
-    let nimisLookupOnly = fork ? requiresLookupOnly(this.mustThread(fork.origin.threadId)) : false;
     if (input.workerRole) {
       const role = input.workerRole;
       const available = fromThread ? this.workerRoles(fromThread, project.id) : templatesFor(this.store.listTemplates(), "role", project.id);
       const current = available.find(t => t.id === role.id && t.updatedAt === role.updatedAt);
       if (!current) throw new Error("Worker role changed or became unavailable during setup.");
-      if (fromThread && current.permissionMode && !permissionWithin(permissionMode, current.permissionMode)) {
-        throw new Error("Permission mode exceeds the role limit.");
-      }
-      nimisLookupOnly = requiresLookupOnly(current);
       prompt = rolePrompt(current, input.fromUser ? input.prompt.trimEnd() : assignment);
       checkCommand(prompt, provider, false, !!input.attachments?.length);
     }
-    if (fromThread && (input.permissionMode || input.workerRole) && (!permissionWithin(permissionMode, this.mustThread(fromThread).permissionMode)
+    if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
     if (fromThread !== undefined && ((!recheckSchedule && !this.runners.has(fromThread)) || this.deleting.has(fromThread))) {
       throw new Error("The thread that asked for this one has stopped.");
@@ -2960,11 +2944,10 @@ export class Backend {
       sessionId: null,
       provider,
       model,
-      permissionMode,
+      permissionMode: input.permissionMode ?? settings.defaultPermissionMode,
       effort: input.effort ?? settings.defaultEffort,
       costUsd: 0,
       error: null,
-      nimisLookupOnly,
       forkedFrom: fork?.origin ?? null,
       createdAt: now,
       updatedAt: now,
@@ -4827,7 +4810,7 @@ export class Backend {
         : currentThread;
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
-      const access = this.options.browser && this.browserAccess(thread);
+      const access = this.options.browser && browserAccess(this.store, thread);
       const hooks: RunnerHooks = {
         onEvent: (event) => {
           if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
@@ -4853,7 +4836,7 @@ export class Backend {
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
         browser: this.options.browser && access && browserTools(threadId, access.partition, this.options.browser, () => {
           if (this.runners.get(threadId) !== created) return;
-          const current = this.browserAccess(this.store.getThread(threadId));
+          const current = this.browserAccess(threadId);
           return current?.revision === access.revision ? current.partition : undefined;
         }),
         track: (child) => this.processes.track(child, threadId, thread.provider),
@@ -7332,14 +7315,13 @@ export class Backend {
     return next;
   }
 
-  private browserAccess(thread: Thread | undefined) {
-    const access = thread && browserAccess(this.store, thread);
-    if (thread && requiresLookupOnly(thread)) this.closeBrowserQuietly(thread.id);
-    return access;
+  private browserAccess(threadId: string) {
+    const thread = this.store.getThread(threadId);
+    return thread && browserAccess(this.store, thread);
   }
 
   getBrowser(threadId: string): Awaitable<BrowserState | null> {
-    const access = this.browserAccess(this.store.getThread(threadId));
+    const access = this.browserAccess(threadId);
     return access && this.options.browser ? this.options.browser.state(threadId, access.partition) : null;
   }
 
@@ -7347,11 +7329,11 @@ export class Backend {
   async navigateBrowser(threadId: string, navigation: BrowserNavigation): Promise<void> {
     const thread = this.mustThread(threadId);
     const browser = this.mustBrowser();
-    const access = this.browserAccess(thread);
+    const access = browserAccess(this.store, thread);
     if (!access) throw new Error("The embedded browser is off or unavailable.");
     const { partition, revision } = access;
     await browser.open(threadId, partition);
-    const current = this.browserAccess(this.store.getThread(threadId));
+    const current = this.browserAccess(threadId);
     if (current?.partition !== partition || current.revision !== revision) throw new Error("The browser profile changed.");
     // The user watches it load in the panel, so don't wait for it.
     await browser.navigate(threadId, navigation, 0, partition);
@@ -7362,14 +7344,14 @@ export class Backend {
   }
 
   placeBrowser(threadId: string, rect: BrowserRect | null): Awaitable<void> {
-    const access = rect && this.browserAccess(this.store.getThread(threadId));
+    const access = rect && this.browserAccess(threadId);
     return this.options.browser?.place(threadId, access ? rect : null, access?.partition);
   }
 
   setBrowserViewport(threadId: string, viewport: BrowserViewport): Awaitable<void> {
     const thread = this.mustThread(threadId);
     if (!isBrowserViewport(viewport)) throw new Error(`A viewport is "desktop", "fit" or a width from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}, not ${JSON.stringify(viewport)}.`);
-    const access = this.browserAccess(thread);
+    const access = browserAccess(this.store, thread);
     if (!access) throw new Error("The embedded browser is off or unavailable.");
     return this.mustBrowser().setViewport(threadId, viewport, access.partition);
   }

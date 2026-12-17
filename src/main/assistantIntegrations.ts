@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AssistantIntegrationAccess, CalendarConnection, IntegrationChoice } from "@shared/assistantIntegrations";
-import { requiresLookupOnly, type PromptTemplate } from "@shared/templates";
+import type { PromptTemplate } from "@shared/templates";
 import { NO_PROJECT, PERMISSION_MODES, type Thread } from "@shared/types";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -162,7 +162,7 @@ export class AssistantIntegrations {
       if (!role) return "inherit";
       const current = this.backend.workerRoles(id, projectId).find(r => r.id === role.id && r.updatedAt === role.updatedAt);
       if (!current || (current.permissionMode !== null && !knownMode(current.permissionMode))) throw new Error(unavailable);
-      if (requiresLookupOnly(current)) return "lookup";
+      if ("nimisLookupOnly" in current && current.nimisLookupOnly !== false) return "lookup";
       return current.permissionMode === "plan" ? "plan" : "inherit";
     };
     const limit = roleLimit();

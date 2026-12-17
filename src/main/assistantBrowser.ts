@@ -1,4 +1,3 @@
-import { requiresLookupOnly } from "@shared/templates";
 import { z } from "zod";
 import { ASSISTANT_BROWSER_PROFILES, type AssistantBrowserProfile, type AssistantBrowserSettings } from "@shared/assistantBrowser";
 import { isOrdinary } from "@shared/privacy";
@@ -11,7 +10,7 @@ const saved = z.strictObject({ revision: z.int().positive(), profile: profiles }
 const key = (id: string) => `assistantBrowser:${id}`;
 
 function permitsBrowser(thread: Thread) {
-  return isOrdinary(thread) && !requiresLookupOnly(thread);
+  return isOrdinary(thread) && (!("nimisLookupOnly" in thread) || thread.nimisLookupOnly === false);
 }
 
 export function readAssistantBrowser(store: Store, assistantId: string, primaryId: string): AssistantBrowserSettings {

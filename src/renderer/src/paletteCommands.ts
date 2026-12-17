@@ -254,7 +254,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
     { id: "effort", label: "Change reasoning effort…", icon: Brain, hint: effortLabel(t.effort), page: "effort" },
     { id: "model", label: "Change model…", icon: Cpu, hint: t.model ? modelLabel(t.model, codexModels) : undefined, page: "model" },
   );
-  if (view && !t.nimisLookupOnly) {
+  if (view) {
     items.push({
       id: "browser",
       label: panelActionLabel(view.browserAction, "browser"),

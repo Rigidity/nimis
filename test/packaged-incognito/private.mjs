@@ -39,7 +39,7 @@ export async function checkPrivate(main, until, restart) {
     };
     const permission = `document.querySelector('[aria-label="Permission mode"]')`;
     const role = { kind: "role", name: "Fixture reader", text: "Compare", projectId: null, workspace: "local",
-      permissionMode: "bypassPermissions", model: null, effort: null, nimisLookupOnly: true };
+      permissionMode: "bypassPermissions", model: null, effort: null };
     await main("window.nimis.createTemplate(" + JSON.stringify(role) + ")");
     await newThread();
     const draft = "main textarea[placeholder='Describe the task…']";
@@ -49,8 +49,8 @@ export async function checkPrivate(main, until, restart) {
     await wait(`${permission}?.textContent.includes("Bypass permissions")`);
     await enterKey(permission);
     await enterKey(`Array.from(document.querySelectorAll('[role=option]')).find(item => item.textContent.startsWith("Plan"))`);
-    const restricted = `${permission}?.textContent.startsWith("Plan") && document.querySelector("main").innerText.includes("Nimis lookups only")`;
-    await wait(restricted);
+    const restoredPlan = `${permission}?.textContent.startsWith("Plan") && document.querySelector("main").innerText.includes("Role · Fixture reader")`;
+    await wait(restoredPlan);
     await click('[aria-label="New private thread"]');
     await wait('!!document.getElementById("private-text")');
     assert(!await main('!!document.getElementById("private-assistant-name")'));
@@ -64,7 +64,7 @@ export async function checkPrivate(main, until, restart) {
     await click('[aria-label="Settings"]');
     await wait(`!document.querySelector("${draft}")`);
     await newThread();
-    await wait(restricted);
+    await wait(restoredPlan);
     assert.equal(await main(`document.querySelector("${draft}").value`), "ordinary draft");
     await click('[aria-label="Settings"]');
     await button("Assistant", 'nav[aria-label="Settings sections"]');

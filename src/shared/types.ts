@@ -264,8 +264,6 @@ export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
   privacy?: "ordinary" | "private" | "incognito";
-  /** Fixed at creation, including on forks. Limits Nimis coordination and disables the embedded browser. */
-  nimisLookupOnly?: boolean;
   /** Settings sent to the running Codex turn, including acknowledged live changes. Never persisted. */
   activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;
   /** A live Claude mode request awaiting acknowledgement. Never persisted. */
@@ -1095,7 +1093,7 @@ export function projectSources(updates: AssistantUpdates, projectId: string): Up
 }
 
 export interface CreateThreadInput {
-  /** Resolve again at launch so a changed or deleted role cannot silently lose its limits. */
+  /** Resolve the selected instructions again at launch and reject stale revisions. */
   workerRole?: Pick<PromptTemplate, "id" | "updatedAt">;
   projectId: string;
   prompt: string;

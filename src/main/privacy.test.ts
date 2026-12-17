@@ -30,9 +30,6 @@ describe("local-only conversations", () => {
     store.moveThreadToTop(hidden.id);
     store.moveThreadToTop(first.id);
     expect(store.getThread(first.id)?.position).toBe(second.position - 1);
-    store.moveThreadToTop(hidden.id);
-    const worker = store.insertThread({ ...row, id: "lookup", nimisLookupOnly: true });
-    expect(store.getThread(worker.id)).toMatchObject({ position: second.position - 2, nimisLookupOnly: true });
     store["db"].close();
   });
 
@@ -129,31 +126,6 @@ describe("local-only conversations", () => {
     expect(next.getAssistantThread()).toBeUndefined();
     expect(next.getAssistantHome()?.id).toBe("main");
     next["db"].close();
-  });
-
-  it("checks privacy before lookup limits for both role dispatch paths after restart", async () => {
-    const t = await makeProject();
-    const projectId = t.project.id;
-    const hidden = t.store.insertThread({ ...row, projectId, privacy: "private", nimisLookupOnly: true });
-    const role = t.backend.createTemplate({ kind: "role", name: secret, text: secret, projectId,
-      workspace: null, permissionMode: null, model: null, effort: null, nimisLookupOnly: true });
-    await t.backend.shutdown();
-    const { backend, store } = await makeBackend(t.dir);
-    expect(store.getLocalThread(hidden.id)).toMatchObject({ privacy: "private", nimisLookupOnly: true });
-    expect(backend.getThread(hidden.id)).toBeUndefined();
-    const tools = nimisMcp(backend, hidden.id);
-    for (const [name, args] of [
-      ["current_thread", { roleProject: projectId }],
-      ["create_thread", { project: projectId, roleId: role.id, prompt: secret, watch: [] }],
-    ] as const) {
-      const cached = tools.server().tools.find(tool => tool.name === name)!;
-      for (const result of [await tools.call(name, args), await cached.run(args)]) {
-        expect(result.isError).toBe(true);
-        expect(result.content).toEqual([{ type: "text", text: "Thread unavailable." }]);
-      }
-    }
-    expect(backend.listThreads()).toHaveLength(0);
-    await backend.shutdown();
   });
 
   it("keeps voice, role dispatch and memory on ordinary homes without rerouting hidden or stale destinations", async () => {

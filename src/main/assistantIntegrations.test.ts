@@ -117,14 +117,6 @@ it("caps plan roles, denies managed tools for lookup-only roles and rechecks the
   const worker = service.prepareWorker(caller, project.id, role);
   expect(worker.dispatch().effective).toEqual([eventsChoice]);
   const [cached] = worker.tools(account);
-  const saved = backend.createTemplate({ ...role, name: "Lookup", nimisLookupOnly: true });
-  const persisted = service.prepareWorker(caller, project.id, saved);
-  expect(persisted.preview()).toMatchObject({ lookupOnly: true, effective: [] });
-  expect(persisted.dispatch()).toEqual({ lookupOnly: true, effective: [] });
-  expect(persisted.tools(account)).toEqual([]);
-  backend.updateTemplate(saved.id, { nimisLookupOnly: false });
-  expect(persisted.dispatch).toThrow();
-  expect(() => service.prepareWorker(caller, project.id, saved)).toThrow();
   const roles = vi.spyOn(backend, "workerRoles");
   const lookup = { ...role, nimisLookupOnly: true };
   roles.mockReturnValue([lookup]);

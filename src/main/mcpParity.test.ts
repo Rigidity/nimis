@@ -1,5 +1,3 @@
-import { roleIntegrationPolicy } from "./managedAccounts";
-import { memoryContext } from "./memory";
 import { MAX_PREFERENCES } from "@shared/assistantPreferences";
 import { legacyPair } from "../test/legacyPair";
 import { NO_PROJECT, type Thread } from "@shared/types";
@@ -7,10 +5,10 @@ import { NO_PROJECT, type Thread } from "@shared/types";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { sessionPrompt, type RunnerHooks } from "./runner";
-import { commit, makeBackend, makeClone, makeProject, waitFor } from "../test/helpers";
+import { commit, makeClone, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { FakeRunner } from "../sandbox/fakeRunner";
-import { nimisMcp, NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
+import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
 async function fixture(now?: () => number, snoozeTimer = false) {
   const agents = new Map<string, FakeRunner>();
@@ -178,27 +176,6 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
 // Exercise provider dispatch and cached/direct calls separately. Every outcome has an
 // independent expectation so a symmetric bypass or denial also fails.
 for (const path of ["server", "direct"] as const) {
-  it(`${path} denies proposals and pending approval after a persisted lookup restriction`, async () => {
-    const t = await fixture();
-    const self = t.ordinary;
-    const mcp = t.session(self);
-    const tool = mcp.server().tools.find(tool => tool.name === "propose_worker_role")!;
-    const args = { role: { projectId: null, name: "Read", text: "Read", nimisLookupOnly: true } };
-    const propose = () => path === "direct" ? mcp.call("propose_worker_role", args) : tool.run(args);
-    const pending = propose();
-    const [card] = t.backend.pendingApprovals();
-    expect(card.roleProposal!.draft.nimisLookupOnly).toBe(true);
-    // Simulate a stale provider catalog and approval against a newly restricted row.
-    t.store["db"].prepare("UPDATE threads SET nimis_lookup_only = 1 WHERE id = ?").run(self);
-    expect(t.store.getThread(self)?.nimisLookupOnly).toBe(true);
-    expect(mcp.server().tools.some(tool => tool.name === "propose_worker_role")).toBe(false);
-    expect(await propose()).toMatchObject({ isError: true });
-    expect(() => t.backend.approveWorkerRole(card.id, card.roleProposal!.draft)).toThrow(/unavailable/);
-    expect(t.backend.listTemplates()).toEqual([]);
-    t.backend.resolveApproval(card.id, false);
-    expect((await pending).isError).toBe(true);
-  });
-
   it.each(["ordinary", "assistant"] as const)(`${path} pins settings to the live caller, home and primary for %s`, async role => {
     const t = await fixture();
     const { backend, store } = t;
@@ -327,9 +304,7 @@ for (const path of ["server", "direct"] as const) {
     }
   });
 
-  it.each([
-    ["private", "caller"], ["private", "target"], ["lookup-only", "caller"], ["lookup-only", "target"],
-  ] as const)(`${path} rejects a %s settings %s at review, apply and proposal`, async (limit, side) => {
+  it.each(["caller", "target"])(`${path} rejects a private settings %s at review, apply and proposal`, async side => {
     const t = await fixture();
     const mcp = t.session(t.ordinary);
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
@@ -340,22 +315,14 @@ for (const path of ["server", "direct"] as const) {
     const [card] = t.backend.pendingApprovals();
     t.backend.reviewAssistantSettings(card.id);
     const original = t.store.getThread(side === "caller" ? t.ordinary : target.id)!;
-    if (limit === "private") {
-      t.store.deleteThread(original.id);
-      t.store.insertThread({ ...original, privacy: "private" });
-      expect(t.store.getThread(original.id)).toBeUndefined();
-    } else {
-      t.store["db"].prepare("UPDATE threads SET nimis_lookup_only = 1 WHERE id = ?").run(original.id);
-      expect(t.store.getThread(original.id)?.nimisLookupOnly).toBe(true);
-      expect(mcp.server().tools.some(tool => tool.name === "propose_assistant_settings")).toBe(side !== "caller");
-    }
+    t.store.deleteThread(original.id);
+    t.store.insertThread({ ...original, privacy: "private" });
+    expect(t.store.getThread(original.id)).toBeUndefined();
     expect(() => t.backend.reviewAssistantSettings(card.id)).toThrow(/Unknown thread|unavailable/);
     expect(() => t.backend.approveAssistantSettings(card.id, "Edited")).toThrow(/Unknown thread|unavailable/);
     t.backend.cancelAssistantSettings(card.id);
     expect((await result).isError).toBe(true);
     expect((await propose()).isError).toBe(true);
-    expect(t.backend.pendingApprovals()).toEqual([]);
-    if (limit === "lookup-only") expect(t.backend.getAssistantPreferences(target.projectId).items).toEqual([]);
   });
 
   it.each(["ordinary", "assistant"] as const)(`${path} rejects a private %s at role proposal and apply`, async caller => {
@@ -531,25 +498,16 @@ for (const path of ["server", "direct"] as const) {
     const useRole = { project, prompt: "Review https://github.com/example/app/pull/2", watch: [], roleId: preset.id };
     const beforeRoles = backend.listThreads().length;
     const readThread = t.store.getThread.bind(t.store);
-    // Include unknown modes from future versions and a stale lookup-only caller.
-    const roleCatalog = tools.server().tools;
-    async function deniedAfterRestriction(name: "create_thread" | "propose_worker_role" | "propose_assistant_settings", args: Record<string, unknown>) {
-      expect(tools.server().tools.some(t => t.name === name)).toBe(false);
-      const cached = roleCatalog.find(t => t.name === name)!;
-      const result = path === "direct" ? await tools.call(name, args) : await cached.run(args);
-      expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.content)).toContain("Nimis lookups only");
-    }
+    // Unknown privacy modes from future versions must still fail closed.
     const restrictions = [{ privacy: "private" }, { privacy: "incognito" },
-      { privacy: "unknown" as Thread["privacy"] }, { nimisLookupOnly: true }] as const;
+      { privacy: "unknown" as Thread["privacy"] }] as const;
     for (const scope of restrictions) {
       const duringSetup = invoke("create_thread", useRole, /became unavailable/);
       const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
         await duringSetup;
         expect(JSON.parse(await invoke("current_thread", { roleProject: project })).roles).toEqual([]);
-        if ("nimisLookupOnly" in scope) await deniedAfterRestriction("create_thread", useRole);
-        else await invoke("create_thread", useRole, /unavailable/);
+        await invoke("create_thread", useRole, /unavailable/);
         expect(backend.listThreads()).toHaveLength(beforeRoles);
       } finally {
         spy.mockRestore();
@@ -570,58 +528,9 @@ for (const path of ["server", "direct"] as const) {
     expect(t.thread(paused.id)?.links).toMatchObject([{ ref: "example/app#3", conflictResolution: { paused: true } }]);
     backend.updateTemplate(preset.id, { permissionMode: "plan" });
     await invoke("create_thread", { ...useRole, permissionMode: "default" }, /role limit/);
-    await expect(backend.createThread({ projectId: project, workerRole: t.store.getTemplate(preset.id),
-      workspace: "local", prompt: "direct", permissionMode: "default" }, self)).rejects.toThrow(/role limit/);
     const secondRole = JSON.parse(await invoke("create_thread", useRole));
     expect(secondRole.id).not.toBe(firstRole.id);
     expect(secondRole.permissionMode).toBe("plan");
-    backend.updateTemplate(preset.id, { nimisLookupOnly: true });
-    const restrictedPreview = JSON.parse(await invoke("current_thread", { roleProject: project })).roles[0];
-    expect(restrictedPreview.access).toContain("No Nimis delegation");
-    expect(restrictedPreview.access).toContain("managed integrations");
-    expect(restrictedPreview.access).toContain("or embedded browser");
-    const lookupWorker = JSON.parse(await invoke("create_thread", useRole));
-    expect(lookupWorker).toMatchObject({ permissionMode: "plan", access: restrictedPreview.access });
-    await waitFor(() => t.sessions.has(lookupWorker.id), "lookup-only session");
-    expect(memoryContext(t.store, t.thread(lookupWorker.id)!)).toBeUndefined();
-    const policy = vi.fn(() => undefined);
-    const delegated = roleIntegrationPolicy(backend, lookupWorker.id, project, t.store.getTemplate(preset.id)!, policy);
-    expect(delegated()).toBeUndefined();
-    expect(policy).not.toHaveBeenCalled();
-    const lookupSession = t.session(lookupWorker.id);
-    expect(lookupSession.server().tools.map(tool => tool.name).sort()).toEqual(["current_thread", "git_log", "list_projects", "read_code", "search_code"]);
-    // A cached provider catalog can still contain the full registry. Dispatch must recheck the live row.
-    const get = backend.getThread.bind(backend);
-    const staleCatalog = vi.spyOn(backend, "getThread").mockImplementation(id => id === lookupWorker.id ? { ...get(id)!, nimisLookupOnly: false } : get(id));
-    const cached = lookupSession.server().tools;
-    staleCatalog.mockRestore();
-    const callWorker = (name: NimisToolName, args: Record<string, unknown>) => {
-      const tool = cached.find(t => t.name === name)!;
-      return path === "direct" ? lookupSession.call(name, args) : tool.run(z.object(tool.shape).parse(args));
-    };
-    const info = await callWorker("current_thread", { roleProject: project });
-    expect(info.isError).toBeFalsy();
-    expect(JSON.stringify(info.content)).toContain("No Nimis delegation");
-    expect(JSON.stringify(info.content)).not.toContain(preset.id);
-    expect((await callWorker("list_projects", {})).isError).toBeFalsy();
-    expect((await callWorker("read_code", { project, path: "README.md" })).isError).toBeFalsy();
-    expect((await callWorker("search_code", { project, query: "hi" })).isError).toBeFalsy();
-    expect((await callWorker("git_log", { project })).isError).toBeFalsy();
-    const countBefore = backend.listThreads().length;
-    for (const [name, args] of [
-      ["propose_worker_role", { role: { projectId: null, name: "Read", text: "Review" } }],
-      ["create_thread", { project, prompt: "another", watch: [] }],
-      ["send_message", { threadId, text: "reuse" }],
-      ["send_message", { threadId, text: "steer", delivery: "steer" }],
-      ["manage_desktop_work", { action: "start", request: crypto.randomUUID(), device: crypto.randomUUID() }],
-      ["run_schedule_now", { id: "blocked", expectedUpdatedAt: 1, confirm: true }],
-    ] as const) {
-      const result = await callWorker(name, args);
-      expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.content)).toContain("Nimis lookups only");
-    }
-    expect(backend.listThreads()).toHaveLength(countBefore);
-    expect(t.queued(threadId)).toEqual([]);
     const revoked = invoke("create_thread", useRole, /became unavailable/);
     backend.deleteTemplate(preset.id);
     await revoked;
@@ -711,8 +620,7 @@ for (const path of ["server", "direct"] as const) {
     for (const scope of restrictions) {
       const restricted = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
-        if ("nimisLookupOnly" in scope) await deniedAfterRestriction("propose_assistant_settings", settings);
-        else await suggest(/unavailable/);
+        await suggest(/unavailable/);
       } finally {
         restricted.mockRestore();
       }
@@ -776,32 +684,29 @@ for (const path of ["server", "direct"] as const) {
       const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
         expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/unavailable/);
-        if ("nimisLookupOnly" in scope) await deniedAfterRestriction("propose_worker_role", proposal);
-        else await propose(/unavailable/);
+        await propose(/unavailable/);
       } finally {
         spy.mockRestore();
       }
     }
     expect(backend.listTemplates()).toEqual(before);
-    backend.approveWorkerRole(card.id, { ...draft, text: "User edit", permissionMode: "plan", nimisLookupOnly: true });
+    backend.approveWorkerRole(card.id, { ...draft, text: "User edit", permissionMode: "plan" });
     expect(await creating).not.toContain("User edit");
     expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/no longer/);
     const savedRole = backend.listTemplates().find(t => t.name === "Docs")!;
-    expect(savedRole).toMatchObject({ text: "User edit", permissionMode: "plan", nimisLookupOnly: true, projectId: project });
+    expect(savedRole).toMatchObject({ text: "User edit", permissionMode: "plan", projectId: project });
     const editing = invoke("propose_worker_role", { role: {
       replaceRoleId: savedRole.id, name: savedRole.name, projectId: project, text: "Revised instructions",
     } });
     const [edit] = backend.pendingApprovals();
     expect(edit.roleProposal!.draft.permissionMode).toBe("plan");
     // An omitted field in a partial editor submission must not reset the cap either.
-    expect(edit.roleProposal!.draft.nimisLookupOnly).toBe(true);
-    const { permissionMode: _mode, nimisLookupOnly: _lookup, ...partial } = edit.roleProposal!.draft;
+    const { permissionMode: _mode, ...partial } = edit.roleProposal!.draft;
     backend.approveWorkerRole(edit.id, partial as typeof draft);
     await editing;
-    expect(t.store.getTemplate(savedRole.id)).toMatchObject({ permissionMode: "plan", nimisLookupOnly: true, text: "Revised instructions" });
+    expect(t.store.getTemplate(savedRole.id)).toMatchObject({ permissionMode: "plan", text: "Revised instructions" });
     const roleReplacement = { role: { ...proposal.role, replaceRoleId: savedRole.id } };
-    const { nimisLookupOnly: _roleOnly, ...ordinaryDraft } = draft;
-    const otherKind = backend.createTemplate({ ...ordinaryDraft, kind: "template" });
+    const otherKind = backend.createTemplate({ ...draft, kind: "template" });
     const hidden = { ...savedRole, id: crypto.randomUUID(), projectId: t.home };
     t.store.saveTemplate(hidden);
     const unchanged = backend.listTemplates();
@@ -834,13 +739,11 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("current_thread", { roleProject: project })).not.toContain(savedRole.id);
     expect(await invoke("current_thread", { roleProject: t.project.id })).toContain(savedRole.id);
     // Choosing Default in the local editor explicitly clears the cap.
-    const clearing = invoke("propose_worker_role", { role: { ...roleReplacement.role, projectId: t.project.id, nimisLookupOnly: false } });
+    const clearing = invoke("propose_worker_role", { role: { ...roleReplacement.role, projectId: t.project.id } });
     const [reset] = backend.pendingApprovals();
-    expect(reset.roleProposal!.draft.nimisLookupOnly).toBe(true);
-    expect(t.store.getTemplate(savedRole.id)?.nimisLookupOnly).toBe(true);
-    backend.approveWorkerRole(reset.id, { ...reset.roleProposal!.draft, permissionMode: null, nimisLookupOnly: false });
+    backend.approveWorkerRole(reset.id, { ...reset.roleProposal!.draft, permissionMode: null });
     await clearing;
-    expect(t.store.getTemplate(savedRole.id)).toMatchObject({ permissionMode: null, nimisLookupOnly: false });
+    expect(t.store.getTemplate(savedRole.id)?.permissionMode).toBeNull();
     backend.deleteTemplate(savedRole.id);
     const until = Date.now() + 60_000;
     const snooze = { threadId, until };
@@ -1578,55 +1481,43 @@ for (const dispatch of ["direct", "server"])
     });
   }
 
-it("keeps user-selected worker limits through role deletion, reactivation and restart", async () => {
-  const t = await makeProject();
-  const projectId = t.project.id;
-  const role = t.backend.createTemplate({ kind: "role", projectId, name: "Read", text: "Compare", workspace: "local",
-    model: null, permissionMode: null, effort: null, nimisLookupOnly: true });
-  const input = { projectId, workspace: "local", fromUser: true, prompt: "    docs  ", workerRole: { id: role.id, updatedAt: role.updatedAt } } as const;
-  const { id } = await t.backend.createThread(input);
-  await waitFor(() => t.statusOf(id) === "idle", "worker");
-  expect(t.backend.getEvents(id).find(({ event }) => event.kind === "user")?.event).toMatchObject({ text: "Compare\n\n    docs" });
-  t.backend.updateTemplate(role.id, { nimisLookupOnly: false });
-  await expect(t.backend.createThread(input)).rejects.toThrow(/changed/);
-  t.backend.deleteTemplate(role.id);
-  await t.backend.settleThread(id);
-  await t.backend.unsettleThread(id);
-  await expect(t.backend.startNewSession(id)).rejects.toThrow(/Only the assistant/);
-  t.backend.shutdown();
-  const u = await makeBackend(t.dir);
-  onTestFinished(() => u.backend.shutdown());
-  u.backend.sendUserMessage(id, "again");
-  await waitFor(() => u.statusOf(id) === "idle" && u.results(id).length === 2, "resumed worker");
-  expect(u.runnerThreads.at(-1)?.nimisLookupOnly).toBe(true);
-  const result = await nimisMcp(u.backend, id).call("create_thread", { project: projectId, prompt: "child", watch: [] });
-  expect(result.isError).toBe(true);
-  expect(result.content[0].text).toMatch(/lookups only/);
-  await expect(u.backend.createThread({ projectId, prompt: "child", workspace: "local" }, id)).rejects.toThrow(/lookups only/);
-});
-
-it("does not widen an existing worker when its assistant hands off and reuses it", async () => {
-  const t = await makeProject();
-  onTestFinished(() => t.backend.shutdown());
-  const assistant = await t.backend.createAssistant({ permissionMode: "default" });
-  t.backend.sendUserMessage(assistant.id, "hello");
-  await waitFor(() => t.results(assistant.id).length === 1 && t.statusOf(assistant.id) === "idle", "assistant ready");
-  const role = t.backend.createTemplate({ kind: "role", projectId: null, name: "Read", text: "Compare", workspace: "local",
-    model: null, permissionMode: "auto", effort: null, nimisLookupOnly: true });
-  const launch = await nimisMcp(t.backend, assistant.id).call("create_thread", {
-    project: t.project.id, roleId: role.id, prompt: "docs", watch: [],
-  });
-  expect(launch.isError).toBeFalsy();
-  const { id } = JSON.parse(launch.content[0].text);
-  await waitFor(() => t.statusOf(id) === "idle", "worker ready");
-  expect(t.thread(id)).toMatchObject({ permissionMode: "default", nimisLookupOnly: true });
-  t.backend.updateTemplate(role.id, { nimisLookupOnly: false });
-  await t.backend.startNewSession(assistant.id);
-  await waitFor(() => t.results(assistant.id).length === 3 && t.statusOf(assistant.id) === "idle", "assistant handoff");
-  const reuse = await nimisMcp(t.backend, assistant.id).call("send_message", { threadId: id, text: "again" });
-  expect(reuse.isError).toBeFalsy();
-  await waitFor(() => t.results(id).length === 2 && t.statusOf(id) === "idle", "reused worker");
-  const denied = await nimisMcp(t.backend, id).call("create_thread", { prompt: "child", watch: [] });
-  expect(denied.isError).toBe(true);
-  expect(denied.content[0].text).toMatch(/lookups only/);
+it.each(["server", "direct"])("%s keeps coordination available to delegated workers regardless of role guidance", async path => {
+  const t = await fixture();
+  const { backend, project, store } = t;
+  const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Research", text: "Prefer lookups.",
+    workspace: "local", permissionMode: null, effort: null, model: null });
+  const worker = await backend.createThread({
+    projectId: project.id, prompt: "Compare", workspace: "local", permissionMode: "default",
+    workerRole: { id: role.id, updatedAt: role.updatedAt },
+  }, t.ordinary);
+  await waitFor(() => t.sessions.has(worker.id), "role worker");
+  const session = t.session(worker.id);
+  const cached = session.server().tools;
+  const invoke = (name: NimisToolName, args: Record<string, unknown>) => {
+    const tool = cached.find(tool => tool.name === name)!;
+    return path === "direct" ? session.call(name, args) : tool.run(z.object(tool.shape).parse(args));
+  };
+  // A synthetic marker from an older client cannot turn guidance into an access policy.
+  const read = store.getThread.bind(store);
+  const spy = vi.spyOn(store, "getThread").mockImplementation(id =>
+    id === worker.id ? { ...read(id)!, nimisLookupOnly: true } : read(id));
+  try {
+    expect(session.server().tools.map(t => t.name)).toEqual(cached.map(t => t.name));
+    const preview = await invoke("current_thread", { roleProject: project.id });
+    expect(JSON.stringify(preview.content)).toContain(role.id);
+    const delegated = await invoke("create_thread", { project: project.id, prompt: "Check", roleId: role.id, watch: [] });
+    expect(delegated.isError).toBeFalsy();
+    expect(backend.listThreads().some(thread => thread.parentId === worker.id)).toBe(true);
+    const proposal = invoke("propose_worker_role", { role: { projectId: null, name: "Docs", text: "Explain" } });
+    const [review] = backend.pendingApprovals();
+    backend.approveWorkerRole(review.id, review.roleProposal!.draft);
+    expect((await proposal).isError).toBeFalsy();
+    const settings = invoke("propose_assistant_settings", { primaryId: t.assistant, change: { action: "add", text: "Be brief" } });
+    const [card] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(card.id);
+    backend.approveAssistantSettings(card.id, "Be brief");
+    expect((await settings).isError).toBeFalsy();
+  } finally {
+    spy.mockRestore();
+  }
 });

@@ -9,7 +9,7 @@ import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react
 import { createContext, type FormEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
-import { duplicateRole, workerAccess, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
+import { duplicateRole, ROLE_ACCESS, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -228,7 +228,7 @@ export function TemplatesSettings({ templates, projects, providers, syncTemplate
             <div className="font-medium">{kind === "role" ? "Worker roles" : kind === "template" ? "Templates" : "Snippets"}</div>
             <p className="mt-0.5 text-xs text-muted-foreground">
               {kind === "role" ? (
-                <>Shared with threads and assistants. Pick a role in Templates for a fresh worker. Changes affect future launches only. Duplicate keeps local text and clears the permission preset. Export copies a sanitized template with workspace, built-in model, effort and coordination limit. Names, instructions and grants are omitted.</>
+                <>Shared with threads and assistants. Pick a role in Templates for a fresh worker. Changes affect future launches only. Duplicate keeps local text and clears the permission preset. Export copies a sanitized template with workspace, built-in model and effort. Names, instructions and grants are omitted.</>
               ) : <>{kind === "template" ? (
                 <>
                   A prompt to start a thread from, with the settings it should run with. Pick one from the new thread page or the command palette; you can still edit it before
@@ -410,7 +410,6 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
             <p className="break-all">Proposed scope · {projects.find(p => p.id === draft.projectId)?.path ?? "All projects"}</p>
             {disabledModel && <p role="alert">{draft.model} is disabled. Choose an enabled model or Default.</p>}
             {review.previous && <p>Current permission mode · {previousMode ? permissionModeLabel(previousMode) : "Default"}</p>}
-            {review.previous?.nimisLookupOnly && !draft.nimisLookupOnly && <p className="font-medium text-destructive">Standard restores Nimis delegation and embedded browser access for future workers.</p>}
             {previousMode && !draft.permissionMode && <p className="font-medium text-destructive">Default removes the saved permission mode. Future workers can run up to the caller’s permissions.</p>}
             {previousMode && draft.permissionMode && !permissionWithin(draft.permissionMode, previousMode) && <p className="font-medium text-destructive">This raises the role’s permission limit.</p>}
             {draft.permissionMode === "bypassPermissions" && <p className="font-medium text-destructive">Bypass permissions can run tools without asking.</p>}
@@ -462,13 +461,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               {preset("Reasoning effort", draft.effort, EFFORT_LEVELS, (v) => set("effort", v))}
             </div>
           )}
-          {isRole && <div className="flex flex-col gap-1.5">
-            <Label className="text-xs text-muted-foreground">Nimis coordination</Label>
-            <OptionSelect label="Nimis coordination" value={draft.nimisLookupOnly ? "lookup" : "standard"}
-              options={[{ value: "standard", label: "Standard" }, { value: "lookup", label: "Lookups only" }]}
-              onChange={value => set("nimisLookupOnly", value === "lookup")} />
-            <p className="text-xs text-muted-foreground">{workerAccess(draft.nimisLookupOnly)}</p>
-          </div>}
+          {isRole && <p className="text-xs text-muted-foreground">{ROLE_ACCESS}</p>}
           <DialogFooter>
             {review ? <>
               <Button type="button" variant="outline" disabled={saving} onClick={review.cancel}>Cancel proposal</Button>

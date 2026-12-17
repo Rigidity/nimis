@@ -76,7 +76,7 @@ const drain = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 it("distinguishes loading, failed and retried role reads before declaring a draft stale", async () => {
   const { api, render } = mount();
-  const role = { id: "role", nimisLookupOnly: true };
+  const role = { id: "role" };
   api.listTemplates.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([role]);
   expect(render()).toMatchObject({ templatesLoaded: false, retryTemplates: undefined });
   await drain();
