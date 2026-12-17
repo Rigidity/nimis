@@ -125,7 +125,7 @@ it("keeps callers, homes and accounts separate and blocks restricted, private or
   await t.backend.shutdown();
 });
 
-it.each(["forget", "revoke", "reconnect", "disable", "settle", "handoff", "document", "restricted", "expiry"])(
+it.each(["forget", "revoke", "disconnect", "adapter", "mode", "reconnect", "disable", "settle", "handoff", "document", "restricted", "expiry"])(
   "drops an in-flight document on %s", async action => {
     const t = await setup();
     const { source, memory, adapter, primary, deliver } = t;
@@ -138,6 +138,12 @@ it.each(["forget", "revoke", "reconnect", "disable", "settle", "handoff", "docum
         switch (action) {
           case "forget": memory.forget(source); break;
           case "revoke": await t.grant([]); break;
+          case "disconnect": t.integrations.accounts.revoke(t.account); break;
+          case "adapter": t.host.adapter = () => ({ ...adapter }); break;
+          case "mode":
+            await t.backend.setPermissionMode(primary.id, primary.permissionMode === "plan" ? "default" : "plan");
+            await t.backend.setPermissionMode(primary.id, primary.permissionMode);
+            break;
           case "reconnect": t.integrations.accounts.revoke(t.account); await t.connect(); break;
           case "disable": await t.backend.manageAssistant(primary.id, "disable"); break;
           case "settle": t.store.updateThread(primary.id, { settledAt: now }); break;
@@ -151,6 +157,12 @@ it.each(["forget", "revoke", "reconnect", "disable", "settle", "handoff", "docum
       expect(await memory.recall(expiring, deliver)).toBe(false);
       expect(adapter.read).toHaveBeenCalledOnce();
       expect(deliver).not.toHaveBeenCalled();
+      if (action === "disconnect") {
+        const access = t.integrations.getAssistantIntegrationAccess(source.assistantId, source.primaryId);
+        expect(access.revision).toBe(source.revision);
+        expect(access.available).toEqual([]);
+      }
+      if (action === "mode") expect(t.store.getThread(primary.id)?.permissionMode).toBe(primary.permissionMode);
       if (action === "disable" || action === "settle") expect(memory.forget(source)).toBe(false);
       if (action === "revoke") expect(memory.forget(source)).toBe(true);
       if (action === "forget" || action === "expiry") {
