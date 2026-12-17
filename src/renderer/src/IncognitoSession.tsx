@@ -27,7 +27,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
     if (status === "ready") composer.current?.focus();
   }, [info, status]);
 
-  function paste(event: React.ClipboardEvent) {
+  async function paste(event: React.ClipboardEvent) {
     const files = event.clipboardData.files;
     if (!files.length) return;
     event.preventDefault();
@@ -39,6 +39,15 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
     }
     setStatus("reading");
     setError("");
+    // A clipboard MIME type alone doesn't guarantee a readable image. Reject
+    // broken pastes here so a validation failure can't end the next turn.
+    try {
+      (await createImageBitmap(file)).close();
+    } catch {
+      setError("Couldn’t decode the image." + kept);
+      setStatus("ready");
+      return;
+    }
     const reader = new FileReader();
     reader.onloadend = () => {
       if (typeof reader.result === "string") {
@@ -104,7 +113,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
         {status !== "ended" && <>
           {image && <div className="flex items-center gap-2">
             <img src={imageUrl(image)} className="max-h-16 rounded" alt="Image to send" />
-            <Button variant="ghost" size="icon-sm" aria-label="Remove image" disabled={status === "reading"} onClick={() => { setImage(undefined); setError(""); }}><X /></Button>
+            <Button variant="ghost" size="icon-sm" aria-label="Remove image" disabled={status === "reading"} onClick={() => { setImage(undefined); setError(""); composer.current?.focus(); }}><X /></Button>
           </div>}
           <div className="flex items-end gap-2 rounded-xl border bg-background p-2 focus-within:ring-2 focus-within:ring-ring">
             <textarea ref={composer} rows={3} className="min-w-0 flex-1 resize-none p-1 text-sm outline-none"
