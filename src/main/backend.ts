@@ -34,6 +34,7 @@ import {
   type EffortLevel,
   EFFORT_LEVELS,
   checkCompactArguments,
+  checkCommand,
   isCompactCommand,
   PERMISSION_MODES,
   permissionModeLabel,
@@ -2456,8 +2457,7 @@ export class Backend {
   }
 
   private localProposalCaller(caller: Thread) {
-    return !("nimisLookupOnly" in caller && caller.nimisLookupOnly) && !this.desktops.inbound(caller.id)
-      && isOrdinary(caller);
+    return isOrdinary(caller) && !this.desktops.inbound(caller.id);
   }
 
   private settingsTarget(self: string, primaryId: string) {
@@ -2864,10 +2864,11 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true; workerRole?: Pick<PromptTemplate, "id" | "updatedAt"> }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
     if (!isOrdinary(input) || (fromThread && this.isLocalOnly(fromThread)) ||
         (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
     if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
+    if (input.workerRole !== undefined && (!input.workerRole || input.fork)) throw new Error("Choose a role for a fresh worker.");
     const assignment = input.prompt.trim();
     if (!assignment) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
@@ -2895,11 +2896,13 @@ export class Backend {
     // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
     recheckSchedule?.();
     let prompt = assignment;
-    if (fromThread && input.workerRole) {
+    if (input.workerRole) {
       const role = input.workerRole;
-      const current = this.workerRoles(fromThread, project.id).find(t => t.id === role.id && t.updatedAt === role.updatedAt);
+      const available = fromThread ? this.workerRoles(fromThread, project.id) : templatesFor(this.store.listTemplates(), "role", project.id);
+      const current = available.find(t => t.id === role.id && t.updatedAt === role.updatedAt);
       if (!current) throw new Error("Worker role changed or became unavailable during setup.");
-      prompt = rolePrompt(current, assignment);
+      prompt = rolePrompt(current, input.fromUser ? input.prompt.trimEnd() : assignment);
+      checkCommand(prompt, provider, false, !!input.attachments?.length);
     }
     if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");

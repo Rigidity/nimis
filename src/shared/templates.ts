@@ -51,15 +51,20 @@ export function templatesFor(templates: readonly PromptTemplate[], kind: Templat
 /** What a template can set on the new thread page. */
 export type TemplatePresets = Pick<PromptTemplate, "workspace" | "permissionMode" | "model" | "effort">;
 
-/** The new thread page's choices once a template is applied: each preset it has replaces that choice; the rest stay as they were. */
-export function applyPresets<C extends { [K in keyof TemplatePresets]: NonNullable<TemplatePresets[K]> }>(current: C, t: TemplatePresets): C {
+export type ComposerChoices = { [K in keyof TemplatePresets]: NonNullable<TemplatePresets[K]> };
+
+/** Unset fields must not override a restored role or a manual choice. */
+export function presetPatch(t: TemplatePresets): Partial<ComposerChoices> {
   return {
-    ...current,
-    workspace: t.workspace ?? current.workspace,
-    permissionMode: t.permissionMode ?? current.permissionMode,
-    model: t.model ?? current.model,
-    effort: t.effort ?? current.effort,
+    ...(t.workspace != null && { workspace: t.workspace }),
+    ...(t.permissionMode != null && { permissionMode: t.permissionMode }),
+    ...(t.model != null && { model: t.model }),
+    ...(t.effort != null && { effort: t.effort }),
   };
+}
+
+export function applyPresets(current: ComposerChoices, t: TemplatePresets): ComposerChoices {
+  return { ...current, ...presetPatch(t) };
 }
 
 /** `text` put into `draft` in place of what's between `start` and `end` (the selection, or the cursor when they're equal), and where the cursor goes after it. */
@@ -91,3 +96,11 @@ export function exportRoleSettings(role: TemplateInput): string {
 export function rolePrompt(role: TemplateInput, assignment: string): string {
   return `${role.text.trim()}\n\n${assignment}`;
 }
+
+/** Local copies keep the editable text, but never carry over a permission preset or identity. */
+export function duplicateRole(role: PromptTemplate): TemplateInput {
+  const { name, text, workspace, model, effort, projectId } = role;
+  return { kind: "role", name: name + " copy", text, workspace, model, effort, projectId, permissionMode: null };
+}
+
+export const ROLE_ACCESS = "Role instructions guide the worker. They do not change access to linked MCP tools.";

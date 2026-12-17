@@ -112,7 +112,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
-import { DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
@@ -135,7 +135,7 @@ import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
-import { applyPresets, insertAt, rolePrompt, type PromptTemplate, templatesFor } from "@shared/templates";
+import { insertAt, presetPatch, type ComposerChoices, rolePrompt, ROLE_ACCESS, type PromptTemplate, templatesFor } from "@shared/templates";
 import { RoleReviewProviders, SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
@@ -181,8 +181,8 @@ type View =
   | { kind: "thread"; threadId: string; at?: MessageFocus }
   /**
    * `request` tells one ask for a new thread from the next, so asking again applies `workspace` again.
-   * `workspace` is applied to the page; without it (a template picked in the command palette, which
-   * `templateId` names) the page keeps the one it has. With `fork`, the new thread is a fork of that
+   * Explicit workspaces override role defaults. Without one, use the restored role or a worktree.
+   * A palette template keeps any unspecified choices. With `fork`, the new thread is a fork of that
    * thread after the reply at `seq`.
    */
   | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; beadId?: string; templateId?: string; fork?: { threadId: string; seq: number } }
@@ -1191,7 +1191,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   useReadAloudCleanup(threads, attentionSettings);
   const sidebar = useSidebarWidth();
@@ -1335,7 +1335,7 @@ export function App() {
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
   const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? NO_PROJECT;
-  const newHere = (projectId: string, workspace: Workspace = "worktree") =>
+  const newHere = (projectId: string, workspace?: Workspace) =>
     setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
   const newThread = (projectId: string) => {
     const local = projects.find(p => p.id === projectId);
@@ -1644,6 +1644,8 @@ export function App() {
             fork={view.fork && { thread: forkParent, seq: view.fork.seq }}
             template={view.templateId ? templates.find((t) => t.id === view.templateId) : undefined}
             templates={templates}
+            templatesLoaded={templatesLoaded}
+            retryTemplates={retryTemplates}
             onManageTemplates={openTemplateSettings}
             settings={settings}
             usage={usage}
@@ -1661,7 +1663,7 @@ export function App() {
             const projectId = currentProject.id;
             const key = newThreadDraftKey(projectId, beadId);
             if (!drafts.get(key)) drafts.set(key, beadPrompt(beadId));
-            setView({ kind: "new-thread", projectId, beadId, workspace: "worktree", request: ++newThreadRequests.current });
+            setView({ kind: "new-thread", projectId, beadId, request: ++newThreadRequests.current });
           }}
           settings={() => setView({ kind: "project-settings", projectId: currentProject.id })} />}
         {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={defaultAssistantHome(registered, settings)} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
@@ -2657,6 +2659,8 @@ function NewThread({
   fork,
   template,
   templates,
+  templatesLoaded,
+  retryTemplates,
   onManageTemplates,
   settings,
   usage,
@@ -2674,6 +2678,8 @@ function NewThread({
   /** A template to fill the composer with, applied again with each new `request`. */
   template: PromptTemplate | undefined;
   templates: PromptTemplate[];
+  templatesLoaded: boolean;
+  retryTemplates?: () => void;
   onManageTemplates: () => void;
   settings: Settings;
   usage: ProviderUsage;
@@ -2685,14 +2691,39 @@ function NewThread({
   const parent = fork?.thread;
   // Saved as it's typed (see drafts.ts), so leaving the page or quitting doesn't lose it.
   const [prompt, setPrompt] = useDraft(draftKey);
-  // What the thread will run with: one state, so a template's presets apply to the latest choices.
-  const [choices, setChoices] = useState<{ workspace: Workspace; permissionMode: PermissionMode; model: string; effort: EffortLevel }>(() => ({
+  // Keep the role reference separate from free text. A restored draft with a stale role must
+  // be reselected or explicitly detached before sending, never silently run unrestricted.
+  const selectionKey = "role:" + draftKey;
+  const [selection] = useDraft(selectionKey);
+  const restored = useMemo(() => readRoleDraft(selection), [selection]);
+  const saveRole = (value: string) => {
+    if (drafts.set(selectionKey, value)) toast.dismiss(selectionKey);
+    else toast.warning("Role change only kept in memory. After restarting, check the role and its settings before sending.", {
+      id: selectionKey, duration: Infinity, closeButton: true,
+    });
+  };
+  const offered = useMemo(() => [
+    ...templatesFor(templates, "template", project.id),
+    ...(!fork ? templatesFor(templates, "role", project.id).map(t =>
+      project.id === NO_PROJECT ? { ...t, workspace: "local" as const } : t,
+    ) : []),
+  ], [templates, project.id, fork]);
+  const selected = restored && templatesLoaded ? offered.find(t => t.kind === "role" && roleKey(t) === restored.key) : undefined;
+  const staleRole = !!selection && !selected;
+  // Only persist explicit edits. Leave inherited defaults free to follow settings on remount.
+  const [defaults] = useState<ComposerChoices>(() => ({
     workspace: requested ?? "worktree",
     permissionMode: parent?.permissionMode ?? settings.defaultPermissionMode,
     model: parent?.model ?? settings.defaultModel,
     effort: parent?.effort ?? settings.defaultEffort,
   }));
-  const choose = (patch: Partial<typeof choices>) => setChoices((c) => ({ ...c, ...patch }));
+  const [manualEdits, configure] = useState<Partial<ComposerChoices>>(() => restored?.overrides ?? {});
+  const choices = draftChoices({ manual: { ...defaults, ...manualEdits }, overrides: restored?.overrides ?? {} }, selected);
+  const choose = (patch: Partial<ComposerChoices>) => {
+    configure(current => ({ ...current, ...patch }));
+    const current = readRoleDraft(drafts.get(selectionKey));
+    if (current) saveRole(roleDraft(current.key, { ...current.overrides, ...patch }));
+  };
   const { permissionMode: mode, model, effort } = choices;
   const workspace = project.id === NO_PROJECT ? "local" : choices.workspace;
   // A fork carries on its parent's session, so it runs with the parent's provider.
@@ -2701,7 +2732,11 @@ function NewThread({
   const { sending: submitting, ...guard } = useComposerSend(draftKey);
   useEffect(() => {
     // Not while it's being submitted: what it was submitted with is what it gets.
-    if (requested && !submitting) choose({ workspace: requested });
+    // Explicit palette commands override even a role still loading. Ordinary navigation
+    // leaves a restored role in control and defaults other new threads to a worktree.
+    if (submitting) return;
+    if (requested) choose({ workspace: requested });
+    else if (!selection && !template) choose({ workspace: "worktree" });
   }, [requested, request]);
   const reply = useForkReply(parent?.id, fork?.seq);
   const open = useOpenRef();
@@ -2710,12 +2745,6 @@ function NewThread({
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
   const { fill, dialog: fillDialog } = useTemplateFill(focusPrompt);
-  const offered = useMemo(() => [
-    ...templatesFor(templates, "template", project.id),
-    ...(!fork ? templatesFor(templates, "role", project.id).map(t =>
-      project.id === NO_PROJECT ? { ...t, workspace: "local" as const } : t,
-    ) : []),
-  ], [templates, project.id, fork]);
 
   // Fills in the prompt (replacing what's there) and whatever settings the template sets, once its
   // blanks are filled in; cancelling leaves the page as it was. A replaced draft can be put back:
@@ -2727,9 +2756,7 @@ function NewThread({
     }
     if (t.kind === "role") {
       if (fork || (t.projectId !== null && t.projectId !== project.id)) return;
-      setPrompt(rolePrompt(t, drafts.get(draftKey)));
-      setChoices(c => applyPresets(c, t));
-      toast.info("Instructions prepended. Unset options keep your choices. Normal worker tools, memory and delegation apply.");
+      saveRole(selectRoleDraft(t, manualEdits));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
       return;
     }
@@ -2741,7 +2768,7 @@ function NewThread({
         toast.info("Replaced your draft with the template.", { duration: 15_000, action: { label: "Undo", onClick: () => setPrompt(replaced) } });
       }
       // From the choices as they are now: they may have changed while the template's blanks were being filled in.
-      setChoices((c) => applyPresets(c, t));
+      choose(presetPatch(t));
       setTimeout(() => promptRef.current && focusAtEnd(promptRef.current), 0);
     });
   };
@@ -2755,12 +2782,13 @@ function NewThread({
   const submit = async (files: PromptInputMessage["files"]) => {
     let signal: AbortSignal | undefined;
     try {
-      if (!prompt.trim()) return;
-      checkCommand(prompt, provider, false, files.length > 0);
+      if (!prompt.trim() || staleRole) return;
+      checkCommand(selected ? rolePrompt(selected, prompt) : prompt, provider, false, files.length > 0);
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
       signal = guard.signal();
       const created = await upsertThread(sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
         projectId: project.id,
+        workerRole: selected && { id: selected.id, updatedAt: selected.updatedAt },
         prompt,
         attachments,
         workspace,
@@ -2771,7 +2799,10 @@ function NewThread({
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
       })));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
-      if (drafts.get(draftKey) === prompt) setPrompt("");
+      if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection) {
+        setPrompt("");
+        if (selection) saveRole("");
+      }
       if (created) onCreated(created, pageOpen(draftKey));
     } catch (err) {
       showSendFailure(err, signal, files, open);
@@ -2810,6 +2841,18 @@ function NewThread({
             What should {agentName(provider)} work on{project.id === NO_PROJECT ? "?" : <> in <span className="text-muted-foreground">{project.name}</span>?</>}
           </h1>
         )}
+        {selection && <div className="rounded-md border p-3 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <strong className="truncate">{selected ? "Role · " + selected.name : templatesLoaded ? "Role changed or unavailable" : "Role not yet verified"}</strong>
+            <Button variant="ghost" size="sm" disabled={submitting} onClick={() => saveRole("")}>Remove role</Button>
+          </div>
+          {selected ? <>
+            <p className="max-h-28 overflow-auto whitespace-pre-wrap break-words">{selected.text}</p>
+            <p className="mt-2 text-xs text-muted-foreground">{ROLE_ACCESS}</p>
+          </> : templatesLoaded ? <p role="alert">Select the role again or remove it before starting.</p>
+            : !retryTemplates && <p role="status">Waiting for worker roles to load.</p>}
+        </div>}
+        {retryTemplates && <p role="alert" className="text-sm">Could not load templates and roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>}
         {!fork && <PrivateOption entry="thread" disabled={submitting} />}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
@@ -2854,11 +2897,11 @@ function NewThread({
             </PromptInputTools>
             <div className="flex items-center gap-1">
               <VoiceInput enabled={settings.voiceModel !== "off"} disabled={submitting} context={{ projectId: project.id }} onText={insertIntoDraft(promptRef, prompt, setPrompt)} />
-              <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting} />
+              <TemplateMenu templates={offered} onPick={applyTemplate} onManage={onManageTemplates} returnFocus={focusPrompt} disabled={submitting || !templatesLoaded} />
               <AttachButton disabled={submitting} />
               <PromptInputSubmit
                 className="rounded-full"
-                disabled={!prompt.trim() || submitting || (fork && !parent)}
+                disabled={!prompt.trim() || staleRole || submitting || (fork && !parent)}
                 status={submitting ? "submitted" : undefined}
                 aria-label={fork ? "Start fork" : "Start thread"}
               >

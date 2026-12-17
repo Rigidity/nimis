@@ -1,4 +1,5 @@
-import { NO_PROJECT } from "@shared/types";
+import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
+import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES } from "@shared/types";
 import { useCallback, useSyncExternalStore } from "react";
 
 /**
@@ -19,10 +20,53 @@ export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}
 
 /** The thread or project a draft belongs to. */
 function draftOwner(key: string): { thread: string } | { project: string } | null {
-  const [kind, id] = key.split(":");
+  const [kind, id] = key.replace(/^role:/, "").split(":");
   if (kind === "thread" || kind === "fork") return { thread: id };
   if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;
+}
+
+export const roleKey = (role: PromptTemplate) => role.id + ":" + role.updatedAt;
+
+/** Store overrides with the exact role revision so reopening a draft cannot restore
+ * broader presets over a user's explicit choices. Invalid selections stay blocked. */
+export function roleDraft(key: string, overrides: Partial<ComposerChoices> = {}): string {
+  return JSON.stringify({ key, overrides });
+}
+
+/** A new preset wins where specified. Keep manual choices for every unset field. */
+export function selectRoleDraft(role: PromptTemplate, manualEdits: Partial<ComposerChoices>): string {
+  const overrides = { ...manualEdits };
+  for (const field of ["workspace", "permissionMode", "model", "effort"] as const) {
+    if (role[field] !== null) delete overrides[field];
+  }
+  return roleDraft(roleKey(role), overrides);
+}
+
+export function readRoleDraft(raw: string): { key: string; overrides: Partial<ComposerChoices> } | undefined {
+  if (!raw) return;
+  try {
+    const { key, overrides } = JSON.parse(raw);
+    if (typeof key !== "string" || !overrides || typeof overrides !== "object" || Array.isArray(overrides)) return;
+    for (const [field, value] of Object.entries(overrides)) {
+      if (field === "workspace" && (value === "local" || value === "worktree")) continue;
+      if (field === "permissionMode" && PERMISSION_MODES.some(mode => mode.value === value)) continue;
+      if (field === "effort" && EFFORT_LEVELS.some(level => level.value === value)) continue;
+      if (field === "model" && typeof value === "string" && value.trim()) continue;
+      return;
+    }
+    return { key, overrides };
+  } catch {
+    return;
+  }
+}
+
+/** Apply a role even if it loads after the draft. Only explicit edits to this selection
+ * override its presets. Removing a role restores the user's own choices. */
+export function draftChoices(
+  configured: { manual: ComposerChoices; overrides: Partial<ComposerChoices> }, role: PromptTemplate | undefined,
+): ComposerChoices {
+  return role ? { ...applyPresets(configured.manual, role), ...configured.overrides } : configured.manual;
 }
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
@@ -55,17 +99,24 @@ export class DraftStore {
   }
 
   /** Saves the draft; an empty one is removed rather than kept. */
-  set(key: string, text: string): void {
+  set(key: string, text: string): boolean {
     // Kept in memory even when empty, so a draft storage couldn't drop doesn't come back from it.
     this.memory.set(key, text);
+    let persisted = false;
     try {
       const storage = this.storage();
       if (text) storage?.setItem(DRAFT_PREFIX + key, text);
       else storage?.removeItem(DRAFT_PREFIX + key);
+      persisted = !!storage;
     } catch {
-      // Storage can be full or disabled; the draft is still kept in memory until a restart.
+      // A shorter marker can still fit at quota. Block a previously saved role
+      // instead of restoring broader presets if a new override could not be saved.
+      if (key.startsWith("role:")) {
+        try { this.storage()?.setItem(DRAFT_PREFIX + key, "!"); } catch { /* Storage unavailable. */ }
+      }
     }
     for (const listener of this.listeners.get(key) ?? []) listener();
+    return persisted;
   }
 
   /** Drops the drafts of threads and projects that no longer exist. */

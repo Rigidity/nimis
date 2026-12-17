@@ -498,9 +498,9 @@ for (const path of ["server", "direct"] as const) {
     const useRole = { project, prompt: "Review https://github.com/example/app/pull/2", watch: [], roleId: preset.id };
     const beforeRoles = backend.listThreads().length;
     const readThread = t.store.getThread.bind(t.store);
-    // Include unknown modes from future versions and the pending lookup-only contract.
+    // Unknown privacy modes from future versions must still fail closed.
     const restrictions = [{ privacy: "private" }, { privacy: "incognito" },
-      { privacy: "unknown" as Thread["privacy"] }, { nimisLookupOnly: true }] as const;
+      { privacy: "unknown" as Thread["privacy"] }] as const;
     for (const scope of restrictions) {
       const duringSetup = invoke("create_thread", useRole, /became unavailable/);
       const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
@@ -1480,3 +1480,44 @@ for (const dispatch of ["direct", "server"])
       expect(JSON.parse(after).jobs[0].activity).toBeUndefined();
     });
   }
+
+it.each(["server", "direct"])("%s keeps coordination available to delegated workers regardless of role guidance", async path => {
+  const t = await fixture();
+  const { backend, project, store } = t;
+  const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Research", text: "Prefer lookups.",
+    workspace: "local", permissionMode: null, effort: null, model: null });
+  const worker = await backend.createThread({
+    projectId: project.id, prompt: "Compare", workspace: "local", permissionMode: "default",
+    workerRole: { id: role.id, updatedAt: role.updatedAt },
+  }, t.ordinary);
+  await waitFor(() => t.sessions.has(worker.id), "role worker");
+  const session = t.session(worker.id);
+  const cached = session.server().tools;
+  const invoke = (name: NimisToolName, args: Record<string, unknown>) => {
+    const tool = cached.find(tool => tool.name === name)!;
+    return path === "direct" ? session.call(name, args) : tool.run(z.object(tool.shape).parse(args));
+  };
+  // A synthetic marker from an older client cannot turn guidance into an access policy.
+  const read = store.getThread.bind(store);
+  const spy = vi.spyOn(store, "getThread").mockImplementation(id =>
+    id === worker.id ? { ...read(id)!, nimisLookupOnly: true } : read(id));
+  try {
+    expect(session.server().tools.map(t => t.name)).toEqual(cached.map(t => t.name));
+    const preview = await invoke("current_thread", { roleProject: project.id });
+    expect(JSON.stringify(preview.content)).toContain(role.id);
+    const delegated = await invoke("create_thread", { project: project.id, prompt: "Check", roleId: role.id, watch: [] });
+    expect(delegated.isError).toBeFalsy();
+    expect(backend.listThreads().some(thread => thread.parentId === worker.id)).toBe(true);
+    const proposal = invoke("propose_worker_role", { role: { projectId: null, name: "Docs", text: "Explain" } });
+    const [review] = backend.pendingApprovals();
+    backend.approveWorkerRole(review.id, review.roleProposal!.draft);
+    expect((await proposal).isError).toBeFalsy();
+    const settings = invoke("propose_assistant_settings", { primaryId: t.assistant, change: { action: "add", text: "Be brief" } });
+    const [card] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(card.id);
+    backend.approveAssistantSettings(card.id, "Be brief");
+    expect((await settings).isError).toBeFalsy();
+  } finally {
+    spy.mockRestore();
+  }
+});
