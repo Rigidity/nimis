@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -177,6 +177,39 @@ describe("local-only conversations", () => {
     expect(JSON.stringify([t.backend.getEvents(main.id), t.runners.map(r => r["lastContext"]), t.store.continuity(main.id)])).not.toContain(secret);
     expect(t.store.listEvents(hidden.id)).toHaveLength(1);
     await t.backend.shutdown();
+  });
+
+  it("keeps secondary profiles separate from hidden homes and unavailable default voice", async () => {
+    const { backend, store, dir, project } = await makeProject({ backend: { assistantUpdatesPollMs: 0 } });
+    const path = join(dir, "private");
+    mkdirSync(path);
+    writeFileSync(join(path, "data"), "a".repeat(8000000));
+    const alias = join(dir, "alias");
+    symlinkSync(path, alias, "dir");
+    store.insertProject({ id: "hidden", assistant: true, path, name: secret, setupScript: "", createdAt: 0 });
+    store.insertThread({ ...row, id: "hidden-thread", projectId: "hidden", cwd: path, assistant: true, privacy: "private" });
+    const first = await backend.createAssistant({});
+    const profile = { name: "Research", instructions: "Summarize" };
+    for (const folder of [alias, join(alias, "nested"), join(dir, "PRIVATE")]) {
+      await expect(backend.createAssistant({ profile, folder })).rejects.toThrow(/unavailable/);
+    }
+    const second = await backend.createAssistant({ profile });
+    for (const assistantId of ["hidden", "hidden-thread", "", "stale", project.id]) {
+      expect(() => backend.getAssistantInstructions(assistantId)).toThrow(/unavailable/);
+      expect(() => backend.getAssistantPreferences(assistantId)).toThrow(/unavailable/);
+      expect(() => backend.getAssistantMemory(assistantId)).toThrow(/unavailable/);
+      await expect(backend.createAssistant({ profile: { ...profile, assistantId } })).rejects.toThrow(/unavailable/);
+    }
+    expect(backend.getAssistantInstructions(second.projectId)).toBe(profile.instructions);
+    const storage = () => backend.getStorage({ all: true }).buckets.find(b => b.id === "assistant")!;
+    await waitFor(() => !storage().size.measuring, "ordinary storage");
+    expect(storage().path).toBeNull();
+    expect(storage().size.bytes).toBeLessThan(8000000);
+    expect(JSON.stringify([backend.listProjects(), backend.listThreads(), backend.getStorage({ all: true })])).not.toContain(secret);
+    store.deleteThread(first.id);
+    await expect(backend.askAssistant("hello")).rejects.toThrow(/set up/);
+    expect(store.listEvents(second.id)).toEqual([]);
+    await backend.shutdown();
   });
 
   it("refuses to recreate an ordinary assistant through an alias of a private home", async () => {

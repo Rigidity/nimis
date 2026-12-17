@@ -1076,6 +1076,7 @@ function toProject(r: Row): Project {
     // Not stored; the Backend fills it in.
     githubRepo: null,
     assistant: r.assistant === 1,
+    ...(r.default_assistant === 1 && { defaultAssistant: true }),
   };
 }
 
@@ -1514,6 +1515,32 @@ export class Store {
     return row && this.getThread(row.id as string);
   }
 
+  /** Publish the home, preset and primary together, including when restoring a deleted primary. */
+  setupAssistant(thread: Parameters<Store["insertThread"]>[0], newHome?: { defaultAssistant: boolean }, instructions?: string): Thread {
+    this.db.exec("BEGIN");
+    try {
+      if (newHome) this.insertProject({
+        id: thread.projectId, name: thread.title, path: thread.cwd, setupScript: "",
+        createdAt: thread.createdAt, assistant: true, defaultAssistant: newHome.defaultAssistant,
+      });
+      if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions);
+      const result = this.insertThread(thread);
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  assistantInstructions(home: string): string | null {
+    return this.getValue<string>(`assistantInstructions:${home}`);
+  }
+
+  setAssistantInstructions(home: string, instructions: string): void {
+    this.setSetting(`assistantInstructions:${home}`, instructions);
+  }
+
   /** Keep legacy settings in place, including preferences saved before setup. */
   assistantKey(key: "assistantDisabled" | "assistantPreferences", assistantId?: string): string {
     return assistantId === undefined || assistantId === this.getAssistantHome()?.id ? key : `${key}:${assistantId}`;
@@ -1633,11 +1660,16 @@ export class Store {
 
   /** Even if the app exits during shutdown, later messages must never
    * resume the old conversation or summarize anything before the reset. */
-  resetAssistant(id: string, provider: ProviderId, model: string): StoredEvent {
+  resetAssistant(id: string, provider: ProviderId, model: string, instructions?: string): StoredEvent {
     this.db.exec("BEGIN");
     try {
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
         provider = ?, model = ?, updated_at = ? WHERE id = ? AND assistant = 1`).run(provider, model, Date.now(), id);
+      if (instructions !== undefined) {
+        const home = this.getThread(id)?.assistantId;
+        if (!home) throw new Error("Assistant unavailable.");
+        this.setAssistantInstructions(home, instructions);
+      }
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });
       this.db.exec("COMMIT");
       return divider;
@@ -1746,7 +1778,7 @@ export class Store {
       clearMemory();
       if (thread.projectId === this.getAssistantHome()?.id) this.db.exec("DELETE FROM checklist WHERE owner_id IS NULL");
       this.deleteThread(thread.id);
-      this.db.prepare("UPDATE projects SET path = ? WHERE id = ? AND assistant = 1").run(folder, thread.projectId);
+      this.db.prepare("UPDATE projects SET path = ?, name = ? WHERE id = ? AND assistant = 1").run(folder, thread.title, thread.projectId);
       if (!reset) this.setSetting(this.assistantKey("assistantDisabled", thread.projectId), false);
       const now = Date.now();
       const next = reset ? this.insertThread({
