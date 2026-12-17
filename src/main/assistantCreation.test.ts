@@ -7,7 +7,7 @@ import { freshHome } from "./assistant";
 vi.hoisted(() => vi.resetModules());
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, rmSync: vi.fn(fs.rmSync) };
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync), rmSync: vi.fn(fs.rmSync) };
 });
 
 it("isolates Git and keeps a successful approval when temporary cleanup fails", async () => {
@@ -45,6 +45,19 @@ it("leaves a substituted staging directory untouched and rolls back only new par
     expect(readFileSync(join(stage, "notes"), "utf8")).toBe("Keep");
     await expect(target.prepare(target.validate, () => { throw new Error("Write failed"); })).rejects.toThrow(/Write failed/);
     expect(existsSync(join(root, "new"))).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("removes the empty staging directory if reserving the repository fails", async () => {
+  const root = tempDir();
+  const target = freshHome(join(root, "new"));
+  vi.stubEnv("TMPDIR", root);
+  try {
+    vi.mocked(mkdirSync).mockImplementationOnce(() => { throw new Error("Cannot reserve"); });
+    await expect(target.prepare(target.validate, vi.fn())).rejects.toThrow(/Cannot reserve/);
+    expect(readdirSync(root)).toEqual([]);
   } finally {
     vi.unstubAllEnvs();
   }

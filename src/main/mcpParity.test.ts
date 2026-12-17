@@ -440,17 +440,17 @@ for (const path of ["server", "direct"] as const) {
     backend.cancelAssistantSettings(missing.id);
     expect((await missing.result).content).toEqual([{ type: "text", text: "Assistant settings not approved." }]);
     const add = request({ action: "add", text: "Draft" });
-    expect(backend.reviewAssistantSettings(add.id).before).toBe("");
+    expect(backend.reviewAssistantSettings(add.id)).toMatchObject({ before: "" });
     backend.approveAssistantSettings(add.id, "First");
     expect((await add.result).isError).toBeFalsy();
     const stale = request(deletion);
-    expect(backend.reviewAssistantSettings(stale.id).before).toBe("First");
+    expect(backend.reviewAssistantSettings(stale.id)).toMatchObject({ before: "First" });
     backend.changeAssistantPreference(1, { action: "edit", index: 0, text: "Second" }, home);
     expect(() => backend.approveAssistantSettings(stale.id, "")).toThrow(/changed/);
     backend.cancelAssistantSettings(stale.id);
     expect((await stale.result).isError).toBe(true);
     const remove = request(deletion);
-    expect(backend.reviewAssistantSettings(remove.id).before).toBe("Second");
+    expect(backend.reviewAssistantSettings(remove.id)).toMatchObject({ before: "Second" });
     backend.approveAssistantSettings(remove.id, "");
     expect((await remove.result).isError).toBeFalsy();
     for (const abort of [true, false]) {

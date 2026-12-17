@@ -18,7 +18,6 @@ export type AssistantCreationPreview = {
   model: string;
   effort: import("./types").EffortLevel;
   preset: AssistantCreation["preset"];
-  before: "";
   draft: string;
 };
 

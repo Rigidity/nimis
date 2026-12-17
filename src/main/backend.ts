@@ -2491,7 +2491,7 @@ export class Backend {
         throw new Error("Assistant setup unavailable. Cancel and review setup in Settings.");
       }
       this.checkAssistantFolder(folder);
-      return { action: "create", name: change.name, preset: change.preset, draft, before: "", home, primaryId,
+      return { action: "create", name: change.name, preset: change.preset, draft, home, primaryId,
         folder, first, provider, model, effort };
     };
     const apply = (instructions: string, name?: string) => {

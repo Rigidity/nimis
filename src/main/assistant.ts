@@ -104,11 +104,12 @@ export function freshHome(folder: string) {
   async function prepare<T>(review: () => void, publish: () => T) {
     const temp = mkdtempSync(join(tmpdir(), "nimis-home-"));
     const repository = join(temp, ".git");
-    mkdirSync(repository);
     const owned = sameDirectory(temp);
-    const ownGit = sameDirectory(repository);
+    let ownGit: (() => boolean) | undefined;
     const created: string[] = [];
     try {
+      mkdirSync(repository);
+      ownGit = sameDirectory(repository);
       // Neither a parent Git environment nor custom template hooks belong in a new home.
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
       await git(temp, { env }, "init", "--quiet", "--template=");
@@ -141,10 +142,12 @@ export function freshHome(folder: string) {
       // A temp cleanup failure cannot turn a committed creation into a failed approval.
       try {
         if (owned()) {
-          if (ownGit()) rmSync(repository, { recursive: true, force: true });
-          for (const name of ["CLAUDE.md", "AGENTS.md"]) {
-            const file = join(temp, name);
-            if (lstatSync(file, { throwIfNoEntry: false })?.isFile() && readFileSync(file, "utf8") === ASSISTANT_BRIEFING) unlinkSync(file);
+          if (ownGit?.()) {
+            rmSync(repository, { recursive: true, force: true });
+            for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+              const file = join(temp, name);
+              if (lstatSync(file, { throwIfNoEntry: false })?.isFile() && readFileSync(file, "utf8") === ASSISTANT_BRIEFING) unlinkSync(file);
+            }
           }
           rmdirSync(temp);
         }
