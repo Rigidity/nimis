@@ -459,23 +459,26 @@ export class Desktops {
   // Waking a snoozed thread can repeat the exact same pending approval.
   // A dismissal queued before the wake must not silence the new reminder.
   renewAlert(id: string) {
-    if (!this.data.group && !this.data.dismissed?.[id]) return;
+    // Phone and foreground dismissals can also arrive after a wake.
     (this.data.wakes ??= {})[id] = randomUUID();
     if (this.data.dismissed) delete this.data.dismissed[id];
     this.save();
   }
   alertWake(id: string) {
-    return this.data.group ? this.data.wakes?.[id] : undefined;
+    return this.data.wakes?.[id];
+  }
+  alertStamp(id: string, value: string) {
+    return alertStamp(value, this.alertWake(id));
   }
   dismissed(id: string, value: string) {
-    return this.data.dismissed?.[id] === alertStamp(value, this.data.wakes?.[id]);
+    return this.data.dismissed?.[id] === this.alertStamp(id, value);
   }
-  dismiss(id: string, value: string, remote = false) {
+  dismiss(id: string, value: string, exact = false) {
     const t = this.backend.getThread(id);
     if (!t || !needsAttention(t)) return;
     const current = attentionStamp(t, this.backend.pendingApprovals());
-    const stamp = alertStamp(current, this.data.wakes?.[id]);
-    if (value !== (remote ? stamp : current) || this.data.dismissed?.[id] === stamp) return;
+    const stamp = this.alertStamp(id, current);
+    if (value !== (exact ? stamp : current) || this.data.dismissed?.[id] === stamp) return;
     (this.data.dismissed ??= {})[id] = stamp;
     this.save();
     this.emit?.({ type: "paired-clear", threadId: id });

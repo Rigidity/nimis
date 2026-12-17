@@ -1,3 +1,5 @@
+import { createHandlers } from "./api";
+import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { PairedThreads } from "./pairedThreads";
 import { expect, it, vi } from "vitest";
 import { autoReadAllowed, defaultAttentionRules, hiddenPreview, type Delivery } from "@shared/attention";
@@ -340,5 +342,34 @@ it.each([false, true])("clears a mid-turn snooze reminder on silent completion (
   await t.backend.updateSettings({ attentionMode: "normal" });
   expect(t.thread(a.id)?.attentionAt).toBeNull();
   expect(t.events.filter(e => e.type === "thread-attention").map(e => e.reason)).toEqual(["snooze-ended"]);
+  await t.backend.shutdown();
+});
+
+it("rejects delayed phone dismissal after the same approval wakes without a desktop group", async () => {
+  const t = await makeProject();
+  const { dismissAlert } = createHandlers(t.backend, {
+    pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}), speech: new FakeSpeech(() => {}),
+  });
+  const a = await t.backend.createAssistant({ permissionMode: "default" });
+  await t.backend.updateSettings({ attentionMode: "focus", attentionRules: { [a.projectId]: rules("silent", "digest") } });
+  t.backend.sendUserMessage(a.id, "use a tool");
+  await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+  const approval = t.backend.pendingApprovals()[0].id;
+  const release = async () => {
+    await t.backend.updateSettings({ attentionMode: "normal" });
+    return t.events.findLast(e => e.type === "thread-attention")!.members![0].stamp;
+  };
+  const old = await release();
+  await t.backend.updateSettings({ attentionMode: "focus" });
+  t.backend.snoozeThread(a.id, 60);
+  t.backend.unsnoozeThread(a.id);
+  const fresh = await release();
+  expect(fresh).not.toBe(old);
+  await dismissAlert(a.id, old);
+  expect(t.backend.desktops.dismissed(a.id, "approval:" + approval)).toBe(false);
+  await dismissAlert(a.id, fresh);
+  expect(t.backend.desktops.dismissed(a.id, "approval:" + approval)).toBe(true);
+  expect(t.backend.pendingApprovals()[0].id).toBe(approval);
+  t.backend.resolveApproval(approval, false);
   await t.backend.shutdown();
 });

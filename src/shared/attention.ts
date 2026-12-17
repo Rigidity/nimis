@@ -32,7 +32,7 @@ export function recapPreview(text: string, members?: AlertMembers) {
 }
 
 export function includesApproval(members: AlertMembers | undefined, threadId: string, id: string) {
-  return members?.some(m => m.threadId === threadId && m.stamp === "approval:" + id);
+  return members?.some(m => m.threadId === threadId && (m.stamp === "approval:" + id || m.stamp.endsWith("/approval:" + id)));
 }
 
 // A deferred phone decision may outlive a silent reply and its original mode.

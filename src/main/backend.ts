@@ -1208,7 +1208,7 @@ export class Backend {
     this.integrations = new AssistantIntegrations(store, this, id =>
       this.changingPermissions.has(id) || this.deleting.has(id) || this.managingAssistant === id);
     this.attention = new DesktopAttention(store, () => this.getSettings(), () => this.pendingApprovals(),
-      (id, stamp) => this.desktops.dismissed(id, stamp), this.emit);
+      this.desktops, this.emit);
     this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch,
       (id, stamp) => this.desktops.dismissed(id, stamp), () => this.pendingApprovals());
     this.githubAsker = new GitHubAsker(github, () => this.now());

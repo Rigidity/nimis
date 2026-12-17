@@ -244,7 +244,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     dismissAlert: (id, stamp) => {
       if (typeof id !== "string" || typeof stamp !== "string" || !stamp) throw new Error("Invalid alert.");
       if (id.startsWith("paired/")) backend.desktops.dismissRemote(id, stamp);
-      else backend.desktops.dismiss(id, stamp);
+      else backend.desktops.dismiss(id, stamp, true);
     },
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),

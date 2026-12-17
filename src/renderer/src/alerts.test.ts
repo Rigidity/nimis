@@ -46,7 +46,7 @@ it("dismisses exact members only on explicit dismissal, never on timeout", () =>
 });
 
 it.each([true, false])("withdraws an invalidated member without acknowledging the others (preview %s)", preview => {
-  const members = [{ threadId: "a", stamp: "10" }, { threadId: "b", stamp: "approval:ask" }];
+  const members = [{ threadId: "a", stamp: "10" }, { threadId: "b", stamp: "wake/approval:ask" }];
   showCatchUp({ type: "thread-attention", threadId: "a", reason: "finished", recap: "Ready", members }, true, preview);
   const handlers = vi.mocked(toast).mock.calls.at(-1)![1]!;
   vi.mocked(toast.dismiss).mockClear();

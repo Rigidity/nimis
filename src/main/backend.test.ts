@@ -4665,6 +4665,31 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it.each([true, false])("rechecks held PR conflicts before catch-up and reconnect (resolved before exit %s)", async before => {
+    const t = await ghProject();
+    const id = await t.start("openpr");
+    const { number } = t.pr(id);
+    await t.backend.refreshLinks(id);
+    t.backend.markThreadSeen(id);
+    await t.backend.updateSettings({ attentionMode: "focus" });
+    const change = async (conflicts: boolean) => {
+      t.github.setStatus("acme/app", number, { conflicts });
+      await t.backend.refreshLinks(id);
+    };
+    const paired = () => t.backend.attention.paired(t.thread(id)!, String(t.thread(id)!.attentionAt), t.backend.getSettings());
+    await change(true);
+    expect(t.thread(id)!.attentionAt).not.toBeNull();
+    if (before) await change(false);
+    await t.backend.updateSettings({ attentionMode: "normal" });
+    expect(t.events.filter(e => e.type === "thread-attention" && e.reason === "pr-conflict")).toHaveLength(before ? 0 : 1);
+    if (!before) {
+      expect(paired()).toBe("recap");
+      await change(false);
+    }
+    expect(paired()).toBe(false);
+    await t.backend.shutdown();
+  });
+
   it("calls the user over when a PR the thread implements starts to conflict, once, without telling the thread unless that's on", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");

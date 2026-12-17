@@ -317,7 +317,7 @@ describe("describeApproval", () => {
 });
 
 /** A Notifier on a stub host: one thread, whose state and approvals the test sets. */
-function stubNotifier(thread: Partial<Thread> = {}) {
+function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
   const state = {
     thread: { id: "t", projectId: "p", title: "Fix it", status: "idle", attentionAt: 1, settledAt: null, snoozedUntil: null, error: null, ...thread } as Thread,
     pending: [] as ApprovalRequest[],
@@ -328,7 +328,7 @@ function stubNotifier(thread: Partial<Thread> = {}) {
   const notifier: Notifier = new Notifier({
     show,
     inBackground: () => true,
-    settings: () => ({ alertNotify: true }) as Settings,
+    settings: () => ({ alertNotify: true, alertPreview }) as Settings,
     thread: (id) => (id === state.thread.id ? state.thread : undefined),
     projectName: () => "demo",
     pendingApprovals: () => state.pending,
@@ -345,6 +345,21 @@ function stubNotifier(thread: Partial<Thread> = {}) {
 }
 
 describe("Notifier", () => {
+  it.each([true, false])("only opens assistant settings for local review (preview %s)", preview => {
+    const s = stubNotifier({ status: "awaiting-approval", attentionAt: null }, preview);
+    s.state.pending = [{ ...s.req("proposal", ""), assistantProposal: true, input: {} }];
+    for (const recap of [undefined, "Waiting for input"]) {
+      s.notifier.handle({ type: "thread-attention", threadId: "t", reason: "approval", recap });
+      const alert = s.open()[0];
+      expect(alert.spec.actions).toEqual(["Open"]);
+      expect(alert.spec.body).toBe(preview ? recap ?? "Open Nimis on this Mac to edit, approve or cancel." : "Open Nimis for an update.");
+      alert.action(0);
+    }
+    expect(s.opened).toEqual(["t", "t"]);
+    expect(s.answered).toEqual([]);
+    expect(s.state.pending).toHaveLength(1);
+  });
+
   it("a PR's new conflict says which PR", () => {
     const pr = { kind: "github-pr", ref: "acme/app#12", role: "implementing", pr: { conflicts: true } } as Thread["links"][number];
     const reviewed = { ...pr, ref: "other/lib#3", role: "reviewing" } as Thread["links"][number];

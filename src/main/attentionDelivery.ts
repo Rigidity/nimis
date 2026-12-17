@@ -3,6 +3,7 @@ import { allowsAlert, deliveries, hiddenPreview, rulesFor, type Mode } from "@sh
 import { isOrdinary } from "@shared/privacy";
 import { needsAttention, type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, type Settings, type Thread } from "@shared/types";
 import { AttentionQueue, type UpdateRef } from "./attentionPolicy";
+import type { Desktops } from "./desktops";
 import type { Store } from "./db";
 
 const choices = z.strictObject({ routine: z.enum(deliveries), decision: z.enum(deliveries) });
@@ -39,6 +40,12 @@ interface Held extends UpdateRef {
   mode: Mode;
   disposition: "held" | "muted" | "released";
 }
+function stillPending(t: Thread, entry: Held) {
+  return entry.reason !== "pr-conflict" || t.links.some(link =>
+    link.kind === "github-pr" && link.role === "implementing" &&
+    (link.state === "open" || link.state === "draft") && link.pr?.conflicts);
+}
+
 const key = "desktopAttention";
 
 export class DesktopAttention {
@@ -47,7 +54,7 @@ export class DesktopAttention {
     private store: Store,
     private settings: () => Settings,
     private approvals: () => ApprovalRequest[],
-    private dismissed: (id: string, stamp: string) => boolean,
+    private desktops: Pick<Desktops, "dismissed" | "alertStamp">,
     private emit: (event: BackendEvent) => void,
   ) {
     this.entries = store.getValue(key) ?? {};
@@ -104,7 +111,7 @@ export class DesktopAttention {
     const rules = rulesFor(settings, t);
     const now = rules[settings.attentionMode][kind];
     if (entry?.eventId !== stamp) return now === "immediate";
-    return entry.disposition === "released" && entry.assistantId === (t.assistantId ?? null) &&
+    return entry.disposition === "released" && stillPending(t, entry) && entry.assistantId === (t.assistantId ?? null) &&
       allowsAlert(rules[entry.mode][kind]) && allowsAlert(now) && "recap";
   }
 
@@ -133,8 +140,8 @@ export class DesktopAttention {
       if (!t || !eligible(this.store, t) || !needsAttention(t)) return null;
       return {
         assistantId: t.assistantId ?? null, ordinary: isOrdinary(t),
-        current: attentionStamp(t, approvals) === ref.eventId,
-        visible: !this.dismissed(t.id, ref.eventId),
+        current: attentionStamp(t, approvals) === ref.eventId && stillPending(t, this.entries[t.id]),
+        visible: !this.desktops.dismissed(t.id, ref.eventId),
         rules: rulesFor(settings, t), preview: settings.alertPreview, readAloud: false,
         summary: t.title + " — " + labels[this.entries[t.id].reason],
       };
@@ -152,7 +159,7 @@ export class DesktopAttention {
     if (recap) this.emit({
       type: "thread-attention", threadId: included[0].threadId,
       reason: this.entries[included[0].threadId].reason,
-      members: [...included.map(ref => ({ threadId: ref.threadId, stamp: ref.eventId })), ...paired],
+      members: [...included.map(ref => ({ threadId: ref.threadId, stamp: this.desktops.alertStamp(ref.threadId, ref.eventId) })), ...paired],
       recap: settings.alertPreview ? recap.preview : hiddenPreview,
     });
     else if (paired.length) this.emit({
