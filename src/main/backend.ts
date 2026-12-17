@@ -1,6 +1,8 @@
 import { eligiblePrimary } from "./managedAccounts";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { assertProviderAccess } from "./integrationAccess";
+import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
+import { allowsAlert, completedAssistant, defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
 import { AssistantIntegrations } from "./assistantIntegrations";
 import { captureChoices, captureCommand, captureThreadId, type CaptureContext, type CaptureRequest, type CaptureResult } from "@shared/captureDestination";
 import { isOrdinary } from "@shared/privacy";
@@ -576,6 +578,9 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyPrActivity: false,
   resolveConflicts: true,
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
+  attentionMode: "normal",
+  attentionRules: {},
+  alertPreview: true,
   alertSound: true,
   wakeAlarms: false,
   alertBounce: false,
@@ -1183,6 +1188,7 @@ export class Backend {
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
+  readonly attention: DesktopAttention;
   private readonly phoneDigest: PhoneDigest;
   /** Build and test slots threads take turns with (see slots.ts), while Settings.buildSlots is set. */
   readonly slots = new SlotQueue(() => this.getSettings().buildSlots, () => this.now());
@@ -1201,7 +1207,10 @@ export class Backend {
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
     this.integrations = new AssistantIntegrations(store, this, id =>
       this.changingPermissions.has(id) || this.deleting.has(id) || this.managingAssistant === id);
-    this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch);
+    this.attention = new DesktopAttention(store, () => this.getSettings(), () => this.pendingApprovals(),
+      this.desktops, this.emit);
+    this.phoneDigest = new PhoneDigest(store, () => this.getSettings(), () => this.now(), options.fetch,
+      (id, stamp) => this.desktops.dismissed(id, stamp), () => this.pendingApprovals());
     this.githubAsker = new GitHubAsker(github, () => this.now());
     this.processes = new SessionProcesses({
       load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
@@ -2131,6 +2140,7 @@ export class Backend {
     }
     return {
       ...settings,
+      attentionRules: checkRules(settings.attentionRules, this.store),
       assistantProfiles: true,
       relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
       wakeAlarms: settings.wakeAlarms === true,
@@ -2212,11 +2222,24 @@ export class Backend {
     }
     // Resolve the local remotes before merging edits, including immediately after restart.
     if (patch.assistantUpdates) await Promise.allSettled(this.githubRepoLookups.values());
+    const collect = patch.attentionMode === "normal" && this.getSettings().attentionMode === "focus"
+      ? await this.desktops.prepareCatchUp() : undefined;
     const current = this.getSettings();
     const providers = patch.providers ?? current.providers;
     for (const key of ["defaultModel", "utilityModel"] as const) {
       const model = patch[key];
       if (model !== undefined && !providers.includes(providerOfModel(model))) throw new Error(`${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, which is turned off.`);
+    }
+    if (patch.attentionMode !== undefined && patch.attentionMode !== "normal" && patch.attentionMode !== "focus") throw new Error("Unknown attention mode.");
+    if (patch.alertPreview !== undefined && typeof patch.alertPreview !== "boolean") throw new Error("Choose whether to show previews.");
+    if (patch.attentionRules !== undefined) {
+      const edits = checkRules(patch.attentionRules, this.store, true);
+      // The first edit starts from the defaults, even if another device has
+      // since saved its own first edit to a different field on this home.
+      const defaults = Object.fromEntries(Object.keys(edits).map(id => [id, defaultAttentionRules]));
+      patch = { ...patch, attentionRules: base?.attentionRules
+        ? checkRules(mergeEdits({ ...defaults, ...base.attentionRules }, edits, { ...defaults, ...current.attentionRules }), this.store, true)
+        : edits };
     }
     if (base?.assistantUpdates && patch.assistantUpdates) {
       patch.assistantUpdates = mergeEdits(base.assistantUpdates, patch.assistantUpdates, current.assistantUpdates);
@@ -2286,7 +2309,8 @@ export class Backend {
     for (const [key, value] of Object.entries(patch)) {
       if (key in DEFAULT_SETTINGS) this.store.setSetting(key, value);
     }
-    if (patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
+    if (patch.attentionMode || patch.attentionRules || patch.alertPreview !== undefined ||
+        patch.phoneQuietHours || patch.ntfyTopic !== undefined || patch.ntfyToken !== undefined) this.phoneDigest.refresh(patch.ntfyTopic);
     if (patch.assistantUpdates) {
       const repos = new Map<string, string>();
       for (const p of this.listProjects()) if (!p.assistant && p.githubRepo) repos.set(p.id, p.githubRepo);
@@ -2305,9 +2329,19 @@ export class Backend {
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
       this.pokeRotation();
     }
-    if (patch.loadRemoteImages === undefined && patch.readAloud === undefined) this.emit({ type: "settings-changed" });
+    const attentionChanged = patch.attentionMode !== undefined || patch.attentionRules !== undefined;
+    if (attentionChanged || patch.alertPreview !== undefined || patch.alertNotify !== undefined || (patch.loadRemoteImages === undefined && patch.readAloud === undefined)) {
+      // Apply the verified policy immediately so a slow settings reload cannot
+      // interrupt playback on unrelated homes or leave old permissions active.
+      const attention = attentionChanged && {
+        attentionMode: patch.attentionMode ?? current.attentionMode,
+        attentionRules: patch.attentionRules ?? current.attentionRules,
+      };
+      this.emit({ type: "settings-changed", ...(attention && { attention }), ...(patch.alertPreview === false && { hidePreview: true }) });
+    }
     if (typeof patch.loadRemoteImages === "boolean") this.emit({ type: "remote-images-enabled", enabled: patch.loadRemoteImages });
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
+    if (patch.attentionMode && current.attentionMode !== patch.attentionMode) this.attention.end(current.attentionMode, collect?.());
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
     if (patch.readAloud === false) this.briefCall?.abort.abort();
@@ -2992,10 +3026,25 @@ export class Backend {
    */
   async notifyUser(fromThread: string, n: Notification, routine = false): Promise<string> {
     this.activeCaller(fromThread, true);
-    const { ntfyTopic, ntfyToken } = this.getSettings();
-    // @prompt Missing or deferred phone delivery
+    return this.phoneUpdate(fromThread, n, routine);
+  }
+
+  private async phoneUpdate(fromThread: string, n: Notification, routine: boolean): Promise<string> {
+    const settings = this.getSettings();
+    const { ntfyTopic, ntfyToken, attentionMode } = settings;
+    const thread = this.store.getThread(fromThread);
+    if (!thread || !eligible(this.store, thread) || this.deleting.has(fromThread) || this.managingAssistant === fromThread) throw new Error("Thread unavailable.");
+    const kind = routine && n.priority !== "high" ? "routine" : "decision";
+    const delivery = rulesFor(settings, thread)[attentionMode][kind];
+    // @prompt Missing, suppressed or deferred phone delivery
+    if (delivery === "silent" || delivery === "inbox") return "Phone alert suppressed by attention settings. Do not resend.";
+    if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
-    if (this.phoneDigest.defer(n, fromThread, routine)) return this.mustThread(fromThread).snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
+    const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
+    if (this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished)) {
+      if (delivery === "digest") return "Queued for the mode catch-up. Do not resend.";
+      return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
+    }
     // @endprompt
     await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
     return "Sent.";
@@ -3041,7 +3090,7 @@ export class Backend {
     this.pendingBriefings.delete(threadId);
     // Stopped because it's being deleted, or nimis is quitting: there's nothing to tell.
     if (!thread || this.deleting.has(threadId) || this.quitting) return;
-    const { ntfyTopic, ntfyToken } = this.getSettings();
+    const { ntfyTopic } = this.getSettings();
     if (!ntfyTopic) return;
     const reply = this.firstTurnReply(threadId);
     const project = this.destinationName(thread.projectId);
@@ -3049,8 +3098,7 @@ export class Backend {
       title: project ? `${name} · ${project}` : name,
       message: reply ? clip(reply, BRIEFING_PUSH_CHARS) : "The briefing didn't finish with a reply. Open Nimis to see what happened.",
     };
-    if (this.phoneDigest.defer(n, threadId)) return;
-    void sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch).catch((err: unknown) =>
+    void this.phoneUpdate(threadId, n, true).catch((err: unknown) =>
       console.warn(`[nimis] Couldn't send a briefing to the phone: ${errorMessage(err)}`),
     );
   }
@@ -3147,21 +3195,21 @@ export class Backend {
     // Too long to wait for: the reply goes to the phone when it comes, unless it never does (the thread was deleted, say).
     const giveUp = setTimeout(() => this.eventFollowers.delete(follow), VOICE_FOLLOW_UP_MS);
     giveUp.unref();
-    const push = this.getSettings().ntfyTopic;
+    const settings = this.getSettings();
+    const push = allowsAlert(rulesFor(settings, assistant)[settings.attentionMode].decision) && settings.ntfyTopic;
     void turn.then(async (late) => {
       clearTimeout(giveUp);
-      const { ntfyTopic, ntfyToken } = this.getSettings();
-      if (!ntfyTopic) return;
+      const { ntfyTopic } = this.getSettings();
+      if (!ntfyTopic || ntfyTopic !== push) return;
       // The headline is the notification's first line, which is all a locked phone (or a glance) shows.
       // Its turn has ended, so the thread's headline is this reply's (cleared for a turn that failed).
       const title = this.store.getThread(assistant.id)?.headline?.text || "Assistant";
       const answer = { title, message: clip(voiceAnswer(late), VOICE_PUSH_CHARS) };
-      if (this.phoneDigest.defer(answer, assistant.id, false)) return;
-      await sendNtfy(ntfyTopic, ntfyToken, answer, this.options.fetch).catch((err: unknown) =>
+      await this.phoneUpdate(assistant.id, answer, false).catch((err: unknown) =>
         console.warn(`[nimis] Couldn't send the assistant's reply to the phone: ${errorMessage(err)}`),
       );
     });
-    return push ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in Nimis.";
+    return push && settings.alertPreview ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in Nimis.";
   }
 
   /**
@@ -6383,11 +6431,22 @@ export class Backend {
     const finished = !writing && pending !== null && pending === this.store.lastEventSequence(id) && !this.inTurn(id);
     if (pending !== null) this.store.setSetting(attention, null);
     const approval = this.hasPendingApproval(id);
-    this.update(id, { snoozedUntil: null, ...(!approval && (timeUp || finished) ? { attentionAt: thread.attentionAt ?? this.now() } : {}), updatedAt: thread.updatedAt });
-    if (!writing && (approval || timeUp || finished)) {
+    const settings = this.getSettings();
+    const routine = rulesFor(settings, thread)[settings.attentionMode].routine;
+    let attentionAt: number | null | undefined;
+    if (!approval) {
+      if (finished) attentionAt = routine === "silent" ? null : this.resultTime(thread);
+      else if (timeUp && routine !== "silent") attentionAt = thread.attentionAt ?? this.now();
+    }
+    if (finished && attentionAt != null) this.phoneDigest.bindResult(id, attentionAt);
+    this.update(id, { snoozedUntil: null, ...(attentionAt !== undefined && { attentionAt }), updatedAt: thread.updatedAt });
+    const resumed = !writing && !approval && !finished && this.attention.postponed(thread);
+    if (!writing && !resumed && (approval || timeUp || finished)) {
       this.desktops.renewAlert(id);
-      const reason = approval ? "approval" : finished && thread.status === "error" ? "failed" : timeUp ? "snooze-ended" : "finished";
-      this.emit({ type: "thread-attention", threadId: id, reason });
+      // Preserve the immediate timer reminder, but describe the actual result in a later digest.
+      const reason = approval ? "approval" : finished && thread.status === "error" ? "failed"
+        : timeUp && !(finished && routine === "digest") ? "snooze-ended" : "finished";
+      this.attention.route(id, reason);
     }
     this.changedDuringCheck?.add(id);
     if (this.changedDuringCheck) {
@@ -6417,6 +6476,7 @@ export class Backend {
     if (this.launching) return;
     const waking = this.resumingNews;
     this.resumingNews = new Set();
+    this.attention.resume(waking);
     this.phoneDigest.refresh();
     const refresh = new Set<string>();
     for (const t of this.store.listThreads()) {
@@ -6658,7 +6718,9 @@ export class Backend {
     this.closeBrowserQuietly(threadId);
     this.images?.removeThread(threadId);
     this.changes.forget(threadId);
+    this.attention.clear(threadId);
     this.emit({ type: "thread-deleted", threadId });
+    if (replacement && !next) this.emit({ type: "settings-changed" });
     if (replacement) this.emit({ type: "projects-changed" });
     if (next) this.emit({ type: "thread-updated", thread: next });
     this.refreshWatchingAssistant(watchers);
@@ -6974,7 +7036,7 @@ export class Backend {
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval", ...(!alreadyWaiting && { activityAt: Date.now() }) });
       this.emit({ type: "approval-requested", request });
-      if (!alreadyWaiting && this.store.getThread(threadId)?.snoozedUntil === null) this.emit({ type: "thread-attention", threadId, reason: "approval" });
+      if (!alreadyWaiting && this.store.getThread(threadId)?.snoozedUntil === null) this.attention.route(threadId, "approval");
       // Each one, since a watcher can answer each (see answerForThread).
       const question = questionsIn(toolName, input)?.[0];
       this.tellWatchers(threadId, question ? { kind: "question", approvalId: request.id, question: question.question } : { kind: "approval", approvalId: request.id, toolName, input });
@@ -7114,6 +7176,8 @@ export class Backend {
       ...(userReason && { userReason }),
     });
     this.emit({ type: "approval-resolved", id, threadId });
+    // Keep a deferred decision attached to a still pending request in this thread.
+    if (this.hasPendingApproval(threadId)) this.attention.nextDecision(threadId, id);
     // A background sub-agent can ask after the turn that started it has ended; then nothing is running.
     if (!this.hasPendingApproval(threadId) && this.store.getThread(threadId)?.status === "awaiting-approval") {
       const thread = this.store.getThread(threadId);
@@ -7394,8 +7458,8 @@ export class Backend {
     }
     for (const threadId of new Set([...this.tasks.keys(), ...waited])) {
       const thread = this.store.getThread(threadId);
-      if (thread?.status === "idle" && thread.attentionAt === null && this.mayCallOver(thread) && (waited.has(threadId) || this.hasActiveTasks(threadId))) {
-        this.update(threadId, { attentionAt: this.now(), activityAt: Date.now(), updatedAt: thread.updatedAt });
+      if (thread?.status === "idle" && (waited.has(threadId) || this.hasActiveTasks(threadId))) {
+        this.completed(thread, false);
       }
     }
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
@@ -9335,6 +9399,7 @@ export class Backend {
     const resumedTask = before === "awaiting-approval" && this.hasActiveTasks(id);
     const thread = this.store.updateThread(id, stopped && !resumedTask ? { activityAt: Date.now(), ...patch } : patch);
     if (!thread) return;
+    if (patch.attentionAt === null && thread.status !== "awaiting-approval") this.attention.clear(id);
     if (patch.settledAt || patch.status === "error") this.finishConflict(id, false);
     if (patch.settledAt || patch.status === "error") this.cancelPrRoutes(id, !patch.settledAt && patch.status === "error");
     this.emit({ type: "thread-updated", thread });
@@ -9407,18 +9472,40 @@ export class Backend {
         this.drainQueue(threadId);
         if (this.inTurn(threadId)) return;
       }
-      if (thread.snoozedUntil !== null) {
-        this.store.setSetting("snoozeAttention:" + threadId, this.store.lastEventSequence(threadId));
-      }
-      if (!this.mayCallOver(thread)) return;
-      this.callOver(thread, thread.status === "error" ? "failed" : "finished");
+      this.completed(thread, true);
     });
   }
 
-  /** Marks the thread as needing the user, from now unless it already did, and tells the UI why (the chime). */
-  private callOver(thread: Thread, reason: AttentionReason): void {
-    if (thread.attentionAt === null) this.update(thread.id, { attentionAt: this.now(), updatedAt: thread.updatedAt });
-    this.emit({ type: "thread-attention", threadId: thread.id, reason });
+  private completed(thread: Thread, announce: boolean) {
+    if (thread.settledAt !== null || this.deleting.has(thread.id)) return;
+    if (thread.snoozedUntil !== null) {
+      this.store.setSetting("snoozeAttention:" + thread.id, this.store.lastEventSequence(thread.id));
+      return;
+    }
+    this.callOver(thread, thread.status === "error" ? "failed" : "finished", announce);
+  }
+
+  /** Completion supersedes any reminder issued during the turn, even within the same millisecond. */
+  private resultTime(thread: Thread) {
+    const now = this.now();
+    return thread.attentionAt === now ? now + 1 : now;
+  }
+
+  private callOver(thread: Thread, reason: AttentionReason, announce = true): void {
+    const settings = this.getSettings();
+    if (rulesFor(settings, thread)[settings.attentionMode].routine === "silent") {
+      if (reason !== "pr-conflict" && thread.attentionAt != null) {
+        this.update(thread.id, { attentionAt: null, updatedAt: thread.updatedAt });
+      }
+      return;
+    }
+    // An additional conflict does not supersede the unread reply or its phone receipt.
+    const keepResult = reason === "pr-conflict" && this.attention.hasUnreadResult(thread);
+    const attentionAt = keepResult ? thread.attentionAt! : this.resultTime(thread);
+    if (reason === "finished" || reason === "failed") this.phoneDigest.bindResult(thread.id, attentionAt);
+    this.update(thread.id, { attentionAt, updatedAt: thread.updatedAt,
+      ...(!announce && { activityAt: Date.now() }) });
+    this.attention.route(thread.id, reason, announce, keepResult);
   }
 
   /** Whether a thread that stopped working may call the user over: not if it's settled, snoozed or being deleted. */
@@ -9427,10 +9514,22 @@ export class Backend {
   }
 
   /** The user has looked at the thread: what it last finished no longer needs them. */
-  markThreadSeen(threadId: string): void {
+  markThreadSeen(threadId: string, silentReplySeq?: number): void {
+    const thread = this.store.getThread(threadId);
+    if (silentReplySeq !== undefined) {
+      // A reconnect can show the previous reply while the owner has a new
+      // result or pending approval. Never clear a banner on this path.
+      if (thread && thread.attentionAt === null && completedAssistant(thread) &&
+          this.store.lastEventSequence(threadId) === silentReplySeq && !this.inTurn(threadId) && !this.hasActiveTasks(threadId)) {
+        this.phoneDigest.seen(threadId);
+      }
+      return;
+    }
     const approval = this.pendingApprovals().find(a => a.threadId === threadId);
     if (approval) this.desktops.dismiss(threadId, "approval:" + approval.id);
-    const thread = this.store.getThread(threadId);
+    if (thread && (thread.status === "idle" || thread.status === "error") && !this.inTurn(threadId) && !this.hasActiveTasks(threadId)) {
+      this.phoneDigest.seen(threadId);
+    }
     if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
   }
 

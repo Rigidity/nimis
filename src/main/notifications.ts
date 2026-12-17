@@ -1,4 +1,6 @@
-import { type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
+import { hiddenPreview, includesApproval, recapPreview, replacedResult, rulesFor } from "@shared/attention";
+import { isOrdinary } from "@shared/privacy";
+import { type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
 import { questionsIn } from "@shared/questions";
 import { toolLabel, toolSubject } from "@shared/tools";
 import type { Handlers } from "./api";
@@ -28,7 +30,7 @@ export interface ShownNotification {
 /** What the Notifier needs from the desktop app and the backend; the app's is in backendService.ts, a fake in tests. */
 export interface NotifierHost {
   show(spec: NotificationSpec, handlers: NotificationHandlers): ShownNotification;
-  dismissed?(threadId: string, stamp?: string): void;
+  dismissed?(threadId: string, stamp?: string, exact?: boolean): void;
   /** Whether nimis is out of the user's sight: no window, or a window without the focus. */
   inBackground(): boolean;
   settings(): Settings;
@@ -116,7 +118,7 @@ export function describeApproval(request: ApprovalRequest): { subtitle: string; 
  */
 export class Notifier {
   /** Each thread's notification, and the approval it asks about, if it's an approval's. */
-  private shown = new Map<string, { notification: ShownNotification; approvalId: string | null }>();
+  private shown = new Map<string, { notification: ShownNotification; hidden: boolean; approvalId: string | null; members?: AlertMembers }>();
   /** The approval being answered from its notification right now. */
   private answering: string | null = null;
 
@@ -125,6 +127,12 @@ export class Notifier {
   /** Follows the backend's events; call it with every one. */
   handle(event: BackendEvent): void {
     switch (event.type) {
+      case "settings-changed":
+        if (!this.host.settings().alertNotify) this.clearAll();
+        else if (!this.host.settings().alertPreview) {
+          for (const [id, item] of this.shown) if (!item.hidden) this.clear(id);
+        }
+        break;
       case "paired-clear":
         this.clear(event.threadId);
         break;
@@ -134,17 +142,21 @@ export class Notifier {
         if (!this.host.settings().alertNotify || !this.host.inBackground()) break;
         // No transcript or local decision buttons in a paired alert.
         const open = () => this.host.openThread(threadId);
+        const hidden = event.hidden || this.host.settings().alertPreview === false;
         const notification = this.host.show({
-          threadId, title: machine, subtitle: "Paired thread", actions: ["Open"],
-          body: status === "awaiting-approval" ? "Waiting for your input." : status === "error" ? "Thread failed." : "Ready for review.",
-        }, { click: open, action: open, dismiss: () => this.host.dismissed?.(threadId) });
-        this.shown.set(threadId, { notification, approvalId: null });
+          threadId, title: hidden ? "Nimis" : machine, subtitle: hidden ? "" : "Paired thread", actions: ["Open"],
+          body: hidden ? hiddenPreview : event.recap ? "Open Nimis to catch up." : status === "awaiting-approval" ? "Waiting for your input." : status === "error" ? "Thread failed." : "Ready for review.",
+        }, { click: open, action: open, dismiss: () => this.dismiss(threadId, undefined, event.members) });
+        this.shown.set(threadId, { notification, hidden, approvalId: null, members: event.members });
         break;
       }
       case "thread-attention":
-        this.notify(event.threadId, event.reason);
+        this.notify(event.threadId, event.reason, event.recap, event.members);
         break;
       case "approval-resolved":
+        for (const [id, item] of this.shown) {
+          if (includesApproval(item.members, event.threadId, event.id)) this.clear(id);
+        }
         if (this.shown.get(event.threadId)?.approvalId !== event.id) break;
         this.clear(event.threadId);
         // Several approvals at once start the thread needing the user only once, so once the user answers
@@ -153,7 +165,10 @@ export class Notifier {
         if (event.id === this.answering) this.notify(event.threadId, "approval");
         break;
       case "thread-updated":
-        if (!needsAttention(event.thread)) this.clear(event.thread.id);
+        if (event.thread.assistantDisabled || !needsAttention(event.thread)) this.clear(event.thread.id);
+        else for (const [id, item] of this.shown) {
+          if (replacedResult(item.members, event.thread)) this.clear(id);
+        }
         break;
       case "thread-deleted":
         this.clear(event.threadId);
@@ -180,17 +195,30 @@ export class Notifier {
     }
   }
 
-  private notify(threadId: string, reason: AttentionReason): void {
+  private dismiss(id: string, stamp?: string, members?: AlertMembers) {
+    if (!members) return this.host.dismissed?.(id, stamp);
+    for (const member of members) this.host.dismissed?.(member.threadId, member.stamp, true);
+  }
+
+  private notify(threadId: string, reason: AttentionReason, recap?: string, members?: AlertMembers): void {
     if (!this.host.settings().alertNotify || !this.host.inBackground()) return;
     const thread = this.host.thread(threadId);
     // Snoozed and settled threads don't call the user over.
-    if (!thread || !needsAttention(thread)) return;
+    if (!thread || !isOrdinary(thread) || thread.assistantDisabled || !needsAttention(thread)) return;
+    const settings = this.host.settings();
+    if (!recap && rulesFor(settings, thread)[settings.attentionMode ?? "normal"][reason === "approval" ? "decision" : "routine"] !== "immediate") return;
     const open = { label: "Open", run: () => this.host.openThread(threadId) };
     let subtitle = this.host.projectName(thread.projectId) ?? "";
     let body: string;
     let actions: { label: string; run: () => void }[];
     let approvalId: string | null = null;
-    if (reason === "approval") {
+    const hidden = settings.alertPreview === false;
+    if (hidden || recap) {
+      subtitle = "";
+      body = hidden ? hiddenPreview : clip(recapPreview(recap!, members));
+      actions = [open];
+      if (reason === "approval") approvalId = this.host.pendingApprovals().find(a => a.threadId === threadId)?.id ?? null;
+    } else if (reason === "approval") {
       const approval = this.host.pendingApprovals().find((a) => a.threadId === threadId);
       if (!approval) return;
       approvalId = approval.id;
@@ -206,17 +234,19 @@ export class Notifier {
     }
     this.clear(threadId);
     const notification = this.host.show(
-      { threadId, title: thread.title, subtitle, body, actions: actions.map((a) => a.label) },
-      { dismiss: () => this.host.dismissed?.(threadId, approvalId ? "approval:" + approvalId : String(thread.attentionAt)), click: open.run, action: (index) => actions[index]?.run() },
+      { threadId, title: hidden ? "Nimis" : recap ? "Nimis · Catch-up" : thread.title, subtitle, body, actions: actions.map((a) => a.label) },
+      { dismiss: () => this.dismiss(threadId, approvalId ? "approval:" + approvalId : String(thread.attentionAt), members), click: open.run, action: (index) => actions[index]?.run() },
     );
-    this.shown.set(threadId, { notification, approvalId });
+    const tracked = members ?? (approvalId ? undefined : [{ threadId, stamp: String(thread.attentionAt) }]);
+    this.shown.set(threadId, { notification, hidden, approvalId, members: tracked });
   }
 
   private clear(threadId: string): void {
-    const shown = this.shown.get(threadId);
-    if (!shown) return;
-    this.shown.delete(threadId);
-    shown.notification.close();
+    for (const [id, item] of this.shown) {
+      if (id !== threadId && !item.members?.some(m => m.threadId === threadId)) continue;
+      this.shown.delete(id);
+      item.notification.close();
+    }
   }
 }
 
@@ -281,7 +311,8 @@ export function withNotifications(handlers: Handlers, notifier: Notifier, opener
   const { listThreads, markThreadSeen } = handlers;
   return {
     ...handlers,
-    markThreadSeen: (threadId) => {
+    markThreadSeen: (threadId, silentReplySeq) => {
+      if (silentReplySeq !== undefined) return markThreadSeen(threadId, silentReplySeq);
       notifier.seen(threadId);
       // A paired notification belongs to this Mac. Only the owning Mac can
       // mark its thread seen, via the separately authorized desktop request.

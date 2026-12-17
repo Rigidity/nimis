@@ -110,6 +110,7 @@ const api: NimisApi = {
   setAutoReview: call("setAutoReview"),
   setConflictResolution: call("setConflictResolution"),
   markThreadSeen: call("markThreadSeen"),
+  dismissAlert: call("dismissAlert"),
   pendingApprovals: call("pendingApprovals"),
   resolveApproval: call("resolveApproval"),
   answerQuestion: call("answerQuestion"),

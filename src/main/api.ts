@@ -240,7 +240,12 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setLinkRole: (threadId: string, linkId: string, role: LinkRole) => backend.setLinkRole(threadId, linkId, role, "user"),
     setAutoReview: (threadId: string, linkId: string, on: boolean) => backend.setAutoReview(threadId, linkId, on),
     setConflictResolution: (threadId: string, linkId: string, on: boolean) => backend.setConflictResolution(threadId, linkId, on),
-    markThreadSeen: (threadId: string) => backend.markThreadSeen(threadId),
+    markThreadSeen: (threadId: string, silentReplySeq?: number) => backend.markThreadSeen(threadId, silentReplySeq),
+    dismissAlert: (id, stamp) => {
+      if (typeof id !== "string" || typeof stamp !== "string" || !stamp) throw new Error("Invalid alert.");
+      if (id.startsWith("paired/")) backend.desktops.dismissRemote(id, stamp);
+      else backend.desktops.dismiss(id, stamp, true);
+    },
     pendingApprovals: () => backend.pendingApprovals(),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
     answerQuestion: (id: string, answers: Record<string, string>) => backend.answerQuestion(id, answers),

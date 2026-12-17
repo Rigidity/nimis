@@ -825,3 +825,28 @@ describe("ReadAloudPlayer", () => {
     expect(player.getState().reading?.threadId).toBe("");
   });
 });
+
+it("redacts lock-screen text independently of speech and cancels only automatic playback on focus", async () => {
+  const session = { setActionHandler: () => {} } as unknown as MediaSession;
+  vi.stubGlobal("MediaMetadata", class { constructor(data: object) { Object.assign(this, data); } });
+  const { player } = makePlayer({ mediaSession: session });
+  try {
+    player.setPreviews(true);
+    player.read(reply(1, "Manual."));
+    player.read(reply(2, "Automatic."), { queue: true });
+    await tick();
+    expect(session.metadata).toMatchObject({ title: "Manual." });
+    player.setPreviews(false);
+    expect(session.metadata).toEqual({ title: "Nimis" });
+    player.keepOnly(new Set(["t"]), new Set());
+    expect(player.getState().reading?.seq).toBe(1);
+    expect(player.getState().queued).toEqual([]);
+    player.stop();
+    player.read(reply(3, "Automatic."), { queue: true });
+    player.keepOnly(new Set(["t"]), new Set());
+    expect(player.getState().reading).toBeNull();
+  } finally {
+    player.stop();
+    vi.unstubAllGlobals();
+  }
+});

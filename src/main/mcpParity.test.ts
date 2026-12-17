@@ -599,6 +599,14 @@ for (const path of ["server", "direct"] as const) {
     await backend.updateSettings({ ntfyTopic: "https://example.invalid/parity" });
     expect(await invoke("notify_user", { message: "test" })).toBe("Sent.");
     expect(t.fetch).toHaveBeenCalled();
+    const beforeFocus = t.fetch.mock.calls.length;
+    await backend.updateSettings({ attentionMode: "focus", alertPreview: false });
+    expect(await invoke("notify_user", { message: "held", routine: true })).toMatch(/Queued/);
+    expect(t.fetch.mock.calls.length).toBe(beforeFocus);
+    await backend.updateSettings({ attentionMode: "normal" });
+    expect(t.fetch.mock.calls.length).toBe(beforeFocus + 1);
+    expect(JSON.stringify(t.fetch.mock.calls.at(-1))).not.toContain("held");
+    await backend.updateSettings({ alertPreview: true });
     if (role === "ordinary") backend.watchThread(other, self, ["needs-input"]);
     const settings = { primaryId: t.assistant, change: { action: "edit", index: 0, text: "Draft" } };
     backend.changeAssistantPreference(0, { action: "add", text: "Existing preference" }, t.home);

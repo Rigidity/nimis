@@ -635,3 +635,228 @@ it("renews an approval alert on wake and ignores a dismissal queued before the r
   expect(peer(c, a)?.directory?.dismissed?.[thread.id]).toContain("approval:");
   expect(a.backend.pendingApprovals()).toHaveLength(1);
 });
+
+it("batches the owning Mac's focus updates once per authorized peer through reconnect and restart", async () => {
+  const [a, b, c] = await Promise.all(["a", "b", "c"].map(mac));
+  connect(a, b, c);
+  await link(a, b);
+  await link(a, c);
+  await a.backend.updateSettings({ attentionMode: "focus", alertPreview: false });
+  await c.backend.updateSettings({ attentionMode: "focus" });
+  for (const prompt of ["first", "second"]) {
+    const t = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt });
+    await waitFor(() => !!a.thread(t.id)?.attentionAt, "held alert");
+  }
+  const alerts = (m: Mac) => m.events.filter(e => e.type === "paired-attention");
+  await sync(b, c);
+  expect(alerts(b)).toEqual([]);
+  b.online = false;
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b, c);
+  expect(alerts(c)).toEqual([]);
+  b.online = true;
+  await c.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b, c);
+  restart(b);
+  connect(a, b, c);
+  await sync(b, c, b);
+  for (const m of [b, c]) expect(alerts(m)).toMatchObject([{ recap: true, hidden: true }]);
+});
+
+it("withdraws paired previews without replaying consumed results after temporary suppression", async () => {
+  const a = await mac("owner"), b = await mac("peer");
+  connect(a, b);
+  await link(a, b);
+  const t = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "first" });
+  await waitFor(() => !!a.thread(t.id)?.attentionAt, "result");
+  await sync(b);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
+  await a.backend.updateSettings({ alertPreview: false });
+  await sync(b);
+  expect(b.events.filter(e => e.type === "paired-clear")).toHaveLength(1);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  await sync(b);
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
+});
+
+it("retains held stamps across overlapping focus periods and dismisses each matching member", async () => {
+  const a = await mac("origin"), b = await mac("receiver");
+  connect(a, b);
+  await link(a, b);
+  await b.backend.updateSettings({ attentionMode: "focus" });
+  for (const prompt of ["one", "two"]) {
+    const t = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt });
+    await waitFor(() => !!a.thread(t.id)?.attentionAt, "result");
+  }
+  await sync(b);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  await sync(b);
+  await b.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b);
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b);
+  const events = b.events.filter(e => e.type === "paired-attention");
+  expect(events).toHaveLength(1);
+  expect(events[0].members).toHaveLength(2);
+  for (const { threadId, stamp } of events[0].members!) b.d.dismissRemote(threadId, stamp);
+  await sync(b);
+  expect(Object.keys(peer(b, a)!.directory!.dismissed!)).toHaveLength(2);
+});
+
+it("combines local and two fresh linked sources when the receiving Mac leaves focus", async () => {
+  const [a, b, c] = await Promise.all(["receiver", "first", "second"].map(mac));
+  connect(a, b, c);
+  await link(a, b);
+  await link(a, c);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  for (const m of [a, b, c]) {
+    const t = await m.backend.createThread({ projectId: m.project.id, workspace: "local", prompt: "hello" });
+    await waitFor(() => !!m.thread(t.id)?.attentionAt, "unread result");
+  }
+  await sync(a);
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(a);
+  const events = a.events.filter(e => e.type === "thread-attention" || e.type === "paired-attention");
+  expect(events).toHaveLength(1);
+  expect(events[0].members).toHaveLength(3);
+  expect(events[0].members?.filter(m => m.threadId.startsWith("paired/"))).toHaveLength(2);
+});
+
+it("never replays a consumed catch-up after disabling and re-enabling its home", async () => {
+  const a = await mac("owner"), b = await mac("peer");
+  connect(a, b);
+  await link(a, b);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  const assistant = await a.backend.createAssistant({});
+  a.backend.sendUserMessage(assistant.id, "hello");
+  await waitFor(() => !!a.thread(assistant.id)?.attentionAt, "unread result");
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b);
+  await a.backend.manageAssistant(assistant.id, "disable");
+  await sync(b);
+  await a.backend.manageAssistant(assistant.id, "enable");
+  await sync(b);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
+});
+
+it.each([false, true])("groups held peers and newly released recaps after an offline focus exit (owner focus %s)", async ownerFocus => {
+  const [a, b, c] = await Promise.all(["receiver", "first", "second"].map(mac));
+  connect(a, b, c);
+  await link(a, b);
+  await link(a, c);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  if (ownerFocus) await c.backend.updateSettings({ attentionMode: "focus" });
+  for (const m of [b, c]) {
+    const t = await m.backend.createThread({ projectId: m.project.id, workspace: "local", prompt: "hello" });
+    await waitFor(() => !!m.thread(t.id)?.attentionAt, "result");
+  }
+  await sync(a);
+  a.online = false;
+  await sync(a);
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  expect(a.events.filter(e => e.type === "paired-attention")).toHaveLength(0);
+  if (ownerFocus) await c.backend.updateSettings({ attentionMode: "normal" });
+  a.online = true;
+  await sync(a, a);
+  const events = a.events.filter(e => e.type === "paired-attention");
+  expect(events).toHaveLength(1);
+  expect(events[0].members).toHaveLength(2);
+});
+
+it("shares an overlapping paired directory refresh with the mode switch", async () => {
+  const a = await mac("receiver"), b = await mac("sender");
+  connect(a, b);
+  await link(a, b);
+  await a.backend.updateSettings({ attentionMode: "focus" });
+  for (const m of [a, b]) {
+    const t = await m.backend.createThread({ projectId: m.project.id, workspace: "local", prompt: "hello" });
+    await waitFor(() => !!m.thread(t.id)?.attentionAt, "result");
+  }
+  await sync(a);
+  const wire = a.d.transport;
+  let resume!: () => void;
+  const delay = new Promise<void>(resolve => { resume = resolve; });
+  let queries = 0;
+  a.d.transport = async (...args) => {
+    if (args[1] === "human") {
+      queries++;
+      await delay;
+    }
+    return wire(...args);
+  };
+  const polling = a.d.poll();
+  await waitFor(() => queries > 0, "directory request");
+  const switching = a.backend.updateSettings({ attentionMode: "normal" });
+  resume();
+  await Promise.all([polling, switching]);
+  expect(queries).toBe(1);
+  await sync(a);
+  const events = a.events.filter(e => e.type === "thread-attention" || e.type === "paired-attention");
+  expect(events).toHaveLength(1);
+  expect(events[0].members).toHaveLength(2);
+});
+
+it("includes an owner catch-up released since the last snapshot when the receiver leaves focus", async () => {
+  const a = await mac("receiver"), b = await mac("sender");
+  connect(a, b);
+  await link(a, b);
+  for (const m of [a, b]) {
+    await m.backend.updateSettings({ attentionMode: "focus" });
+    const t = await m.backend.createThread({ projectId: m.project.id, workspace: "local", prompt: "hello" });
+    await waitFor(() => !!m.thread(t.id)?.attentionAt, "result");
+  }
+  await sync(a);
+  await b.backend.updateSettings({ attentionMode: "normal" });
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(a);
+  const events = a.events.filter(e => e.type === "thread-attention" || e.type === "paired-attention");
+  expect(events).toHaveLength(1);
+  expect(events[0].members).toHaveLength(2);
+});
+
+it.each(["inbox", "digest"] as const)("retains %s for a snoozed result across mode exit and manual wake", async delivery => {
+  const a = await mac("owner"), b = await mac("receiver");
+  connect(a, b);
+  await link(a, b);
+  const t = await a.backend.createAssistant({});
+  await a.backend.updateSettings({ attentionMode: "focus", attentionRules: { [t.projectId]: {
+    normal: { routine: "immediate", decision: "immediate" }, focus: { routine: delivery, decision: "immediate" },
+  } } });
+  a.backend.sendUserMessage(t.id, "hello");
+  await waitFor(() => !!a.thread(t.id)?.attentionAt, "unread");
+  a.backend.snoozeThread(t.id, 60);
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b);
+  expect(a.events.some(e => e.type === "thread-attention")).toBe(false);
+  a.backend.unsnoozeThread(t.id);
+  await sync(b, b);
+  expect(a.events.filter(e => e.type === "thread-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
+  // A manual wake of the same unread result must not replay the receipt.
+  a.backend.snoozeThread(t.id, 60);
+  await sync(b);
+  a.backend.unsnoozeThread(t.id);
+  await sync(b);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
+});
+
+it("withdraws a linked catch-up before announcing a replacement received in the same poll", async () => {
+  const a = await mac("owner"), b = await mac("receiver");
+  connect(a, b);
+  await link(a, b);
+  await b.backend.updateSettings({ attentionMode: "focus" });
+  const t = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => !!a.thread(t.id)?.attentionAt, "first result");
+  await sync(b);
+  await b.backend.updateSettings({ attentionMode: "normal" });
+  expect(b.events.filter(e => e.type === "paired-attention")).toMatchObject([{ recap: true }]);
+  const first = a.thread(t.id)!.attentionAt;
+  const before = b.events.length;
+  a.backend.sendUserMessage(t.id, "next");
+  await waitFor(() => !!a.thread(t.id)?.attentionAt && a.thread(t.id)?.attentionAt !== first, "replacement");
+  await sync(b);
+  expect(b.events.slice(before).filter(e => e.type === "paired-clear" || e.type === "paired-attention")
+    .map(e => e.type)).toEqual(["paired-clear", "paired-attention"]);
+});
