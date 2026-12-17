@@ -1,5 +1,5 @@
 import { LoaderCircle, Mic, Square } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { encodePcm16, SPEECH_SAMPLE_RATE } from "@shared/pcm";
@@ -64,7 +64,7 @@ export function VoiceInput({
   enabled: boolean;
   disabled?: boolean;
   context?: SpeechContext;
-  capture?: { transcribe: (audio: string) => Promise<string>; onBusy: (busy: boolean) => void };
+  capture?: { transcribe: (audio: string, mounted: () => boolean) => Promise<string>; onBusy: (busy: boolean) => void };
   onText: (text: string) => void;
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -186,7 +186,8 @@ export function VoiceInput({
       if (!samples || isSilent(samples)) return void toast(NOTHING_HEARD);
       if (!mounted.current) return;
       const audio = encodePcm16(samples);
-      const text = capture ? await capture.transcribe(audio) : await window.nimis.transcribe(audio, contextRef.current);
+      const text = capture ? await capture.transcribe(audio, () => mounted.current) : await window.nimis.transcribe(audio, contextRef.current);
+      if (!mounted.current) return;
       if (!text) return void toast(NOTHING_HEARD);
       // A composer that's gone (its thread closed) has no draft to add to.
       if (mounted.current) onTextRef.current(text);
@@ -201,7 +202,7 @@ export function VoiceInput({
   };
 
   // Leaving the composer drops a recording and lets go of the microphone.
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;

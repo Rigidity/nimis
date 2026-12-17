@@ -62,7 +62,7 @@ export type CapturePayload =
 
 export type CaptureRequest =
   | { op: "choices" }
-  | { op: "check"; target: CaptureSelection }
+  | { op: "check"; operation: CapturePayload["op"]; target: CaptureSelection }
   | (CapturePayload & { target: CaptureSelection });
 
 export interface CaptureResult {

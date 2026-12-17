@@ -9,6 +9,6 @@ export async function transferCapture(
   active: () => boolean,
 ): Promise<CaptureResult> {
   const target = { assistantId, scopeId };
-  if (!active() || !(await api.capture({ op: "check", target })).ok || !active()) return { ok: false };
+  if (!active() || !(await api.capture({ op: "check", operation: payload.op, target })).ok || !active()) return { ok: false };
   return api.capture({ ...payload, target });
 }

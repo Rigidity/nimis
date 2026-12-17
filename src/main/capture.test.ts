@@ -7,6 +7,7 @@ const image = { kind: "upload", name: "demo.png", mediaType: "image/png", data: 
 
 async function setup() {
   const t = await makeBackend(tempDir());
+  await t.backend.updateSettings({ voiceModel: "base.en" });
   const first = await t.backend.createAssistant({});
   const second = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
   const speech = vi.fn(async (_audio: string, _id: string) => "Synthetic note");
@@ -51,7 +52,7 @@ it("drops a transcript when disabled mid-transcription and stops subsequent tran
     for (const payload of [{ op: "send", text: "draft", image }, { op: "transcribe", audio: "samples" }] as const) {
       expect(await transferCapture(api, selected, payload, () => true)).toEqual({ ok: false });
     }
-    expect(api.capture.mock.calls).toEqual([[{ op: "check", target }], [{ op: "check", target }]]);
+    expect(api.capture.mock.calls).toEqual([[{ op: "check", operation: "send", target }], [{ op: "check", operation: "transcribe", target }]]);
     expect(t.runnersCreated()).toBe(0);
   } finally { await t.backend.shutdown(); }
 });
@@ -63,7 +64,7 @@ it("rejects another pairing and a private replacement after preflight without me
     const send = { op: "send", target, text: "draft", image } as const;
     expect(await t.capture(send, "other")).toEqual({ ok: false });
     expect(await t.backend.capture(send, undefined, t.speech)).toEqual({ ok: false });
-    expect(await t.capture({ op: "check", target })).toEqual({ ok: true });
+    expect(await t.capture({ op: "check", operation: "send", target })).toEqual({ ok: true });
     t.store.deleteThread(second.id);
     t.store.insertThread({ ...second, id: "replacement", privacy: "private" });
     expect((await t.choices()).map(c => c.assistantId)).toEqual([t.first.projectId]);
@@ -85,7 +86,7 @@ it("does not transfer content if disconnected or dismissed during preflight", as
       return result;
     });
     expect(await transferCapture({ capture }, t.selected, { op: "send", text: "draft", image }, () => online)).toEqual({ ok: false });
-    expect(capture.mock.calls).toEqual([[{ op: "check", target: t.target }]]);
+    expect(capture.mock.calls).toEqual([[{ op: "check", operation: "send", target: t.target }]]);
   } finally { await t.backend.shutdown(); }
 });
 
@@ -108,5 +109,21 @@ it("rejects session commands with or without images, then accepts a screenshot a
       kind: "user", attachments: [expect.objectContaining({ mediaType: "image/png" })],
     }));
     expect(t.backend.getEvents(t.first.id)).toEqual([]);
+  } finally { await t.backend.shutdown(); }
+});
+
+it("checks voice input before upload and again when audio arrives", async () => {
+  const t = await setup();
+  try {
+    const api = { capture: vi.fn(t.capture) };
+    const target = t.target;
+    expect(await t.capture({ op: "check", operation: "transcribe", target })).toEqual({ ok: true });
+    await t.backend.updateSettings({ voiceModel: "off" });
+    const payload = { op: "transcribe", audio: "synthetic" } as const;
+    expect(await t.capture({ ...payload, target })).toEqual({ ok: false });
+    expect(await transferCapture(api, t.selected, payload, () => true)).toEqual({ ok: false });
+    expect(api.capture.mock.calls).toEqual([[{ op: "check", operation: "transcribe", target }]]);
+    expect(t.speech).not.toHaveBeenCalled();
+    expect(await t.capture({ op: "check", operation: "send", target })).toEqual({ ok: true });
   } finally { await t.backend.shutdown(); }
 });

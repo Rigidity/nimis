@@ -124,12 +124,13 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
       <DialogTitle>Quick capture</DialogTitle>
       <DialogDescription>
         {registered && (isMac ? "⌘⇧J · " : "Ctrl+Shift+J · ")}
-        {source === "voice" ? "Audio goes to the host for transcription. Review the text before sending." :
+        {source === "voice" && !voice ? "Voice input is off. Review or edit your draft before sending." :
+          source === "voice" ? "Audio goes to the host for transcription. Review the text before sending." :
           "Type a thought or paste a screenshot. Sent captures stay in ordinary assistant history."}
       </DialogDescription>
       <div className="flex gap-2">
         {(["shortcut", "mobileShare", "voice"] as const).map(mode =>
-          (mode === "voice" ? voice : viaHttp() === (mode === "mobileShare")) &&
+          (mode === "voice" ? voice || source === "voice" : viaHttp() === (mode === "mobileShare")) &&
           <Button key={mode} size="sm" variant={source === mode ? "secondary" : "ghost"} aria-pressed={source === mode}
             disabled={busy || !!text || !!file} onClick={() => {
               if (source === mode) return;
@@ -159,8 +160,9 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
         placeholder="Write or paste here…" onChange={e => setText(e.target.value)}
         onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); attach(e.clipboardData.files); } }} />
       {source === "voice" && voice && <VoiceInput assistant enabled disabled={busy || !target || !!conversationThread()}
-        capture={{ onBusy: setRecording, transcribe: async audio => {
-          const result = target && await transferCapture(window.nimis, target, { op: "transcribe", audio }, active).catch(() => null);
+        capture={{ onBusy: setRecording, transcribe: async (audio, mounted) => {
+          const result = target && await transferCapture(window.nimis, target, { op: "transcribe", audio }, () => mounted() && active()).catch(() => null);
+          if (!mounted()) return "";
           if (!result || result.speechFailed) {
             if (live.current) refreshChoices.current();
             throw new Error("Couldn’t transcribe this note. Check the connection and voice settings.");

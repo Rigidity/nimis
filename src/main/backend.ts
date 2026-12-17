@@ -3881,10 +3881,13 @@ export class Backend {
       if (request.op === "choices") return { ok: true, choices: captureChoices(current()) };
       const id = captureThreadId(request.target, current);
       if (!id) return { ok: false };
+      const operation = request.op === "check" ? request.operation : request.op;
+      if (operation !== "send" && operation !== "transcribe") return { ok: false };
+      if (operation === "transcribe" && this.getSettings().voiceModel === "off") return { ok: false };
       if (request.op === "check") return { ok: true };
       if (request.op === "transcribe") {
         const transcript = await transcribe(request.audio, id).catch(() => null);
-        if (captureThreadId(request.target, current) !== id) return { ok: false };
+        if (this.getSettings().voiceModel === "off" || captureThreadId(request.target, current) !== id) return { ok: false };
         return transcript === null ? { ok: false, speechFailed: true } : { ok: true, transcript };
       }
       if (request.op !== "send" || captureCommand(request.text) || (!request.text.trim() && !request.image) ||

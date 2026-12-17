@@ -10,10 +10,13 @@ const hooks = vi.hoisted(() => ({
 }));
 vi.mock("react", async original => ({
   ...await original<typeof import("react")>(),
-  useEffect(effect: () => (() => void) | void) {
-    if (!hooks.mounted) {
-      const off = effect();
-      if (off) hooks.cleanup.push(off);
+  useEffect(effect: () => (() => void) | void, deps: unknown[]) {
+    const i = hooks.index++;
+    const previous = hooks.values[i] as unknown[] | undefined;
+    if (!previous || deps.some((value, j) => value !== previous[j])) {
+      hooks.cleanup[i]?.();
+      hooks.values[i] = deps;
+      hooks.cleanup[i] = effect() || (() => {});
     }
   },
   useState(initial: unknown) {
@@ -33,13 +36,14 @@ vi.mock("./VoiceInput", () => ({ VoiceInput: "voice-input" }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn() } }));
 
 function unmount() {
-  for (const off of hooks.cleanup.splice(0)) off();
+  for (const off of hooks.cleanup.splice(0)) off?.();
   hooks.mounted = false;
   hooks.values.length = 0;
 }
 
 afterEach(() => {
   unmount();
+  hooks.connected = false;
   vi.unstubAllGlobals();
 });
 
@@ -47,7 +51,10 @@ function render(close: () => void) {
   hooks.index = 0;
   const tree = QuickCapture({ voice: true, close });
   hooks.mounted = true;
-  const controls = new Map<string, { value: string; disabled: boolean; onChange(event: unknown): void; onClick(): Promise<void> }>();
+  const controls = new Map<string, {
+    capture: { transcribe(audio: string, mounted: () => boolean): Promise<string> };
+    onText(text: string): void;
+    value: string; disabled: boolean; onChange(event: unknown): void; onClick(): Promise<void> }>();
   function visit(node: ReactNode) {
     Children.forEach(node, child => {
       if (!isValidElement<ReturnType<typeof controls.get> & { children: ReactNode }>(child)) return;
@@ -86,7 +93,7 @@ it("opens before pairing connects, overrides only once, and blocks stale mobile 
   await render(close)("Send").onClick();
   const target = { scopeId: "phone", assistantId: "second" };
   expect(capture.mock.calls.slice(-2)).toEqual([
-    [{ op: "check", target }],
+    [{ op: "check", operation: "send", target }],
     [{ op: "send", target, text: "thought", image: expect.objectContaining({ name: "note.png" }) }],
   ]);
   expect(close).toHaveBeenCalledOnce();
@@ -103,4 +110,38 @@ it("opens before pairing connects, overrides only once, and blocks stale mobile 
   expect(edited("select").value).toBe("");
   expect(edited("textarea").value).toBe("keep me");
   expect(edited("Send").disabled).toBe(true);
+});
+
+it("checks voice before transfer, waits for review and cancels when the recorder is removed", async () => {
+  hooks.connected = true;
+  const target = { scopeId: "phone", assistantId: "voice-home" };
+  const choices = [{ ...target, name: "Voice" }];
+  const capture = vi.fn(async (request: CaptureRequest) =>
+    request.op === "choices" ? { ok: true, choices } :
+      request.op === "transcribe" ? { ok: true, transcript: "Review me" } : { ok: true });
+  vi.stubGlobal("window", {
+    addEventListener: vi.fn(), removeEventListener: vi.fn(), nimis: { capture, onEvent: () => vi.fn() },
+  });
+  vi.stubGlobal("localStorage", { getItem: (key: string) => key.endsWith(".voice") ? target.assistantId : null });
+  const close = vi.fn();
+  const drain = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  render(close);
+  await drain();
+  await render(close)("Voice note").onClick();
+  render(close);
+  await drain();
+  const mic = render(close)("voice-input");
+  let mounted = true;
+  const pending = mic.capture.transcribe("cancelled", () => mounted);
+  mounted = false;
+  expect(await pending).toBe("");
+  expect(capture.mock.calls.at(-1)).toEqual([{ op: "check", operation: "transcribe", target }]);
+  mic.onText(await mic.capture.transcribe("samples", () => true));
+  expect(render(close)("textarea").value).toBe("Review me");
+  expect(capture.mock.calls.slice(-2)).toEqual([
+    [{ op: "check", operation: "transcribe", target }], [{ op: "transcribe", target, audio: "samples" }],
+  ]);
+  expect(capture.mock.calls.some(([request]) => request.op === "send")).toBe(false);
+  await render(close)("Send").onClick();
+  expect(capture.mock.calls.at(-1)).toEqual([{ op: "send", target, text: "Review me", image: undefined }]);
 });
