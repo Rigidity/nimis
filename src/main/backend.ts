@@ -1220,12 +1220,18 @@ export class Backend {
       if (row.source === "turn" && !row.update) row.key = watchDigest(row.key);
     }
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
-    for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
-    // Retire older subscriptions that could forward the private conversation.
-    for (const home of store.listThreads().filter(t => t.assistant)) for (const watcher of store.watchersOf(home.id)) {
-      store.removeWatch(watcher.threadId, home.id);
-      this.pruneQueuedNews(watcher.threadId, home.id, false);
+    const startupThreads = store.listThreads();
+    const destination = store.getAssistantThread(this.getSettings().assistantUpdates.assistantId);
+    for (const home of startupThreads) {
+      if (!home.assistant) continue;
+      if (home.id !== destination?.id) this.holdQueuedUpdates(home.id, true);
+      // Retire older subscriptions that could forward the private conversation.
+      for (const watcher of store.watchersOf(home.id)) {
+        store.removeWatch(watcher.threadId, home.id);
+        this.pruneQueuedNews(watcher.threadId, home.id, false);
+      }
     }
+    for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
     this.startupQueues = new Set(store.threadsWithQueue());
     for (const id of new Set([...this.startupQueues, ...this.heldNews.map(r => r.watcher)])) {
       const thread = store.getThread(id);
@@ -1255,7 +1261,7 @@ export class Backend {
     // when it can't be resumed, it's idle and resumes on the next message.
     const interruptedConflicts = store.recoverConflicts();
     const freshCodex = new Set(store.getValue<string[]>(FRESH_CODEX_KEY) ?? []);
-    for (const t of store.listThreads()) {
+    for (const t of startupThreads) {
       if (interruptedConflicts.has(t.id) && isBusy(t.status)) {
         this.cutOff(t.id, "Automatic conflict resolution was interrupted. Check the worktree before resuming from the PR menu.");
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
@@ -1397,7 +1403,8 @@ export class Backend {
           const assistant = updateRecipient();
           return !assistant || assistant.assistantDisabled === true || assistant.snoozedUntil !== null || isBusy(assistant.status)
             || this.queuePaused.has(assistant.id) || !!this.store.listQueue(assistant.id).length
-            || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id);
+            || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id)
+            || this.holdingForHandoff(assistant.id) || this.awaitingPrReport(assistant.id);
         },
         snoozedRefs: () => this.store.snoozedRefs(),
         repos: async (projectIds) => {
@@ -2212,6 +2219,11 @@ export class Backend {
     if (patch.assistantUpdates) {
       const repos = new Map<string, string>();
       for (const p of this.listProjects()) if (!p.assistant && p.githubRepo) repos.set(p.id, p.githubRepo);
+      if (patch.assistantUpdates.assistantId !== current.assistantUpdates.assistantId) {
+        const previous = this.store.getAssistantThread(current.assistantUpdates.assistantId);
+        if (previous) this.holdQueuedUpdates(previous.id, true);
+        this.releaseNews();
+      }
       this.assistantUpdater.reconfigure(true, repos);
     } else if (patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure(false);
     if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
@@ -7988,7 +8000,7 @@ export class Backend {
 
   // Peel only matching rows from untouched generated notes. Edited messages
   // belong to the user, and unrelated rows retain their place in the queue.
-  private holdQueuedUpdates(id: string): void {
+  private holdQueuedUpdates(id: string, githubOnly = false): void {
     const changed = new Set<string>();
     const refs = new Set(this.store.getThread(id)?.links.map(l => prIdentity(l.ref)));
     for (const [key, note] of this.queuedWatches) {
@@ -7998,6 +8010,8 @@ export class Backend {
       const omit = new Set(note.omit);
       note.reports?.forEach((update, index) => {
         if (omit.has(index)) return;
+        // When switching recipients, leave worker reports and user messages in place.
+        if (githubOnly && (watcher !== id || update.update || (!update.github && !/^GitHub[ :]/.test(update.line)))) return;
         const worker = update.update?.id ?? watcher;
         if (watcher !== id && worker !== id) {
           if (update.update) return;
@@ -8045,7 +8059,9 @@ export class Backend {
     for (const row of this.heldNews) {
       const { worker, watcher, event, status, source, ref, key } = row;
       const t = this.store.getThread(worker);
-      const recipient = this.eligibleWatcher(watcher);
+      // A disabled former recipient cannot take a turn, but its GitHub
+      // reports still belong in the outbox for the selected assistant.
+      const recipient = worker === watcher ? t : this.eligibleWatcher(watcher);
       if (!t || !recipient) continue;
       if ((row.editorRow && this.queueEditing.has(row.editorRow)) || t.snoozedUntil !== null || recipient.snoozedUntil !== null) {
         keep.push(row);
@@ -8058,6 +8074,8 @@ export class Backend {
       if (worker === watcher) {
         if (!updatesActive(settings.assistantUpdates)) continue;
         if (row.github ? this.assistantUpdater.restoreItem(row.github) : this.assistantUpdater.restoreRequest(row.line)) continue;
+        // Summaries have no repository to recheck. Never send one to an old destination.
+        if (!this.activeWatcher(t) || this.store.getAssistantThread(settings.assistantUpdates.assistantId)?.id !== watcher) continue;
         const ref = row.github ? undefined : this.githubSource(row.line);
         if ((ref && asleep.has(ref)) || quiet) {
           keep.push(row);
@@ -8423,15 +8441,19 @@ export class Backend {
     this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recent, earlier));
   }
 
+  private checklistOwner(thread: Thread): string | null {
+    return thread.assistant && thread.projectId === this.store.getAssistantHome()?.id ? null : thread.id;
+  }
+
   /** The caller's checklist (see ChecklistItem). The assistant's outlives the assistant thread. */
   listChecklist(self: string): ChecklistItem[] {
     const thread = this.activeCaller(self);
-    return this.store.listChecklist(thread.assistant && thread.projectId === this.store.getAssistantHome()?.id ? null : thread.id);
+    return this.store.listChecklist(this.checklistOwner(thread));
   }
 
   editChecklist(self: string, add: string[], remove: number[]): ChecklistItem[] {
     const thread = this.activeCaller(self, true);
-    const owner = thread.assistant && thread.projectId === this.store.getAssistantHome()?.id ? null : thread.id;
+    const owner = this.checklistOwner(thread);
     this.store.editChecklist(owner, add, remove, this.now());
     return this.store.listChecklist(owner);
   }

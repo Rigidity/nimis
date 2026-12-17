@@ -359,11 +359,72 @@ describe("the assistant's updates in a backend", () => {
     return { ...t, dir, github, project, assistant, notes, watch };
   }
 
-  it("routes pending updates to the chosen home across restart and holds on a missing primary", async () => {
+  async function twoAssistants() {
     const t = await setUp();
     const home = t.store.insertProject({ id: "another", name: "Another", path: join(t.dir, "another"), assistant: true, setupScript: "", createdAt: 1 });
     await prepareAssistantFolder(home.path);
     const second = t.store.insertThread({ ...t.assistant, id: "second", projectId: home.id, title: home.name, cwd: home.path });
+    return { ...t, home, second };
+  }
+
+  it("reclaims queued GitHub news and drops obsolete summaries when switching homes", async () => {
+    const t = await twoAssistants();
+    await t.watch();
+    await t.backend.updateSettings({ assistantUpdatesQuietUntil: Date.now() + 60_000 });
+    t.backend.sendMessage(t.assistant.id, "slow work");
+    t.backend.assistantUpdater["host"].deliver(t.assistant.id, [
+      { key: "issue#2:" + REPO, repo: REPO, line: "GitHub issue", urgent: false },
+      { key: "summary", repo: "", line: "GitHub: 1 more update not listed.", urgent: false },
+    ]);
+    t.backend.sendMessage(t.assistant.id, "user message");
+    expect(t.queued(t.assistant.id).join("")).toContain("GitHub");
+    await t.watch({ assistantId: t.home.id });
+    expect(t.queued(t.assistant.id)).toEqual(["user message"]);
+    expect(t.backend.assistantUpdater.waiting).toBe(1);
+    expect(t.store.getValue("snoozedNews")).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("isolates disable, restart and primary reset from the default home", async () => {
+    const t = await twoAssistants();
+    t.backend.changeAssistantPreference(0, { action: "add", text: "Original" });
+    t.backend.editChecklist(t.assistant.id, ["Original"], []);
+    t.backend.editChecklist(t.second.id, ["Second"], []);
+    changePreference(t.store, 0, { action: "add", text: "Second" }, t.home.id);
+    await t.watch({ assistantId: t.home.id });
+    await t.backend.manageAssistant(t.second.id, "disable");
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    expect(u.backend.assistantUpdater["host"].assistant()).toBeNull();
+    expect(u.store.getAssistantThread()?.assistantDisabled).toBeFalsy();
+    await u.backend.manageAssistant(t.second.id, "enable");
+    expect(u.backend.assistantUpdater["host"].assistant()).toBe(t.second.id);
+    await u.backend.manageAssistant(t.second.id, "reset");
+    const next = u.store.getAssistantThread(t.home.id)!;
+    expect(next.id).not.toBe(t.second.id);
+    expect(u.backend.assistantUpdater["host"].assistant()).toBe(next.id);
+    expect(u.backend.listChecklist(next.id)).toEqual([]);
+    expect(preferenceContext(u.store, t.home.id)).not.toContain("Second");
+    expect(u.backend.listChecklist(t.assistant.id)[0].text).toBe("Original");
+    expect(u.backend.getAssistantPreferences().items).toEqual(["Original"]);
+    u.backend.shutdown();
+  });
+
+  it("holds delivery for a malformed saved recipient", async () => {
+    const t = await setUp();
+    await t.watch();
+    t.store.setSetting("assistantUpdates", { ...t.backend.getSettings().assistantUpdates, assistantId: null });
+    t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
+    await u.backend.assistantUpdater.check();
+    expect(t.github.activityQueries).toEqual([]);
+    expect(u.backend.assistantUpdater["host"].assistant()).toBeNull();
+    u.backend.shutdown();
+  });
+
+  it("routes pending updates to the chosen home across restart and holds on a missing primary", async () => {
+    const t = await twoAssistants();
+    const { home, second } = t;
     expect(second.assistantId).toBe(home.id);
     expect(t.store.getAssistantThread()?.id).toBe(t.assistant.id);
     expect(t.store.getAssistantHome(t.project.id)).toBeUndefined();
