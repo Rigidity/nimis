@@ -42,6 +42,11 @@ describe("local-only conversations", () => {
     expect(next.getThread(t.id)).toBeUndefined();
     expect(next.listProjects().map(p => p.id)).toEqual(["p"]);
     expect(next.listThreads().map(t => t.id)).toEqual([row.id]);
+    next.saveLink({ id: "link", threadId: t.id, kind: "jira", ref: "HIDDEN-10", role: "implementing", source: "user",
+      title: secret, url: null, state: null, pr: null, dismissed: false, createdAt: 1, updatedAt: 1 });
+    expect(next.jiraProjects().size).toBe(0);
+    expect(next.fillJiraUrls("https://example.com")).toEqual([]);
+    expect(next.linksForThreads([t.id])).toEqual([]);
     expect(next.search(secret)).toEqual([]);
     next.appendEvent(row.id, { kind: "user", text: "sharedword" });
     for (let i = 0; i < 500; i++) next.appendEvent(t.id, { kind: "user", text: "sharedword" });
@@ -64,6 +69,10 @@ describe("local-only conversations", () => {
     const path = join(backend.getSettings().worktreesDir, "repo", secret);
     sh(repo, "worktree", "add", "-q", "-b", "test/private", path);
     store.insertThread({ ...row, privacy: "private", projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+    store.insertThread({ ...row, projectId: project.id, id: "visible" });
+    await expect(backend.removeProject(project.id)).rejects.toThrow();
+    expect(store.getThread("visible")).toBeDefined();
+    expect(store.getLocalThread(row.id)?.worktreePath).toBe(path);
     expect(await backend.listDiskWorktrees()).toEqual([]);
     await expect(backend.removeDiskWorktree(path)).rejects.toThrow();
     expect(existsSync(path)).toBe(true);

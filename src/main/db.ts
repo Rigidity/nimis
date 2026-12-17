@@ -1489,7 +1489,10 @@ export class Store {
       : this.db.prepare("SELECT * FROM threads ORDER BY project_id, position, created_at").all();
     const links = new Map<string, ThreadLink[]>();
     const visible = rows.filter(r => !this.isLocalOnly(String(r.id)));
-    for (const link of this.linksForThreads(visible.map(r => String(r.id)))) {
+    const all = this.localIds.size
+      ? this.links("thread_id IN (SELECT value FROM json_each(?))", JSON.stringify(visible.map(r => r.id)))
+      : projectId ? this.links("thread_id IN (SELECT id FROM threads WHERE project_id = ?)", projectId) : this.links("1 = 1");
+    for (const link of all) {
       const list = links.get(link.threadId);
       if (list) list.push(link);
       else links.set(link.threadId, [link]);
@@ -1918,7 +1921,7 @@ export class Store {
   /** Gives Jira links stored without a URL (no site was known) one on `site`. Returns the threads it changed. */
   fillJiraUrls(site: string): string[] {
     const rows = this.db
-      .prepare("UPDATE thread_links SET url = ? || '/browse/' || ref WHERE kind = 'jira' AND url IS NULL RETURNING thread_id")
+      .prepare("UPDATE thread_links SET url = ? || '/browse/' || ref WHERE kind = 'jira' AND url IS NULL AND thread_id IN (SELECT id FROM threads WHERE privacy = 'ordinary') RETURNING thread_id")
       .all(site) as Row[];
     return [...new Set(rows.map((r) => r.thread_id as string))];
   }
@@ -1928,7 +1931,7 @@ export class Store {
    * branch names (see linksInBranch).
    */
   jiraProjects(): Set<string> {
-    const rows = this.db.prepare("SELECT DISTINCT upper(substr(ref, 1, instr(ref, '-') - 1)) AS project FROM thread_links WHERE kind = 'jira'").all();
+    const rows = this.db.prepare("SELECT DISTINCT upper(substr(ref, 1, instr(ref, '-') - 1)) AS project FROM thread_links WHERE kind = 'jira' AND thread_id IN (SELECT id FROM threads WHERE privacy = 'ordinary')").all();
     return new Set(rows.map((r) => (r as Row).project as string));
   }
 

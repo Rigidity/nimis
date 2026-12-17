@@ -134,6 +134,11 @@ describe("RemoteAccess", () => {
       env.remote.broadcast({ type: "queue-updated", queue: { threadId: thread.id, items: [], paused: thread.title } });
       env.remote.broadcast({ type: "thread-updated", thread });
       env.remote.broadcast({ type: "thread-partial", threadId: thread.id, text: thread.title });
+      if (marker === "second") {
+        env.store.deleteThread("hidden-assistant");
+        env.remote.broadcast({ type: "thread-deleted", threadId: "hidden-assistant" });
+        env.remote.broadcast({ type: "thread-partial", threadId: "hidden-assistant", text: thread.title });
+      }
       env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
       await waitFor(() => stream.text().includes(marker), "ordinary update");
       expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
