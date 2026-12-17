@@ -1075,7 +1075,7 @@ Register or return a local git repository when requested.
 
 ### answer_approval
 
-Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. User-only requests can only be denied. Deny to dismiss questions.
+Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user on the originating Mac can approve or cancel assistant settings proposals. Other user-only requests can only be denied. Deny to dismiss questions.
 
 - `threadId` — The id of the thread whose approval it is.
 - `approvalId` — The approval's id, from the news about it or get_thread's waitingFor.
