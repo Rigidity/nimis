@@ -1687,9 +1687,11 @@ export class Store {
       // Rotation can reuse the last compaction sequence. Invalidate editors even
       // then, including editors of an empty note, in the same transaction.
       if (switched && this.isLocalOnly(id)) {
-        const assistantId = this.getLocalThread(id)!.projectId;
-        const { text } = this.privateAssistantMemory(assistantId, id);
-        this.setSetting(privateMemoryKey(id), { assistantId, revision: randomUUID(), text });
+        this.db.prepare(`INSERT INTO settings(key, value)
+          SELECT ?, json_object('assistantId', project_id, 'revision', ?, 'text', '')
+          FROM threads WHERE id = ? AND privacy = 'private'
+          ON CONFLICT(key) DO UPDATE SET value = json_set(value, '$.revision', ?)`)
+          .run(privateMemoryKey(id), randomUUID(), id, randomUUID());
       }
       this.db.exec("COMMIT");
       return switched;
