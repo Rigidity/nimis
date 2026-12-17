@@ -239,6 +239,7 @@ export interface Project {
   githubRepo: string | null;
   /** Whether this is the assistant's project: its home folder, holding only the assistant's thread (see Thread.assistant). */
   assistant: boolean;
+  defaultAssistant?: boolean;
 }
 
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
@@ -262,6 +263,7 @@ export function workspaceLabel(workspace: Workspace): string {
 export type TitleSource = "prompt" | "auto" | "user";
 
 export interface Thread {
+  privacy?: "ordinary" | "private" | "incognito";
   /** Settings sent to the running Codex turn, including acknowledged live changes. Never persisted. */
   activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;
   /** A live Claude mode request awaiting acknowledgement. Never persisted. */
@@ -349,6 +351,8 @@ export interface ReplyHeadline {
 
 /** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
 export interface CreateAssistantInput {
+  /** Omitted for legacy setup. An explicit home always means restore that home only. */
+  profile?: { name: string; instructions: string; assistantId?: string };
   /** The agent it runs with: the model's provider when not given. Switched later only by a new session (not yet). */
   provider?: ProviderId;
   model?: string | null;
@@ -751,6 +755,8 @@ export interface StoredEvent {
 }
 
 export interface ApprovalRequest {
+  /** Backend-created draft. Generic tool approvals cannot apply it. */
+  roleProposal?: { draft: TemplateInput; replace?: { id: string; updatedAt: number } };
   id: string;
   threadId: string;
   /** The tool_use block this approval is for, so the UI can show it on that tool call. */
@@ -1018,6 +1024,8 @@ export interface Settings {
   ntfyToken: string;
   /** Daily local times on the Mac, in HH:mm. */
   phoneQuietHours: { enabled: boolean; start: string; end: string };
+  /** Older hosts lack home-specific settings and ignore profile arguments. */
+  assistantProfiles?: boolean;
   /** What Nimis tells the assistant about the user's GitHub repositories, without being asked (see proactive.ts). */
   assistantUpdates: AssistantUpdates;
   /** Until when (ms since the epoch) those updates are held for one digest; null when they aren't. */
@@ -1868,15 +1876,18 @@ export interface NimisApi {
   /** Where the assistant's home folder goes unless the user picks another: next to the worktrees folder. */
   assistantFolder(): Promise<string>;
   inspectReplyMemory(assistantId: string, threadId: string, seq: number): Promise<import("./memory").ReplyMemory | null>;
-  getAssistantMemory(): Promise<import("./memory").Memory>;
-  changeAssistantMemory(version: string, change: import("./memory").MemoryChange): Promise<import("./memory").Memory>;
-  getAssistantPreferences(): Promise<import("./assistantPreferences").AssistantPreferences>;
-  changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange): Promise<import("./assistantPreferences").AssistantPreferences>;
+  getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
+  setAssistantIntegrationGrants(home: string, primary: string, revision: number, grants: string[]): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
+  getAssistantInstructions(assistantId: string): Promise<string | null>;
+  getAssistantMemory(assistantId?: string): Promise<import("./memory").Memory>;
+  changeAssistantMemory(version: string, change: import("./memory").MemoryChange, assistantId?: string): Promise<import("./memory").Memory>;
+  getAssistantPreferences(assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
+  changeAssistantPreference(revision: number, change: import("./assistantPreferences").PreferenceChange, assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
   /**
    * Starts the assistant on a new session, with `model` (another provider's, to switch to it) or the
    * one it has. With automatic saving on, the current session is asked to update its notes first.
    */
-  startNewSession(threadId: string, model?: string): Promise<void>;
+  startNewSession(threadId: string, model?: string, instructions?: string): Promise<void>;
   /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
   testNotification(topic: string, token: string): Promise<void>;
   /**
@@ -2083,6 +2094,7 @@ export interface NimisApi {
 
   /** Every template and snippet, global and per project. */
   listTemplates(): Promise<PromptTemplate[]>;
+  approveWorkerRole(approvalId: string, draft: TemplateInput): Promise<void>;
   createTemplate(input: TemplateInput): Promise<PromptTemplate>;
   updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;
   deleteTemplate(id: string, expectedUpdatedAt?: number): Promise<void>;

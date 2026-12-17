@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
 import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
+import { RoleReview } from "./Templates";
 import { showError } from "./errors";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
@@ -145,6 +146,8 @@ export function PendingApproval({ request, who }: { request: ApprovalRequest; wh
   else if (request.agentId && generic) who = "Sub-agent";
   const questions = questionsIn(request.toolName, request.input);
   const owner = useContext(Owner);
+  if (request.roleProposal) return owner ? <p>Review this role on the originating Mac.</p>
+    : <RoleReview key={request.id} id={request.id} proposal={request.roleProposal} />;
   const form = questions ? <QuestionForm request={request} questions={questions} who={who} /> : <Approval request={request} who={who} />;
   return owner ? <fieldset className="min-w-0" disabled={owner.disabled}>{form}</fieldset> : form;
 }

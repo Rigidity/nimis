@@ -1,24 +1,15 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { get, type IncomingMessage, request } from "node:http";
-import { createConnection, createServer } from "node:net";
+import { type IncomingMessage, request } from "node:http";
+import { createConnection } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent, RemoteAccessState } from "@shared/types";
+import { call, events, freePort, pair } from "../test/pairedClient";
 import { tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
 import { DEVICE_COOKIE, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => resolve(port));
-    });
-  });
-}
 
 const running: RemoteAccess[] = [];
 afterEach(async () => {
@@ -38,12 +29,21 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     listProjects: vi.fn(() => [{ id: "p1" }]),
+    previewLocalImage: vi.fn(),
+    reorderProjects: vi.fn(),
+    reorderThreads: vi.fn(),
+    readAttachment: vi.fn(),
+    sendQueuedMessage: vi.fn(),
     sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
     openThreadIn: vi.fn(() => undefined),
     addProject: vi.fn(() => null),
     getRemoteAccess: vi.fn(() => ({ enabled: true })),
     // A device's change goes to RemoteAccess itself (see handle), as the app's handler would send it.
     updateRemoteAccess: vi.fn(),
+    inspectReplyMemory: vi.fn(),
+    getAssistantIntegrationAccess: vi.fn(),
+    setAssistantIntegrationGrants: vi.fn(),
+    approveWorkerRole: vi.fn(),
     placeBrowser: vi.fn(() => undefined),
   };
   const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, ...options });
@@ -69,15 +69,6 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
 
 type Env = Awaited<ReturnType<typeof setup>>;
 
-function pair(env: Env, code: string, name = "My phone", headers: Record<string, string> = {}) {
-  return fetch(`${env.base}/pair`, {
-    method: "POST",
-    redirect: "manual",
-    headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
-    body: new URLSearchParams({ code, name }).toString(),
-  });
-}
-
 /** Pairs a device and returns its cookie, as `name=value`. */
 async function paired(env: Env, name = "My phone"): Promise<string> {
   const { pairing } = env.remote.startPairing();
@@ -86,29 +77,55 @@ async function paired(env: Env, name = "My phone"): Promise<string> {
   return res.headers.get("set-cookie")!.split(";")[0];
 }
 
-function call(env: Env, name: string, args: unknown[], cookie?: string, headers: Record<string, string> = {}) {
-  return fetch(`${env.base}/api/call/${name}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers },
-    body: JSON.stringify(args),
-  });
-}
-
-/** Opens the event stream; `text()` is what has arrived so far, `closed` whether the server ended it. */
-function events(env: Env, cookie: string) {
-  return new Promise<{ status: number; text: () => string; closed: () => boolean; res: IncomingMessage }>((resolve) => {
-    let text = "";
-    let closed = false;
-    get(`${env.base}/api/events`, { headers: { cookie } }, (res) => {
-      res.setEncoding("utf8");
-      res.on("data", (chunk: string) => (text += chunk));
-      res.on("close", () => (closed = true));
-      resolve({ status: res.statusCode!, text: () => text, closed: () => closed, res });
-    });
-  });
-}
-
 describe("RemoteAccess", () => {
+  it("blocks local-only calls and events on an open phone stream and after reconnect", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    let stream = await events(env, cookie);
+    env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+    const thread = env.store.insertThread({
+      id: "hidden", privacy: "private", projectId: "p", title: "sentinelPine495", titleSource: "user", titledAtTurn: 0, status: "idle",
+      workspace: "local", cwd: "/tmp", worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
+      permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+    });
+    env.store.insertProject({ id: "hidden-home", assistant: true, name: thread.title, path: "/a", setupScript: "", createdAt: 0 });
+    env.store.insertThread({ ...thread, assistant: true, projectId: "hidden-home", id: "hidden-assistant" });
+    env.store.enqueue({ id: "queued", threadId: thread.id, text: thread.title, fromUser: true, attachments: [], createdAt: 1 });
+    for (const marker of ["first", "second"]) {
+      if (marker === "second") stream = await events(env, cookie);
+      env.remote.broadcast({ type: "project-collapse-changed", projectId: "hidden-home", collapsed: true });
+      env.remote.broadcast({ type: "queue-updated", queue: { threadId: thread.id, items: [], paused: thread.title } });
+      env.remote.broadcast({ type: "thread-updated", thread });
+      env.remote.broadcast({ type: "thread-partial", threadId: thread.id, text: thread.title });
+      if (marker === "second") {
+        env.store.deleteThread("hidden-assistant");
+        env.remote.broadcast({ type: "thread-deleted", threadId: "hidden-assistant" });
+        env.remote.broadcast({ type: "thread-partial", threadId: "hidden-assistant", text: thread.title });
+      }
+      env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
+      await waitFor(() => stream.text().includes(marker), "ordinary update");
+      expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
+      expect((await call(env, "sendMessage", [thread.id, "hello"], cookie)).ok).toBe(false);
+      expect((await call(env, "readAttachment", [thread.id, "file"], cookie)).ok).toBe(false);
+      expect((await call(env, "sendQueuedMessage", ["queued"], cookie)).ok).toBe(false);
+      expect(env.calls.readAttachment).not.toHaveBeenCalled();
+      expect(env.calls.sendQueuedMessage).not.toHaveBeenCalled();
+      expect(env.calls.sendMessage).not.toHaveBeenCalled();
+      stream.res.destroy();
+    }
+    for (const [name, hidden, ordinary] of [
+      ["previewLocalImage", ["image", thread.id], ["image", "visible"]],
+      ["reorderThreads", ["p", [thread.id]], ["p", ["visible"]]],
+      ["reorderProjects", [["hidden-home"]], [["p"]]],
+    ] as const) {
+      expect((await call(env, name, [...hidden], cookie)).ok).toBe(false);
+      expect(env.calls[name]).not.toHaveBeenCalled();
+      expect((await call(env, name, [...ordinary], cookie)).ok).toBe(true);
+      expect(env.calls[name]).toHaveBeenCalledOnce();
+    }
+  });
+
   it("is off until turned on, and listens nowhere", async () => {
     const env = await setup();
     expect(env.remote.state()).toMatchObject({ enabled: false, bind: "localhost", url: null, error: null, pairing: null, devices: [] });
@@ -237,17 +254,21 @@ describe("RemoteAccess", () => {
     expect(env.remote.state().devices).toEqual([]);
   });
 
-  it("lets a paired device do what the Mac can, but not place the Mac's browser view", async () => {
+  it("denies paired access to integration settings, role approval and browser placement", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
-    for (const name of ["inspectReplyMemory", "placeBrowser", "constructor", "__proto__", "nothing"]) {
+    for (const name of ["inspectReplyMemory", "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
+    expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
+    expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
+    expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
+    expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
-    expect(refused).toEqual(["inspectReplyMemory", "placeBrowser"]);
+    expect(refused).toEqual(["inspectReplyMemory", "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "placeBrowser", "approveWorkerRole"]);
 
     expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);
     expect(env.calls.openThreadIn).toHaveBeenCalledWith("t1", "finder");
@@ -546,7 +567,7 @@ describe("RemoteAccess", () => {
       // Only its hash is kept.
       expect(JSON.stringify(env.store.getValue("remoteVoice"))).not.toContain(token);
 
-      const res = await voice(env, token, JSON.stringify({ text: "hello there" }));
+      const res = await voice(env, token, JSON.stringify({ text: "hello there" }), "Application/JSON; charset=utf-8");
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toMatch(/^text\/plain/);
       expect(await res.text()).toBe("You said hello there.");
@@ -554,6 +575,24 @@ describe("RemoteAccess", () => {
       expect(await (await voice(env, token, "and this", "text/plain")).text()).toBe("You said and this.");
       expect(heard).toEqual(["hello there", "and this"]);
       expect(env.remote.state().voice?.lastUsedAt).toBe(1_000_000);
+    });
+
+    it("never forwards a targeted shortcut to the default assistant", async () => {
+      const heard = vi.fn(async () => "ok");
+      const env = await setup({ voice: heard });
+      await env.enable();
+      const { token } = env.remote.createVoiceToken();
+      for (const target of [{ assistantId: "private" }, { assistantId: "stale" }, { threadId: "hidden" }, { privacy: "incognito" }]) {
+        expect((await voice(env, token, JSON.stringify({ text: "dictated", ...target }))).status).toBe(400);
+      }
+      const targeted = JSON.stringify({ text: "dictated", assistantId: "stale" });
+      expect((await voice(env, token, targeted, "Application/JSON; charset=utf-8")).status).toBe(400);
+      expect((await voice(env, token, targeted, "application/example+json")).status).toBe(415);
+      const response = await fetch(env.base + "/voice?assistantId=stale", {
+        method: "POST", headers: { authorization: "Bearer " + token }, body: "dictated",
+      });
+      expect(response.status).toBe(400);
+      expect(heard).not.toHaveBeenCalled();
     });
 
     it("refuses a wrong, missing, replaced or revoked token, and a device's cookie", async () => {

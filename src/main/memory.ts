@@ -1,3 +1,4 @@
+import { isOrdinary } from "@shared/privacy";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -99,8 +100,8 @@ function sources(home: string) {
   return { files, skipped };
 }
 
-function snapshot(store: Store) {
-  const assistant = store.getAssistantThread();
+function snapshot(store: Store, assistantId?: string) {
+  const assistant = store.getAssistantThread(assistantId);
   if (!assistant || !liveMemoryOwner(store, assistant)) throw new Error("Assistant unavailable.");
   const saved = read(store, assistant.projectId);
   const scan = sources(assistant.cwd);
@@ -129,12 +130,12 @@ function buildMemory(owner: MemoryOwner, saved: Saved, scan: ReturnType<typeof s
   return { owner, entries, skipped, version, automaticSaving: saved.automaticSaving ?? true };
 }
 
-export function getMemory(store: Store): Memory {
-  return snapshot(store).memory;
+export function getMemory(store: Store, assistantId?: string): Memory {
+  return snapshot(store, assistantId).memory;
 }
 
-export function changeMemory(store: Store, version: string, input: MemoryChange): Memory {
-  const { saved, assistant, memory, scan } = snapshot(store);
+export function changeMemory(store: Store, version: string, input: MemoryChange, assistantId?: string): Memory {
+  const { saved, assistant, memory, scan } = snapshot(store, assistantId);
   if (version !== memory.version) throw new Error("Memory changed. Copy your draft and reopen Memory to review the latest version.");
   const result = change.safeParse(input);
   if (!result.success) throw new Error("Invalid memory change. Check the text, date and reason.");
@@ -164,7 +165,7 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
       const thread = threadId && store.getThread(threadId);
       // Keep historical links when editing text after a project or thread was removed.
       const sameLinks = previous?.note?.projectId === projectId && previous.note.threadId === threadId;
-      if ((projectId && (project ? project.assistant || !ordinary(project) : !sameLinks)) ||
+      if ((projectId && (project ? project.assistant || !isOrdinary(project) : !sameLinks)) ||
           (threadId && (thread ? !matchesLink(thread, assistant, projectId) : !sameLinks))) {
         throw new Error("Choose a current project and matching conversation.");
       }
@@ -202,23 +203,18 @@ export function savedHolds(store: Store, projectId: string) {
   return read(store, projectId).items.flatMap(({ note }) => note?.category === "Holds" ? [note] : []);
 }
 
-// Only ordinary lookups. Resolve the current primary again at dispatch, including after handoff.
-function ordinary(value: object) {
-  return !("privacy" in value) || value.privacy === undefined || value.privacy === "ordinary";
-}
-
 function liveMemoryOwner(store: Store, thread: Thread) {
-  if (!thread.assistant || !thread.projectId || thread.assistantId !== thread.projectId || !ordinary(thread)) return;
+  if (!thread.assistant || !thread.projectId || thread.assistantId !== thread.projectId || !isOrdinary(thread)) return;
   const home = store.getAssistantHome(thread.projectId);
-  if (!home || home.id !== thread.projectId || !ordinary(home) || thread.cwd !== home.path) return;
+  if (!home || home.id !== thread.projectId || !isOrdinary(home) || thread.cwd !== home.path) return;
   const primary = store.getAssistantThread(thread.projectId);
   if (!primary?.assistant || primary.id !== thread.id || primary.projectId !== home.id ||
-      primary.assistantId !== home.id || !ordinary(primary) || primary.cwd !== home.path) return;
+      primary.assistantId !== home.id || !isOrdinary(primary) || primary.cwd !== home.path) return;
   return primary;
 }
 
 function matchesLink(thread: Thread, assistant: Thread, projectId: string | null) {
-  return ordinary(thread) && (thread.assistant ? thread.id === assistant.id : thread.projectId === projectId);
+  return isOrdinary(thread) && (thread.assistant ? thread.id === assistant.id : thread.projectId === projectId);
 }
 
 function recallableLink(store: Store, assistant: Thread, note: Note) {
@@ -228,7 +224,7 @@ function recallableLink(store: Store, assistant: Thread, note: Note) {
   }
   if (!note.projectId) return "General";
   const project = store.getProject(note.projectId);
-  if (project && !project.assistant && ordinary(project)) return project.name;
+  if (project && !project.assistant && isOrdinary(project)) return project.name;
 }
 
 // Process-local only. No query, paths, note text or excerpts in the turn history.
