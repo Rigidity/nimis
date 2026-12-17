@@ -99,6 +99,7 @@ describe("RemoteAccess", () => {
     for (const phase of ["initial", "reconnected"]) {
       const stream = await events(env, cookie);
       try {
+        expect((await call(env, "approveAssistantSettings", [id, "Draft", "New assistant"], cookie)).status).toBe(403);
         for (const name of settingsDecisions) {
           const args = name === "approveAssistantSettings" ? [id, "Edited"] : [id];
           expect((await call(env, name, args, cookie)).status, `${phase} ${name}`).toBe(403);

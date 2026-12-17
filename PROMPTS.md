@@ -1334,9 +1334,10 @@ Move a waiting request first with direct user approval.
 
 ### propose_assistant_settings
 
-Propose one change to an existing ordinary assistant. Replace instructions or add, edit or delete a personal preference (zero-based index). Only the local user can review, edit and apply. Never include secrets. No access, privacy, model or automation changes.
+Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For existing assistants replace instructions or add, edit or delete a personal preference (zero-based index). Only the local user can review, edit and apply. Never include secrets. No grants, privacy, model or automation changes.
 
-- `primaryId` — Exact assistant thread ID from list_threads or current_thread.
+- `primaryId` — Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread.
+- `change.oneOf.3.instructions` — Extra instructions appended to the preset.
 
 ### propose_worker_role
 

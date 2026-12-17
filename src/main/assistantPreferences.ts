@@ -17,11 +17,17 @@ const changeSchema = z.discriminatedUnion("action", [
 
 const settingsChange = z.discriminatedUnion("action", [
   ...changeSchema.options,
+  z.strictObject({
+    action: z.literal("create"),
+    name: z.string().trim().min(1).max(100).regex(/^[^\r\n]+$/),
+    preset: z.enum(["blank", "coding"]),
+    instructions: z.string().max(MAX_INSTRUCTIONS).optional().describe("Extra instructions appended to the preset."),
+  }),
   z.strictObject({ action: z.literal("instructions"), text: z.string().max(MAX_INSTRUCTIONS) }),
 ]);
 
 export const settingsProposal = z.strictObject({
-  primaryId: z.string().min(1).describe("Exact assistant thread ID from list_threads or current_thread."),
+  primaryId: z.string().min(1).nullable().describe("Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread."),
   change: settingsChange,
 });
 

@@ -1,7 +1,8 @@
 // The user's assistant: one long-lived thread that hands work to other threads (see Thread.assistant).
 // Its home is a folder of its own, a git repository nimis makes, where its briefing and notes live.
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { statSync, readdirSync, constants, copyFileSync, mkdtempSync, rmSync, rmdirSync, unlinkSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { git } from "./git";
 import { LOOKUP_TOOLS } from "./mcp";
@@ -75,15 +76,108 @@ export async function prepareAssistantFolder(folder: string): Promise<void> {
   mkdirSync(folder, { recursive: true });
   // Its own repository, even inside another (such as a home folder kept in git).
   if (!existsSync(join(folder, ".git"))) await git(folder, "init", "--quiet");
-  for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+  writeBriefing(folder);
+}
+
+const briefingFiles = ["CLAUDE.md", "AGENTS.md"];
+
+function writeBriefing(folder: string) {
+  for (const name of briefingFiles) {
     const file = join(folder, name);
     if (!existsSync(file)) writeFileSync(file, ASSISTANT_BRIEFING);
   }
 }
 
+/** Pin the existing ancestor and reserve missing directories only after approval.
+ * Even first setup gets an exclusive home, never legacy notes or a linked folder. */
+export function freshHome(folder: string) {
+  const missing = [folder];
+  let parent = dirname(folder);
+  while (!lstatSync(parent, { throwIfNoEntry: false }) && parent !== dirname(parent)) {
+    missing.unshift(parent);
+    parent = dirname(parent);
+  }
+  const identity = statSync(parent, { bigint: true });
+  const validate = () => {
+    const live = statSync(parent, { bigint: true });
+    if (!live.isDirectory() || live.ino !== identity.ino || live.dev !== identity.dev
+        || lstatSync(missing[0], { throwIfNoEntry: false })) throw new Error("Assistant folder changed. Request a new proposal.");
+  };
+  async function prepare<T>(review: () => void, publish: () => T) {
+    const temp = mkdtempSync(join(tmpdir(), "nimis-home-"));
+    const repository = join(temp, ".git");
+    const owned = sameEntry(temp);
+    let ownGit: (() => boolean) | undefined;
+    // Copy entries into the reserved root, never over it (Node 24 rejects that).
+    // Record ownership only after each exclusive operation succeeds.
+    const rollback: (() => void)[] = [];
+    function reserve(path: string, source?: string) {
+      const entry = source ? lstatSync(source) : undefined;
+      if (source && entry?.isFile()) {
+        copyFileSync(source, path, constants.COPYFILE_EXCL);
+        const ownedFile = sameEntry(path);
+        rollback.push(() => {
+          if (ownedFile() && readFileSync(path).equals(readFileSync(source))) unlinkSync(path);
+        });
+        return;
+      }
+      if (entry && !entry.isDirectory()) throw new Error("Unexpected entry in assistant setup.");
+      mkdirSync(path, { mode: 0o700 });
+      const ownedDirectory = sameEntry(path);
+      rollback.push(() => { if (ownedDirectory()) rmdirSync(path); });
+      if (source) {
+        for (const name of readdirSync(source)) reserve(join(path, name), join(source, name));
+      }
+    }
+    try {
+      mkdirSync(repository);
+      ownGit = sameEntry(repository);
+      // Neither a parent Git environment nor custom template hooks belong in a new home.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+      await git(temp, { env }, "init", "--quiet", "--template=");
+      if (!owned() || !ownGit() || readdirSync(temp).length !== 1 || !lstatSync(join(repository, "HEAD")).isFile()) {
+        throw new Error("Assistant preparation changed. Request a new proposal.");
+      }
+      writeBriefing(temp);
+      review();
+      for (const path of missing) reserve(path);
+      for (const name of [".git", ...briefingFiles]) reserve(join(folder, name), join(temp, name));
+      return publish();
+    } catch (error) {
+      for (const undo of rollback.reverse()) {
+        try { undo(); } catch { /* Missing, changed or no longer empty. */ }
+      }
+      throw error;
+    } finally {
+      // A temp cleanup failure cannot turn a committed creation into a failed approval.
+      try {
+        if (owned()) {
+          if (ownGit?.()) {
+            rmSync(repository, { recursive: true, force: true });
+            for (const name of briefingFiles) {
+              const file = join(temp, name);
+              if (lstatSync(file, { throwIfNoEntry: false })?.isFile() && readFileSync(file, "utf8") === ASSISTANT_BRIEFING) unlinkSync(file);
+            }
+          }
+          rmdirSync(temp);
+        }
+      } catch { /* Best effort. */ }
+    }
+  }
+  return { validate, prepare };
+}
+
+function sameEntry(path: string) {
+  const identity = lstatSync(path, { bigint: true });
+  return () => {
+    const live = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    return !!live && live.ino === identity.ino && live.dev === identity.dev && live.birthtimeNs === identity.birthtimeNs;
+  };
+}
+
 /** Upgrade only unchanged stock briefings in the assistant's home. */
 export function refreshBriefing(folder: string): void {
-  for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+  for (const name of briefingFiles) {
     const file = join(folder, name);
     try {
       // A linked briefing can share its contents with unrelated notes or another home.
