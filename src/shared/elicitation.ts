@@ -1,3 +1,4 @@
+import { hasCredentialMarker } from "./credentialMarkers";
 import { z } from "zod";
 
 const label = z.string().min(1).max(512);
@@ -24,8 +25,13 @@ export type Form = { server: string; environment?: string; message: string; fiel
 export type Prompt = Form & { id: string; thread: string; title: string; delegated: boolean };
 export type Reply = { action: "accept"; values: Record<string, string> } | { action: "cancel" | "decline" };
 
-const credential = /passwd|api.?secret|access.?key|two.?factor|social.?security|bank.?account|authenticator|recovery.?phrase|mnemonic|pass(word|phrase|code)|secret|token|api.?key|private.?key|auth(entication|orization)?.?code|one.?time|verification.?code|credential|recovery.?code|seed.?phrase|credit.?card|security.?code|\b(pin|otp|cvv|2fa|mfa|ssn|bearer)\b/i;
-const unsafe = (s: string) => credential.test(s.normalize("NFKC").replace(/[_-]/g, " ")) || /[\u202a-\u202e\u2066-\u2069]/.test(s);
+function unsafe(text: string) {
+  const normalized = text.normalize("NFKC").replace(/[\u200b-\u200f\u2060\ufeff]/g, "");
+  const compact = normalized.replace(/[\s_-]/g, "");
+  return hasCredentialMarker(normalized) || hasCredentialMarker(compact) ||
+    /passcode|privatekey|accesskey|signingkey|login(code|key)|auth(entication|orization)?code|onetime|verificationcode|securitycode|recovery(code|phrase)|seedphrase|debitcard|creditcard|card(number|details)|payment(card|details)|bankaccount|twofactor|socialsecurity|authenticator|mnemonic/i.test(compact) ||
+    /\b(pin|otp|cvv|cvc|2fa|mfa|ssn|bearer)\b|[\u202a-\u202e\u2066-\u2069]/i.test(normalized.replace(/_/g, " "));
+}
 
 // Never render server defaults, links, metadata or partially understood forms.
 export function parseForm(p: Record<string, unknown>): Form | undefined {
@@ -73,7 +79,7 @@ export function answers(form: Form, input: unknown) {
       if (f.required) return;
       continue;
     }
-    if (typeof v !== "string" || /-----BEGIN .*PRIVATE KEY|^Bearer\s|^(?:sk-|ghp_|github_pat_|xox[baprs]-)\S{10,}/i.test(v.trim())) return;
+    if (typeof v !== "string" || unsafe(v) || /(?:\d[ -]?){13,19}/.test(v)) return;
     const options = choices(f);
     if (options && !options.some(o => o.value === v)) return;
     if (f.type === "boolean") content[f.name] = v === "true";

@@ -1,3 +1,4 @@
+import { hasCredentialMarker } from "@shared/credentialMarkers";
 import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
 import { parseSenderNote } from "@shared/threadRefs";
@@ -16,16 +17,10 @@ function slice<T>(items: T[], limit: number, offset: number) {
 }
 
 // Suppress the entire message before matching or clipping, including adjacent lines of key material.
-const sensitive = [
-  /password|passwd|passphrase|secret|token|(?:api|access|signing|auth|private)[ _-]?key|credential|authorization|bearer|cookie|-----BEGIN/i,
-  /(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|ASIA)[\w-]{6,}|:\/\/[^\s/]{1,256}@/i,
-  /data:|base64|[\x00-\x08\x0b\x0c\x0e-\x1f]/i,
-];
-
 // Ordinary absolute source paths often trip the opaque credential heuristic.
 // Keep explicit secret markers and long individual components protected.
 function hidden(text: string, from: string) {
-  if (sensitive.some(pattern => pattern.test(text))) return true;
+  if (hasCredentialMarker(text)) return true;
   const checked = from === "assistant"
     ? text.replace(/\]\((?:\.{0,2}\/)?(?:[\w.-]+\/)+[\w.-]+\.\w+/g, path => path.replaceAll("/", " "))
     : text;

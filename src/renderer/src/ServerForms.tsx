@@ -3,29 +3,52 @@ import { answers, choices, type Prompt, type Reply } from "@shared/elicitation";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
+export function formInbox(render: () => void, send: (id: string, decision: Reply) => void) {
+  const pending = new Map<string, Prompt>();
+  let selected: string | undefined;
+  return {
+    pending,
+    get current() { return selected ? pending.get(selected) : undefined; },
+    receive(id: string, prompt?: Prompt) {
+      if (prompt) pending.set(id, prompt);
+      else {
+        pending.delete(id);
+        if (selected === id) selected = undefined;
+      }
+      render();
+    },
+    select(id?: string) {
+      selected = id && pending.has(id) ? id : undefined;
+      render();
+    },
+    reply(id: string, decision: Reply) {
+      if (id !== selected || !pending.delete(id)) return;
+      selected = undefined;
+      render();
+      send(id, decision);
+    },
+  };
+}
+
 export function ServerForms() {
-  const [pending, setPending] = useState<Prompt[]>([]);
-  const [selected, setSelected] = useState<string>();
-  useEffect(() => window.onServerForm?.((id, prompt) => {
-    setPending(list => prompt ? [...list.filter(p => p.id !== id), prompt] : list.filter(p => p.id !== id));
-  }), []);
-  const prompt = pending.find(p => p.id === selected) ?? pending[0];
+  const [, update] = useState(0);
+  const [inbox] = useState(() => formInbox(() => update(n => n + 1), (id, reply) => window.answerServerForm?.(id, reply)));
+  useEffect(() => window.onServerForm?.(inbox.receive), [inbox]);
+  const pending = [...inbox.pending.values()];
+  const prompt = inbox.current ?? pending[0];
   if (!prompt) return null;
   return <>
-    <Button className="fixed right-4 top-12 z-[100]" onClick={() => setSelected(prompt.id)}>
+    <Button className="fixed right-4 top-12 z-[100]" onClick={() => inbox.select(prompt.id)}>
       MCP request · {pending.length} pending
     </Button>
-    <Dialog open={selected === prompt.id} onOpenChange={value => setSelected(value ? prompt.id : undefined)}>
+    <Dialog open={inbox.current === prompt} onOpenChange={value => inbox.select(value ? prompt.id : undefined)}>
       <DialogContent className="max-h-[85vh] overflow-y-auto">
         {pending.length > 1 && <label className="grid gap-1 text-sm">Pending server requests
-          <select className="w-full rounded border bg-background p-2" value={prompt.id} onChange={e => setSelected(e.target.value)}>
+          <select className="w-full rounded border bg-background p-2" value={prompt.id} onChange={e => inbox.select(e.target.value)}>
             {pending.map(p => <option key={p.id} value={p.id}>{p.server} · {p.title} · {p.thread}</option>)}
           </select>
         </label>}
-        <ServerForm key={prompt.id} prompt={prompt} reply={decision => {
-          setSelected(undefined);
-          window.answerServerForm?.(prompt.id, decision);
-        }} />
+        <ServerForm key={prompt.id} prompt={prompt} reply={decision => inbox.reply(prompt.id, decision)} />
       </DialogContent>
     </Dialog>
   </>;
@@ -45,7 +68,7 @@ export function ServerForm({ prompt, reply }: { prompt: Prompt; reply: (reply: R
     {prompt.unsupported ? <p role="alert">{prompt.unsupported}</p> : <>
       <blockquote className="whitespace-pre-wrap break-words border-l-2 pl-3">{prompt.message}</blockquote>
       <p className="text-sm">Only send non-sensitive information. Never enter passwords, tokens or payment details.</p>
-      <p className="text-xs">Requests expire after five minutes. Cancel or decline to send no answers.</p>
+      <p className="text-xs">Requests expire after five minutes. Closing or switching requests discards unsent answers.</p>
       {prompt.fields.map(f => {
         const options = choices(f);
         const value = values[f.name] ?? "";
@@ -60,11 +83,7 @@ export function ServerForm({ prompt, reply }: { prompt: Prompt; reply: (reply: R
           {options
             ? <select className="rounded border bg-background p-2" value={value} onChange={e => update(e.target.value)}>
                 <option value="">Choose…</option>
-                {f.type === "number" || f.type === "integer" ? <span>{f.type === "integer" ? "Whole number" : "Number"}
-            {f.minimum !== undefined && " · minimum " + f.minimum}{f.maximum !== undefined && " · maximum " + f.maximum}</span> : null}
-          {"minLength" in f && <span>Minimum length {f.minLength}</span>}
-          {"maxLength" in f && <span>Maximum length {f.maxLength}</span>}
-          {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
             : <input className="rounded border p-2" autoComplete="off" spellCheck={false} value={value}
                 type={f.type === "string" ? ("format" in f && f.format) || "text" : "number"}
@@ -73,12 +92,12 @@ export function ServerForm({ prompt, reply }: { prompt: Prompt; reply: (reply: R
       })}
       {content ? <div className="text-sm">Send to <bdi>{prompt.server}</bdi> via Codex
         <pre className="whitespace-pre-wrap break-all">{JSON.stringify(content, null, 2)}</pre>
-      </div> : <p className="text-sm">Check required fields, formats and limits before sending.</p>}
+      </div> : <p className="text-sm">Check required fields, formats and limits. Sensitive answers cannot be sent.</p>}
     </>}
     <div className="flex flex-wrap justify-end gap-2">
       <Button variant="outline" onClick={() => reply({ action: "cancel" })}>Cancel</Button>
       <Button variant="outline" onClick={() => reply({ action: "decline" })}>Decline</Button>
-      {!prompt.unsupported && <Button disabled={!content} onClick={() => reply({ action: "accept", values })}>Send to server</Button>}
+      {!prompt.unsupported && <Button disabled={!content} onClick={() => reply({ action: "accept", values })}>{prompt.fields.length ? "Send to server" : "Accept request"}</Button>}
     </div>
   </>;
 }

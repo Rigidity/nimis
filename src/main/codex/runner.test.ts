@@ -1066,7 +1066,8 @@ describe("CodexRunner", () => {
   });
 
   it("interrupts a turn stopped while it was starting, once Codex says which it is", async () => {
-    const { server, runner } = setup();
+    const elicit = vi.fn<NonNullable<RunnerHooks["elicit"]>>(async () => ({ action: "decline" }));
+    const { server, runner } = setup({ elicit });
     let respond!: () => void;
     server.handle("turn/start", () => new Promise((resolve) => (respond = () => resolve({ turn: { id: "turn-z" } }))));
     runner.send({ text: "hi", images: [] }, "m1");
@@ -1077,6 +1078,12 @@ describe("CodexRunner", () => {
     respond();
     await tick();
     expect(server.last("turn/interrupt")).toEqual({ threadId: "codex-thread", turnId: "turn-z" });
+    const stopped = server.request("mcpServer/elicitation/request", {
+      threadId: "codex-thread", turnId: "turn-z", serverName: "example", mode: "form", message: "Continue?",
+      requestedSchema: { type: "object", properties: {} },
+    });
+    expect((await stopped.answer).result).toEqual({ action: "cancel", content: null, _meta: null });
+    expect(elicit).not.toHaveBeenCalled();
     await runner.stop();
   });
 

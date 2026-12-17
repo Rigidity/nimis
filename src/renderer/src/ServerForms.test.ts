@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Dialog } from "@/components/ui/dialog";
-import { ServerForm } from "./ServerForms";
+import { ServerForm, formInbox } from "./ServerForms";
 import { answers, parseForm, type Form } from "@shared/elicitation";
 
 function render(form: Form) {
@@ -29,12 +29,14 @@ it.each(["form", "openai/form", "openaiForm"])("validates complete %s answers wi
   expect(answers(form, { ...valid, fraction: "0.25", yes: "false", region: "east", option: "regular" }))
     .toEqual({ place: "Brooklyn", count: 2, fraction: 0.25, yes: false, region: "east", option: "regular" });
   for (const patch of [{ place: "" }, { count: "1.1" }, { count: "11" }, { extra: "x" }, { yes: "no" }, { region: "south" },
-    { place: "Bearer hidden" }, { option: "x" }, { day: "2026-02-30" }, { fraction: "Infinity" }]) {
+    { place: "Bearer hidden" }, { place: "Note: Bearer abc" }, { place: "4111111111111111" }, { option: "x" }, { day: "2026-02-30" }, { fraction: "Infinity" }]) {
     expect(answers(form, { ...valid, ...patch })).toBeUndefined();
   }
 });
 
 it.each([{ mode: "url", url: "https://example.invalid/hidden" }, { mode: "future" }, { message: "Enter your API key" },
+  { message: "Enter your debit card number" }, { message: "session cookie" }, { message: "Your signing key" },
+  ...["cardNumber", "loginCode", "pass_word"].map(name => ({ requestedSchema: { ...schema, properties: { ...schema.properties, [name]: { type: "number" } } } })),
   { requestedSchema: { ...schema, properties: { ...schema.properties, token: { type: "string" } } } },
   { requestedSchema: { ...schema, properties: { ...schema.properties, password: { type: "string", format: "password" } } } },
   { requestedSchema: { ...schema, properties: { ...schema.properties, nested: { type: "object" } } } },
@@ -44,4 +46,24 @@ it.each([{ mode: "url", url: "https://example.invalid/hidden" }, { mode: "future
   expect(html).toContain('role="alert"');
   expect(html).not.toMatch(/<input|Send to server|ignored-prefill|example.invalid|Enter your API key/);
   expect(answers(form, {})).toBeUndefined();
+});
+
+it("routes only the selected request and drops withdrawn and replayed responses", () => {
+  const sent: string[] = [];
+  const inbox = formInbox(() => {}, id => sent.push(id));
+  const form = parseForm({ ...request, requestedSchema: { type: "object", properties: {} } })!;
+  expect(render(form)).toContain("Accept request");
+  for (const id of ["a", "b"]) inbox.receive(id, { ...form, id, title: id, thread: id, delegated: false });
+  expect(inbox.current).toBeUndefined();
+  inbox.select("a");
+  inbox.select("b");
+  expect(inbox.current?.thread).toBe("b");
+  inbox.reply("a", { action: "accept", values: {} });
+  inbox.reply("b", { action: "decline" });
+  inbox.reply("b", { action: "cancel" });
+  inbox.select("a");
+  inbox.receive("a");
+  inbox.reply("a", { action: "accept", values: {} });
+  expect(inbox.pending.size).toBe(0);
+  expect(sent).toEqual(["b"]);
 });

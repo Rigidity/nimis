@@ -394,6 +394,7 @@ export class CodexRunner implements AgentRunner {
     this.turnId = turnId;
     if (!this.interruptPending || !this.threadId || !this.conn) return;
     this.interruptPending = false;
+    this.interruptedFormTurn = turnId;
     void this.conn.request("turn/interrupt", { threadId: this.threadId, turnId }).catch(() => {});
   }
 
