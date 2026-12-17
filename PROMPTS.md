@@ -1325,6 +1325,12 @@ Move a waiting request first with direct user approval.
 
 - `slotId` — The slot's id, from request_slot or list_slots.
 
+### propose_assistant_settings
+
+Propose one change to an existing ordinary assistant. Replace instructions or add, edit or delete a personal preference (zero-based index). Only the local user can review, edit and apply. Never include secrets. No access, privacy, model or automation changes.
+
+- `primaryId` — Exact assistant thread ID from list_threads or current_thread.
+
 ### propose_worker_role
 
 Propose a shared role for future workers. Only the user can edit and apply it. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.

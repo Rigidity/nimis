@@ -756,6 +756,7 @@ export interface StoredEvent {
 
 export interface ApprovalRequest {
   /** Backend-created draft. Generic tool approvals cannot apply it. */
+  assistantProposal?: true;
   roleProposal?: { draft: TemplateInput; replace?: { id: string; updatedAt: number } };
   id: string;
   threadId: string;
@@ -2093,6 +2094,8 @@ export interface NimisApi {
 
   /** Every template and snippet, global and per project. */
   listTemplates(): Promise<PromptTemplate[]>;
+  reviewAssistantSettings(id: string): Promise<import("./assistantPreferences").AssistantSettingsPreview>;
+  approveAssistantSettings(id: string, text: string): Promise<void>;
   approveWorkerRole(approvalId: string, draft: TemplateInput): Promise<void>;
   createTemplate(input: TemplateInput): Promise<PromptTemplate>;
   updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;

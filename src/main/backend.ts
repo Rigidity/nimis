@@ -1,3 +1,5 @@
+import { eligiblePrimary } from "./managedAccounts";
+import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { AssistantIntegrations } from "./assistantIntegrations";
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, generalTasks } from "@shared/types";
@@ -142,7 +144,7 @@ import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNt
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, memoryContext, savedHolds } from "./memory";
 import { changePreference, preferenceContext, readPreferences } from "./assistantPreferences";
-import type { PreferenceChange } from "@shared/assistantPreferences";
+import { MAX_INSTRUCTIONS, type AssistantSettingsPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
@@ -624,7 +626,14 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 }
 
 
+interface AssistantProposal {
+  review: () => AssistantSettingsPreview;
+  apply: (text: string) => void;
+  reviewed: boolean;
+}
+
 interface PendingApproval {
+  assistantProposal?: AssistantProposal;
   request: ApprovalRequest;
   resolve: (result: ApprovalDecision) => void;
   /** Which of Claude Code's safety checks asked, if one did. */
@@ -2395,16 +2404,81 @@ export class Backend {
     };
   }
 
-  private roleCaller(caller: Thread) {
+  private localProposalCaller(caller: Thread) {
     return !("nimisLookupOnly" in caller && caller.nimisLookupOnly) && !this.desktops.inbound(caller.id)
       && isOrdinary(caller);
+  }
+
+  private settingsTarget(self: string, primaryId: string) {
+    const caller = this.activeCaller(self, true);
+    const target = this.store.getThread(primaryId);
+    const home = target?.assistantId;
+    const project = home && this.store.getAssistantHome(home);
+    const available = (t: Thread) => this.localProposalCaller(t) && !t.assistantDisabled && t.settledAt === null
+      && !this.changingPermissions.has(t.id) && !this.deleting.has(t.id) && this.managingAssistant !== t.id
+      && !this.handoffs.has(t.id) && !this.resumes.has(t.id) && !this.pendingStops.has(t.id) && this.rotation?.id !== t.id
+      && (!t.assistant || (!!t.assistantId && eligiblePrimary(t, t.assistantId) && this.store.getAssistantThread(t.assistantId)?.id === t.id));
+    if (!this.inTurn(self) || !available(caller) || !target || !target.assistant || !available(target)
+        || !home || !project || project.id !== home) throw new Error("Assistant settings unavailable.");
+    return { home, name: project.name };
+  }
+
+  async proposeAssistantSettings(self: string, primaryId: string, change: PreferenceChange | { action: "instructions"; text: string },
+    signal = new AbortController().signal) {
+    signal.throwIfAborted();
+    const { home, name } = this.settingsTarget(self, primaryId);
+    if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Assistant settings unavailable.");
+    const versions = [self, primaryId, home].map(id => [id, this.store.proposalVersion(id)] as const);
+    const { revision } = this.getAssistantPreferences(home);
+    // Never put saved text (or whether a preference index exists) in shared approval metadata.
+    const review = (): AssistantSettingsPreview => {
+      const live = this.settingsTarget(self, primaryId);
+      const prefs = this.getAssistantPreferences(home);
+      if (live.home !== home || live.name !== name || prefs.revision !== revision
+          || versions.some(([id, version]) => this.store.proposalVersion(id) !== version)) {
+        throw new Error("Assistant settings changed. Cancel and request a new proposal.");
+      }
+      const index = "index" in change ? change.index : undefined;
+      const before = change.action === "instructions" ? this.getAssistantInstructions(home) ?? ASSISTANT_INSTRUCTIONS
+        : index === undefined ? "" : prefs.items[index];
+      if (before === undefined) throw new Error("Preference not found. Cancel and request a new proposal.");
+      return { home, primaryId, name, action: change.action, index, before, draft: "text" in change ? change.text : "" };
+    };
+    const apply = (text: string) => {
+      review();
+      if (change.action === "instructions") {
+        if (typeof text !== "string" || text.length > MAX_INSTRUCTIONS) throw new Error("Invalid instructions.");
+        this.store.setAssistantInstructions(home, text);
+      } else {
+        this.changeAssistantPreference(revision, change.action === "delete" ? change : { ...change, text }, home);
+      }
+    };
+    const decision = await this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
+      "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, { review, apply, reviewed: false });
+    if (!decision.allow) throw new Error("Assistant settings not approved.");
+    return "User saved assistant settings. Their edits may differ from the proposal.";
+  }
+
+  reviewAssistantSettings(id: string) {
+    const proposal = this.approvals.get(id)?.assistantProposal;
+    if (!proposal) throw new Error("This proposal is no longer pending.");
+    const preview = proposal.review();
+    proposal.reviewed = true;
+    return preview;
+  }
+
+  approveAssistantSettings(id: string, text: string) {
+    const proposal = this.approvals.get(id)?.assistantProposal;
+    if (!proposal?.reviewed) throw new Error("No reviewed proposal pending.");
+    proposal.apply(text);
+    this.settleApproval(id, true, undefined, true);
   }
 
   private checkRoleProposal(self: string, draft: TemplateInput, replaceId?: string, original?: TemplateInput) {
     const caller = this.activeCaller(self, true);
     const visible = (id: string | null) => id === null || (typeof id === "string" && this.store.getProject(id)?.assistant === false);
     const current = replaceId === undefined ? undefined : this.store.getTemplate(replaceId);
-    if (!this.inTurn(self) || !this.roleCaller(caller) || draft?.kind !== "role" || !visible(draft.projectId)
+    if (!this.inTurn(self) || !this.localProposalCaller(caller) || draft?.kind !== "role" || !visible(draft.projectId)
       || (original && !visible(original.projectId))
       || (replaceId !== undefined && (current?.kind !== "role" || !visible(current.projectId)))) {
       throw new Error("Worker role unavailable.");
@@ -2452,7 +2526,7 @@ export class Backend {
 
   /** Roles are explicitly shared. Only ordinary local callers can start persistent workers. */
   workerRoles(callerId: string, projectId: string): PromptTemplate[] {
-    if (!this.roleCaller(this.mustThread(callerId))) return [];
+    if (!this.localProposalCaller(this.mustThread(callerId))) return [];
     return templatesFor(this.store.listTemplates(), "role", projectId);
   }
 
@@ -3053,7 +3127,7 @@ export class Backend {
    * yet, it just switches: the user's next message starts the new one.
    */
   async startNewSession(threadId: string, model?: string, instructions?: string): Promise<void> {
-    if (instructions !== undefined && (typeof instructions !== "string" || instructions.length > 32000)) throw new Error("Invalid instructions.");
+    if (instructions !== undefined && (typeof instructions !== "string" || instructions.length > MAX_INSTRUCTIONS)) throw new Error("Invalid instructions.");
     const thread = this.mustThread(threadId);
     if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
     if (this.handoffs.has(threadId)) throw new Error("A new session is already on its way.");
@@ -3362,6 +3436,7 @@ export class Backend {
       throw new Error("Stop the assistant or wait for its work to finish first.");
     }
     this.managingAssistant = id;
+    this.store.invalidateProposals(id);
     try {
       if (action === "enable" || action === "disable") {
         if (action === "disable") {
@@ -3434,7 +3509,7 @@ export class Backend {
     const { profile } = input;
     if (!isOrdinary(input) || (profile && typeof profile === "object" && !isOrdinary(profile))) throw new Error("Assistant unavailable.");
     if (profile !== undefined && (!profile || typeof profile.name !== "string" || !profile.name.trim()
-        || profile.name.length > 100 || typeof profile.instructions !== "string" || profile.instructions.length > 32000)) {
+        || profile.name.length > 100 || typeof profile.instructions !== "string" || profile.instructions.length > MAX_INSTRUCTIONS)) {
       throw new Error("Enter an assistant name and valid instructions.");
     }
     const title = profile?.name.trim() ?? ASSISTANT_TITLE;
@@ -4488,6 +4563,7 @@ export class Backend {
     const caller = this.store.getThread(self);
     if (!caller || (caller.permissionMode !== "default" && caller.permissionMode !== "acceptEdits")) return false;
     switch (name) {
+      case "mcp__nimis__propose_assistant_settings":
       case "mcp__nimis__propose_worker_role":
       case "mcp__nimis__quiet_updates":
       case "mcp__nimis__snooze_thread":
@@ -4910,7 +4986,7 @@ export class Backend {
   private onTurnEnd(threadId: string, end: Extract<AgentRecord, { kind: "turn-end" }>, deferInterrupt: boolean): void {
     // A later turn must not revive a pending configuration change.
     for (const [id, { request }] of this.approvals) {
-      if (request.threadId === threadId && request.roleProposal) this.settleApproval(id, false, "Turn ended.", false);
+      if (request.threadId === threadId && (request.roleProposal || request.assistantProposal)) this.settleApproval(id, false, "Turn ended.", false);
     }
     if (end.answers !== undefined) this.stampsUuids.add(threadId);
     this.clearOwnTurnWait(threadId);
@@ -5410,6 +5486,7 @@ export class Backend {
       ? { from: thread.permissionMode, to: mode } : undefined;
     const change = { pending };
     this.changingPermissions.set(threadId, change);
+    this.store.invalidateProposals(threadId);
     if (thread.assistant) this.integrations.invalidatePermissions(threadId);
     try {
       await this.applyPermissionMode(thread, mode);
@@ -6741,6 +6818,7 @@ export class Backend {
     safetyCheck: SafetyCheck | null = null,
     userOnly = false,
     roleProposal?: ApprovalRequest["roleProposal"],
+    assistantProposal?: AssistantProposal,
   ): Promise<ApprovalDecision> {
     // A late approval can open and close while Git is running. Even an
     // allowed call means the worker still has work after its answer.
@@ -6761,11 +6839,11 @@ export class Backend {
           // @endprompt
       });
     }
-    const request: ApprovalRequest = { ...(roleProposal && { roleProposal }), id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
+    const request: ApprovalRequest = { ...(assistantProposal && { assistantProposal: true }), ...(roleProposal && { roleProposal }), id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
     return new Promise((resolve) => {
       // Only the first of several approvals at once starts the thread needing the user.
       const alreadyWaiting = this.hasPendingApproval(threadId);
-      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly });
+      this.approvals.set(request.id, { request, resolve, safetyCheck, userOnly, assistantProposal });
       signal.addEventListener("abort", () => this.settleApproval(request.id, false, "Cancelled.", false), { once: true });
       this.update(threadId, { status: "awaiting-approval", ...(!alreadyWaiting && { activityAt: Date.now() }) });
       this.emit({ type: "approval-requested", request });
@@ -6788,6 +6866,7 @@ export class Backend {
 
   resolveApproval(id: string, allow: boolean, message?: string): void {
     const pending = this.approvals.get(id);
+    if (allow && pending?.assistantProposal) throw new Error("Review assistant settings before applying them.");
     if (allow && pending?.request.roleProposal) throw new Error("Review the role before applying it.");
     // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
     if (allow && pending && questionsIn(pending.request.toolName, pending.request.input)) throw new Error("Answer this question rather than allowing it.");

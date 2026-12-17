@@ -163,6 +163,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   deleteSchedule: true,
   runScheduleNow: true,
   listTemplates: true,
+  reviewAssistantSettings: false,
+  approveAssistantSettings: false,
   approveWorkerRole: false,
   createTemplate: true,
   updateTemplate: true,

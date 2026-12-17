@@ -1537,8 +1537,23 @@ export class Store {
     return this.getValue<string>(`assistantInstructions:${home}`);
   }
 
+  // Proposals live only in this process. Invalidate captured versions even on a
+  // round trip to the same settings or a fresh session with the same model.
+  private proposalVersions = new Map<string, object>();
+
+  proposalVersion(id: string) {
+    const version = this.proposalVersions.get(id) ?? {};
+    this.proposalVersions.set(id, version);
+    return version;
+  }
+
+  invalidateProposals(id: string) {
+    this.proposalVersions.delete(id);
+  }
+
   setAssistantInstructions(home: string, instructions: string): void {
     this.setSetting(`assistantInstructions:${home}`, instructions);
+    this.invalidateProposals(home);
   }
 
   /** Keep legacy settings in place, including preferences saved before setup. */
@@ -1629,6 +1644,7 @@ export class Store {
         WHERE id = ? AND assistant = 1 AND session_id = ? AND (SELECT MAX(seq) FROM events WHERE thread_id = ?) = ?`)
         .run(JSON.stringify({ seq, summary: seed, pending: true }), id, sessionId, id, seq).changes === 1;
       this.db.exec("COMMIT");
+      if (switched) this.invalidateProposals(id);
       return switched;
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -1672,6 +1688,7 @@ export class Store {
       }
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });
       this.db.exec("COMMIT");
+      this.invalidateProposals(id);
       return divider;
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -1710,6 +1727,9 @@ export class Store {
 
   /** Returns the updated thread, or undefined if it no longer exists. */
   updateThread(id: string, patch: Partial<Thread>): Thread | undefined {
+    if ("permissionMode" in patch || "sessionId" in patch || "provider" in patch || "model" in patch || "settledAt" in patch) {
+      this.invalidateProposals(id);
+    }
     if ("privacy" in patch) throw new Error("Thread privacy is immutable.");
     const sets: string[] = [];
     const values: (string | number | null)[] = [];
@@ -1795,6 +1815,7 @@ export class Store {
 
   /** Deletes the thread. Threads it started forget it as their parent. */
   deleteThread(id: string): void {
+    this.invalidateProposals(id);
     // Clear invalid saved references while we still know this id is private.
     if (this.isLocalOnly(id)) {
       const updates = this.getValue<Settings["assistantUpdates"]>("assistantUpdates");

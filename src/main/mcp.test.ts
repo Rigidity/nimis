@@ -137,6 +137,7 @@ describe("nimis MCP server", () => {
       "set_schedule_paused",
       "run_schedule_now",
       "delete_schedule",
+      "propose_assistant_settings",
       "propose_worker_role",
       "current_thread",
       "list_projects",
