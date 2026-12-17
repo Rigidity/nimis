@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { EyeOff, Send, X } from "lucide-react";
 import type { IncognitoApi, IncognitoInfo } from "@shared/incognito";
 import { modelLabel, providerLabel } from "@shared/providers";
-import { MAX_IMAGE_BYTES, type InlineUpload } from "@shared/types";
+import { isShownImageType, MAX_IMAGE_BYTES, type InlineUpload } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
 
@@ -31,7 +31,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
     event.preventDefault();
     setImage(undefined);
     const file = files[0];
-    if (files.length !== 1 || !/^image\/(png|jpeg|gif|webp)$/.test(file.type) || !file.size || file.size > MAX_IMAGE_BYTES) {
+    if (files.length !== 1 || !isShownImageType(file.type) || !file.size || file.size > MAX_IMAGE_BYTES) {
       setError("Paste one PNG, JPEG, GIF or WebP image up to 3.75 MiB.");
       return;
     }
@@ -76,10 +76,10 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
       </header>
       <section className="min-h-0 flex-1 overflow-y-auto p-5 select-text">
         {!info ? (
-          <p role="alert">Incognito couldn’t start. Close this window and check the default model and its API key before trying again. No message was sent.</p>
+          <p role="alert">Incognito couldn’t start. No message was sent. Check the default model and its API key. If a previous session couldn’t finish cleaning up, restart Nimis.</p>
         ) : (
           <>
-            <div className="rounded-xl border bg-muted/40 p-4">
+            <div id="disclosure" className="rounded-xl border bg-muted/40 p-4">
               <PrivacyDisclosure privacy="incognito" provider={info.provider} />
             </div>
             <div role="log" aria-label="Temporary conversation">
@@ -105,7 +105,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
           </div>}
           <div className="flex items-end gap-2 rounded-xl border bg-background p-2 focus-within:ring-2 focus-within:ring-ring">
             <textarea ref={composer} rows={3} className="min-w-0 flex-1 resize-none p-1 text-sm outline-none"
-              aria-label="Incognito message" placeholder="Write a message or paste an image" autoComplete="off" spellCheck={false}
+              aria-label="Incognito message" aria-describedby={messages.length ? undefined : "disclosure"} placeholder="Write a message or paste an image" autoComplete="off" spellCheck={false}
               value={draft} disabled={status !== "ready"} onChange={e => setDraft(e.target.value)} onPaste={paste}
               onKeyDown={e => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

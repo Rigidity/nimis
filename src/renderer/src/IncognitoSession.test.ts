@@ -11,6 +11,8 @@ it.each(["claude", "codex"] as const)("discloses %s terms before the first send"
   const html = renderToStaticMarkup(createElement(IncognitoSession, { api, info }));
   const disclosure = html.slice(0, html.indexOf("<textarea"));
   expect(html).toContain("<textarea");
+  expect(html).toContain('aria-describedby="disclosure"');
+  expect(disclosure).toContain('id="disclosure"');
   expect(disclosure).toContain("Incognito");
   expect(disclosure).toContain("Memory off");
   expect(disclosure).toContain("Close and discard");
@@ -24,5 +26,6 @@ it.each(["claude", "codex"] as const)("discloses %s terms before the first send"
 it("offers no composer or fallback when startup fails", () => {
   const html = renderToStaticMarkup(createElement(IncognitoSession, { api, info: null }));
   expect(html).toContain("No message was sent");
+  expect(html).toContain("restart Nimis");
   expect(html).not.toContain("<textarea");
 });
