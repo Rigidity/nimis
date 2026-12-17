@@ -68,6 +68,7 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
       <DialogContent data-private-threads="" className="flex max-h-[85dvh] flex-col sm:max-w-xl" onKeyDown={e => e.stopPropagation()}>
         <DialogTitle className="flex items-center gap-2"><LockKeyhole className="size-4" />{current ? "Private thread" : "Private threads"}</DialogTitle>
         <DialogDescription>Saved on this device. Text only, without tools, attachments or shared memory.</DialogDescription>
+        {!view && !error && <p role="status">Loading private threads and waiting for any pending reply…</p>}
         {view && <>
           {current && <div className="flex items-center justify-between">
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => request({ action: "list" })}><ChevronLeft /> All private threads</Button>
@@ -83,12 +84,12 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
                 <p className="mt-1 whitespace-pre-wrap wrap-anywhere">{m.text}</p>
               </div>
             )) : <>
+              <div className="rounded-lg border bg-muted/40 p-3"><PrivacyDisclosure privacy="private" /></div>
               {view.threads.length > 0 && <div className="space-y-1">
                 <h3 className="text-sm font-medium">Reopen a private thread</h3>
                 {view.threads.map(t => <Button key={t.id} variant="outline" className="w-full justify-start" disabled={busy}
                   onClick={() => request({ action: "open", id: t.id })}><LockKeyhole /><span className="truncate">{t.title}</span></Button>)}
               </div>}
-              <div className="rounded-lg border bg-muted/40 p-3"><PrivacyDisclosure privacy="private" /></div>
             </>}
             <div ref={bottom} />
           </div>

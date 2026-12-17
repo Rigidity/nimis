@@ -9,13 +9,13 @@ export const PRIVATE_PROMPT = "Answer the last user message in this private conv
 // No ordinary runner, event emitter, title generation, memory or tool registry.
 // Each turn gets only this conversation. Publish a pair of messages only on success.
 export class PrivateThreads {
-  private pending?: AbortController;
+  private pending?: { abort: AbortController; done: Promise<void> };
 
   constructor(private store: Store, private titler: Titler, private model: () => string | null, private checkUsage: () => void,
     private onUsage: import("./titler").CompletionModel["onUsage"]) {}
 
   stop() {
-    this.pending?.abort();
+    this.pending?.abort.abort();
   }
 
   private history(id: string): PrivateMessage[] {
@@ -27,6 +27,9 @@ export class PrivateThreads {
   }
 
   async request(input: PrivateRequest): Promise<PrivateView> {
+    // A dialog may be dismissed during a paid turn. Reopening must not offer
+    // another send against stale history, even after a renderer reload.
+    while (this.pending && (input.action === "list" || input.action === "open")) await this.pending.done;
     const unavailable = new Error("Private thread unavailable.");
     const model = this.model();
     const id = input.action === "list" ? null : input.id;
@@ -52,7 +55,9 @@ export class PrivateThreads {
     const prompt = JSON.stringify(messages);
     if (prompt.length > 60000) throw new Error("Conversation too long. Shorten your message or start a new private thread.");
     this.checkUsage();
-    const abort = this.pending = new AbortController();
+    const abort = new AbortController();
+    let finish!: () => void;
+    this.pending = { abort, done: new Promise<void>(resolve => { finish = resolve; }) };
     try {
       const answer = await this.titler.complete(PRIVATE_PROMPT, prompt, abort.signal, { provider: "claude", model, onUsage: this.onUsage });
       if (abort.signal.aborted || !answer.text.trim()) throw unavailable;
@@ -64,6 +69,7 @@ export class PrivateThreads {
       throw new Error("Private reply unavailable. Check the thread before trying again.");
     } finally {
       this.pending = undefined;
+      finish();
     }
   }
 }

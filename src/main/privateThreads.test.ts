@@ -103,3 +103,24 @@ it("stops in-flight private replies at the weekly threshold and refuses new send
   expect((await next).current?.messages).toHaveLength(2);
   await t.backend.shutdown();
 });
+
+it("waits for a pending answer when reopening the list or thread after dismissal", async () => {
+  const t = await makeBackend(tempDir(), { backend, titler });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
+  let finish!: () => void;
+  const delay = () => complete.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ text: "delayed", costUsd: 0 });
+  }));
+  delay();
+  const first = t.backend.privateThreads(send(marker));
+  const list = t.backend.privateThreads({ action: "list" });
+  finish();
+  const id = (await first).current!.id;
+  expect((await list).threads.map(thread => thread.id)).toEqual([id]);
+  delay();
+  const next = t.backend.privateThreads(send("follow-up", id));
+  const reopened = t.backend.privateThreads({ action: "open", id });
+  finish();
+  expect((await reopened).current).toEqual((await next).current);
+  await t.backend.shutdown();
+});
