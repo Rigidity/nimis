@@ -161,7 +161,7 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   await prompted(ask("snooze_thread", args, false, null, "provider warning"));
   // No Nimis card for any requested schedule, so the provider's own prompt always applies.
   for (const name of ["create_schedule", "update_schedule"]) {
-    for (const projectId of [t.home, t.project.id, NO_PROJECT, t.thread(self)!.projectId]) await prompted(ask(name, { input: { projectId } }));
+    for (const projectId of [t.home, t.project.id, NO_PROJECT]) await prompted(ask(name, { input: { projectId } }));
   }
   await prompted(ask("run_schedule_now"));
   await t.backend.updateSettings({ buildSlots: 1 });
@@ -1049,6 +1049,13 @@ for (const path of ["server", "direct"] as const) {
     backend.scheduleTools.deleteFor(self, saved.id, backend.listSchedules()[0].updatedAt);
     await invoke("create_schedule", { ...schedule, input: { ...input, permissionMode: "auto" } }, /permissions/);
     expect(backend.listSchedules()).toEqual([]);
+    // The assistant's home is never a schedule destination.
+    await invoke("create_schedule", { ...schedule, requestId: "home", input: { ...input, projectId: t.home } }, /accessible repository/);
+    // After an explicit stop, no schedule change until the next turn.
+    const interrupted = (backend as unknown as { interrupted: Set<string> }).interrupted;
+    interrupted.add(self);
+    await invoke("create_schedule", { ...schedule, requestId: "stopped" }, /unavailable/);
+    interrupted.delete(self);
     // Cross-project for both roles, and still no second prompt.
     const created = JSON.parse(await invoke("create_schedule", schedule));
     expect(backend.pendingApprovals()).toEqual([]);

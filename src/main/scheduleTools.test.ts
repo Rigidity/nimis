@@ -186,14 +186,39 @@ it("reserves provider approvals for every schedule mutation to the user and reva
     expect(isScheduleMutation("mcp__nimis__" + entry.name)).toBe(writes);
     expect(!!entry.readOnly).toBe(!writes);
   }
-  // Cached definitions may still send the retired confirm flag. It is ignored on both paths.
-  const create = entries.find((entry) => entry.name === "create_schedule")!;
-  const reply = (await create.run({ ...t.create, confirm: true }, {})).content[0];
-  if (reply.type !== "text") throw new Error("Missing schedule reply");
-  const cached = JSON.parse(reply.text);
-  const direct = await t.call("delete_schedule", { ...revision(cached), confirm: true });
-  expect(direct).toEqual({ deleted: cached.id });
+  // Cached definitions may still send the retired confirm flag. Both paths ignore it.
+  const server = async (name: string, args: Record<string, unknown>) => {
+    const reply = (await entries.find((entry) => entry.name === name)!.run(args, {})).content[0];
+    if (reply.type !== "text") throw new Error("Missing schedule reply");
+    return JSON.parse(reply.text);
+  };
+  const cached = await server("create_schedule", { ...t.create, confirm: true });
+  const updated = await server("update_schedule", { ...revision(cached), confirm: true, input: { ...t.input, prompt: "server" } });
+  const direct = await t.call("update_schedule", { ...revision(updated), confirm: true, input: { ...t.input, prompt: "direct" } });
+  expect(t.backend.listSchedules()[0].prompt).toBe("direct");
+  expect(await t.call("delete_schedule", { ...revision(direct), confirm: true })).toEqual({ deleted: cached.id });
+  const again = await t.call("create_schedule", { ...t.create, requestId: "direct", confirm: true });
+  expect(again.id).not.toBe(cached.id);
   expect(t.backend.pendingApprovals()).toEqual([]);
+});
+
+it("rejects schedule changes from a stopped caller and a creator whose mode dropped", async () => {
+  const t = await fixture();
+  const target = await t.thread();
+  const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId: target } });
+  // An explicit stop ends the turn's authority for every schedule mutation.
+  (t.backend as unknown as { interrupted: Set<string> }).interrupted.add(t.owner);
+  await expect(t.call("create_schedule", { ...t.create, requestId: "stopped" })).rejects.toThrow(/unavailable/);
+  for (const [name, args] of [
+    ["update_schedule", { ...revision(s), input: t.input }], ["set_schedule_paused", { ...revision(s), paused: true }],
+    ["run_schedule_now", revision(s)], ["delete_schedule", revision(s)],
+  ] as const) await expect(t.call(name, args)).rejects.toThrow(/unavailable/);
+  (t.backend as unknown as { interrupted: Set<string> }).interrupted.delete(t.owner);
+  // The creator's current mode still bounds the schedule.
+  t.store.updateThread(t.owner, { permissionMode: "plan" });
+  await expect(t.call("update_schedule", { ...revision(s), input: { ...t.input, threadId: target } })).rejects.toThrow(/permissions/);
+  await expect(t.call("run_schedule_now", revision(s))).rejects.toThrow(/permissions/);
+  expect(t.backend.listSchedules()).toHaveLength(1);
 });
 
 it("applies requested cross-project schedules without a second prompt, then isolates ownership and rechecks the ceiling", async () => {

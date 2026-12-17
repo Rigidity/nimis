@@ -410,7 +410,7 @@ describe("schedules", () => {
     const edited = await tools.updateFor(id, created.id, paused.updatedAt, { ...input, name: "Edited" });
     expect(tools.pauseFor(id, created.id, edited.updatedAt, false)).toMatchObject({ paused: false });
     expect(tools.listFor(id, t.project.id).map(s => s.id)).toEqual([created.id]);
-    await expect(tools.createFor(id, "another", input)).rejects.toThrow(/already sends/);
+    expect(() => tools.createFor(id, "another", input)).toThrow(/already sends/);
     t.backend.shutdown();
   });
 
@@ -656,7 +656,7 @@ describe("schedules", () => {
       expect(() => t.backend.createSchedule({ ...t.task, route: { ...t.route, assistantId: assistantId! } })).toThrow();
     }
     expect(() => t.backend.createSchedule({ ...t.task, privacy: "private" } as ScheduleInput)).toThrow(/ordinary/);
-    await expect(t.backend.scheduleTools.createFor(t.owner.id, "attempt", t.task)).rejects.toThrow(/editor/);
+    expect(() => t.backend.scheduleTools.createFor(t.owner.id, "attempt", t.task)).toThrow(/editor/);
     expect(t.backend.listSchedules()).toEqual([]);
     t.backend.shutdown();
   });
@@ -809,7 +809,7 @@ describe("schedules", () => {
     await waitFor(() => t.statusOf(id) === "idle", "first turn");
     const input = t.input({ when: { kind: "idle" }, threadId: id, permissionMode: "default" });
     expect(() => t.backend.createSchedule({ ...input, threadId: null })).toThrow(/ordinary/);
-    await expect(t.backend.scheduleTools.createFor(id, "request", input)).rejects.toThrow(/Schedules/);
+    expect(() => t.backend.scheduleTools.createFor(id, "request", input)).toThrow(/Schedules/);
     const s = t.backend.createSchedule(input);
     t.store.updateThread(id, { permissionMode: "auto" });
     t.advance(MINUTE);
