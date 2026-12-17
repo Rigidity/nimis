@@ -129,7 +129,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
             {home}
           </span>
         </SettingRow>
-        {!viaHttp() && homeId && homeId === assistant.assistantId && <AssistantAccounts key={JSON.stringify([assistant.assistantId, assistant.id])}
+        {!viaHttp() && homeId && homeId === assistant.assistantId && <AssistantAccounts key={JSON.stringify(["calendar", assistant.assistantId, assistant.id])}
           home={assistant.assistantId} primary={assistant.id} disabled={!!assistant.assistantDisabled} />}
         <SettingRow stacked title="Reset or delete" description={erasure}>
           <p className="text-xs text-muted-foreground">Both copy CLAUDE.md and AGENTS.md to a fresh folder, skipping linked files. Old notes stay on disk. Provider records are unchanged.</p>
