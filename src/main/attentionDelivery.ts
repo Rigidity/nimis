@@ -38,7 +38,7 @@ const labels: Record<AttentionReason, string> = {
 interface Held extends UpdateRef {
   reason: AttentionReason;
   mode: Mode;
-  disposition: "held" | "muted" | "released";
+  disposition: "held" | "muted" | "released" | "immediate";
 }
 
 function hasConflict(t: Thread) {
@@ -79,7 +79,7 @@ export class DesktopAttention {
     }
   }
 
-  route(id: string, reason: AttentionReason, announce = true) {
+  route(id: string, reason: AttentionReason, announce = true, alreadyUnread = false) {
     const t = this.store.getThread(id);
     if (!t || !eligible(this.store, t) || t.snoozedUntil !== null) return;
     const settings = this.settings();
@@ -87,9 +87,11 @@ export class DesktopAttention {
     const kind = reason === "approval" ? "decision" : "routine";
     const delivery = rulesFor(settings, t)[mode][kind];
     if (delivery === "immediate") {
-      this.clear(id);
       if (announce) this.emit({ type: "thread-attention", threadId: id, reason });
-      return;
+      if (reason !== "pr-conflict") return this.clear(id);
+      // A receiving Mac can still hold an immediate alert. Remember a conflict
+      // on its own, but preserve any unread reply that already owns this stamp.
+      if (alreadyUnread) return;
     }
     const eventId = attentionStamp(t, this.approvals());
     const previous = this.entries[id];
@@ -98,7 +100,7 @@ export class DesktopAttention {
     if (reason === "pr-conflict" && previous?.eventId === eventId && previous.disposition === "held") return;
     this.entries[id] = {
       mode, kind, reason, threadId: id, assistantId: t.assistantId ?? null, eventId,
-      disposition: delivery === "digest" ? "held" : "muted",
+      disposition: delivery === "digest" ? "held" : delivery === "immediate" ? "immediate" : "muted",
     };
     this.save();
   }
@@ -121,7 +123,9 @@ export class DesktopAttention {
     const rules = rulesFor(settings, t);
     const now = rules[settings.attentionMode][kind];
     if (entry?.eventId !== stamp) return now === "immediate";
-    return entry.disposition === "released" && stillPending(t, entry) && entry.assistantId === (t.assistantId ?? null) &&
+    if (!stillPending(t, entry) || entry.assistantId !== (t.assistantId ?? null)) return false;
+    if (entry.disposition === "immediate") return now === "immediate";
+    return entry.disposition === "released" &&
       allowsAlert(rules[entry.mode][kind]) && allowsAlert(now) && "recap";
   }
 
@@ -130,7 +134,7 @@ export class DesktopAttention {
   postponed(thread: Thread) {
     const entry = this.entries[thread.id];
     if (!entry || entry.kind !== "routine" || entry.eventId !== String(thread.attentionAt)) return false;
-    return entry.disposition !== "released";
+    return entry.disposition === "held" || entry.disposition === "muted";
   }
 
   resume(waking: Set<string>) {

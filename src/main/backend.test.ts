@@ -4665,6 +4665,35 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it.each([true, false])("rechecks a Normal owner's PR conflict when the receiving Mac leaves Focus (unread reply %s)", async unread => {
+    const owner = await ghProject();
+    const receiver = await makeProject();
+    for (const t of [owner, receiver]) t.store.setSetting("remoteAccess", { enabled: true });
+    const a = owner.backend.desktops, b = receiver.backend.desktops;
+    a.transport = (_, ...args) => b.receive(...args);
+    b.transport = (_, ...args) => a.receive(...args);
+    const { invite } = await a.ui({ op: "invite", local: "https://one.demo.ts.net", remote: "https://two.demo.ts.net" });
+    await b.ui({ op: "pair", invite: invite! });
+    await a.ui({ op: "approve", fingerprint: a.state().pending!.fingerprint });
+    await owner.backend.updateSettings({ resolveConflicts: false });
+    await receiver.backend.updateSettings({ attentionMode: "focus" });
+    const id = await owner.start("openpr");
+    const { number } = owner.pr(id);
+    await owner.backend.refreshLinks(id);
+    if (!unread) owner.backend.markThreadSeen(id);
+    owner.github.setStatus("acme/app", number, { conflicts: true });
+    await owner.backend.refreshLinks(id);
+    await b.poll();
+    expect(b.state().directory?.threads.find(t => t.id === id)?.attentionAt).toBeTruthy();
+    expect(receiver.events.some(e => e.type === "paired-attention")).toBe(false);
+    owner.github.setStatus("acme/app", number, { conflicts: false });
+    await owner.backend.refreshLinks(id);
+    await receiver.backend.updateSettings({ attentionMode: "normal" });
+    await b.poll();
+    expect(receiver.events.filter(e => e.type === "paired-attention")).toHaveLength(unread ? 1 : 0);
+    await Promise.all([owner.backend.shutdown(), receiver.backend.shutdown()]);
+  });
+
   it.each([true, false])("retains an unread result through a PR conflict (resolved %s)", async resolved => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
     const t = await ghProject({ fetch });

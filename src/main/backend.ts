@@ -9504,7 +9504,7 @@ export class Backend {
     if (reason === "finished" || reason === "failed") this.phoneDigest.bindResult(thread.id, attentionAt);
     this.update(thread.id, { attentionAt, updatedAt: thread.updatedAt,
       ...(!announce && { activityAt: Date.now() }) });
-    this.attention.route(thread.id, reason, announce);
+    this.attention.route(thread.id, reason, announce, thread.attentionAt != null);
   }
 
   /** Whether a thread that stopped working may call the user over: not if it's settled, snoozed or being deleted. */
