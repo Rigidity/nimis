@@ -5,6 +5,7 @@ import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks }
 // The tools are plain handlers over the Backend (see TOOLS), so tests and the fake agent call the
 // same code the real session does, through `NimisMcp.call`.
 
+import { settingsProposal } from "./assistantPreferences";
 import { beadTools } from "./beads";
 import { scheduleTools } from "./scheduleTools";
 import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
@@ -142,6 +143,12 @@ const TOOLS = {
   }),
   ...beads,
   ...schedules,
+  propose_assistant_settings: def({
+    description: "Propose one change to an existing ordinary assistant. Replace instructions or add, edit or delete a personal preference (zero-based index). Only the local user can review, edit and apply. Never include secrets. No access, privacy, model or automation changes.",
+    shape: settingsProposal.shape,
+    run: ({ backend, self, call }, { primaryId, change }) =>
+      backend.proposeAssistantSettings(self, primaryId, change, call.signal),
+  }),
   propose_worker_role: def({
     description: "Propose a shared role for future workers. Only the user can edit and apply it. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
     shape: {
@@ -385,7 +392,7 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. User-only requests can only be denied. Deny to dismiss questions.',
+      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user on the originating Mac can approve or cancel assistant settings proposals. Other user-only requests can only be denied. Deny to dismiss questions.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
@@ -680,7 +687,7 @@ const TOOLS = {
 
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
   TOOLS.manage_desktop_work, TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
-  TOOLS.propose_worker_role, TOOLS.notify_user, TOOLS.quiet_updates, ...Object.values(slots), ...Object.values(beads),
+  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.notify_user, TOOLS.quiet_updates, ...Object.values(slots), ...Object.values(beads),
 ]);
 const scheduleDefinitions = new Set<ToolDef<z.ZodRawShape>>(Object.values(schedules));
 
@@ -731,6 +738,8 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       const d: ToolDef<z.ZodRawShape> | undefined = TOOLS[name];
       // A session resumed from before a tool was removed (Codex keeps its original tool set) may still call it.
       if (!d) return errorResult(`Nimis has no tool named ${name}.`);
+      // Let the strict proposal parser see the original input, including unsupported settings.
+      if (d === TOOLS.propose_assistant_settings) return runTool(d, caller(call), input);
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller(call), parsed.data);

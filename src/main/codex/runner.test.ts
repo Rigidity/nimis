@@ -812,7 +812,7 @@ describe("CodexRunner", () => {
     t.backend.shutdown();
   });
 
-  it.each(["manage_desktop_work", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
+  it.each(["manage_desktop_work", "propose_assistant_settings", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
     let changeTurn = false;
     const { runner, server, tools, approvals } = setup({ approve: async (_, input) => {
       if (changeTurn) server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });
@@ -824,6 +824,10 @@ describe("CodexRunner", () => {
     runner.send({ text: "ship it", images: [] }, "msg");
     await tick();
     const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: action.name, arguments: {} };
+    if (name === "propose_assistant_settings") {
+      expect(await server.request("item/tool/call", { ...call, callId: "extra", arguments: { browserProfile: "alternate" } }).answer)
+        .toMatchObject({ result: { success: false } });
+    }
     for (const patch of [{ threadId: "child" }, { turnId: "old" }, { turnId: undefined }])
       expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
     expect(action.run).not.toHaveBeenCalled();
@@ -838,7 +842,7 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it.each(["snooze_thread", "unsnooze_thread"])("cancels an outstanding %s confirmation on a different main turn", async name => {
+  it.each(["propose_assistant_settings", "snooze_thread", "unsnooze_thread"])("cancels an outstanding %s confirmation on a different main turn", async name => {
     const { runner, server, tools } = setup({ thread: { permissionMode: "bypassPermissions" } });
     let signal: AbortSignal | undefined;
     tools.push(tool(name, { run: async (_, call) => {

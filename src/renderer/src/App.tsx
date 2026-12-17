@@ -3455,8 +3455,8 @@ function SettingsView({
               <SettingRow
                 id="alert-notify"
                 title="Show a notification"
-                description="While you're in another app. Approvals can be answered from it."
-                details="An approval's has Allow and Deny (Deny and Open when it can't show the whole call); a question's and the others have Open. Click one to open its thread; it goes once you open the thread in Nimis."
+                description="While you're in another app. Some approvals can be answered from the notification."
+                details="Questions and assistant settings proposals offer only Open. Other approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Opening the thread clears the notification."
                 compact
               >
                 <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />

@@ -50,6 +50,9 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     disconnectAssistantCalendar: vi.fn(),
     getAssistantIntegrationAccess: vi.fn(),
     setAssistantIntegrationGrants: vi.fn(),
+    reviewAssistantSettings: vi.fn(),
+    cancelAssistantSettings: vi.fn(),
+    approveAssistantSettings: vi.fn(),
     approveWorkerRole: vi.fn(),
     placeBrowser: vi.fn(() => undefined),
   };
@@ -84,7 +87,28 @@ async function paired(env: Env, name = "My phone"): Promise<string> {
   return res.headers.get("set-cookie")!.split(";")[0];
 }
 
+const settingsDecisions = ["reviewAssistantSettings", "cancelAssistantSettings", "approveAssistantSettings"] as const;
+
 describe("RemoteAccess", () => {
+  it("keeps assistant settings review and decisions local across paired reconnects", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const id = "pending-proposal";
+    for (const phase of ["initial", "reconnected"]) {
+      const stream = await events(env, cookie);
+      try {
+        for (const name of settingsDecisions) {
+          const args = name === "approveAssistantSettings" ? [id, "Edited"] : [id];
+          expect((await call(env, name, args, cookie)).status, `${phase} ${name}`).toBe(403);
+          expect(env.calls[name]).not.toHaveBeenCalled();
+        }
+      } finally {
+        stream.res.destroy();
+      }
+    }
+  });
+
   it("binds capture to the live cookie and ignores client-supplied pairing arguments", async () => {
     const env = await setup();
     await env.enable();
@@ -161,6 +185,7 @@ describe("RemoteAccess", () => {
         env.remote.broadcast({ type: "thread-deleted", threadId: "hidden-assistant" });
         env.remote.broadcast({ type: "thread-partial", threadId: "hidden-assistant", text: thread.title });
       }
+      env.remote.broadcast({ type: "assistant-settings-changed", threadId: "hidden-assistant" });
       env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
       await waitFor(() => stream.text().includes(marker), "ordinary update");
       expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
@@ -337,11 +362,14 @@ describe("RemoteAccess", () => {
     const input = { server: "calendar.invalid", accountId: "work", token: "fixture-private" };
     for (const phase of ["initial", "reconnected"]) {
       const stream = await events(env, cookie);
-      expect((await call(env, "connectAssistantCalendar", ["home", "primary", 0, attempt, input], cookie)).status, phase).toBe(403);
-      expect((await call(env, "cancelAssistantCalendarConnection", ["primary", attempt], cookie)).status, phase).toBe(403);
-      expect((await call(env, "disconnectAssistantCalendar", ["home", "primary", 1, "choice"], cookie)).status, phase).toBe(403);
-      for (const name of calendarCalls) expect(env.calls[name]).not.toHaveBeenCalled();
-      stream.res.destroy();
+      try {
+        expect((await call(env, "connectAssistantCalendar", ["home", "primary", 0, attempt, input], cookie)).status, phase).toBe(403);
+        expect((await call(env, "cancelAssistantCalendarConnection", ["primary", attempt], cookie)).status, phase).toBe(403);
+        expect((await call(env, "disconnectAssistantCalendar", ["home", "primary", 1, "choice"], cookie)).status, phase).toBe(403);
+        for (const name of calendarCalls) expect(env.calls[name]).not.toHaveBeenCalled();
+      } finally {
+        stream.res.destroy();
+      }
     }
   });
 
@@ -352,7 +380,10 @@ describe("RemoteAccess", () => {
     const localOnly = [
       "inspectReplyMemory", "getAssistantBrowserProfile", "setAssistantBrowserProfile",
       ...calendarCalls,
-      "getAssistantIntegrationAccess", "setAssistantIntegrationGrants", "privateThreads", "placeBrowser", "approveWorkerRole",
+      "getAssistantIntegrationAccess", "setAssistantIntegrationGrants",
+      "privateThreads", "placeBrowser",
+      ...settingsDecisions,
+      "approveWorkerRole",
     ];
     for (const name of [...localOnly, "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
@@ -360,6 +391,9 @@ describe("RemoteAccess", () => {
     }
     expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
+    expect(env.calls.cancelAssistantSettings).not.toHaveBeenCalled();
+    expect(env.calls.reviewAssistantSettings).not.toHaveBeenCalled();
+    expect(env.calls.approveAssistantSettings).not.toHaveBeenCalled();
     expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
     expect(env.calls.privateThreads).not.toHaveBeenCalled();
     expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
