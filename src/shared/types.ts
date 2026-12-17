@@ -1116,7 +1116,18 @@ export interface CreateThreadInput {
  * Work that starts by itself: a prompt that nimis sends when the schedule comes due, as the first
  * message of a new thread or as a message to an existing one.
  */
+export interface ScheduleRoute {
+  provider: ProviderId;
+  targetMode: PermissionMode | null;
+  assistantId: string;
+  primaryId: string;
+  delivery: "assistant" | "thread";
+  condition: "ready" | "attention";
+}
+
 export interface Schedule {
+  /** Pinned at save. An assistant route never launches a new worker or sends a phone notification. */
+  route?: ScheduleRoute & { accessRevision: string };
   id: string;
   projectId: string;
   /** What the list calls it. */
@@ -1155,7 +1166,7 @@ export interface Schedule {
 }
 
 /** What the user sets on a schedule. An empty name is filled in from the prompt. Not a briefing unless `briefing` says so. */
-export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { briefing?: boolean };
+export type ScheduleInput = Pick<Schedule, "projectId" | "name" | "prompt" | "when" | "threadId" | "workspace" | "model" | "permissionMode" | "effort"> & { briefing?: boolean; route?: ScheduleRoute };
 
 export interface CodexHistory {
   /** Observed requests grouped by turn and minute for local calendar boundaries. Cached input and reasoning are already included. */

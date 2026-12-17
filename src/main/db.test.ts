@@ -9,10 +9,45 @@ import { insertLegacyEvent } from "../test/legacyEvents";
 import { APPLIED_MIGRATIONS_KEY, migrationHash, MIGRATIONS, Store } from "./db";
 import type { LinkRecord } from "./links";
 
+// Seed the shipped schema without relying on the current scheduler's write format.
+function insertLegacySchedule(store: Store, id: "timed" | "delegated" | "follow-up") {
+  const idle = id === "follow-up";
+  store["db"].prepare(`INSERT INTO schedules (id, project_id, thread_id, name, prompt, run_at, workspace, model, permission_mode,
+    effort, paused, next_run_at, delegated_next_run_at, idle_check_at, briefing, created_at, updated_at)
+    VALUES (?, 'repo', ?, 'Check', 'Check progress', ?, 'local', 'sonnet', ?, 'medium', 0, ?, ?, ?, 0, 1, 1)`)
+    .run(id, idle ? "worker" : null, idle ? null : 60_000, idle ? "plan" : "default",
+      id === "timed" ? 60_000 : null, id === "delegated" ? 60_000 : null, idle ? 60_000 : null);
+}
+
 describe("Store", () => {
   const dirs: string[] = [];
   afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("upgrades timed and delegated rows after privacy without assigning an assistant", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const index = MIGRATIONS.findIndex(m => m.includes("ADD COLUMN assistant_check_at"));
+    expect(index).toBeGreaterThan(MIGRATIONS.findIndex(m => m.includes("ADD COLUMN private_home")));
+    const old = new Store(file, MIGRATIONS.slice(0, index));
+    old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+    old.delegateSchedule("delegated", "worker", "default", "request");
+    insertLegacySchedule(old, "timed");
+    insertLegacySchedule(old, "delegated");
+    old["db"].close();
+    const store = new Store(file);
+    const schedules = store.listSchedules();
+    expect(schedules).toHaveLength(2);
+    for (const s of schedules) {
+      expect(s.route).toBeUndefined();
+      expect(s.creatorId).toBe(s.id === "delegated" ? "worker" : undefined);
+      expect(s.nextRunAt).toBe(60_000);
+      store.saveSchedule(s);
+    }
+    expect(store.listSchedules()).toEqual(schedules);
+    store["db"].close();
   });
 
   it("retains an empty default home even if another assistant has a primary", () => {
@@ -29,11 +64,7 @@ describe("Store", () => {
       workspace: "local", cwd: "/repo", worktreePath: null, branch: null, sessionId: null, provider: "claude",
       model: "sonnet", permissionMode: "plan", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
     });
-    old.saveSchedule({
-      id: "follow-up", projectId: "repo", threadId: "worker", name: "Check", prompt: "Check progress", when: { kind: "idle" },
-      workspace: "local", model: "sonnet", permissionMode: "plan", effort: "medium", paused: false, nextRunAt: 60_000,
-      lastRunAt: null, lastThreadId: null, lastError: null, briefing: false, briefedAt: null, createdAt: 1, updatedAt: 1,
-    });
+    insertLegacySchedule(old, "follow-up");
     old["db"].close();
     const store = new Store(file);
     expect(store.getSchedule("follow-up")).toMatchObject({ threadId: "worker", when: { kind: "idle" }, nextRunAt: 60_000 });

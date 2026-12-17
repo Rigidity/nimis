@@ -1,8 +1,8 @@
-import { NO_PROJECT } from "@shared/types";
+import { NO_PROJECT, permissionWithin, type Thread } from "@shared/types";
 // The schedule editor's form, and turning it into a schedule and back. Kept free of React so it's testable.
 
-import { cronPreset, nextRunOrError, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
-import type { EffortLevel, PermissionMode, Schedule, ScheduleInput, Settings, Workspace } from "@shared/types";
+import { cronPreset, nextRunOrError, pendingScheduleCheck, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
+import type { EffortLevel, PermissionMode, Schedule, ScheduleInput, ScheduleRoute, Settings, Workspace } from "@shared/types";
 
 export type Repeat = "idle" | "once" | RepeatPreset["kind"];
 
@@ -20,6 +20,7 @@ export const REPEATS: { value: Repeat; label: string }[] = [
 export const NEW_THREAD = "new";
 
 export interface ScheduleDraft {
+  route?: ScheduleRoute;
   name: string;
   projectId: string;
   prompt: string;
@@ -41,6 +42,28 @@ export interface ScheduleDraft {
   cron: string;
   /** A briefing: a new thread each time, told what changed since the last one, its reply sent to the phone. */
   briefing: boolean;
+}
+
+export function draftRouteError(
+  draft: ScheduleDraft,
+  current: Schedule | undefined,
+  owner: Pick<Thread, "id" | "provider" | "permissionMode"> | undefined,
+  target: Pick<Thread, "id" | "permissionMode"> | undefined,
+): string | null {
+  const { route } = draft;
+  if (!route) return null;
+  if (!owner) return "Choose an available assistant.";
+  const saved = current?.route;
+  if (route.provider !== owner.provider || (saved && saved.assistantId === route.assistantId &&
+      (saved.primaryId !== owner.id || saved.provider !== owner.provider || current.permissionMode !== owner.permissionMode))) {
+    return "The assistant or its access changed. Restore the original settings or create a new schedule.";
+  }
+  if (draft.briefing) return null;
+  if (!target) return draft.target === NEW_THREAD ? null : "Choose an active thread.";
+  if (saved && current.threadId === target.id && saved.targetMode !== target.permissionMode) {
+    return "Thread permissions changed. Restore the original mode or create a new schedule.";
+  }
+  return permissionWithin(target.permissionMode, owner.permissionMode) ? null : "The thread exceeds the assistant’s permission limit.";
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -112,6 +135,7 @@ export function briefingDraft(projectId: string, settings: Settings, briefing: (
 /** The form for editing a schedule. */
 export function draftFrom(s: Schedule, now = Date.now()): ScheduleDraft {
   const base = {
+    ...(s.route && { route: { assistantId: s.route.assistantId, primaryId: s.route.primaryId, provider: s.route.provider, targetMode: s.route.targetMode, delivery: s.route.delivery, condition: s.route.condition } }),
     name: s.name,
     projectId: s.projectId,
     prompt: s.prompt,
@@ -163,8 +187,13 @@ export function draftWhen(d: ScheduleDraft): ScheduleWhen | null {
 }
 
 /** When the form's schedule would next run, or why it can't: a time that's passed, or a cron expression that won't do. */
-export function draftNextRun(d: ScheduleDraft, now = Date.now()): { at: number } | { error: string } {
+export function draftNextRun(d: ScheduleDraft, now = Date.now(), current?: Schedule): { at: number } | { error: string } {
+  if (d.route && (d.target === NEW_THREAD || d.briefing) && (d.route.condition === "attention" || d.route.delivery === "thread"))
+    return { error: "Choose a thread or use assistant delivery without an attention condition." };
   if (d.repeat === "idle" && (d.briefing || d.target === NEW_THREAD)) return { error: "Turn off Briefing and choose an existing thread." };
+  const input = current && draftInput(d);
+  const pending = current && input && pendingScheduleCheck(current, input);
+  if (pending != null) return { at: pending };
   const when = draftWhen(d);
   return when ? nextRunOrError(when, now) : { error: "Pick a date and time." };
 }
@@ -174,6 +203,7 @@ export function draftInput(d: ScheduleDraft): ScheduleInput | null {
   const when = draftWhen(d);
   if (!when || !d.prompt.trim()) return null;
   return {
+    ...(d.route && { route: d.route }),
     projectId: d.projectId,
     name: d.name,
     prompt: d.prompt,
