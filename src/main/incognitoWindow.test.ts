@@ -12,7 +12,7 @@ vi.mock("electron", () => ({
   session: { fromPartition, defaultSession: {} },
   BrowserWindow: class extends EventEmitter {
     webContents = Object.assign(new EventEmitter(), {
-      id: create.mock.calls.length + 1, mainFrame: {}, isDestroyed: () => false, setWindowOpenHandler: vi.fn(),
+      id: create.mock.calls.length + 1, mainFrame: {}, getOSProcessId: () => 901, isDestroyed: () => false, setWindowOpenHandler: vi.fn(),
     });
     constructor(options: unknown) { super(); create(options, this.webContents); }
     loadFile = vi.fn().mockResolvedValue(undefined);
@@ -46,6 +46,8 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
   }
   for (const [index, reason] of ["reload", "renderer", "backend"].entries()) {
     const [options, sender] = open();
+    expect(local.rendererPid()).toBe(901);
+    await expect(local.trace(async () => "unsafe")).rejects.toThrow("unavailable");
     expect(options.webPreferences).toMatchObject({
       sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, spellcheck: false,
     });
@@ -81,7 +83,18 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
   const started = start({ sender: third, senderFrame: third.mainFrame });
   await new Promise(resolve => setImmediate(resolve));
   expect(call).not.toHaveBeenCalledWith("startIncognito", third.id);
+  await expect(local.trace(async () => "unsafe")).rejects.toThrow("unavailable");
   finish();
   expect(await started).toBe("ok");
   third.emit("render-process-gone");
+  await new Promise(resolve => setImmediate(resolve));
+  expect(local.rendererPid()).toBeUndefined();
+  const count = create.mock.calls.length;
+  const trace = local.trace(async () => "done");
+  open();
+  expect(create).toHaveBeenCalledTimes(count);
+  expect(await trace).toBe("done");
+  await expect(local.trace(async () => { throw new Error("interrupted"); })).rejects.toThrow("interrupted");
+  open();
+  expect(create).toHaveBeenCalledTimes(count);
 });

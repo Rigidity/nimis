@@ -29,10 +29,10 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
     const files = event.clipboardData.files;
     if (!files.length) return;
     event.preventDefault();
-    setImage(undefined);
+    const kept = image ? " The previous image is still attached." : "";
     const file = files[0];
     if (files.length !== 1 || !isShownImageType(file.type) || !file.size || file.size > MAX_IMAGE_BYTES) {
-      setError("Paste one PNG, JPEG, GIF or WebP image up to 3.75 MiB.");
+      setError("Paste one PNG, JPEG, GIF or WebP image up to 3.75 MiB." + kept);
       return;
     }
     setStatus("reading");
@@ -41,7 +41,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
     reader.onloadend = () => {
       if (typeof reader.result === "string") {
         setImage({ kind: "upload", name: "", mediaType: file.type, data: reader.result.split(",")[1] });
-      } else setError("Couldn’t read the image.");
+      } else setError("Couldn’t read the image." + kept);
       setStatus("ready");
     };
     reader.readAsDataURL(file);
@@ -101,7 +101,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
         {status !== "ended" && <>
           {image && <div className="flex items-center gap-2">
             <img src={imageUrl(image)} className="max-h-16 rounded" alt="Image to send" />
-            <Button variant="ghost" size="icon-sm" aria-label="Remove image" onClick={() => setImage(undefined)}><X /></Button>
+            <Button variant="ghost" size="icon-sm" aria-label="Remove image" onClick={() => { setImage(undefined); setError(""); }}><X /></Button>
           </div>}
           <div className="flex items-end gap-2 rounded-xl border bg-background p-2 focus-within:ring-2 focus-within:ring-ring">
             <textarea ref={composer} rows={3} className="min-w-0 flex-1 resize-none p-1 text-sm outline-none"

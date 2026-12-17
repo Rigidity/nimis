@@ -10,7 +10,9 @@ import type { InlineUpload } from "@shared/types";
 export function installIncognitoWindow() {
   let current: BrowserWindow | undefined;
   let owner: Rpc | undefined;
-  let cleanup: Promise<unknown> = Promise.resolve();
+  let cleanup: Promise<void> | undefined;
+  let tracing = false;
+  let cleanupFailed = false;
 
   function sender(event: Electron.IpcMainInvokeEvent) {
     const wc = current?.webContents;
@@ -32,6 +34,7 @@ export function installIncognitoWindow() {
       current.focus();
       return;
     }
+    if (tracing) return;
     const profile = session.fromPartition(`incognito-ui-${randomUUID()}`, { cache: false });
     if (profile.isPersistent() || profile === session.defaultSession) return;
     profile.setPermissionCheckHandler(() => false);
@@ -58,9 +61,16 @@ export function installIncognitoWindow() {
       current = undefined;
       owner = undefined;
       // A second window can close before the first has finished cleaning up.
-      const closing = rpc.call("closeIncognito", id).catch(() => console.warn("[nimis] Incognito cleanup failed."));
-      cleanup = Promise.all([cleanup, closing]).then(() => {});
-      void profile.clearData().catch(() => console.warn("[nimis] Incognito window cleanup failed."));
+      const pending = Promise.allSettled([
+        cleanup, rpc.call("closeIncognito", id), profile.clearData(),
+      ]).then(results => {
+        if (cleanup === pending) cleanup = undefined;
+        if (results.every(result => result.status === "fulfilled")) return;
+        // A failed cleanup can leave a writer alive. Keep tracing off until restart.
+        cleanupFailed = true;
+        console.warn("[nimis] Incognito cleanup failed.");
+      });
+      cleanup = pending;
     });
     void win.loadFile(join(import.meta.dirname, "../renderer/incognito.html")).catch(() => {
       if (!win.isDestroyed()) win.destroy();
@@ -68,6 +78,18 @@ export function installIncognitoWindow() {
   }
 
   return {
+    rendererPid() {
+      const wc = current?.webContents;
+      return wc && !wc.isDestroyed() ? wc.getOSProcessId() : undefined;
+    },
+    async trace(record: () => Promise<string>) {
+      if (current || cleanup || cleanupFailed || tracing) throw new Error("Performance recording unavailable.");
+      tracing = true;
+      // A failed recording may still be running. Only unlock on confirmed success.
+      const path = await record();
+      tracing = false;
+      return path;
+    },
     listen(win: BrowserWindow, backend: () => Rpc | null) {
       win.webContents.on("before-input-event", (event, input) => {
         if (!incognitoShortcut(input, process.platform === "darwin")) return;

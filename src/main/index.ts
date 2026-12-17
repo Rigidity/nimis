@@ -61,7 +61,8 @@ const browser = new ElectronBrowserHost(
   () => mainWindow,
   (threadId, state) => tellBackend("browserUpdated", threadId, state),
 );
-const incognito = INCOGNITO_ENABLED ? installIncognitoWindow() : undefined;
+// Only use the bundled local renderer. A dev server can leave stale files in out/.
+const incognito = INCOGNITO_ENABLED && !process.env.ELECTRON_RENDERER_URL ? installIncognitoWindow() : undefined;
 const runRoot = defaultRunRoot();
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
 const LOCK_WAIT_MS = 5_000;
@@ -114,7 +115,7 @@ function startBackend(): void {
         return { main: mainLoop.sample(), processes: processMetrics() };
       },
       recordTrace(seconds: number) {
-        return recordTrace(seconds);
+        return incognito ? incognito.trace(() => recordTrace(seconds)) : recordTrace(seconds);
       },
       browser(method: string, args: unknown[]) {
         if (!(BROWSER_METHODS as readonly string[]).includes(method)) throw new Error(`The browser has no ${method}.`);
@@ -338,15 +339,17 @@ const mainLoop = new LoopSampler();
 
 /** Every process of the app, named by the page it shows where it shows one. */
 function processMetrics(): PerfProcess[] {
+  const hidden = incognito?.rendererPid();
   const pages = new Map<number, string>();
   for (const wc of webContents.getAllWebContents()) {
     if (wc.isDestroyed()) continue;
-    const label = wc === mainWindow?.webContents ? "Nimis window" : pageLabel(wc.getURL());
     const pid = wc.getOSProcessId();
+    if (pid === hidden) continue;
+    const label = wc === mainWindow?.webContents ? "Nimis window" : pageLabel(wc.getURL());
     pages.set(pid, pages.has(pid) ? `${pages.get(pid)}, ${label}` : label);
   }
   const now = performance.now();
-  const metrics = app.getAppMetrics();
+  const metrics = app.getAppMetrics().filter(m => m.pid !== hidden);
   const result = metrics.map((m) => {
     // Electron's percentCPUUsage is spread across every core (the main process read 0.7% where Node
     // measured 9% on 14 cores), so work out percent of one core from the CPU seconds used instead.
