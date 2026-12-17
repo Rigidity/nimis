@@ -71,6 +71,7 @@ export function incognitoSession(runtime: Promise<Open>, settings: () => Pick<Se
     async shutdown() {
       stopped = true;
       if (active) await close(active.id);
+      else await ready; // A quit immediately after restart must wait for the orphan sweep.
     },
   };
 }

@@ -69,3 +69,19 @@ it("redacts provider failures and retries failed cleanup on shutdown", async () 
   await session.shutdown();
   expect(close).toHaveBeenCalledTimes(2);
 });
+
+it("waits for startup cleanup when quitting before any window opens", async () => {
+  const { open, settings } = setup();
+  let finish!: () => void;
+  const sweep = new Promise<void>(resolve => { finish = resolve; });
+  const session = incognitoSession(sweep.then(() => open), () => settings);
+  let stopped = false;
+  const shutdown = session.shutdown().then(() => { stopped = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(stopped).toBe(false);
+  expect(await session.start(1)).toBeNull();
+  finish();
+  await shutdown;
+  expect(stopped).toBe(true);
+  expect(open).not.toHaveBeenCalled();
+});

@@ -33,7 +33,7 @@ function start(wrap: (backend: Backend) => void = () => {}) {
     bringToFront: () => asked.push("bringToFront"),
     quit: () => asked.push("quit"),
     perf: async () => ({ main: { eventLoop: { mean: 0, p99: 0, max: 0 }, cpu: 0, heapMb: 0, rssMb: 0 }, processes: [] }),
-    recordTrace: async () => join(dir, "trace.json"),
+    recordTrace: vi.fn(async () => join(dir, "trace.json")),
     browser,
   };
   const service: BackendService = startBackend(
@@ -55,7 +55,7 @@ function start(wrap: (backend: Backend) => void = () => {}) {
   services.push(service);
   const events: BackendEvent[] = [];
   const stop = service.addWindow((e) => events.push(e));
-  return { dir, db, publish, service, asked, notifications, events, stop, repo: makeRepo(join(dir, "repo")) };
+  return { dir, db, publish, main, service, asked, notifications, events, stop, repo: makeRepo(join(dir, "repo")) };
 }
 
 const services: BackendService[] = [];
@@ -322,5 +322,5 @@ it("excludes temporary and private conversations from a paired client across rec
   }
   expect(JSON.stringify(t.events)).not.toContain(secret);
   expect(JSON.stringify([...t.notifications.values()])).not.toContain(secret);
-  expect(existsSync(join(t.dir, "trace.json"))).toBe(false);
+  expect(t.main.recordTrace).not.toHaveBeenCalled();
 });
