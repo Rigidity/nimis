@@ -1439,7 +1439,7 @@ export class Store {
 
   /** Puts these projects in this order. Projects not listed keep their place after them. */
   reorderProjects(ids: string[]): void {
-    this.reorder("projects", "private_home = 0", [], ids);
+    this.reorder("projects", "private_home = 0 AND id != ?", [NO_PROJECT], ids);
   }
 
   /** Puts these threads of one project in this order. Its threads not listed keep their place after them. */

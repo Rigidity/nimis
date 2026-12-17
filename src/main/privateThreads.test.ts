@@ -185,3 +185,15 @@ it("rolls back both messages when the reply write fails and rejects a deleted de
   await expect(u.backend.privateThreads(send("stale", first.id))).rejects.toThrow(/not found/);
   await u.backend.shutdown();
 });
+
+it("does not shift visible project positions on reorder after the first private send", async () => {
+  const t = await makeBackend(tempDir(), { backend, titler });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
+  t.store.insertProject({ id: "visible", name: "visible", path: tempDir(), setupScript: "", createdAt: 1 });
+  t.store.reorderProjects([]);
+  const before = t.store.listProjects();
+  await t.backend.privateThreads(send(marker));
+  t.store.reorderProjects([]);
+  expect(t.store.listProjects()).toEqual(before);
+  await t.backend.shutdown();
+});
