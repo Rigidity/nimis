@@ -50,6 +50,7 @@ interface ManagedTool {
 }
 
 interface Registration {
+  verifyCalendar: boolean;
   assistantId: string;
   primaryId: string;
   choices: IntegrationChoice[];
@@ -85,7 +86,7 @@ export class ManagedAccounts {
       entry.primaryId === primaryId && entry.assistantId === assistantId ? entry.choices.map(choice => ({ ...choice })) : []);
   }
 
-  register(account: AccountKey & { primaryId: string }, endpoint: string, token: string, tools: readonly ManagedTool[]): void {
+  register(account: AccountKey & { primaryId: string }, endpoint: string, token: string, tools: readonly ManagedTool[], verifyCalendar = false): void {
     const { assistantId, service, accountId, serverId } = account;
     const key = keyOf(account);
     const primaryId = this.primaryId(assistantId);
@@ -100,13 +101,14 @@ export class ManagedAccounts {
       throw new Error("An HTTPS MCP endpoint without credentials, query or fragment is required.");
     }
     const choices = tools.map(({ name, operation }) => {
-      if (![service, accountId, serverId, name].every(value => typeof value === "string"
+      if (![service, accountId, name].every(value => typeof value === "string"
           && /^[a-zA-Z0-9_@.-]{1,100}$/.test(value) && !value.includes(token))
+          || !/^[a-zA-Z0-9_@.-]{1,100}(:[0-9]{1,5})?$/.test(serverId) || serverId.includes(token)
           || !["availability", "read", "write"].includes(operation)) throw new Error("Invalid managed tool.");
       return { id: randomUUID(), service, accountId, serverId, tool: name, operation };
     });
     this.#accounts.set(key, {
-      assistantId, primaryId, choices,
+      assistantId, primaryId, choices, verifyCalendar,
       endpoint: url.href, token, lifetime: new AbortController(),
       tools: tools.map(({ name, description, operation, shape }) => ({ name, description, operation, shape: { ...shape } })),
     });
@@ -155,7 +157,7 @@ export class ManagedAccounts {
               const live = this.#accounts.get(key);
               if (!live || live.lifetime.signal !== signal) throw new Error("Disconnected");
               const cancellation = call?.signal ? AbortSignal.any([signal, call.signal]) : signal;
-              return callManagedMcp(live.endpoint, live.token, binding, args, allowed, cancellation);
+              return callManagedMcp(live.endpoint, live.token, binding, args, allowed, cancellation, live.verifyCalendar);
             };
             return await invokeIntegration(binding, () => {
               const policy = access();

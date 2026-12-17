@@ -1,9 +1,10 @@
 import { z } from "zod";
-import type { AssistantIntegrationAccess, IntegrationChoice } from "@shared/assistantIntegrations";
+import type { AssistantIntegrationAccess, CalendarConnection, IntegrationChoice } from "@shared/assistantIntegrations";
 import type { PromptTemplate } from "@shared/templates";
 import { NO_PROJECT, PERMISSION_MODES, type Thread } from "@shared/types";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
+import { checkCalendar } from "./managedMcp";
 import { assertProviderAccess, type IntegrationPolicy } from "./integrationAccess";
 import { eligiblePrimary, ManagedAccounts, type AccountKey } from "./managedAccounts";
 
@@ -13,16 +14,24 @@ const saved = z.strictObject({ revision: z.int().positive(), grants: identifiers
 const key = (home: string, primary: string) => "integrationGrants:" + JSON.stringify([home, primary]);
 const unavailable = "Assistant integration access is unavailable. Reload settings.";
 type Role = Pick<PromptTemplate, "id" | "updatedAt">;
+const connection = z.strictObject({
+  server: z.string().max(100).regex(/^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/),
+  accountId: z.string().max(100).regex(/^[a-zA-Z0-9_@.-]+$/),
+  token: z.string().max(8192).regex(/^[A-Za-z0-9._~+/-]+=*$/),
+});
+export type ApproveCalendar = (home: string, primary: string, endpoint: string, account: string) => Promise<boolean>;
 export type ApproveIntegration = (home: string, primary: string, choice: IntegrationChoice) => Promise<boolean>;
 
 export class AssistantIntegrations {
   readonly accounts: ManagedAccounts;
+  private connections = new Map<string, { attempt: string; controller: AbortController }>();
   // A mode round trip must not revive a pending approval or cached worker.
   // Only active preparations need an entry. The next capture gets a new object.
   private permissions = new Map<string, object>();
 
   invalidatePermissions(primary: string) {
     this.permissions.delete(primary);
+    this.connections.get(primary)?.controller.abort();
   }
 
   forgetPrimary(primary: string) {
@@ -52,6 +61,66 @@ export class AssistantIntegrations {
     const available = this.accounts.choices(home, primary);
     const live = grants.filter(id => available.some(choice => choice.id === id));
     return { revision, grants: live, available, unavailable: grants.length - live.length, inheritedTools: "unrestricted" };
+  }
+
+  cancelCalendarConnection(primary: string, attempt: string) {
+    const pending = this.connections.get(primary);
+    if (pending && pending.attempt === attempt) pending.controller.abort();
+  }
+
+  async connectCalendar(home: string, primary: string, revision: number, attempt: string, input: CalendarConnection, approve?: ApproveCalendar) {
+    const parsed = connection.safeParse(input);
+    if (!parsed.success || !approve || !z.uuid().safeParse(attempt).success) throw new Error("Check the server, account and token.");
+    const { server, accountId, token } = parsed.data;
+    const url = URL.parse("https://" + server + "/mcp");
+    if (!url || url.host !== server.toLowerCase().replace(/:443$/, "") || url.href.includes(token.toLowerCase()) || accountId.toLowerCase().includes(token.toLowerCase())) {
+      throw new Error("Use a server hostname and an account ID without credentials.");
+    }
+    const serverId = url.host;
+    const account = { assistantId: home, primaryId: primary, service: "calendar", accountId, serverId };
+    const controller = new AbortController();
+    const check = () => {
+      const access = this.getAssistantIntegrationAccess(home, primary);
+      const live = this.store.getThread(primary);
+      if (controller.signal.aborted || access.revision !== revision || !live || live.assistantDisabled || live.settledAt !== null
+          || access.available.some(c => c.service === account.service && c.serverId === serverId && c.accountId === accountId)) {
+        throw new Error(unavailable);
+      }
+      return access;
+    };
+    check();
+    const previous = this.connections.get(primary);
+    if (previous && !previous.controller.signal.aborted) throw new Error("A connection is already in progress.");
+    this.connections.set(primary, { attempt, controller });
+    try {
+      if (await approve(home, primary, url.href, accountId) !== true) throw new Error(unavailable);
+      check();
+      const tools = await checkCalendar(url.href, token, accountId, () => !!check(), controller.signal);
+      const access = check();
+      if (!tools.length) throw new Error(unavailable);
+      this.accounts.register(account, url.href, token, tools, true);
+      try {
+        this.store.setSetting(key(home, primary), { revision: revision + 1, grants: access.grants });
+      } catch {
+        this.accounts.revoke(account);
+        throw new Error(unavailable);
+      }
+      return this.getAssistantIntegrationAccess(home, primary);
+    } catch {
+      throw new Error("Calendar connection failed or was cancelled. Check the account, token and server compatibility.");
+    } finally {
+      if (this.connections.get(primary)?.controller === controller) this.connections.delete(primary);
+    }
+  }
+
+  disconnectCalendar(home: string, primary: string, revision: number, choiceId: string) {
+    const access = this.getAssistantIntegrationAccess(home, primary);
+    const choice = access.available.find(c => c.id === choiceId && c.service === "calendar");
+    if (access.revision !== revision || !choice) throw new Error(unavailable);
+    this.accounts.revoke({ assistantId: home, ...choice });
+    const remaining = this.getAssistantIntegrationAccess(home, primary);
+    this.store.setSetting(key(home, primary), { revision: revision + 1, grants: remaining.grants });
+    return this.getAssistantIntegrationAccess(home, primary);
   }
 
   async setAssistantIntegrationGrants(home: string, primary: string, revision: number, requested: string[], approve?: ApproveIntegration) {

@@ -1893,6 +1893,9 @@ export interface NimisApi {
   inspectReplyMemory(assistantId: string, threadId: string, seq: number): Promise<import("./memory").ReplyMemory | null>;
   getAssistantBrowserProfile(assistantId: string, primaryId: string): Promise<import("./assistantBrowser").AssistantBrowserSettings>;
   setAssistantBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: import("./assistantBrowser").AssistantBrowserProfile): Promise<import("./assistantBrowser").AssistantBrowserSettings>;
+  connectAssistantCalendar(home: string, primary: string, revision: number, attempt: string, input: import("./assistantIntegrations").CalendarConnection): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
+  cancelAssistantCalendarConnection(primary: string, attempt: string): Promise<void>;
+  disconnectAssistantCalendar(home: string, primary: string, revision: number, choiceId: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   setAssistantIntegrationGrants(home: string, primary: string, revision: number, grants: string[]): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantInstructions(assistantId: string): Promise<string | null>;

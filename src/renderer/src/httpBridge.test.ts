@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BackendEvent } from "@shared/types";
-import { connectEvents, listenForCaptureLink, type EventStream, type EventsHost, RECONNECT_MS } from "./httpBridge";
+import { connectEvents, installHttpBridge, listenForCaptureLink, type EventStream, type EventsHost, RECONNECT_MS } from "./httpBridge";
 
 class FakeStream implements EventStream {
   onmessage: EventStream["onmessage"] = null;
@@ -160,6 +160,25 @@ it("opens capture once per fixed link, with no payload, on launch and in a reuse
     off();
     navigate("/#capture");
     expect(open).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps calendar credentials and account changes off the paired HTTP transport", async () => {
+  const send = vi.fn();
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("EventSource", FakeStream);
+  vi.stubGlobal("fetch", send);
+  try {
+    installHttpBridge();
+    const api = window.nimis;
+    const attempt = crypto.randomUUID();
+    const input = { server: "calendar.invalid", accountId: "work", token: "fixture-private" };
+    await expect(api.connectAssistantCalendar("home", "primary", 0, attempt, input)).rejects.toThrow("Use the desktop app.");
+    await expect(api.cancelAssistantCalendarConnection("primary", attempt)).rejects.toThrow("Use the desktop app.");
+    await expect(api.disconnectAssistantCalendar("home", "primary", 1, "choice")).rejects.toThrow("Use the desktop app.");
+    expect(send).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllGlobals();
   }
