@@ -130,7 +130,7 @@ import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
 import { RemoteAccessCard } from "./RemoteAccess";
 import { applyPresets, insertAt, rolePrompt, type PromptTemplate, templatesFor } from "@shared/templates";
-import { SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
+import { RoleReviewProviders, SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
 import { clockTime, timeAgo, timeAgoPhrase, useMinuteTick } from "./time";
 import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
@@ -2255,6 +2255,7 @@ const ThreadView = memo(function ThreadView({
       {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. Files dropped anywhere on it go to the composer. */}
       <div ref={chat} tabIndex={-1} className={cn("relative col-start-1 row-span-2 row-start-2 grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_fit-content(55%)]", panels.shown !== "chat" && "hidden")}>
         <LinksContext.Provider value={linksContext}>
+          <RoleReviewProviders.Provider value={settings?.providers}>
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
             snoozed={thread.snoozedUntil !== null}
@@ -2282,6 +2283,7 @@ const ThreadView = memo(function ThreadView({
             readAloud={!!settings?.readAloud}
           />
           </Profiler>
+          </RoleReviewProviders.Provider>
         </LinksContext.Provider>
 
         <div className="min-h-0 overflow-y-auto px-6 pb-5 max-md:px-3 max-md:pb-3">

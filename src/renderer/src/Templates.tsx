@@ -6,7 +6,7 @@ import { modelPickerOpen, useCodexModels } from "./codexModels";
 
 import { toast } from "sonner";
 import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { createContext, type FormEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
@@ -307,43 +307,36 @@ const ALL_PROJECTS = "__all";
 
 const templateEdits = new Map<string, Autosave<TemplateInput>>();
 
+export const RoleReviewProviders = createContext<readonly ProviderId[] | undefined>(undefined);
+
 type RoleReviewProps = { id: string; proposal: NonNullable<ApprovalRequest["roleProposal"]> };
 
 export function RoleReview({ id, proposal }: RoleReviewProps) {
-  const [editor, setEditor] = useState<{ projects: Project[]; providers: ProviderId[]; previous?: PromptTemplate }>();
+  const providers = useContext(RoleReviewProviders);
+  const [editor, setEditor] = useState<{ projects: Project[]; previous?: PromptTemplate }>();
   const [local, setLocal] = useState<boolean | undefined>(() => viaHttp() ? undefined : true);
   useEffect(() => {
     if (viaHttp()) window.nimis.getRemoteAccess().then(state => setLocal(!state.thisDevice)).catch(() => setLocal(false));
   }, []);
-  const reviewing = !!editor;
-  useEffect(() => {
-    if (!reviewing) return;
-    return window.nimis.onEvent(event => {
-      if (event.type !== "settings-changed") return;
-      window.nimis.getSettings().then(({ providers }) => {
-        setEditor(current => current && { ...current, providers });
-      }).catch(showError);
-    });
-  }, [reviewing]);
   const cancel = () => window.nimis.resolveApproval(id, false).catch(showError);
   const review = async () => {
     const api = window.nimis;
     const { replace, draft } = proposal;
-    const [projects, settings, templates] = await Promise.all([api.listProjects(), api.getSettings(), replace ? api.listTemplates() : []]);
+    const [projects, templates] = await Promise.all([api.listProjects(), replace ? api.listTemplates() : []]);
     const previous = templates.find(t => t.id === replace?.id && t.kind === "role");
     const repos = projects.filter(p => !p.assistant);
     if ((replace && previous?.updatedAt !== replace.updatedAt) || (draft.projectId !== null && !repos.some(p => p.id === draft.projectId))) {
       throw new Error("Role or project changed. Cancel and request a fresh proposal.");
     }
-    setEditor({ projects: repos, providers: settings.providers, previous });
+    setEditor({ projects: repos, previous });
   };
   return (
     <div className="flex flex-wrap items-center gap-2 p-3 text-sm">
       <span className="min-w-0 flex-1 break-words">{proposal.replace ? "Replace" : "Create"} shared worker role · {proposal.draft.name}</span>
       <Button size="sm" variant="outline" onClick={cancel}>Cancel</Button>
       {local === false ? <span>Review this role on the originating Mac.</span>
-        : <Button size="sm" disabled={!local} onClick={() => review().catch(showError)}>Review and edit</Button>}
-      {editor && <TemplateEditor id={null} initial={proposal.draft} missing={false} {...editor}
+        : <Button size="sm" disabled={!local || !providers} onClick={() => review().catch(showError)}>Review and edit</Button>}
+      {editor && providers && <TemplateEditor providers={providers} id={null} initial={proposal.draft} missing={false} {...editor}
         review={{ id, previous: editor.previous, cancel }} onClose={() => setEditor(undefined)} />}
     </div>
   );
