@@ -169,6 +169,9 @@ describe("schedules", () => {
     await pending;
     expect(t.store.getSchedule(s.id)).toMatchObject({ paused: false, nextRunAt: t.now() + MINUTE, lastRunAt: null });
     expect(() => t.backend.updateSchedule(s.id, { ...t.task, workspace: "worktree" })).toThrow(/passed/);
+    const other = t.backend.createTemplate({ kind: "role", projectId: null, name: "Other", text: "Review",
+      permissionMode: null, workspace: null, model: null, effort: null });
+    expect(() => t.backend.updateSchedule(s.id, { ...t.task, route: { ...t.task.route, roleId: other.id } })).toThrow(/passed/);
     t.store.updateThread(t.owner.id, { snoozedUntil: null });
     t.advance(MINUTE);
     await t.backend.runDueSchedules();

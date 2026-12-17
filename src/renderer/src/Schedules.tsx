@@ -80,6 +80,13 @@ export function SchedulesView({
   openThread: (threadId: string) => void;
 }) {
   const schedules = useSchedules();
+  const roleLabel = (s: Schedule) => {
+    if (s.route?.delivery !== "worker") return undefined;
+    if (retryTemplates) return "Could not verify role";
+    if (!templatesLoaded) return "Loading roles…";
+    const role = templatesFor(templates, "role", s.projectId).find(t => t.id === s.route?.roleId);
+    return role ? `${role.name} · ${role.id.slice(0, 8)}` : "Role unavailable";
+  };
   // Keeps "in 45m" and "5m ago" current, here and in the editor.
   useMinuteTick();
   const [editing, setEditing] = useState<{ id: string | null; initial: ScheduleDraft } | null>(null);
@@ -133,7 +140,7 @@ export function SchedulesView({
       {schedules?.map(
         (s) =>
           s.id !== editing?.id && (
-            <ScheduleCard role={s.route?.roleId ? templatesFor(templates, "role", s.projectId).find(t => t.id === s.route?.roleId) : undefined} key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setEditing({ id: s.id, initial: draftFrom(s) })} openThread={openThread} />
+            <ScheduleCard roleLabel={roleLabel(s)} key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setEditing({ id: s.id, initial: draftFrom(s) })} openThread={openThread} />
           ),
       )}
     </FormPage>
@@ -141,14 +148,14 @@ export function SchedulesView({
 }
 
 function ScheduleCard({
-  role,
+  roleLabel,
   schedule: s,
   projects,
   threads,
   onEdit,
   openThread,
 }: {
-  role?: PromptTemplate;
+  roleLabel?: string;
   schedule: Schedule;
   projects: Project[];
   threads: Thread[];
@@ -190,7 +197,7 @@ function ScheduleCard({
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
-            {s.route && <>Owner {owner ? `${owner.title} · ${owner.id.slice(0, 8)}` : "unavailable"} · {s.route.delivery === "worker" ? `New ${s.workspace} worker · ${role?.name ?? "Role unavailable"}` : s.route.delivery === "assistant" ? "Assistant conversation" : "Thread delivery"}
+            {s.route && <>Owner {owner ? `${owner.title} · ${owner.id.slice(0, 8)}` : "unavailable"} · {s.route.delivery === "worker" ? `New ${s.workspace} worker · ${roleLabel}` : s.route.delivery === "assistant" ? "Assistant conversation" : "Thread delivery"}
               {s.route.condition === "attention" && " · Needs attention"}{s.threadId && " · "}</>}
             {s.route && !s.threadId ? null : s.threadId === null ? (
               `new ${s.workspace} thread`
@@ -312,7 +319,7 @@ function ScheduleEditor({
   const worker = route?.delivery === "worker";
   const role = roles.find(r => r.id === route?.roleId);
   const routeError = draftRouteError(draft, current, owner, target) ??
-    (worker && !templatesLoaded ? "Worker roles unavailable." : worker && !role ? "Choose an available role for this project." : null);
+    (worker && (!templatesLoaded || retryTemplates) ? "Worker roles unavailable." : worker && !role ? "Choose an available role for this project." : null);
   const repeats = scheduleId ? REPEATS.filter(r => (r.value === "idle") === (initial.repeat === "idle")) : REPEATS;
 
   const save = async () => {
