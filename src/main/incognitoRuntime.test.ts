@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { SessionProcesses, type SessionRecord } from "./sessionProcesses";
+import { MAX_ATTACHMENTS, type InlineUpload } from "@shared/types";
+import { MAX_IMAGE_BASE64 } from "./attachments";
 import { tempDir } from "../test/helpers";
 import { FakeCodexServer } from "./codex/fakeServer";
 import { processTransport } from "./codex/rpc";
@@ -26,7 +28,7 @@ beforeEach(() => {
   server = new FakeCodexServer({
     "thread/start": () => ({ thread: { id: "one", ephemeral: true, path: null } }),
     "turn/start": ({ input }) => {
-      const text = (input as { text: string }[])[0].text;
+      const text = (input as { text?: string }[]).find((part) => part.text)?.text ?? "image only";
       if (text === "fail") throw new Error(marker);
       if (text !== "wait") setImmediate(() => {
         server.notify("item/completed", { threadId: "one", turnId: text, item: { type: "agentMessage", text } });
@@ -46,8 +48,9 @@ beforeEach(() => {
     let interrupt: () => void;
     return {
       async next() {
-        const text = (await messages.next()).value.message.content;
-        claudeReceived(text);
+        const content = (await messages.next()).value.message.content;
+        claudeReceived(content);
+        const text = typeof content === "string" ? content : content.find((part: { text?: string }) => part.text)?.text ?? "image only";
         if (text === "fail") throw new Error(marker);
         if (text === "wait") await new Promise<void>((done) => { interrupt = done; });
         return { done: false, value: { type: "result", subtype: "success", result: text } };
@@ -199,4 +202,79 @@ it("blocks Codex initialization when the real process registry cannot save", asy
   expect(JSON.stringify(save.mock.calls)).not.toContain(marker);
   expect(server.requests).toEqual([]);
   expect(server.closed).toBe(true);
+});
+
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4c+cOAAWAAr+nwcFpAAAAAElFTkSuQmCC";
+const image: InlineUpload = { kind: "upload", name: marker, mediaType: "image/jpeg", data: png };
+const codexOptions = { provider: "codex", model: "test" } as const;
+
+for (const provider of ["claude", "codex"] as const) {
+  it(`delivers inline ${provider} images by value without filenames or saved uploads`, async () => {
+    const dir = tempDir();
+    const session = await (await prepareIncognitoRuntime(dir, registry))({ provider, model: "test" });
+    expect(await session.send("", [image])).toBe("image only");
+    if (provider === "claude") {
+      expect(claudeReceived).toHaveBeenCalledWith([{ type: "image", source: { type: "base64", media_type: "image/png", data: png } }]);
+    } else {
+      expect(server.last("turn/start")?.input).toEqual([{ type: "image", url: `data:image/png;base64,${png}` }]);
+    }
+    expect(await session.send("again")).toBe("again");
+    expect(await readdir(join(dir, (await readdir(dir))[0]))).toEqual([]);
+    await session.close();
+    expect(await readdir(dir)).toEqual([]);
+  });
+}
+
+it("refuses staged, saved, malformed and oversized attachments without ending the conversation", async () => {
+  const dir = tempDir();
+  const session = await (await prepareIncognitoRuntime(dir, registry))(codexOptions);
+  const large = { ...image, data: png + "A".repeat(MAX_IMAGE_BASE64 - png.length) };
+  for (const uploads of [
+    [{ kind: "staged", upload: marker }], [{ kind: "file", path: marker }], [{ ...image, data: "YWJj" }],
+    [{ ...image, data: png + "!" }], [{ ...large, data: large.data + "AAAA" }],
+    Array(MAX_ATTACHMENTS + 1).fill(image), Array(5).fill(large),
+  ]) {
+    await expect(session.send(marker, uploads as InlineUpload[])).rejects.toThrow("only supported inline images");
+  }
+  expect(processTransport).not.toHaveBeenCalled();
+  expect(await readdir(join(dir, (await readdir(dir))[0]))).toEqual([]);
+  expect(await session.send("retry")).toBe("retry");
+  await session.close();
+});
+
+it("never falls back to ordinary browser methods on unsupported hosts", async () => {
+  const host = { open: vi.fn(), close: vi.fn(), openTemporary: vi.fn() };
+  const session = await (await prepareIncognitoRuntime(tempDir(), registry, host))(codexOptions);
+  await expect(session.openBrowser()).rejects.toThrow("unavailable");
+  await session.close();
+  for (const method of Object.values(host)) expect(method).not.toHaveBeenCalled();
+});
+
+it("closes one temporary browser on provider failure and refuses late access", async () => {
+  const dir = tempDir();
+  const host = { openTemporary: vi.fn(), closeTemporary: vi.fn() };
+  const session = await (await prepareIncognitoRuntime(dir, registry, host))(codexOptions);
+  const [id] = await readdir(dir);
+  await Promise.all([session.openBrowser(), session.openBrowser()]);
+  expect(host.openTemporary.mock.calls).toEqual([[id]]);
+  await expect(session.send("fail", [image])).rejects.toThrow("session ended");
+  expect(host.closeTemporary.mock.calls).toEqual([[id]]);
+  expect(await readdir(dir)).toEqual([]);
+  await expect(session.openBrowser()).rejects.toThrow("unavailable");
+});
+
+it("waits for a racing open and retries failed browser cleanup without leaving provider files", async () => {
+  const dir = tempDir();
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const host = { openTemporary: () => pending, closeTemporary: vi.fn().mockRejectedValueOnce(new Error(marker)) };
+  const session = await (await prepareIncognitoRuntime(dir, registry, host))(codexOptions);
+  const opening = session.openBrowser();
+  const closing = session.close();
+  expect(host.closeTemporary).not.toHaveBeenCalled();
+  finish();
+  await Promise.all([expect(opening).rejects.toThrow("cleanup failed"), expect(closing).rejects.toThrow("cleanup failed")]);
+  expect(await readdir(dir)).toEqual([]);
+  await session.close();
+  expect(host.closeTemporary).toHaveBeenCalledTimes(2);
 });

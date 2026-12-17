@@ -1,0 +1,96 @@
+import { EventEmitter } from "node:events";
+import { beforeEach, expect, it, vi } from "vitest";
+import { ElectronBrowserHost } from "./electronBrowser";
+
+const { fromPartition, createView, shared } = vi.hoisted(() => ({
+  fromPartition: vi.fn(), createView: vi.fn(), shared: { clearData: vi.fn() },
+}));
+vi.mock("electron", () => ({
+  session: { fromPartition, defaultSession: shared },
+  WebContentsView: class {
+    webContents = new EventEmitter();
+    constructor(options: unknown) { createView(options, this.webContents); }
+  },
+}));
+
+function profile() {
+  return Object.assign(new EventEmitter(), {
+    isPersistent: () => false,
+    setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(), setDevicePermissionHandler: vi.fn(),
+    clearData: vi.fn(), closeAllConnections: vi.fn(), clearAuthCache: vi.fn(),
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  fromPartition.mockImplementation(profile);
+  createView.mockImplementation((_, wc) => {
+    let destroyed = false;
+    Object.assign(wc, {
+      setWindowOpenHandler: vi.fn(), loadURL: vi.fn().mockResolvedValue(undefined), isDestroyed: () => destroyed,
+      close: vi.fn(() => { destroyed = true; wc.emit("destroyed"); }),
+    });
+  });
+});
+
+it("keeps temporary views apart from normal inspection and clears each memory partition on backend exit", async () => {
+  const listener = vi.fn();
+  const host = new ElectronBrowserHost(() => null, listener);
+  await host.openTemporary("one");
+  await host.openTemporary("two");
+  expect(host.state("one")).toBeNull();
+  expect(listener).not.toHaveBeenCalled();
+  expect(fromPartition.mock.calls[0][0]).not.toBe(fromPartition.mock.calls[1][0]);
+  for (const [partition, options] of fromPartition.mock.calls) {
+    expect(partition).toMatch(/^nimis-temporary-/);
+    expect(options).toEqual({ cache: false });
+  }
+  for (const [i, [options, wc]] of createView.mock.calls.entries()) {
+    const ses = fromPartition.mock.results[i].value;
+    expect(options.webPreferences.session).toBe(ses);
+    expect(options.webPreferences).toMatchObject({ contextIsolation: true, sandbox: true, nodeIntegration: false });
+    expect(wc.loadURL).toHaveBeenCalledWith("about:blank");
+    expect(ses.setPermissionCheckHandler.mock.calls[0][0]()).toBe(false);
+    const preventDefault = vi.fn();
+    ses.emit("will-download", { preventDefault });
+    expect(preventDefault).toHaveBeenCalled();
+  }
+  host.close("one");
+  expect(createView.mock.calls[0][1].close).not.toHaveBeenCalled();
+  await host.closeTemporary("one");
+  expect(fromPartition.mock.results[1].value.clearData).not.toHaveBeenCalled();
+  host.closeTemporaryPages();
+  await host.closeTemporary("two");
+  for (const [i, [, wc]] of createView.mock.calls.entries()) {
+    const ses = fromPartition.mock.results[i].value;
+    expect(wc.close).toHaveBeenCalledOnce();
+    expect(ses.closeAllConnections).toHaveBeenCalledOnce();
+    expect(ses.clearAuthCache).toHaveBeenCalledOnce();
+    expect(ses.clearData).toHaveBeenCalledOnce();
+  }
+  expect(shared.clearData).not.toHaveBeenCalled();
+  expect(listener).not.toHaveBeenCalled();
+});
+
+it("refuses shared and persistent profiles without modifying either", async () => {
+  const host = new ElectronBrowserHost(() => null, vi.fn());
+  for (const ses of [shared, { ...profile(), isPersistent: () => true }]) {
+    fromPartition.mockReturnValueOnce(ses);
+    await expect(host.openTemporary("one")).rejects.toThrow("unavailable");
+    await host.closeTemporary("one");
+    expect(ses.clearData).not.toHaveBeenCalled();
+  }
+  expect(createView).not.toHaveBeenCalled();
+});
+
+it("clears a partially opened profile and retains failed cleanup for another attempt", async () => {
+  const host = new ElectronBrowserHost(() => null, vi.fn());
+  const ses = profile();
+  fromPartition.mockReturnValueOnce(ses);
+  createView.mockImplementationOnce(() => { throw new Error("failed to create view"); });
+  ses.clearData.mockRejectedValueOnce(new Error("failed to clear data"));
+  await expect(host.openTemporary("one")).rejects.toThrow("cleanup failed");
+  await expect(host.openTemporary("one")).rejects.toThrow("unavailable");
+  await host.closeTemporary("one");
+  expect(ses.clearData).toHaveBeenCalledTimes(2);
+});

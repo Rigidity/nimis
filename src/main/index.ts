@@ -160,6 +160,7 @@ function startBackend(): void {
 
   child.on("exit", (code) => {
     rpc.close("The Nimis backend stopped.");
+    browser.closeTemporaryPages();
     if (backendProcess === child) backendProcess = null;
     if (quitting) {
       backendStopped = true;
