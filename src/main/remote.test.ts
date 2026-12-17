@@ -167,6 +167,10 @@ describe("RemoteAccess", () => {
       for (const name of ["getAssistantIntegrationAccess", "setAssistantIntegrationGrants"]) {
         expect((await call(env, name, ["hidden-home", thread.id], cookie)).status).toBe(403);
       }
+      expect((await call(env, "getAssistantBrowserProfile", ["hidden-home", "hidden-assistant"], cookie)).status).toBe(403);
+      expect((await call(env, "setAssistantBrowserProfile", ["hidden-home", "hidden-assistant", 0, "alternate"], cookie)).status).toBe(403);
+      expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
+      expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();
       expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
       expect(env.calls.setAssistantIntegrationGrants).not.toHaveBeenCalled();
       expect((await call(env, "inspectReplyMemory", ["hidden-home", thread.id, 1], cookie)).status).toBe(403);
@@ -320,7 +324,7 @@ describe("RemoteAccess", () => {
     expect(env.remote.state().devices).toEqual([]);
   });
 
-  it("denies paired access to integration settings, private threads, role approval and browser placement", async () => {
+  it("denies paired access to all local-only operations", async () => {
     const env = await setup();
     await env.enable();
     const cookie = await paired(env);
