@@ -1,4 +1,3 @@
-import { rolePrompt } from "@shared/templates";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
@@ -287,11 +286,10 @@ const TOOLS = {
       const defaults = backend.getSettings();
       const permissionMode = childPermissionMode(args.permissionMode, parent.permissionMode, workerRole?.permissionMode ?? defaults.defaultPermissionMode);
       if (workerRole?.permissionMode && !permissionWithin(permissionMode, workerRole.permissionMode)) throw new Error("Permission mode exceeds the role limit.");
-      const assignment = withSender(args.prompt, self);
       const thread = await backend.createThread(
         {
           projectId: project.id,
-          prompt: workerRole ? rolePrompt(workerRole, assignment) : assignment,
+          prompt: withSender(args.prompt, self),
           workerRole: workerRole && { id: workerRole.id, updatedAt: workerRole.updatedAt },
           ...(args.exactTitle ? { title: args.title } : { suggestedTitle: args.title }),
           workspace: workerRole?.workspace ?? args.workspace ?? "worktree",

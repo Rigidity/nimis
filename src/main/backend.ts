@@ -153,7 +153,7 @@ import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
-import { templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
+import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type Awaitable, type BrowserHost, browserPartition } from "./browser";
 import { browserTools } from "./browserTools";
@@ -2566,8 +2566,8 @@ export class Backend {
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true; workerRole?: Pick<PromptTemplate, "id" | "updatedAt"> }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
     if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
-    const prompt = input.prompt.trim();
-    if (!prompt) throw new Error("A thread needs a first message.");
+    const assignment = input.prompt.trim();
+    if (!assignment) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
     // A fork runs with its parent's provider: it carries on the parent's session.
     const { provider, model } = threadModel(input, settings, input.fork ? this.store.getThread(input.fork.threadId) : undefined);
@@ -2592,11 +2592,12 @@ export class Backend {
     // The thread that asked was deleted or settled meanwhile, so nothing wants this one any more.
     // A schedule may outlive its owner's runner. Check durable authority again after the lookup.
     recheckSchedule?.();
+    let prompt = assignment;
     if (fromThread && input.workerRole) {
       const role = input.workerRole;
-      if (!this.workerRoles(fromThread, project.id).some(t => t.id === role.id && t.updatedAt === role.updatedAt)) {
-        throw new Error("Worker role changed or became unavailable during setup.");
-      }
+      const current = this.workerRoles(fromThread, project.id).find(t => t.id === role.id && t.updatedAt === role.updatedAt);
+      if (!current) throw new Error("Worker role changed or became unavailable during setup.");
+      prompt = rolePrompt(current, assignment);
     }
     if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
@@ -2662,8 +2663,8 @@ export class Backend {
     if (holdsPrWork(prompt)) this.store.holdConflictLinks(id);
     // Links the creator gave take the place of what detection would find in the prompt.
     if (explicitLinks) this.saveLinks(id, explicitLinks, "agent");
-    // A briefing's context lists other threads' issues and PRs, which aren't this thread's.
-    else this.detectLinks(id, () => linksInPrompt(withoutBriefingContext(prompt)));
+    // Example links in role instructions and other threads' links in a briefing aren't assignment targets.
+    else this.detectLinks(id, () => linksInPrompt(withoutBriefingContext(assignment)));
     if (input.fromUser && !fromThread) this.prInput(id, prompt, { direct: true });
     if (input.fromUser || (fromThread && !recheckSchedule))
       this.desktops.remember(this.withGitHubRepo(project).githubRepo);
