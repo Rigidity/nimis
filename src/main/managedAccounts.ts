@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { Backend } from "./backend";
+import type { PromptTemplate } from "@shared/templates";
 import type { Project } from "@shared/types";
 import { allowsIntegration, invokeIntegration, type IntegrationPolicy, type IntegrationBinding } from "./integrationAccess";
 import { callManagedMcp } from "./managedMcp";
@@ -6,6 +8,25 @@ import type { AgentTool } from "./runner";
 
 export type AccountKey = Omit<IntegrationBinding, "tool" | "operation">;
 export type LiveIntegrationPolicy = () => IntegrationPolicy | undefined;
+
+/** Pin the role selected at launch. A template grants no access itself.
+ * The caller supplies live grants for this exact delegation. */
+export function roleIntegrationPolicy(
+  backend: Pick<Backend, "workerRoles">, callerId: string, projectId: string,
+  { id, updatedAt }: Pick<PromptTemplate, "id" | "updatedAt">, current: LiveIntegrationPolicy,
+): LiveIntegrationPolicy {
+  return () => {
+    try {
+      const eligible = backend.workerRoles(callerId, projectId);
+      if (!eligible.some(role => role.id === id && role.updatedAt === updatedAt)) return undefined;
+      const policy = current();
+      return policy && Array.isArray(policy.caller) && Array.isArray(policy.role) ? policy : undefined;
+    } catch {
+      // A caller removed during setup or between calls is no longer eligible.
+      return undefined;
+    }
+  };
+}
 
 /** Trusted adapter definitions only. Use separate remote tool names for separate
  * operations. Never include account, routing or access selectors in the shape.

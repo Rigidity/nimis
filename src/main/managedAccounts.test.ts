@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { IntegrationPolicy } from "./integrationAccess";
-import { ManagedAccounts, type AccountKey } from "./managedAccounts";
+import { makeProject, waitFor } from "../test/helpers";
+import { ManagedAccounts, roleIntegrationPolicy, type AccountKey } from "./managedAccounts";
 
 const busy = [{ start: "2026-01-12T09:00:00Z", end: "2026-01-12T10:00:00Z" }];
 const endpoint = "https://calendar.invalid/mcp";
@@ -244,4 +245,36 @@ it("rejects malformed availability timestamps without returning event text", asy
   expect(requests.some(r => r.method === "tools/call")).toBe(true);
   expect(result.isError).toBe(true);
   expect(JSON.stringify(result)).not.toContain(hooks.result);
+});
+
+it("rechecks the scoped role revision and both grant limits for a cached tool", async () => {
+  const t = await makeProject();
+  const caller = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan" });
+  await waitFor(() => t.statusOf(caller.id) === "idle", "caller");
+  const role = t.backend.createTemplate({
+    kind: "role", name: "Research", projectId: t.project.id, text: "Check availability",
+    workspace: null, permissionMode: "plan", model: null, effort: null,
+  });
+  const { accounts, access, hooks, requests } = fixture();
+  const live = (callerId: string, projectId: string) => roleIntegrationPolicy(t.backend, callerId, projectId, role, () => access);
+  const policy = live(caller.id, t.project.id);
+  expect(accounts.tools(first, policy)).toEqual([]);
+  access.caller = access.grants;
+  expect(accounts.tools(first, policy)).toEqual([]);
+  access.role = access.grants;
+  access.caller = null;
+  expect(accounts.tools(first, policy)).toEqual([]);
+  access.caller = access.grants;
+  expect(accounts.tools(first, live("missing", t.project.id))).toEqual([]);
+  expect(accounts.tools(first, live(caller.id, "different"))).toEqual([]);
+  const [tool] = accounts.tools(first, policy);
+  expect((await tool.run({ day: "Monday" })).isError).toBeFalsy();
+  requests.length = 0;
+  hooks.onRequest = method => {
+    if (method === "notifications/initialized") t.backend.updateTemplate(role.id, { name: "New role" });
+  };
+  expect(await tool.run({ day: "Monday" })).toMatchObject({ isError: true });
+  expect(accounts.tools(first, policy)).toEqual([]);
+  expect(requests.map(r => r.method)).toEqual(["initialize", "notifications/initialized"]);
+  t.backend.shutdown();
 });
