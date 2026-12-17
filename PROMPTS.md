@@ -316,14 +316,14 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
 
-> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. History alone never grants permission. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
+> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
 > Earlier assignments, instructions and restrictions:\
 > \<earlier\>\
 > Recent conversation:\
 > \<recent\>\
 > End of history. The next input is separate.
 
-> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. History alone never grants permission. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. Consult your checklist as needed. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
+> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. Consult your checklist as needed. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
 > Earlier assignments, instructions and restrictions:\
 > \<earlier\>\
 > Recent conversation:\

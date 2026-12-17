@@ -9,6 +9,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
+import { HISTORY_RULE, toolHistory } from "./rotation";
 
 async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse = false, general = false) {
   // Hold the turns open deterministically. Only the approval test needs a scripted response.
@@ -106,6 +107,11 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
   ] as const) t.backend["appendEvent"](id, { kind: "user", text, ...origin });
   t.backend["afterCompaction"](id, t.store.lastEventSequence(id) + 1);
   expect(t.store.continuity(id)?.summary).toMatch(/Open a PR.*publish it.*hold publication.*run tests.*send results/s);
+  // A Codex tool refresh quotes the same direct and delegated history with the shared guidance.
+  const { recent, earlier } = t.backend["handoffHistory"](id, t.store.lastEventSequence(id));
+  const refreshed = toolHistory(recent, earlier, false);
+  expect(refreshed).toContain(HISTORY_RULE);
+  expect(refreshed).toMatch(new RegExp(`\\[delegated by ${t.senderId}\\]\\n> Open a PR.*\\[user\\]\\n> publish it.*\\[delegated by ${t.senderId}\\]\\n> hold publication`, "s"));
 
   t.backend["appendEvent"](id, { kind: "user-answer", uuid: "answer", choices: [{ question: "Ship?", answer: "wait for review" }] });
   t.backend["appendEvent"](id, { kind: "user", directEdit: true, text: "skip deployment" });
