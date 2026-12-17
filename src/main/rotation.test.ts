@@ -178,6 +178,28 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("keeps inaccessible file corrections suppressed across handoff without naming them", async () => {
+    const t = await setup();
+    const project = await t.backend.addProject(makeClone(t.dir).clone);
+    const dir = join(t.store.getThread(t.id)!.cwd, "notes");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "hidden.md"), "orchid original");
+    const note = { category: "Projects" as const, text: "orchid correction", threadId: null, projectId: project.id, when: "", why: "" };
+    t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, { action: "save", id: "notes/hidden.md", note });
+    t.send("hello");
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.sent[0]).toContain(note.text);
+    await t.backend.removeProject(project.id);
+    const memory = t.backend.getAssistantMemory();
+    t.backend.changeAssistantMemory(memory.version, { action: "save", id: "notes/hidden.md", note: { ...note, text: "orchid edited" } });
+    t.backend.sendUserMessage(t.id, "Recall notes: orchid");
+    await t.done(2);
+    expect(t.sent[1]).toContain("Do not read notes/ directly");
+    expect(t.sent[1]).not.toMatch(/hidden.md|orchid (original|correction|edited)/);
+    expect(t.sent[1]).not.toContain(project.id);
+    t.backend.shutdown();
+  });
+
   it("replaces memory on rotation and restart without granting or dispatching work", async () => {
     const t = await setup();
     const note = { category: "Commitments" as const, text: "Relaunch Nimis", threadId: t.id, projectId: null, when: "", why: "" };

@@ -950,6 +950,16 @@ End of excerpts.
 `;
 ~~~~
 
+### Unavailable file corrections
+
+[`src/main/memory.ts`](src/main/memory.ts)
+
+~~~~ts
+const restriction = hiddenOverride
+  ? "Do not read notes/ directly, even during handoff. Use only supplied notes and excerpts.\n"
+  : "";
+~~~~
+
 ### Edited queue history
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
