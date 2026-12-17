@@ -1,6 +1,7 @@
 import { Profiler, StrictMode } from "react";
 // The profiling build, so <Profiler>s report timings in the built app too, for the performance monitor.
 import { createRoot } from "react-dom/profiling";
+import { ServerForms } from "./ServerForms";
 import { App } from "./App";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { syncAnimationPhases } from "./animationSync";
@@ -42,6 +43,7 @@ createRoot(document.getElementById("root")!).render(
       <TooltipProvider delayDuration={400}>
         <Profiler id="app" onRender={onProfilerRender}>
           <App />
+          <ServerForms />
         </Profiler>
         <Toaster
           position="bottom-right"
