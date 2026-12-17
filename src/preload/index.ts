@@ -53,6 +53,7 @@ const api: NimisApi = {
   removeProject: call("removeProject"),
   toggleProjectCollapsed: call("toggleProjectCollapsed"),
   reorderProjects: call("reorderProjects"),
+  privateThreads: call("privateThreads"),
   listThreads: call("listThreads"),
   reorderThreads: call("reorderThreads"),
   createThread: call("createThread"),

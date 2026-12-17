@@ -4,6 +4,7 @@ import { assertProviderAccess } from "./integrationAccess";
 import { AssistantIntegrations } from "./assistantIntegrations";
 import { captureChoices, captureCommand, captureThreadId, type CaptureContext, type CaptureRequest, type CaptureResult } from "@shared/captureDestination";
 import { isOrdinary } from "@shared/privacy";
+import { PrivateThreads } from "./privateThreads";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import type { ChecklistItem } from "@shared/checklist";
 import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
@@ -476,6 +477,7 @@ interface WatchBatch {
 }
 
 export interface BackendOptions {
+  sandboxPrivateThreads?: boolean;
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
   /** Overrides SWEEP_INTERVAL_MS. 0 turns off the timer (and the sweep at startup); tests call sweepSettled() themselves. */
@@ -2048,6 +2050,7 @@ export class Backend {
    */
   private stopProviderWork(stop: UsageStop): void {
     const why = describeUsageStop(stop);
+    if (stop.provider === "claude") this.privateChats?.stop();
     const titles = this.utilityModel().provider === stop.provider;
     if (this.briefCall?.provider === stop.provider) this.briefCall.abort.abort();
     for (const thread of this.store.listThreads()) {
@@ -2763,6 +2766,29 @@ export class Backend {
     const runner = this.runners.get(threadId);
     const commands = await runner?.composerCommands?.();
     return runner === this.runners.get(threadId) ? commands ?? [] : [];
+  }
+
+  private privateChats?: PrivateThreads;
+
+  privateThreads(input: import("@shared/privateThreads").PrivateRequest) {
+    if (!this.options.sandboxPrivateThreads || this.quitting) throw new Error("Private threads unavailable.");
+    this.privateChats ??= new PrivateThreads(this.store, this.titler, () => {
+      const { defaultModel, providers } = this.store.getSettings(DEFAULT_SETTINGS);
+      return enabledProviders(providers).includes("claude") && PROVIDERS.claude.models.some(m => m.value === defaultModel) ? defaultModel : null;
+    }, () => {
+      this.checkUsageStop("claude");
+      // Private costs never enter shared history. Drop the open interval before
+      // dispatch so its usage cannot be attributed to the next ordinary turn.
+      if (this.usage.claude) this.turnCutOff("claude");
+    }, report => {
+      // Only provider-wide quota data. No thread identifier, usage history row or live event.
+      const usage = applyPlanUsage(this.usage.claude ?? null, report, Date.now());
+      if (!usage) return;
+      this.usage.claude = usage;
+      this.store.setSetting(usageKey("claude"), usage);
+      this.updateUsageStop("claude");
+    });
+    return this.privateChats.request(input);
   }
 
   getEvents(threadId: string): StoredEvent[] {
@@ -5249,6 +5275,7 @@ export class Backend {
    */
   private usageInFlight(provider: ProviderId, threadId: string, finishing: "turn" | "title"): boolean {
     // The utility model's calls: titles, and headlines (see writeModelHeadline).
+    if (provider === "claude" && this.privateChats?.inFlight) return true;
     if (this.briefCall?.provider === provider) return true;
     const utilityCalls = [...this.titling.keys(), ...this.headlineCalls.keys()];
     if (this.utilityModel().provider === provider && utilityCalls.some((id) => id !== threadId || finishing === "turn")) return true;
@@ -7374,6 +7401,7 @@ export class Backend {
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
     this.ownTurnWaits.clear();
     this.quitting = true;
+    this.privateChats?.stop();
     this.rotation?.controller.abort();
     for (const id of [...this.rotationDue.keys()]) this.clearRotationDue(id);
     for (const batch of this.watchNews.values()) {

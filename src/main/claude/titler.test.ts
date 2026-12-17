@@ -8,6 +8,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: ({ options }: { options: Record<string, unknown> }) => {
     sdk.options.push(options);
     return (async function* () {
+      yield { type: "rate_limit_event", rate_limit_info: { unifiedWindows: { seven_day: { utilization: 0.6, resetsAt: 100 } } } };
       yield { type: "result", subtype: "success", is_error: false, result: "NAME: Named\nBRANCH: named", total_cost_usd: 0.001 };
     })();
   },
@@ -45,4 +46,19 @@ describe("ClaudeTitler", () => {
     expect(sdk.options[0].model).toBe("claude-haiku-5-5");
     expect(titleSystemPrompt(6)).toContain("2 to 6 words");
   });
+});
+
+it("forwards account quota and cancels the isolated Claude request without tools or session history", async () => {
+  const controller = new AbortController();
+  const onUsage = vi.fn(() => controller.abort());
+  await new ClaudeTitler().complete("Private conversation", "Synthetic message", controller.signal, { model: "claude-haiku-5-5", onUsage });
+  expect(onUsage).toHaveBeenCalledWith({
+    type: "plan-usage", complete: true,
+    windows: [{ id: "seven_day", utilization: 0.6, resetsAt: 100000, status: "allowed" }],
+  });
+  expect(sdk.options.at(-1)).toMatchObject({
+    tools: [], mcpServers: {}, strictMcpConfig: true, settings: { disableAllHooks: true },
+    persistSession: false, maxTurns: 1,
+  });
+  expect((sdk.options.at(-1)!.abortController as AbortController).signal.aborted).toBe(true);
 });

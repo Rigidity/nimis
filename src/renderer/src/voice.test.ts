@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claimDictation, dictating, releaseDictation, formatElapsed, insertTranscript, isSilent, isVoiceShortcut, releasesVoiceShortcut, speechProgressText } from "./voice";
+import { allowDictation, allowPrivateDialog, voiceBusyMarker, claimDictation, dictating, releaseDictation, formatElapsed, insertTranscript, isSilent, isVoiceShortcut, releasesVoiceShortcut, speechProgressText } from "./voice";
 
 const key = (over: Partial<Parameters<typeof isVoiceShortcut>[0]>) => ({
   key: " ",
@@ -101,4 +101,34 @@ it("blocks capture during composer startup and recording, including late cleanup
   expect(claimDictation(composer)).toBe(false);
   releaseDictation(capture);
   expect(dictating()).toBe(false);
+});
+
+describe("private text and ordinary voice input", () => {
+  const page = (attribute?: string) => ({
+    querySelector: (selector: string) => attribute && selector.includes(attribute) ? {} : null,
+  }) as Pick<Document, "querySelector">;
+
+  it("keeps dictation off while private text entry is open and permits it after closing", () => {
+    expect(allowDictation(page("[data-private-threads]"))).toBe(false);
+    expect(allowDictation(page("[role=alertdialog]"))).toBe(false);
+    expect(allowDictation(page())).toBe(true);
+  });
+
+  it("refuses private entry throughout dictation and hands-free conversation", () => {
+    for (const phase of ["starting", "recording", "transcribing"] as const) {
+      expect(voiceBusyMarker(phase)).toBe("");
+      expect(allowPrivateDialog(null, page("[data-voice-busy]"))).toBe(false);
+    }
+    expect(voiceBusyMarker("idle")).toBeUndefined();
+    expect(allowPrivateDialog("active", page())).toBe(false);
+    expect(allowPrivateDialog(null, page("[data-quick-capture]"))).toBe(false);
+    const pending = {};
+    expect(claimDictation(pending)).toBe(true);
+    try {
+      expect(allowPrivateDialog(null, page())).toBe(false);
+    } finally {
+      releaseDictation(pending);
+    }
+    expect(allowPrivateDialog(null, page())).toBe(true);
+  });
 });
