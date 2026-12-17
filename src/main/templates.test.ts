@@ -152,6 +152,7 @@ it.each(["before schedules", "after schedules", "fresh"])("keeps role defaults a
   const upgraded = new Store(file);
   const schedule = upgraded.getSchedule("s")!;
   expect(schedule.nextRunAt).toBe(60000);
+  expect(schedule.threadId).toBe(legacy ? null : "t");
   expect(schedule.route).toEqual(legacy ? undefined : {
     assistantId: "home", primaryId: "primary", delivery: "thread", condition: "ready",
     accessRevision: "3:7:alternate", targetMode: "plan", provider: "claude",

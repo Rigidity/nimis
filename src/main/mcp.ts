@@ -147,7 +147,7 @@ const TOOLS = {
     description: "Propose a shared role for future workers. Only the user can edit and apply it. Supply complete instructions and presets. Omitting permissionMode or nimisLookupOnly keeps that limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
     shape: {
       role: z.strictObject({
-        nimisLookupOnly: z.boolean().optional().describe("Limit Nimis coordination to lookups and disable the embedded browser. Only the local editor can remove this limit."),
+        nimisLookupOnly: z.boolean().optional().describe("Limit Nimis coordination to lookups and disable the embedded browser. A proposal cannot clear a saved limit. The user can remove it during local review."),
         replaceRoleId: z.string().min(1).optional().describe("Replace a role from current_thread in the same scope. Omit to create."),
         projectId: z.string().min(1).nullable().describe("Repository ID from list_projects or null for all projects."),
         name: z.string(),

@@ -70,7 +70,7 @@ export function presetPatch(t: TemplatePresets): Partial<ComposerChoices> {
   };
 }
 
-export function applyPresets<C extends ComposerChoices>(current: C, t: TemplatePresets): C {
+export function applyPresets(current: ComposerChoices, t: TemplatePresets): ComposerChoices {
   return { ...current, ...presetPatch(t) };
 }
 
