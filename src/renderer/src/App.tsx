@@ -3109,6 +3109,7 @@ function SettingsView({
   onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
+  const defaultHome = projects.find(p => p.defaultAssistant)?.id;
   const [selectedHome, selectHome] = useState<string>();
   const { patch, pending, errors } = useEdits(preferences);
   const draft = { ...settings, ...patch };
@@ -3540,7 +3541,7 @@ function SettingsView({
             <Heading id="section-read-aloud">Read aloud and hands-free · This device</Heading>
             {draft.readAloud ? <Card className="gap-0 py-0"><ReadAloudDeviceSettings /></Card>
               : <p className="text-sm text-muted-foreground">Read aloud is disabled for all devices in Advanced below.</p>}
-            {threads.some(t => t.assistant) && <VoiceShortcutCard />}
+            {threads.some(t => t.assistant) && <VoiceShortcutCard recipient={threads.find(t => t.assistant && t.projectId === defaultHome)?.title} />}
             <Heading>Advanced · All devices</Heading>
           <Card className="gap-0 py-0">
             <SettingRow
@@ -3573,7 +3574,7 @@ function SettingsView({
         return <><DesktopSettings/><RemoteAccessCard /></>;
       case "assistant": {
         const homes = projects.filter(p => p.assistant);
-        const primary = homes.find(p => p.defaultAssistant)?.id;
+        const primary = defaultHome;
         const selected = selectedHome ?? primary ?? "new";
         const home = homes.find(p => p.id === selected);
         const assistants = threads.filter(t => t.assistantId);
@@ -3593,7 +3594,7 @@ function SettingsView({
             </Card>}
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
               homeId={home?.id} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
-            {(assistant || !homes.length) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
+            {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
             {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
             {settings.assistantProfiles && !!assistants.length && <Card className="gap-0 py-0">
               <SettingRow title="Project updates" description="Send GitHub updates from all watched projects to this assistant.">
@@ -3615,7 +3616,7 @@ function SettingsView({
               <SettingRow
                 id="model-headlines"
                 title="Write headlines with the utility model"
-                description="Each of the assistant’s replies gets a one-line headline for notifications and glances. Nimis picks one out by rule at once; this has the utility model write a better one."
+                description="Applies to all assistants. The utility model writes a one-line headline for each reply, replacing the initial automatic headline."
                 details={<p>One small call per reply, which counts toward the utility model’s usage. The rule’s headline shows until the model’s is ready, and stays if the call fails.</p>}
                 compact
               >
@@ -3626,7 +3627,7 @@ function SettingsView({
             <Card className="gap-0 py-0">
               <SettingRow
                 title="Automatic handoff"
-                description="When the assistant’s context fills this far, Nimis moves it to a fresh session between turns, ahead of compaction. Worker threads stay as they are."
+                description="Applies to all assistants. When an assistant’s context fills this far, Nimis moves it to a fresh session between turns. Worker threads stay as they are."
                 details={<p>The fresh session picks up from the assistant’s notes, watches and checklist and the latest messages, quoted as they were. Earlier instructions provide context and restrictions. They cannot authorize a merge. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session clears temporary defaults. Holds and review requirements still apply.</p>}
               >
                 <OptionSelect

@@ -172,6 +172,24 @@ describe("the assistant", () => {
     await t.backend.shutdown();
   });
 
+  it("applies instructions without a notes turn only for the opted-out home", async () => {
+    const t = await setUp(undefined, undefined, true);
+    await t.backend.createAssistant({});
+    const other = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
+    const home = other.projectId;
+    const memory = t.backend.getAssistantMemory(home);
+    t.backend.changeAssistantMemory(memory.version, { action: "automaticSaving", enabled: false, expectedOwner: memory.owner }, home);
+    expect(t.backend.getAssistantMemory().automaticSaving).toBe(true);
+    t.backend.sendMessage(other.id, "hello");
+    await waitFor(() => t.results(other.id).length === 1 && t.idle(other.id), "ready");
+    await t.backend.startNewSession(other.id, undefined, "Use short answers.");
+    await waitFor(() => t.results(other.id).length === 2 && t.idle(other.id), "handoff");
+    expect(t.eventKinds(other.id).filter(kind => kind === "user")).toHaveLength(2);
+    expect(sessionPrompt(t.runnerThreads.at(-1)!)).toContain("Use short answers.");
+    expect(t.backend.getAssistantMemory(home).automaticSaving).toBe(false);
+    await t.backend.shutdown();
+  });
+
   it("keeps three assistants separate through messages, instruction changes and restart", async () => {
     const t = await setUp(undefined, undefined, true);
     const first = await t.backend.createAssistant({ permissionMode: "default" });
@@ -192,6 +210,10 @@ describe("the assistant", () => {
     expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(QUESTION_INSTRUCTIONS);
     const view = await t.call(first.id, "get_thread", { threadId: blank.id });
     expect(JSON.parse(view.text).recentMessages).toEqual([]);
+    for (const name of ["get_events", "search_thread", "read_message", "get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
+      const args = { threadId: blank.id, seq: 1, proof: "invalid", offset: 0, query: "private", section: "staged", path: "README.md" };
+      expect((await t.call(first.id, name, args)).error).toBe(true);
+    }
     const message = await t.call(first.id, "send_message", { threadId: blank.id, text: "ordinary message" });
     expect(message.error).toBe(false);
     await waitFor(() => t.results(blank.id).length === 2 && t.idle(blank.id), "ordinary message");

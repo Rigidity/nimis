@@ -273,7 +273,7 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
  * Settings → Voice: the voice shortcut's token (see NimisApi.createVoiceToken). A Siri Shortcut
  * sends what the user says to the assistant over remote access and reads its reply aloud.
  */
-export function VoiceShortcutCard() {
+export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
   const [state, setState] = useState<RemoteAccessState | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   /** The token just made, shown this once, with when it was made. */
@@ -323,7 +323,7 @@ export function VoiceShortcutCard() {
   return (
     <Card className="gap-0 py-0">
       <SettingRow
-        title="Voice shortcut"
+        title={recipient ? `Voice shortcut · ${recipient}` : "Voice shortcut · Default assistant unavailable"}
         description={
           state.voice
             ? `Made ${timeAgoPhrase(state.voice.createdAt)}, ${state.voice.lastUsedAt ? `last used ${timeAgoPhrase(state.voice.lastUsedAt)}` : "not used yet"}.`
