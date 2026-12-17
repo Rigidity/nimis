@@ -662,7 +662,7 @@ for (const path of ["server", "direct"] as const) {
     }
   });
 
-  it.each(["ordinary", "assistant"] as const)(`${path} reviews one profile field for %s without changing grants`, async role => {
+  it.each(["ordinary", "assistant"] as const)(`${path} reviews one profile field for %s without changing linked accounts`, async role => {
     const t = await fixture();
     const { backend, store } = t;
     const self = t[role];
@@ -673,12 +673,15 @@ for (const path of ["server", "direct"] as const) {
     const invoke = (args: Record<string, unknown>) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
     const request = (field: string, value: string) => invoke(profile(primary, field, value));
     const service = backend.integrations;
-    service.accounts.register({ primaryId: primary, assistantId: home, service: "calendar", accountId: "one", serverId: "local" },
-      "https://fixture.invalid/mcp", "fixture-token", [{ name: "edit", operation: "write", description: "Edit event", shape: {} }]);
-    const [write] = service.getAssistantIntegrationAccess(home, primary).available;
-    const original = await service.setAssistantIntegrationGrants(home, primary, 0, [write.id], async () => true);
-    const effective = () => service.prepareWorker(() => store.getThread(primary), t.project.id).preview().effective;
-    expect(effective()).toEqual([]);
+    const { destinations, traffic } = linkedFixture(service.accounts, home, primary);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const original = service.settingsAccess(home, primary);
+    expect(original.available).toHaveLength(2);
+    const linked = () => service.server(primary, () => true)!.tools[2].run({
+      connection: destinations[0].id, tool: "edit", arguments: "{}",
+    });
+    expect((await linked()).isError).toBeFalsy();
+    traffic.length = 0;
     const settings = profile(primary, "name", "New");
     for (const args of [
       { ...settings, primaryId: null }, { ...settings, primaryId: home }, { ...settings, primaryId: t.ordinary },
@@ -721,8 +724,9 @@ for (const path of ["server", "direct"] as const) {
     }
     expect(store.getThread(primary)).toMatchObject({ provider: "codex", effort: "high", title: "Local edit", permissionMode: "acceptEdits" });
     expect(t.sessions.has(primary)).toBe(false);
-    expect(service.getAssistantIntegrationAccess(home, primary)).toEqual(original);
-    expect(effective()).toEqual([write]);
+    expect(service.settingsAccess(home, primary)).toEqual(original);
+    expect(traffic).toEqual([]);
+    expect((await linked()).isError).toBeFalsy();
     expect(backend.getAssistantInstructions(home)).toBe("Original");
     expect(store.getThread(t.assistant)?.title).not.toBe("Local edit");
   });

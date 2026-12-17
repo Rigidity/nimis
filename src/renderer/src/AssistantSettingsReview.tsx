@@ -162,17 +162,17 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
                 : "The new session starts immediately without a note update and may incur charges."}</p>
               {preview.hasSession && <p>After a successful switch, the new provider receives messages queued during the switch and can automatically resume unfinished work. If the switch is called off, queued messages may go to the current provider.</p>}
             </> : field === "permissionMode" ? <p>{provider === "codex"
-              ? "Codex uses the new sandbox on its next turn. MCP tool approval rules and delegation limits change when saved."
+              ? "Codex uses the new sandbox on its next turn. Standard MCP approval rules and delegation limits change when saved."
               : "Applies to the current Claude session and future turns once confirmed."}</p>
               : <p>Used on the next turn. The current turn may also change if the provider supports it. Model and effort can affect cost.</p>}
             {(switching || field === "permissionMode") && <>
               <p className="font-medium">{widening && "Increases permissions. "}{accessDescription(nextProvider, nextMode, preview.bypassAsks)}</p>
               {nextProvider === "codex" && (nextMode === "auto" || nextMode === "bypassPermissions") &&
                 <p>Codex skips routine MCP tool prompts, including for actions outside the workspace. Required user decisions still apply.</p>}
-              <p>Provider tools keep their own access. Plan limits managed account access for workers to reads. Leaving Plan can enable already granted writes.</p>
+              <p>Provider tools keep their own access. Linked MCP tools remain available on request in every mode, including Plan, without a separate Nimis prompt.</p>
             </>}
           </>}
-        <p>Account grants, browser profile and privacy stay unchanged.</p>
+        <p>Linked accounts, browser profile and privacy stay unchanged.</p>
         {(switching || field === "permissionMode") &&
           <p>Schedules tied to the previous provider or permissions can pause at their next check. You may need to recreate them.</p>}
         {blocked && <p className="font-medium text-destructive">{blocked} Cancel this proposal. Once the assistant is idle, request a new proposal from another thread or use the assistant’s settings.</p>}

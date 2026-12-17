@@ -120,13 +120,13 @@ it("shows the edited model’s actual provider, session transition, data and cos
 it("shows provider-specific widening, effective permissions and the active Codex restriction", () => {
   const edit = { field: "permissionMode", bypassAsks: "approve" } as const;
   const html = profileMarkup(edit, "bypassPermissions");
-  for (const text of ["Increases permissions", "Approve them", "Approve increased permissions", "already granted writes", "Schedules tied"]) {
+  for (const text of ["Increases permissions", "Approve them", "Approve increased permissions", "Linked MCP tools remain available", "including Plan, without a separate Nimis prompt", "Schedules tied"]) {
     expect(html).toContain(text);
   }
   const codex = profileMarkup({ ...edit, provider: "codex", activeTurn: true }, "bypassPermissions");
   expect(codex).toContain("Full system and network access");
   expect(codex).toContain("new sandbox on its next turn");
-  expect(codex).toContain("MCP tool approval rules and delegation limits change when saved");
+  expect(codex).toContain("Standard MCP approval rules and delegation limits change when saved");
   for (const text of [codex, profileMarkup({ permissionMode: "auto" }), profileMarkup({ ...edit, provider: "codex" }, "auto")]) {
     expect(text).toContain("skips routine MCP tool prompts");
     expect(text).toContain("Required user decisions still apply");
@@ -159,7 +159,7 @@ it("only submits the locally edited profile value on approval", () => {
     });
   }
   select(render());
-  clickControl(render(), "Cancel proposal");
+  clickControl(ProfileEditor({ preview, draft: preview.draft, busy: false, save, cancel, setDraft: () => {} }), "Cancel proposal");
   expect(cancel).toHaveBeenCalledOnce();
   expect(save).not.toHaveBeenCalled();
   clickControl(render(), "Approve and save");
