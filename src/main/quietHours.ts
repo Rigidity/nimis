@@ -36,26 +36,26 @@ interface Origin {
 
 interface Entry {
   line: string;
-  origin: Origin | null;
+  origin: Origin;
 }
 
 interface Batch {
   topic: string;
   entries: Entry[];
-  extra: number;
+
   attempts: number;
   retryAt: number;
 }
 
 // Leave room for the count and stay below ntfy's 4 KiB message limit even for Unicode.
-function digest({ entries, extra }: Batch): Notification {
+function digest(entries: Entry[]): Notification {
   const lines = entries.map(e => e.line);
   const shown: string[] = [];
   for (const line of lines) {
     if (Buffer.byteLength([...shown, line].join("\n")) > 3900) break;
     shown.push(line);
   }
-  const more = lines.length + extra - shown.length;
+  const more = lines.length - shown.length;
   if (more) shown.push(`… and ${more} more. Open Nimis to catch up.`);
   return { title: "Nimis · Quiet hours recap", message: shown.join("\n") };
 }
@@ -76,36 +76,39 @@ export class PhoneDigest {
     private dismissed: (id: string, stamp: string) => boolean = () => false,
     private approvals: () => ApprovalRequest[] = () => [],
   ) {
-    const saved = store.getValue<Batch | (Omit<Batch, "entries"> & { lines: string[] })>(KEY);
-    if (saved && "lines" in saved) {
-      const { lines, ...batch } = saved;
-      this.batch = { ...batch, entries: lines.map(line => ({ line, origin: null })) };
-    } else this.batch = saved;
+    // Older queues could store untraceable lines or an overflow count. Neither
+    // can be checked against the current recipient, so discard them on upgrade.
+    const saved = store.getValue<(Batch & { extra?: number }) | { lines: string[] }>(KEY);
+    this.batch = null;
+    if (saved && "entries" in saved) {
+      const { extra, ...batch } = saved;
+      batch.entries = saved.entries.filter(e => e.origin);
+      if (batch.entries.length) this.batch = batch;
+      this.dirty = extra !== undefined || batch.entries.length !== saved.entries.length || !this.batch;
+    } else if (saved) this.dirty = true;
     this.refresh();
   }
 
-  defer(n: Notification, thread?: string, routine = true, held?: Mode): boolean {
+  defer(n: Notification, thread: string, routine = true, held?: Mode): boolean {
     const { phoneQuietHours, ntfyTopic } = this.settings();
     const urgent = !routine || n.priority === "high";
-    const source = thread ? this.store.getThread(thread) : undefined;
+    const source = this.store.getThread(thread);
     const deferred = source?.snoozedUntil != null;
     if (!held && !deferred && (urgent || !quietNow(phoneQuietHours, this.now()))) return false;
-    const origin = thread ? { thread, held, assistantId: source?.assistantId ?? null,
+    const origin = { thread, held, assistantId: source?.assistantId ?? null,
       stamp: source && (source.status === "awaiting-approval" || source.attentionAt !== null) ? attentionStamp(source, this.approvals()) : undefined,
-      turn: this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default" } : null;
+      turn: this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default" };
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
     // A previous settings refresh may have failed during a topic change.
-    const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, entries: [], extra: 0, attempts: 0, retryAt: 0 };
-    if (!batch.entries.some(e => e.line === line && e.origin?.thread === thread && e.origin?.turn === origin?.turn && e.origin?.urgent === origin?.urgent && e.origin?.priority === origin?.priority && e.origin?.stamp === origin?.stamp)) {
+    const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, entries: [], attempts: 0, retryAt: 0 };
+    if (!batch.entries.some(e => e.line === line && e.origin.thread === thread && e.origin.turn === origin.turn && e.origin.urgent === origin.urgent && e.origin.priority === origin.priority && e.origin.stamp === origin.stamp)) {
       // Keep only the latest sleeping alert per thread and priority. An
       // acknowledgement removes exactly the objects included in that POST.
-      const entries = deferred ? batch.entries.filter(e => e.origin?.thread !== thread || e.origin?.urgent !== urgent || e.origin?.priority !== origin?.priority) : batch.entries;
+      const entries = deferred ? batch.entries.filter(e => e.origin.thread !== thread || e.origin.urgent !== urgent || e.origin.priority !== origin.priority) : batch.entries;
       // A count alone cannot be reauthorized. Keep mode updates tied to their source.
-      const full = !deferred && entries.filter(e => !e.origin?.deferred).length >= 100;
-      if (full && origin) throw new Error("Phone recap full. Keep the update in Nimis.");
-      const next = !full
-        ? { ...batch, entries: [...entries, { line, origin }] }
-        : { ...batch, extra: batch.extra + 1 };
+      const full = !deferred && entries.filter(e => !e.origin.deferred).length >= 100;
+      if (full) throw new Error("Phone recap full. Keep the update in Nimis.");
+      const next = { ...batch, entries: [...entries, { line, origin }] };
       this.store.setSetting(KEY, next);
       this.batch = Object.assign(batch, next);
       this.dirty = false;
@@ -121,7 +124,7 @@ export class PhoneDigest {
     const turn = this.store.lastInputSequence(thread);
     let changed = false;
     for (const { origin } of this.batch.entries) {
-      if (origin?.thread === thread && origin.turn === turn && !origin.stamp) {
+      if (origin.thread === thread && origin.turn === turn && !origin.stamp) {
         origin.stamp = String(at);
         changed = true;
       }
@@ -202,47 +205,60 @@ export class PhoneDigest {
     const approvals = this.approvals();
     for (const entry of batch.entries) {
       const { origin } = entry;
-      if (origin) {
-        if (!states.has(origin.thread)) {
-          const t = this.store.getThread(origin.thread);
-          states.set(origin.thread, t && eligible(this.store, t)
-            ? { t, asleep: t.snoozedUntil !== null, seq: this.store.lastInputSequence(t.id) } : null);
-        }
-        const state = states.get(origin.thread);
-        if (!state || (origin.assistantId !== undefined && origin.assistantId !== (state.t.assistantId ?? null))
-          || (origin.turn !== undefined && origin.turn !== state.seq)
-          || (origin.stamp && (this.dismissed(origin.thread, origin.stamp) || attentionStamp(state.t, approvals) !== origin.stamp))) {
+      if (!states.has(origin.thread)) {
+        const t = this.store.getThread(origin.thread);
+        states.set(origin.thread, t && eligible(this.store, t)
+          ? { t, asleep: t.snoozedUntil !== null, seq: this.store.lastInputSequence(t.id) } : null);
+      }
+      const state = states.get(origin.thread);
+      if (!state || (origin.assistantId !== undefined && origin.assistantId !== (state.t.assistantId ?? null))
+        || (origin.turn !== undefined && origin.turn !== state.seq)
+        || (origin.stamp && (this.dismissed(origin.thread, origin.stamp) || attentionStamp(state.t, approvals) !== origin.stamp))) {
+        stale.add(entry);
+        continue;
+      }
+      // The previous format identified the turn but lacked a result stamp.
+      // Bind only a still-unread result from that turn, never a later request.
+      if (origin.assistantId === undefined) {
+        if (origin.turn === undefined || state.t.attentionAt === null || state.t.status === "awaiting-approval") {
           stale.add(entry);
           continue;
         }
-        const rules = rulesFor({ attentionRules: phone.attentionRules ?? {} }, state.t);
-        const kind = origin.urgent ? "decision" : "routine";
-        const delivery = rules[mode][kind];
-        if (!allowsAlert(delivery) || (origin.held && !allowsAlert(rules[origin.held][kind]))) {
+        origin.assistantId = state.t.assistantId ?? null;
+        origin.stamp = String(state.t.attentionAt);
+        this.dirty = true;
+        if (this.dismissed(origin.thread, origin.stamp)) {
           stale.add(entry);
-          continue;
-        }
-        if (!origin.held && delivery === "digest") {
-          origin.held = mode;
-          this.dirty = true;
-        }
-        if (state.asleep) {
-          const key = JSON.stringify([origin.thread, origin.urgent, origin.priority]);
-          const previous = latest.get(key);
-          if (previous) stale.add(previous);
-          latest.set(key, entry);
-          if (!origin.deferred) {
-            origin.deferred = true;
-            this.dirty = true;
-          }
           continue;
         }
       }
-      if (origin?.held !== mode && (!quiet || (origin?.urgent && !origin.held))) ready.add(entry);
+      const rules = rulesFor({ attentionRules: phone.attentionRules ?? {} }, state.t);
+      const kind = origin.urgent ? "decision" : "routine";
+      const delivery = rules[mode][kind];
+      if (!allowsAlert(delivery) || (origin.held && !allowsAlert(rules[origin.held][kind]))) {
+        stale.add(entry);
+        continue;
+      }
+      if (!origin.held && delivery === "digest") {
+        origin.held = mode;
+        this.dirty = true;
+      }
+      if (state.asleep) {
+        const key = JSON.stringify([origin.thread, origin.urgent, origin.priority]);
+        const previous = latest.get(key);
+        if (previous) stale.add(previous);
+        latest.set(key, entry);
+        if (!origin.deferred) {
+          origin.deferred = true;
+          this.dirty = true;
+        }
+        continue;
+      }
+      if (origin.held !== mode && (!quiet || (origin.urgent && !origin.held))) ready.add(entry);
     }
     const remove = (sent: Set<Entry>) => {
       batch.entries = batch.entries.filter(entry => !sent.has(entry));
-      if (!batch.entries.length && !batch.extra) this.batch = null;
+      if (!batch.entries.length) this.batch = null;
     };
     if (stale.size) {
       remove(stale);
@@ -250,7 +266,7 @@ export class PhoneDigest {
       return;
     }
     if (this.dirty && !this.persist()) return;
-    if ((!ready.size && (quiet || !batch.extra)) || now < batch.retryAt) {
+    if (!ready.size || now < batch.retryAt) {
       this.schedule();
       return;
     }
@@ -259,19 +275,16 @@ export class PhoneDigest {
     batch.attempts++;
     if (!this.persist()) return;
     this.sending = true;
-    const extra = quiet ? 0 : batch.extra;
-    const recap = digest({ ...batch, extra, entries: [...ready] });
-    if ([...ready].some(e => e.origin?.held || e.origin?.deferred)) recap.title = "Nimis · Updates";
+    const recap = digest([...ready]);
+    if ([...ready].some(e => e.origin.held || e.origin.deferred)) recap.title = "Nimis · Updates";
     if (phone.alertPreview === false) recap.message = hiddenPreview;
-    if ([...ready].some(e => e.origin?.priority === "high")) recap.priority = "high";
-    else if ([...ready].every(e => e.origin?.priority === "low")) recap.priority = "low";
+    if ([...ready].some(e => e.origin.priority === "high")) recap.priority = "high";
+    else if ([...ready].every(e => e.origin.priority === "low")) recap.priority = "low";
     void sendNtfy(ntfyTopic, ntfyToken, recap, this.fetch, "error").then(() => {
       if (this.batch !== batch) return;
       // A settings or clock change may have started another quiet period during the request.
-      batch.extra -= extra;
       remove(ready);
       batch.attempts = batch.retryAt = 0;
-      if (!batch.entries.length && !batch.extra) this.batch = null;
       this.persist();
     }, () => {
       console.warn("[nimis] Phone recap failed. Will retry outside quiet hours.");

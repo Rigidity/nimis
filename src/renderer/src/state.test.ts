@@ -303,6 +303,10 @@ it("withholds automatic speech and metadata permissions until fresh settings arr
   render();
   await drain();
   expect(render().attentionSettings?.readAloud).toBe(true);
+  api.getSettings = () => delayed<object>().promise;
+  emit({ type: "settings-changed", hidePreview: true });
+  await drain();
+  expect(render().attentionSettings).toMatchObject({ readAloud: true, alertPreview: false });
   emit({ type: "events-disconnected" });
   expect(render().attentionSettings).toBeNull();
   const fresh = delayed<object>();

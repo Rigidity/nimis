@@ -27,6 +27,7 @@ it("dismisses exact members only on explicit dismissal, never on timeout", () =>
     const show = () => {
       showCatchUp({ type: "thread-attention", threadId: "a", reason: "finished", recap: "Ready", members }, true, true);
       const options = vi.mocked(toast).mock.calls.at(-1)![1]!;
+      expect(options.closeButton).toBe(true);
       expect(options.description).toBe("Includes updates from linked Macs.\nReady");
       return options;
     };
@@ -48,6 +49,8 @@ it.each([true, false])("withdraws an invalidated member without acknowledging th
   showCatchUp({ type: "thread-attention", threadId: "a", reason: "finished", recap: "Ready", members }, true, preview);
   const handlers = vi.mocked(toast).mock.calls.at(-1)![1]!;
   vi.mocked(toast.dismiss).mockClear();
+  showCatchUp({ type: "approval-resolved", id: "other", threadId: "b" }, false, preview);
+  expect(toast.dismiss).not.toHaveBeenCalled();
   showCatchUp({ type: "approval-resolved", id: "ask", threadId: "b" }, false, preview);
   expect(toast.dismiss).toHaveBeenCalledOnce();
   // No window in this test. A stale handler trying to acknowledge would throw.

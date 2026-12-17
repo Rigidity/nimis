@@ -30,3 +30,7 @@ export function recapPreview(text: string, members?: AlertMembers) {
   return text !== hiddenPreview && members?.some(m => m.threadId.startsWith("paired/"))
     ? "Includes updates from linked Macs.\n" + text : text;
 }
+
+export function includesApproval(members: AlertMembers | undefined, threadId: string, id: string) {
+  return members?.some(m => m.threadId === threadId && m.stamp === "approval:" + id);
+}

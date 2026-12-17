@@ -527,6 +527,8 @@ it("keeps previews and decision buttons off shared screens, including paired and
   const paired = { type: "paired-attention", machine: "name", status: "idle", threadId: "paired/trust/other" } as const;
   t.notifier.handle(paired);
   expect(t.open().at(-1)?.spec).toMatchObject(hidden);
+  t.notifier.handle({ type: "settings-changed" });
+  expect(t.open().at(-1)?.spec.threadId).toBe(paired.threadId);
   await t.backend.updateSettings({ alertPreview: true });
   t.notifier.handle({ ...paired, hidden: true, recap: true });
   expect(t.open().at(-1)?.spec).toMatchObject(hidden);

@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import { hiddenPreview, recapPreview } from "@shared/attention";
+import { hiddenPreview, includesApproval, recapPreview } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
 import { needsAttention, type BackendEvent, type Settings, type Thread } from "@shared/types";
 
@@ -16,6 +16,7 @@ export function withdrawPreview() {
 
 export function showCatchUp(event: BackendEvent, focused: boolean, preview: boolean) {
   if (visible) {
+    if (event.type === "approval-resolved" && !includesApproval(visible.event.members, event.threadId, event.id)) return;
     const gone = event.type === "thread-updated" && (event.thread.assistantDisabled || !needsAttention(event.thread))
       ? event.thread.id : event.type === "approval-resolved" || event.type === "thread-deleted" || event.type === "paired-clear" ? event.threadId : undefined;
     if (gone && (visible.event.threadId === gone || visible.event.members?.some(m => m.threadId === gone))) withdrawPreview();
@@ -24,7 +25,7 @@ export function showCatchUp(event: BackendEvent, focused: boolean, preview: bool
   const description = preview && event.type === "thread-attention" ? recapPreview(event.recap, event.members) : hiddenPreview;
   visible = { event, detailed: description !== hiddenPreview };
   toast("Nimis · Catch-up", {
-    description, duration: 10_000, id: "attention-recap",
+    description, closeButton: true, duration: 10_000, id: "attention-recap",
     onAutoClose: () => { if (visible?.event === event) visible = undefined; },
     onDismiss: () => {
       if (visible?.event !== event) return;

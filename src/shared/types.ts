@@ -1713,7 +1713,7 @@ export type BackendEvent =
   | { type: "thread-attention"; threadId: string; reason: AttentionReason; recap?: string; members?: AlertMembers }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
-  | { type: "settings-changed"; attentionChanged?: boolean }
+  | { type: "settings-changed"; attentionChanged?: boolean; hidePreview?: boolean }
   /** Automatic loading of HTTPS images in chat changed on this or another device. */
   | { type: "remote-images-enabled"; enabled: boolean }
   /** The shared switch changed. Auto-read itself is per device. */

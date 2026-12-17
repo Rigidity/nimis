@@ -2329,9 +2329,9 @@ export class Backend {
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
       this.pokeRotation();
     }
-    const attentionChanged = patch.attentionMode !== undefined || patch.attentionRules !== undefined || patch.alertPreview !== undefined;
-    if (attentionChanged || patch.alertNotify !== undefined || (patch.loadRemoteImages === undefined && patch.readAloud === undefined)) {
-      this.emit({ type: "settings-changed", ...(attentionChanged && { attentionChanged }) });
+    const attentionChanged = patch.attentionMode !== undefined || patch.attentionRules !== undefined;
+    if (attentionChanged || patch.alertPreview !== undefined || patch.alertNotify !== undefined || (patch.loadRemoteImages === undefined && patch.readAloud === undefined)) {
+      this.emit({ type: "settings-changed", ...(attentionChanged && { attentionChanged }), ...(patch.alertPreview === false && { hidePreview: true }) });
     }
     if (typeof patch.loadRemoteImages === "boolean") this.emit({ type: "remote-images-enabled", enabled: patch.loadRemoteImages });
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });

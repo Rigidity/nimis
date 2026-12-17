@@ -1,4 +1,4 @@
-import { hiddenPreview, recapPreview, rulesFor } from "@shared/attention";
+import { hiddenPreview, includesApproval, recapPreview, rulesFor } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
 import { type AlertMembers, type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
 import { questionsIn } from "@shared/questions";
@@ -118,7 +118,7 @@ export function describeApproval(request: ApprovalRequest): { subtitle: string; 
  */
 export class Notifier {
   /** Each thread's notification, and the approval it asks about, if it's an approval's. */
-  private shown = new Map<string, { notification: ShownNotification; approvalId: string | null; members?: AlertMembers }>();
+  private shown = new Map<string, { notification: ShownNotification; hidden: boolean; approvalId: string | null; members?: AlertMembers }>();
   /** The approval being answered from its notification right now. */
   private answering: string | null = null;
 
@@ -128,7 +128,10 @@ export class Notifier {
   handle(event: BackendEvent): void {
     switch (event.type) {
       case "settings-changed":
-        if (!this.host.settings().alertNotify || !this.host.settings().alertPreview) this.clearAll();
+        if (!this.host.settings().alertNotify) this.clearAll();
+        else if (!this.host.settings().alertPreview) {
+          for (const [id, item] of this.shown) if (!item.hidden) this.clear(id);
+        }
         break;
       case "paired-clear":
         this.clear(event.threadId);
@@ -144,7 +147,7 @@ export class Notifier {
           threadId, title: hidden ? "Nimis" : machine, subtitle: hidden ? "" : "Paired thread", actions: ["Open"],
           body: hidden ? hiddenPreview : event.recap ? "Open Nimis to catch up." : status === "awaiting-approval" ? "Waiting for your input." : status === "error" ? "Thread failed." : "Ready for review.",
         }, { click: open, action: open, dismiss: () => this.dismiss(threadId, undefined, event.members) });
-        this.shown.set(threadId, { notification, approvalId: null, members: event.members });
+        this.shown.set(threadId, { notification, hidden, approvalId: null, members: event.members });
         break;
       }
       case "thread-attention":
@@ -152,7 +155,7 @@ export class Notifier {
         break;
       case "approval-resolved":
         for (const [id, item] of this.shown) {
-          if (item.members?.some(m => m.threadId === event.threadId && m.stamp === "approval:" + event.id)) this.clear(id);
+          if (includesApproval(item.members, event.threadId, event.id)) this.clear(id);
         }
         if (this.shown.get(event.threadId)?.approvalId !== event.id) break;
         this.clear(event.threadId);
@@ -231,7 +234,7 @@ export class Notifier {
       { threadId, title: hidden ? "Nimis" : recap ? "Nimis · Catch-up" : thread.title, subtitle, body, actions: actions.map((a) => a.label) },
       { dismiss: () => this.dismiss(threadId, approvalId ? "approval:" + approvalId : String(thread.attentionAt), members), click: open.run, action: (index) => actions[index]?.run() },
     );
-    this.shown.set(threadId, { notification, approvalId, members });
+    this.shown.set(threadId, { notification, hidden, approvalId, members });
   }
 
   private clear(threadId: string): void {
