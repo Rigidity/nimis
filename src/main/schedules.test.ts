@@ -188,6 +188,39 @@ describe("schedules", () => {
     reopened.backend.shutdown();
   });
 
+  it("does not transfer a pending retry to a different assistant", async () => {
+    const t = await owned();
+    const task = { ...t.task, when: { kind: "cron", cron: "@hourly" } } as const;
+    const s = t.backend.createSchedule(task);
+    t.store.updateThread(t.owner.id, { snoozedUntil: t.now() + 10 * HOUR });
+    t.setClock(s.nextRunAt! + MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.store.getSchedule(s.id)?.nextRunAt).toBe(t.now() + MINUTE);
+    const route = { ...t.route, assistantId: t.first.projectId, primaryId: t.first.id };
+    expect(t.backend.updateSchedule(s.id, { ...task, route }).nextRunAt).toBe(nextHour(t.now()));
+    t.advance(MINUTE);
+    await t.backend.runDueSchedules();
+    expect(t.runnersCreated()).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it("does not downgrade a missing home to legacy behavior on restart or edit", async () => {
+    const t = await owned();
+    const s = t.backend.createSchedule(t.task);
+    t.store["db"].prepare("UPDATE schedules SET assistant_home = NULL WHERE id = ?").run(s.id);
+    t.backend.shutdown();
+    t.advance(MINUTE);
+    const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: t.now } });
+    expect(reopened.store.getSchedule(s.id)).toMatchObject({ paused: true, nextRunAt: null });
+    await expect(reopened.backend.runScheduleNow(s.id)).rejects.toThrow(/checks/);
+    expect(() => reopened.backend.setSchedulePaused(s.id, false)).toThrow(/assistant/i);
+    expect(() => reopened.backend.updateSchedule(s.id, t.task)).toThrow(/owner binding/);
+    expect(() => reopened.backend.updateSchedule(s.id, { ...t.task, route: undefined })).toThrow(/ownership/);
+    expect(reopened.backend.scheduleTools.listFor(t.first.id, t.project.id)).toEqual([]);
+    expect(reopened.runnersCreated()).toBe(0);
+    reopened.backend.shutdown();
+  });
+
   it("never replays an uncertain recurring assistant delivery", async () => {
     const t = await owned();
     const s = t.backend.createSchedule({ ...t.task, when: { kind: "cron", cron: "@hourly" } });
@@ -221,6 +254,16 @@ describe("schedules", () => {
     }
     if (reason === "mode") t.store.updateThread(t.owner.id, { permissionMode: "auto" });
     if (reason === "grants") await t.backend.integrations.setAssistantIntegrationGrants(t.owner.projectId, t.owner.id, 0, [], async () => true);
+    if (["mode", "replaced", "grants"].includes(reason)) {
+      const live = t.store.getAssistantThread(t.owner.projectId)!;
+      const input = { ...t.task, permissionMode: live.permissionMode, route: { ...t.route, primaryId: live.id } };
+      expect(() => t.backend.updateSchedule(s.id, input)).toThrow(/access changed/);
+      expect(t.store.getSchedule(s.id)?.route).toEqual(s.route);
+      t.backend.setSchedulePaused(s.id, true);
+      expect(() => t.backend.setSchedulePaused(s.id, false)).toThrow();
+      // Independently exercise a due row with its original binding.
+      t.store.saveSchedule(s);
+    }
     if (reason === "private") t.store["db"].prepare("UPDATE threads SET privacy = 'private' WHERE id = ?").run(t.owner.id);
     t.advance(MINUTE);
     await t.backend.runDueSchedules();

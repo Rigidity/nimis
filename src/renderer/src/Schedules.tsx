@@ -105,6 +105,7 @@ export function SchedulesView({
           key={editing.id}
           initial={editing.initial}
           scheduleId={editing.id}
+          current={schedules?.find(s => s.id === editing.id)}
           projects={projects}
           threads={threads}
           providers={settings.providers}
@@ -258,6 +259,7 @@ function ScheduleCard({
 function ScheduleEditor({
   initial,
   scheduleId,
+  current,
   projects,
   threads,
   providers,
@@ -265,6 +267,7 @@ function ScheduleEditor({
 }: {
   initial: ScheduleDraft;
   scheduleId: string | null;
+  current?: Schedule;
   projects: Project[];
   threads: Thread[];
   providers: readonly ProviderId[];
@@ -279,7 +282,7 @@ function ScheduleEditor({
   // The threads it can write to: the project's open ones, and the one it writes to now, wherever that is.
   const targets = threads.filter(t => isOrdinary(t) && t.projectId === draft.projectId &&
     (route || draft.repeat === "idle" ? !t.assistant && t.settledAt === null : t.settledAt === null || t.id === initial.target));
-  const next = draftNextRun(draft);
+  const next = draftNextRun(draft, Date.now(), current);
   const input = draftInput(draft);
   const idle = draft.repeat === "idle";
   const target = targets.find(t => t.id === draft.target);

@@ -3,7 +3,7 @@ import { NO_PROJECT, needsAttention } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import { isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
 import { randomUUID } from "node:crypto";
-import { nextRun, nextRunOrError } from "@shared/schedule";
+import { nextRun, nextRunOrError, pendingCronCheck, sameScheduleTask } from "@shared/schedule";
 import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type Thread } from "@shared/types";
 import type { Store } from "./db";
 
@@ -241,6 +241,7 @@ export class Scheduler {
     const targetMode = target?.permissionMode ?? null;
     // Editing a prompt or resuming must not silently recapture wider authority.
     if (previous?.route) {
+      if (!previous.route.assistantId || !previous.route.primaryId) throw new Error("Incomplete owner binding. Create a new schedule.");
       if (previous.threadId === input.threadId && previous.route.targetMode !== targetMode) {
         throw new Error("Thread permissions changed. Restore the original mode or create a new schedule.");
       }
@@ -329,14 +330,8 @@ export class Scheduler {
     // Checked even while paused, so it can't be saved never to run; a paused schedule stays paused,
     // and its next run is worked out again when it's resumed.
     const next = this.nextFrom(checked, now);
-    // An active cron may already be waiting on readiness. Keep its next check across edits.
-    const keepCheck = current.route && current.when.kind === "cron" && checked.when.kind === "cron" &&
-      current.when.cron === checked.when.cron;
-    const nextRunAt = current.paused ? null : keepCheck ? current.nextRunAt : next;
-    const changedTask = current.when.kind === "idle" || current.threadId !== checked.threadId || current.projectId !== checked.projectId ||
-      current.prompt !== checked.prompt || current.briefing !== checked.briefing ||
-      current.route?.primaryId !== checked.route?.primaryId || current.route?.assistantId !== checked.route?.assistantId ||
-      current.route?.condition !== checked.route?.condition || current.route?.delivery !== checked.route?.delivery;
+    const nextRunAt = current.paused ? null : pendingCronCheck(current, checked) ?? next;
+    const changedTask = current.when.kind === "idle" || !sameScheduleTask(current, checked);
     const missed = !current.route && current.paused && current.when.kind === "cron" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, ...checked, nextRunAt,
       ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),

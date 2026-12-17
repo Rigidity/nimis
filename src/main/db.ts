@@ -1270,12 +1270,15 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" |
 };
 
 function toSchedule(r: Row): Schedule {
+  // A damaged binding must never turn into a legacy schedule with an unchecked Run now.
+  const routed = [r.assistant_home, r.assistant_primary, r.assistant_delivery, r.assistant_condition,
+    r.grant_revision, r.assistant_target_mode, r.assistant_check_at].some(value => value != null);
   return {
     id: r.id as string,
     projectId: r.project_id as string,
     name: r.name as string,
     prompt: r.prompt as string,
-    ...(r.assistant_home != null && { route: {
+    ...(routed && { route: {
       assistantId: r.assistant_home as string, primaryId: r.assistant_primary as string,
       delivery: r.assistant_delivery as "assistant" | "thread", condition: r.assistant_condition as "ready" | "attention",
       grantRevision: r.grant_revision as number, targetMode: r.assistant_target_mode as PermissionMode | null,
@@ -1287,7 +1290,7 @@ function toSchedule(r: Row): Schedule {
     permissionMode: r.permission_mode as PermissionMode,
     effort: r.effort as EffortLevel,
     paused: r.paused === 1,
-    nextRunAt: ((r.assistant_home != null ? r.assistant_check_at : r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
+    nextRunAt: ((routed ? r.assistant_check_at : r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
     lastRunAt: (r.last_run_at as number | null) ?? null,
     lastThreadId: (r.last_thread_id as string | null) ?? null,
     ...(r.creator != null && { creatorId: String(r.creator) }),

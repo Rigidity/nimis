@@ -29,6 +29,14 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
 });
 
 describe("schedule drafts", () => {
+  it("previews the pending retry only for the same cron task", () => {
+    const route = { assistantId: "home", primaryId: "primary", delivery: "assistant", condition: "ready", grantRevision: 0, targetMode: null } as const;
+    const current = { ...schedule({ kind: "cron", cron: "0 9 * * *" }), route, nextRunAt: now + 60_000 };
+    const d = draftFrom(current);
+    expect(draftNextRun({ ...d, name: "renamed" }, now, current)).toEqual({ at: current.nextRunAt });
+    expect(draftNextRun({ ...d, prompt: "new task" }, now, current)).toEqual({ at: now + 30 * 60_000 });
+  });
+
   it("keeps the exact owner and delivery settings, without resubmitting a grant revision", () => {
     const route = { assistantId: "home", primaryId: "primary", delivery: "thread", condition: "attention" } as const;
     const draft = draftFrom({ ...schedule({ kind: "idle" }, "worker"), route: { ...route, grantRevision: 4, targetMode: "default" } });

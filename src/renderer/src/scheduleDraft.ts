@@ -1,7 +1,7 @@
 import { NO_PROJECT } from "@shared/types";
 // The schedule editor's form, and turning it into a schedule and back. Kept free of React so it's testable.
 
-import { cronPreset, nextRunOrError, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
+import { cronPreset, nextRunOrError, pendingCronCheck, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
 import type { EffortLevel, PermissionMode, Schedule, ScheduleInput, ScheduleRoute, Settings, Workspace } from "@shared/types";
 
 export type Repeat = "idle" | "once" | RepeatPreset["kind"];
@@ -165,10 +165,13 @@ export function draftWhen(d: ScheduleDraft): ScheduleWhen | null {
 }
 
 /** When the form's schedule would next run, or why it can't: a time that's passed, or a cron expression that won't do. */
-export function draftNextRun(d: ScheduleDraft, now = Date.now()): { at: number } | { error: string } {
+export function draftNextRun(d: ScheduleDraft, now = Date.now(), current?: Schedule): { at: number } | { error: string } {
   if (d.route && (d.target === NEW_THREAD || d.briefing) && (d.route.condition === "attention" || d.route.delivery === "thread"))
     return { error: "Choose a thread or use assistant delivery without an attention condition." };
   if (d.repeat === "idle" && (d.briefing || d.target === NEW_THREAD)) return { error: "Turn off Briefing and choose an existing thread." };
+  const input = current && draftInput(d);
+  const pending = current && input && pendingCronCheck(current, input);
+  if (pending != null) return { at: pending };
   const when = draftWhen(d);
   return when ? nextRunOrError(when, now) : { error: "Pick a date and time." };
 }
