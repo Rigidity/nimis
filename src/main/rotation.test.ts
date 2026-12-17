@@ -1250,3 +1250,24 @@ it("does not retain note text after correction, expiry or forgetting and ignores
   expect(inspect()).toBeNull();
   t.backend.shutdown();
 });
+
+it.each(["unstamped", "stopped"])("does not attribute pending memory to an %s result", async mode => {
+  const t = await setup();
+  t.metric.tokens = 100;
+  const owner = t.store.getThread(t.id)!;
+  t.send("slow");
+  await waitFor(() => !!t.store.getThread(t.id)?.sessionId, "session");
+  const end = { kind: "turn-end" as const, ok: true, turns: 1, durationMs: 0, sessionCostUsd: null };
+  if (mode === "stopped") {
+    t.backend.sendUserMessage(t.id, "follow-up");
+    await t.backend.sendQueuedMessage(t.backend.getQueue(t.id).items[0].id, "steer");
+    const answers = t.backend.getEvents(t.id).flatMap(({ event }) => event.kind === "user" ? [event.uuid!] : []);
+    expect(answers).toHaveLength(2);
+    // Codex can close a held turn and an unconfirmed steer together on Stop.
+    const stop = vi.spyOn(FakeRunner.prototype, "interrupt").mockImplementationOnce(async () => t.record({ ...end, answers }));
+    try { await t.backend.interruptThread(t.id); } finally { stop.mockRestore(); }
+  } else t.record(end);
+  const seq = t.backend.getEvents(t.id).find(e => e.event.kind === "turn-end")!.seq;
+  expect(t.backend.inspectReplyMemory(owner.projectId, t.id, seq)).toBeNull();
+  await t.backend.shutdown();
+});

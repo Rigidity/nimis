@@ -4702,9 +4702,14 @@ export class Backend {
       const rest = (this.store.getValue<string[]>(GOAL_WORKER_NOTICE_KEY) ?? []).filter((id) => id !== threadId);
       this.store.setSetting(GOAL_WORKER_NOTICE_KEY, rest.length ? rest : null);
     }
+    const supplied: MemoryReceipt[] = [];
     if (own && record.kind === "turn-end" && record.ok) {
+      // Stop can close unconfirmed steers as answered even on a successful Codex result.
+      const stopped = this.pendingStops.has(threadId) || this.interrupted.has(threadId);
       for (const message of this.pending.get(threadId) ?? []) {
-        if (message.workNotice && record.answers?.includes(message.uuid)) this.store.acknowledgeWorkNotice(threadId, message.workNotice);
+        if (!record.answers?.includes(message.uuid)) continue;
+        if (message.workNotice) this.store.acknowledgeWorkNotice(threadId, message.workNotice);
+        if (!stopped && message.memory) supplied.push(message.memory);
       }
     }
     const continuity = this.continuityMessage.get(threadId);
@@ -4719,8 +4724,6 @@ export class Backend {
     const reportTurn = messages && messages.length === 1 ? messages[0].uuid : undefined;
     // Before the turn's end is reported, so a notification about it has its headline.
     const rewrite = own && record.kind === "turn-end" ? this.endTurnHeadline(threadId, record.ok) : null;
-    const answers = own && record.kind === "turn-end" && record.ok && record.answers;
-    const supplied = answers && this.pending.get(threadId)?.flatMap(m => m.memory && answers.includes(m.uuid) ? [m.memory] : []);
     if (record.kind === "turn-end") this.onTurnEnd(threadId, record, deferInterrupt);
     // After it, so the turn's usage isn't taken for overlapping the headline call (see usageInFlight).
     if (rewrite) void this.writeModelHeadline(threadId, rewrite.seq, rewrite.text);
@@ -4732,7 +4735,7 @@ export class Backend {
       if (directReportAt) record = { ...record, directReportAt };
     }
     const stored = this.appendEvent(threadId, this.withSavedImages(threadId, record));
-    if (stored && supplied && supplied.length) {
+    if (stored && supplied.length) {
       // A steered batch can answer several inputs. Keep one bounded set per turn.
       const first = supplied[0];
       if (supplied.length <= 8 && supplied.every(r => r.assistantId === first.assistantId)) {

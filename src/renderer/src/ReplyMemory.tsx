@@ -42,6 +42,6 @@ function Inspection({ assistantId, threadId, seq }: Props) {
         <p className="whitespace-pre-wrap">{text}</p>
       </div>
     ))}
-    <p className="text-xs text-muted-foreground">Only unchanged, accessible entries appear. Open Memory above the chat to edit, expire or forget notes.</p>
+    <p className="text-xs text-muted-foreground">Only unchanged, accessible entries appear. Reopen this view to check again.</p>
   </div>;
 }
