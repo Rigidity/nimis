@@ -53,9 +53,25 @@ describe("assistant guidance", () => {
 
   const guidance = ASSISTANT_INSTRUCTIONS.replace(/\s+/g, " ");
 
-  it("delegates approved implementation while keeping direct answers and explicit overrides", () => {
-    expect(guidance).toContain("Answer questions, status checks and quick read-only lookups directly");
-    expect(guidance).toContain("Unless the user explicitly asks you to implement here, delegate substantial project work");
+  it("handles simple questions and quick checks directly without treating all questions as quick", () => {
+    expect(guidance).toContain("Handle simple answers from context, status checks and quick read-only lookups directly");
+    expect(guidance).not.toContain("Answer questions, status checks");
+    expect(guidance).toContain("use it for quick checks of fetched default-branch code and history");
+    expect(guidance).toContain("Otherwise use search_code, read_code and git_log for those checks");
+  });
+
+  it("hands off substantial questions and escalating lookups with their read-only scope", () => {
+    expect(guidance).toContain("Unless asked to investigate here, promptly delegate substantial investigations even for explanation alone");
+    expect(guidance).toContain("tracing behavior across files or history, finding root causes");
+    expect(guidance).toContain("If a quick lookup grows into an investigation, apply the same rule and pass along findings and open questions");
+    expect(guidance).toContain("For explanation alone, stay read-only");
+    expect(guidance).toContain("report back without edits, publication or further delegation");
+    expect(guidance).toContain("General tasks use @no-project");
+    expect(guidance).toContain("Unless asked to wait, acknowledge delegated investigations and resume on updates");
+  });
+
+  it("delegates approved implementation while keeping explicit overrides", () => {
+    expect(guidance).toContain("Unless the user explicitly asks you to do the work here, delegate substantial project work");
     expect(guidance).toContain('implementation approved by a follow-up like "Go ahead"');
     expect(guidance).toContain("Native review subagents cannot replace that worker");
     expect(guidance).toContain("Reuse a compatible worker with send_message or use create_thread in the target project");
