@@ -4,6 +4,7 @@ import type { IncognitoApi, IncognitoInfo } from "@shared/incognito";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { isShownImageType, MAX_IMAGE_BYTES, type InlineUpload } from "@shared/types";
 import { Button } from "@/components/ui/button";
+import { blobBase64 } from "./attachmentFiles";
 import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
 
 type Message = { from: string; text: string; image?: InlineUpload };
@@ -28,34 +29,29 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
   }, [info, status]);
 
   async function paste(event: React.ClipboardEvent) {
-    const files = event.clipboardData.files;
-    if (!files.length) return;
-    event.preventDefault();
+    if (status !== "ready") return;
     const kept = image ? " The previous image is still attached." : "";
-    const file = files[0];
-    if (files.length !== 1 || !isShownImageType(file.type) || !file.size || file.size > MAX_IMAGE_BYTES) {
-      setError("Paste one PNG, JPEG, GIF or WebP image up to 3.75 MiB." + kept);
-      return;
-    }
-    setStatus("reading");
-    setError("");
-    // A clipboard MIME type alone doesn't guarantee a readable image. Reject
-    // broken pastes here so a validation failure can't end the next turn.
     try {
+      const files = event.clipboardData.files;
+      if (!files.length) return;
+      event.preventDefault();
+      const file = files[0];
+      if (files.length !== 1 || !isShownImageType(file.type) || !file.size || file.size > MAX_IMAGE_BYTES) {
+        setError("Paste one PNG, JPEG, GIF or WebP image up to 3.75 MiB." + kept);
+        return;
+      }
+      setStatus("reading");
+      setError("");
+      // Validate the image before submission so a bad paste can't end the session.
       (await createImageBitmap(file)).close();
+      const data = await blobBase64(file);
+      setImage({ kind: "upload", name: "", mediaType: file.type, data });
     } catch {
-      setError("Couldn’t decode the image." + kept);
+      event.preventDefault();
+      setError("Couldn’t read the image." + kept);
+    } finally {
       setStatus("ready");
-      return;
     }
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      if (typeof reader.result === "string") {
-        setImage({ kind: "upload", name: "", mediaType: file.type, data: reader.result.split(",")[1] });
-      } else setError("Couldn’t read the image." + kept);
-      setStatus("ready");
-    };
-    reader.readAsDataURL(file);
   }
 
   async function send() {
