@@ -1,3 +1,4 @@
+import type { LinkedAccount } from "@shared/assistantIntegrations";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -56,10 +57,11 @@ async function session<T>(
 /** Linked servers own their tool schemas, authorization and discovery. Never
  * compile a remote schema or put an account credential in a provider catalog. */
 export async function linkedRequest(
-  endpoint: string, token: string, service: string, accountId: string,
+  endpoint: string, token: string, service: LinkedAccount["service"], accountId: string,
   allowed: () => boolean, signal: AbortSignal,
   request?: { cursor?: string } | { tool: string; args: Record<string, unknown> },
 ): Promise<AgentToolResult> {
+  if (service !== "calendar" && service !== "custom") throw new Error("Unsupported connection.");
   return session(endpoint, token, allowed, signal, async (client, deadline) => {
     if (service === "calendar") {
       const identity = await client.request({ method: "tools/call", params: { name: "account_info", arguments: {} } }, CallToolResultSchema, { signal: deadline });

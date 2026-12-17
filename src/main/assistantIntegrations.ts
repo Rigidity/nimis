@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CalendarConnection } from "@shared/assistantIntegrations";
+import type { CalendarConnection, LinkedAccount } from "@shared/assistantIntegrations";
 import { isOrdinary } from "@shared/privacy";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -86,7 +86,7 @@ export class AssistantIntegrations {
       throw new Error("Use a server hostname and an account ID without credentials.");
     }
     const serverId = url.host;
-    const account = { service: tokenScoped ? "custom" : "calendar", accountId, serverId };
+    const account: Omit<LinkedAccount, "id"> = { service: tokenScoped ? "custom" : "calendar", accountId, serverId };
     const controller = new AbortController();
     const check = () => {
       const access = this.settingsAccess(home, primary);

@@ -1,6 +1,6 @@
 export interface LinkedAccount {
   id: string;
-  service: string;
+  service: "calendar" | "custom";
   accountId: string;
   serverId: string;
 }

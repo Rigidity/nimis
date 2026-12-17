@@ -125,7 +125,10 @@ it.each(["claude", "codex"] as const)("provides exact live destinations to direc
   const [first] = (await t.connect()).available;
   const [second] = (await t.service.connectCalendar(other.projectId, other.id, 0, crypto.randomUUID(),
     { ...input, accountId: "other", token: "fixture-other" }, t.approved)).available;
-  expect(t.get().revision).toBe(1);
+  expect(() => t.service.disconnectCalendar(other.projectId, other.id, 1, first.id)).toThrow();
+  const settings = [t.get(), t.service.settingsAccess(other.projectId, other.id)];
+  expect(settings).toEqual([{ revision: 1, available: [first] }, { revision: 1, available: [second] }]);
+  for (const token of [input.token, "fixture-other"]) expect(JSON.stringify(settings)).not.toContain(token);
   expect(t.approved).toHaveBeenCalledWith(t.home, t.id, endpoint, input.accountId, "calendar");
   t.backend.sendUserMessage(other.id, "Check a calendar");
   await waitFor(() => t.runners.length > 0 && t.statusOf(other.id) === "idle", "primary");
