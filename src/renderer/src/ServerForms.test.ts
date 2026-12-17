@@ -77,3 +77,12 @@ it("accepts an ordinary number without soliciting sign-in details", () => {
   } })!;
   expect(answers(form, { order: "123456" })).toEqual({ order: 123456 });
 });
+
+it("keeps contact fields separate from requests for an emailed code", () => {
+  const requestedSchema = { type: "object", properties: { email: { type: "string", format: "email" }, postalCode: { type: "string" } } };
+  const contact = parseForm({ ...request, message: "Enter email and postal code", requestedSchema })!;
+  const values = { email: "sample@example.org", postalCode: "12345" };
+  expect(answers(contact, values)).toEqual(values);
+  const login = parseForm({ ...request, message: "Enter the code sent by email", requestedSchema })!;
+  expect(answers(login, values)).toBeUndefined();
+});

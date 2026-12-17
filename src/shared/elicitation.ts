@@ -33,7 +33,7 @@ function unsafe(text: string) {
   return hasCredentialMarker(normalized) || hasCredentialMarker(compact) ||
     /passcode|passkey|onetime|twofactor|multifactor|authenticator|mnemonic|personalidentificationnumber|digitcode|authenticationapp/i.test(compact) ||
     /([th]?otp|mfa|2fa|access|backup|login|signin|auth|authentication|authorization|verification|security|recovery|rescue|validation|sms|challenge|confirmation|unlock)(code|key|phrase|words|pin)|seed(phrase|words)|walletseed|debitcard|creditcard|card(number|details)|payment(card|details)|bankaccount|socialsecurity/i.test(compact) ||
-    (/code/i.test(compact) && /sms|textmessage|email|sentto|sentby|signin|signingin|login|authenticat|verif|recovery/i.test(compact)) ||
+    (/code/i.test(compact.replace(/(?:postal|zip|country|area)code/gi, "")) && /sms|textmessage|email|sentto|sentby|signin|signingin|login|authenticat|verif|recovery/i.test(compact)) ||
     /\b(pin|[th]?otp|pwd|cvv2?|cvc2?|2fa|mfa|ssn)\b|[\u202a-\u202e\u2066-\u2069]/i.test(words);
 }
 
@@ -63,9 +63,12 @@ export function parseForm(p: Record<string, unknown>): Form | undefined {
     const { default: ignored, ...rest } = spec;
     fields.push({ ...rest, name, required: required.includes(name) });
   }
-  const labels = fields.flatMap(f => [f.name, f.title ?? "", f.description ?? "",
-    ...(choices(f) ?? []).flatMap(choice => [choice.label, choice.value])]);
-  if ([message, ...labels].some(unsafe) || unsafe([message, ...labels].join(" "))) return unavailable("Do not enter credentials here. Authenticate directly with the service, then retry.");
+  // Pair each field with its own context. Unrelated contact fields such as
+  // email and postalCode must not be mistaken for a sign-in code.
+  if (unsafe(message) || fields.some(f => {
+    const labels = [f.name, f.title ?? "", f.description ?? "", ...(choices(f) ?? []).flatMap(choice => [choice.label, choice.value])];
+    return labels.some(unsafe) || unsafe([message, ...labels].join(" "));
+  })) return unavailable("Do not enter credentials here. Authenticate directly with the service, then retry.");
   return { server, environment, fields, message };
 }
 
