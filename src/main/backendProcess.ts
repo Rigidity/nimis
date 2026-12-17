@@ -49,6 +49,7 @@ const main = new Rpc(toMain, {
   },
   windowState: (state: WindowState) => started().windowState(state),
   windowLoading: () => started().windowLoading(),
+  notificationDismissed: (id: string) => started().notificationDismissed(id),
   notificationClicked: (id: string) => started().notificationClicked(id),
   notificationAction: (id: string, index: number) => started().notificationAction(id, index),
   browserUpdated: (threadId: string, state: Parameters<BackendService["browserUpdated"]>[1]) => started().browserUpdated(threadId, state),

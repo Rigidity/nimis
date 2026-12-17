@@ -34,7 +34,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     res.end("<html>app</html>");
   });
   const calls = {
-    desktop: vi.fn(() => ({ state: { online: true, directory: { grant: "private" }, sharing: "view" } })),
+    desktop: vi.fn(() => ({ state: { online: true, localName: "desktop", checkRemovals: ["private"], lastUsed: { "private/history": "demo" }, directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, sharing: "control" }] } })),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
     listProjects: vi.fn(() => [{ id: "p1" }]),
@@ -121,8 +121,8 @@ describe("RemoteAccess", () => {
     await env.enable();
     const cookie = await paired(env);
     const run = (op: string) => call(env, "desktop", [{ op }], cookie);
-    expect(await (await run("state")).json()).toEqual({ state: { online: true } });
-    for (const op of ["sharing", "thread"]) expect((await run(op)).status).toBe(500);
+    expect(await (await run("state")).json()).toEqual({ state: { online: true, peers: [{ device: "demo" }] } });
+    for (const op of ["sharing", "thread", "invite", "approve", "pair", "revoke", "reconnect", "update"]) expect((await run(op)).status).toBe(500);
     expect(env.calls.desktop).toHaveBeenCalledTimes(1);
   });
 

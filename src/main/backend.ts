@@ -2638,6 +2638,8 @@ export class Backend {
     // A briefing's context lists other threads' issues and PRs, which aren't this thread's.
     else this.detectLinks(id, () => linksInPrompt(withoutBriefingContext(prompt)));
     if (input.fromUser && !fromThread) this.prInput(id, prompt, { direct: true });
+    if (input.fromUser || (fromThread && !recheckSchedule))
+      this.desktops.remember(this.withGitHubRepo(project).githubRepo);
     if (fork) this.appendEvent(id, { kind: "setup", stream: "info", text: fork.note });
 
     // Schedules can have the same owner. Only live dispatch identifies an assignment.
@@ -5943,6 +5945,7 @@ export class Backend {
     const approval = this.hasPendingApproval(id);
     this.update(id, { snoozedUntil: null, ...(!approval && (timeUp || finished) ? { attentionAt: thread.attentionAt ?? this.now() } : {}), updatedAt: thread.updatedAt });
     if (!writing && (approval || timeUp || finished)) {
+      this.desktops.renewAlert(id);
       const reason = approval ? "approval" : finished && thread.status === "error" ? "failed" : timeUp ? "snooze-ended" : "finished";
       this.emit({ type: "thread-attention", threadId: id, reason });
     }
@@ -8895,6 +8898,8 @@ export class Backend {
 
   /** The user has looked at the thread: what it last finished no longer needs them. */
   markThreadSeen(threadId: string): void {
+    const approval = this.pendingApprovals().find(a => a.threadId === threadId);
+    if (approval) this.desktops.dismiss(threadId, "approval:" + approval.id);
     const thread = this.store.getThread(threadId);
     if (thread?.attentionAt != null) this.update(threadId, { attentionAt: null, updatedAt: thread.updatedAt });
   }

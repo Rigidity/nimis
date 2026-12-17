@@ -12,11 +12,15 @@ import { isolatedTest } from "./testIsolation";
 import { Lan, lanPost, endpoint } from "./desktopLan";
 import { leastPermissive, permissionWithin, replyText, type PermissionMode } from "@shared/types";
 
-const address = z
-  .string()
-  .regex(/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/, "Use the HTTPS Tailscale Serve origin without a trailing slash.");
+import { hostname } from "node:os";
+import { checkMember, digest, parseGroup, removalProof, member, members, mergeGroup, newKeys, open, seal, serveOrigin as address,
+  sharedSecret, signedChange, type Group, type Keys, type Member } from "./deviceGroup";
+
 const uuid = z.string().uuid();
 const invitation = z.strictObject({
+  group: z.string().length(64),
+  signing: z.string(),
+  exchange: z.string(),
   local: address.or(z.literal("")),
   remote: address.or(z.literal("")),
   address: z.string().optional(),
@@ -43,11 +47,13 @@ type Job = DesktopJob & {
   device: string;
   key: string;
   prompt: string;
+  repo?: string;
   queue: Command[];
   reported?: string;
   failures?: string[];
   stops?: boolean;
   humanStop?: boolean;
+  uncertain?: string;
   workerInstruction?: number;
 };
 type Receipt = {
@@ -63,7 +69,36 @@ type Receipt = {
   seen: Record<string, string>;
 };
 type Pair = { sharing?: ThreadAccess; cert: string; url: string; device: string; secret: string };
+type Peer = Pair & {
+  name?: string;
+  manual?: string;
+  projects: DesktopState["projects"];
+  host?: PairedThreads;
+  peerSharing?: ThreadAccess;
+  directory?: DesktopDirectory;
+  alerts: Map<string, string>;
+  features: string[];
+  online: boolean;
+  path?: string;
+  error?: string;
+  polling?: boolean;
+  timer?: NodeJS.Timeout;
+  boot?: string;
+  attempted: Set<string>;
+};
 type Journal = {
+  keys?: Keys;
+  group?: Group;
+  migration?: Pair;
+  migrated?: boolean;
+  checkRemovals?: string[];
+  enrollment?: { invite: Invitation; me: Member };
+  contacts?: Record<string, { route?: number; manual?: string; projects: DesktopState["projects"] }>;
+  dismissed?: Record<string, string>;
+  wakes?: Record<string, string>;
+  pendingDismissals?: Record<string, Record<string, string>>;
+  upgradeProfile?: Member;
+  lastUsed?: Record<string, string>;
   rolling?: DesktopState["rolling"];
   launchId?: string;
   launchedFrom?: string;
@@ -82,6 +117,7 @@ type Journal = {
   failed?: string;
 };
 const key = "pairedDesktops.v1";
+const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 const capabilities = ["work/1", "decisions/1", "management/1", "threads/1"];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
@@ -131,18 +167,12 @@ function pairingFailure(error: unknown) {
 
 export class Desktops {
   private data: Journal;
-  private sharing?: PairedThreads;
-  private peerSharing?: ThreadAccess;
-  private directory?: DesktopDirectory;
-  private alerts = new Map<string, string>();
+  private peers = new Map<string, Peer>();
   private invite?: Invitation;
+  private pending?: Member;
   private connecting?: Invitation;
-  private online = false;
-  private error?: string;
-  private features: string[] = [];
-  private polling = false;
+  private joining?: Member;
   private stopped = false;
-  private timer?: NodeJS.Timeout;
   private boot = randomUUID();
   readonly lan: Lan;
   private path?: string;
@@ -156,11 +186,23 @@ export class Desktops {
     private emit?: (event: BackendEvent) => void,
   ) {
     this.data = store.getValue<Journal>(key) ?? { id: randomUUID(), jobs: [], projects: [], receipts: {} };
-    const access = this.data.pair?.sharing;
-    if (access === "control" || access === "view") this.sharing = new PairedThreads(backend, store, access === "control");
     this.lan = new Lan(store, this.data.id, (...args) => this.receive(...args), loopback);
+    if (this.data.enrollment) {
+      this.connecting = this.data.enrollment.invite;
+      this.joining = this.data.enrollment.me;
+      this.expire();
+    }
     if (this.data.lan) void this.lan.start(!!this.data.discovery);
-    if (this.data.pair) this.schedule(1000);
+    if (this.data.group) this.install(this.data.group);
+    else if (this.data.pair) this.attach(this.data.pair, this.data.manual, this.data.projects);
+  }
+  private attach(pair: Pair & { name?: string }, manual?: string, projects: DesktopState["projects"] = []) {
+    const p: Peer = { ...pair, manual, projects, online: false, alerts: new Map(), features: [], attempted: new Set() };
+    if (pair.sharing === "control" || pair.sharing === "view")
+      p.host = new PairedThreads(this.backend, this.store, pair.sharing === "control");
+    this.peers.set(pair.device, p);
+    this.schedule(p);
+    return p;
   }
   private save() {
     this.store.setSetting(key, this.data);
@@ -171,112 +213,219 @@ export class Desktops {
   private enabled() {
     return !this.stopped && (this.data.lan || this.tail());
   }
-  private check(pair = this.data.pair): Pair {
-    requireThat(this.enabled() && pair && this.data.pair === pair, "Enable Remote access and pair the desktops first.");
-    return pair;
+  private check(p?: Peer): Peer {
+    requireThat(this.enabled() && p && this.peers.get(p.device) === p, "Access changed. Enable Remote access and pair the desktops first.");
+    return p;
   }
   shutdown() {
     this.lan.stop();
     this.stopped = true;
-    clearTimeout(this.timer);
+    for (const p of this.peers.values()) clearTimeout(p.timer);
   }
-  private schedule(delay = 0) {
-    clearTimeout(this.timer);
-    if (!isolatedTest() && !this.stopped && this.data.pair) this.timer = setTimeout(() => void this.poll(), delay).unref();
+  private schedule(p: Peer, delay = 0) {
+    clearTimeout(p.timer);
+    if (!isolatedTest() && !this.stopped && this.peers.get(p.device) === p)
+      p.timer = setTimeout(() => void this.pollPeer(p), delay).unref();
   }
-  private bind(url: string, device: string, secret: string, cert: string, manual?: string) {
-    requireThat(this.enabled() && !this.data.pair && device !== this.data.id);
-    this.data.pair = { url, device, secret, cert };
-    this.data.manual = manual;
-    this.data.projects = [];
-    this.invite = undefined;
-    this.save();
-    this.schedule();
+  private browsed = 0;
+  private refreshBrowse() {
+    if (Date.now() - this.browsed < 30000) return;
+    this.browsed = Date.now();
+    this.lan.refreshDiscovery();
   }
-  private revoke() {
-    const p = this.data.pair;
-    if (p)
-      for (const j of this.data.jobs)
-        if (j.device === p.device && !j.closed) {
-          j.closed = true;
-          j.status = "revoked";
-          j.queue = [];
-          j.error = "Trust revoked. Check running work on its desktop.";
+  private keys() {
+    if (!this.data.keys) {
+      this.data.keys = newKeys();
+      this.save();
+    }
+    return this.data.keys;
+  }
+  private async profile(url: string, manual?: string): Promise<Member> {
+    const { cert } = await this.lan.credentials();
+    const { signing, exchange } = this.keys();
+    return member.parse({ id: this.data.id, name: hostname().replace(/\.local$/, "").slice(0, 128),
+      signing: signing.public, exchange: exchange.public, cert, url, address: manual });
+  }
+  private contact(p: Peer) {
+    return (this.data.contacts ??= {})[p.device] ??= { manual: p.manual, projects: p.projects };
+  }
+  private detach(p: Peer) {
+    clearTimeout(p.timer);
+    this.peers.delete(p.device);
+    this.setDirectory(p, undefined);
+    if (this.data.contacts) delete this.data.contacts[p.device];
+    for (const [repo, device] of Object.entries(this.data.lastUsed ?? {}))
+      if (device === p.device) delete this.data.lastUsed![repo];
+    if (this.data.pendingDismissals) delete this.data.pendingDismissals[p.device];
+    if (this.data.migration?.device === p.device) delete this.data.migration;
+    for (const j of this.data.jobs)
+      if (j.device === p.device && !j.closed) {
+        j.closed = true;
+        j.status = "revoked";
+        j.queue = [];
+        j.error = "Trust revoked. Check running work on its desktop.";
+      }
+    if (this.data.rolling?.device === p.device) delete this.data.rolling;
+  }
+  private install(log: Group) {
+    const { live, known, routes } = members(log);
+    const me = live.get(this.data.id);
+    if (me) {
+      requireThat(me.signing === this.keys().signing.public && me.exchange === this.keys().exchange.public);
+      // Compute every secret before committing a new graph.
+      const links = [...live.values()].filter(m => m !== me && (!this.peers.has(m.id) || this.data.pair?.device === m.id)).map(m =>
+        ({ ...m, device: m.id, secret: sharedSecret(this.keys(), log.id, me.id, m), sharing: "control" as const }));
+      delete this.data.enrollment;
+      delete this.data.checkRemovals;
+      this.data.group = log;
+      for (const p of this.peers.values()) if (!live.has(p.device)) this.detach(p);
+      for (const link of links) {
+        const legacy = this.peers.get(link.device);
+        if (legacy) {
+          for (const j of this.data.jobs)
+            if (!j.closed && j.device === link.device) j.repo ??= legacy.projects.find(t => t.id === j.project)?.githubRepo?.toLowerCase();
+          this.setDirectory(legacy, undefined);
+          clearTimeout(legacy.timer);
+          this.data.migrated = true;
+          this.data.migration = this.data.pair;
+          delete this.data.pair;
+          this.data.projects = [];
+          delete this.data.manual;
         }
-    this.data.rolling = undefined;
-    this.sharing = undefined;
-    this.peerSharing = undefined;
-    this.setDirectory(undefined);
-    this.data.pair = undefined;
-    this.data.projects = [];
-    this.online = false;
-    this.features = [];
-    this.error = undefined;
-    this.invite = this.connecting = undefined;
+        const saved = this.data.contacts?.[link.device];
+        const p = this.attach(link, saved ? saved.manual : legacy?.manual ?? link.address, saved?.projects ?? legacy?.projects);
+        this.contact(p);
+      }
+      for (const p of this.peers.values()) {
+        const route = routes.get(p.device) ?? 0;
+        const contact = this.contact(p);
+        if (route > (contact.route ?? 0)) {
+          const profile = live.get(p.device)!;
+          contact.route = route;
+          p.url = profile.url;
+          contact.manual = p.manual = profile.address;
+        }
+      }
+    } else {
+      // Once removed, this Mac cannot prove when it made a disconnected
+      // decision. Keep a local reminder across identity rotation and restart.
+      this.data.checkRemovals = log.changes.flatMap(({ author, action }) => {
+        if (author !== this.data.id || !("remove" in action)) return [];
+        return [desktopName({ name: known.get(action.remove)?.name, device: action.remove })];
+      });
+      for (const p of this.peers.values()) this.detach(p);
+      this.freshIdentity(true);
+      this.invite = this.pending = undefined;
+    }
     this.save();
-    clearTimeout(this.timer);
   }
-  private trustId() {
-    const secret = this.data.pair?.secret ?? this.invite?.secret;
-    return secret ? token(secret, "trust-state", this.data.id) : undefined;
+  private trustId(p: Peer) {
+    return token(p.secret, "trust-state", this.data.id);
+  }
+  private byTrust(id?: string) {
+    return [...this.peers.values()].find(p => this.trustId(p) === id);
+  }
+  private freshIdentity(resetListener = false) {
+    requireThat(!this.peers.size);
+    delete this.data.group;
+    delete this.data.keys;
+    delete this.data.upgradeProfile;
+    delete this.data.migrated;
+    delete this.data.migration;
+    delete this.data.enrollment;
+    this.data.id = randomUUID();
+    if (resetListener) this.lan.resetIdentity(this.data.id);
+    else this.lan.rename(this.data.id);
+    this.joining = this.connecting = undefined;
+    this.save();
   }
   private expire() {
-    if (this.invite && this.invite.expires <= Date.now()) this.invite = undefined;
+    if (this.invite && this.invite.expires <= Date.now()) this.invite = this.pending = undefined;
+    if (this.connecting && this.connecting.expires <= Date.now()) this.freshIdentity();
   }
-  private setDirectory(next: DesktopDirectory | undefined) {
-    this.directory = next;
+  private invitationId() {
+    const i = this.invite ?? this.connecting;
+    return i && token(i.secret, "invitation", this.data.id);
+  }
+  private setDirectory(p: Peer, next: DesktopDirectory | undefined) {
+    p.directory = next;
     const alerts = new Map<string, string>();
-    const machine = desktopName(this.data.pair ?? {});
     for (const t of next?.threads ?? []) {
       if (!needsAttention(t)) continue;
-      const id = "paired/" + this.trustId() + "/" + t.id;
-      const stamp = t.status === "awaiting-approval"
+      const id = "paired/" + this.trustId(p) + "/" + t.id;
+      const base = t.status === "awaiting-approval"
         ? "approval:" + next!.approvals.find(a => a.threadId === t.id)?.id : String(t.attentionAt);
+      const stamp = alertStamp(base, next!.wakes?.[t.id]);
+      if (next!.dismissed?.[t.id] === stamp) continue;
       alerts.set(id, stamp);
-      if (stamp !== this.alerts.get(id)) this.emit?.({
-        type: "paired-attention", threadId: id, machine,
-        status: t.status,
+      if (stamp !== p.alerts.get(id)) this.emit?.({
+        type: "paired-attention", threadId: id, machine: desktopName(p), status: t.status,
       });
     }
-    for (const threadId of this.alerts.keys())
+    for (const threadId of p.alerts.keys())
       if (!alerts.has(threadId)) this.emit?.({ type: "paired-clear", threadId });
-    this.alerts = alerts;
+    p.alerts = alerts;
+  }
+  // Waking a snoozed thread can repeat the exact same pending approval.
+  // A dismissal queued before the wake must not silence the new reminder.
+  renewAlert(id: string) {
+    if (!this.data.group && !this.data.dismissed?.[id]) return;
+    (this.data.wakes ??= {})[id] = randomUUID();
+    if (this.data.dismissed) delete this.data.dismissed[id];
+    this.save();
+  }
+  alertWake(id: string) {
+    return this.data.group ? this.data.wakes?.[id] : undefined;
+  }
+  dismiss(id: string, value: string, remote = false) {
+    const t = this.backend.getThread(id);
+    if (!t || !needsAttention(t)) return;
+    const current = t.status === "awaiting-approval"
+      ? "approval:" + this.backend.pendingApprovals().find(a => a.threadId === id)?.id : String(t.attentionAt);
+    const stamp = alertStamp(current, this.data.wakes?.[id]);
+    if (value !== (remote ? stamp : current) || this.data.dismissed?.[id] === stamp) return;
+    (this.data.dismissed ??= {})[id] = stamp;
+    this.save();
+    this.emit?.({ type: "paired-clear", threadId: id });
+  }
+  dismissRemote(id: string) {
+    const [, trust, thread] = id.split("/");
+    const p = this.byTrust(trust);
+    const stamp = p?.alerts.get(id);
+    if (p && stamp && this.data.group) {
+      const pending = (this.data.pendingDismissals ??= {})[p.device] ??= {};
+      pending[thread] = stamp;
+      this.save();
+      this.schedule(p);
+    }
   }
   state(owner?: string): DesktopState {
     this.expire();
-    const pair = this.data.pair;
+    const lan = { enabled: !!this.data.lan, discovery: !!this.data.discovery, ...this.lan.state() };
+    const jobs = this.data.jobs
+      .filter(j => !owner || j.owner === owner)
+      .map(({ id, owner, project, reason, status, thread, result, error, queue, device, title, closed, activity }) => ({
+        device, title, closed, id, owner, project, reason, status, thread, result, error, pending: queue[0]?.action, activity,
+      }));
+    const peers = [...this.peers.values()].map((p): DesktopState => {
+      const online = !!this.enabled() && p.online;
+      return {
+        ...(!owner && { sharing: p.sharing ?? "legacy", peerSharing: p.peerSharing,
+          directory: online ? p.directory : undefined, path: p.path, trustId: this.trustId(p) }),
+        id: this.data.id, device: p.device, name: p.name, url: p.url || p.device, online, features: p.features,
+        projects: p.projects, error: p.error, jobs: jobs.filter(j => j.device === p.device),
+        rolling: this.data.rolling, group: !!this.data.group, lan: { ...lan, manual: p.manual },
+      };
+    });
     return {
-      // Never put the human directory, grant or sharing settings in desktop_work.
-      ...(!owner && pair && { sharing: pair.sharing ?? "legacy", peerSharing: this.peerSharing, directory: this.directory }),
-      lan: { enabled: !!this.data.lan, discovery: !!this.data.discovery, ...this.lan.state(), manual: this.data.manual },
-      rolling: this.data.rolling,
-      inviteExpires: this.invite?.expires,
-      trustId: this.trustId(),
-      path: this.path,
-      id: this.data.id,
-      url: pair?.url || pair?.device,
-      device: pair?.device,
-      online: !!this.enabled() && this.online,
-      error: this.error,
-      features: this.features,
-      projects: this.data.projects,
-      jobs: this.data.jobs
-        .filter((j) => !owner || j.owner === owner)
-        .map(({ id, owner, project, reason, status, thread, result, error, queue, device, title, closed, activity }) => ({
-          device,
-          title,
-          closed,
-          id,
-          owner,
-          project,
-          reason,
-          status,
-          thread,
-          result,
-          error,
-          pending: queue[0]?.action,
-          activity,
-        })),
+      ...(peers[0] ?? { id: this.data.id, lan, online: false, projects: [], features: [] }), jobs, peers,
+      group: !!this.data.group, rolling: this.data.rolling, lastUsed: this.data.lastUsed,
+      ...(!owner && {
+        localName: hostname(), migrated: this.data.migrated, checkRemovals: this.data.checkRemovals,
+        inviteExpires: (this.invite ?? this.connecting)?.expires, inviteId: this.invitationId(),
+        trustId: peers[0]?.trustId ?? this.invitationId(), joining: this.joining && digest([this.connecting!.secret, this.joining]),
+        pending: this.pending && { name: this.pending.name, fingerprint: digest([this.invite!.secret, this.pending]) },
+      }),
     };
   }
   private async route(
@@ -288,6 +437,8 @@ export class Desktops {
     bearer: string,
     body: unknown,
     validate = () => {},
+    target?: { path?: string },
+    retryable = true,
   ) {
     const lanPairing = !url && (channel === "pair" || channel === "verify");
     let lastFailure: string | undefined;
@@ -301,16 +452,11 @@ export class Desktops {
         } catch (e) {
           if (lanPairing) lastFailure = pairingFailure(e);
           // Never replay a decision or launch with an uncertain outcome.
-          if (
-            !(e instanceof Error && e.name === "BeforeDelivery") &&
-            ["human", "management"].includes(channel) &&
-            !["view", "health"].includes((body as any).op) &&
-            (body as any).action !== "health"
-          )
-            throw e;
+          if (!retryable && !(e instanceof Error && e.name === "BeforeDelivery")) throw e;
           continue;
         }
-        this.path = "LAN · " + host;
+        if (target) target.path = "LAN · " + host;
+        else this.path = "LAN · " + host;
         if (response.error) throw new Error(response.error);
         return response.value;
       }
@@ -324,13 +470,25 @@ export class Desktops {
     }
     requireThat(url && this.tail(), "Offline. Check LAN addresses or Tailscale Serve.");
     const result = await this.transport(url, channel, bearer, body);
-    this.path = "Tailscale";
+    if (target) target.path = "Tailscale";
+    else this.path = "Tailscale";
     return result;
   }
-  private async send(channel: string, body: unknown) {
-    const p = this.check();
-    const result = await this.route(p.url, p.device, p.cert, this.data.manual, channel, token(p.secret, channel, p.device), body, () => {
-      if (channel !== "revoke") this.check(p);
+  private async send(p: Peer, channel: string, body: unknown, removal = false) {
+    const group = this.data.group;
+    const nonce = randomUUID();
+    const context = channel + "/" + p.device;
+    const request = body as { op?: string; action?: string; request?: { kind?: string } };
+    const retryable = channel === "hello" || channel === "sync" ||
+      (channel === "management" && request.action === "health") ||
+      (channel === "human" && (request.op === "view" || request.op === "directory" ||
+        (request.op === "thread" && ["read", "changes", "diff"].includes(request.request?.kind ?? ""))));
+    const wire = group ? {
+      from: this.data.id, exchange: this.keys().exchange.public,
+      box: seal(p.secret, context, { nonce, boot: p.boot, body }),
+    } : body;
+    const result = await this.route(p.url, p.device, p.cert, p.manual, channel, token(p.secret, channel, p.device), wire, () => {
+      if (channel !== "revoke" && !removal) this.check(p);
       const humanStop = channel === "human" && (body as { op: string }).op === "stopAssignment";
       if (channel === "work" || humanStop) {
         const c = humanStop ? (body as { command: Command }).command : (body as Command);
@@ -344,99 +502,176 @@ export class Desktops {
           );
         }
       }
-    }).catch((error) => {
+    }, p, retryable).catch((error) => {
       // A revoke can be lost while offline. A definitive rejection retires
       // cached previews as well as the full view, even between polls.
-      if (this.data.pair === p && /revoked|Unauthorized|sharing is disabled/.test(message(error))) {
-        this.peerSharing = "off";
-        this.setDirectory(undefined);
+      if (this.peers.get(p.device) === p && /revoked|Unauthorized|sharing is disabled/.test(message(error))) {
+        p.peerSharing = "off";
+        this.setDirectory(p, undefined);
       }
       throw error;
     });
     this.check(p);
-    return result;
+    if (!group) return result;
+    const response = open(p.secret, context + "/" + nonce, result);
+    if (response.error) throw new Error(response.error);
+    if (channel === "management" && (body as { action: string }).action === "health")
+      p.boot = uuid.parse(response.value.update.boot);
+    return response.value;
   }
   async ui(a: DesktopAction): Promise<DesktopResponse> {
     switch (a.op) {
       case "lan": {
-        const manual = !a.enabled || a.manual === undefined ? this.data.manual : a.manual ? endpoint(a.manual) : undefined;
+        const manual = a.enabled && a.manual ? endpoint(a.manual) : undefined;
         this.data.lan = a.enabled === true;
         this.data.discovery = this.data.lan && a.discovery === true;
-        this.data.manual = manual;
+        if (this.data.pair && a.manual !== undefined && a.enabled) {
+          this.data.manual = manual;
+          this.peers.get(this.data.pair.device)!.manual = manual;
+        }
         this.save();
         if (this.data.lan) await this.lan.start(this.data.discovery);
         else this.lan.stop();
-        this.schedule();
+        for (const p of this.peers.values()) this.schedule(p);
+        return {};
+      }
+      case "reconnect": {
+        const p = this.byTrust(a.trustId);
+        requireThat(p, "Device changed.");
+        if (a.manual !== undefined) {
+          p.manual = a.manual ? endpoint(a.manual) : undefined;
+          if (this.data.group) this.contact(p).manual = p.manual;
+          else this.data.manual = p.manual;
+          this.save();
+        }
+        this.refreshBrowse();
+        await this.pollPeer(p);
         return {};
       }
       case "sharing": {
-        const pair = this.data.pair;
-        requireThat(pair && a.trustId === this.trustId(), "Pairing changed. Refresh first.");
+        const p = this.byTrust(a.trustId);
+        requireThat(p && this.data.pair && !this.data.group, "Linked Macs have full access.");
         const access = z.enum(["off", "view", "control", "legacy"]).parse(a.access);
-        pair.sharing = access;
-        this.sharing = access === "view" || access === "control"
-          ? new PairedThreads(this.backend, this.store, access === "control") : undefined;
+        this.data.pair.sharing = p.sharing = access;
+        p.host = access === "view" || access === "control" ? new PairedThreads(this.backend, this.store, access === "control") : undefined;
         this.save();
         return {};
       }
       case "thread": {
-        const p = this.check();
-        requireThat(p.device === a.device && a.trustId === this.trustId(), "Pairing changed. Reopen the paired thread.");
-        requireThat(this.online && this.features.includes("threads/1") && this.directory?.grant === a.grant,
+        const p = this.check(this.peers.get(a.device));
+        requireThat(a.trustId === this.trustId(p), "Pairing changed. Reopen the paired thread.");
+        requireThat(p.online && p.features.includes("threads/1") && p.directory?.grant === a.grant,
           "Offline or access changed. Reopen the paired thread.");
-        const result = await this.send("human", a);
-        requireThat(this.directory?.grant === a.grant, "Access changed. Check the owning Mac.");
+        const result = await this.send(p, "human", a);
+        requireThat(p.directory?.grant === a.grant, "Access changed. Check the owning Mac.");
+        if (a.request.kind === "create" && result.created) {
+          const project = a.request.id;
+          this.remember(p.projects.find(t => t.id === project)?.githubRepo, p.device);
+        }
         return result;
       }
       case "state":
         return { state: this.state() };
       case "invite": {
+        this.expire();
         if (!a.local && !a.remote)
           requireThat(this.data.lan && a.address, "Enable LAN and choose a private IPv4 address. Check Wi-Fi and the LAN listener.");
-        requireThat(
-          this.enabled() &&
-            !this.data.pair &&
-            !this.connecting &&
-            ((a.local !== a.remote && a.local && a.remote && this.tail()) || (!a.local && !a.remote && this.data.lan && a.address)),
-          "Enable Remote access and enter two different Serve URLs.",
-        );
-        const { cert } = await this.lan.credentials();
+        requireThat(this.enabled() && !this.data.pair && !this.connecting &&
+          ((a.local !== a.remote && a.local && a.remote && this.tail()) || (!a.local && !a.remote && this.data.lan && a.address)),
+          "Update both Macs first or check the two Serve URLs.");
+        const me = await this.profile(a.local, a.address ? endpoint(a.address) : undefined);
+        requireThat(!this.connecting && me.id === this.data.id);
         this.invite = invitation.parse({
-          cert,
-          address: a.address ? endpoint(a.address) : undefined,
-          local: a.local,
-          remote: a.remote,
-          id: this.data.id,
-          secret: randomBytes(32).toString("base64url"),
-          expires: Date.now() + 600000,
+          group: this.data.group?.id ?? randomBytes(32).toString("hex"), signing: me.signing, exchange: me.exchange,
+          cert: me.cert, address: me.address, local: a.local, remote: a.remote, id: me.id,
+          secret: randomBytes(32).toString("base64url"), expires: Date.now() + 600000,
         });
-        return { trustId: this.trustId(), invite: Buffer.from(JSON.stringify(this.invite)).toString("base64url") };
+        this.pending = undefined;
+        return { trustId: this.invitationId(), invite: Buffer.from(JSON.stringify(this.invite)).toString("base64url") };
       }
       case "pair": {
         this.expire();
-        requireThat(this.enabled() && !this.data.pair && !this.connecting && !this.invite);
+        requireThat(this.enabled() && !this.peers.size && !this.connecting && !this.invite);
         const i = invitation.parse(JSON.parse(Buffer.from(a.invite.trim(), "base64url").toString()));
         requireThat(i.expires > Date.now() && i.id !== this.data.id, "Invitation expired or belongs to this desktop.");
+        // Two isolated Macs may have removed each other. Keep serving the
+        // old tombstones until the user explicitly enters a new code.
+        if (this.data.group) this.freshIdentity();
         this.connecting = i;
         try {
-          const { cert } = await this.lan.credentials();
-          const response = await this.route(i.local, i.id, i.cert, i.address, "pair", token(i.secret, "pair", i.id), {
-            id: this.data.id,
-            cert,
-            address: a.address ? endpoint(a.address) : undefined,
-          });
-          requireThat(this.connecting === i && response.proof === token(i.secret, "accepted", this.data.id));
-          this.bind(i.local, i.id, z.string().length(43).parse(response.secret), i.cert, i.address);
-        } finally {
-          this.connecting = undefined;
+          const me = await this.profile(i.remote, a.address ? endpoint(a.address) : undefined);
+          requireThat(this.connecting === i);
+          this.joining = me;
+          this.data.enrollment = { invite: i, me };
+          this.save();
+          const proof = await this.route(i.local, i.id, i.cert, i.address, "pair", token(i.secret, "pair", i.id), me);
+          requireThat(proof === token(i.secret, "pending", digest(me)));
+        } catch (error) {
+          if (this.connecting === i) {
+            this.joining = this.connecting = undefined;
+            delete this.data.enrollment;
+            this.save();
+          }
+          throw error;
         }
         return {};
       }
+      case "approve": {
+        this.expire();
+        const i = this.invite, candidate = this.pending;
+        requireThat(i && candidate && digest([i.secret, candidate]) === a.fingerprint, "Request changed or expired.");
+        await this.verifyCandidate(i, candidate);
+        const me = await this.profile(i.local, i.address);
+        requireThat(this.invite === i && this.pending === candidate && i.expires > Date.now() && this.enabled());
+        const log = this.data.group ?? { id: i.group, roots: [me], changes: [] };
+        const { live, routes } = members(log);
+        const previous = live.get(me.id)!;
+        const changes = [...log.changes];
+        // Only the device itself publishes a new contact. A later invitation
+        // can establish Serve for a Mac originally linked on LAN alone.
+        const url = me.url || previous.url;
+        const address = me.address ?? previous.address;
+        if (url !== previous.url || address !== previous.address)
+          changes.push(signedChange(this.keys(), log, me.id, { route: (routes.get(me.id) ?? 0) + 1, url, address }));
+        changes.push(signedChange(this.keys(), log, me.id, { add: candidate }));
+        this.install({ ...log, changes });
+        this.invite = this.pending = undefined;
+        const p = this.peers.get(candidate.id)!;
+        p.path = this.path;
+        // The enrollment decision is durable before sending it. If the
+        // callback fails, authenticated hello will finish the same enrollment.
+        await this.route(candidate.url, candidate.id, candidate.cert, candidate.address, "verify",
+          token(i.secret, "verify", candidate.id), { group: this.data.group, proof: token(i.secret, "admit", digest(this.data.group)) }, () => this.check(p), p)
+          .catch(() => { p.error = "Waiting for the new Mac to reconnect."; });
+        return {};
+      }
       case "revoke": {
-        requireThat(a.trustId && a.trustId === this.trustId(), "Trust changed. Refresh before removing it.");
-        const p = this.data.pair;
-        if (p) void this.send("revoke", {}).catch(() => {});
-        this.revoke();
+        requireThat(a.trustId, "Trust changed. Refresh before removing it.");
+        if (this.invitationId() === a.trustId) {
+          if (this.connecting) this.freshIdentity();
+          this.invite = this.pending = undefined;
+          return {};
+        }
+        const p = this.byTrust(a.trustId);
+        requireThat(p, "Trust changed. Refresh before removing it.");
+        if (this.data.group) {
+          this.invite = this.pending = undefined;
+          const log = this.data.group;
+          // Retain witnessed introductions even if an intermediary has
+          // since been removed. Its own children may still be members.
+          const retained = log.changes.flatMap(({ author, action }) =>
+            author === p.device && "add" in action ? [action.add.id] : []);
+          const change = signedChange(this.keys(), log, this.data.id, { remove: p.device, retained });
+          this.install({ ...log, changes: [...log.changes, change] });
+          void this.send(p, "hello", { group: this.data.group }, true).catch(() => {});
+          for (const other of this.peers.values()) this.schedule(other);
+        } else {
+          void this.send(p, "revoke", {}).catch(() => {});
+          this.detach(p);
+          delete this.data.pair;
+          this.data.projects = [];
+          this.freshIdentity();
+        }
         return {};
       }
       case "cancel": {
@@ -450,73 +685,202 @@ export class Desktops {
         this.data.rolling = undefined;
         this.save();
         return {};
-      case "update":
-        if (a.action !== "health") requireThat(a.trustId === this.trustId(), "Pairing changed. Refresh before updating.");
+      case "update": {
+        const p = this.byTrust(a.trustId);
+        if (a.action !== "health") requireThat(p || (!this.peers.size && !a.trustId), "Pairing changed. Refresh before updating.");
         if (a.action !== "health" && this.data.rolling)
-          requireThat(
-            a.rolling && a.launchId === this.data.rolling.id,
-            "End the current rolling update or start a fresh rolling build after it.",
-          );
-        if (a.rolling && a.action !== "health") return this.rollingUpdate(a);
-        if (a.device === this.data.id) return this.update(a);
+          requireThat(a.rolling && a.launchId === this.data.rolling.id, "End the current rolling update or start a fresh rolling build after it.");
+        if (a.rolling && a.action !== "health") return this.rollingUpdate(this.check(p), a);
+        if (a.device === this.data.id) return this.update(a, p);
+        if (a.action !== "health") requireThat(p?.device === a.device, "Pairing changed.");
+      }
       // fall through
       case "human":
       case "view": {
-        const p = this.check();
-        requireThat(p.device === a.device && (a.op === "update" || a.trustId === this.trustId()), "Pairing changed. Reopen the paired thread.");
+        const p = this.peers.get(a.device);
+        requireThat(p && (a.op === "update" || a.trustId === this.trustId(p)), "Pairing changed. Reopen the paired thread.");
+        this.check(p);
         const channel = a.op === "update" ? "management" : "human";
-        requireThat(this.features.includes(channel === "human" ? "decisions/1" : "management/1"), "Waiting for compatible desktop.");
-        return this.send(channel, a);
+        requireThat(p.online && p.features.includes(channel === "human" ? "decisions/1" : "management/1"), "Waiting for compatible desktop.");
+        return this.send(p, channel, a);
       }
       default:
         throw new Error("Unknown desktop action.");
     }
   }
+
+  private join(i: Invitation, input: unknown) {
+    const log = parseGroup(input);
+    const { live } = members(log);
+    const host = live.get(i.id);
+    requireThat(this.connecting === i && i.expires > Date.now() && log.id === i.group &&
+      host?.signing === i.signing && host.exchange === i.exchange && host.cert === i.cert && digest(live.get(this.data.id)) === digest(this.joining));
+    this.install(log);
+    this.peers.get(i.id)!.path = this.path;
+    this.joining = this.connecting = undefined;
+  }
+
+  // Neither old hello bearers nor unauthenticated discovery may introduce
+  // keys. Both halves must prove knowledge of the original pairing secret.
+  private async upgradeOffer(pair: Pair) {
+    // Retries after a lost reply must pin exactly the same two roots,
+    // even if a host name or LAN address changed in the meantime.
+    const profile = this.data.upgradeProfile ?? await this.profile("", this.lan.state().addresses[0]);
+    if (!this.data.upgradeProfile && this.data.pair === pair) {
+      this.data.upgradeProfile = profile;
+      this.save();
+    }
+    const offer = { profile, target: pair.url };
+    return { ...offer, proof: token(pair.secret, "upgrade", digest(offer)) };
+  }
+  private upgrade(pair: Pair, ours: Awaited<ReturnType<Desktops["upgradeOffer"]>>, other: typeof ours) {
+    const profile = member.parse(other.profile);
+    requireThat(profile.id === pair.device && profile.cert === pair.cert &&
+      match(other.proof, token(pair.secret, "upgrade", digest({ profile, target: other.target }))), "Unauthorized");
+    const roots = [member.parse({ ...ours.profile, url: other.target }), member.parse({ ...profile, url: pair.url })]
+      .sort((a, b) => a.id.localeCompare(b.id));
+    requireThat(this.enabled() && this.data.pair === pair);
+    this.install({ id: token(pair.secret, "group", "1"), roots, changes: [] });
+  }
+  private async verifyCandidate(i: Invitation, candidate: Member) {
+    const challenge = randomUUID();
+    const proof = await this.route(i.remote, candidate.id, candidate.cert, candidate.address,
+      "verify", token(i.secret, "verify", candidate.id), { challenge });
+    requireThat(proof === token(i.secret, challenge, digest(candidate)), "Request expired. Start a new link.");
+  }
   async receive(channel: string, bearer: string, body: any): Promise<unknown> {
     requireThat(this.enabled());
+    this.expire();
     if (channel === "pair" || channel === "verify") {
       const i = channel === "pair" ? this.invite : this.connecting;
-      requireThat(i && i.expires > Date.now() && match(bearer, token(i.secret, channel, this.data.id)), "Unauthorized");
-      if (channel === "verify") return token(i.secret, "proof", this.data.id);
-      const device = uuid.parse(body.id);
-      const cert = z.string().max(8192).parse(body.cert);
-      const manual = body.address ? endpoint(body.address) : undefined;
-      const proof = await this.route(i.remote, device, cert, manual, "verify", token(i.secret, "verify", device), {});
-      requireThat(this.invite === i && i.expires > Date.now() && proof === token(i.secret, "proof", device));
-      const secret = randomBytes(32).toString("base64url");
-      this.bind(i.remote, device, secret, cert, manual);
-      return { proof: token(i.secret, "accepted", device), secret };
+      requireThat(i && match(bearer, token(i.secret, channel, this.data.id)), "Unauthorized");
+      if (channel === "verify") {
+        requireThat(this.joining);
+        if (body.group) {
+          requireThat(match(body.proof, token(i.secret, "admit", digest(body.group))), "Unauthorized");
+          this.join(i, body.group);
+        }
+        return body.group ? {} : token(i.secret, uuid.parse(body.challenge), digest(this.joining));
+      }
+      const candidate = checkMember(member.parse(body));
+      requireThat(candidate.id !== this.data.id && candidate.url === i.remote && !this.pending);
+      await this.verifyCandidate(i, candidate);
+      requireThat(this.invite === i && !this.pending && i.expires > Date.now());
+      this.pending = candidate;
+      return token(i.secret, "pending", digest(candidate));
     }
-    const p = this.data.pair;
-    requireThat(p && match(bearer, token(p.secret, channel, this.data.id)), "Unauthorized");
+    if (body?.box) return this.receiveGroup(channel, bearer, body);
+    const pair = this.data.pair ?? this.data.migration;
+    requireThat(pair && match(bearer, token(pair.secret, channel, this.data.id)), "Unauthorized");
+    if (channel === "hello" && body.upgrade) {
+      const offer = await this.upgradeOffer(pair);
+      if (this.data.pair === pair) this.upgrade(pair, offer, body.upgrade);
+      requireThat(this.data.migration === pair, "Unauthorized");
+      return { id: this.data.id, upgrade: offer };
+    }
+    const p = this.check(this.peers.get(pair.device));
+    // The other Mac can still revoke its v1 pair after a lost upgrade
+    // response. Retire this compatibility channel on the first group hello.
+    if (this.data.migration === pair && channel === "revoke")
+      return this.ui({ op: "revoke", trustId: this.trustId(p) });
+    requireThat(this.data.pair === pair, "Unauthorized");
+    if (channel === "revoke") {
+      this.detach(p);
+      delete this.data.pair;
+      this.data.projects = [];
+      this.freshIdentity();
+      return {};
+    }
+    if (channel === "hello") return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
+    return this.dispatch(p, channel, body);
+  }
+  private async receiveGroup(channel: string, bearer: string, wire: { from: string; exchange: string; box: string }) {
+    const from = uuid.parse(wire.from);
+    const group = this.data.group;
+    const joining = this.connecting;
+    const id = group?.id ?? joining?.group;
+    requireThat(id && this.data.keys && from !== this.data.id, "Unauthorized");
+    const known = this.peers.get(from);
+    const secret = known?.secret ?? sharedSecret(this.data.keys, id, this.data.id, { id: from, exchange: wire.exchange });
+    requireThat(match(bearer, token(secret, channel, this.data.id)), "Unauthorized");
+    const context = channel + "/" + this.data.id;
+    const { nonce, boot, body } = open(secret, context, wire.box);
+    const reply = (value: unknown) => seal(secret, context + "/" + uuid.parse(nonce), { value });
+    if (channel === "hello") {
+      if (!group) {
+        requireThat(joining && from === joining.id && wire.exchange === joining.exchange && this.joining, "Unauthorized");
+        this.join(joining, body.group);
+      } else if (digest(group) !== digest(body.group)) {
+        const merged = mergeGroup(group, body.group);
+        requireThat(merged.known.get(from)?.exchange === wire.exchange, "Unauthorized");
+        if (!merged.live.has(from)) {
+          const { live } = members(group);
+          // Accept only removal evidence signed by still-trusted members.
+          // A revoked carrier can neither add peers nor sign new changes.
+          const carried = merged.group.changes.slice(group.changes.length).filter(c =>
+            c.author !== from && live.has(c.author) && "remove" in c.action);
+          if (carried.length) {
+            this.install({ ...group, changes: [...group.changes, ...carried] });
+          }
+          return reply({ revoked: true, group: removalProof(merged.group, from) });
+        }
+        if (merged.group.changes.length !== group.changes.length) this.install(merged.group);
+      }
+      const p = this.peers.get(from);
+      requireThat(p && p.secret === secret, "Unauthorized");
+      if (this.data.migration?.device === from) {
+        delete this.data.migration;
+        delete this.data.upgradeProfile;
+        this.save();
+      }
+      this.learnAddress(p, body.address);
+      return reply({ id: this.data.id, features: capabilities, sharing: "control", group: this.data.group,
+        address: this.advertisedAddress(), boot: this.boot });
+    }
+    const p = this.check(known);
+    requireThat(boot === this.boot || (channel === "management" && body.action === "health"), "Desktop access changed. Refresh after restart.");
+    if (channel === "work" || (channel === "management" && body.action !== "health") ||
+        (channel === "human" && !["view", "directory", "dismiss"].includes(body.op) &&
+          !["read", "diff", "changes", "seen"].includes(body.request?.kind))) {
+      requireThat(!p.attempted.has(nonce), "Already attempted. Check the owning Mac.");
+      p.attempted.add(nonce);
+    }
+    try {
+      return reply(await this.dispatch(p, channel, body));
+    } catch (error) {
+      return seal(secret, context + "/" + nonce, { error: message(error) });
+    }
+  }
+  private async dispatch(p: Peer, channel: string, body: any): Promise<unknown> {
     switch (channel) {
-      case "revoke":
-        this.revoke();
-        return {};
-      case "hello":
-        return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
       case "management":
-        return this.update(body);
+        return this.update(body, p);
       case "human":
+        if (body.op === "dismiss" && this.data.group) {
+          this.dismiss(uuid.parse(body.id), z.string().parse(body.stamp), true);
+          return {};
+        }
         if (body.op === "stopAssignment") {
           const c = command.parse(body.command);
           requireThat(c.action === "stop");
           return this.execute(c, p, true);
         }
         if (body.op === "directory" || body.op === "thread") {
-          const host = this.sharing;
+          const host = p.host;
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
-          if (body.op === "directory") return { directory: host.directory() };
+          if (body.op === "directory") return { directory: {
+            ...host.directory(), dismissed: this.data.dismissed, wakes: this.data.wakes,
+          } };
           const check = () => {
             this.check(p);
-            requireThat(host === this.sharing && body.grant === host.grant, "Thread access changed. Reopen this thread.");
+            requireThat(host === p.host && body.grant === host.grant, "Thread access changed. Reopen this thread.");
           };
           check();
           const result = await host.handle(body.request, check);
           check();
           return result;
         }
-        if (body.grant !== undefined) requireThat(body.grant === this.sharing?.grant, "Thread access changed.");
+        if (body.grant !== undefined) requireThat(body.grant === p.host?.grant, "Thread access changed.");
         requireThat(p.sharing !== "off", "Thread sharing is disabled on the owning Mac.");
         if (p.sharing === "view")
           requireThat(body.op === "view" || body.method === "getEvents", "View only on the owning Mac.");
@@ -582,15 +946,25 @@ export class Desktops {
     }
     return {};
   }
-  private async rollingUpdate(a: Extract<DesktopAction, { op: "update" }>): Promise<DesktopResponse> {
-    const p = this.check();
-    requireThat(this.features.includes("management/1"), "Incompatible management protocol.");
+  private async rollingUpdate(p: Peer, a: Extract<DesktopAction, { op: "update" }>): Promise<DesktopResponse> {
+    requireThat(p.features.includes("management/1"), "Incompatible management protocol.");
     if (a.device === p.device && a.action === "build") {
       requireThat(a.boot && a.revision);
-      const run = { id: randomUUID(), device: p.device, boot: a.boot, revision: a.revision };
+      const previous = this.data.rolling;
+      const completed = previous?.completed ?? [];
+      const advance = previous && previous.device !== p.device;
+      if (advance) {
+        requireThat(previous.commit && a.revision === previous.commit && !completed.includes(p.device), "Select the approved commit on a remaining Mac.");
+        await this.verifyStep(previous);
+        this.check(p);
+      }
+      const run = {
+        id: randomUUID(), device: p.device, boot: a.boot, revision: a.revision,
+        completed: advance ? [...completed, previous.device] : completed,
+      };
       this.data.rolling = run;
       this.save();
-      return this.send("management", { ...a, launchId: run.id });
+      return this.send(p, "management", { ...a, launchId: run.id });
     }
     const run = this.data.rolling;
     requireThat(run && run.device === p.device && run.id === a.launchId, "Start a fresh rolling build.");
@@ -600,11 +974,20 @@ export class Desktops {
         a.action === "launch" && ready?.status === "ready" && ready.branch === run.revision && a.boot === run.boot,
         "Review the selected remote build.",
       );
+      if (run.completed?.length) requireThat(ready.commit === run.revision, "Build changed. Review again.");
       run.commit = ready.commit;
       this.save();
-      return this.send("management", a);
+      return this.send(p, "management", a);
     }
-    const { update } = await this.send("management", { op: "update", device: p.device, action: "health" });
+    requireThat(a.device === this.data.id, "Wrong desktop.");
+    await this.verifyStep(run);
+    requireThat(a.action === "build" ? a.revision === run.commit :
+      a.approved?.state.status === "ready" && a.approved.state.commit === run.commit, "Review the approved commit.");
+    return this.update(a, p);
+  }
+  private async verifyStep(run: NonNullable<DesktopState["rolling"]>) {
+    const p = this.check(this.peers.get(run.device));
+    const { update } = await this.send(p, "management", { op: "update", device: p.device, action: "health" });
     requireThat(
       this.data.rolling === run &&
         run.commit &&
@@ -612,15 +995,12 @@ export class Desktops {
         update.boot !== run.boot &&
         update.info?.running.commit === run.commit &&
         !update.failed &&
-        update.info.state.status === "idle" &&
-        (a.action === "build" ? a.revision === run.commit : a.approved?.state.status === "ready" && a.approved.state.commit === run.commit),
+        update.info.state.status === "idle",
       "Remote startup and revision must be verified before updating this desktop.",
     );
-    return this.update(a);
   }
-  private async update(a: Extract<DesktopAction, { op: "update" }>): Promise<DesktopResponse> {
+  private async update(a: Extract<DesktopAction, { op: "update" }>, p?: Peer): Promise<DesktopResponse> {
     requireThat(a.op === "update" && a.device === this.data.id);
-    const p = this.data.pair;
     const info = (await this.launcher?.info()) ?? null;
     if (p) this.check(p);
     const data = this.data;
@@ -717,11 +1097,18 @@ export class Desktops {
           .map((t) => ({ id: t.id, title: t.title, refs: t.links.filter((l) => l.role === "implementing").map((l) => l.ref) })),
       }));
   }
+  remember(repo: string | null | undefined, device = this.data.id) {
+    if (!repo) return;
+    (this.data.lastUsed ??= {})[repo.toLowerCase()] = device;
+    this.save();
+  }
   inspect(owner: string, query?: RouteQuery) {
     this.backend.activeCaller(owner);
     requireThat(!this.inbound(owner), "Remote work cannot be forwarded.");
-    const { lan, path, ...state } = this.state(owner);
-    return { ...state, route: query ? desktopRoute(this.state(owner), this.catalog(), query) : undefined };
+    const snapshot = this.state(owner);
+    const { lan, path, peers, lastUsed, ...state } = snapshot;
+    return { ...state, peers: peers?.map(({ lan, jobs, ...peer }) => peer),
+      route: query ? desktopRoute(snapshot, this.catalog(), query) : undefined };
   }
   submit(
     owner: string,
@@ -735,7 +1122,7 @@ export class Desktops {
       device: string;
     },
   ) {
-    const p = this.check();
+    const p = this.check(this.peers.get(input.device));
     const caller = this.backend.desktopCaller(owner);
     requireThat(!this.inbound(owner), "Remote work cannot be forwarded.");
     requireThat(p.device === input.device, "Desktop changed.");
@@ -752,7 +1139,14 @@ export class Desktops {
     const { action } = input;
     if (action === "start") {
       const { project, reason, text } = input;
-      const duplicate = this.data.jobs.find((j) => j.device === p.device && j.project === project && j.prompt === text && !j.closed);
+      const repo = p.projects.find(t => t.id === project)?.githubRepo?.toLowerCase();
+      // Shipped jobs predate the repository field. Use their original
+      // peer's catalog when checking another checkout after migration.
+      const repository = (j: Job) => j.repo ?? this.peers.get(j.device)?.projects.find(t => t.id === j.project)?.githubRepo?.toLowerCase();
+      const duplicate = this.data.jobs.find(j => !j.closed && j.prompt.trim() === text?.trim() &&
+        ((j.device === p.device && j.project === project) || (repo && repo === repository(j))));
+      requireThat(!duplicate || (duplicate.device === p.device && duplicate.project === project),
+        "Already assigned on another checkout. Check desktop_work before starting anything else.");
       if (duplicate) {
         requireThat(duplicate.owner === owner, "Already assigned by another lead.");
         const pending = duplicate.queue[0];
@@ -765,7 +1159,7 @@ export class Desktops {
         return duplicate.id;
       }
       requireThat(
-        project && reason && text?.trim() && this.data.projects.some((t) => t.id === project),
+        project && reason && text?.trim() && p.projects.some((t) => t.id === project),
         "Choose a known project and explain routing.",
       );
       const c = command.parse({
@@ -785,6 +1179,7 @@ export class Desktops {
         device: p.device,
         title: c.text.slice(0, 120),
         prompt: c.text,
+        repo,
         owner,
         project,
         reason,
@@ -819,7 +1214,7 @@ export class Desktops {
     const id = action === "start" ? request : input.id!;
     requests[request] = { digest, id };
     this.save();
-    this.schedule();
+    this.schedule(p);
     return id;
   }
   // Private feedback on a worker is human direction.
@@ -835,7 +1230,7 @@ export class Desktops {
     if (changed) this.save();
   }
   private cancel(j: Job, ceiling?: PermissionMode, operation: string = randomUUID()) {
-    requireThat(!j.closed && j.device === this.data.pair?.device);
+    requireThat(!j.closed && this.peers.has(j.device));
     j.queue = [
       command.parse({
         action: "stop",
@@ -853,9 +1248,9 @@ export class Desktops {
     j.stops = true;
     j.status = "cancellation pending";
     this.save();
-    this.schedule();
+    this.schedule(this.peers.get(j.device)!);
   }
-  private async execute(c: Command, p: Pair, humanStop = false) {
+  private async execute(c: Command, p: Peer, humanStop = false) {
     const k = p.device + "/" + c.id;
     let r = this.data.receipts[k];
     if (!r) {
@@ -988,30 +1383,65 @@ export class Desktops {
     }
     return snapshot;
   }
+  private advertisedAddress() {
+    const lan = this.lan.state().addresses;
+    return lan.length === 1 ? lan[0] : undefined;
+  }
+  private learnAddress(p: Peer, value?: string) {
+    if (!value || p.manual === value || !this.data.lan) return;
+    this.contact(p).manual = p.manual = endpoint(value);
+    this.save();
+  }
   async poll() {
-    if (this.polling || !this.data.pair || this.stopped) return;
-    this.polling = true;
+    await Promise.all([...this.peers.values()].map(p => this.pollPeer(p)));
+  }
+  private async pollPeer(p: Peer): Promise<void> {
+    if (p.polling || this.stopped) return;
+    p.polling = true;
     try {
-      const p = this.check();
-      const hello = await this.send("hello", {});
+      this.check(p);
+      const pair = this.data.pair;
+      const upgrade = pair && await this.upgradeOffer(pair);
+      const hello = await this.send(p, "hello", { group: this.data.group, upgrade, address: this.advertisedAddress() });
+      if (pair && upgrade && hello.upgrade) {
+        this.upgrade(pair, upgrade, hello.upgrade);
+        return this.pollPeer(this.peers.get(p.device)!);
+      }
+      if (this.data.group) {
+        if (digest(this.data.group) !== digest(hello.group)) {
+          const merged = mergeGroup(this.data.group, hello.group);
+          if (merged.group.changes.length !== this.data.group.changes.length) this.install(merged.group);
+        }
+        this.check(p);
+        p.boot = uuid.parse(hello.boot);
+        this.learnAddress(p, hello.address);
+        const pending = this.data.pendingDismissals?.[p.device];
+        if (pending) for (const [id, stamp] of Object.entries(pending)) {
+          await this.send(p, "human", { op: "dismiss", id, stamp });
+          if (pending[id] === stamp) delete pending[id];
+          this.save();
+        }
+      }
       requireThat(hello.id === p.device && Array.isArray(hello.features), "Wrong desktop.");
-      this.features = capabilities.filter((f) => hello.features.includes(f));
-      this.peerSharing = this.features.includes("threads/1") ? hello.sharing : undefined;
+      p.features = capabilities.filter((f) => hello.features.includes(f));
+      p.peerSharing = p.features.includes("threads/1") ? hello.sharing : undefined;
       // Retire the old grant before sync, which can fail even after a successful hello.
-      if (this.directory && this.peerSharing !== (this.directory.control ? "control" : "view")) this.setDirectory(undefined);
-      this.online = true;
-      this.error = undefined;
-      if (!this.features.includes("work/1")) {
-        this.error = "Incompatible work protocol. Review desktop versions.";
+      if (p.directory && p.peerSharing !== (p.directory.control ? "control" : "view")) this.setDirectory(p, undefined);
+      p.online = true;
+      p.error = undefined;
+      if (!p.features.includes("work/1")) {
+        p.error = "Incompatible work protocol. Review desktop versions.";
         return;
       }
       const jobs = this.data.jobs.filter((j) => j.device === p.device && !j.closed);
-      const sync = await this.send("sync", {
+      const sync = await this.send(p, "sync", {
         ids: jobs.map((j) => j.id),
         operations: Object.fromEntries(jobs.map((j) => [j.id, j.queue[0]?.operation])),
       });
-      if (JSON.stringify(this.data.projects) !== JSON.stringify(sync.projects)) {
-        this.data.projects = sync.projects;
+      if (JSON.stringify(p.projects) !== JSON.stringify(sync.projects)) {
+        p.projects = sync.projects;
+        if (this.data.group) this.contact(p).projects = p.projects;
+        else this.data.projects = p.projects;
         this.save();
       }
       const before = JSON.stringify(jobs);
@@ -1029,6 +1459,7 @@ export class Desktops {
         // The peer may have accepted the operation before the connection dropped.
         // Reconcile that receipt before applying guards for a new delivery.
         if (s?.accepted && s.accepted === j.queue[0]?.operation) {
+          if (j.queue[0].action === "start") this.remember(j.repo, j.device);
           j.queue.shift();
           j.error = undefined;
           this.save();
@@ -1057,6 +1488,12 @@ export class Desktops {
         }
         const c = j.queue[0];
         if (c) {
+          if (j.uncertain === c.operation) {
+            j.status = "blocked";
+            j.error = "Delivery unconfirmed. Inspect the owning Mac before cancelling.";
+            this.save();
+            continue;
+          }
           if (c.action !== "stop" || !j.humanStop) {
             try {
               requireThat(
@@ -1067,7 +1504,7 @@ export class Desktops {
               requireThat(
                 permissionWithin(c.ceiling, caller.permissionMode) &&
                   !this.inbound(j.owner) &&
-                  this.data.projects.some((t) => t.id === j.project),
+                  p.projects.some((t) => t.id === j.project),
                 "Project or permissions changed.",
               );
             } catch (e) {
@@ -1077,12 +1514,22 @@ export class Desktops {
               continue;
             }
           }
+          // After a crash or lost reply, only a receipt can confirm delivery.
+          j.uncertain = c.operation;
+          this.save();
           const result =
             c.action === "stop" && j.humanStop
-              ? await this.send("human", { op: "stopAssignment", command: c })
-              : await this.send("work", c);
-          if (j.queue[0] !== c || result.busy) continue;
+              ? await this.send(p, "human", { op: "stopAssignment", command: c })
+              : await this.send(p, "work", c);
+          if (j.queue[0] !== c) continue;
+          delete j.uncertain;
+          // A busy host explicitly declined this operation before reserving it.
+          if (result.busy) {
+            this.save();
+            continue;
+          }
           j.queue.shift();
+          if (!result.error && c.action === "start") this.remember(j.repo, j.device);
           if (result.error && c.action !== "start") (j.failures ??= []).push(c.action + " " + c.operation);
           if (result.error && c.action === "stop") j.stops = false;
           j.error = result.error;
@@ -1119,17 +1566,18 @@ export class Desktops {
         }
       }
       if (before !== JSON.stringify(jobs)) this.save();
-      if (this.peerSharing === "view" || this.peerSharing === "control") {
-        const { directory } = await this.send("human", { op: "directory", device: p.device });
+      if (p.peerSharing === "view" || p.peerSharing === "control") {
+        const { directory } = await this.send(p, "human", { op: "directory", device: p.device });
         this.check(p);
-        this.setDirectory(directory);
+        this.setDirectory(p, directory);
       }
     } catch (e) {
-      this.online = false;
-      this.error = message(e);
+      p.online = false;
+      if (this.data.discovery) this.refreshBrowse();
+      p.error = message(e);
     } finally {
-      this.polling = false;
-      this.schedule(this.online ? 4000 : 15000);
+      p.polling = false;
+      this.schedule(p, p.online ? 4000 : 15000);
     }
   }
 }

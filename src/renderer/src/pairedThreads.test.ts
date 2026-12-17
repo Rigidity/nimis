@@ -5,7 +5,7 @@ import type { Thread, ApprovalRequest } from "@shared/types";
 import { PairedThreads, PairedActions } from "./Desktops";
 import { PendingApproval, Timeline } from "./Timeline";
 
-it("keeps disconnected thread names accessible without exposing actions before selection", () => {
+it("hides disconnected conversations and actions until reconnection", () => {
   const thread = {
     id: "remote",
     title: "Investigate sync",
@@ -40,7 +40,7 @@ it("keeps disconnected thread names accessible without exposing actions before s
     createElement(PairedThreads, { pair, threads: [], openThread: () => {} }),
   );
   expect(html).toContain("Second desktop");
-  expect(html).toContain("Investigate sync");
+  expect(html).not.toContain("Investigate sync");
   expect(html).not.toContain("Allow");
   expect(html).toContain("Disconnected");
   const off = renderToStaticMarkup(createElement(PairedThreads, {
@@ -181,18 +181,18 @@ it("joins only unique GitHub identities and makes remote-only projects, attentio
   expect(sharedProject(local, [local], [remote, remote])).toBeUndefined();
   expect(sharedProject(local, [local], [{ ...local, githubRepo: null }])).toBeUndefined();
   const state = {
-    url: "https://laptop.demo.ts.net", device: "other", online: false,
+    url: "https://laptop.demo.ts.net", trustId: "peer", device: "other", online: false,
     directory: { control: true, projects: [remote], threads: [
       { id: "local", title: "Needs a decision", projectId: remote.id, status: "awaiting-approval", settledAt: null, snoozedUntil: null },
     ] },
   } as DesktopState;
   const rows = () => renderToStaticMarkup(createElement(PeerRows, { project: remote, standalone: true, state, open() {} }));
   for (const text of ["clone", "laptop", "Offline", "Needs approval", "Needs a decision", "disabled"]) expect(rows()).toContain(text);
-  const picker = renderToStaticMarkup(createElement(RunOn, { state, local: [local], localId: "local", here() {}, there() {} }));
+  const picker = renderToStaticMarkup(createElement(RunOn, { peers: [state], trustId: state.trustId, local: [local], localId: "local", here() {}, there() {} }));
   for (const text of ["This Mac", "laptop", "peer/remote", "disabled"]) expect(picker).toContain(text);
   state.online = true;
   state.directory!.control = false;
-  const removed = renderToStaticMarkup(createElement(RunOn, { state, local: [local], remoteId: "removed", here() {}, there() {} }));
+  const removed = renderToStaticMarkup(createElement(RunOn, { peers: [state], trustId: state.trustId, local: [local], remoteId: "removed", here() {}, there() {} }));
   expect(removed).toMatch(/<option[^>]*disabled[^>]*value="peer\/removed"[^>]*selected[^>]*>Project unavailable on laptop/);
   expect(rows()).toContain("View only");
   expect(rows()).not.toContain("New thread");

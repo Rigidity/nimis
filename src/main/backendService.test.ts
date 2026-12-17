@@ -100,6 +100,27 @@ describe("the backend service", () => {
     expect(t.notifications.size).toBe(0);
   });
 
+  it("dismisses only the matching approval notification without answering the request", async () => {
+    let backend!: Backend;
+    const t = start(b => { backend = b; });
+    t.service.windowState({ open: true, focused: false });
+    await backend.updateSettings({ alertNotify: true });
+    const project = await backend.addProject(t.repo);
+    const thread = await backend.createThread({ projectId: project.id, prompt: "tools", permissionMode: "default", workspace: "local" });
+    await waitFor(() => t.notifications.size === 1, "approval notification");
+    const [id] = t.notifications.keys();
+    const first = backend.pendingApprovals()[0];
+    t.service.notificationDismissed(id);
+    expect(t.notifications.size).toBe(0);
+    expect(backend.pendingApprovals()[0]?.id).toBe(first.id);
+    expect(t.events).toContainEqual({ type: "paired-clear", threadId: thread.id });
+    backend.resolveApproval(first.id, true);
+    await waitFor(() => t.notifications.size === 1, "next approval");
+    t.service.notificationDismissed(id);
+    expect(t.notifications.size).toBe(1);
+    expect(backend.pendingApprovals()[0]?.id).not.toBe(first.id);
+  });
+
   it("neither notifies nor bounces while the window has the focus", async () => {
     const t = start();
     t.service.windowState({ open: true, focused: true });

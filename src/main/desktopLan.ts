@@ -24,7 +24,7 @@ export async function serveDesktop(req: IncomingMessage, res: ServerResponse, re
   const auth = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? "")?.[1];
   if (!channel || !auth || req.method !== "POST" || req.headers.origin) return sendJson(res, 401, { error: "Unauthorized" });
   try {
-    const body = JSON.parse(await readBody(req, 256 * 1024));
+    const body = JSON.parse(await readBody(req, channel === "hello" || channel === "verify" ? 4 * 1024 * 1024 : 512 * 1024));
     const value = await receive(channel, auth, body);
     sendJson(res, 200, { value });
   } catch (e) {
@@ -48,6 +48,21 @@ export class Lan {
     private receive: Receive,
     private loopback = false,
   ) {}
+  // Discovery follows the enrollment ID. The pinned listener certificate
+  // belongs to this installation and survives a cancelled request.
+  rename(id: string) {
+    this.id = id;
+    if (this.bonjour) void this.start(true);
+  }
+  resetIdentity(id: string) {
+    const listening = !!this.server;
+    const discovery = !!this.bonjour;
+    this.stop();
+    this.id = id;
+    this.pending = this.identity = undefined;
+    this.store.setSetting("desktopIdentity", null);
+    if (listening) void this.start(discovery);
+  }
   async credentials() {
     return (this.pending ??= (async () => {
       const saved = this.store.getValue<{ key: string; cert: string }>("desktopIdentity");

@@ -1,3 +1,4 @@
+import { legacyPair } from "../test/legacyPair";
 import { NO_PROJECT } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -743,14 +744,7 @@ for (const dispatch of ["direct", "server"])
     it(`paired work enforces ownership and steering for ${role} via ${dispatch}`, async () => {
       const t = await fixture(),
         other = await fixture();
-      const a = t.backend.desktops,
-        b = other.backend.desktops;
-      for (const host of [t, other]) host.store.setSetting("remoteAccess", { enabled: true });
-      a.transport = (_, ...args) => b.receive(...args);
-      b.transport = (_, ...args) => a.receive(...args);
-      const { invite } = await a.ui({ op: "invite", local: "https://a.demo.ts.net", remote: "https://b.demo.ts.net" });
-      await b.ui({ op: "pair", invite: invite! });
-      await a.poll();
+      const { x: a, y: b } = await legacyPair(t, other);
       const owner = t[role];
       async function inspect(caller = owner) {
         const session = t.session(caller);
@@ -772,6 +766,11 @@ for (const dispatch of ["direct", "server"])
         expect(scope.sharing).toBeUndefined();
         expect(scope.jobs).toEqual([]);
       }
+      a.transport = (_, ...args) => b.receive(...args);
+      b.transport = (_, ...args) => a.receive(...args);
+      await a.poll();
+      expect(a.state().group).toBe(true);
+      expect((await inspect()).peers[0]).not.toHaveProperty("directory");
       async function send(action: string, options: Record<string, unknown>, caller = owner) {
         const args = { action, request: crypto.randomUUID(), device: b.state().id, ...options };
         const session = t.session(caller);
@@ -947,7 +946,7 @@ for (const dispatch of ["direct", "server"])
       b.transport = (_, ...args) => a.receive(...args);
       const { invite } = await a.ui({ op: "invite", local: "https://a.demo.ts.net", remote: "https://b.demo.ts.net" });
       await b.ui({ op: "pair", invite: invite! });
-      await a.ui({ op: "sharing", trustId: a.state().trustId!, access: "control" });
+      await a.ui({ op: "approve", fingerprint: a.state().pending!.fingerprint });
       await b.poll();
       const session = lead.session(lead[role]);
       const call = async (name: "desktop_work" | "manage_desktop_work", args: Record<string, unknown>) => {
@@ -967,7 +966,11 @@ for (const dispatch of ["direct", "server"])
       });
       const pending = host.sessions.get(id)!.requestApproval("Bash", { command: "echo private" }, "tool", undefined, new AbortController().signal);
       await b.poll();
+      b.remember("private/history", a.state().id);
+      expect(b.state().lastUsed?.["private/history"]).toBe(a.state().id);
       const metadata = await call("desktop_work", {});
+      expect(JSON.parse(metadata)).not.toHaveProperty("lastUsed");
+      expect(JSON.parse(metadata).peers[0]).not.toHaveProperty("jobs");
       expect(JSON.parse(metadata).jobs[0].activity).toMatchObject({ tasks: 1, decisions: 1 });
       expect(metadata).not.toContain("private");
       const { directory, trustId } = b.state();

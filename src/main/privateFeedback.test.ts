@@ -70,6 +70,7 @@ it("routes paired feedback only to the unchanged owner", async () => {
     b.transport = (_, ...args) => a.receive(...args);
     const { invite } = await a.ui({ op: "invite", local: "https://a.demo.ts.net", remote: "https://b.demo.ts.net" });
     await b.ui({ op: "pair", invite: invite! });
+    await a.ui({ op: "approve", fingerprint: a.state().pending!.fingerprint });
     await a.poll();
     const pr = "acme/app#267";
     const item = t.assign(pr);

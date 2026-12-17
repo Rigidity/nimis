@@ -922,20 +922,36 @@ export function App() {
   const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
-  const pair = useDesktops(view.kind === "paired");
-  const peer = pair.state;
+  const [selectedMac, selectMac] = useState<string>();
+  const pair = useDesktops(view.kind === "paired", selectedMac);
+  const peers = pair.state?.peers ?? [];
+  const peer = view.kind === "peer" ? peers.find(p => p.trustId === view.trustId) : pair.state;
   const directory = peer?.directory;
-  // Keep paired drafts and uncertain sends across navigation, only in memory
-  // and only for this pairing and access grant.
-  const pairedDrafts = useMemo(() => new DraftStore(() => undefined), [peer?.trustId, peer?.peerSharing, directory?.grant]);
-  const pairedQuestions = useMemo(() => new Map(), [pairedDrafts]);
+  // Each peer's in-memory drafts and uncertain sends survive navigation.
+  const buffers = useRef(new Map<string, { drafts: DraftStore; questions: React.ContextType<typeof QuestionDrafts> }>());
+  const bufferKey = [peer?.trustId, directory?.grant].join("/");
+  useEffect(() => {
+    for (const key of buffers.current.keys()) {
+      const [trust, grant] = key.split("/");
+      const host = peers.find(p => p.trustId === trust);
+      if (!host || (host.online && grant !== (host.directory?.grant ?? ""))) buffers.current.delete(key);
+    }
+  }, [peers]);
+  const { drafts: pairedDrafts, questions: pairedQuestions } = useMemo(() => {
+    const saved = buffers.current.get(bufferKey);
+    if (saved) return saved;
+    const next = { drafts: new DraftStore(() => undefined), questions: new Map() };
+    buffers.current.set(bufferKey, next);
+    return next;
+  }, [bufferKey]);
   const [livePeer, setLivePeer] = useState<Pick<Thread, "id" | "status" | "attentionAt">>();
-  const remoteProjects = directory?.projects ?? [];
-  const showPeer = (id: string, create = false) =>
-    setView({ kind: "peer", id, create, trustId: peer!.trustId! });
-  const peerRows = (project: Project, standalone = false) => (
-    <PeerRows key={peer!.trustId + "/" + project.id} state={peer!} project={project} standalone={standalone}
-      live={livePeer} selected={view.kind === "peer" && !view.create && view.trustId === peer!.trustId ? view.id : undefined} open={showPeer} />
+  const connected = peers.filter(p => p.online && p.directory);
+  const showPeer = (id: string, create = false, trustId = peer!.trustId!) =>
+    setView({ kind: "peer", id, create, trustId });
+  const peerRows = (host: typeof peers[number], project: Project, standalone = false) => (
+    <PeerRows key={host.trustId + "/" + project.id} state={host} project={project} standalone={standalone}
+      live={livePeer} selected={view.kind === "peer" && !view.create && view.trustId === host.trustId ? view.id : undefined}
+      open={(id, create) => showPeer(id, create, host.trustId)} />
   );
   // The open thread's approvals, as an array that only changes when they do, so ThreadView and its
   // timeline don't re-render whenever another thread updates.
@@ -946,8 +962,17 @@ export function App() {
 
   /** The project a new thread goes in by default: the one on screen, else the first. */
   const defaultProjectId = (currentThread?.assistant ? undefined : currentThread?.projectId) ?? currentProject?.id ?? projects[0]?.id ?? NO_PROJECT;
-  const newThread = (projectId: string, workspace: Workspace = "worktree") =>
+  const newHere = (projectId: string, workspace: Workspace = "worktree") =>
     setView({ kind: "new-thread", projectId, workspace, request: ++newThreadRequests.current });
+  const newThread = (projectId: string) => {
+    const local = projects.find(p => p.id === projectId);
+    const repo = local?.githubRepo?.toLowerCase();
+    const last = repo && pair.state?.lastUsed?.[repo];
+    const host = connected.find(p => p.device === last && p.directory?.control);
+    const remote = local && host && sharedProject(local, projects, host.directory!.projects);
+    if (remote) showPeer(remote.id, true, host!.trustId);
+    else newHere(projectId);
+  };
   // Kept for the app's lifetime, so the memoized thread view and timeline don't re-render for them.
   const forkThread = useCallback(
     (projectId: string, threadId: string, seq: number) =>
@@ -981,7 +1006,12 @@ export function App() {
     if (shortcut === "palette") return setPaletteOpen((open) => !open);
     setPaletteOpen(false);
     if (shortcut === "settings") setView({ kind: "settings" });
-    else if (defaultProjectId) newThread(defaultProjectId);
+    else if (view.kind === "peer" && directory?.control) {
+      const project = view.create ? view.id : directory.threads.find(t => t.id === view.id)?.projectId;
+      if (project && directory.projects.some(p => p.id === project && !p.assistant)) showPeer(project, true, view.trustId);
+      else newThread(defaultProjectId);
+    } else if ((currentThread && !currentThread.assistant) || currentProject) newHere(defaultProjectId);
+    else newThread(defaultProjectId);
   };
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => onShortcut.current(e);
@@ -1212,7 +1242,10 @@ export function App() {
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
         >
           {projects.map((p) => {
-            const other = sharedProject(p, projects, remoteProjects);
+            const others = connected.flatMap(host => {
+              const project = sharedProject(p, projects, host.directory!.projects);
+              return project ? [{ host, project }] : [];
+            });
             const projectThreads = threads.filter((t) => t.projectId === p.id);
             const activeThreads = projectThreads.filter((t) => t.settledAt === null && t.snoozedUntil === null);
             // Soonest back first.
@@ -1224,7 +1257,7 @@ export function App() {
             const showSettled = settledOpen.has(p.id);
             // Folded away, the project shows how many of its threads are waiting on the user.
             const waiting = open ? 0 : activeThreads.filter((t) => waitingOnUser(t, isSeen, tasks[t.id])).length
-              + (other ? directory!.threads.filter(t => t.projectId === other.id && needsAttention(t)).length : 0);
+              + others.reduce((count, { host, project }) => count + host.directory!.threads.filter(t => t.projectId === project.id && needsAttention(t)).length, 0);
             const acceptsProject = p.id !== NO_PROJECT && dragging?.kind === "project";
             /** Active threads' rows, with the threads each one's agent started under it (see threadTree.ts). */
             const activeRows = (nodes: ThreadNode[], depth: number): ReactNode =>
@@ -1296,10 +1329,10 @@ export function App() {
                     </IconButton>
                   </div>
                 </div>
-                {open && !other && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
-                {open && other && activeThreads.length > 0 && <div className="py-1 pl-3 text-xs text-muted-foreground">This Mac</div>}
+                {open && !others.length && projectThreads.length === 0 && <div className="py-1 pl-7 text-xs text-muted-foreground/70">No threads yet</div>}
+                {open && !!others.length && activeThreads.length > 0 && <div className="py-1 pl-3 text-xs text-muted-foreground">This Mac</div>}
                 {open && activeRows(nestThreads(activeThreads), 0)}
-                {open && other && peerRows(other)}
+                {open && others.map(({ host, project }) => peerRows(host, project))}
                 {open && snoozedThreads.length > 0 && (
                   <>
                     <SidebarGroupToggle label="Snoozed" count={snoozedThreads.length} open={showSnoozed} onToggle={() => toggleSnoozed(p.id)} />
@@ -1346,7 +1379,8 @@ export function App() {
               </div>
             );
           })}
-          {remoteProjects.filter(p => !sharedProject(p, remoteProjects, projects)).map(p => peerRows(p, true))}
+          {connected.flatMap(host => host.directory!.projects
+            .filter(p => !sharedProject(p, host.directory!.projects, projects)).map(p => peerRows(host, p, true)))}
         </nav>
       </aside>
       </Profiler>
@@ -1396,10 +1430,10 @@ export function App() {
             snippets={threadSnippets}
           />
         )}
-        {directory && peer && view.kind === "new-thread" && !view.fork && !view.beadId && !view.templateId &&
-          <RunOn state={peer} local={projects} localId={view.projectId} here={newThread} there={id => showPeer(id, true)} />}
+        {!!connected.length && view.kind === "new-thread" && !view.fork && !view.beadId && !view.templateId &&
+          <RunOn peers={connected} local={projects} localId={view.projectId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
         {view.kind === "peer" && (directory && peer && view.trustId === peer.trustId ? <>
-          {view.create && <RunOn state={peer} local={projects} remoteId={view.id} here={newThread} there={id => showPeer(id, true)} />}
+          {view.create && <RunOn peers={connected} local={projects} remoteId={view.id} trustId={view.trustId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
           <QuestionDrafts.Provider value={pairedQuestions}>
             <PairedConversation key={[peer.trustId, directory.grant, view.create, view.id].join("/")}
               view={view} state={peer} drafts={pairedDrafts} directory={directory} open={showPeer} error={pair.error} onStatus={setLivePeer} />
@@ -1448,7 +1482,7 @@ export function App() {
         {view.kind === "paired" && (
           <QuestionDrafts.Provider value={pairedQuestions}>
             <PairedThreads key={[peer?.trustId, peer?.peerSharing, directory?.grant].join("/")} openPeer={directory ? showPeer : undefined}
-              pair={pair} threads={threads} openThread={threadId => setView({ kind: "thread", threadId })} />
+              selectMac={selectMac} pair={pair} threads={threads} openThread={threadId => setView({ kind: "thread", threadId })} />
           </QuestionDrafts.Provider>
         )}
         {view.kind === "settings" && settings && (
@@ -1506,9 +1540,9 @@ export function App() {
         attention={paletteOpen ? activity(threads, tasks, isSeen).attention : []}
         isSeen={isSeen}
         settings={settings}
-        defaultProjectId={defaultProjectId}
+        defaultProjectId={view.kind === "peer" ? null : defaultProjectId}
         openThread={(threadId) => setView({ kind: "thread", threadId })}
-        newThread={newThread}
+        newThread={newHere}
         newThreadFromTemplate={newThreadFromTemplate}
         templates={templates}
         openSettings={() => setView({ kind: "settings" })}

@@ -15,6 +15,7 @@ export interface NotificationSpec {
 
 /** What the system's notification does when the user clicks it or one of its buttons (by index into `actions`). */
 export interface NotificationHandlers {
+  dismiss(): void;
   click(): void;
   action(index: number): void;
 }
@@ -27,6 +28,7 @@ export interface ShownNotification {
 /** What the Notifier needs from the desktop app and the backend; the app's is in backendService.ts, a fake in tests. */
 export interface NotifierHost {
   show(spec: NotificationSpec, handlers: NotificationHandlers): ShownNotification;
+  dismissed?(threadId: string, stamp?: string): void;
   /** Whether nimis is out of the user's sight: no window, or a window without the focus. */
   inBackground(): boolean;
   settings(): Settings;
@@ -129,7 +131,7 @@ export class Notifier {
         const notification = this.host.show({
           threadId, title: machine, subtitle: "Paired thread", actions: ["Open"],
           body: status === "awaiting-approval" ? "Waiting for your input." : status === "error" ? "Thread failed." : "Ready for review.",
-        }, { click: open, action: open });
+        }, { click: open, action: open, dismiss: () => this.host.dismissed?.(threadId) });
         this.shown.set(threadId, { notification, approvalId: null });
         break;
       }
@@ -199,7 +201,7 @@ export class Notifier {
     this.clear(threadId);
     const notification = this.host.show(
       { threadId, title: thread.title, subtitle, body, actions: actions.map((a) => a.label) },
-      { click: open.run, action: (index) => actions[index]?.run() },
+      { dismiss: () => this.host.dismissed?.(threadId, approvalId ? "approval:" + approvalId : String(thread.attentionAt)), click: open.run, action: (index) => actions[index]?.run() },
     );
     this.shown.set(threadId, { notification, approvalId });
   }

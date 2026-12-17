@@ -12,7 +12,8 @@ const request = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read"), id, after: z.number().int().nonnegative() }),
   z.strictObject({ kind: z.literal("changes"), id }),
   z.strictObject({ kind: z.literal("diff"), id, section: z.enum(["committed", "uncommitted"]), path: id, untracked: z.boolean() }),
-  z.strictObject({ kind: z.literal("seen"), id, at: z.number() }),
+  z.strictObject({ kind: z.literal("dismiss"), id, approval: id, wake: id.optional() }),
+  z.strictObject({ kind: z.literal("seen"), id, at: z.number(), wake: id.optional() }),
   z.strictObject({ kind: z.literal("create"), ...change, text, workspace: z.enum(["local", "worktree"]) }),
   z.strictObject({ kind: z.enum(["send", "queue", "steer"]), ...change, text }),
   z.strictObject({ kind: z.enum(["interrupt", "resume"]), ...change }),
@@ -88,9 +89,13 @@ export class PairedThreads {
     if (!thread) throw new Error("Thread unavailable on the owning Mac.");
     if (a.kind === "changes") return { changes: await b.getChanges(id) };
     if (a.kind === "diff") return { diff: await b.getFileDiff(id, a.section, a.path, a.untracked) };
-    if (a.kind === "seen") {
-      if (!this.control || thread.attentionAt !== a.at) throw new Error(changed);
-      b.markThreadSeen(id);
+    if (a.kind === "dismiss" || a.kind === "seen") {
+      if (!this.control || a.wake !== b.desktops.alertWake(id)) throw new Error(changed);
+      if (a.kind === "dismiss") b.desktops.dismiss(id, "approval:" + a.approval);
+      else {
+        if (thread.attentionAt !== a.at) throw new Error(changed);
+        b.markThreadSeen(id);
+      }
       return {};
     }
 
@@ -118,7 +123,7 @@ export class PairedThreads {
     if (a.kind === "read") {
       const events = this.store.desktopEvents(id, a.after);
       const more = (events.at(-1)?.seq ?? a.after) < this.store.lastEventSequence(id);
-      return { events, conversation: { thread, approvals, ...b.desktopStream(thread), delivery, queue, revision: stamp, more } };
+      return { events, conversation: { thread, approvals, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more } };
     }
     if (!delivery || a.revision !== stamp) throw new Error(changed);
     if ("text" in a) checkCommand(a.text, thread.provider, !!thread.sessionId, false);

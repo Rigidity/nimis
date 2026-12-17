@@ -4,17 +4,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { replyText, type Thread } from "@shared/types";
-import type { DesktopState, DesktopView, DesktopUpdate, DesktopAction } from "@shared/desktop";
+import { desktopName, type DesktopState, type DesktopView, type DesktopUpdate, type DesktopAction } from "@shared/desktop";
 import { FormPage } from "./FormParts";
 import { PendingApproval } from "./Timeline";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
 import { showError, errorText } from "./errors";
 
-export function useDesktops(includeThreads = false) {
+export function useDesktops(includeThreads = false, selected?: string) {
   const [state, set] = useState<DesktopState>();
   const [snapshot, update] = useState<{ device: string; trustId?: string; access: DesktopState["peerSharing"]; view: Omit<DesktopView, "work"> }>();
-  const view = state?.directory ?? (snapshot && snapshot.access === state?.peerSharing &&
+  const view = state?.directory ?? (state?.online && snapshot && snapshot.access === state?.peerSharing &&
     snapshot.device === state?.device && snapshot.trustId === state.trustId ? snapshot.view : undefined);
   const [error, failed] = useState("");
   const [ready, setReady] = useState(false);
@@ -25,7 +25,9 @@ export function useDesktops(includeThreads = false) {
       timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const { state } = await window.nimis.desktop({ op: "state" });
+        const { state: all } = await window.nimis.desktop({ op: "state" });
+        const host = all?.peers?.find(p => p.trustId === selected);
+        const state = host && all ? { ...all, ...host, jobs: all.jobs } : all;
         if (done) return;
         set(state);
         const view =
@@ -38,7 +40,7 @@ export function useDesktops(includeThreads = false) {
           if (!state?.device || state.directory || state.peerSharing === "off") update(undefined);
           failed(
             state?.device && !view && includeThreads && state.peerSharing !== "off"
-              ? "Offline or incompatible. Saved conversations may be out of date. Answers are disabled."
+              ? "Offline or incompatible. Conversations will return after reconnecting."
               : "",
           );
         }
@@ -55,7 +57,7 @@ export function useDesktops(includeThreads = false) {
       done = true;
       clearTimeout(timer);
     };
-  }, [revision, includeThreads]);
+  }, [revision, includeThreads, selected]);
   return {
     state,
     view,
@@ -66,7 +68,7 @@ export function useDesktops(includeThreads = false) {
 function Connection({ state }: { state: DesktopState }) {
   return (
     <p className="wrap-anywhere font-medium">
-      {state.url} · {state.online ? state.path : "Offline"} {state.error}
+      {state.name ? desktopName(state) : state.url} · {state.online ? state.path : "Offline"} {state.error}
     </p>
   );
 }
@@ -157,8 +159,9 @@ export function PairedThreads({
   pair,
   threads,
   openThread,
-  openPeer,
+  openPeer, selectMac,
 }: {
+  selectMac?: (trust: string) => void;
   openPeer?: (id: string) => void;
   pair: ReturnType<typeof useDesktops>;
   threads: Thread[];
@@ -174,6 +177,10 @@ export function PairedThreads({
       title="Paired desktop threads"
       subtitle="Open a conversation to read messages and answer pending requests."
     >
+      {(state?.peers?.length ?? 0) > 1 && <select className="rounded-md border bg-background p-2" aria-label="Linked Mac"
+        value={state?.trustId} onChange={e => selectMac?.(e.target.value)}>
+        {state?.peers?.map(p => <option key={p.trustId} value={p.trustId}>{desktopName(p)}{p.online ? "" : " · Offline"}</option>)}
+      </select>}
       {error && <p role="alert">{error}</p>}
       {state?.device && (
         <Owner.Provider key={state.trustId} value={{ device: state.device, trustId: state.trustId! }}>
@@ -186,7 +193,7 @@ export function PairedThreads({
             <p className="text-sm text-muted-foreground">
               {state.online ? "Thread sharing is off on the owning Mac." : "Thread access is unavailable. Check trust on both Macs."}
             </p>
-          ) : view ? (
+          ) : state.online && view ? (
             <>
               {view.threads
                 .filter((t) => t.settledAt == null || view.approvals.some((a) => a.threadId === t.id))
@@ -275,14 +282,15 @@ export function PairedThreads({
   );
 }
 
-function Updates({ state }: { state: DesktopState }) {
+function Updates({ state, showLocal }: { state: DesktopState; showLocal: boolean }) {
   const [draftRevision, set] = useState("main");
-  const revision = state.rolling?.revision ?? draftRevision;
+  const advancing = state.rolling && state.rolling.device !== state.device;
+  const revision = (advancing ? state.rolling?.commit : state.rolling?.revision) ?? draftRevision;
   const [remote, other] = useState<DesktopUpdate>();
   const [local, here] = useState<DesktopUpdate>();
   const [requested, roll] = useState(false);
   const rolling = !!state.rolling || requested;
-  const run = rolling && revision === state.rolling?.revision ? state.rolling : undefined;
+  const run = advancing ? undefined : state.rolling;
   const verified =
     !!run?.commit &&
     remote?.launchId === run.id &&
@@ -309,7 +317,7 @@ function Updates({ state }: { state: DesktopState }) {
             failures.push(errorText(e));
           }
         };
-        await Promise.all([refresh(state.id, here), refresh(state.device!, other)]);
+        await Promise.all([showLocal && refresh(state.id, here), refresh(state.device!, other)]);
         if (!done) fail(failures.join(" · "));
       } finally {
         if (!done) timer = setTimeout(poll, 3500);
@@ -320,7 +328,7 @@ function Updates({ state }: { state: DesktopState }) {
       done = true;
       clearTimeout(timer);
     };
-  }, [state.device]);
+  }, [state.device, state.id, showLocal]);
   function panel(device: string, label: string, health?: DesktopUpdate) {
     const info = health?.info;
     if (!info || !health) return <p>{label} · Version unavailable</p>;
@@ -346,7 +354,7 @@ function Updates({ state }: { state: DesktopState }) {
           device,
           action,
           rolling,
-          launchId: run?.id,
+          launchId: state.rolling?.id,
           revision: target,
           approved: info ?? undefined,
           boot: health?.boot,
@@ -387,7 +395,7 @@ function Updates({ state }: { state: DesktopState }) {
         <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
-            disabled={busy || !target || build.status === "building"}
+            disabled={busy || !target || build.status === "building" || (!!advancing && !state.rolling?.commit)}
             onClick={() => void act("build", target)}
           >
             Build {target?.slice(0, 16)}
@@ -440,10 +448,10 @@ function Updates({ state }: { state: DesktopState }) {
       />
       <label>
         <input type="checkbox" disabled={!!state.rolling} checked={rolling} onChange={(e) => roll(e.target.checked)} />{" "}
-        Update both, remote first
+        Rolling update · remote Macs first
       </label>
       {error && <p role="alert">{error}</p>}
-      {state.rolling && (
+      {state.rolling && !advancing && (
         <Button
           variant="outline"
           disabled={busy}
@@ -457,8 +465,9 @@ function Updates({ state }: { state: DesktopState }) {
           End rolling update
         </Button>
       )}
-      {panel(state.url ? state.device! : "", state.url!, remote)}
-      {!rolling || verified ? (
+      {advancing && <p>After the previous Mac restarts on the approved commit, build that commit here to continue the rollout.</p>}
+      {panel(state.device!, desktopName(state), remote)}
+      {!showLocal ? null : !rolling || verified ? (
         panel(state.id, "This desktop", local)
       ) : (
         <p>
@@ -475,10 +484,9 @@ export function DesktopSettings() {
     [remote, there] = useState(""),
     [invite, code] = useState<{ value: string; trustId?: string }>(),
     [incoming, paste] = useState(""),
-    [manual, enter] = useState<string>(),
     [address, choose] = useState("");
   const [busy, wait] = useState(false);
-  async function run(action: DesktopAction) {
+  async function run(action: DesktopAction, onSuccess?: () => void) {
     wait(true);
     try {
       const result = await window.nimis.desktop(action);
@@ -488,28 +496,31 @@ export function DesktopSettings() {
         paste("");
       }
       refresh();
+      onSuccess?.();
     } catch (e) {
       showError(e);
     } finally {
       wait(false);
     }
   }
-  useEffect(() => {
-    enter(undefined);
-  }, [s?.trustId]);
   if (!s) return <p>{error}</p>;
+  if (!s.localName) return <p>Manage linked devices on a Mac.</p>;
   const lan = s.lan;
+  const localPanel = s.rolling?.device ?? s.peers?.find(p => p.online)?.device ?? s.device;
   const own = lan.enabled ? (lan.addresses.includes(address) ? address : lan.addresses[0]) : undefined;
   function configure(enabled: boolean, discovery: boolean) {
     void run({ op: "lan", enabled, discovery });
   }
   return (
     <Card className="mb-4 gap-3 p-4 text-sm">
-      <h2 className="font-semibold">Trusted desktop · {s.id.slice(0, 8)}</h2>
-      <p>
-        Pair only your own Macs. Both can run paid work in all projects. Paired human clients can see private threads,
-        answer approvals and update either app.
-      </p>
+      <h2 className="font-semibold">Linked devices</h2>
+      <p className="wrap-anywhere">This Mac · {s.localName} · {s.id.slice(0, 8)}</p>
+      {!!s.checkRemovals?.length && <p role="alert">This Mac was removed. Check these removals on a remaining Mac and repeat any that didn’t sync before linking again. {s.checkRemovals.join(", ")}</p>}
+      {s.migrated && <p>Your existing pair upgraded automatically to full mutual access, replacing any earlier limits.</p>}
+      {s.device && !s.group && <p>Legacy pairing · {s.sharing}. When both Macs update, all limits automatically change to full mutual access. Remove this pairing first to prevent that.</p>}
+      {s.device && !s.group && !s.online && <p>If the other Mac removed this pairing while disconnected or during an update, remove it here too. Use a fresh code to link again.</p>}
+      {s.peers?.map(p => <DeviceRow key={p.trustId} state={p} showLocal={p.device === localPanel} busy={busy} run={run} />)}
+      {s.device && s.group && <p className="text-muted-foreground">Offline threads stay hidden until reconnection. Disconnected Macs may still work together until removal reaches them. If another Mac was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
       <label>
         <input
           type="checkbox"
@@ -540,107 +551,70 @@ export function DesktopSettings() {
             </select>
           </label>
           {lan.discovery && <p>Nearby addresses (unverified) · {lan.discovered.join(", ") || "Searching…"}</p>}
-          {s.device && (
-            <>
-              <Input
-                placeholder="Other Mac IP:port"
-                value={manual ?? lan.manual ?? ""}
-                onChange={(e) => enter(e.target.value)}
-              />
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void run({ op: "lan", enabled: true, discovery: lan.discovery, manual: manual ?? lan.manual })
-                }
-              >
-                Save address
-              </Button>
-            </>
-          )}
         </>
       )}
-      {s.device ? (
-        <>
-          <Connection state={s} />
-          {s.sharing && <fieldset className="space-y-2 rounded-lg border p-3" disabled={busy}>
-            <legend className="px-1 font-medium">Access to threads on this Mac</legend>
-            <p className="text-muted-foreground">Applies to this pairing. Assignment and update permissions stay separate.</p>
-            {([
-              ["off", "Off", "No thread previews or human decisions from the paired Mac."],
-              ["legacy", "Previews and decisions", "Original access to recent messages, questions and approvals."],
-              ["view", "View only", "Full history, private assistant, tool calls, queue, diffs and alerts. No decisions."],
-              ["control", "View and interact", "Also answer requests, start paid work, run setup, send, steer and stop."],
-            ] as const).map(([access, label, detail]) => <label key={access} className="flex cursor-pointer items-start gap-2">
-              <input className="mt-1" type="radio" name="thread-access" checked={s.sharing === access}
-                onChange={() => void run({ op: "sharing", access, trustId: s.trustId! })} />
-              <span>{label}<span className="block text-xs text-muted-foreground">{detail}</span></span>
-            </label>)}
-          </fieldset>}
-          <Updates state={s} key={s.trustId} />
-        </>
-      ) : (
-        <>
-          <p>
-            Enable LAN on both Macs or enable Remote access with HTTPS Tailscale Serve. Enter both Serve URLs for
-            fallback. Leave both blank for LAN only.
-          </p>
-          <Input
-            placeholder="This Mac · https://name.tailnet.ts.net"
-            value={local}
-            onChange={(e) => here(e.target.value.trim())}
-          />
-          <Input
-            placeholder="Other Mac · https://name.tailnet.ts.net"
-            value={remote}
-            onChange={(e) => there(e.target.value.trim())}
-          />
-          {!local && !remote && !own && (
-            <p>Enable LAN and choose a private IPv4 address. Check Wi-Fi and the LAN listener.</p>
-          )}
-          <Button
-            disabled={busy || (!local && !remote && !own)}
-            onClick={() => void run({ op: "invite", local, remote, address: own })}
-          >
-            Create one-time invitation
+      {(s.group || !s.device) && <section className="space-y-3 border-t pt-3">
+        <h3 className="font-medium">Link a Mac</h3>
+        <p>Only link Macs you own. Every linked Mac can read private history, answer approvals, run paid work and setup scripts, update apps, and add or remove Macs.</p>
+        {s.pending ? <>
+          <p className="wrap-anywhere"><strong>{s.pending.name}</strong> wants to join. Confirm only if the new Mac shows this fingerprint.</p>
+          <code className="block select-all">{s.pending.fingerprint.slice(0, 16)}</code>
+          <Button disabled={busy} onClick={() => void run({ op: "approve", fingerprint: s.pending!.fingerprint })}>
+            Confirm and grant full access
           </Button>
-          {s.inviteExpires && (
-            <p>Invitation active until {new Date(s.inviteExpires).toLocaleTimeString()}. Cancel to accept another.</p>
-          )}
-          {s.inviteExpires && invite && invite.trustId === s.trustId ? (
-            <>
-              <p>Copy privately to your other Mac within ten minutes. Anyone with this invitation could pair.</p>
-              <Textarea readOnly value={invite.value} onFocus={(e) => e.target.select()} />
-            </>
-          ) : (
-            <>
-              <Textarea
-                placeholder="Or paste the other Mac’s invitation"
-                value={incoming}
-                onChange={(e) => paste(e.target.value)}
-              />
-              <Button
-                disabled={busy || !!s.inviteExpires || !incoming.trim()}
-                onClick={() => void run({ op: "pair", invite: incoming, address: own })}
-              >
-                Trust and pair both Macs
-              </Button>
-            </>
-          )}
-        </>
-      )}
-      {(s.device || s.inviteExpires) && (
-        <Button
-          variant="destructive"
-          disabled={busy}
-          onClick={() => {
-            if (!s.device || confirm("Remove trust? Running tasks may continue. If offline, revoke on both Macs."))
-              void run({ op: "revoke", trustId: s.trustId! });
-          }}
-        >
-          {s.device ? "Revoke trust" : "Cancel invitation"}
-        </Button>
-      )}
+        </> : s.joining ? <>
+          <p>Confirm on the inviting Mac. Check that both fingerprints match.</p>
+          <code className="block select-all">{s.joining.slice(0, 16)}</code>
+        </> : s.inviteExpires ? <>
+          <p>Transfer this code privately to the new Mac. Return here to confirm.</p>
+          {invite && invite.trustId === s.inviteId
+            ? <Textarea aria-label="One-time code" className="max-h-24 break-all" readOnly value={invite.value} onFocus={e => e.target.select()} />
+            : <p>Cancel and create a new code if you lost the original.</p>}
+        </> : <>
+          <p>Enable LAN on both Macs. For Tailscale or fallback, enable Remote access on both and enter both HTTPS Serve origins.</p>
+          <Input placeholder="This Mac · https://name.tailnet.ts.net" value={local} onChange={e => here(e.target.value.trim())} />
+          <Input placeholder="New Mac · https://name.tailnet.ts.net" value={remote} onChange={e => there(e.target.value.trim())} />
+          <Button disabled={busy || (!local && !remote && !own)} onClick={() => void run({ op: "invite", local, remote, address: own })}>
+            Create one-time code
+          </Button>
+          {!s.device && <>
+            {s.group && <p>Joining another group replaces this empty group and stops sharing its removal records. Use a fresh code to link again.</p>}
+            <Textarea placeholder="Or paste the code from a linked Mac" value={incoming} onChange={e => paste(e.target.value)} />
+            <Button variant="outline" disabled={busy || !incoming.trim()} onClick={() => void run({ op: "pair", invite: incoming, address: own })}>
+              Request full mutual access
+            </Button>
+          </>}
+        </>}
+        {s.inviteExpires && <div className="flex flex-wrap items-center gap-2">
+          <span>Expires at {new Date(s.inviteExpires).toLocaleTimeString()}</span>
+          <Button variant="outline" disabled={busy} onClick={() => void run({ op: "revoke", trustId: s.inviteId! })}>Cancel link</Button>
+        </div>}
+      </section>}
     </Card>
   );
+}
+
+function DeviceRow({ state, showLocal, busy, run }: { state: DesktopState; showLocal: boolean; busy: boolean; run: (a: DesktopAction, onSuccess?: () => void) => Promise<void> }) {
+  const [manual, edit] = useState<string>();
+  const trustId = state.trustId!;
+  const name = desktopName(state);
+  return <section className="space-y-3 rounded-lg border p-3">
+    <Connection state={state} />
+    {state.group && <p className="text-muted-foreground">Full mutual access</p>}
+    {state.lan.enabled && <Input disabled={busy} aria-label={"LAN address for " + name} placeholder="Optional private IP:port"
+      value={manual ?? state.lan.manual ?? ""} onChange={e => edit(e.target.value)} />}
+    <div className="flex flex-wrap gap-2">
+      <Button variant="outline" disabled={busy} onClick={() => void run({ op: "reconnect", trustId, manual }, () => edit(undefined))}>
+        {manual === undefined ? "Reconnect" : "Save and reconnect"}
+      </Button>
+      <Button variant="destructive" disabled={busy} onClick={() => {
+        const warning = state.group
+          ? "Remove " + name + " from all linked Macs? Offline devices learn on reconnect. Running work and copied data may remain. Rejoining requires a new code."
+          : "Remove the legacy pairing with " + name + "? If the other Mac is disconnected, remove the pairing there too.";
+        if (confirm(warning))
+          void run({ op: "revoke", trustId });
+      }}>Remove</Button>
+    </div>
+    {state.rolling?.completed?.includes(state.device!) ? <p>Verified on this rollout.</p> : <Updates state={state} showLocal={showLocal} />}
+  </section>;
 }

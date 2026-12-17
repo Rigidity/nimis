@@ -642,11 +642,14 @@ export class RemoteAccess {
       // window can grant or use full thread sharing with another Mac.
       if (call[1] === "desktop") return serveCall(req, res, async (action) => {
         const { op } = action as { op: string };
-        if (op === "sharing" || op === "thread") throw new Error("Use the desktop app for thread sharing.");
+        if (!["state", "human", "view", "cancel"].includes(op)) throw new Error("Use the desktop app for linked device settings.");
         const result = await fn(action) as import("@shared/desktop").DesktopResponse;
         if (result.state) {
-          const { sharing, directory, ...state } = result.state;
-          return { state };
+          const clean = (s: import("@shared/desktop").DesktopState) => {
+            const { localName, lastUsed, checkRemovals, sharing, directory, peers, pending, joining, inviteId, inviteExpires, ...safe } = s;
+            return safe;
+          };
+          return { state: { ...clean(result.state), peers: result.state.peers?.map(clean) } };
         }
         return result;
       }, MAX_CALL_BODY);

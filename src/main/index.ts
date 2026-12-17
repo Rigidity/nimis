@@ -207,6 +207,9 @@ function showNotification(id: string, spec: NotificationSpec): void {
   });
   notification.on("click", () => tellBackend("notificationClicked", id));
   notification.on("action", (e) => tellBackend("notificationAction", id, e.actionIndex));
+  notification.on("close", () => {
+    if (notifications.delete(id)) tellBackend("notificationDismissed", id);
+  });
   notification.show();
   notifications.set(id, notification);
 }
