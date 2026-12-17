@@ -66,7 +66,15 @@ export function mergeGroup(local: Group, incoming: unknown) {
   const changes = new Map(local.changes.map(c => [c.signature, c]));
   for (const c of next.changes) changes.set(c.signature, c);
   const merged = { ...local, changes: [...changes.values()] };
-  return { group: merged, ...members(merged) };
+  const result = members(merged);
+  // A trusted carrier can relay a previously enrolled signer's tombstone,
+  // but cannot vouch for a removal signed by an excluded introduction.
+  // Never undo a removal already accepted before learning of the conflict.
+  const accepted = merged.changes.filter(({ author, action }, i) =>
+    i < local.changes.length || !("remove" in action) || !result.excluded.has(author));
+  if (accepted.length === merged.changes.length) return { group: merged, ...result };
+  const filtered = { ...local, changes: accepted };
+  return { group: filtered, ...members(filtered) };
 }
 
 export function members(log: Group) {
@@ -106,7 +114,7 @@ export function members(log: Group) {
   for (const [child, parent] of parents)
     if (excluded.has(parent) || (removed.has(parent) && !retained.get(parent)?.has(child))) excluded.add(child);
   const live = new Map([...known].filter(([id]) => !excluded.has(id) && !removed.has(id)));
-  return { known, live, routes };
+  return { known, live, routes, excluded };
 }
 
 export function sharedSecret(keys: Keys, groupId: string, me: string, other: Pick<Member, "id" | "exchange">) {

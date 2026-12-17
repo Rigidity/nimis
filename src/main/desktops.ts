@@ -91,6 +91,7 @@ type Journal = {
   group?: Group;
   migration?: Pair;
   migrated?: boolean;
+  checkRemovals?: string[];
   enrollment?: { invite: Invitation; me: Member };
   contacts?: Record<string, { route?: number; manual?: string; projects: DesktopState["projects"] }>;
   dismissed?: Record<string, string>;
@@ -251,6 +252,8 @@ export class Desktops {
     this.peers.delete(p.device);
     this.setDirectory(p, undefined);
     if (this.data.contacts) delete this.data.contacts[p.device];
+    for (const [repo, device] of Object.entries(this.data.lastUsed ?? {}))
+      if (device === p.device) delete this.data.lastUsed![repo];
     if (this.data.pendingDismissals) delete this.data.pendingDismissals[p.device];
     if (this.data.migration?.device === p.device) delete this.data.migration;
     for (const j of this.data.jobs)
@@ -263,7 +266,7 @@ export class Desktops {
     if (this.data.rolling?.device === p.device) delete this.data.rolling;
   }
   private install(log: Group) {
-    const { live, routes } = members(log);
+    const { live, known, routes } = members(log);
     const me = live.get(this.data.id);
     if (me) {
       requireThat(me.signing === this.keys().signing.public && me.exchange === this.keys().exchange.public);
@@ -271,6 +274,7 @@ export class Desktops {
       const links = [...live.values()].filter(m => m !== me && (!this.peers.has(m.id) || this.data.pair?.device === m.id)).map(m =>
         ({ ...m, device: m.id, secret: sharedSecret(this.keys(), log.id, me.id, m), sharing: "control" as const }));
       delete this.data.enrollment;
+      delete this.data.checkRemovals;
       this.data.group = log;
       for (const p of this.peers.values()) if (!live.has(p.device)) this.detach(p);
       for (const link of links) {
@@ -301,6 +305,12 @@ export class Desktops {
         }
       }
     } else {
+      // Once removed, this Mac cannot prove when it made a disconnected
+      // decision. Keep a local reminder across identity rotation and restart.
+      this.data.checkRemovals = log.changes.flatMap(({ author, action }) => {
+        if (author !== this.data.id || !("remove" in action)) return [];
+        return [desktopName({ name: known.get(action.remove)?.name, device: action.remove })];
+      });
       for (const p of this.peers.values()) this.detach(p);
       this.freshIdentity(true);
       this.invite = this.pending = undefined;
@@ -396,7 +406,7 @@ export class Desktops {
       ...(peers[0] ?? { id: this.data.id, lan, online: false, projects: [], features: [] }), jobs, peers,
       group: !!this.data.group, rolling: this.data.rolling, lastUsed: this.data.lastUsed,
       ...(!owner && {
-        localName: hostname(), migrated: this.data.migrated,
+        localName: hostname(), migrated: this.data.migrated, checkRemovals: this.data.checkRemovals,
         inviteExpires: (this.invite ?? this.connecting)?.expires, inviteId: this.invitationId(),
         trustId: peers[0]?.trustId ?? this.invitationId(), joining: this.joining && digest([this.connecting!.secret, this.joining]),
         pending: this.pending && { name: this.pending.name, fingerprint: digest([this.invite!.secret, this.pending]) },
@@ -781,26 +791,21 @@ export class Desktops {
       if (!group) {
         requireThat(joining && from === joining.id && wire.exchange === joining.exchange && this.joining, "Unauthorized");
         this.join(joining, body.group);
-      } else {
-        const { known: all, live } = members(group);
-        if (all.has(from) && !live.has(from)) {
-          requireThat(all.get(from)!.exchange === wire.exchange, "Unauthorized");
+      } else if (digest(group) !== digest(body.group)) {
+        const merged = mergeGroup(group, body.group);
+        requireThat(merged.known.get(from)?.exchange === wire.exchange, "Unauthorized");
+        if (!merged.live.has(from)) {
+          const { live } = members(group);
           // Accept only removal evidence signed by still-trusted members.
           // A revoked carrier can neither add peers nor sign new changes.
-          const carried = parseGroup(body.group).changes.filter(c =>
-            live.has(c.author) && "remove" in c.action && all.has(c.action.remove));
+          const carried = merged.group.changes.slice(group.changes.length).filter(c =>
+            c.author !== from && live.has(c.author) && "remove" in c.action);
           if (carried.length) {
-            const merged = mergeGroup(group, { ...group, changes: carried });
-            if (merged.group.changes.length !== group.changes.length) this.install(merged.group);
+            this.install({ ...group, changes: [...group.changes, ...carried] });
           }
-          return reply({ revoked: true, group: removalProof(group, from) });
+          return reply({ revoked: true, group: removalProof(merged.group, from) });
         }
-        if (digest(group) !== digest(body.group)) {
-          const merged = mergeGroup(group, body.group);
-          requireThat(merged.known.get(from)?.exchange === wire.exchange, "Unauthorized");
-          if (!merged.live.has(from)) return reply({ revoked: true, group: removalProof(merged.group, from) });
-          if (merged.group.changes.length !== group.changes.length) this.install(merged.group);
-        }
+        if (merged.group.changes.length !== group.changes.length) this.install(merged.group);
       }
       const p = this.peers.get(from);
       requireThat(p && p.secret === secret, "Unauthorized");
@@ -1080,7 +1085,7 @@ export class Desktops {
     this.backend.activeCaller(owner);
     requireThat(!this.inbound(owner), "Remote work cannot be forwarded.");
     const snapshot = this.state(owner);
-    const { lan, path, peers, ...state } = snapshot;
+    const { lan, path, peers, lastUsed, ...state } = snapshot;
     return { ...state, peers: peers?.map(({ lan, ...peer }) => peer),
       route: query ? desktopRoute(snapshot, this.catalog(), query) : undefined };
   }
@@ -1495,7 +1500,13 @@ export class Desktops {
             c.action === "stop" && j.humanStop
               ? await this.send(p, "human", { op: "stopAssignment", command: c })
               : await this.send(p, "work", c);
-          if (j.queue[0] !== c || result.busy) continue;
+          if (j.queue[0] !== c) continue;
+          delete j.uncertain;
+          // A busy host explicitly declined this operation before reserving it.
+          if (result.busy) {
+            this.save();
+            continue;
+          }
           j.queue.shift();
           if (!result.error && c.action === "start") this.remember(j.repo, j.device);
           if (result.error && c.action !== "start") (j.failures ??= []).push(c.action + " " + c.operation);

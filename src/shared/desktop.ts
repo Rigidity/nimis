@@ -23,6 +23,7 @@ export interface DesktopState {
   localName?: string;
   group?: boolean;
   migrated?: boolean;
+  checkRemovals?: string[];
   inviteId?: string;
   pending?: { name: string; fingerprint: string };
   joining?: string;

@@ -23,7 +23,7 @@ it("selects unique, shared, explicit, related and already owned work", () => {
 it("prefers existing owners, explicit choices and related work over the last checkout, even across peers", () => {
   const project = { name: "a", id: "a", githubRepo: "ORG/A", work: [] };
   const peers = ["one", "two"].map(device => ({
-    device, projects: [{ ...project, id: device, work: [{ id: device, title: "related", refs: [device + "#1"] }] }],
+    device, online: true, projects: [{ ...project, id: device, work: [{ id: device, title: "related", refs: [device + "#1"] }] }],
   })) as DesktopState[];
   const group = { id: "local", peers, lastUsed: { "org/a": "two" } } as unknown as DesktopState;
   const route = (options = {}) => desktopRoute(group, [project], { project: project.name, ...options });
@@ -34,6 +34,10 @@ it("prefers existing owners, explicit choices and related work over the last che
   expect(route({ target: "local", relatedThread: "one" }).device).toBe("local");
   expect(route({ ref: "one#1" })).toMatchObject({ worker: "one", device: "one" });
   expect(route({ ref: "one#1", target: "two" }).device).toBeUndefined();
+  peers[1].online = false;
+  expect(route().device).toBe("local");
+  expect(route({ target: "two" }).device).toBe("two");
+  expect(route({ ref: "two#1" })).toMatchObject({ worker: "two", device: "two" });
   delete group.lastUsed;
   expect(route().device).toBe("local");
 });

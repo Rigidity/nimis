@@ -282,7 +282,7 @@ export function PairedThreads({
   );
 }
 
-function Updates({ state }: { state: DesktopState }) {
+function Updates({ state, showLocal }: { state: DesktopState; showLocal: boolean }) {
   const [draftRevision, set] = useState("main");
   const advancing = state.rolling && state.rolling.device !== state.device;
   const revision = (advancing ? state.rolling?.commit : state.rolling?.revision) ?? draftRevision;
@@ -317,7 +317,7 @@ function Updates({ state }: { state: DesktopState }) {
             failures.push(errorText(e));
           }
         };
-        await Promise.all([refresh(state.id, here), refresh(state.device!, other)]);
+        await Promise.all([showLocal && refresh(state.id, here), refresh(state.device!, other)]);
         if (!done) fail(failures.join(" · "));
       } finally {
         if (!done) timer = setTimeout(poll, 3500);
@@ -328,7 +328,7 @@ function Updates({ state }: { state: DesktopState }) {
       done = true;
       clearTimeout(timer);
     };
-  }, [state.device]);
+  }, [state.device, state.id, showLocal]);
   function panel(device: string, label: string, health?: DesktopUpdate) {
     const info = health?.info;
     if (!info || !health) return <p>{label} · Version unavailable</p>;
@@ -467,7 +467,7 @@ function Updates({ state }: { state: DesktopState }) {
       )}
       {advancing && <p>After the previous Mac restarts on the approved commit, build that commit here to continue the rollout.</p>}
       {panel(state.device!, desktopName(state), remote)}
-      {advancing ? null : !rolling || verified ? (
+      {!showLocal ? null : !rolling || verified ? (
         panel(state.id, "This desktop", local)
       ) : (
         <p>
@@ -505,6 +505,7 @@ export function DesktopSettings() {
   if (!s) return <p>{error}</p>;
   if (!s.localName) return <p>Manage linked devices on a Mac.</p>;
   const lan = s.lan;
+  const localPanel = s.rolling?.device ?? s.peers?.find(p => p.online)?.device ?? s.device;
   const own = lan.enabled ? (lan.addresses.includes(address) ? address : lan.addresses[0]) : undefined;
   function configure(enabled: boolean, discovery: boolean) {
     void run({ op: "lan", enabled, discovery });
@@ -513,10 +514,11 @@ export function DesktopSettings() {
     <Card className="mb-4 gap-3 p-4 text-sm">
       <h2 className="font-semibold">Linked devices</h2>
       <p className="wrap-anywhere">This Mac · {s.localName} · {s.id.slice(0, 8)}</p>
+      {!!s.checkRemovals?.length && <p role="alert">This Mac was removed. Check these removals on a remaining Mac and repeat any that didn’t sync before linking again. {s.checkRemovals.join(", ")}</p>}
       {s.migrated && <p>Your existing pair upgraded automatically to full mutual access, replacing any earlier limits.</p>}
       {s.device && !s.group && <p>Legacy pairing · {s.sharing}. When both Macs update, all limits automatically change to full mutual access. Remove this pairing first to prevent that.</p>}
-      {s.peers?.map(p => <DeviceRow key={p.trustId} state={p} busy={busy} run={run} />)}
-      {s.device && <p className="text-muted-foreground">Offline threads stay hidden until reconnection. Removal reaches disconnected Macs when they reconnect. Until then they may still work together. A simultaneous link by a removed Mac may need fresh approval.</p>}
+      {s.peers?.map(p => <DeviceRow key={p.trustId} state={p} showLocal={p.device === localPanel} busy={busy} run={run} />)}
+      {s.device && <p className="text-muted-foreground">Offline threads stay hidden until reconnection. Disconnected Macs may still work together until removal reaches them. If another Mac was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
       <label>
         <input
           type="checkbox"
@@ -590,7 +592,7 @@ export function DesktopSettings() {
   );
 }
 
-function DeviceRow({ state, busy, run }: { state: DesktopState; busy: boolean; run: (a: DesktopAction) => Promise<void> }) {
+function DeviceRow({ state, showLocal, busy, run }: { state: DesktopState; showLocal: boolean; busy: boolean; run: (a: DesktopAction) => Promise<void> }) {
   const [manual, edit] = useState<string>();
   const trustId = state.trustId!;
   const name = desktopName(state);
@@ -608,6 +610,6 @@ function DeviceRow({ state, busy, run }: { state: DesktopState; busy: boolean; r
           void run({ op: "revoke", trustId });
       }}>Remove</Button>
     </div>
-    {state.rolling?.completed?.includes(state.device!) ? <p>Verified on this rollout.</p> : <Updates state={state} />}
+    {state.rolling?.completed?.includes(state.device!) ? <p>Verified on this rollout.</p> : <Updates state={state} showLocal={showLocal} />}
   </section>;
 }

@@ -966,7 +966,10 @@ for (const dispatch of ["direct", "server"])
       });
       const pending = host.sessions.get(id)!.requestApproval("Bash", { command: "echo private" }, "tool", undefined, new AbortController().signal);
       await b.poll();
+      b.remember("private/history", a.state().id);
+      expect(b.state().lastUsed?.["private/history"]).toBe(a.state().id);
       const metadata = await call("desktop_work", {});
+      expect(JSON.parse(metadata)).not.toHaveProperty("lastUsed");
       expect(JSON.parse(metadata).jobs[0].activity).toMatchObject({ tasks: 1, decisions: 1 });
       expect(metadata).not.toContain("private");
       const { directory, trustId } = b.state();

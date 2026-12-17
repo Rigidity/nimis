@@ -34,7 +34,7 @@ export function desktopRoute(state: DesktopState, local: Project[], query: Route
     p.work.map(w => ({ ...w, device: p.device }))).find(w => w.id === query.relatedThread);
   const repo = choices[0]?.githubRepo?.toLowerCase();
   const last = repo && state.lastUsed?.[repo];
-  const preferred = last && choices.some(c => c.device === last) ? last : state.id;
+  const preferred = last && peers.some(p => p.device === last && p.online) && choices.some(c => c.device === last) ? last : state.id;
   const device = query.target ?? (choices.length === 1 ? choices[0].device : related ? related.device : preferred);
   const targets = choices.filter((p) => p.device === device);
   if (

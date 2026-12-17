@@ -227,7 +227,7 @@ it("rejects duplicate dispatch across checkouts and never resends an uncertain o
   for (const m of [b, c]) vi.spyOn(m.backend, "listProjects").mockReturnValue([{ ...m.project, githubRepo: "org/demo" }]);
   await sync(a);
   const { id } = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "slow" });
-  const start = { action: "start", project: b.project.id, device: b.d.state().id, text: "one task", reason: "requested", request: randomUUID() } as const;
+  const start = { action: "start", project: b.project.id, device: b.d.state().id, text: "slow task", reason: "requested", request: randomUUID() } as const;
   a.d.submit(id, start);
   expect(() => a.d.submit(id, { ...start, project: c.project.id, device: c.d.state().id, request: randomUUID() })).toThrow(/another checkout/);
   const wire = a.d.transport;
@@ -375,7 +375,7 @@ it("recognizes the same active job on another checkout after migrating a v1 jour
   const pair = await legacyPair(a, b);
   a.d = pair.x; b.d = pair.y;
   const { id } = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "slow" });
-  const start = { action: "start", project: b.project.id, device: b.d.state().id, text: "one task", reason: "requested", request: randomUUID() } as const;
+  const start = { action: "start", project: b.project.id, device: b.d.state().id, text: "slow task", reason: "requested", request: randomUUID() } as const;
   a.d.submit(id, start);
   const journal = a.store.getValue<{ jobs: { repo?: string }[] }>("pairedDesktops.v1")!;
   delete journal.jobs[0].repo;
@@ -422,4 +422,112 @@ it("authenticates encrypted requests and replies and binds each command to its h
   await expect(wire(...captured)).rejects.toThrow(/access changed/);
   expect(b.backend.listThreads()).toHaveLength(1);
   expect(c.backend.listThreads()).toHaveLength(0);
+});
+
+it("retries a declined stop once a timed-out start has finished reserving its worker", async () => {
+  const [a, b] = await Promise.all(["a", "b"].map(mac));
+  connect(a, b);
+  await link(a, b);
+  await sync(a);
+  const owner = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "slow" });
+  const id = randomUUID();
+  a.d.submit(owner.id, { request: id, action: "start", device: b.d.state().id, project: b.project.id, text: "slow", reason: "only there" });
+  let resume!: () => void;
+  const delay = new Promise<void>(resolve => { resume = resolve; });
+  const create = b.backend.createThread.bind(b.backend);
+  const start = vi.spyOn(b.backend, "createThread").mockImplementationOnce(async (...args) => {
+    await delay;
+    return create(...args);
+  });
+  const wire = a.d.transport;
+  let delivery!: Promise<unknown>;
+  a.d.transport = async (...args) => {
+    if (args[1] !== "work") return wire(...args);
+    delivery = wire(...args);
+    throw new Error("Start timed out");
+  };
+  await sync(a);
+  expect(start).toHaveBeenCalledOnce();
+  await a.d.ui({ op: "cancel", id });
+  await sync(a);
+  expect(a.d.state().jobs[0].pending).toBe("stop");
+  resume();
+  await delivery;
+  restart(a);
+  connect(a, b);
+  await sync(a);
+  expect(a.d.state().jobs[0]).toMatchObject({ status: "stopped", pending: undefined });
+  expect(start).toHaveBeenCalledOnce();
+});
+
+it("preserves an active member's removal relayed before its target's introduction", async () => {
+  const [a, b, c, d] = await Promise.all(["a", "b", "c", "d"].map(mac));
+  connect(a, b, c, d);
+  await link(a, b);
+  await link(a, c);
+  await sync(b, c);
+  c.online = false;
+  await link(a, d);
+  const stale = log(d);
+  const target = d.d.state().id;
+  d.online = false;
+  await remove(a, d);
+  await sync(b);
+  a.online = b.online = false;
+  c.online = true;
+  c.d.remember("private/history", b.d.state().id);
+  await remove(c, b);
+  expect(c.d.state().lastUsed).toEqual({});
+  b.online = true;
+  await sync(b);
+  expect(b.d.state().group).toBe(false);
+  restart(c);
+  connect(a, b, c, d);
+  expect(mergeGroup(log(c), stale).live.has(target)).toBe(false);
+  d.online = true;
+  await sync(d);
+  expect(d.d.state().group).toBe(false);
+  expect(peer(c, d)).toBeUndefined();
+});
+
+it("retains a local warning without giving a removed author power to make further removals", async () => {
+  const [a, b, c] = await Promise.all(["a", "b", "c"].map(mac));
+  connect(a, b, c);
+  await link(a, b);
+  await link(a, c);
+  await sync(b, c);
+  a.online = b.online = c.online = false;
+  await remove(a, b);
+  await remove(c, a);
+  a.online = c.online = true;
+  await sync(a);
+  restart(a);
+  expect(a.d.state().group).toBe(false);
+  expect(a.d.state().checkRemovals?.[0]).toContain(b.d.state().id.slice(0, 8));
+  expect(peer(c, b)).toBeDefined();
+  await remove(c, b);
+  expect(peer(c, b)).toBeUndefined();
+});
+
+it("rejects removals signed only by excluded introductions even when a trusted peer relays them", async () => {
+  const [a, b, c, d] = await Promise.all(["a", "b", "c", "d"].map(mac));
+  connect(a, b, c, d);
+  await link(a, b);
+  await link(a, c);
+  await sync(b, c);
+  a.online = false;
+  await link(b, d);
+  await remove(d, a);
+  await sync(d);
+  const relay = log(c);
+  expect(peer(c, a)).toBeUndefined();
+  b.online = false;
+  await remove(a, b);
+  const here = log(a);
+  const merged = mergeGroup(here, relay);
+  expect(merged.live.has(a.d.state().id)).toBe(true);
+  expect(merged.live.has(d.d.state().id)).toBe(false);
+  // C already accepted a removal while D was a member. A later conflict
+  // must never automatically give A access to C again.
+  expect(mergeGroup(relay, here).live.has(a.d.state().id)).toBe(false);
 });
