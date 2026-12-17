@@ -98,3 +98,15 @@ it("honors restrictions added to either mode and never replays after restart", (
   state.rules.focus.routine = "silent";
   expect(again.end("normal")).toBeNull();
 });
+
+it("keeps equal result sequences distinct across threads and assistant homes", () => {
+  const queue = new AttentionQueue("focus", ref => ({
+    ...live(ref),
+    assistantId: ref.threadId === "third" ? "second" : "home",
+    summary: ref.threadId,
+  }));
+  queue.route(result);
+  queue.route({ ...result, threadId: "other" });
+  queue.route({ ...result, threadId: "third", assistantId: "second" });
+  expect(queue.end("normal")?.preview).toBe("thread\nother\nthird");
+});
