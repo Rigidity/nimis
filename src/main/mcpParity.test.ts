@@ -439,6 +439,32 @@ it("blocks widening an active Codex turn and refuses a busy provider switch", as
   }
 });
 
+it("lets a busy assistant cancel its own switch and requires a fresh proposal once idle", async () => {
+  const t = await fixture();
+  const { backend, assistant, ordinary } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const model = PROVIDERS.codex.defaultModel;
+  const propose = (self: string) => t.session(self).call("propose_assistant_settings", profile(assistant, "model", model));
+  const own = propose(assistant);
+  const [first] = backend.pendingApprovals();
+  expect(backend.reviewAssistantSettings(first.id)).toMatchObject({ busy: true });
+  await expect(backend.approveAssistantSettings(first.id, model)).rejects.toThrow(/Wait for the assistant/);
+  backend.cancelAssistantSettings(first.id);
+  expect((await own).isError).toBe(true);
+  const busy = propose(ordinary);
+  const [second] = backend.pendingApprovals();
+  expect(backend.reviewAssistantSettings(second.id)).toMatchObject({ busy: true });
+  feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false });
+  expect(() => backend.approveAssistantSettings(second.id, model)).toThrow(/changed/);
+  backend.cancelAssistantSettings(second.id);
+  expect((await busy).isError).toBe(true);
+  const retry = propose(ordinary);
+  const [third] = backend.pendingApprovals();
+  expect(backend.reviewAssistantSettings(third.id)).toMatchObject({ busy: false });
+  await backend.approveAssistantSettings(third.id, model);
+  expect((await retry).isError).toBeFalsy();
+});
+
 it.each([true, false])("revalidates the approved provider switch after the notes turn (change %s)", async changed => {
   const t = await fixture();
   const { backend, store, ordinary, assistant } = t;

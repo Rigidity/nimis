@@ -2564,7 +2564,7 @@ export class Backend {
       : field === "permissionMode" ? permissionModes(provider) : field === "effort" ? EFFORT_LEVELS : [];
     return {
       provider, model, effort, permissionMode, name, options, bypassAsks: settings.bypassAsks,
-      hasSession: !!t.sessionId || !!runner || !!this.store.continuity(t.id)?.pending,
+      hasSession: this.hasAssistantSession(t),
       automaticSaving: field === "model" && automaticNoteUpdates(this.store, t),
     };
   }
@@ -3377,6 +3377,10 @@ export class Backend {
     return this.beginNewSession(threadId, model, instructions);
   }
 
+  private hasAssistantSession(thread: Thread) {
+    return !!thread.sessionId || this.runners.has(thread.id) || !!this.store.continuity(thread.id)?.pending;
+  }
+
   private busyForNewSession(thread: Thread) {
     return isBusy(thread.status) || isSettingUp(thread.status) || this.pending.has(thread.id)
       || this.hasActiveTasks(thread.id) || this.store.listQueue(thread.id).length > 0;
@@ -3396,7 +3400,7 @@ export class Backend {
     if (!settings.providers.includes(target.provider)) throw new Error(`${providerLabel(target.provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(target.provider)}.`);
     this.checkUsageStop(target.provider);
     this.checkCanSend(thread);
-    const hasSession = !!thread.sessionId || this.runners.has(threadId) || !!this.store.continuity(threadId)?.pending;
+    const hasSession = this.hasAssistantSession(thread);
     if (!hasSession || !automaticNoteUpdates(this.store, thread)) {
       this.handoffs.set(threadId, { ...target, instructions, noteUuid: null });
       return this.handOver(threadId, hasSession);

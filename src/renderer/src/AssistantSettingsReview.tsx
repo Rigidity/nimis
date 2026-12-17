@@ -131,7 +131,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
   const switching = provider !== nextProvider;
   const widening = !permissionWithin(nextMode, permissionMode);
   const blocked = switching && preview.busy ? "Switching providers requires an idle assistant with no queued messages or background work."
-    : widening && provider === "codex" && preview.activeTurn ? "Wait for the Codex turn to finish before increasing permissions." : null;
+    : widening && provider === "codex" && preview.activeTurn ? "Codex permissions cannot increase during a turn." : null;
   const label = profileLabels[field];
   const before = field === "model" ? providerLabel(provider) + " · " + (model ?? "Default")
     : field === "permissionMode" ? permissionModeLabel(permissionMode, provider) : field === "effort" ? effortLabel(effort) : name;
@@ -168,7 +168,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
             </>}
           </>}
         <p>Account grants, browser profile, privacy and schedules stay unchanged.</p>
-        {blocked && <p className="font-medium text-destructive">{blocked}</p>}
+        {blocked && <p className="font-medium text-destructive">{blocked} Cancel this proposal. Once the assistant is idle, request a new proposal from another thread or use the assistant’s settings.</p>}
       </div>
       <DialogFooter>
         <Button variant="outline" disabled={busy} onClick={cancel}>Cancel proposal</Button>

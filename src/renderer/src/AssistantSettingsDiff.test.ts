@@ -45,6 +45,19 @@ it.each([true, false])("explains the reviewed new home and access (first %s)", f
     "Blank", "Coding", "Restore proposal", "Cancel proposal", "Approve and create"]) expect(html).toContain(text);
 });
 
+function clickControl(editor: ReactNode, label: string) {
+  const controls = new Map<string, () => void>();
+  function visit(node: ReactNode) {
+    Children.forEach(node, child => {
+      if (!isValidElement<{ children: ReactNode; onClick?: () => void }>(child)) return;
+      if (child.props.onClick) controls.set(Children.toArray(child.props.children).join(""), child.props.onClick);
+      visit(child.props.children);
+    });
+  }
+  visit(editor);
+  controls.get(label)!();
+}
+
 it("makes preset replacement reversible and submits only the edited name and instructions on approval", () => {
   const preview = { action: "create", name: "Suggested", home: "home-id", primaryId: "primary-id", folder: "/new",
     first: true, provider: "claude", model: "test", effort: "high", draft: "Original", preset: "blank" } as const;
@@ -53,17 +66,8 @@ it("makes preset replacement reversible and submits only the edited name and ins
   let name: string = preview.name;
   let draft: string = preview.draft;
   function click(label: string) {
-    const controls = new Map<string, () => void>();
-    function visit(node: ReactNode) {
-      Children.forEach(node, child => {
-        if (!isValidElement<{ children: ReactNode; onClick?: () => void }>(child)) return;
-        if (child.props.onClick) controls.set(Children.toArray(child.props.children).join(""), child.props.onClick);
-        visit(child.props.children);
-      });
-    }
-    visit(CreationEditor({ preview, name, draft, save, cancel, busy: false,
-      setDraft: value => { draft = value; }, setName: value => { name = value; } }));
-    controls.get(label)!();
+    clickControl(CreationEditor({ preview, name, draft, save, cancel, busy: false,
+      setDraft: value => { draft = value; }, setName: value => { name = value; } }), label);
   }
   click("Coding");
   expect(draft).toContain("Coordinate");
@@ -119,7 +123,22 @@ it("shows provider-specific widening, effective permissions and the active Codex
   }
   const codex = profileMarkup({ ...edit, provider: "codex", activeTurn: true }, "bypassPermissions");
   expect(codex).toContain("Full system and network access");
+  for (const blocked of [codex, profileMarkup({ busy: true })]) {
+    expect(blocked).toContain("Cancel this proposal");
+    expect(blocked).toContain("from another thread");
+  }
   expect(codex).toMatch(/disabled[^>]*>Approve increased permissions/);
   expect(profileMarkup({ field: "name" }, "New name")).toContain("display name changes immediately");
   expect(profileMarkup({ field: "effort" }, "high")).toContain("high effort");
+});
+
+it("only submits the locally edited profile value on approval", () => {
+  const save = vi.fn();
+  const cancel = vi.fn();
+  const editor = ProfileEditor({ preview: profilePreview, draft: "gpt-edited", busy: false, save, cancel, setDraft: () => {} });
+  clickControl(editor, "Cancel proposal");
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+  clickControl(editor, "Approve provider switch");
+  expect(save).toHaveBeenCalledExactlyOnceWith("gpt-edited");
 });
