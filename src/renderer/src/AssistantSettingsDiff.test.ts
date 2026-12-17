@@ -24,7 +24,7 @@ it("identifies the exact target and effect, with explicit approval and cancellat
       draft, busy: false, save: () => { throw new Error("Unexpected save"); }, cancel: () => {}, setDraft: () => {},
     })));
     for (const text of ["Renamed", "home-id", "thread-id", "Cancel proposal", "− Old"]) expect(html).toContain(text);
-    expect(html).toContain(action === "instructions" ? "starts a new session or reloads" : "next message");
+    expect(html).toContain(action === "instructions" ? "The running session keeps its instructions. Changes apply when Nimis starts a new session or reloads the existing one." : "next message");
     expect(html).toContain(action === "delete" ? "Approve deletion" : "Approve and save");
     if (draft) expect(html).toContain("+ Edited");
   }

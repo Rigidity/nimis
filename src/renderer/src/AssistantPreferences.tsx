@@ -38,7 +38,7 @@ export function AssistantPreferencesCard({ assistantId, threadId }: { assistantI
     );
     if (!list || (!pending && editing === null)) void refresh();
     const off = window.nimis.onEvent(event => {
-      if (event.type === "assistant-settings-changed" && event.threadId === threadId && editing === null) void refresh();
+      if (editing === null && (event.type === "resync" || (event.type === "assistant-settings-changed" && event.threadId === threadId))) void refresh();
     });
     return () => { active = false; off(); };
   }, [pending, editing, assistantId, threadId]);
