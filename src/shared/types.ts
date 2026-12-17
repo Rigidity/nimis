@@ -752,6 +752,8 @@ export interface StoredEvent {
 }
 
 export interface ApprovalRequest {
+  /** Backend-created draft. Generic tool approvals cannot apply it. */
+  roleProposal?: { draft: TemplateInput; replace?: { id: string; updatedAt: number } };
   id: string;
   threadId: string;
   /** The tool_use block this approval is for, so the UI can show it on that tool call. */
@@ -2085,6 +2087,7 @@ export interface NimisApi {
 
   /** Every template and snippet, global and per project. */
   listTemplates(): Promise<PromptTemplate[]>;
+  approveWorkerRole(approvalId: string, draft: TemplateInput): Promise<void>;
   createTemplate(input: TemplateInput): Promise<PromptTemplate>;
   updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;
   deleteTemplate(id: string, expectedUpdatedAt?: number): Promise<void>;

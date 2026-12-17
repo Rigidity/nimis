@@ -244,6 +244,7 @@ export function installHttpBridge(): void {
     deleteSchedule: fn("deleteSchedule"),
     runScheduleNow: fn("runScheduleNow"),
     listTemplates: fn("listTemplates"),
+    approveWorkerRole: fn("approveWorkerRole"),
     createTemplate: fn("createTemplate"),
     updateTemplate: fn("updateTemplate"),
     deleteTemplate: fn("deleteTemplate"),

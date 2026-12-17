@@ -107,6 +107,8 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   expect(t.thread(args.threadId)?.snoozedUntil).toBeNull();
   await deferred(ask("unsnooze_thread", args));
   await deferred(ask("quiet_updates", { minutes: 5 }));
+  await deferred(ask("propose_worker_role"));
+  await prompted(ask("propose_worker_role", {}, true));
   await prompted(ask("snooze_thread", args, true));
   await prompted(ask("snooze_thread", args, false, "check"));
   await prompted(ask("snooze_thread", args, false, null, "provider warning"));
@@ -132,6 +134,69 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
 // Exercise provider dispatch and cached/direct calls separately. Every outcome has an
 // independent expectation so a symmetric bypass or denial also fails.
 for (const path of ["server", "direct"] as const) {
+  it.each(["ordinary", "assistant"] as const)(`${path} rejects a private %s at role proposal and apply`, async caller => {
+    const t = await fixture();
+    const self = t[caller];
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_worker_role")!;
+    const args = { role: { projectId: null, name: "Docs", text: "Review" } };
+    const propose = () => path === "direct" ? mcp.call("propose_worker_role", args) : tool.run(args);
+    const pending = propose();
+    const [card] = t.backend.pendingApprovals();
+    const original = t.store.getThread(self)!;
+    const home = t.store.insertProject({ id: "hidden-home", name: "Hidden", path: t.dir + "/hidden",
+      assistant: true, setupScript: "", createdAt: 0 });
+    // Privacy is immutable. Replace the fixture row under a cached session to exercise live resolution.
+    t.store.deleteThread(self);
+    t.store.insertThread({ ...original, privacy: "private", projectId: original.assistant ? home.id : original.projectId });
+    expect(t.store.getLocalThread(self)?.privacy).toBe("private");
+    expect(t.store.getThread(self)).toBeUndefined();
+    if (original.assistant) {
+      expect(t.store.isPrivateHome(home.id)).toBe(true);
+      const visible = t.session(t.ordinary);
+      const hidden = await visible.call("propose_worker_role", { role: { ...args.role, projectId: home.id } });
+      expect(hidden).toMatchObject({ isError: true, content: [{ text: "Worker role unavailable." }] });
+    }
+    expect(await propose()).toMatchObject({ isError: true, content: [{ text: "Thread unavailable." }] });
+    expect(() => t.backend.approveWorkerRole(card.id, card.roleProposal!.draft)).toThrow(/Unknown thread|unavailable/);
+    expect(t.backend.listTemplates()).toEqual([]);
+    t.backend.resolveApproval(card.id, false);
+    expect((await pending).isError).toBe(true);
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} expires %s role drafts even in bypass mode`, async caller => {
+    const t = await fixture();
+    const self = t[caller];
+    t.store.updateThread(self, { permissionMode: "bypassPermissions" });
+    await t.backend.updateSettings({ bypassAsks: "approve" });
+    const role = { projectId: null, name: "Docs", text: "Review" };
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_worker_role")!;
+    const propose = (args: Record<string, unknown>, signal?: AbortSignal) => path === "direct"
+      ? mcp.call("propose_worker_role", args, { signal }) : tool.run(args, { signal });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const withModel = { role: { ...role, model: "gpt-6.3-astra" } };
+    const pending = propose(withModel);
+    const [review] = t.backend.pendingApprovals();
+    await t.backend.updateSettings({ providers: ["claude"] });
+    expect(() => t.backend.approveWorkerRole(review.id, review.roleProposal!.draft)).toThrow(/enabled provider/);
+    t.backend.resolveApproval(review.id, false);
+    expect((await pending).isError).toBe(true);
+    expect((await propose(withModel)).isError).toBe(true);
+    expect((await mcp.call("propose_worker_role", { role: { ...role, accounts: ["extra"] } })).isError).toBe(true);
+    expect((await tool.run({ role: { ...role, privacy: "private" } })).isError).toBe(true);
+    for (const abort of [true, false]) {
+      const controller = new AbortController();
+      const result = propose({ role }, controller.signal);
+      const [card] = t.backend.pendingApprovals();
+      if (abort) controller.abort();
+      else feedSdk(t.backend, self, { type: "result", subtype: "success", is_error: false });
+      expect((await result).isError).toBe(true);
+      expect(() => t.backend.approveWorkerRole(card.id, card.roleProposal!.draft)).toThrow(/no longer/);
+      expect(t.backend.listTemplates()).toEqual([]);
+    }
+  });
+
   it.each(["ordinary", "assistant"] as const)(`${path} enforces equivalent authority for %s`, async role => {
     const t = await fixture();
     const { backend, session } = t;
@@ -237,16 +302,17 @@ for (const path of ["server", "direct"] as const) {
     const preset = backend.createTemplate({ kind: "role", projectId: project, name: "Research", text: "Cite sources like https://github.com/example/docs/pull/1",
       workspace: "local", permissionMode: "bypassPermissions", model: "claude-haiku-5-5", effort: "high" });
     const discover = await invoke("current_thread", { roleProject: project });
-    expect(JSON.parse(discover).roles).toMatchObject([{ roleId: preset.id, name: "Research", permissionMode: "default" }]);
+    expect(JSON.parse(discover).roles).toMatchObject([{ roleId: preset.id, name: "Research", projectId: project, permissionMode: "default" }]);
     expect(discover).not.toContain(preset.text);
     const useRole = { project, prompt: "Review https://github.com/example/app/pull/2", watch: [], roleId: preset.id };
     const beforeRoles = backend.listThreads().length;
     const readThread = t.store.getThread.bind(t.store);
-    // Exercise a value outside this version's privacy union.
-    const unknownPrivacy = "unknown" as Thread["privacy"];
-    for (const privacy of ["private", "incognito", unknownPrivacy] as const) {
+    // Include unknown modes from future versions and the pending lookup-only contract.
+    const restrictions = [{ privacy: "private" }, { privacy: "incognito" },
+      { privacy: "unknown" as Thread["privacy"] }, { nimisLookupOnly: true }] as const;
+    for (const scope of restrictions) {
       const duringSetup = invoke("create_thread", useRole, /became unavailable/);
-      const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, privacy } : readThread(id));
+      const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
         await duringSetup;
         expect(JSON.parse(await invoke("current_thread", { roleProject: project })).roles).toEqual([]);
@@ -343,6 +409,101 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("notify_user", { message: "test" })).toBe("Sent.");
     expect(t.fetch).toHaveBeenCalled();
     if (role === "ordinary") backend.watchThread(other, self, ["needs-input"]);
+    const proposal = { role: { projectId: project, name: "Docs", text: "Check docs", permissionMode: "auto" } };
+    const propose = (denial?: RegExp) => invoke("propose_worker_role", proposal, denial);
+    for (const projectId of [t.home, "unknown"]) {
+      expect(await invoke("propose_worker_role", { role: { ...proposal.role, projectId } }, /unavailable/))
+        .toBe("Worker role unavailable.");
+    }
+    await invoke("propose_worker_role", { role: { ...proposal.role, name: "Two\nlines" } }, /single line/);
+    const before = backend.listTemplates();
+    await decide(propose(/not approved/), false);
+    expect(backend.listTemplates()).toEqual(before);
+    const creating = propose();
+    const getProject = t.store.getProject.bind(t.store);
+    const [card] = backend.pendingApprovals();
+    expect(card.roleProposal?.draft).toMatchObject(proposal.role);
+    const draft = card.roleProposal!.draft;
+    const lost = vi.spyOn(t.store, "getProject").mockImplementation(id => id === project ? undefined : getProject(id));
+    try {
+      expect(() => backend.approveWorkerRole(card.id, { ...draft, projectId: t.project.id })).toThrow(/unavailable/);
+    } finally {
+      lost.mockRestore();
+    }
+    expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
+    expect(() => backend.answerForThread(other, self, card.id, { allow: true })).toThrow(/Only the user|private/);
+    expect(() => backend.approveWorkerRole(card.id, { ...draft, projectId: t.home })).toThrow(/unavailable/);
+    expect(() => backend.approveWorkerRole(card.id, { ...draft, name: " " })).toThrow(/name/);
+    expect(() => backend.approveWorkerRole(card.id, { ...draft, kind: "template" })).toThrow(/unavailable/);
+    t.store.updateThread(self, { permissionMode: "plan" });
+    expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/unavailable/);
+    await propose(/unavailable/);
+    t.store.updateThread(self, { permissionMode: "default" });
+    for (const scope of restrictions) {
+      const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
+      try {
+        expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/unavailable/);
+        await propose(/unavailable/);
+      } finally {
+        spy.mockRestore();
+      }
+    }
+    expect(backend.listTemplates()).toEqual(before);
+    backend.approveWorkerRole(card.id, { ...draft, text: "User edit", permissionMode: "plan" });
+    expect(await creating).not.toContain("User edit");
+    expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/no longer/);
+    const savedRole = backend.listTemplates().find(t => t.name === "Docs")!;
+    expect(savedRole).toMatchObject({ text: "User edit", permissionMode: "plan", projectId: project });
+    const editing = invoke("propose_worker_role", { role: {
+      replaceRoleId: savedRole.id, name: savedRole.name, projectId: project, text: "Revised instructions",
+    } });
+    const [edit] = backend.pendingApprovals();
+    expect(edit.roleProposal!.draft.permissionMode).toBe("plan");
+    // An omitted field in a partial editor submission must not reset the cap either.
+    const { permissionMode: _mode, ...partial } = edit.roleProposal!.draft;
+    backend.approveWorkerRole(edit.id, partial as typeof draft);
+    await editing;
+    expect(t.store.getTemplate(savedRole.id)).toMatchObject({ permissionMode: "plan", text: "Revised instructions" });
+    const roleReplacement = { role: { ...proposal.role, replaceRoleId: savedRole.id } };
+    const otherKind = backend.createTemplate({ ...draft, kind: "template" });
+    const hidden = { ...savedRole, id: crypto.randomUUID(), projectId: t.home };
+    t.store.saveTemplate(hidden);
+    const unchanged = backend.listTemplates();
+    for (const replaceRoleId of [hidden.id, otherKind.id, "missing", savedRole.id]) {
+      const projectId = replaceRoleId === savedRole.id ? t.project.id : project;
+      expect(await invoke("propose_worker_role", { role: { ...proposal.role, projectId, replaceRoleId } }, /unavailable/))
+        .toBe("Worker role unavailable.");
+    }
+    expect(backend.pendingApprovals()).toEqual([]);
+    expect(backend.listTemplates()).toEqual(unchanged);
+    backend.deleteTemplate(otherKind.id);
+    backend.deleteTemplate(hidden.id);
+    const stale = invoke("propose_worker_role", roleReplacement, /not approved/);
+    const [pendingRole] = backend.pendingApprovals();
+    const removed = vi.spyOn(t.store, "getProject").mockImplementation(id => id === project ? undefined : getProject(id));
+    try {
+      expect(() => backend.approveWorkerRole(pendingRole.id, { ...draft, projectId: t.project.id })).toThrow(/unavailable/);
+    } finally {
+      removed.mockRestore();
+    }
+    backend.updateTemplate(savedRole.id, { text: "Newer" });
+    expect(() => backend.approveWorkerRole(pendingRole.id, draft)).toThrow(/changed/);
+    expect(t.store.getTemplate(savedRole.id)).toMatchObject({ text: "Newer", permissionMode: "plan" });
+    await decide(stale, false);
+    const replacing = invoke("propose_worker_role", roleReplacement);
+    const [review] = backend.pendingApprovals();
+    backend.approveWorkerRole(review.id, { ...review.roleProposal!.draft, projectId: t.project.id });
+    await replacing;
+    expect(t.store.getTemplate(savedRole.id)).toMatchObject({ ...proposal.role, projectId: t.project.id });
+    expect(await invoke("current_thread", { roleProject: project })).not.toContain(savedRole.id);
+    expect(await invoke("current_thread", { roleProject: t.project.id })).toContain(savedRole.id);
+    // Choosing Default in the local editor explicitly clears the cap.
+    const clearing = invoke("propose_worker_role", { role: { ...roleReplacement.role, projectId: t.project.id } });
+    const [reset] = backend.pendingApprovals();
+    backend.approveWorkerRole(reset.id, { ...reset.roleProposal!.draft, permissionMode: null });
+    await clearing;
+    expect(t.store.getTemplate(savedRole.id)?.permissionMode).toBeNull();
+    backend.deleteTemplate(savedRole.id);
     const until = Date.now() + 60_000;
     const snooze = { threadId, until };
     await decide(invoke("snooze_thread", snooze, /approve/), false);
@@ -406,7 +567,7 @@ for (const path of ["server", "direct"] as const) {
     expect(generalThreads.map((item: { id: string }) => item.id)).toEqual([childTask.id]);
     const globalRole = backend.createTemplate({ ...preset, projectId: null, workspace: "worktree" });
     const [preview] = JSON.parse(await invoke("current_thread", { roleProject: NO_PROJECT })).roles;
-    expect(preview).toMatchObject({ roleId: globalRole.id, workspace: "local" });
+    expect(preview).toMatchObject({ roleId: globalRole.id, projectId: null, workspace: "local" });
     const generalWorker = JSON.parse(await invoke("create_thread", { ...useRole, project: NO_PROJECT, roleId: preview.roleId, workspace: preview.workspace }));
     expect(generalWorker.workspace).toBe("local");
     backend.deleteTemplate(globalRole.id);
@@ -855,6 +1016,11 @@ for (const dispatch of ["direct", "server"])
 
       const hostRole = other.backend.createTemplate({ kind: "role", name: "Host role", text: "Host instructions",
         projectId: other.project.id, workspace: "worktree", permissionMode: null, model: null, effort: null });
+      const propose = nested.server().tools.find(tool => tool.name === "propose_worker_role")!;
+      const args = { role: { name: "Draft", text: "Instructions", projectId: null } };
+      const proposal = dispatch === "direct" ? await nested.call("propose_worker_role", args) : await propose.run(args);
+      expect(proposal.isError).toBe(true);
+      expect(other.backend.pendingApprovals()).toEqual([]);
       const roleQuery = { roleProject: other.project.id };
       const current = nested.server().tools.find(tool => tool.name === "current_thread")!;
       const discovery = dispatch === "direct" ? await nested.call("current_thread", roleQuery) : await current.run(z.object(current.shape).parse(roleQuery));

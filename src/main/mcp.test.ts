@@ -137,6 +137,7 @@ describe("nimis MCP server", () => {
       "set_schedule_paused",
       "run_schedule_now",
       "delete_schedule",
+      "propose_worker_role",
       "current_thread",
       "list_projects",
       "add_project",
@@ -179,6 +180,9 @@ describe("nimis MCP server", () => {
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
     expect(tools.find((tool) => tool.name === "get_thread")).toMatchObject({ inputSchema: { required: ["threadId"] }, annotations: { readOnlyHint: true } });
+    expect(tools.find((tool) => tool.name === "propose_worker_role")).toMatchObject({
+      inputSchema: { required: ["role"] }, annotations: { readOnlyHint: false },
+    });
     expect(tools.find((tool) => tool.name === "desktop_work")?.description).toContain("Check once if needed at handoff");
     expect(tools.find((tool) => tool.name === "manage_desktop_work")?.description).toContain("Delivery and updates are asynchronous");
     expect(tools.find((tool) => tool.name === "manage_desktop_work")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });

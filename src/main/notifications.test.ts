@@ -245,6 +245,14 @@ describe("notifications", () => {
 describe("describeApproval", () => {
   const request = (extra: Partial<ApprovalRequest>): ApprovalRequest => ({ id: "a", threadId: "t", toolUseId: "u", toolName: "Bash", input: {}, ...extra });
 
+  it("keeps role proposals provider-neutral and leaves approval in the local editor", () => {
+    const draft = { kind: "role", projectId: null, name: "Docs", text: "Check docs", workspace: null,
+      permissionMode: null, model: null, effort: null } as const;
+    expect(describeApproval(request({ toolName: "review_worker_role", roleProposal: { draft } }))).toEqual({
+      subtitle: "Review a shared worker role", body: "Open Nimis on this Mac to edit, approve or cancel.", whole: false,
+    });
+  });
+
   it("says who wants which tool, then a whole call's subject as it is, first, then why it asks", () => {
     expect(describeApproval(request({ input: { command: "npm test", description: "Run the tests", timeout: 60000 } }))).toEqual({
       subtitle: "Claude wants to use Bash",

@@ -1,4 +1,4 @@
-import { NO_PROJECT, generalTasks } from "@shared/types";
+import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
 //
@@ -142,6 +142,25 @@ const TOOLS = {
   }),
   ...beads,
   ...schedules,
+  propose_worker_role: def({
+    description: "Propose a shared role for future workers. Only the user can edit and apply it. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
+    shape: {
+      role: z.strictObject({
+        replaceRoleId: z.string().min(1).optional().describe("Replace a role from current_thread in the same scope. Omit to create."),
+        projectId: z.string().min(1).nullable().describe("Repository ID from list_projects or null for all projects."),
+        name: z.string(),
+        text: z.string().describe("Literal shared instructions. Keep secrets out."),
+        workspace: z.enum(WORKSPACES.map(w => w.value)).optional(),
+        permissionMode: z.enum(PERMISSION_MODES.map(m => m.value)).optional(),
+        model: z.enum(allModels().map(m => m.value)).optional(),
+        effort: z.enum(EFFORT_LEVELS.map(e => e.value)).optional(),
+      }),
+    },
+    run: ({ backend, self, call }, { role: { replaceRoleId, ...role } }) =>
+      backend.proposeWorkerRole(self, {
+        kind: "role", workspace: null, permissionMode: null, model: null, effort: null, ...role,
+      }, replaceRoleId, call.signal),
+  }),
   current_thread: def({
     description: "Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides.",
     shape: { roleProject: z.string().optional().describe("Destination project ID, name or @no-project.") },
@@ -151,8 +170,8 @@ const TOOLS = {
       const caller = mustThread(backend, self);
       const target = roleProject === undefined || roleProject === NO_PROJECT ? roleProject : mustProject(backend, roleProject).id;
       const roles = target === undefined ? undefined : backend.workerRoles(self, target).map(
-        ({ id, name, workspace, model, effort, permissionMode }) => ({
-          roleId: id, name, workspace: target === NO_PROJECT ? "local" : workspace ?? "worktree",
+        ({ id, name, projectId, workspace, model, effort, permissionMode }) => ({
+          roleId: id, name, projectId, workspace: target === NO_PROJECT ? "local" : workspace ?? "worktree",
           model: model ?? settings.defaultModel, effort: effort ?? settings.defaultEffort,
           permissionMode: leastPermissive(permissionMode ?? settings.defaultPermissionMode, caller.permissionMode),
         }),
@@ -661,7 +680,7 @@ const TOOLS = {
 
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
   TOOLS.manage_desktop_work, TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
-  TOOLS.notify_user, TOOLS.quiet_updates, ...Object.values(slots), ...Object.values(beads),
+  TOOLS.propose_worker_role, TOOLS.notify_user, TOOLS.quiet_updates, ...Object.values(slots), ...Object.values(beads),
 ]);
 const scheduleDefinitions = new Set<ToolDef<z.ZodRawShape>>(Object.values(schedules));
 
