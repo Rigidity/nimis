@@ -23,7 +23,7 @@ function fixture() {
   const home = vi.fn((id: string) => ({ id, assistant: true }));
   const accounts = new ManagedAccounts(home);
   const requests: { method: string; auth: string | null; session: string | null; params: unknown }[] = [];
-  const hooks = { onRequest: (_method: string, _signal: AbortSignal) => {}, result: "Example event title", structured: true };
+  const hooks = { onRequest: (_method: string, _signal: AbortSignal) => {}, result: "Example event title", structured: true, start: busy[0].start };
   const http = vi.fn(async (url: string, init: RequestInit) => {
     expect(url).toBe(endpoint);
     expect(init).toMatchObject({ redirect: "error", credentials: "omit" });
@@ -38,7 +38,7 @@ function fixture() {
       const result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "demo", version: "1" } };
       return Response.json({ jsonrpc: "2.0", id, result }, { headers: { "mcp-session-id": auth === "Bearer test-a" ? "session-a" : "session-b" } });
     }
-    const structuredContent = hooks.structured ? { busy: [{ ...busy[0], title: hooks.result }], attendees: ["Example"] } : undefined;
+    const structuredContent = hooks.structured ? { busy: [{ ...busy[0], start: hooks.start, title: hooks.result }], attendees: ["Example"] } : undefined;
     return Response.json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: hooks.result }], structuredContent } });
   });
   vi.stubGlobal("fetch", http);
@@ -235,4 +235,13 @@ it.each(["grant", "disconnect", "cancel"])("drops a result after %s changes duri
   expect(requests.at(-1)?.method).toBe("DELETE");
   expect(result.isError).toBe(true);
   expect(JSON.stringify(result)).not.toContain(busy[0].start);
+});
+
+it("rejects malformed availability timestamps without returning event text", async () => {
+  const { cached, hooks, requests } = fixture();
+  hooks.start = hooks.result;
+  const result = await cached.run({ day: "Monday" });
+  expect(requests.some(r => r.method === "tools/call")).toBe(true);
+  expect(result.isError).toBe(true);
+  expect(JSON.stringify(result)).not.toContain(hooks.result);
 });
