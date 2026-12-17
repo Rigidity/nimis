@@ -357,7 +357,7 @@ export class Desktops {
     const settings = this.backend.getSettings();
     const dismissed: Record<string, string> = {};
     const wakes: Record<string, string> = {};
-    const recaps: Record<string, string> = {};
+    const recaps: Record<string, true> = {};
     for (const t of directory.threads) {
       const wake = this.data.wakes?.[t.id];
       if (wake) wakes[t.id] = wake;
@@ -367,7 +367,7 @@ export class Desktops {
       const base = attentionStamp(t, directory.approvals);
       const delivery = this.backend.attention.paired(t, base, settings);
       if (!delivery) dismissed[t.id] = alertStamp(base, wake);
-      else if (typeof delivery === "string") recaps[t.id] = delivery;
+      else if (delivery === "recap") recaps[t.id] = true;
     }
     return { ...directory, dismissed, wakes, recaps, hidePreviews: !settings.alertPreview };
   }
@@ -412,7 +412,6 @@ export class Desktops {
     const trust = this.trustId(p);
     const previous = this.data.announced?.[trust] ?? {};
     const announced: Record<string, string> = {};
-    const groups = new Map<string, AlertMembers>();
     const settings = this.backend.getSettings();
     const events: BackendEvent[] = [];
     for (const t of next?.threads ?? []) {
@@ -435,26 +434,17 @@ export class Desktops {
         announced[t.id] = "held/" + stamp;
         continue;
       }
-      if (held && !collect) {
+      if ((held || group) && !collect) {
+        announced[t.id] = "held/" + stamp;
         this.reconnecting.add(p);
         continue;
       }
       announced[t.id] = stamp;
       alerts.set(id, stamp);
-      if (held && collect) {
-        collect.push({ threadId: id, stamp });
-        continue;
-      }
-      const batch = group;
-      const members = batch ? groups.get(batch) ?? [] : undefined;
-      if (batch && members) {
-        members.push({ threadId: id, stamp });
-        if (members.length > 1) continue;
-        groups.set(batch, members);
-      }
-      events.push({
+      if (held || group) collect!.push({ threadId: id, stamp });
+      else events.push({
         type: "paired-attention", threadId: id, machine: desktopName(p), status: t.status,
-        ...(batch && { recap: true, members }), ...(next!.hidePreviews && { hidden: true }),
+        ...(next!.hidePreviews && { hidden: true }),
       });
     }
     if (next && JSON.stringify(previous) !== JSON.stringify(announced)) {

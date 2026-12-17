@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { allowsAlert, deliveries, hiddenPreview, rulesFor, type Mode } from "@shared/attention";
 import { isOrdinary } from "@shared/privacy";
@@ -33,7 +32,6 @@ export function attentionStamp(t: Thread, approvals: ApprovalRequest[]) {
 interface Held extends UpdateRef {
   mode: Mode;
   disposition: "held" | "muted" | "released";
-  group?: string;
 }
 const key = "desktopAttention";
 
@@ -52,7 +50,7 @@ export class DesktopAttention {
   private save(prune = false) {
     if (prune) for (const id of Object.keys(this.entries)) {
       const thread = this.store.getThread(id);
-      if (!thread || !needsAttention(thread)) delete this.entries[id];
+      if (!thread || thread.settledAt !== null || (thread.snoozedUntil === null && !needsAttention(thread))) delete this.entries[id];
     }
     this.store.setSetting(key, this.entries);
   }
@@ -102,7 +100,22 @@ export class DesktopAttention {
     const now = rules[settings.attentionMode][kind];
     if (entry?.eventId !== stamp) return now === "immediate";
     return entry.disposition === "released" && entry.assistantId === (t.assistantId ?? null) &&
-      allowsAlert(rules[entry.mode][kind]) && allowsAlert(now) && entry.group;
+      allowsAlert(rules[entry.mode][kind]) && allowsAlert(now) && "recap";
+  }
+
+  // Snoozing an already unread result postpones its existing disposition.
+  // A new result or a renewed approval instead takes the current mode's rule.
+  postponed(thread: Thread) {
+    const entry = this.entries[thread.id];
+    if (!entry || entry.kind !== "routine" || entry.eventId !== String(thread.attentionAt)) return false;
+    return entry.disposition !== "released";
+  }
+
+  resume(waking: Set<string>) {
+    for (const id of waking) {
+      const entry = this.entries[id];
+      if (entry?.disposition === "held") this.end(entry.mode);
+    }
   }
 
   end(mode: Mode, paired: AlertMembers = []) {
@@ -120,14 +133,13 @@ export class DesktopAttention {
         summary: t.title + (ref.kind === "decision" ? " — waiting for input" : " — ready for review"),
       };
     });
-    const held = Object.values(this.entries).filter(item => item.disposition === "held" && item.mode === mode);
+    const held = Object.values(this.entries).filter(item =>
+      item.disposition === "held" && item.mode === mode && this.store.getThread(item.threadId)?.snoozedUntil === null);
     for (const item of held) item.disposition = "muted";
-    const group = randomUUID();
     const included: UpdateRef[] = [];
     const recap = queue.end(settings.attentionMode, held, ref => {
       const item = this.entries[ref.threadId];
       item.disposition = "released";
-      item.group = group;
       included.push(ref);
     });
     this.save(true);

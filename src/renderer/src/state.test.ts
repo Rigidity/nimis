@@ -296,3 +296,23 @@ it("does not invite a second send if creation succeeded but confirmation failed"
   expect(showError).toHaveBeenCalledTimes(1);
   expect(render().threads).toEqual([]);
 });
+
+it("withholds automatic speech and metadata permissions until fresh settings arrive", async () => {
+  const { api, render, emit } = mount();
+  api.getSettings = async () => ({ readAloud: true, alertPreview: true });
+  render();
+  await drain();
+  expect(render().attentionSettings?.readAloud).toBe(true);
+  emit({ type: "events-disconnected" });
+  expect(render().attentionSettings).toBeNull();
+  const fresh = delayed<object>();
+  api.getSettings = () => fresh.promise;
+  emit({ type: "resync" });
+  await drain();
+  expect(render().attentionSettings).toBeNull();
+  fresh.resolve({ readAloud: true, alertPreview: false });
+  await drain();
+  expect(render().attentionSettings?.alertPreview).toBe(false);
+  emit({ type: "settings-changed", attentionChanged: true });
+  expect(render().attentionSettings).toBeNull();
+});

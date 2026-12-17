@@ -741,12 +741,13 @@ it("never replays a consumed catch-up after disabling and re-enabling its home",
   expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(1);
 });
 
-it("groups two held peers reconnecting in one poll after an offline focus exit", async () => {
+it.each([false, true])("groups held peers and newly released recaps after an offline focus exit (owner focus %s)", async ownerFocus => {
   const [a, b, c] = await Promise.all(["receiver", "first", "second"].map(mac));
   connect(a, b, c);
   await link(a, b);
   await link(a, c);
   await a.backend.updateSettings({ attentionMode: "focus" });
+  if (ownerFocus) await c.backend.updateSettings({ attentionMode: "focus" });
   for (const m of [b, c]) {
     const t = await m.backend.createThread({ projectId: m.project.id, workspace: "local", prompt: "hello" });
     await waitFor(() => !!m.thread(t.id)?.attentionAt, "result");
@@ -756,6 +757,7 @@ it("groups two held peers reconnecting in one poll after an offline focus exit",
   await sync(a);
   await a.backend.updateSettings({ attentionMode: "normal" });
   expect(a.events.filter(e => e.type === "paired-attention")).toHaveLength(0);
+  if (ownerFocus) await c.backend.updateSettings({ attentionMode: "normal" });
   a.online = true;
   await sync(a, a);
   const events = a.events.filter(e => e.type === "paired-attention");
@@ -812,4 +814,24 @@ it("includes an owner catch-up released since the last snapshot when the receive
   const events = a.events.filter(e => e.type === "thread-attention" || e.type === "paired-attention");
   expect(events).toHaveLength(1);
   expect(events[0].members).toHaveLength(2);
+});
+
+it.each(["inbox", "digest"] as const)("retains %s for a snoozed result across mode exit and manual wake", async delivery => {
+  const a = await mac("owner"), b = await mac("receiver");
+  connect(a, b);
+  await link(a, b);
+  const t = await a.backend.createAssistant({});
+  await a.backend.updateSettings({ attentionMode: "focus", attentionRules: { [t.projectId]: {
+    normal: { routine: "immediate", decision: "immediate" }, focus: { routine: delivery, decision: "immediate" },
+  } } });
+  a.backend.sendUserMessage(t.id, "hello");
+  await waitFor(() => !!a.thread(t.id)?.attentionAt, "unread");
+  a.backend.snoozeThread(t.id, 60);
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b);
+  expect(a.events.some(e => e.type === "thread-attention")).toBe(false);
+  a.backend.unsnoozeThread(t.id);
+  await sync(b, b);
+  expect(a.events.filter(e => e.type === "thread-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
 });

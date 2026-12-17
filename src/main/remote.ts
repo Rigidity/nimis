@@ -467,7 +467,7 @@ export class RemoteAccess {
   /** Passes a backend event to paired devices' pages, all but the Mac's notification clicks. */
   broadcast(event: BackendEvent): void {
     // open-thread is a notification clicked on the Mac, which opens the thread there.
-    if (event.type === "open-thread" || event.type === "paired-attention" || event.type === "paired-clear" || this.streams.size === 0) return;
+    if (event.type === "open-thread" || event.type === "paired-attention" || (event.type === "paired-clear" && event.threadId.startsWith("paired/")) || this.streams.size === 0) return;
     if (event.type === "thread-attention" && event.members) {
       event = { ...event, members: event.members.filter(m => !m.threadId.startsWith("paired/")) };
     }

@@ -1191,9 +1191,9 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
-  useReadAloudCleanup(threads, settings);
+  useReadAloudCleanup(threads, attentionSettings);
   const sidebar = useSidebarWidth();
   const [recentFirst, setRecentFirst] = useState(() => localStorage.getItem("nimis.threadOrder") === "recent");
   const threadList = useRef<HTMLElement>(null);
@@ -1603,6 +1603,7 @@ export function App() {
           <ThreadView
             key={view.threadId}
             thread={currentThread}
+            automaticReading={autoReadAllowed(attentionSettings, currentThread)}
             beads={projects.find(p => p.id === currentThread.projectId)?.beads}
             repo={projects.find((p) => p.id === currentThread.projectId)?.githubRepo ?? null}
             titling={titling.has(view.threadId)}
@@ -1952,6 +1953,7 @@ function ThreadTabs({ tabs, shown, onShow }: { tabs: ThreadTab[]; shown: ThreadT
  */
 const ThreadView = memo(function ThreadView({
   thread,
+  automaticReading,
   repo,
   beads,
   titling,
@@ -1970,6 +1972,7 @@ const ThreadView = memo(function ThreadView({
   snippets,
 }: {
   thread: Thread;
+  automaticReading: boolean;
   beads: Project["beads"];
   /** The project's GitHub repository, which links' refs are shown relative to. */
   repo: string | null;
@@ -2280,7 +2283,7 @@ const ThreadView = memo(function ThreadView({
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
             assistantId={thread.assistant && isOrdinary(thread) ? thread.assistantId : undefined}
-            autoReadAllowed={autoReadAllowed(settings, thread)}
+            autoReadAllowed={automaticReading}
             threadId={thread.id}
             agent={agentName(thread.provider)}
             loaded={loaded}

@@ -2329,7 +2329,10 @@ export class Backend {
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
       this.pokeRotation();
     }
-    if (patch.alertPreview !== undefined || patch.alertNotify !== undefined || (patch.loadRemoteImages === undefined && patch.readAloud === undefined)) this.emit({ type: "settings-changed" });
+    const attentionChanged = patch.attentionMode !== undefined || patch.attentionRules !== undefined || patch.alertPreview !== undefined;
+    if (attentionChanged || patch.alertNotify !== undefined || (patch.loadRemoteImages === undefined && patch.readAloud === undefined)) {
+      this.emit({ type: "settings-changed", ...(attentionChanged && { attentionChanged }) });
+    }
     if (typeof patch.loadRemoteImages === "boolean") this.emit({ type: "remote-images-enabled", enabled: patch.loadRemoteImages });
     if (typeof patch.readAloud === "boolean") this.emit({ type: "read-aloud-enabled", enabled: patch.readAloud });
     if (patch.attentionMode && current.attentionMode !== patch.attentionMode) this.attention.end(current.attentionMode, collect?.());
@@ -6424,7 +6427,8 @@ export class Backend {
     const settings = this.getSettings();
     const silent = rulesFor(settings, thread)[settings.attentionMode].routine === "silent";
     this.update(id, { snoozedUntil: null, ...(!silent && !approval && (timeUp || finished) ? { attentionAt: thread.attentionAt ?? this.now() } : {}), updatedAt: thread.updatedAt });
-    if (!writing && (approval || timeUp || finished)) {
+    const resumed = !writing && !approval && !finished && this.attention.postponed(thread);
+    if (!writing && !resumed && (approval || timeUp || finished)) {
       this.desktops.renewAlert(id);
       const reason = approval ? "approval" : finished && thread.status === "error" ? "failed" : timeUp ? "snooze-ended" : "finished";
       this.attention.route(id, reason);
@@ -6457,6 +6461,7 @@ export class Backend {
     if (this.launching) return;
     const waking = this.resumingNews;
     this.resumingNews = new Set();
+    this.attention.resume(waking);
     this.phoneDigest.refresh();
     const refresh = new Set<string>();
     for (const t of this.store.listThreads()) {
