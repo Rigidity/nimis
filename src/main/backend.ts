@@ -1405,6 +1405,7 @@ export class Backend {
           ...input,
         }, signal),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
+        workerRoles: (owner, project) => this.workerRoles(owner, project),
         assistantRevision: (home, primary) => {
           const access = this.integrations.getAssistantIntegrationAccess(home, primary);
           assertProviderAccess(access.inheritedTools);

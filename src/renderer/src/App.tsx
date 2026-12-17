@@ -1669,6 +1669,7 @@ export function App() {
         {view.kind === "project-settings" && currentProject && settings && <ProjectSettings defaultHome={defaultAssistantHome(registered, settings)} settings={settings} syncSettings={syncSettings} syncProject={syncProject} key={view.projectId} project={currentProject} threads={threads} browse={() => setView({ kind: "project-beads", projectId: currentProject.id })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} onOpenStorage={openStorageSettings} />}
         {view.kind === "schedules" && settings && (
           <SchedulesView
+            templates={templates}
             projects={projects}
             threads={threads}
             settings={settings}

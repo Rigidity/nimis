@@ -64,6 +64,14 @@ describe("schedule drafts", () => {
     expect(draftNextRun({ ...draft, target: NEW_THREAD })).toHaveProperty("error");
   });
 
+  it("round trips an exact worker role without an active watched thread", () => {
+    const route = { assistantId: "home", primaryId: "primary", provider: "codex", targetMode: null,
+      delivery: "worker", roleId: "role", condition: "ready" } as const;
+    const draft = draftFrom({ ...schedule({ kind: "cron", cron: "@daily" }), route: { ...route, accessRevision: "0:0:home" } });
+    expect(draftInput(draft)?.route).toEqual(route);
+    expect(draftNextRun(draft, now)).toHaveProperty("at");
+  });
+
   it("round trips idle follow-ups and requires an existing destination", () => {
     const d = draftFrom(schedule({ kind: "idle" }, "target"));
     expect(draftInput(d)).toMatchObject({ threadId: "target", when: { kind: "idle" } });

@@ -1,3 +1,4 @@
+import { templatesFor, ROLE_ACCESS, type PromptTemplate } from "@shared/templates";
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, permissionModeLabel, providerOfModel } from "@shared/types";
 import { CalendarClock, GitBranch, HardDrive, Pause, Pencil, Play, Plus, Trash2, Zap } from "lucide-react";
@@ -60,12 +61,14 @@ function whenText(s: Schedule): string {
 
 /** The Schedules page: the list, with an editor for a new or existing schedule above it. */
 export function SchedulesView({
+  templates,
   projects,
   threads,
   settings,
   defaultProjectId,
   openThread,
 }: {
+  templates: PromptTemplate[];
   projects: Project[];
   threads: Thread[];
   settings: Settings;
@@ -102,6 +105,7 @@ export function SchedulesView({
         </div>
       ) : (
         <ScheduleEditor
+          templates={templates}
           key={editing.id}
           initial={editing.initial}
           scheduleId={editing.id}
@@ -123,7 +127,7 @@ export function SchedulesView({
       {schedules?.map(
         (s) =>
           s.id !== editing?.id && (
-            <ScheduleCard key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setEditing({ id: s.id, initial: draftFrom(s) })} openThread={openThread} />
+            <ScheduleCard role={s.route?.roleId ? templatesFor(templates, "role", s.projectId).find(t => t.id === s.route?.roleId) : undefined} key={s.id} schedule={s} projects={projects} threads={threads} onEdit={() => setEditing({ id: s.id, initial: draftFrom(s) })} openThread={openThread} />
           ),
       )}
     </FormPage>
@@ -131,12 +135,14 @@ export function SchedulesView({
 }
 
 function ScheduleCard({
+  role,
   schedule: s,
   projects,
   threads,
   onEdit,
   openThread,
 }: {
+  role?: PromptTemplate;
   schedule: Schedule;
   projects: Project[];
   threads: Thread[];
@@ -178,13 +184,13 @@ function ScheduleCard({
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
-            {s.route && <>Owner {owner ? `${owner.title} · ${owner.id.slice(0, 8)}` : "unavailable"} · {s.route.delivery === "assistant" ? "Assistant conversation" : "Thread delivery"}
+            {s.route && <>Owner {owner ? `${owner.title} · ${owner.id.slice(0, 8)}` : "unavailable"} · {s.route.delivery === "worker" ? `New ${s.workspace} worker · ${role?.name ?? "Role unavailable"}` : s.route.delivery === "assistant" ? "Assistant conversation" : "Thread delivery"}
               {s.route.condition === "attention" && " · Needs attention"}{s.threadId && " · "}</>}
             {s.route && !s.threadId ? null : s.threadId === null ? (
               `new ${s.workspace} thread`
             ) : target ? (
               <button type="button" className="underline-offset-2 hover:underline" onClick={() => openThread(target.id)}>
-                {s.route?.delivery === "assistant" ? "watching" : "to"} “{target.title}”
+                {s.route && s.route.delivery !== "thread" ? "watching" : "to"} “{target.title}”
               </button>
             ) : (
               "to a deleted thread"
@@ -257,6 +263,7 @@ function ScheduleCard({
 }
 
 function ScheduleEditor({
+  templates,
   initial,
   scheduleId,
   current,
@@ -265,6 +272,7 @@ function ScheduleEditor({
   providers,
   onDone,
 }: {
+  templates: PromptTemplate[];
   initial: ScheduleDraft;
   scheduleId: string | null;
   current?: Schedule;
@@ -290,7 +298,11 @@ function ScheduleEditor({
     input.permissionMode = owner.permissionMode;
     input.route = { ...input.route, targetMode: draft.briefing ? null : target?.permissionMode ?? null };
   } else if (idle && input && target) input.permissionMode = target.permissionMode;
-  const routeError = draftRouteError(draft, current, owner, target);
+  const roles = templatesFor(templates, "role", draft.projectId);
+  const worker = route?.delivery === "worker";
+  const role = roles.find(r => r.id === route?.roleId);
+  const routeError = draftRouteError(draft, current, owner, target) ??
+    (worker && !role ? "Choose an available role for this project." : null);
   const repeats = scheduleId ? REPEATS.filter(r => (r.value === "idle") === (initial.repeat === "idle")) : REPEATS;
 
   const save = async () => {
@@ -326,7 +338,7 @@ function ScheduleEditor({
               const selected = assistants.find(t => t.id === id);
               if (id === "none") set("route", undefined);
               else if (selected?.assistantId) set("route", { assistantId: selected.assistantId, primaryId: id, provider: selected.provider, targetMode: null,
-                delivery: route?.delivery ?? "assistant", condition: route?.condition ?? "ready" });
+                roleId: route?.roleId, delivery: route?.delivery ?? "assistant", condition: route?.condition ?? "ready" });
             }} />
         </SettingRow>
       )}
@@ -342,7 +354,7 @@ function ScheduleEditor({
       {draft.projectId !== NO_PROJECT && <SettingRow
         id="schedule-briefing"
         title="Briefing"
-        description={route ? "Include project changes in the assistant conversation. No phone delivery." : "Each run starts a new thread, told what changed in the project since the last briefing. Its reply goes to your phone if notifications are set up, in the quiet hours recap during quiet hours."}
+        description={route ? "Include project changes in the prompt. No phone delivery." : "Each run starts a new thread, told what changed in the project since the last briefing. Its reply goes to your phone if notifications are set up, in the quiet hours recap during quiet hours."}
         compact
       >
         <Checkbox id="schedule-briefing" checked={draft.briefing} onCheckedChange={(v) => set("briefing", v === true)} />
@@ -352,7 +364,7 @@ function ScheduleEditor({
           <OptionSelect
             id="schedule-target"
             label={route ? "Watch thread" : "Sends to"}
-            options={[{ value: NEW_THREAD, label: route ? "Assistant only" : "A new thread" }, ...targets.map((t) => ({ value: t.id, label: t.title }))]}
+            options={[{ value: NEW_THREAD, label: route ? "No watched thread" : "A new thread" }, ...targets.map((t) => ({ value: t.id, label: t.title }))]}
             value={draft.target}
             onChange={(v) => set("target", v)}
           />
@@ -362,14 +374,20 @@ function ScheduleEditor({
         <SettingRow title="Condition" description="Wait for readiness alone, or also require unread attention on the watched thread.">
           <OptionSelect label="Condition" value={route.condition} options={[{ value: "ready", label: "Ready" }, { value: "attention", label: "Ready and needs attention" }]} onChange={condition => set("route", { ...route, condition })} />
         </SettingRow>
-        <SettingRow title="Delivery" description={target && !draft.briefing
+        <SettingRow title="Delivery" description={worker ? "Start a fresh worker each time. No phone delivery." : target && !draft.briefing
           ? `Watched thread uses ${permissionModeLabel(target.permissionMode, target.provider)}. Changing its permissions pauses delivery. No phone delivery.`
           : "Send one prompt to the assistant conversation. No phone delivery."}>
-          <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }]} onChange={delivery => set("route", { ...route, delivery })} />
+          <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }, { value: "worker", label: "New worker" }]} onChange={delivery => set("route", { ...route, delivery, roleId: undefined })} />
         </SettingRow>
+        {worker && <SettingRow title="Worker role" description={`Uses the latest role instructions and the owner’s model, effort and permissions. ${ROLE_ACCESS}`}>
+          {roles.length ? <OptionSelect label="Worker role" value={role?.id ?? "none"}
+            options={[{ value: "none", label: "Choose a role" }, ...roles.map(r => ({ value: r.id, label: `${r.name} · ${r.id.slice(0, 8)}` }))]}
+            onChange={id => set("route", { ...route, roleId: id === "none" ? undefined : id })} /> :
+            <p className="text-xs">Create a shared role in Settings first.</p>}
+        </SettingRow>}
       </>}
-      {!route && (draft.briefing || draft.target === NEW_THREAD) && (
-        <SettingRow title="New thread" description="Where it runs, and its model, permission mode and reasoning effort. Tool approvals can pause a scheduled run.">
+      {(worker || (!route && (draft.briefing || draft.target === NEW_THREAD))) && (
+        <SettingRow title="New thread" description={worker ? "Where the worker runs." : "Where it runs, and its model, permission mode and reasoning effort. Tool approvals can pause a scheduled run."}>
           <div className="flex flex-col gap-2">
             {draft.projectId === NO_PROJECT ? <p className="text-xs">Each new thread runs in its own folder without Git.</p> : <ToggleGroup type="single" variant="outline" size="sm" value={draft.workspace} onValueChange={(v) => v && set("workspace", v as ScheduleDraft["workspace"])} aria-label="Where the thread runs">
               <ToggleGroupItem value="worktree" className="gap-1.5 text-xs">
@@ -379,9 +397,11 @@ function ScheduleEditor({
                 <HardDrive className="size-3.5" /> Local
               </ToggleGroupItem>
             </ToggleGroup>}
+            {!worker && <>
             <ModelSelect value={draft.model} onChange={(v) => set("model", v)} providers={providers} />
             <PermissionSelect provider={providerOfModel(draft.model)} value={draft.permissionMode} onChange={(v) => set("permissionMode", v)} />
             <EffortSelect value={draft.effort} onChange={(v) => set("effort", v)} />
+            </>}
           </div>
         </SettingRow>
       )}
