@@ -1,17 +1,8 @@
-// Ordinary assistant updates only. Wake alarms stay on their explicit approval path.
-type Mode = "normal" | "focus";
-type Kind = "routine" | "decision";
-type Delivery = "silent" | "inbox" | "digest" | "immediate";
-
-export type AttentionRules = Record<Mode, Record<Kind, Delivery>>;
-
-export const defaultAttentionRules: AttentionRules = {
-  normal: { routine: "immediate", decision: "immediate" },
-  focus: { routine: "digest", decision: "immediate" },
-};
+import { allowsAlert, hiddenPreview, type AttentionRules, type Kind, type Mode } from "@shared/attention";
+export { defaultAttentionRules } from "@shared/attention";
 
 export interface UpdateRef {
-  assistantId: string;
+  assistantId: string | null;
   threadId: string;
   kind: Kind;
   // Exact pending request ID or result sequence, never a title or message.
@@ -22,7 +13,7 @@ export interface UpdateRef {
 // generation) and event. Return null for missing/inaccessible assistants, threads,
 // events or destinations. Never substitute the current default assistant.
 export interface AttentionState {
-  assistantId: string;
+  assistantId: string | null;
   ordinary: boolean;
   visible: boolean;
   current: boolean;
@@ -34,7 +25,7 @@ export interface AttentionState {
 
 function content(state: AttentionState) {
   return {
-    preview: state.preview ? state.summary : "Open Nimis for an update.",
+    preview: state.preview ? state.summary : hiddenPreview,
     speech: state.readAloud ? state.summary : null,
   };
 }
@@ -57,7 +48,7 @@ export class AttentionQueue {
 
   private lookup(ref: UpdateRef) {
     const state = this.resolve(ref);
-    return state?.ordinary && state.visible && state.current && ref.assistantId && state.assistantId === ref.assistantId
+    return state?.ordinary && state.visible && state.current && ref.assistantId !== "" && state.assistantId === ref.assistantId
       ? state : null;
   }
 
@@ -69,14 +60,19 @@ export class AttentionQueue {
     this.pending.delete(key);
     if (!state) return { delivery: "silent" };
     const delivery = state.rules[this.mode][kind];
-    if (delivery === "digest") this.pending.set(key, ref);
+    if (delivery === "digest") this.restore(ref);
     if (delivery === "immediate") return { delivery, alert: content(state) };
     return { delivery };
   }
 
+  // Restore references from the owning desktop. end() authorizes each again.
+  restore(ref: UpdateRef) {
+    this.pending.set(JSON.stringify([ref.assistantId, ref.threadId, ref.kind, ref.eventId]), ref);
+  }
+
   // Called at the end of a mode. Recheck the held rule and any restrictions
   // in the new mode before including an event in this destination's one recap.
-  end(next: Mode): Alert | null {
+  end(next: Mode, included?: (ref: UpdateRef) => void): Alert | null {
     if (this.ended) return null;
     const alerts: Alert[] = [];
     for (const ref of this.pending.values()) {
@@ -84,7 +80,8 @@ export class AttentionQueue {
       if (!state) continue;
       const held = state.rules[this.mode][ref.kind];
       const now = state.rules[next][ref.kind];
-      if (held === "silent" || held === "inbox" || now === "silent" || now === "inbox") continue;
+      if (!allowsAlert(held) || !allowsAlert(now)) continue;
+      included?.(ref);
       alerts.push(content(state));
     }
     this.ended = true;

@@ -1,6 +1,7 @@
 import { conversationThread } from "./conversation";
 import { QuickCapture } from "./QuickCapture";
 import { isOrdinary } from "@shared/privacy";
+import { autoReadAllowed, defaultAttentionRules, deliveries, type Delivery } from "@shared/attention";
 import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState, SidebarAction } from "@shared/desktop";
 import { PrivateThreads } from "./PrivateThreads";
@@ -2279,7 +2280,7 @@ const ThreadView = memo(function ThreadView({
           <Profiler id="timeline" onRender={onProfilerRender}>
           <Timeline
             assistantId={thread.assistant && isOrdinary(thread) ? thread.assistantId : undefined}
-            snoozed={thread.snoozedUntil !== null}
+            autoReadAllowed={autoReadAllowed(settings, thread)}
             threadId={thread.id}
             agent={agentName(thread.provider)}
             loaded={loaded}
@@ -3104,6 +3105,24 @@ function ReReviewSettings({ threads }: { threads: Thread[] }) {
   );
 }
 
+function AttentionCard({ rules, change }: { rules: typeof defaultAttentionRules; change: (value: typeof rules) => void }) {
+  const labels: Record<Delivery, string> = { silent: "Silent", inbox: "Inbox", digest: "Digest", immediate: "Immediate" };
+  return <Card className="gap-0 py-0">
+    <div className="space-y-1 p-4">
+      <h3 className="text-sm font-medium">Attention</h3>
+      <p className="text-xs text-muted-foreground">Switch modes in Notifications. Silent keeps results in the thread. Inbox also highlights unread results. Digest sends one catch-up when you leave the mode. Immediate uses enabled alerts.</p>
+      <p className="text-xs text-muted-foreground">Decisions include requests for input and urgent phone messages. Pending decisions stay visible until answered. Only immediate replies can auto-read.</p>
+    </div>
+    {(["normal", "focus"] as const).map(mode => (["routine", "decision"] as const).map(kind => {
+      const label = (mode === "normal" ? "Normal" : "Focus") + (kind === "routine" ? " · Routine updates" : " · Decisions");
+      return <SettingRow key={label} title={label} compact>
+        <OptionSelect label={label} options={deliveries.map(value => ({ value, label: labels[value] }))} value={rules[mode][kind]}
+          onChange={value => change({ ...rules, [mode]: { ...rules[mode], [kind]: value } })} />
+      </SettingRow>;
+    }))}
+  </Card>;
+}
+
 /**
  * `onPlan`: a session has reported plan usage. Without it (an API key login, or none reported yet)
  * there's nothing to stop work at.
@@ -3446,6 +3465,14 @@ function SettingsView({
         return (
           <>
             <Card className="gap-0 py-0">
+              <SettingRow title="Attention mode" description="Focus batches routine updates until you switch modes. Decisions alert immediately unless you change an assistant’s rules."
+                details="Change delivery for each assistant in Settings → Assistant. Phone quiet hours and thread snoozes still apply. Wake alarms are separate.">
+                <OptionSelect label="Attention mode" value={draft.attentionMode} onChange={mode => set("attentionMode", mode)}
+                  options={[{ value: "normal", label: "Normal" }, { value: "focus", label: "Focus" }]} />
+              </SettingRow>
+              <SettingRow id="alert-preview" title="Show alert previews" description="Include details in desktop and phone alerts, including catch-ups. Turn off for shared screens. Read aloud has separate controls." compact>
+                <Checkbox id="alert-preview" checked={draft.alertPreview} onCheckedChange={v => set("alertPreview", v === true)} />
+              </SettingRow>
               <SettingRow id="alert-sound" title="Play a sound" description="Not for the thread you're looking at." compact>
                 <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
               </SettingRow>
@@ -3455,8 +3482,8 @@ function SettingsView({
               <SettingRow
                 id="alert-notify"
                 title="Show a notification"
-                description="While you're in another app. Some approvals can be answered from the notification."
-                details="Questions and assistant settings proposals offer only Open. Other approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Opening the thread clears the notification."
+                description="While you're in another app. Some immediate approvals offer actions when previews are on."
+                details="Questions, assistant settings proposals and catch-ups offer only Open. Other approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Opening the thread clears the notification."
                 compact
               >
                 <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
@@ -3622,6 +3649,8 @@ function SettingsView({
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
               homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
             {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
+            {assistant?.assistantId && <AttentionCard rules={draft.attentionRules[assistant.assistantId] ?? defaultAttentionRules}
+              change={rules => set("attentionRules", { ...draft.attentionRules, [assistant.assistantId!]: rules })} />}
             {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
             {settings.assistantProfiles && !!assistants.length && <Card className="gap-0 py-0">
               <SettingRow title="Project updates" description="Send GitHub updates from all watched projects to this assistant.">

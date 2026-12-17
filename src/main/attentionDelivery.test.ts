@@ -1,0 +1,113 @@
+import { expect, it, vi } from "vitest";
+import { autoReadAllowed, defaultAttentionRules, hiddenPreview, type Delivery } from "@shared/attention";
+import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { nimisMcp } from "./mcp";
+
+const rules = (routine: Delivery, decision: Delivery = "immediate") => ({
+  ...defaultAttentionRules, focus: { routine, decision },
+});
+
+it("routes each verified home independently and keeps ordinary project ids out of settings", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const t = await makeProject({ backend: { fetch } });
+  const first = await t.backend.createAssistant({});
+  const second = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
+  const attentionRules = { [first.projectId]: rules("silent", "inbox"), [second.projectId]: rules("inbox", "silent") };
+  await t.backend.updateSettings({ attentionMode: "focus", attentionRules, ntfyTopic: "test" });
+  for (const id of [t.project.id, "unknown", ""]) {
+    await expect(t.backend.updateSettings({ attentionRules: { [id]: rules("immediate") } })).rejects.toThrow();
+  }
+  await expect(t.backend.updateSettings({ attentionMode: "invalid" as never })).rejects.toThrow();
+  await expect(t.backend.updateSettings({ attentionRules: { [second.projectId]: rules("invalid" as never) } })).rejects.toThrow();
+  for (const a of [first, second]) {
+    t.backend.sendUserMessage(a.id, "hello");
+    await waitFor(() => t.results(a.id).length > 0 && t.statusOf(a.id) === "idle", "reply");
+    for (const routine of [true, false]) expect(await t.backend.notifyUser(a.id, { message: "hidden" }, routine)).toMatch(/suppressed/);
+    expect(autoReadAllowed(t.backend.getSettings(), a)).toBe(false);
+  }
+  await waitFor(() => !!t.thread(second.id)?.attentionAt, "inbox");
+  expect(t.thread(first.id)?.attentionAt).toBeNull();
+  await t.backend.updateSettings({ attentionMode: "normal", alertPreview: false });
+  expect(t.events.filter(e => e.type === "thread-attention")).toEqual([]);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(autoReadAllowed(t.backend.getSettings(), first)).toBe(true);
+  expect(autoReadAllowed({ ...t.backend.getSettings(), readAloud: false }, first)).toBe(false);
+  for (const privacy of ["private", "incognito"] as const) {
+    expect(autoReadAllowed(t.backend.getSettings(), { ...first, privacy } as typeof first)).toBe(false);
+  }
+  await t.backend.notifyUser(first.id, { message: "content", title: "title" });
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ topic: "test", message: hiddenPreview, priority: 3 });
+  await t.backend.shutdown();
+});
+
+it("recovers one desktop catch-up and one phone recap across restart and overlapping quiet hours", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const backend = { fetch, now: () => new Date(2026, 0, 1, 23).getTime() };
+  const t = await makeProject({ backend });
+  const a = await t.backend.createAssistant({});
+  const b = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
+  const hours = { enabled: true, start: "22:00", end: "08:00" };
+  await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", phoneQuietHours: hours });
+  for (const thread of [a, b]) {
+    t.backend.sendUserMessage(thread.id, "hello");
+    await waitFor(() => !!t.thread(thread.id)?.attentionAt, "held result");
+    await t.backend.notifyUser(thread.id, { message: thread.title }, true);
+  }
+  expect(t.events.some(e => e.type === "thread-attention")).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+  await t.backend.shutdown();
+  const next = await makeBackend(t.dir, { backend });
+  for (let i = 0; i < 2; i++) await next.backend.updateSettings({ attentionMode: "normal" });
+  const alerts = next.events.filter(e => e.type === "thread-attention");
+  expect(alerts).toHaveLength(1);
+  for (const thread of [a, b]) expect(alerts[0].recap).toContain(thread.title);
+  expect(fetch).not.toHaveBeenCalled();
+  for (let i = 0; i < 2; i++) await next.backend.updateSettings({ phoneQuietHours: { ...hours, enabled: false } });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).message).toBe(a.title + "\n" + b.title);
+  await next.backend.shutdown();
+});
+
+it("drops seen, dismissed and disabled sources, rechecks preview and never grants a wake", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const wake = vi.fn<NonNullable<import("./backend").BackendOptions["wake"]>>();
+  const t = await makeProject({ backend: { fetch, wake } });
+  const a = await t.backend.createAssistant({});
+  await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test" });
+  expect((await nimisMcp(t.backend, a.id).call("wake_user", { requestId: "test", message: "alarm" })).isError).toBe(true);
+  expect(wake).not.toHaveBeenCalled();
+  for (const action of ["seen", "dismissed", "kept", "disabled"]) {
+    const thread = action === "disabled" ? a : await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" });
+    if (thread === a) t.backend.sendUserMessage(a.id, "hello");
+    await waitFor(() => !!t.thread(thread.id)?.attentionAt, "attention");
+    await t.backend.notifyUser(thread.id, { message: action }, true);
+    if (action === "seen") t.backend.markThreadSeen(thread.id);
+    if (action === "dismissed") t.backend.desktops.dismiss(thread.id, String(t.thread(thread.id)!.attentionAt));
+    if (action === "disabled") await t.backend.manageAssistant(a.id, "disable");
+  }
+  await t.backend.updateSettings({ attentionMode: "normal", alertPreview: false });
+  expect(t.events.filter(e => e.type === "thread-attention")).toMatchObject([{ recap: hiddenPreview }]);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).message).toBe(hiddenPreview);
+  await t.backend.shutdown();
+});
+
+it("omits resolved decisions and never redirects a pending phone update", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const t = await makeProject({ backend: { fetch } });
+  const a = await t.backend.createAssistant({ permissionMode: "default" });
+  await t.backend.updateSettings({ attentionMode: "focus", attentionRules: { [a.projectId]: rules("silent", "digest") }, ntfyTopic: "first" });
+  t.backend.sendUserMessage(a.id, "use a tool");
+  await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
+  await t.backend.notifyUser(a.id, { message: "pending" });
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+  await waitFor(() => t.statusOf(a.id) === "idle", "decided");
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(t.events.some(e => e.type === "thread-attention")).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+  await t.backend.updateSettings({ attentionMode: "focus" });
+  await t.backend.notifyUser(a.id, { message: "old destination" });
+  await t.backend.updateSettings({ attentionMode: "normal", ntfyTopic: "other" });
+  expect(fetch).not.toHaveBeenCalled();
+  await t.backend.shutdown();
+});

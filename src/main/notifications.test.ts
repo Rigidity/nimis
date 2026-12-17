@@ -512,3 +512,24 @@ it("opens paired alerts only on their Mac and never offers a local approval acti
   expect(t.open()).toEqual([]);
   await t.backend.shutdown();
 });
+
+it("keeps previews and decision buttons off shared screens, including paired and catch-up alerts", async () => {
+  const t = await withNotifier();
+  await t.backend.updateSettings({ alertPreview: false });
+  const a = await thread(t, "use a tool");
+  await waitFor(() => !!t.open().length, "redacted decision");
+  const hidden = { title: "Nimis", body: "Open Nimis for an update.", subtitle: "", actions: ["Open"] };
+  expect(t.open()[0].spec).toMatchObject(hidden);
+  t.open()[0].action(0);
+  expect(t.backend.pendingApprovals()).toHaveLength(1);
+  t.notifier.handle({ type: "thread-attention", threadId: a.id, reason: "approval", recap: "private" });
+  expect(t.open()[0].spec).toMatchObject(hidden);
+  const paired = { type: "paired-attention", machine: "name", status: "idle", threadId: "paired/trust/other" } as const;
+  t.notifier.handle(paired);
+  expect(t.open().at(-1)?.spec).toMatchObject(hidden);
+  await t.backend.updateSettings({ alertPreview: true });
+  t.notifier.handle({ ...paired, hidden: true, recap: true });
+  expect(t.open().at(-1)?.spec).toMatchObject(hidden);
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+  await t.backend.shutdown();
+});

@@ -1,0 +1,26 @@
+import type { Settings, Thread } from "./types";
+import { isOrdinary } from "./privacy";
+
+export type Mode = "normal" | "focus";
+export type Kind = "routine" | "decision";
+export const deliveries = ["silent", "inbox", "digest", "immediate"] as const;
+export type Delivery = typeof deliveries[number];
+export type AttentionRules = Record<Mode, Record<Kind, Delivery>>;
+
+export const defaultAttentionRules: AttentionRules = {
+  normal: { routine: "immediate", decision: "immediate" },
+  focus: { routine: "digest", decision: "immediate" },
+};
+
+export function rulesFor(settings: Pick<Settings, "attentionRules">, thread: Thread): AttentionRules {
+  return thread.assistantId ? settings.attentionRules?.[thread.assistantId] ?? defaultAttentionRules : defaultAttentionRules;
+}
+
+export function autoReadAllowed(settings: Settings | null, thread: Thread) {
+  return !!settings?.readAloud && isOrdinary(thread) && !thread.assistantDisabled &&
+    (!thread.assistant || !!thread.assistantId) && thread.snoozedUntil === null &&
+    rulesFor(settings, thread)[settings.attentionMode].routine === "immediate";
+}
+
+export const allowsAlert = (delivery: Delivery) => delivery === "digest" || delivery === "immediate";
+export const hiddenPreview = "Open Nimis for an update.";

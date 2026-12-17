@@ -1,0 +1,139 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { allowsAlert, deliveries, hiddenPreview, rulesFor, type Mode } from "@shared/attention";
+import { isOrdinary } from "@shared/privacy";
+import { needsAttention, type ApprovalRequest, type AttentionReason, type BackendEvent, type Settings, type Thread } from "@shared/types";
+import { AttentionQueue, type UpdateRef } from "./attentionPolicy";
+import type { Store } from "./db";
+
+const choices = z.strictObject({ routine: z.enum(deliveries), decision: z.enum(deliveries) });
+const schema = z.record(z.string(), z.strictObject({ normal: choices, focus: choices }));
+
+export function checkRules(input: unknown, store: Store, saving = false) {
+  const rules = schema.parse(input);
+  for (const id of Object.keys(rules)) {
+    if (id && store.getAssistantThread(id)?.assistantId === id && !store.isPrivateHome(id)) continue;
+    if (saving) throw new Error("Assistant unavailable.");
+    delete rules[id];
+  }
+  return rules;
+}
+
+export function eligible(store: Store, t: Thread) {
+  return isOrdinary(t) && !t.assistantDisabled && t.settledAt === null &&
+    (!t.assistant || (!!t.assistantId && store.getAssistantThread(t.assistantId)?.id === t.id));
+}
+
+export function attentionStamp(t: Thread, approvals: ApprovalRequest[]) {
+  return t.status === "awaiting-approval" ? "approval:" + approvals.find(a => a.threadId === t.id)?.id : String(t.attentionAt);
+}
+
+// Only opaque references survive restart. Keep the disposition of each outstanding
+// alert so polling Macs cannot turn an inbox item back into an interruption.
+interface Held extends UpdateRef {
+  mode: Mode;
+  disposition: "held" | "muted" | "released";
+  group?: string;
+}
+const key = "desktopAttention";
+
+export class DesktopAttention {
+  private entries: Record<string, Held>;
+  constructor(
+    private store: Store,
+    private settings: () => Settings,
+    private approvals: () => ApprovalRequest[],
+    private dismissed: (id: string, stamp: string) => boolean,
+    private emit: (event: BackendEvent) => void,
+  ) {
+    this.entries = store.getValue(key) ?? {};
+  }
+
+  private save() {
+    for (const id of Object.keys(this.entries)) {
+      const thread = this.store.getThread(id);
+      if (!thread || !needsAttention(thread)) delete this.entries[id];
+    }
+    this.store.setSetting(key, this.entries);
+  }
+
+  route(id: string, reason: AttentionReason) {
+    const t = this.store.getThread(id);
+    if (!t || !eligible(this.store, t) || t.snoozedUntil !== null) return;
+    const settings = this.settings();
+    const mode = settings.attentionMode;
+    const kind = reason === "approval" ? "decision" : "routine";
+    const delivery = rulesFor(settings, t)[mode][kind];
+    if (delivery === "immediate") {
+      if (this.entries[id]) {
+        delete this.entries[id];
+        this.save();
+      }
+      this.emit({ type: "thread-attention", threadId: id, reason });
+      return;
+    }
+    this.entries[id] = {
+      mode, kind, threadId: id, assistantId: t.assistantId ?? null, eventId: attentionStamp(t, this.approvals()),
+      disposition: delivery === "digest" ? "held" : "muted",
+    };
+    this.save();
+  }
+
+  nextDecision(id: string, resolved: string) {
+    const entry = this.entries[id];
+    if (entry?.eventId !== "approval:" + resolved || entry.disposition === "released") return;
+    const next = this.approvals().find(a => a.threadId === id);
+    if (!next) return;
+    entry.eventId = "approval:" + next.id;
+    this.save();
+  }
+
+  // The sender decides which alerts the directory may announce. An older
+  // receiving Mac understands dismissed stamps even without recap metadata.
+  paired(t: Thread, stamp: string, settings: Settings) {
+    if (!eligible(this.store, t)) return false;
+    const entry = this.entries[t.id];
+    const kind = t.status === "awaiting-approval" ? "decision" : "routine";
+    const rules = rulesFor(settings, t);
+    const now = rules[settings.attentionMode][kind];
+    if (entry?.eventId !== stamp) return now === "immediate";
+    return entry.disposition === "released" && entry.assistantId === (t.assistantId ?? null) &&
+      allowsAlert(rules[entry.mode][kind]) && allowsAlert(now) && entry.group;
+  }
+
+  end(mode: Mode) {
+    const settings = this.settings();
+    if (mode === settings.attentionMode) return;
+    const approvals = this.approvals();
+    const queue = new AttentionQueue(mode, ref => {
+      const t = this.store.getThread(ref.threadId);
+      if (!t || !eligible(this.store, t) || !needsAttention(t)) return null;
+      return {
+        assistantId: t.assistantId ?? null, ordinary: isOrdinary(t),
+        current: attentionStamp(t, approvals) === ref.eventId,
+        visible: !this.dismissed(t.id, ref.eventId),
+        rules: rulesFor(settings, t), preview: settings.alertPreview, readAloud: false,
+        summary: t.title + (ref.kind === "decision" ? " — waiting for input" : " — ready for review"),
+      };
+    });
+    for (const item of Object.values(this.entries)) {
+      if (item.disposition !== "held" || item.mode !== mode) continue;
+      queue.restore(item);
+      item.disposition = "muted";
+    }
+    const group = randomUUID();
+    const included: UpdateRef[] = [];
+    const recap = queue.end(settings.attentionMode, ref => included.push(ref));
+    for (const ref of included) {
+      const item = this.entries[ref.threadId];
+      item.disposition = "released";
+      item.group = group;
+    }
+    this.save();
+    if (recap) this.emit({
+      type: "thread-attention", threadId: included[0].threadId,
+      reason: included[0].kind === "decision" ? "approval" : "finished",
+      recap: settings.alertPreview ? recap.preview : hiddenPreview,
+    });
+  }
+}

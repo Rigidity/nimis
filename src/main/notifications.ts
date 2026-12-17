@@ -1,3 +1,5 @@
+import { hiddenPreview, rulesFor } from "@shared/attention";
+import { isOrdinary } from "@shared/privacy";
 import { type ApprovalRequest, type AttentionReason, type BackendEvent, needsAttention, type Settings, type Thread } from "@shared/types";
 import { questionsIn } from "@shared/questions";
 import { toolLabel, toolSubject } from "@shared/tools";
@@ -125,6 +127,9 @@ export class Notifier {
   /** Follows the backend's events; call it with every one. */
   handle(event: BackendEvent): void {
     switch (event.type) {
+      case "settings-changed":
+        if (!this.host.settings().alertNotify || !this.host.settings().alertPreview) this.clearAll();
+        break;
       case "paired-clear":
         this.clear(event.threadId);
         break;
@@ -134,15 +139,16 @@ export class Notifier {
         if (!this.host.settings().alertNotify || !this.host.inBackground()) break;
         // No transcript or local decision buttons in a paired alert.
         const open = () => this.host.openThread(threadId);
+        const hidden = event.hidden || this.host.settings().alertPreview === false;
         const notification = this.host.show({
-          threadId, title: machine, subtitle: "Paired thread", actions: ["Open"],
-          body: status === "awaiting-approval" ? "Waiting for your input." : status === "error" ? "Thread failed." : "Ready for review.",
+          threadId, title: hidden ? "Nimis" : machine, subtitle: hidden ? "" : "Paired thread", actions: ["Open"],
+          body: hidden ? hiddenPreview : event.recap ? "Open Nimis to catch up." : status === "awaiting-approval" ? "Waiting for your input." : status === "error" ? "Thread failed." : "Ready for review.",
         }, { click: open, action: open, dismiss: () => this.host.dismissed?.(threadId) });
         this.shown.set(threadId, { notification, approvalId: null });
         break;
       }
       case "thread-attention":
-        this.notify(event.threadId, event.reason);
+        this.notify(event.threadId, event.reason, event.recap);
         break;
       case "approval-resolved":
         if (this.shown.get(event.threadId)?.approvalId !== event.id) break;
@@ -180,17 +186,25 @@ export class Notifier {
     }
   }
 
-  private notify(threadId: string, reason: AttentionReason): void {
+  private notify(threadId: string, reason: AttentionReason, recap?: string): void {
     if (!this.host.settings().alertNotify || !this.host.inBackground()) return;
     const thread = this.host.thread(threadId);
     // Snoozed and settled threads don't call the user over.
-    if (!thread || !needsAttention(thread)) return;
+    if (!thread || !isOrdinary(thread) || thread.assistantDisabled || !needsAttention(thread)) return;
+    const settings = this.host.settings();
+    if (!recap && rulesFor(settings, thread)[settings.attentionMode ?? "normal"][reason === "approval" ? "decision" : "routine"] !== "immediate") return;
     const open = { label: "Open", run: () => this.host.openThread(threadId) };
     let subtitle = this.host.projectName(thread.projectId) ?? "";
     let body: string;
     let actions: { label: string; run: () => void }[];
     let approvalId: string | null = null;
-    if (reason === "approval") {
+    const hidden = settings.alertPreview === false;
+    if (hidden || recap) {
+      subtitle = "";
+      body = hidden ? hiddenPreview : clip(recap!);
+      actions = [open];
+      if (reason === "approval") approvalId = this.host.pendingApprovals().find(a => a.threadId === threadId)?.id ?? null;
+    } else if (reason === "approval") {
       const approval = this.host.pendingApprovals().find((a) => a.threadId === threadId);
       if (!approval) return;
       approvalId = approval.id;
@@ -206,7 +220,7 @@ export class Notifier {
     }
     this.clear(threadId);
     const notification = this.host.show(
-      { threadId, title: thread.title, subtitle, body, actions: actions.map((a) => a.label) },
+      { threadId, title: hidden ? "Nimis" : recap ? "Nimis · Catch-up" : thread.title, subtitle, body, actions: actions.map((a) => a.label) },
       { dismiss: () => this.host.dismissed?.(threadId, approvalId ? "approval:" + approvalId : String(thread.attentionAt)), click: open.run, action: (index) => actions[index]?.run() },
     );
     this.shown.set(threadId, { notification, approvalId });

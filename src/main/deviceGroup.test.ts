@@ -635,3 +635,30 @@ it("renews an approval alert on wake and ignores a dismissal queued before the r
   expect(peer(c, a)?.directory?.dismissed?.[thread.id]).toContain("approval:");
   expect(a.backend.pendingApprovals()).toHaveLength(1);
 });
+
+it("batches the owning Mac's focus updates once per authorized peer through reconnect and restart", async () => {
+  const [a, b, c] = await Promise.all(["a", "b", "c"].map(mac));
+  connect(a, b, c);
+  await link(a, b);
+  await link(a, c);
+  await a.backend.updateSettings({ attentionMode: "focus", alertPreview: false });
+  await c.backend.updateSettings({ attentionMode: "focus" });
+  for (const prompt of ["first", "second"]) {
+    const t = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt });
+    await waitFor(() => !!a.thread(t.id)?.attentionAt, "held alert");
+  }
+  const alerts = (m: Mac) => m.events.filter(e => e.type === "paired-attention");
+  await sync(b, c);
+  expect(alerts(b)).toEqual([]);
+  b.online = false;
+  await a.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b, c);
+  expect(alerts(c)).toEqual([]);
+  b.online = true;
+  await c.backend.updateSettings({ attentionMode: "normal" });
+  await sync(b, c);
+  restart(b);
+  connect(a, b, c);
+  await sync(b, c, b);
+  for (const m of [b, c]) expect(alerts(m)).toMatchObject([{ recap: true, hidden: true }]);
+});

@@ -1,3 +1,5 @@
+import { attentionStamp } from "./attentionDelivery";
+import { isOrdinary } from "@shared/privacy";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { desktopName, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
@@ -96,6 +98,7 @@ type Journal = {
   contacts?: Record<string, { route?: number; manual?: string; projects: DesktopState["projects"] }>;
   dismissed?: Record<string, string>;
   wakes?: Record<string, string>;
+  announced?: Record<string, Record<string, string>>;
   pendingDismissals?: Record<string, Record<string, string>>;
   upgradeProfile?: Member;
   lastUsed?: Record<string, string>;
@@ -251,6 +254,7 @@ export class Desktops {
   }
   private detach(p: Peer) {
     clearTimeout(p.timer);
+    if (this.data.announced) delete this.data.announced[this.trustId(p)];
     this.peers.delete(p.device);
     this.setDirectory(p, undefined);
     if (this.data.contacts) delete this.data.contacts[p.device];
@@ -347,21 +351,69 @@ export class Desktops {
     const i = this.invite ?? this.connecting;
     return i && token(i.secret, "invitation", this.data.id);
   }
+  private directory(host: PairedThreads): DesktopDirectory {
+    const directory = host.directory();
+    const settings = this.backend.getSettings();
+    const dismissed: Record<string, string> = {};
+    const wakes: Record<string, string> = {};
+    const recaps: Record<string, string> = {};
+    for (const t of directory.threads) {
+      const wake = this.data.wakes?.[t.id];
+      if (wake) wakes[t.id] = wake;
+      const previous = this.data.dismissed?.[t.id];
+      if (previous) dismissed[t.id] = previous;
+      if (!needsAttention(t)) continue;
+      const base = attentionStamp(t, directory.approvals);
+      const delivery = this.backend.attention.paired(t, base, settings);
+      if (!delivery) dismissed[t.id] = alertStamp(base, wake);
+      else if (typeof delivery === "string") recaps[t.id] = delivery;
+    }
+    return { ...directory, dismissed, wakes, recaps, hidePreviews: !settings.alertPreview };
+  }
+
   private setDirectory(p: Peer, next: DesktopDirectory | undefined) {
     p.directory = next;
     const alerts = new Map<string, string>();
+    // Only release on a fresh authorized snapshot. Remember announced stamps
+    // through transient disconnects and restarts, scoped to this trust.
+    const trust = this.trustId(p);
+    const previous = this.data.announced?.[trust] ?? {};
+    const announced: Record<string, string> = {};
+    const groups = new Set<string>();
+    const settings = this.backend.getSettings();
+    const events: BackendEvent[] = [];
     for (const t of next?.threads ?? []) {
-      if (!needsAttention(t)) continue;
-      const id = "paired/" + this.trustId(p) + "/" + t.id;
-      const base = t.status === "awaiting-approval"
-        ? "approval:" + next!.approvals.find(a => a.threadId === t.id)?.id : String(t.attentionAt);
-      const stamp = alertStamp(base, next!.wakes?.[t.id]);
-      if (next!.dismissed?.[t.id] === stamp) continue;
+      if (!isOrdinary(t) || t.assistantDisabled || !needsAttention(t)) continue;
+      const id = "paired/" + trust + "/" + t.id;
+      const stamp = alertStamp(attentionStamp(t, next!.approvals), next!.wakes?.[t.id]);
+      if (next!.dismissed?.[t.id] === stamp || this.data.pendingDismissals?.[p.device]?.[t.id] === stamp) continue;
+      const group = next!.recaps?.[t.id];
+      const routine = t.status !== "awaiting-approval";
+      const held = previous[t.id] === "held/" + stamp;
+      if (previous[t.id] === stamp) {
+        announced[t.id] = stamp;
+        alerts.set(id, stamp);
+        continue;
+      }
+      if (settings.attentionMode === "focus" && (routine || group)) {
+        announced[t.id] = "held/" + stamp;
+        continue;
+      }
+      announced[t.id] = stamp;
       alerts.set(id, stamp);
-      if (stamp !== p.alerts.get(id)) this.emit?.({
+      const batch = held ? "local" : group;
+      if (batch && groups.has(batch)) continue;
+      if (batch) groups.add(batch);
+      events.push({
         type: "paired-attention", threadId: id, machine: desktopName(p), status: t.status,
+        ...(batch && { recap: true }), ...(next!.hidePreviews && { hidden: true }),
       });
     }
+    if (next && JSON.stringify(previous) !== JSON.stringify(announced)) {
+      (this.data.announced ??= {})[trust] = announced;
+      this.save();
+    }
+    for (const event of events) this.emit?.(event);
     for (const threadId of p.alerts.keys())
       if (!alerts.has(threadId)) this.emit?.({ type: "paired-clear", threadId });
     p.alerts = alerts;
@@ -376,6 +428,9 @@ export class Desktops {
   }
   alertWake(id: string) {
     return this.data.group ? this.data.wakes?.[id] : undefined;
+  }
+  dismissed(id: string, value: string) {
+    return this.data.dismissed?.[id] === alertStamp(value, this.data.wakes?.[id]);
   }
   dismiss(id: string, value: string, remote = false) {
     const t = this.backend.getThread(id);
@@ -868,9 +923,7 @@ export class Desktops {
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
-          if (body.op === "directory") return { directory: {
-            ...host.directory(), dismissed: this.data.dismissed, wakes: this.data.wakes,
-          } };
+          if (body.op === "directory") return { directory: this.directory(host) };
           const check = () => {
             this.check(p);
             requireThat(host === p.host && body.grant === host.grant, "Thread access changed. Reopen this thread.");

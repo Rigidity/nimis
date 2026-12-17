@@ -135,6 +135,8 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
   grant: string;
   control: boolean;
   dismissed?: Record<string, string>;
+  recaps?: Record<string, string>;
+  hidePreviews?: boolean;
   wakes?: Record<string, string>;
   defaults: { model: string; mode: string; effort: string; revision: string };
 }
