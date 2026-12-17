@@ -478,7 +478,7 @@ interface WatchBatch {
 }
 
 export interface BackendOptions {
-  sandboxPrivateThreads?: boolean;
+  localPrivateThreads?: boolean;
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
   /** Overrides SWEEP_INTERVAL_MS. 0 turns off the timer (and the sweep at startup); tests call sweepSettled() themselves. */
@@ -2780,7 +2780,7 @@ export class Backend {
   private privateChats?: PrivateThreads;
 
   privateThreads(input: import("@shared/privateThreads").PrivateRequest) {
-    if (!this.options.sandboxPrivateThreads || this.quitting) throw new Error("Private threads unavailable.");
+    if (!this.options.localPrivateThreads || this.quitting) throw new Error("Private threads unavailable.");
     this.privateChats ??= new PrivateThreads(this.store, this.titler, () => {
       const { defaultModel, providers } = this.store.getSettings(DEFAULT_SETTINGS);
       return enabledProviders(providers).includes("claude") && PROVIDERS.claude.models.some(m => m.value === defaultModel) ? defaultModel : null;

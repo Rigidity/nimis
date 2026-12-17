@@ -13,7 +13,7 @@ it("keeps assistant, manual memory, private chats and ordinary receipts independ
     chat = randomUUID(),
     answer = randomUUID();
   const complete = vi.fn(async (_system: string, _prompt: string) => ({ text: answer, costUsd: 0 }));
-  const options = { backend: { sandboxPrivateThreads: true }, titler: { generate: vi.fn(), complete } };
+  const options = { backend: { localPrivateThreads: true }, titler: { generate: vi.fn(), complete } };
   const t = await makeBackend(dir, options);
   await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, autoTitle: false });
   const pa = t.store.createPrivateAssistant(title, "claude", model);
@@ -92,7 +92,7 @@ it("dispatches only the selected assistant’s live note and history, then clear
   const model = "claude-haiku-5-5";
   const marker = randomUUID();
   const complete = vi.fn(async (_system: string, _prompt: string) => ({ text: "answer", costUsd: 0 }));
-  const options = { backend: { sandboxPrivateThreads: true }, titler: { generate: vi.fn(), complete } };
+  const options = { backend: { localPrivateThreads: true }, titler: { generate: vi.fn(), complete } };
   const t = await makeBackend(dir, options);
   await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
   const api = t.backend.privateThreads.bind(t.backend);
@@ -142,7 +142,7 @@ it("dispatches only the selected assistant’s live note and history, then clear
 it("rejects overlapping edits and never commits a late reply to a changed private assistant", async () => {
   const model = "claude-haiku-5-5";
   let finish!: () => void;
-  const t = await makeBackend(tempDir(), { backend: { sandboxPrivateThreads: true }, titler: {
+  const t = await makeBackend(tempDir(), { backend: { localPrivateThreads: true }, titler: {
     generate: vi.fn(), complete: () => new Promise(resolve => {
       finish = () => resolve({ text: "late", costUsd: 0 });
     }),
@@ -162,7 +162,7 @@ it("rejects overlapping edits and never commits a late reply to a changed privat
 
 it("answers follow-ups through the sandbox fake without echoing manual memory", async () => {
   const model = "claude-haiku-5-5";
-  const t = await makeBackend(tempDir(), { backend: { sandboxPrivateThreads: true }, titler: new FakeTitler({ headlines: true }) });
+  const t = await makeBackend(tempDir(), { backend: { localPrivateThreads: true }, titler: new FakeTitler({ headlines: true }) });
   await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
   const api = t.backend.privateThreads.bind(t.backend);
   const { id, assistant } = (await api({ action: "createAssistant", name: "Test", model })).current!;
@@ -174,4 +174,33 @@ it("answers follow-ups through the sandbox fake without echoing manual memory", 
     expect(result.current?.messages.at(-1)?.text).toBe("Scripted reply to " + text);
   }
   await t.backend.shutdown();
+});
+
+it("keeps private markers out of ordinary model headlines, voice summaries and settings proposals", async () => {
+  const marker = randomUUID();
+  const model = "claude-haiku-5-5";
+  const titler = new FakeTitler({ headlines: true, timeScale: 0.01 });
+  const t = await makeBackend(tempDir(), { backend: { localPrivateThreads: true }, titler });
+  const b = t.backend;
+  await b.updateSettings({ providers: ["claude"], defaultModel: model, autoTitle: false, modelHeadlines: true });
+  const main = await b.createAssistant({});
+  const hidden = (await b.privateThreads({ action: "createAssistant", name: marker, model })).current!;
+  const { assistantId, version } = hidden.assistant!;
+  const send = { action: "send", model, messageCount: 0, text: marker } as const;
+  await b.privateThreads({ ...send, id: hidden.id, assistantId, version });
+  const chat = (await b.privateThreads({ ...send, id: null })).current!;
+  expect(() => b.getAssistantInstructions(assistantId)).toThrow(/unavailable/);
+  expect(() => b.getAssistantPreferences(assistantId)).toThrow(/unavailable/);
+  for (const id of [hidden.id, chat.id]) {
+    await expect(b.spokenBrief(id, 2)).resolves.toBeNull();
+    await expect(b.proposeAssistantSettings(id, main.id, { action: "instructions", text: marker })).rejects.toThrow("Unknown thread.");
+    expect(t.store.getLocalThread(id)?.headline).toBeFalsy();
+  }
+  expect(b.pendingApprovals()).toEqual([]);
+  b.sendMessage(main.id, "ordinary summary");
+  await waitFor(() => t.store.getThread(main.id)?.headline?.source === "model", "ordinary headline");
+  expect(titler.headlineRequests).toHaveLength(1);
+  expect(titler.headlineRequests[0]).toContain("ordinary summary");
+  expect(JSON.stringify([titler.headlineRequests, titler.requests, t.events, b.listThreads(), b.getSettings()])).not.toContain(marker);
+  await b.shutdown();
 });
