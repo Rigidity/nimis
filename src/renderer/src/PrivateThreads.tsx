@@ -14,7 +14,7 @@ export function PrivateThreads({ refreshUsage }: { refreshUsage: () => void }) {
   return <>
     <Button className="no-drag" size="icon-xs" variant="ghost" aria-label="Private threads" title="Private threads" onClick={() => {
       if (!allowPrivateDialog(conversationThread(), document)) {
-        toast("Finish voice input before opening private threads.");
+        toast("Finish voice input or quick capture before opening private threads.");
         return;
       }
       setOpen(true);

@@ -121,6 +121,14 @@ describe("private text and ordinary voice input", () => {
     }
     expect(voiceBusyMarker("idle")).toBeUndefined();
     expect(allowPrivateDialog("active", page())).toBe(false);
+    expect(allowPrivateDialog(null, page("[data-quick-capture]"))).toBe(false);
+    const pending = {};
+    expect(claimDictation(pending)).toBe(true);
+    try {
+      expect(allowPrivateDialog(null, page())).toBe(false);
+    } finally {
+      releaseDictation(pending);
+    }
     expect(allowPrivateDialog(null, page())).toBe(true);
   });
 });

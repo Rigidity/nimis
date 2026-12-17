@@ -97,5 +97,5 @@ export function voiceBusyMarker(phase: DictationPhase) {
 }
 
 export function allowPrivateDialog(conversation: string | null, root: Pick<Document, "querySelector">): boolean {
-  return conversation === null && !root.querySelector("[data-voice-busy]");
+  return conversation === null && !dictating() && !root.querySelector("[data-voice-busy], [data-quick-capture]");
 }

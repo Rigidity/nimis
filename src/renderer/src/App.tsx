@@ -1218,6 +1218,7 @@ export function App() {
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const openCapture = useCallback(() => {
+    if (document.querySelector("[data-private-threads]")) return;
     if (conversationThread() || dictating()) {
       toast("Stop dictation or end the hands-free conversation before opening quick capture.");
       return;

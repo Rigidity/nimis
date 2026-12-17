@@ -264,3 +264,27 @@ it("keeps overlapping private usage out of ordinary share estimates", async () =
   expect(calibration().samples).toEqual([]);
   await t.backend.shutdown();
 });
+
+it("refuses private chat and home IDs in local and paired capture without falling back", async () => {
+  const t = await makeBackend(tempDir(), { backend, titler });
+  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, voiceModel: "base.en" });
+  const ordinary = await t.backend.createAssistant({});
+  const hidden = t.store.createPrivateAssistant(marker, "claude", model);
+  const chat = (await t.backend.privateThreads(send(marker))).current!;
+  const speech = vi.fn(async () => "text");
+  for (const device of [undefined, "phone"]) {
+    const { choices } = await t.backend.capture({ op: "choices" }, device, speech);
+    expect(choices?.map(c => c.assistantId)).toEqual([ordinary.projectId]);
+    expect(JSON.stringify(choices)).not.toContain(marker);
+    for (const assistantId of [hidden.projectId, hidden.id, chat.id]) {
+      const target = { scopeId: choices![0].scopeId, assistantId };
+      expect(await t.backend.capture({ op: "check", operation: "send", target }, device, speech)).toEqual({ ok: false });
+      expect(await t.backend.capture({ op: "send", target, text: marker }, device, speech)).toEqual({ ok: false });
+      expect(await t.backend.capture({ op: "transcribe", target, audio: "samples" }, device, speech)).toEqual({ ok: false });
+    }
+  }
+  expect(speech).not.toHaveBeenCalled();
+  expect(t.runnersCreated()).toBe(0);
+  expect(t.backend.getEvents(ordinary.id)).toEqual([]);
+  await t.backend.shutdown();
+});
