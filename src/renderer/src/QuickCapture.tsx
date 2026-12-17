@@ -26,9 +26,10 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
   const [recording, setRecording] = useState(false);
   const [loading, setLoading] = useState(true);
   const live = useRef(false);
+  const editor = useRef<HTMLTextAreaElement>(null);
   const busy = sending || (recording && voice);
   const refreshChoices = useRef<() => void>(() => {});
-  const target = choices.find(c => c.scopeId === selection?.scopeId && c.assistantId === selection.assistantId);
+  const target = selection && captureDefaults(selection.scopeId).preview(source, choices, selection);
   const active = () => live.current && eventsConnected();
 
   useEffect(() => {
@@ -104,7 +105,8 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
   }
 
   return <Dialog open onOpenChange={open => { if (!open && !sending) close(); }}>
-    <DialogContent data-quick-capture="" aria-busy={busy} className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto">
+    <DialogContent onOpenAutoFocus={event => { event.preventDefault(); editor.current?.focus(); }}
+      data-quick-capture="" aria-busy={busy} className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto">
       <DialogTitle>Quick capture</DialogTitle>
       <DialogDescription>
         {registered && (isMac ? "⌘⇧J · " : "Ctrl+Shift+J · ")}
@@ -139,7 +141,7 @@ export function QuickCapture({ voice, close }: { voice: boolean; close: () => vo
         if (target && captureDefaults(target.scopeId).remember(source, target)) toast.success("Default saved on this device");
         else setError("Couldn’t save this default.");
       }}>Make default for {source === "voice" ? "voice notes" : source === "shortcut" ? "the shortcut" : "mobile capture"}</Button>
-      <textarea aria-label="Capture text" rows={4} className="rounded-md border p-3 text-base" value={text} disabled={sending}
+      <textarea ref={editor} aria-label="Capture text" rows={4} className="rounded-md border p-3 text-base" value={text} disabled={sending}
         placeholder="Write or paste here…" onChange={e => setText(e.target.value)}
         onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); attach(e.clipboardData.files); } }} />
       {source === "voice" && voice && <VoiceInput assistant enabled disabled={busy || !target || !!conversationThread()}

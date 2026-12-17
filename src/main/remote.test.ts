@@ -28,7 +28,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     desktop: vi.fn(() => ({ state: { online: true, localName: "desktop", checkRemovals: ["private"], lastUsed: { "private/history": "demo" }, directory: { grant: "private" }, sharing: "view", pending: { name: "private" }, peers: [{ device: "demo", directory: { grant: "private" }, sharing: "control" }] } })),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
-    capture: vi.fn(() => ({ ok: true })),
+    capture: vi.fn(async () => ({ ok: true })),
     listProjects: vi.fn(() => [{ id: "p1" }]),
     previewLocalImage: vi.fn(),
     reorderProjects: vi.fn(),
@@ -89,6 +89,22 @@ describe("RemoteAccess", () => {
     env.remote.revoke(id);
     expect((await call(env, "capture", [action], cookie)).status).toBe(401);
     expect(env.calls.capture).toHaveBeenCalledOnce();
+  });
+
+  it("withholds a pending transcript after pairing is revoked", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    let finish!: () => void;
+    env.calls.capture.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { ok: true, transcript: "synthetic" };
+    });
+    const response = call(env, "capture", [{ op: "transcribe", audio: "samples" }], cookie);
+    await waitFor(() => !!finish, "transcription started");
+    env.remote.revoke(null);
+    finish();
+    expect(await (await response).json()).toEqual({ ok: false });
   });
 
   it("rechecks pairing after the capture body arrives", async () => {
