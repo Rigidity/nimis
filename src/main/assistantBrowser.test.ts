@@ -172,3 +172,14 @@ it("keeps the profile for a replacement primary and rejects the previous primary
   expect(browser.partitions.get(replacement.id)).toBe(partition);
   backend.shutdown();
 });
+
+it("denies an ordinary thread bound to an assistant home", async () => {
+  const { backend, store, primary, browser, runners, statusOf } = await setup();
+  const { id } = store.insertThread({ ...primary, id: "misbound", assistant: false, assistantId: undefined });
+  await expect(backend.navigateBrowser(id, go)).rejects.toThrow(/unavailable/);
+  backend.sendUserMessage(id, "hello");
+  await waitFor(() => runners.length === 1 && statusOf(id) === "idle", "ordinary session");
+  expect(runners[0]["hooks"].browser).toBeUndefined();
+  expect(browser.state(id)).toBeNull();
+  backend.shutdown();
+});

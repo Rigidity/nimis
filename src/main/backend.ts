@@ -4459,9 +4459,8 @@ export class Backend {
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
         browser: this.options.browser && access && browserTools(threadId, access.partition, this.options.browser, () => {
-          const live = this.store.getThread(threadId);
-          if (!live || this.runners.get(threadId) !== created) return;
-          const current = browserAccess(this.store, live);
+          if (this.runners.get(threadId) !== created) return;
+          const current = this.browserAccess(threadId);
           return current?.revision === access.revision ? current.partition : undefined;
         }),
         track: (child) => this.processes.track(child, threadId, thread.provider),
