@@ -743,6 +743,12 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
+  memory?: MemoryReceipt;
+  workNotice?: string | null;
+  restartRequested?: "available" | "claimed";
+};
+
 export class Backend {
   readonly desktops: Desktops;
   desktopCaller(id: string, retry = false) {
@@ -867,11 +873,7 @@ export class Backend {
    * user's messages each stands for (more than one for a resume nudge). The thread is busy until this
    * is empty; a session may answer several queued messages with one result.
    */
-  private pending = new Map<string, (Pick<Unanswered, "uuid" | "userMessages"> & {
-    memory?: MemoryReceipt;
-    workNotice?: string | null;
-    restartRequested?: "available" | "claimed";
-  })[]>();
+  private pending = new Map<string, PendingMessage[]>();
   // A background report continues the last assignment after its input was answered.
   // Carry restrictions, never authority, until fresh input or session shutdown.
   private deliveryLimits = new Map<string, {
@@ -4536,7 +4538,7 @@ export class Backend {
       const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
       this.deliveryLimits.set(threadId, { superseded, canReport });
     }
-    const pending: { uuid: string; userMessages: number; workNotice: string | null; memory?: MemoryReceipt } = { uuid, userMessages, workNotice };
+    const pending: PendingMessage = { uuid, userMessages, workNotice };
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
     // A follow-up sent while an approval is open doesn't answer it; the thread still needs the user.
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
