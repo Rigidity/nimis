@@ -21,8 +21,22 @@ describe("Store", () => {
     const file = join(dir, "nimis.db");
     const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("ADD COLUMN default_assistant"))));
     old.insertProject({ id: "old", name: "Old", path: "/old", setupScript: "", createdAt: 0, assistant: true });
+    // Idle schedules shipped before assistant identities. Exercise that schema
+    // before upgrading, so reversing the migration order fails this fixture.
+    old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+    old.insertThread({
+      id: "worker", projectId: "repo", title: "Worker", titleSource: "user", titledAtTurn: 0, status: "idle",
+      workspace: "local", cwd: "/repo", worktreePath: null, branch: null, sessionId: null, provider: "claude",
+      model: "sonnet", permissionMode: "plan", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
+    });
+    old.saveSchedule({
+      id: "follow-up", projectId: "repo", threadId: "worker", name: "Check", prompt: "Check progress", when: { kind: "idle" },
+      workspace: "local", model: "sonnet", permissionMode: "plan", effort: "medium", paused: false, nextRunAt: 60_000,
+      lastRunAt: null, lastThreadId: null, lastError: null, briefing: false, briefedAt: null, createdAt: 1, updatedAt: 1,
+    });
     old["db"].close();
     const store = new Store(file);
+    expect(store.getSchedule("follow-up")).toMatchObject({ threadId: "worker", when: { kind: "idle" }, nextRunAt: 60_000 });
     store.insertProject({ id: "new", name: "New", path: "/new", setupScript: "", createdAt: 1, assistant: true });
     store.insertThread({
       id: "new-primary", projectId: "new", assistant: true, title: "New", titleSource: "user", titledAtTurn: 0, status: "idle",
