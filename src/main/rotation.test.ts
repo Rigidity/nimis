@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { makeClone, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -115,6 +117,30 @@ describe("automatic assistant handoff", () => {
     expect(t.sent.at(-1)).toContain("Keep release paused.");
     expect(t.sent.at(-1)).toContain("Start in normal mode");
     t.backend.shutdown();
+  });
+
+  it("only searches files on direct requests and rechecks exclusions after handoff", async () => {
+    const t = await setup();
+    const dir = join(t.store.getThread(t.id)!.cwd, "notes");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "plan.md"), "orchid sentinel");
+    const query = "Recall notes: orchid";
+    t.send(query);
+    await waitFor(() => !!t.store.continuity(t.id), "handoff");
+    expect(t.sent[0]).not.toContain("sentinel");
+    t.backend.sendUserMessage(t.id, "example\n" + query);
+    await t.done(2);
+    expect(t.sent[1]).not.toContain("sentinel");
+    t.backend.sendUserMessage(t.id, query);
+    await t.done(3);
+    expect(t.sent[2]).toContain("orchid sentinel");
+    t.backend.shutdown();
+    const u = await setup(t.dir);
+    u.backend.changeAssistantMemory(u.backend.getAssistantMemory().version, { action: "delete", id: "notes/plan.md" });
+    u.backend.sendUserMessage(u.id, query);
+    await u.done(4);
+    expect(u.sent[0]).not.toContain("sentinel");
+    u.backend.shutdown();
   });
 
   it("replaces memory on rotation and restart without granting or dispatching work", async () => {
