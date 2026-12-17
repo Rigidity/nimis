@@ -166,17 +166,18 @@ export function savedHolds(store: Store, projectId: string) {
   return read(store, projectId).items.flatMap(({ note }) => note?.category === "Holds" ? [note] : []);
 }
 
-// Only ordinary lookups. Until multi-home resolution lands the sole primary must match exactly.
+// Only ordinary lookups. Resolve the current primary again at dispatch, including after handoff.
 function ordinary(value: object) {
   return !("privacy" in value) || value.privacy === undefined || value.privacy === "ordinary";
 }
 
 function liveMemoryOwner(store: Store, thread: Thread) {
-  if (!thread.assistant || !thread.projectId || !ordinary(thread)) return;
-  const primary = store.getAssistantThread();
-  const home = store.getProject(thread.projectId);
-  if (!primary?.assistant || primary.id !== thread.id || primary.projectId !== thread.projectId || !ordinary(primary) ||
-      !home?.assistant || !ordinary(home) || primary.cwd !== home.path) return;
+  if (!thread.assistant || !thread.projectId || thread.assistantId !== thread.projectId || !ordinary(thread)) return;
+  const home = store.getAssistantHome(thread.projectId);
+  if (!home || home.id !== thread.projectId || !ordinary(home) || thread.cwd !== home.path) return;
+  const primary = store.getAssistantThread(thread.projectId);
+  if (!primary?.assistant || primary.id !== thread.id || primary.projectId !== home.id ||
+      primary.assistantId !== home.id || !ordinary(primary) || primary.cwd !== home.path) return;
   return primary;
 }
 

@@ -147,13 +147,14 @@ export function renderPrompts(): string {
   assistant.push(entry("New assistant home", "main/assistant", ASSISTANT_BRIEFING));
   const lookup = lookupAgent("model");
   assistant.push(entry("Claude lookup agent", "main/assistant", lookup.description, lookup.prompt));
-  const owner = { id: "assistant", assistant: true, projectId: "project", cwd: "<home>" } as Thread;
+  const owner = { id: "assistant", assistant: true, assistantId: "project", projectId: "project", cwd: "<home>" } as Thread;
   const store = {
     getValue: () => ({ revision: 1, items: [] }),
     getAssistantThread: () => owner,
-    getProject: () => ({ assistant: true, path: owner.cwd }),
+    getAssistantHome: () => ({ id: owner.projectId, assistant: true, path: owner.cwd }),
+    assistantKey: (key: string) => key,
   } as unknown as Store;
-  assistant.push(entry("Preferences", "main/assistantPreferences", preferenceContext(store)!));
+  assistant.push(entry("Preferences", "main/assistantPreferences", preferenceContext(store, owner.projectId)!));
   const memory = memoryContext(store, owner)!;
   store.getValue = () => { throw new Error(); };
   assistant.push(entry("Memory and read failure", "main/memory", memory, memoryContext(store, owner)!));

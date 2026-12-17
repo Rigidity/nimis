@@ -775,7 +775,7 @@ const source = author?.agentMessage ? `Queued message from thread ${author.sende
 ~~~~ts
 const personal = memory === undefined
   ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read or update notes/ directly. Disregard prior memory and preference snapshots for this turn.\n\n" : "")
-  : memory + (preferenceContext(this.store) ?? "");
+  : memory + (preferenceContext(this.store, currentThread.projectId) ?? "");
 ~~~~
 
 ### Replay, edits and other inputs

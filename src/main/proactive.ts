@@ -87,6 +87,14 @@ export function checkAssistantUpdates(value: unknown, strict = true): AssistantU
     if (strict) throw new Error(message);
   };
   const out: AssistantUpdates = { ...d, projects: {} };
+  if ("assistantId" in v) {
+    if (typeof v.assistantId === "string" && v.assistantId.trim()) out.assistantId = v.assistantId;
+    else {
+      fail("Choose an assistant for GitHub updates.");
+      // A malformed saved destination must never become the legacy default.
+      out.assistantId = "";
+    }
+  }
   if (typeof v.enabled === "boolean") out.enabled = v.enabled;
   else fail("Turn the assistant's updates on or off.");
   if (UPDATE_INTERVALS.includes(v.intervalMinutes as (typeof UPDATE_INTERVALS)[number])) out.intervalMinutes = v.intervalMinutes as number;
@@ -532,7 +540,9 @@ export class AssistantUpdater {
       this.wakeRevision++;
       for (const item of this.outbox.items) item.recheck = true;
       if (repos) this.repoOf = repos;
-      this.prune(this.host.settings().assistantUpdates);
+      // Assistant lifecycle changes can precede the first repository lookup
+      // after restart. An unknown watch list cannot invalidate saved updates.
+      if (repos || this.repoOf.size) this.prune(this.host.settings().assistantUpdates);
       if (this.checking) this.checkSoon = true;
       this.schedulePoll(SOON_MS);
     }

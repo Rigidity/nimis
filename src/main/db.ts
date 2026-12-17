@@ -820,6 +820,14 @@ export const MIGRATIONS = [
   // Idle checks use -1 when inactive and NULL for timed schedules. Keep checks out of both dispatch
   // columns so an older scheduler cannot automatically send an unchecked prompt.
   `ALTER TABLE schedules ADD COLUMN idle_check_at INTEGER;`,
+  // Keep the original home even when its primary has been removed. Never infer
+  // the default from project order, names, paths or the surviving threads.
+  `ALTER TABLE projects ADD COLUMN default_assistant INTEGER NOT NULL DEFAULT 0 CHECK(default_assistant = 0 OR assistant = 1);
+   UPDATE projects SET default_assistant = 1 WHERE assistant = 1;
+   DROP INDEX projects_assistant;
+   DROP INDEX threads_assistant;
+   CREATE UNIQUE INDEX default_assistant_home ON projects(default_assistant) WHERE default_assistant = 1;
+   CREATE UNIQUE INDEX assistant_primary ON threads(project_id) WHERE assistant = 1;`,
 ];
 
 /**
@@ -1213,7 +1221,7 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 // A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
-const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "activeSettings" | "permissionChange" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
+const THREAD_COLUMNS: Record<keyof Omit<Thread, "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
   title: "title",
   beadId: "bead_id",
   titleSource: "title_source",
@@ -1345,9 +1353,10 @@ export class Store {
   }
 
   /** Adds the project below every other one. Returns it as stored. */
-  insertProject(p: Omit<Project, "collapsed" | "position" | "githubRepo" | "assistant"> & { assistant?: boolean }): Project {
+  insertProject(p: Omit<Project, "collapsed" | "position" | "githubRepo" | "assistant"> & { assistant?: boolean; defaultAssistant?: boolean }): Project {
     // Named only for the assistant's, so tests that play an older schema forward can still add projects.
-    const assistant = p.assistant ? { column: ", assistant", value: ", 1" } : { column: "", value: "" };
+    const assistant = p.defaultAssistant ? { column: ", assistant, default_assistant", value: ", 1, 1" }
+      : p.assistant ? { column: ", assistant", value: ", 1" } : { column: "", value: "" };
     this.db
       .prepare(
         `INSERT INTO projects (id, name, path, setup_script, position, created_at${assistant.column})
@@ -1407,7 +1416,10 @@ export class Store {
 
   private readThread(row: Row, links: ThreadLink[]): Thread {
     const thread = toThread(row, links);
-    if (thread.assistant && this.getValue("assistantDisabled")) thread.assistantDisabled = true;
+    if (thread.assistant && this.getAssistantHome(thread.projectId)) {
+      thread.assistantId = thread.projectId;
+      if (this.getValue(this.assistantKey("assistantDisabled", thread.projectId))) thread.assistantDisabled = true;
+    }
     if (thread.assistant) thread.watchedThreadIds = this.watching(thread.id, true).map((watch) => watch.threadId);
     return thread;
   }
@@ -1431,9 +1443,25 @@ export class Store {
     return rows.map((r) => this.readThread(r as Row, links.get((r as Row).id as string) ?? []));
   }
 
-  getAssistantThread(): Thread | undefined {
-    const row = this.db.prepare("SELECT * FROM threads WHERE assistant = 1").get();
-    return row ? this.readThread(row as Row, this.listLinks(row.id as string)) : undefined;
+  getAssistantHome(assistantId?: string): Project | undefined {
+    if (assistantId !== undefined) {
+      const home = this.getProject(assistantId);
+      return home?.assistant ? home : undefined;
+    }
+    const row = this.db.prepare("SELECT * FROM projects WHERE assistant = 1 AND default_assistant = 1").get();
+    return row ? toProject(row) : undefined;
+  }
+
+  getAssistantThread(assistantId?: string): Thread | undefined {
+    const home = this.getAssistantHome(assistantId);
+    if (!home) return undefined;
+    const row = this.db.prepare("SELECT id FROM threads WHERE project_id = ? AND assistant = 1").get(home.id);
+    return row && this.getThread(row.id as string);
+  }
+
+  /** Keep legacy settings in place, including preferences saved before setup. */
+  assistantKey(key: "assistantDisabled" | "assistantPreferences", assistantId?: string): string {
+    return assistantId === undefined || assistantId === this.getAssistantHome()?.id ? key : `${key}:${assistantId}`;
   }
 
   viewedPaths(id: string) {
@@ -1641,13 +1669,13 @@ export class Store {
     this.db.exec("BEGIN");
     try {
       clearMemory();
-      this.db.exec("DELETE FROM checklist WHERE owner_id IS NULL");
+      if (thread.projectId === this.getAssistantHome()?.id) this.db.exec("DELETE FROM checklist WHERE owner_id IS NULL");
       this.deleteThread(thread.id);
       this.db.prepare("UPDATE projects SET path = ? WHERE id = ? AND assistant = 1").run(folder, thread.projectId);
-      if (!reset) this.setSetting("assistantDisabled", false);
+      if (!reset) this.setSetting(this.assistantKey("assistantDisabled", thread.projectId), false);
       const now = Date.now();
       const next = reset ? this.insertThread({
-        ...thread, id: randomUUID(), cwd: folder, sessionId: null, title: "Assistant", titleSource: "user",
+        ...thread, id: randomUUID(), cwd: folder, sessionId: null, title: thread.title, titleSource: "user",
         status: "idle", error: null, costUsd: 0, createdAt: now, updatedAt: now,
       }) : undefined;
       this.db.exec("COMMIT");

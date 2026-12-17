@@ -1220,13 +1220,18 @@ export class Backend {
       if (row.source === "turn" && !row.update) row.key = watchDigest(row.key);
     }
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
-    for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
-    // Retire older subscriptions that could forward the private conversation.
-    const home = store.getAssistantThread();
-    if (home) for (const watcher of store.watchersOf(home.id)) {
-      store.removeWatch(watcher.threadId, home.id);
-      this.pruneQueuedNews(watcher.threadId, home.id, false);
+    const startupThreads = store.listThreads();
+    const destination = store.getAssistantThread(this.getSettings().assistantUpdates.assistantId);
+    for (const home of startupThreads) {
+      if (!home.assistant) continue;
+      if (home.id !== destination?.id) this.holdQueuedUpdates(home.id, true);
+      // Retire older subscriptions that could forward the private conversation.
+      for (const watcher of store.watchersOf(home.id)) {
+        store.removeWatch(watcher.threadId, home.id);
+        this.pruneQueuedNews(watcher.threadId, home.id, false);
+      }
     }
+    for (const row of this.heldNews) if (!this.sleeping(row)) this.resumingNews.add(row.worker);
     this.startupQueues = new Set(store.threadsWithQueue());
     for (const id of new Set([...this.startupQueues, ...this.heldNews.map(r => r.watcher)])) {
       const thread = store.getThread(id);
@@ -1256,7 +1261,7 @@ export class Backend {
     // when it can't be resumed, it's idle and resumes on the next message.
     const interruptedConflicts = store.recoverConflicts();
     const freshCodex = new Set(store.getValue<string[]>(FRESH_CODEX_KEY) ?? []);
-    for (const t of store.listThreads()) {
+    for (const t of startupThreads) {
       if (interruptedConflicts.has(t.id) && isBusy(t.status)) {
         this.cutOff(t.id, "Automatic conflict resolution was interrupted. Check the worktree before resuming from the PR menu.");
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
@@ -1383,6 +1388,7 @@ export class Backend {
     // Catch up on PRs merged while nimis was closed, then keep checking.
     this.pollInterval = options.githubPollIntervalMs ?? GITHUB_POLL_MS;
     if (this.pollInterval > 0) this.scheduleRefresh(0);
+    const updateRecipient = () => store.getAssistantThread(this.getSettings().assistantUpdates.assistantId);
     this.assistantUpdater = new AssistantUpdater(
       store,
       this.githubAsker,
@@ -1390,14 +1396,15 @@ export class Backend {
         now: () => this.now(),
         settings: () => this.getSettings(),
         assistant: () => {
-          const thread = this.store.getAssistantThread();
+          const thread = updateRecipient();
           return thread && !thread.assistantDisabled ? thread.id : null;
         },
         paused: () => {
-          const assistant = this.store.getAssistantThread();
+          const assistant = updateRecipient();
           return !assistant || assistant.assistantDisabled === true || assistant.snoozedUntil !== null || isBusy(assistant.status)
             || this.queuePaused.has(assistant.id) || !!this.store.listQueue(assistant.id).length
-            || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id);
+            || this.handoffs.has(assistant.id) || this.resumes.has(assistant.id)
+            || this.holdingForHandoff(assistant.id) || this.awaitingPrReport(assistant.id);
         },
         snoozedRefs: () => this.store.snoozedRefs(),
         repos: async (projectIds) => {
@@ -1421,6 +1428,7 @@ export class Backend {
       },
       options.assistantUpdatesPollMs,
     );
+    this.reclaimGithubReports();
     // Establish wake rechecks before any delivery timer can flush.
     this.wakeSnoozed();
     this.assistantUpdater.start();
@@ -2163,7 +2171,18 @@ export class Backend {
       if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
     if (patch.phoneQuietHours !== undefined) patch = { ...patch, phoneQuietHours: checkHours(patch.phoneQuietHours) };
-    if (patch.assistantUpdates !== undefined) patch = { ...patch, assistantUpdates: checkAssistantUpdates(patch.assistantUpdates) };
+    if (patch.assistantUpdates !== undefined) {
+      const updates = checkAssistantUpdates(patch.assistantUpdates);
+      // Older clients can edit sources without knowing the selected recipient.
+      const id = updates.assistantId ?? current.assistantUpdates.assistantId;
+      if (id !== undefined) {
+        if (id !== current.assistantUpdates.assistantId && !this.store.getAssistantThread(id)) {
+          throw new Error("Choose an available assistant for GitHub updates.");
+        }
+        updates.assistantId = id;
+      }
+      patch = { ...patch, assistantUpdates: updates };
+    }
     if (patch.assistantUpdatesQuietUntil !== undefined) patch = { ...patch, assistantUpdatesQuietUntil: this.checkQuietUntil(patch.assistantUpdatesQuietUntil) };
     if (patch.ntfyTopic !== undefined) {
       const topic = normalizeNtfyTopic(patch.ntfyTopic);
@@ -2201,6 +2220,11 @@ export class Backend {
     if (patch.assistantUpdates) {
       const repos = new Map<string, string>();
       for (const p of this.listProjects()) if (!p.assistant && p.githubRepo) repos.set(p.id, p.githubRepo);
+      if (patch.assistantUpdates.assistantId !== current.assistantUpdates.assistantId) {
+        const previous = this.store.getAssistantThread(current.assistantUpdates.assistantId);
+        if (previous && previous.assistantId !== patch.assistantUpdates.assistantId) this.holdQueuedUpdates(previous.id, true);
+        this.reclaimGithubReports();
+      }
       this.assistantUpdater.reconfigure(true, repos);
     } else if (patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure(false);
     if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
@@ -2252,7 +2276,7 @@ export class Backend {
       : "Only the user can hold GitHub updates across all projects. This also affects updates enabled during the quiet period.";
     await this.confirmSharedChange(fromThread, "quiet_updates", { minutes }, signal, reason);
     const until = (await this.updateSettings({ assistantUpdatesQuietUntil: minutes > 0 ? this.now() + minutes * 60_000 : null })).assistantUpdatesQuietUntil;
-    if (!updatesActive(this.getSettings().assistantUpdates) || !this.store.getAssistantThread()) {
+    if (!updatesActive(this.getSettings().assistantUpdates) || !this.store.getAssistantThread(this.getSettings().assistantUpdates.assistantId)) {
       return until === null ? "Quiet period cleared. GitHub updates are inactive."
         : `GitHub updates are inactive. If enabled with an assistant, updates will be held until ${new Date(until).toLocaleString()}.`;
     }
@@ -2841,7 +2865,7 @@ export class Backend {
    * if they've set that up.
    */
   async askAssistant(text: string, how: { waitMs?: number; signal?: AbortSignal } = {}): Promise<string> {
-    const assistant = this.store.listThreads().find((t) => t.assistant);
+    const assistant = this.store.getAssistantThread();
     if (!assistant) throw new Error("The assistant isn't set up yet. Set it up in Nimis first.");
     const said = typeof text === "string" ? text.trim() : "";
     if (!said) throw new Error("Nothing was said.");
@@ -3042,7 +3066,7 @@ export class Backend {
     if (phase === "idle") {
       if (!this.runners.has(id) || this.handoffs.has(id)) return false;
     } else if (this.runners.has(id) || !this.handoffs.has(id)) return false;
-    return !!t?.assistant && !t.assistantDisabled && !this.managingAssistant && t.sessionId === sessionId && t.model === model && t.status === "idle"
+    return !!t?.assistant && !t.assistantDisabled && this.managingAssistant !== id && t.sessionId === sessionId && t.model === model && t.status === "idle"
       && t.snoozedUntil === null && !this.inTurn(id) && !this.hasActiveTasks(id)
       && !this.lastTurnStopped.has(id) && !this.hasPendingApproval(id)
       && !this.resumes.has(id) && !this.compacting.has(id)
@@ -3217,7 +3241,7 @@ export class Backend {
     }
   }
 
-  private managingAssistant = false;
+  private managingAssistant: string | null = null;
 
   async manageAssistant(id: string, action: "enable" | "disable" | "reset" | "delete"): Promise<void> {
     const thread = this.mustThread(id);
@@ -3227,14 +3251,14 @@ export class Backend {
         || this.resumes.has(id) || this.handoffs.has(id) || this.pendingStops.has(id) || this.compacting.has(id)) {
       throw new Error("Stop the assistant or wait for its work to finish first.");
     }
-    this.managingAssistant = true;
+    this.managingAssistant = id;
     try {
       if (action === "enable" || action === "disable") {
         if (action === "disable") {
           this.cancelHeadline(id);
           await this.stopRunner(id);
         }
-        this.store.setSetting("assistantDisabled", action === "disable");
+        this.store.setSetting(this.store.assistantKey("assistantDisabled", thread.projectId), action === "disable");
         this.emit({ type: "thread-updated", thread: this.mustThread(id) });
       } else {
         // The old repository may belong to the user. Start outside it, copying
@@ -3255,7 +3279,7 @@ export class Backend {
         await this.deleteThreadNow(id, false, { folder, reset: action === "reset" });
       }
     } finally {
-      this.managingAssistant = false;
+      this.managingAssistant = null;
     }
     this.phoneDigest.refresh();
     if (action === "enable") this.drainQueue(id);
@@ -3296,7 +3320,7 @@ export class Backend {
     const settings = this.getSettings();
     const { provider, model } = threadModel({ provider: input.provider, model: input.model ?? undefined }, settings);
     if (!settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to run the assistant with ${agentName(provider)}.`);
-    let project = this.store.listProjects().find((p) => p.assistant);
+    let project = this.store.getAssistantHome();
     // Its home stays where it was first made, with the notes it keeps there.
     if (project && input.folder !== undefined && projectPath(input.folder) !== project.path) throw new Error(`The assistant's home is ${project.path}.`);
     if (!project) {
@@ -3305,7 +3329,7 @@ export class Backend {
       await prepareAssistantFolder(folder);
       // Set up twice at once: the first one won.
       if (this.store.listProjects().some((p) => p.assistant)) throw new Error("The assistant is already set up.");
-      project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), assistant: true });
+      project = this.store.insertProject({ id: randomUUID(), name: ASSISTANT_TITLE, path: folder, setupScript: "", createdAt: Date.now(), defaultAssistant: true });
       this.emit({ type: "projects-changed" });
     } else {
       await prepareAssistantFolder(project.path);
@@ -3579,7 +3603,7 @@ export class Backend {
 
   private memoryHolds(assistant: Thread | undefined, ref: string, ids: string[]) {
     // Settings can remove the assistant while a worker still has a conflict pause.
-    const projectId = assistant?.projectId ?? this.store.listProjects().find(p => p.assistant)?.id;
+    const projectId = assistant?.projectId ?? this.store.getAssistantHome()?.id;
     if (!projectId) return false;
     const notes = savedHolds(this.store, projectId);
     if (!notes.length) return false;
@@ -3599,13 +3623,12 @@ export class Backend {
    * watches with the PR linked as implementing. `owner` limits it to one coordinator's.
    */
   private prAssignments(owner?: string): PrAssignment[] {
-    const assistant = this.store.getAssistantThread()?.id;
     const byId = new Map<string, PrAssignment>();
     for (const row of this.store.prAssignments(owner)) {
       const id = `${row.ownerId}:${prIdentity(row.ref)}`;
       const item = byId.get(id);
       if (!item) {
-        byId.set(id, { id, ownerId: row.ownerId, assistant: row.ownerId === assistant, pr: row.ref, threadIds: [row.threadId], updatedAt: row.watchedAt });
+        byId.set(id, { id, ownerId: row.ownerId, assistant: !!this.store.getThread(row.ownerId)?.assistantId, pr: row.ref, threadIds: [row.threadId], updatedAt: row.watchedAt });
       } else {
         if (!item.threadIds.includes(row.threadId)) item.threadIds.push(row.threadId);
         item.updatedAt = Math.max(item.updatedAt, row.watchedAt);
@@ -3758,7 +3781,7 @@ export class Backend {
 
   /** Throws if a message can't be sent to the thread now. */
   private checkCanSend(thread: Thread, queueForSetup = false): void {
-    if (thread.assistantDisabled || (thread.assistant && this.managingAssistant)) throw new Error("Assistant unavailable. Check Settings → Assistant.");
+    if (thread.assistantDisabled || thread.id === this.managingAssistant) throw new Error("Assistant unavailable. Check Settings → Assistant.");
     if (this.freeing.has(thread.id)) throw new Error("This thread's worktree is being removed.");
     if (this.deleting.has(thread.id)) throw new Error("This thread is being deleted.");
     if (queueForSetup) return;
@@ -4228,7 +4251,7 @@ export class Backend {
   /** Sends the first queued message if the thread is free, the queue isn't paused and it isn't being edited. */
   private drainQueue(threadId: string): void {
     const thread = this.store.getThread(threadId);
-    if (!thread || thread.assistantDisabled || (thread.assistant && this.managingAssistant) || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
+    if (!thread || thread.assistantDisabled || thread.id === this.managingAssistant || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
     if (this.holdingForHandoff(threadId)) return;
     if (this.startupQueues.has(threadId) || this.inTurn(threadId) || this.hasPendingApproval(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
@@ -4516,7 +4539,7 @@ export class Backend {
       // @prompt Unavailable assistant identity
       const personal = memory === undefined
         ? (currentThread.assistant ? NIMIS_NOTE + " Memory unavailable. Do not read or update notes/ directly. Disregard prior memory and preference snapshots for this turn.\n\n" : "")
-        : memory + (preferenceContext(this.store) ?? "");
+        : memory + (preferenceContext(this.store, currentThread.projectId) ?? "");
       // @endprompt
       // Editing a queued message preserves its original author. Recovery still takes precedence.
       // @prompt Replay, edits and other inputs
@@ -6144,7 +6167,7 @@ export class Backend {
   }
 
   deleteThread(threadId: string, removeWorktreeToo: boolean): Promise<{ keptBranch: string | null }> {
-    if (this.managingAssistant && this.store.getThread(threadId)?.assistant) return Promise.reject(new Error("Assistant change in progress."));
+    if (this.managingAssistant === threadId) return Promise.reject(new Error("Assistant change in progress."));
     const inProgress = this.deleting.get(threadId);
     // Disk cleanup is removing its worktree but keeping the thread: delete it once that's done.
     if (inProgress && this.freeing.has(threadId)) return inProgress.catch(() => {}).then(() => this.deleteThread(threadId, removeWorktreeToo));
@@ -6251,7 +6274,7 @@ export class Backend {
     if (replacement) {
       next = this.store.replaceAssistant(this.mustThread(threadId), replacement.folder, replacement.reset, () => {
         clearAssistantMemory(this.store, thread.projectId);
-        this.store.setSetting("assistantPreferences", { revision: readPreferences(this.store).revision + 1, items: [] });
+        this.store.setSetting(this.store.assistantKey("assistantPreferences", thread.projectId), { revision: readPreferences(this.store, thread.projectId).revision + 1, items: [] });
       });
     } else this.store.deleteThread(threadId);
     if (thread.projectId === NO_PROJECT) {
@@ -6443,7 +6466,7 @@ export class Backend {
     // Git checkouts in the worktrees folder that no project or thread uses, holds or is inside of.
     const inUse = this.usedPaths();
     const orphans = worktreeFolders(settings.worktreesDir).filter((p) => !usedByOthers(p, null, inUse) && !inUse.some((u) => diskPathKey(p).startsWith(u.key + sep)));
-    const assistantHome = projects.find((p) => p.assistant)?.path;
+    const assistantHome = this.store.getAssistantHome()?.path;
     const buckets: StorageBucket[] = [
       bucket("worktrees", settings.worktreesDir, addSizes([...worktrees.values()])),
       ...(orphans.length ? [bucket("orphans", settings.worktreesDir, addSizes(orphans.map(folder)))] : []),
@@ -7977,7 +8000,7 @@ export class Backend {
 
   // Peel only matching rows from untouched generated notes. Edited messages
   // belong to the user, and unrelated rows retain their place in the queue.
-  private holdQueuedUpdates(id: string): void {
+  private holdQueuedUpdates(id: string, githubOnly = false): void {
     const changed = new Set<string>();
     const refs = new Set(this.store.getThread(id)?.links.map(l => prIdentity(l.ref)));
     for (const [key, note] of this.queuedWatches) {
@@ -7987,6 +8010,8 @@ export class Backend {
       const omit = new Set(note.omit);
       note.reports?.forEach((update, index) => {
         if (omit.has(index)) return;
+        // When switching recipients, leave worker reports and user messages in place.
+        if (githubOnly && (watcher !== id || update.update || (!update.github && !/^GitHub[ :]/.test(update.line)))) return;
         const worker = update.update?.id ?? watcher;
         if (watcher !== id && worker !== id) {
           if (update.update) return;
@@ -8021,6 +8046,23 @@ export class Backend {
     for (const watcher of changed) this.emitQueue(watcher);
   }
 
+  // The former recipient's snooze and reset must not delay or erase GitHub
+  // updates for the new recipient. A summary alone cannot be revalidated.
+  private reclaimGithubReports(): void {
+    if (!this.heldNews.length) return;
+    const updates = this.getSettings().assistantUpdates;
+    const target = this.store.getAssistantThread(updates.assistantId);
+    const keep = this.heldNews.filter(row => {
+      if (row.worker !== row.watcher || row.watcher === target?.id || (row.editorRow && this.queueEditing.has(row.editorRow))) return true;
+      if (updatesActive(updates)) {
+        if (row.github) this.assistantUpdater.restoreItem(row.github);
+        else this.assistantUpdater.restoreRequest(row.line);
+      }
+      return false;
+    });
+    if (keep.length !== this.heldNews.length) this.saveHeld(keep);
+  }
+
   // Wait for an actual response on open PRs. A cached head or a conflict
   // carried forward through an unknown GitHub answer cannot release a report.
   private releaseNews(fresh = new Set<string>()): void {
@@ -8034,7 +8076,7 @@ export class Backend {
     for (const row of this.heldNews) {
       const { worker, watcher, event, status, source, ref, key } = row;
       const t = this.store.getThread(worker);
-      const recipient = this.eligibleWatcher(watcher);
+      const recipient = worker === watcher ? t : this.eligibleWatcher(watcher);
       if (!t || !recipient) continue;
       if ((row.editorRow && this.queueEditing.has(row.editorRow)) || t.snoozedUntil !== null || recipient.snoozedUntil !== null) {
         keep.push(row);
@@ -8047,6 +8089,8 @@ export class Backend {
       if (worker === watcher) {
         if (!updatesActive(settings.assistantUpdates)) continue;
         if (row.github ? this.assistantUpdater.restoreItem(row.github) : this.assistantUpdater.restoreRequest(row.line)) continue;
+        // Summaries have no repository to recheck. Never send one to an old destination.
+        if (!this.activeWatcher(t) || this.store.getAssistantThread(settings.assistantUpdates.assistantId)?.id !== watcher) continue;
         const ref = row.github ? undefined : this.githubSource(row.line);
         if ((ref && asleep.has(ref)) || quiet) {
           keep.push(row);
@@ -8132,6 +8176,7 @@ export class Backend {
       this.resumingNews.add(row.worker);
     }
     this.saveHeld(this.heldNews);
+    this.reclaimGithubReports();
     queueMicrotask(() => this.resumeNews());
   }
 
@@ -8412,15 +8457,19 @@ export class Backend {
     this.store.rotateAssistant(id, t.sessionId, end, upgradeSeed(recent, earlier));
   }
 
+  private checklistOwner(thread: Thread): string | null {
+    return thread.assistant && thread.projectId === this.store.getAssistantHome()?.id ? null : thread.id;
+  }
+
   /** The caller's checklist (see ChecklistItem). The assistant's outlives the assistant thread. */
   listChecklist(self: string): ChecklistItem[] {
     const thread = this.activeCaller(self);
-    return this.store.listChecklist(thread.assistant ? null : thread.id);
+    return this.store.listChecklist(this.checklistOwner(thread));
   }
 
   editChecklist(self: string, add: string[], remove: number[]): ChecklistItem[] {
     const thread = this.activeCaller(self, true);
-    const owner = thread.assistant ? null : thread.id;
+    const owner = this.checklistOwner(thread);
     this.store.editChecklist(owner, add, remove, this.now());
     return this.store.listChecklist(owner);
   }
@@ -8530,8 +8579,10 @@ export class Backend {
 
   private refreshWatchingAssistant(watchers: ThreadWatch[]): void {
     if (!watchers.length) return;
-    const thread = this.store.getAssistantThread();
-    if (thread && watchers.some(w => w.threadId === thread.id)) this.emit({ type: "thread-updated", thread });
+    for (const watcher of watchers) {
+      const thread = this.store.getThread(watcher.threadId);
+      if (thread?.assistant) this.emit({ type: "thread-updated", thread });
+    }
   }
 
   /** After `watcherId`'s watches changed: its PR assignments may have too. */
@@ -8703,8 +8754,8 @@ export class Backend {
     return watcher && this.activeWatcher(watcher) ? watcher : undefined;
   }
 
-  private activeWatcher({ id, settledAt, assistant, assistantDisabled }: Thread): boolean {
-    if (assistantDisabled || (assistant && this.managingAssistant)) return false;
+  private activeWatcher({ id, settledAt, assistantDisabled }: Thread): boolean {
+    if (assistantDisabled || id === this.managingAssistant) return false;
     return settledAt === null && !this.deleting.has(id) && !this.settleAfterTurn.has(id);
   }
 
