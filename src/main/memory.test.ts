@@ -98,7 +98,7 @@ it("links workers only within their project and keeps the scope in context", asy
   const current = memory.entries[0];
   const checkDenied = () => {
     for (const action of ["save", "autosave"] as const) {
-      expect(() => backend.changeAssistantMemory(memory.version, { action, id: current.id, note: current.note! })).toThrow(/matching/);
+      expect(() => backend.changeAssistantMemory(memory.version, { action, id: current.id, note: current.note!, expectedOwner: memory.owner })).toThrow(/matching/);
     }
     expect(backend.getAssistantMemory()).toEqual(memory);
   };
@@ -282,6 +282,20 @@ it("rechecks the selected home, primary and preferences across handoff and repla
       revision: 1, items: [{ id: "saved", note: { ...note, category: "Projects", text: label + " project" } }],
     });
   }
+  const original = backend.getAssistantMemory();
+  const delayed = { action: "autosave" as const, id: "saved", note, expectedOwner: original.owner };
+  const lookup = store.getAssistantThread.bind(store);
+  const selected = vi.spyOn(store, "getAssistantThread").mockImplementation(id => lookup(id ?? home.id));
+  const other = backend.getAssistantMemory();
+  expect(other.owner).toMatchObject({ assistantId: home.id, primaryThreadId: second.id });
+  expect(() => backend.changeAssistantMemory(original.version, delayed)).toThrow(/changed/);
+  expect(() => backend.changeAssistantMemory(other.version, delayed)).toThrow(/session changed/);
+  expect(backend.getAssistantMemory()).toEqual(other);
+  selected.mockRestore();
+  const off = backend.changeAssistantMemory(original.version, { action: "automaticSaving", enabled: false });
+  expect(automaticNoteUpdates(store, first)).toBe(false);
+  expect(automaticNoteUpdates(store, second)).toBe(true);
+  expect(backend.getAssistantMemory()).toEqual(off);
   const query = "Recall notes: orchid";
   const done = (count: number) => waitFor(() => results(second.id).length === count && statusOf(second.id) === "idle", "secondary turn");
   const context = () => runners.at(-1)!["lastContext"];
@@ -390,7 +404,7 @@ it("defaults legacy homes to automatic saving, rejects late autosaves and preser
   store.setSetting("assistantMemory:" + a.projectId, { revision: 1, items: [{ id, note }] });
   const old = backend.getAssistantMemory();
   expect(old.automaticSaving).toBe(true);
-  const edit = { action: "autosave" as const, id, note: { ...note, text: "Pending" } };
+  const edit = { action: "autosave" as const, id, note: { ...note, text: "Pending" }, expectedOwner: old.owner };
   const off = backend.changeAssistantMemory(old.version, { action: "automaticSaving", enabled: false });
   expect(() => backend.changeAssistantMemory(old.version, edit)).toThrow(/changed/);
   expect(() => backend.changeAssistantMemory(off.version, edit)).toThrow(/Automatic saving/);

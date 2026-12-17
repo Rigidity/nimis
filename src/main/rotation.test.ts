@@ -257,7 +257,12 @@ describe("automatic assistant handoff", () => {
     expect(u.sent[0]).toContain("this is a new session for you");
     expect(u.sent[0]).toContain("Automatic saving is off");
     expect(u.sent[0]).not.toContain(note.text);
-    const active = u.backend.changeAssistantMemory(expired.version, { action: "expiry", id, expiresOn: null });
+    const current = u.backend.getAssistantMemory();
+    expect(current.owner.handoff).toBeGreaterThan(expired.owner.handoff);
+    expect(() => u.backend.changeAssistantMemory(current.version, {
+      action: "autosave", id, note, expectedOwner: expired.owner,
+    })).toThrow(/session changed/);
+    const active = u.backend.changeAssistantMemory(current.version, { action: "expiry", id, expiresOn: null });
     u.send("again");
     await u.done(3);
     expect(u.sent[1]).toContain(note.text);
@@ -278,8 +283,13 @@ describe("automatic assistant handoff", () => {
     expect(t.sent[0]).toContain(note.text);
     t.backend.shutdown();
     const u = await setup(t.dir);
-    expect(u.backend.getAssistantMemory()).toEqual(saved);
-    const next = u.backend.changeAssistantMemory(saved.version, { action: "save", id: saved.entries[0].id, note: { ...note, text: "Wait for Sam" } });
+    const current = u.backend.getAssistantMemory();
+    expect(current.entries).toEqual(saved.entries);
+    expect(current.owner.handoff).toBeGreaterThan(saved.owner.handoff);
+    expect(() => u.backend.changeAssistantMemory(saved.version, {
+      action: "autosave", id: saved.entries[0].id, note, expectedOwner: saved.owner,
+    })).toThrow(/changed/);
+    const next = u.backend.changeAssistantMemory(current.version, { action: "save", id: saved.entries[0].id, note: { ...note, text: "Wait for Sam" } });
     u.send("hello again");
     await u.done(2);
     expect(u.sent[0]).toContain("Wait for Sam");

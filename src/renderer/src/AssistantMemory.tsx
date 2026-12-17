@@ -1,9 +1,10 @@
 import { NO_PROJECT } from "@shared/types";
 import { Autosave, useEdits } from "./settingsDraft";
+import { useNow } from "./time";
 import { AutosaveStatus } from "./AutosaveStatus";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, MessageSquare, Plus } from "lucide-react";
-import { expired, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
+import { expired, sameOwner, type Memory, type MemoryOwner, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
 import { ThreadNavContext } from "./ThreadRefs";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -12,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText, showError } from "./errors";
 
-type NoteEdit = { id: string; note: Note; revision: { version: string } };
+type NoteEdit = { id: string; note: Note; revision: { version: string; owner: MemoryOwner } };
 const noteEdits = new Autosave<{ item: NoteEdit }>(showError);
 const select = "h-9 min-w-0 w-full rounded-md border bg-background px-2 text-sm";
 const sections = ["Notes", "Files"] as const;
@@ -45,13 +46,14 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
     return new Map(visible.map(p => [p.id, counts.get(p.name) === 1 ? p.name : `${p.name} · ${p.path}`]));
   }, [allProjects]);
   const [memory, setMemory] = useState<Memory>();
+  const now = useNow(!!memory?.entries.some(e => e.note?.expiresOn), 30_000);
   const [error, setError] = useState("");
   const [section, setSection] = useState<typeof sections[number]>("Notes");
   const [filter, setFilter] = useState("");
   const scope = projects.has(filter) ? filter : "";
   const [query, setQuery] = useState("");
   const { patch, pending, errors } = useEdits(noteEdits);
-  const [draft, setDraft] = useState<{ id: string | null; note: Note; revision?: { version: string } } | undefined>(patch.item);
+  const [draft, setDraft] = useState<{ id: string | null; note: Note; revision?: { version: string; owner: MemoryOwner } } | undefined>(patch.item);
   const [confirmation, setConfirm] = useState<{ id: string; version: string } & (
     { action: "restore" | "delete" } | { action: "expiry"; date: string }
   )>();
@@ -79,7 +81,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
     read.current++;
     setBusy(true);
     try {
-      const next = await window.nimis.changeAssistantMemory(memory.version, change);
+      const next = await window.nimis.changeAssistantMemory(memory.version, { ...change, expectedOwner: memory.owner });
       setMemory(next);
       if (change.action === "save") {
         setSection("Notes");
@@ -100,6 +102,11 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
   if (draft) {
     const { note, id, revision } = draft;
     const existing = id && revision;
+    if (revision && !sameOwner(revision.owner, memory.owner)) {
+      return <p role="alert">This draft belongs to an earlier assistant session. Reopen Memory to review current notes.
+        <Button disabled={pending} onClick={() => { noteEdits.takeFailed(); setDraft(undefined); }}>Discard draft</Button>
+      </p>;
+    }
     const update = (changes: Partial<Note>) => {
       const edited = { ...note, ...changes };
       setDraft({ id, note: edited, revision });
@@ -108,7 +115,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
       noteEdits.edit({}, "item", item, async ({ item }) => {
         if (!item) return;
         read.current++;
-        const next = await window.nimis.changeAssistantMemory(item.revision.version, { action: "autosave", id: item.id, note: item.note });
+        const next = await window.nimis.changeAssistantMemory(item.revision.version, { action: "autosave", id: item.id, note: item.note, expectedOwner: item.revision.owner });
         item.revision.version = next.version;
         setMemory(next);
       });
@@ -133,7 +140,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
         </>}
         <label className="block">Source conversation<select className={select} value={note.threadId ?? ""} onChange={e => update({ threadId: e.target.value || null })}>
           <option value="">None</option>
-          {threads.filter(t => t.assistant || t.projectId === note.projectId).map(t => <option value={t.id} key={t.id}>{t.title} · {t.id.slice(0, 8)}</option>)}
+          {threads.filter(t => t.assistant ? t.id === memory.owner.primaryThreadId : t.projectId === note.projectId).map(t => <option value={t.id} key={t.id}>{t.title} · {t.id.slice(0, 8)}</option>)}
           {note.threadId && !threadById.has(note.threadId) && <option value={note.threadId}>Missing conversation</option>}
         </select></label>
         {!existing && <label className="block">Stop recall on (optional, 00:00 UTC)
@@ -173,7 +180,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
       .some(s => s?.toLowerCase().includes(query.toLowerCase())));
   function edit(entry?: MemoryEntry) {
     setConfirm(undefined);
-    setDraft({ id: entry?.id ?? null, revision: entry?.note ? { version: memory!.version } : undefined, note: entry?.note ?? {
+    setDraft({ id: entry?.id ?? null, revision: entry?.note ? { version: memory!.version, owner: memory!.owner } : undefined, note: entry?.note ?? {
       text: entry?.source?.text ?? "", category: "Projects",
       projectId: scope || null, threadId: null, when: "", why: "",
     } });
@@ -216,7 +223,7 @@ function Notebook({ busy, setBusy, openThread }: { busy: boolean; setBusy: (valu
         return <article key={id} className="space-y-2 rounded-lg border p-3 [overflow-wrap:anywhere]">
           <div className="text-xs font-medium text-muted-foreground">
             {note && [projectName(note.projectId), note.when].filter(Boolean).join(" · ")}
-            {note?.expiresOn && <span className={expired(note) ? "text-warning" : ""}> · {expired(note) ? "Expired" : "Expires"} {note.expiresOn} at 00:00 UTC</span>}
+            {note?.expiresOn && <span className={expired(note, now) ? "text-warning" : ""}> · {expired(note, now) ? "Expired" : "Expires"} {note.expiresOn} at 00:00 UTC</span>}
             {source && <div>{source.path}{excluded ? " · Excluded" : source.overridden ? " · Corrected" : ""}</div>}
           </div>
           {note?.category === "Holds" && <p className="text-warning">Pauses automatic conflict resolution</p>}

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { categories, expired, type Memory, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
+import { categories, expired, sameOwner, type Memory, type MemoryOwner, type MemoryChange, type MemoryEntry, type Note } from "@shared/memory";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import type { Thread } from "@shared/types";
 import type { Store } from "./db";
@@ -17,12 +17,14 @@ const note = z.strictObject({
   projectId: id.nullable(),
   threadId: id.nullable(),
 }).refine(n => n.category !== "Decisions" || (n.when && n.why.trim()), "Include the decision date and reason.");
+const ownerSchema = z.strictObject({ assistantId: id, primaryThreadId: id, handoff: z.int().nonnegative() });
+const guard = { expectedOwner: ownerSchema.optional() };
 const change = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("expiry"), id, expiresOn: z.iso.date().nullable() }),
-  z.strictObject({ action: z.literal("automaticSaving"), enabled: z.boolean() }),
-  z.strictObject({ action: z.literal("autosave"), id, note }),
-  z.strictObject({ action: z.literal("save"), id: id.nullable(), note }),
-  z.strictObject({ action: z.enum(["delete", "restore"]), id }),
+  z.strictObject({ ...guard, action: z.literal("expiry"), id, expiresOn: z.iso.date().nullable() }),
+  z.strictObject({ ...guard, action: z.literal("automaticSaving"), enabled: z.boolean() }),
+  z.strictObject({ expectedOwner: ownerSchema, action: z.literal("autosave"), id, note }),
+  z.strictObject({ ...guard, action: z.literal("save"), id: id.nullable(), note }),
+  z.strictObject({ ...guard, action: z.enum(["delete", "restore"]), id }),
 ]);
 const schema = z.strictObject({
   automaticSaving: z.boolean().optional(),
@@ -102,11 +104,17 @@ function snapshot(store: Store) {
   if (!assistant || !liveMemoryOwner(store, assistant)) throw new Error("Assistant unavailable.");
   const saved = read(store, assistant.projectId);
   const scan = sources(assistant.cwd);
-  return { saved, assistant, scan, memory: buildMemory(assistant.id, saved, scan) };
+  const owner = {
+    assistantId: assistant.projectId,
+    primaryThreadId: assistant.id,
+    // Automatic rotation records a continuity seed, manual changes a session divider.
+    handoff: Math.max(store.lastAssistantReset(assistant.id, 0), store.continuity(assistant.id)?.seq ?? 0),
+  };
+  return { saved, assistant, scan, memory: buildMemory(owner, saved, scan) };
 }
 
 // A save changes only the database. Build its response from the same files we validated.
-function buildMemory(assistantId: string, saved: Saved, scan: ReturnType<typeof sources>): Memory {
+function buildMemory(owner: MemoryOwner, saved: Saved, scan: ReturnType<typeof sources>): Memory {
   const files = new Map(scan.files);
   const { skipped } = scan;
   const entries: MemoryEntry[] = saved.items.map(({ id, note, hash }) => {
@@ -118,8 +126,8 @@ function buildMemory(assistantId: string, saved: Saved, scan: ReturnType<typeof 
   for (const [id, { text }] of files) {
     entries.push({ id, note: null, source: { path: id, text, overridden: false, changed: false } });
   }
-  const version = digest([assistantId, saved.revision, saved.automaticSaving ?? true, saved.items, entries, skipped]);
-  return { entries, skipped, version, automaticSaving: saved.automaticSaving ?? true };
+  const version = digest([owner, saved.revision, saved.automaticSaving ?? true, saved.items, entries, skipped]);
+  return { owner, entries, skipped, version, automaticSaving: saved.automaticSaving ?? true };
 }
 
 export function getMemory(store: Store): Memory {
@@ -132,6 +140,9 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
   const result = change.safeParse(input);
   if (!result.success) throw new Error("Invalid memory change. Check the text, date and reason.");
   const edit = result.data;
+  if (edit.expectedOwner && !sameOwner(edit.expectedOwner, memory.owner)) {
+    throw new Error("Assistant session changed. Reopen Memory before saving.");
+  }
   if (edit.action === "automaticSaving") {
     saved.automaticSaving = edit.enabled;
   } else if (edit.action === "expiry") {
@@ -155,7 +166,7 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
       // Keep historical links when editing text after a project or thread was removed.
       const sameLinks = previous?.note?.projectId === projectId && previous.note.threadId === threadId;
       if ((projectId && (project ? project.assistant || !ordinary(project) : !sameLinks)) ||
-          (threadId && (thread ? !ordinary(thread) || (thread.assistant ? thread.id !== assistant.id : thread.projectId !== projectId) : !sameLinks))) {
+          (threadId && (thread ? !matchesLink(thread, assistant, projectId) : !sameLinks))) {
         throw new Error("Choose a current project and matching conversation.");
       }
       saved.items.unshift({ id: edit.id ?? randomUUID(), note: edit.note, hash: text === undefined ? previous?.hash : digest(text) });
@@ -169,7 +180,7 @@ export function changeMemory(store: Store, version: string, input: MemoryChange)
   // The switch must work even when legacy notes use the full allowance.
   if (edit.action !== "automaticSaving" && JSON.stringify({ revision: saved.revision, items: saved.items }).length > 32000) throw new Error("Memory is full. Shorten the note or remove another entry.");
   store.setSetting(key(assistant.projectId), saved);
-  return buildMemory(assistant.id, saved, scan);
+  return buildMemory(memory.owner, saved, scan);
 }
 
 export function automaticNoteUpdates(store: Store, thread: Thread): boolean {
@@ -207,11 +218,14 @@ function liveMemoryOwner(store: Store, thread: Thread) {
   return primary;
 }
 
+function matchesLink(thread: Thread, assistant: Thread, projectId: string | null) {
+  return ordinary(thread) && (thread.assistant ? thread.id === assistant.id : thread.projectId === projectId);
+}
+
 function recallableLink(store: Store, assistant: Thread, note: Note) {
   if (note.threadId) {
     const thread = store.getThread(note.threadId);
-    if (!thread || !ordinary(thread)) return;
-    if (thread.assistant ? thread.id !== assistant.id : thread.projectId !== note.projectId) return;
+    if (!thread || !matchesLink(thread, assistant, note.projectId)) return;
   }
   if (!note.projectId) return "General";
   const project = store.getProject(note.projectId);
