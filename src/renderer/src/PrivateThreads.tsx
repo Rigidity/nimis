@@ -93,17 +93,17 @@ function PrivateDialog({ close, refreshUsage }: { close: () => void; refreshUsag
             </>}
             <div ref={bottom} />
           </div>
-          {view.model ? <div className="space-y-2">
+          {(view.model || text) && <div className="space-y-2">
             <label className="block text-sm font-medium" htmlFor="private-text">{current ? "Reply" : "New private thread"}</label>
             <textarea id="private-text" className="w-full resize-none rounded-md border bg-background p-3 text-sm" rows={3}
               autoComplete="off" spellCheck={false} value={text} disabled={busy || confirm} onChange={e => setText(e.target.value)} />
             {text && <p className="text-xs">Closing discards your draft. Clear it before switching or deleting threads.</p>}
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes this thread’s history. Plan limits or API charges apply.</p>
-              <Button disabled={busy || !text.trim() || confirm} onClick={() => request({ action: "send", id: current?.id ?? null, model: view.model!, messageCount: current?.messages.length ?? 0, text })}>
-                {!current && <Plus />}{busy ? "Working…" : current ? "Send" : "Start private thread"}
-              </Button>
-            </div>
+          </div>}
+          {view.model ? <div className="flex items-center justify-between gap-3">
+            <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes this thread’s history. Plan limits or API charges apply.</p>
+            <Button disabled={busy || !text.trim() || confirm} onClick={() => request({ action: "send", id: current?.id ?? null, model: view.model!, messageCount: current?.messages.length ?? 0, text })}>
+              {!current && <Plus />}{busy ? "Working…" : current ? "Send" : "Start private thread"}
+            </Button>
           </div> : <p className="text-sm">To send, set your default model to {current?.originalModel ?? "a supported Claude model"}.</p>}
         </>}
         {!error && view?.lastSendFailed && <p role="alert">The last private send failed. Check the history before retrying. Provider charges may still apply.</p>}
