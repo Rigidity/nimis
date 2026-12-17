@@ -578,6 +578,7 @@ for (const path of ["server", "direct"] as const) {
     backend.updateTemplate(preset.id, { nimisLookupOnly: true });
     const restrictedPreview = JSON.parse(await invoke("current_thread", { roleProject: project })).roles[0];
     expect(restrictedPreview.access).toContain("No Nimis delegation");
+    expect(restrictedPreview.access).toContain("managed integrations");
     expect(restrictedPreview.access).toContain("or embedded browser");
     const lookupWorker = JSON.parse(await invoke("create_thread", useRole));
     expect(lookupWorker).toMatchObject({ permissionMode: "plan", access: restrictedPreview.access });

@@ -112,7 +112,7 @@ export function duplicateRole(role: PromptTemplate): TemplateInput {
 
 export function workerAccess(lookupOnly?: boolean): string {
   const coordination = lookupOnly
-    ? "Nimis lookups only (this thread, project list, repository code and history). No Nimis delegation or embedded browser."
+    ? "Nimis lookups only (this thread, project list, repository code and history). No Nimis delegation, managed integrations or embedded browser."
     : "Standard Nimis coordination and delegation.";
   return coordination + " Provider tools unchanged. No assistant memory supplied.";
 }

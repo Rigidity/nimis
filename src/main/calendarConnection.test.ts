@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { NO_PROJECT } from "@shared/types";
 import { makeBackend, makeProject } from "../test/helpers";
 import { createHandlers } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
@@ -90,6 +91,8 @@ it("withholds calendar grants from persisted lookup-only roles and rejects cache
   const role = t.backend.createTemplate({ kind: "role", name: "Read", projectId: t.project.id, text: "Compare",
     workspace: null, model: null, effort: null, permissionMode: null, nimisLookupOnly: true });
   const caller = () => t.store.getThread(t.id);
+  const preview = t.service.prepareWorker(caller, NO_PROJECT).preview;
+  expect(preview()).toMatchObject({ lookupOnly: false, effective: available });
   const limited = t.service.prepareWorker(caller, t.project.id, { id: role.id, updatedAt: role.updatedAt });
   t.http.mockClear();
   expect(limited.preview()).toMatchObject({ lookupOnly: true, effective: [] });
@@ -104,6 +107,7 @@ it("withholds calendar grants from persisted lookup-only roles and rejects cache
   expect(caller()?.nimisLookupOnly).toBe(true);
   expect(t.worker).toThrow(/unavailable/);
   expect(ordinary.dispatch).toThrow(/unavailable/);
+  expect(preview).toThrow(/unavailable/);
   for (const tool of cached) {
     expect(await tool.run(tool.name === "create_event" ? { ...args, title: "Blocked" } : args)).toMatchObject({ isError: true });
   }
