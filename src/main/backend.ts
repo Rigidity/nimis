@@ -2500,7 +2500,7 @@ export class Backend {
       this.checkAssistantProfile({ name, instructions });
       return destination.prepare(review, () =>
         this.saveAssistant({ id: primaryId, projectId: home, title: name.trim(), cwd: folder, provider, model,
-          effort, permissionMode: "plan" }, first, instructions)).then(thread => { this.announceAssistant(thread, true); });
+          effort, permissionMode: "plan" }, { defaultAssistant: first }, instructions)).then(thread => { this.announceAssistant(thread, true); });
     };
     return { review, apply, reviewed: false };
   }
@@ -3658,13 +3658,13 @@ export class Backend {
     }
     const thread = this.saveAssistant({ id: randomUUID(), projectId: project?.id ?? randomUUID(), title, cwd: folder,
       provider, model, permissionMode: input.permissionMode ?? settings.defaultPermissionMode, effort: settings.defaultEffort },
-      project ? undefined : !additional, profile?.instructions);
+      project ? undefined : { defaultAssistant: !additional }, profile?.instructions);
     this.announceAssistant(thread, !project);
     return thread;
   }
 
   private saveAssistant(fields: Pick<Thread, "id" | "projectId" | "title" | "cwd" | "provider" | "model" | "permissionMode" | "effort">,
-    newDefault?: boolean, instructions?: string) {
+    newHome?: { defaultAssistant: boolean }, instructions?: string) {
     const now = Date.now();
     return this.store.setupAssistant({
       ...fields,
@@ -3681,7 +3681,7 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       assistant: true,
-    }, newDefault === undefined ? undefined : { defaultAssistant: newDefault }, instructions);
+    }, newHome, instructions);
   }
 
   private announceAssistant(thread: Thread, newHome: boolean) {

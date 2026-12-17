@@ -79,8 +79,10 @@ export async function prepareAssistantFolder(folder: string): Promise<void> {
   writeBriefing(folder);
 }
 
+const briefingFiles = ["CLAUDE.md", "AGENTS.md"];
+
 function writeBriefing(folder: string) {
-  for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+  for (const name of briefingFiles) {
     const file = join(folder, name);
     if (!existsSync(file)) writeFileSync(file, ASSISTANT_BRIEFING);
   }
@@ -144,7 +146,7 @@ export function freshHome(folder: string) {
         if (owned()) {
           if (ownGit?.()) {
             rmSync(repository, { recursive: true, force: true });
-            for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+            for (const name of briefingFiles) {
               const file = join(temp, name);
               if (lstatSync(file, { throwIfNoEntry: false })?.isFile() && readFileSync(file, "utf8") === ASSISTANT_BRIEFING) unlinkSync(file);
             }
@@ -161,7 +163,7 @@ function sameDirectory(path: string) {
   const identity = lstatSync(path, { bigint: true });
   return () => {
     const live = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-    return live?.isDirectory() && live.ino === identity.ino && live.dev === identity.dev;
+    return !!live?.isDirectory() && live.ino === identity.ino && live.dev === identity.dev;
   };
 }
 
@@ -179,7 +181,7 @@ function undoCopy(source: string, destination: string) {
 
 /** Upgrade only unchanged stock briefings in the assistant's home. */
 export function refreshBriefing(folder: string): void {
-  for (const name of ["CLAUDE.md", "AGENTS.md"]) {
+  for (const name of briefingFiles) {
     const file = join(folder, name);
     try {
       // A linked briefing can share its contents with unrelated notes or another home.
