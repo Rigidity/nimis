@@ -207,13 +207,14 @@ it("rejects schedule changes from a stopped caller and a creator whose mode drop
   const target = await t.thread();
   const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId: target } });
   // An explicit stop ends the turn's authority for every schedule mutation.
-  (t.backend as unknown as { interrupted: Set<string> }).interrupted.add(t.owner);
+  const { interrupted } = t.backend as unknown as { interrupted: Set<string> };
+  interrupted.add(t.owner);
   await expect(t.call("create_schedule", { ...t.create, requestId: "stopped" })).rejects.toThrow(/unavailable/);
   for (const [name, args] of [
     ["update_schedule", { ...revision(s), input: t.input }], ["set_schedule_paused", { ...revision(s), paused: true }],
     ["run_schedule_now", revision(s)], ["delete_schedule", revision(s)],
   ] as const) await expect(t.call(name, args)).rejects.toThrow(/unavailable/);
-  (t.backend as unknown as { interrupted: Set<string> }).interrupted.delete(t.owner);
+  interrupted.delete(t.owner);
   // The creator's current mode still bounds the schedule.
   t.store.updateThread(t.owner, { permissionMode: "plan" });
   await expect(t.call("update_schedule", { ...revision(s), input: { ...t.input, threadId: target } })).rejects.toThrow(/permissions/);
