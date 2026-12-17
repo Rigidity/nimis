@@ -1,6 +1,10 @@
+import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
+import { providerLabel } from "@shared/providers";
+import { permissionModeLabel } from "@shared/types";
+import { Input } from "@/components/ui/input";
 import { AssistantSettingsDiff } from "./AssistantSettingsDiff";
 import { useEffect, useState } from "react";
-import { MAX_INSTRUCTIONS, MAX_PREFERENCE_LENGTH, type AssistantSettingsPreview } from "@shared/assistantPreferences";
+import { MAX_INSTRUCTIONS, MAX_PREFERENCE_LENGTH, type AssistantCreationPreview, type AssistantSettingsPreview } from "@shared/assistantPreferences";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -11,6 +15,7 @@ export function AssistantSettingsReview({ id }: { id: string }) {
   const [local, setLocal] = useState(!viaHttp());
   const [preview, setPreview] = useState<AssistantSettingsPreview>();
   const [draft, setDraft] = useState<string>();
+  const [name, setName] = useState<string>();
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (viaHttp()) window.nimis.getRemoteAccess().then(state => setLocal(!state.thisDevice)).catch(showError);
@@ -21,10 +26,10 @@ export function AssistantSettingsReview({ id }: { id: string }) {
   const review = async () => {
     setPreview(await window.nimis.reviewAssistantSettings(id));
   };
-  const save = async (text: string) => {
+  const save = async (text: string, creationName?: string) => {
     setBusy(true);
     try {
-      await window.nimis.approveAssistantSettings(id, text);
+      await window.nimis.approveAssistantSettings(id, text, creationName);
     } catch (err) {
       showError(err);
       setBusy(false);
@@ -37,7 +42,9 @@ export function AssistantSettingsReview({ id }: { id: string }) {
       <Button size="sm" onClick={() => review().catch(showError)}>Review and edit</Button>
       {preview && <Dialog open onOpenChange={open => { if (!open && !busy) setPreview(undefined); }}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
-          <SettingsEditor draft={draft ?? preview.draft} {...{ preview, setDraft, busy, save, cancel }} />
+          {preview.action === "create"
+            ? <CreationEditor name={name ?? preview.name} draft={draft ?? preview.draft} {...{ preview, setName, setDraft, busy, save, cancel }} />
+            : <SettingsEditor draft={draft ?? preview.draft} {...{ preview, setDraft, busy, save, cancel }} />}
         </DialogContent>
       </Dialog>}
     </div>
@@ -45,7 +52,7 @@ export function AssistantSettingsReview({ id }: { id: string }) {
 }
 
 export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }: {
-  preview: AssistantSettingsPreview;
+  preview: Exclude<AssistantSettingsPreview, AssistantCreationPreview>;
   draft: string;
   setDraft: (draft: string) => void;
   busy: boolean;
@@ -79,6 +86,51 @@ export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }:
         <Button variant="outline" disabled={busy} onClick={cancel}>Cancel proposal</Button>
         <Button variant={deleting ? "destructive" : "default"} disabled={busy || (!deleting && (text === preview.before || (!instructions && !text)))}
           onClick={() => save(text)}>{deleting ? "Approve deletion" : "Approve and save"}</Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+export function CreationEditor({ preview, name, setName, draft, setDraft, busy, save, cancel }: {
+  preview: AssistantCreationPreview;
+  name: string;
+  setName: (name: string) => void;
+  draft: string;
+  setDraft: (draft: string) => void;
+  busy: boolean;
+  save: (text: string, name: string) => void;
+  cancel: () => void;
+}) {
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Create an ordinary assistant</DialogTitle>
+        <DialogDescription className="break-all">
+          New folder {preview.folder}<br />Home {preview.home}<br />Primary thread {preview.primaryId}
+        </DialogDescription>
+      </DialogHeader>
+      <p className="text-sm">{preview.first
+        ? "This will be your first assistant and the default for untargeted requests."
+        : "Your default assistant stays the same."} Visible on paired devices. Other threads can send messages but cannot read its history.</p>
+      <p className="text-sm">{providerLabel(preview.provider)} · {preview.model} · {preview.effort} effort · {permissionModeLabel("plan", preview.provider)}.
+        {" "}No managed account grants. Separate browser profile. Provider tools may have their own access.
+        Automatic memory saving is on. Creation starts no session or schedule. Future messages may incur charges.</p>
+      <label className="text-sm font-semibold">Name
+        <Input disabled={busy} maxLength={100} value={name} onChange={e => setName(e.target.value)} />
+      </label>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        Replace instructions with preset
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => setDraft("")}>Blank</Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => setDraft(ASSISTANT_INSTRUCTIONS)}>Coding</Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => setDraft(preview.draft)}>Restore proposal ({preview.preset})</Button>
+      </div>
+      <label className="text-sm font-semibold">Instructions · Blank keeps shared Nimis guidance
+        <Textarea className="mt-1 max-h-60 min-h-28 font-mono font-normal" value={draft} disabled={busy}
+          maxLength={MAX_INSTRUCTIONS} onChange={e => setDraft(e.target.value)} />
+      </label>
+      <DialogFooter>
+        <Button variant="outline" disabled={busy} onClick={cancel}>Cancel proposal</Button>
+        <Button disabled={busy || !name.trim()} onClick={() => save(draft, name.trim())}>Approve and create</Button>
       </DialogFooter>
     </>
   );

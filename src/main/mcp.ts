@@ -144,7 +144,7 @@ const TOOLS = {
   ...beads,
   ...schedules,
   propose_assistant_settings: def({
-    description: "Propose one change to an existing ordinary assistant. Replace instructions or add, edit or delete a personal preference (zero-based index). Only the local user can review, edit and apply. Never include secrets. No access, privacy, model or automation changes.",
+    description: "Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For existing assistants replace instructions or add, edit or delete a personal preference (zero-based index). Only the local user can review, edit and apply. Never include secrets. No grants, privacy, model or automation changes.",
     shape: settingsProposal.shape,
     run: ({ backend, self, call }, { primaryId, change }) =>
       backend.proposeAssistantSettings(self, primaryId, change, call.signal),

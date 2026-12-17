@@ -1,3 +1,4 @@
+import { isOrdinary } from "@shared/privacy";
 import { dirname, join } from "node:path";
 import { NO_PROJECT } from "@shared/types";
 import { parseSenderNote } from "@shared/threadRefs";
@@ -1663,6 +1664,7 @@ export class Store {
       if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions);
       const result = this.insertThread(thread);
       this.db.exec("COMMIT");
+      if (this.proposalScope?.creation && isOrdinary(thread)) this.proposalScope = undefined;
       return result;
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -1676,15 +1678,15 @@ export class Store {
 
   // Proposals live only in this process. Invalidate captured versions even on a
   // round trip to the same settings or a fresh session with the same model.
-  private proposalScope?: Set<string>;
+  private proposalScope?: { ids: Set<string>; creation: boolean };
 
-  captureProposalScope(ids: string[]) {
-    const scope = this.proposalScope = new Set(ids);
+  captureProposalScope(ids: string[], creation = false) {
+    const scope = this.proposalScope = { ids: new Set(ids), creation };
     return () => this.proposalScope === scope;
   }
 
   invalidateProposals(id: string) {
-    if (this.proposalScope?.has(id)) this.proposalScope = undefined;
+    if (this.proposalScope?.ids.has(id)) this.proposalScope = undefined;
   }
 
   setAssistantInstructions(home: string, instructions: string): void {
@@ -1875,7 +1877,7 @@ export class Store {
 
   /** Returns the updated thread, or undefined if it no longer exists. */
   updateThread(id: string, patch: Partial<Thread>): Thread | undefined {
-    if (("title" in patch && this.proposalScope?.has(id) && this.getThread(id)?.assistant)
+    if (("title" in patch && this.proposalScope?.ids.has(id) && this.getThread(id)?.assistant)
         || "permissionMode" in patch || "sessionId" in patch || "provider" in patch || "model" in patch || "settledAt" in patch) {
       this.invalidateProposals(id);
     }
@@ -2822,6 +2824,10 @@ export class Store {
   }
 
   setSetting(key: string, value: unknown): void {
+    if (this.proposalScope?.creation && ["defaultModel", "defaultEffort", "defaultPermissionMode", "providers", "worktreesDir", "assistantUpdates", "assistantPreferences", "assistantDisabled"].includes(key)
+        && JSON.stringify(this.getValue(key)) !== JSON.stringify(value)) {
+      this.proposalScope = undefined;
+    }
     this.db
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(key, JSON.stringify(value));

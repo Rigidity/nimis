@@ -1,7 +1,8 @@
 // The user's assistant: one long-lived thread that hands work to other threads (see Thread.assistant).
 // Its home is a folder of its own, a git repository nimis makes, where its briefing and notes live.
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { readdirSync, cpSync, mkdtempSync, rmSync, rmdirSync, unlinkSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { git } from "./git";
 import { LOOKUP_TOOLS } from "./mcp";
@@ -79,6 +80,42 @@ export async function prepareAssistantFolder(folder: string): Promise<void> {
     const file = join(folder, name);
     if (!existsSync(file)) writeFileSync(file, ASSISTANT_BRIEFING);
   }
+}
+
+/** Stage Git away from the reviewed path. After the last await reserve the
+ * destination exclusively and publish synchronously. Never adopt existing notes. */
+export async function prepareFreshHome<T>(folder: string, validate: () => void, publish: () => T) {
+  const temp = mkdtempSync(join(tmpdir(), "nimis-home-"));
+  try {
+    // Exclude custom Git templates (including hooks) from the new repository.
+    await git(temp, "init", "--quiet", "--template=");
+    await prepareAssistantFolder(temp);
+    validate();
+    mkdirSync(folder, { mode: 0o700 });
+    const created = lstatSync(folder);
+    try {
+      cpSync(temp, folder, { recursive: true, force: false, errorOnExist: true });
+      return publish();
+    } catch (error) {
+      const live = lstatSync(folder, { throwIfNoEntry: false });
+      if (live?.ino === created.ino && live.dev === created.dev) undoCopy(temp, folder);
+      throw error;
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+// Roll back only unchanged generated files. Preserve unexpected files and links.
+function undoCopy(source: string, destination: string) {
+  for (const name of readdirSync(source)) {
+    const original = join(source, name);
+    const copy = join(destination, name);
+    const entry = lstatSync(copy, { throwIfNoEntry: false });
+    if (entry?.isDirectory() && lstatSync(original).isDirectory()) undoCopy(original, copy);
+    if (entry?.isFile() && lstatSync(original).isFile() && readFileSync(copy).equals(readFileSync(original))) unlinkSync(copy);
+  }
+  if (!readdirSync(destination).length) rmdirSync(destination);
 }
 
 /** Upgrade only unchanged stock briefings in the assistant's home. */

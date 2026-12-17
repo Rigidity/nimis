@@ -29,3 +29,18 @@ it("identifies the exact target and effect, with explicit approval and cancellat
     if (draft) expect(html).toContain("+ Edited");
   }
 });
+
+import { CreationEditor } from "./AssistantSettingsReview";
+
+it.each([true, false])("explains the reviewed new home and access (first %s)", first => {
+  const html = renderToStaticMarkup(createElement(Dialog, {}, createElement(CreationEditor, {
+    preview: { action: "create", name: "Suggested", home: "home-id", primaryId: "primary-id", folder: "/new/folder",
+      first, provider: "codex", model: "test-model", effort: "high", draft: "Initial", before: "", preset: "coding" },
+    name: "Edited", draft: "Updated", busy: false, save: () => { throw new Error("Unexpected save"); },
+    cancel: () => {}, setDraft: () => {}, setName: () => {},
+  })));
+  for (const text of ["ordinary assistant", "/new/folder", "home-id", "primary-id", "Edited", "Updated",
+    first ? "first assistant" : "default assistant stays", "test-model", "high effort", "Plan (read-only + network",
+    "No managed account grants", "Separate browser profile", "Provider tools", "Automatic memory", "paired devices",
+    "Blank", "Coding", "Restore proposal", "Cancel proposal", "Approve and create"]) expect(html).toContain(text);
+});
