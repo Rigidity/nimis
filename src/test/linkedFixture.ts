@@ -2,13 +2,12 @@ import { expect, vi } from "vitest";
 import { ManagedAccounts } from "../main/managedAccounts";
 
 /** Two account-scoped transports with overlapping remote names. */
-export function linkedFixture() {
-  const accounts = new ManagedAccounts(() => true);
+export function linkedFixture(accounts = new ManagedAccounts(() => true), home = "home", primary = "primary") {
   for (const accountId of ["a", "b"]) {
-    accounts.connect("home", "primary", "https://" + accountId + ".invalid/mcp", "test-" + accountId,
+    accounts.connect(home, primary, "https://" + accountId + ".invalid/mcp", "test-" + accountId,
       { serverId: accountId + ".invalid", accountId, service: "custom" });
   }
-  const destinations = accounts.settings("home", "primary").available;
+  const destinations = accounts.settings(home, primary).available;
   const sent: string[] = [];
   const traffic: unknown[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
@@ -30,5 +29,5 @@ export function linkedFixture() {
       ["initialize", "notifications/initialized", operation, "DELETE"].map(method =>
         ["https://" + account + ".invalid/mcp", method, "Bearer test-" + account, method === "initialize" ? null : "session-" + account]))));
   }
-  return { checkTraffic, linked: accounts.server(() => ({ home: "home" })), destinations, sent, accounts };
+  return { checkTraffic, traffic, linked: accounts.server(() => ({ home })), destinations, sent, accounts };
 }

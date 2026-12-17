@@ -1,3 +1,4 @@
+import { linkedFixture } from "../test/linkedFixture";
 import { MAX_PREFERENCES } from "@shared/assistantPreferences";
 import { legacyPair } from "../test/legacyPair";
 import { PROVIDERS } from "@shared/providers";
@@ -382,6 +383,9 @@ for (const path of ["server", "direct"] as const) {
   it.each(["ordinary", "assistant"] as const)(`${path} creates only a fresh, reviewed Plan assistant for %s`, async role => {
     const t = await fixture();
     const { backend, store } = t;
+    const { destinations, traffic, sent } = linkedFixture(backend.integrations.accounts, t.home, t.assistant);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const previous = backend.integrations.settingsAccess(t.home, t.assistant);
     await backend.updateSettings({ defaultPermissionMode: "bypassPermissions", defaultEffort: "high" });
     const updates = { ...backend.getSettings().assistantUpdates, enabled: true, assistantId: t.home, projects: { [t.project.id]: {} } };
     store.setSetting("assistantUpdates", updates);
@@ -422,7 +426,15 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.getSettings().assistantUpdates).toEqual(updates);
     expect(backend.getAssistantInstructions(home)).toBe("Edited instructions");
     expect(backend.getAssistantBrowserProfile(home, primaryId).profile).toBe("home");
-    expect(backend.integrations.getAssistantIntegrationAccess(home, primaryId).grants).toEqual([]);
+    expect(backend.integrations.settingsAccess(home, primaryId)).toEqual({ revision: 0, available: [] });
+    expect(backend.integrations.settingsAccess(t.home, t.assistant)).toEqual(previous);
+    expect(backend.getAssistantMemory(home)).toMatchObject({ automaticSaving: true, entries: [] });
+    expect(traffic).toEqual([]);
+    const linked = backend.integrations.server(primaryId, () => true)!;
+    const linkedResult = await linked.tools[2].run({ connection: destinations[0].id, tool: "read_document", arguments: "{}" });
+    expect(linkedResult.isError).toBeFalsy();
+    expect(sent).toEqual(["Bearer test-a"]);
+    expect(backend.getAssistantMemory(home).entries).toEqual([]);
   });
 
   it.each(["ordinary", "assistant"] as const)(`${path} rechecks the %s caller for creation without a target`, async role => {
