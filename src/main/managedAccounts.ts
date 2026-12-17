@@ -74,14 +74,10 @@ export class ManagedAccounts {
     const entry = this.#accounts.get(key);
     if (!entry) return [];
     const signal = entry.lifetime.signal;
+    const access = () => !signal.aborted && this.hasHome(assistantId) ? current() : undefined;
     return entry.tools.flatMap(({ name, description, operation, shape }) => {
       const binding = { assistantId, service, accountId, serverId, tool: name, operation };
       const schema = z.strictObject(shape);
-      const access = () => {
-        const policy = current();
-        if (!policy || signal.aborted || !this.hasHome(assistantId)) return undefined;
-        return policy;
-      };
       const allowed = () => {
         const live = access();
         return !!live && allowsIntegration(binding, { ...live, available: [binding] });
@@ -95,9 +91,8 @@ export class ManagedAccounts {
             const invoke = async () => {
               const live = this.#accounts.get(key);
               if (!live || live.lifetime.signal !== signal) throw new Error("Disconnected");
-              const signals = [signal, AbortSignal.timeout(30_000)];
-              if (call?.signal) signals.push(call.signal);
-              return callManagedMcp(live.endpoint, live.token, binding, args, allowed, AbortSignal.any(signals));
+              const cancellation = call?.signal ? AbortSignal.any([signal, call.signal]) : signal;
+              return callManagedMcp(live.endpoint, live.token, binding, args, allowed, cancellation);
             };
             return await invokeIntegration(binding, () => {
               const policy = access();

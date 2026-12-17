@@ -49,14 +49,20 @@ function fixture() {
   return { accounts, access, home, tools, cached, requests, http, hooks };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
-it("isolates two homes and accounts on the same server and exposes only authorized operations", async () => {
+it.each(["assistantId", "accountId", "service", "serverId"] as const)("isolates registrations differing only by %s", async key => {
   const { accounts, cached, tools, requests, access } = fixture();
-  accounts.register(second, endpoint, "test-b", [free]);
-  const [other] = accounts.tools(second, () => policy(second));
+  const alternate = { ...first, [key]: "alternate" };
+  const otherPolicy = () => policy(alternate);
+  expect(accounts.tools(alternate, otherPolicy)).toEqual([]);
+  accounts.register(alternate, endpoint, "test-b", [free]);
+  const [other] = accounts.tools(alternate, otherPolicy);
   expect(tools().map(t => t.name)).toEqual(["free_busy"]);
-  expect(accounts.tools(second, () => access)).toEqual([]);
+  expect(accounts.tools(alternate, () => access)).toEqual([]);
   expect(JSON.stringify([cached, other])).not.toContain("test-");
   for (const tool of [cached, other]) {
     expect(await tool.run({ day: "Monday" })).toEqual({ content: [{ type: "text", text: JSON.stringify({ busy }) }] });
@@ -72,6 +78,10 @@ it("isolates two homes and accounts on the same server and exposes only authoriz
   expect(tools()).toMatchObject([{ name: "edit", readOnly: false }]);
   expect(await cached.run({ day: "Monday" })).toMatchObject({ isError: true });
   expect(requests).toHaveLength(8);
+  accounts.revoke(alternate);
+  expect(accounts.tools(alternate, otherPolicy)).toEqual([]);
+  expect(await other.run({ day: "Monday" })).toMatchObject({ isError: true });
+  expect(tools()).toHaveLength(1);
 });
 
 it("never follows a reconnect or silently substitutes a different account", async () => {
@@ -193,4 +203,36 @@ it("does not follow redirects or expose the destination", async () => {
   expect(JSON.stringify(result)).not.toContain("other.invalid");
   expect(http).toHaveBeenCalledTimes(1);
   expect(http).toHaveBeenCalledWith(endpoint, expect.objectContaining({ redirect: "error" }));
+});
+
+it("preserves a confirmed write when the deadline expires during session cleanup", async () => {
+  const { access, tools, hooks, requests } = fixture();
+  access.grants = [{ ...first, tool: edit.name, operation: "write" }];
+  const deadline = new AbortController();
+  const cleanup = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal).mockReturnValueOnce(cleanup.signal);
+  hooks.onRequest = (method, signal) => {
+    if (method === "DELETE") {
+      deadline.abort();
+      cleanup.abort();
+      signal.throwIfAborted();
+    }
+  };
+  expect(await tools()[0].run({ day: "Monday" })).toEqual({ content: [{ type: "text", text: hooks.result }] });
+  expect(requests.map(r => r.method)).toEqual(["initialize", "notifications/initialized", "tools/call", "DELETE"]);
+});
+
+it.each(["grant", "disconnect", "cancel"])("drops a result after %s changes during cleanup", async change => {
+  const { accounts, access, cached, hooks, requests } = fixture();
+  const caller = new AbortController();
+  hooks.onRequest = method => {
+    if (method !== "DELETE") return;
+    if (change === "grant") access.grants = [];
+    if (change === "disconnect") accounts.revoke(first);
+    if (change === "cancel") caller.abort();
+  };
+  const result = await cached.run({ day: "Monday" }, { signal: caller.signal });
+  expect(requests.at(-1)?.method).toBe("DELETE");
+  expect(result.isError).toBe(true);
+  expect(JSON.stringify(result)).not.toContain(busy[0].start);
 });

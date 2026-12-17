@@ -15,8 +15,9 @@ const availability = z.object({ busy: z.array(z.object({ start: time, end: time 
 export async function callManagedMcp(
   endpoint: string, token: string, binding: IntegrationBinding, args: Record<string, unknown>, allowed: () => boolean, signal: AbortSignal,
 ): Promise<AgentToolResult> {
-  function check() {
-    signal.throwIfAborted();
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+  function check(active: AbortSignal) {
+    active.throwIfAborted();
     if (!allowed()) throw new Error("Access revoked");
   }
 
@@ -28,10 +29,11 @@ export async function callManagedMcp(
       if (String(url) !== endpoint || (init?.method !== "POST" && init?.method !== "DELETE")) throw new Error("Unsupported MCP request");
       const headers = new Headers(init.headers);
       headers.set("Authorization", `Bearer ${token}`);
-      check();
+      const active = init.method === "DELETE" ? AbortSignal.any([signal, AbortSignal.timeout(2_000)]) : deadline;
+      check(active);
       const response = await fetch(endpoint, {
         ...init, headers, redirect: "error", credentials: "omit",
-        signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
+        signal: init.signal ? AbortSignal.any([active, init.signal]) : active,
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -43,12 +45,12 @@ export async function callManagedMcp(
   const client = new Client({ name: "nimis", version: "1" });
   let output: AgentToolResult;
   try {
-    check();
-    await client.connect(transport, { signal });
-    check();
+    check(deadline);
+    await client.connect(transport, { signal: deadline });
+    check(deadline);
     if (!client.getServerCapabilities()?.tools) throw new Error("Tools unsupported");
-    const result = await client.request({ method: "tools/call", params: { name: binding.tool, arguments: args } }, CallToolResultSchema, { signal });
-    check();
+    const result = await client.request({ method: "tools/call", params: { name: binding.tool, arguments: args } }, CallToolResultSchema, { signal: deadline });
+    check(deadline);
     if (result.isError) throw new Error("Tool failed");
     const content = binding.operation === "availability"
       ? [{ type: "text" as const, text: JSON.stringify(availability.parse(result.structuredContent)) }]
@@ -64,6 +66,6 @@ export async function callManagedMcp(
     await transport.terminateSession().catch(() => {});
     await client.close();
   }
-  check();
+  check(signal);
   return output;
 }
