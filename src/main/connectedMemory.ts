@@ -114,17 +114,18 @@ export class ConnectedMemory {
     }
     const binding = { assistantId, service: "documents", serverId, accountId, tool: "read_document", operation: "read" as const };
     return () => {
-      if (expiresAt !== null && Date.now() >= expiresAt) {
-        if (registrations.get(key(source)) === consent) registrations.delete(key(source));
-        throw new Error("Document memory expired.");
-      }
       const { effective } = policy.dispatch();
-      if (registrations.get(key(source)) !== consent || this.store.memoryBoundary(primaryId) !== boundary ||
+      if (this.store.memoryBoundary(primaryId) !== boundary ||
           !effective.some(c => c.id === choiceId && c.service === binding.service && c.serverId === serverId &&
             c.accountId === accountId && c.tool === binding.tool && c.operation === binding.operation) ||
           this.host?.adapter(choiceId) !== adapter || adapter.assistantId !== assistantId || adapter.primaryId !== primaryId ||
-          adapter.accountId !== accountId || adapter.serverId !== serverId || adapter.choiceId !== choiceId) {
+          adapter.accountId !== accountId || adapter.serverId !== serverId || adapter.choiceId !== choiceId ||
+          registrations.get(key(source)) !== consent) {
         throw new Error("Document memory unavailable.");
+      }
+      if (expiresAt !== null && Date.now() >= expiresAt) {
+        registrations.delete(key(source));
+        throw new Error("Document memory expired.");
       }
       return { binding, effective };
     };

@@ -150,7 +150,13 @@ it.each(["forget", "revoke", "disconnect", "adapter", "mode", "reconnect", "disa
           case "handoff": t.store.appendEvent(primary.id, { kind: "new-session", provider: primary.provider, model: primary.model }); break;
           case "document": t.permission.abort(); break;
           case "restricted": t.caller.access = "restricted"; break;
-          case "expiry": clock.mockReturnValue(now + 5000); break;
+          case "expiry":
+            // Hit the deadline during the last synchronous access check.
+            t.host.adapter = () => {
+              clock.mockReturnValue(now + 5000);
+              return adapter;
+            };
+            break;
         }
         return t.document;
       });
@@ -166,6 +172,8 @@ it.each(["forget", "revoke", "disconnect", "adapter", "mode", "reconnect", "disa
       if (action === "disable" || action === "settle") expect(memory.forget(source)).toBe(false);
       if (action === "revoke") expect(memory.forget(source)).toBe(true);
       if (action === "forget" || action === "expiry") {
+        clock.mockReturnValue(now);
+        t.host.adapter = () => adapter;
         t.store.appendEvent(primary.id, { kind: "new-session", provider: primary.provider, model: primary.model });
         expect(await memory.recall(expiring, deliver)).toBe(false);
         expect(adapter.read).toHaveBeenCalledOnce();
