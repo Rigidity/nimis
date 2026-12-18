@@ -3,7 +3,7 @@ import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
 
 const slotId = z.string().trim().min(1).describe("The slot's id, from request_slot or list_slots.");
-const userRequested = z.boolean().optional().describe("Only in a turn carrying the user's own message that asked for this. Skips the approval.");
+const userRequested = z.boolean().optional().describe("When the user asked for this. Skips the approval.");
 
 function slotOwner(backend: Backend, threadId: string) {
   const thread = backend.getThread(threadId);
@@ -26,7 +26,7 @@ export function slotTools(define: DefineTool) {
       },
     }),
     release_slot: define({
-      description: "Release or cancel a slot. Other owners require direct user approval unless the user asked in this turn.",
+      description: "Release or cancel a slot. Other owners require direct user approval unless the user asked (userRequested).",
       shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         backend.activeCaller(self);
@@ -54,7 +54,7 @@ export function slotTools(define: DefineTool) {
       },
     }),
     prioritize_slot: define({
-      description: "Move a waiting request first with direct user approval unless the user asked in this turn.",
+      description: "Move a waiting request first with direct user approval unless the user asked (userRequested).",
       shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         const slot = backend.slots.state().waiting.find(s => s.slotId === args.slotId);

@@ -287,32 +287,25 @@ describe("build slot tools", () => {
 });
 
 describe("user-requested slot changes", () => {
-  it("releases and prioritizes another thread's slot without approval only during the user's own turn", async () => {
+  it("releases and prioritizes another thread's slot without approval when the flag says the user asked", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ buildSlots: 1 });
     const a = await t.thread("one");
     const b = await t.thread("two");
     const c = await t.thread("three");
-    const user = await t.thread("four");
+    const caller = await t.thread("four");
     const { slotId } = JSON.parse(await t.call(a, "request_slot", { label: "npm run build" }));
     void t.call(b, "request_slot", { label: "npm test" });
     void t.call(c, "request_slot", { label: "cargo test" });
     await waitFor(() => t.backend.slots.state().waiting.length === 2, "both requests to wait");
     const waiting = t.backend.slots.state().waiting.find((w) => w.threadId === c)!.slotId;
 
-    // An agent-sent turn carries no user request.
-    t.backend.sendMessage(user, "slow", a);
-    await waitFor(() => t.statusOf(user) === "running", "the agent-sent turn");
-    await expect(t.call(user, "release_slot", { slotId, userRequested: true })).rejects.toThrow(/user's own message/);
-    await expect(t.call(user, "prioritize_slot", { slotId: waiting, userRequested: true })).rejects.toThrow(/user's own message/);
-    await t.backend.interruptThread(user);
-    await waitFor(() => t.statusOf(user) === "idle", "the stopped turn");
-
-    t.backend.sendUserMessage(user, "slow");
-    await waitFor(() => t.statusOf(user) === "running", "the user's turn");
-    expect(await t.call(user, "prioritize_slot", { slotId: waiting, userRequested: true })).toBe("Moved to the front.");
+    // Any turn will do: the flag carries the request.
+    t.backend.sendMessage(caller, "slow", a);
+    await waitFor(() => t.statusOf(caller) === "running", "the agent-sent turn");
+    expect(await t.call(caller, "prioritize_slot", { slotId: waiting, userRequested: true })).toBe("Moved to the front.");
     expect(t.backend.slots.state().waiting[0].threadId).toBe(c);
-    expect(await t.call(user, "release_slot", { slotId, userRequested: true })).toBe("Released.");
+    expect(await t.call(caller, "release_slot", { slotId, userRequested: true })).toBe("Released.");
     expect(t.backend.pendingApprovals()).toHaveLength(0);
     await waitFor(() => t.held().join() === c, "the prioritized request's slot");
   });

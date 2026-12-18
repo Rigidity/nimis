@@ -506,33 +506,34 @@ it("resumes a recurring role at its next check without offering a missed manual 
   t.backend.shutdown();
 });
 
-it("pauses, resumes and deletes the user's own schedules only when the user asked, never editing them", async () => {
+it("changes the user's own schedules and creates idle follow-ups only with userRequested, in any turn", async () => {
   const t = await fixture();
-  const mine = t.backend.createSchedule({ ...t.input, name: "mine" });
+  const mine = t.backend.createSchedule({ ...t.input, name: "mine", permissionMode: "bypassPermissions" });
   const other = await t.thread();
   const theirs = await nimisMcp(t.backend, other).call("create_schedule", { ...t.create, requestId: "theirs", input: { ...t.input, prompt: "theirs" } });
   const delegated = JSON.parse(theirs.content[0].text);
-  const listed = async () => (await t.call("list_schedules", { projectId: t.projectId })).schedules;
-  const user = async () => (await listed()).find((s: { id: string }) => s.id === mine.id);
+  const user = async () => (await t.call("list_schedules", { projectId: t.projectId })).schedules.find((s: { id: string }) => s.id === mine.id);
   expect(await user()).toMatchObject({ managed: false });
   await expect(t.call("set_schedule_paused", { ...revision(mine), paused: true })).rejects.toThrow(/cannot manage.*userRequested/);
-  await expect(t.call("set_schedule_paused", { ...revision(mine), paused: true, userRequested: true })).rejects.toThrow(/user's own message/);
-  await expect(t.call("delete_schedule", { ...revision(mine), userRequested: true })).rejects.toThrow(/user's own message/);
+  await expect(t.call("update_schedule", { ...revision(mine), input: { ...t.input, prompt: "changed" } })).rejects.toThrow(/cannot manage.*userRequested/);
 
-  t.backend.sendUserMessage(t.owner, "slow");
-  await waitFor(() => t.backend.getThread(t.owner)?.status === "running", "the user's turn");
+  // A higher-permission user schedule can be paused and resumed; edits keep the new run's permission cap.
   const paused = await t.call("set_schedule_paused", { ...revision(mine), paused: true, userRequested: true });
   expect(paused).toMatchObject({ paused: true, nextRunAt: null });
   const resumed = await t.call("set_schedule_paused", { ...revision(paused), paused: false, userRequested: true });
   expect(resumed.paused).toBe(false);
-  // Editing it stays with the user, as does another thread's schedule.
-  await expect(t.call("update_schedule", { ...revision(resumed), input: { ...t.input, prompt: "changed" } })).rejects.toThrow(/cannot manage/);
+  await expect(t.call("update_schedule", { ...revision(resumed), input: { ...t.input, permissionMode: "bypassPermissions" }, userRequested: true })).rejects.toThrow(/exceeds delegated permissions/);
+  const edited = await t.call("update_schedule", { ...revision(resumed), input: { ...t.input, name: "mine", prompt: "changed" }, userRequested: true });
+  expect(t.backend.listSchedules().find((s) => s.id === mine.id)).toMatchObject({ prompt: "changed", permissionMode: "default" });
+  // Another agent's schedule stays out of reach.
   await expect(t.call("set_schedule_paused", { id: delegated.id, expectedUpdatedAt: delegated.updatedAt, paused: true, userRequested: true })).rejects.toThrow(/cannot manage/);
-  // Resuming one with higher permissions than the caller's stays with the user; pausing it doesn't.
-  const strong = t.backend.createSchedule({ ...t.input, name: "strong", permissionMode: "bypassPermissions" });
-  const pausedStrong = await t.call("set_schedule_paused", { ...revision(strong), paused: true, userRequested: true });
-  await expect(t.call("set_schedule_paused", { ...revision(pausedStrong), paused: false, userRequested: true })).rejects.toThrow(/higher permissions/);
-  await t.call("delete_schedule", { ...revision(pausedStrong), userRequested: true });
-  expect(await t.call("delete_schedule", { ...revision(resumed), userRequested: true })).toEqual({ deleted: mine.id });
-  expect(t.backend.listSchedules().map((s) => s.id)).toEqual([delegated.id]);
+  expect(await t.call("delete_schedule", { ...revision(edited), userRequested: true })).toEqual({ deleted: mine.id });
+
+  // Idle follow-ups without an assistant: refused by default, the user's own schedule with the flag.
+  const target = await t.thread();
+  const idle = { ...t.input, name: "when idle", threadId: target, when: { kind: "idle" } };
+  await expect(t.call("create_schedule", { requestId: "idle", input: idle })).rejects.toThrow(/Idle follow-ups.*userRequested/);
+  const follow = await t.call("create_schedule", { requestId: "idle", input: idle, userRequested: true });
+  expect(t.store.scheduleDelegation(follow.id)).toBeFalsy();
+  expect(t.backend.listSchedules().find((s) => s.id === follow.id)).toMatchObject({ when: { kind: "idle" }, threadId: target });
 });

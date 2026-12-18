@@ -809,7 +809,7 @@ describe("schedules", () => {
     await waitFor(() => t.statusOf(id) === "idle", "first turn");
     const input = t.input({ when: { kind: "idle" }, threadId: id, permissionMode: "default" });
     expect(() => t.backend.createSchedule({ ...input, threadId: null })).toThrow(/ordinary/);
-    expect(() => t.backend.scheduleTools.createFor(id, "request", input)).toThrow(/Schedules/);
+    expect(() => t.backend.scheduleTools.createFor(id, "request", input)).toThrow(/userRequested/);
     const s = t.backend.createSchedule(input);
     t.store.updateThread(id, { permissionMode: "auto" });
     t.advance(MINUTE);

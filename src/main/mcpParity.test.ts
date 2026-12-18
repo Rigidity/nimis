@@ -1591,13 +1591,11 @@ for (const path of ["server", "direct"] as const) {
     // The same turn lets it change shared settings without an approval.
     await invoke("quiet_updates", { minutes: 0, userRequested: true });
     expect(backend.pendingApprovals()).toHaveLength(0);
-    // A turn the user interrupted no longer carries their request.
+    // The flag carries the request in any turn, even one the user interrupted.
     await backend.interruptThread(self);
-    await invoke("settle_thread", { threadId: peer, userRequested: true }, /user's own message/);
-    expect(t.thread(peer)?.settledAt).toBeNull();
-    // Nor does it claim the other user-requested overrides.
-    await invoke("resume_queue", { threadId: peer, revision: "any", userRequested: true }, /user's own message/);
-    await invoke("remove_queued", { threadId: peer, revision: "any", messageId: "any", userRequested: true }, /user's own message/);
+    await invoke("settle_thread", { threadId: peer, userRequested: true });
+    expect(t.thread(peer)?.settledAt).not.toBeNull();
+    await invoke("unsettle_thread", { threadId: peer });
     expect([...exercised].sort(), "Add backend parity cases for every new MCP tool").toEqual([...NIMIS_TOOL_NAMES].sort());
   });
 }

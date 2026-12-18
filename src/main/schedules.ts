@@ -31,7 +31,7 @@ function browserRevision(saved: string) {
   return "0" + saved.slice(grant.length);
 }
 
-const USER_HINT = " If it's the user's and they asked you to pause, resume or delete it, pass userRequested.";
+const USER_HINT = " If it's the user's and they asked you to change it, pass userRequested.";
 
 /** General tasks have independent folders and never share repository authority. */
 export function sameRepository(callerId: string, destinationId: string): boolean {
@@ -120,9 +120,9 @@ export class Scheduler {
     return owner;
   }
 
-  private authorize(ownerId: string, ceiling: PermissionMode, input: ScheduleInput): void {
+  private authorize(ownerId: string, ceiling: PermissionMode, input: ScheduleInput, userRequested = false): void {
     if (input.route !== undefined) throw new Error("Assistant routes require the schedule editor.");
-    if (input.when.kind === "idle") throw new Error("Only the user can create idle follow-ups without an assistant, in Nimis Schedules. Use a once or cron time, or an assistant follow-up with primaryId.");
+    if (input.when.kind === "idle" && !userRequested) throw new Error("Idle follow-ups without an assistant are the user's. If the user asked for one, pass userRequested; otherwise use a once or cron time, or an assistant follow-up with primaryId.");
     const owner = this.owner(ownerId, input.projectId);
     if (isCompactCommand(input.prompt)) throw new Error("Cannot schedule compaction.");
     const target = input.threadId === null ? undefined : this.host.getThread(input.threadId);
@@ -158,21 +158,16 @@ export class Scheduler {
   }
 
   /**
-   * A user schedule (one the user created or edited) in `owner`'s repository, for pausing, resuming or
-   * deleting at the user's request. Editing it stays with the user. Resuming it also needs
-   * `owner`'s permissions to cover the schedule's and its target thread's, as delegated runs do.
+   * A user schedule (one the user created or edited) in `owner`'s repository, for changing at the
+   * user's request. Hidden assistant routes and other agents' schedules stay out of reach.
    */
-  private userSchedule(id: string, owner: string, expected: number, resuming = false) {
+  private userSchedule(id: string, owner: string, expected: number) {
     const d = this.store.scheduleDelegation(id);
     if (d && d.owner === owner && !d.edited) return this.managed(id, owner, expected).s;
     const s = this.store.getSchedule(id);
     const caller = s && this.owner(owner, s.projectId);
     if (!s || !caller || s.route || (d && !d.edited) || !sameRepository(caller.projectId, s.projectId)) {
       throw new Error("This thread cannot manage that schedule.");
-    }
-    const target = s.threadId === null ? undefined : this.host.getThread(s.threadId);
-    if (resuming && (!permissionWithin(s.permissionMode, caller.permissionMode) || (target && !permissionWithin(target.permissionMode, caller.permissionMode)))) {
-      throw new Error("The schedule or its target has higher permissions than your thread. Leave resuming it to the user.");
     }
     if (s.updatedAt !== expected || this.running.has(id)) throw new Error("Schedule changed or running. Refresh list_schedules.");
     return s;
@@ -209,24 +204,35 @@ export class Scheduler {
     return input;
   }
 
-  createFor(owner: string, requestId: string, request: ScheduleInput | RequestedFollowUp) {
+  createFor(owner: string, requestId: string, request: ScheduleInput | RequestedFollowUp, userRequested = false) {
     const caller = this.owner(owner, request.projectId);
     const input = this.requested(request);
-    if (!input.route) this.authorize(owner, caller.permissionMode, input);
+    if (!input.route) this.authorize(owner, caller.permissionMode, input, userRequested);
+    // An idle follow-up without an assistant is the user's, as if they made it in Schedules.
+    if (!input.route && input.when.kind === "idle") return this.create(input);
     return this.create(input, { owner, ceiling: caller.permissionMode, requestId });
   }
 
-  updateFor(owner: string, id: string, expected: number, request: ScheduleInput | RequestedFollowUp) {
-    const { s, ceiling } = this.managed(id, owner, expected);
+  /** `userRequested` extends this to the user's own schedules (see userSchedule). */
+  updateFor(owner: string, id: string, expected: number, request: ScheduleInput | RequestedFollowUp, userRequested = false) {
+    const d = this.store.scheduleDelegation(id);
+    if (userRequested && !(d && d.owner === owner && !d.edited)) {
+      const s = this.userSchedule(id, owner, expected);
+      if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
+      const input = this.requested(request);
+      this.authorize(owner, this.owner(owner, s.projectId).permissionMode, input, true);
+      return this.update(id, input);
+    }
+    const { s, ceiling } = this.managed(id, owner, expected, USER_HINT);
     if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
     const input = this.requested(request);
     if (!input.route) this.authorize(owner, ceiling, input);
     return this.update(id, input, true);
   }
 
-  /** `userRequested` (checked by the caller) extends this to the user's own schedules. */
+  /** `userRequested` extends this to the user's own schedules. */
   pauseFor(owner: string, id: string, expected: number, paused: boolean, userRequested = false) {
-    const s = userRequested ? this.userSchedule(id, owner, expected, !paused) : this.managed(id, owner, expected, USER_HINT).s;
+    const s = userRequested ? this.userSchedule(id, owner, expected) : this.managed(id, owner, expected, USER_HINT).s;
     if (!paused) this.unique(s, id, owner);
     return this.setPaused(id, paused);
   }
@@ -413,7 +419,7 @@ export class Scheduler {
   }
 
   create(input: ScheduleInput, delegation?: Delegation & { requestId: string }): Schedule {
-    if (delegation && !input.route && input.when.kind === "idle") throw new Error("Only the user can create idle follow-ups without an assistant, in Nimis Schedules. Use a once or cron time, or an assistant follow-up with primaryId.");
+    if (delegation && !input.route && input.when.kind === "idle") throw new Error("Idle follow-ups without an assistant are the user's. If the user asked for one, pass userRequested; otherwise use a once or cron time, or an assistant follow-up with primaryId.");
     const { checked } = this.check(input, undefined, delegation);
     const now = this.host.now();
     const schedule: Schedule = {

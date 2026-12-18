@@ -4,7 +4,8 @@ import type { def as define } from "./mcp";
 
 const once = z.strictObject({ kind: z.literal("once"), at: z.number().int().positive().max(8640000000000000).describe("Unix milliseconds.") });
 const cron = z.strictObject({ kind: z.literal("cron"), cron: z.string().trim().min(1).max(256).describe("Five fields or macro in the Mac's local timezone.") });
-const when = z.discriminatedUnion("kind", [once, cron]);
+const idle = z.strictObject({ kind: z.literal("idle") });
+const when = z.discriminatedUnion("kind", [once, cron, idle.describe("Idle follow-up to threadId without an assistant. Requires userRequested.")]);
 const regular = z.strictObject({
   projectId: z.string().min(1).describe("Repository id or @no-project for general tasks"),
   name: z.string().max(200),
@@ -49,9 +50,10 @@ const revision = {
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
 };
-const userRequested = z.boolean().optional().describe("Only in a turn carrying the user's own message that asked for this. Also pauses, resumes or deletes the user's own schedules in your repository.");
-const creation = { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") };
-const replacement = { ...revision, input };
+const userRequested = z.boolean().optional().describe("When the user asked for this. Also reaches the user's own schedules in your repository.");
+const creation = { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion."),
+  userRequested: z.boolean().optional().describe("When the user asked for an idle follow-up without an assistant. It becomes the user's schedule.") };
+const replacement = { ...revision, input, userRequested };
 
 // Both provider adapters can strip unexpected fields before invoking the tool.
 // Validate the original envelope so a misplaced destination cannot be lost.
@@ -94,16 +96,16 @@ export function scheduleTools(def: typeof define) {
       shape: creation,
       run: ({ backend, self }, args) => {
         live(backend, self);
-        return result(backend.scheduleTools.createFor(self, args.requestId, args.input));
+        return result(backend.scheduleTools.createFor(self, args.requestId, args.input, args.userRequested));
       },
     }),
     update_schedule: def({
-      description: "Replace a managed schedule using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups.",
+      description: "Replace a managed schedule, or the user's own with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups.",
       shape: replacement,
       destructive: true,
       run: ({ backend, self }, args) => {
         live(backend, self);
-        return result(backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input));
+        return result(backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, args.userRequested));
       },
     }),
     set_schedule_paused: def({
@@ -112,7 +114,6 @@ export function scheduleTools(def: typeof define) {
       destructive: true,
       run: ({ backend, self }, args) => {
         live(backend, self);
-        if (args.userRequested) backend.requireUserRequest(self);
         return result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused, args.userRequested));
       },
     }),
@@ -132,7 +133,6 @@ export function scheduleTools(def: typeof define) {
       destructive: true,
       run: ({ backend, self }, args) => {
         live(backend, self);
-        if (args.userRequested) backend.requireUserRequest(self);
         backend.scheduleTools.deleteFor(self, args.id, args.expectedUpdatedAt, args.userRequested);
         return { deleted: args.id };
       },
