@@ -48,7 +48,25 @@ export type AssistantProfilePreview = {
   draft: string;
 };
 
-export type AssistantSettingsPreview = AssistantCreationPreview | AssistantProfilePreview | {
+export type FollowUpPreview = {
+  action: "followUp";
+  home: string;
+  primaryId: string;
+  name: string;
+  project: string;
+  path: string;
+  setup: boolean;
+  worktreeRoot?: string;
+  bypassAsks: import("./types").BypassAsks;
+  beads?: import("./types").Project["beads"];
+  input: import("./types").ScheduleInput & { route: import("./types").ScheduleRoute };
+  watched?: Pick<import("./types").Thread, "title" | "model" | "provider" | "effort" | "permissionMode" | "workspace" | "cwd">;
+  role?: Pick<import("./templates").PromptTemplate, "id" | "name" | "text" | "updatedAt">;
+  browser: import("./assistantBrowser").AssistantBrowserProfile;
+  timeZone: string;
+};
+
+export type AssistantSettingsPreview = FollowUpPreview | AssistantCreationPreview | AssistantProfilePreview | {
   home: string;
   primaryId: string;
   name: string;

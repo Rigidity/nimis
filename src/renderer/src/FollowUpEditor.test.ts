@@ -1,0 +1,52 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { Dialog } from "@/components/ui/dialog";
+import type { FollowUpPreview } from "@shared/assistantPreferences";
+import { FollowUpEditor, type FollowUpDraft } from "./FollowUpEditor";
+
+const preview: FollowUpPreview = {
+  action: "followUp", home: "exact-home", primaryId: "primary-id", name: "Research",
+  project: "Sample", path: "/fixture/repo", setup: true, bypassAsks: "ask", browser: "alternate", timeZone: "Local zone",
+  input: {
+    name: "Morning", projectId: "repo-id", threadId: null, prompt: "Report <open> items",
+    when: { kind: "cron", cron: "@daily" }, workspace: "local", model: "gpt-test", effort: "high", permissionMode: "auto",
+    route: { assistantId: "exact-home", primaryId: "primary-id", provider: "codex", delivery: "assistant", targetMode: null, condition: "ready" },
+  },
+};
+
+function markup(p: FollowUpPreview, draft?: FollowUpDraft) {
+  return renderToStaticMarkup(createElement(Dialog, {}, createElement(FollowUpEditor, {
+    preview: p, draft, setDraft: () => {}, busy: false, save: () => { throw new Error("Unexpected save"); }, cancel: () => {},
+  })));
+}
+
+it("reviews recipient, scope, timing and unattended activity before creating a schedule", () => {
+  const html = markup(preview);
+  for (const text of ["Research", "exact-home", "primary-id", "repo-id", "/fixture/repo", "gpt-test", "workspace writes",
+    "alternate", "Report &lt;open&gt; items", "assistant conversation", "unattended", "every recurrence", "Local zone", "Next check",
+    "linked accounts", "Cancel proposal", "Create recurring follow-up", "@daily"]) expect(html).toContain(text);
+  const { input } = preview;
+  expect(markup({ ...preview, input: { ...input, permissionMode: "default" } })).toContain("Workspace writes and network access");
+  expect(markup({ ...preview, bypassAsks: "reject", input: { ...input, permissionMode: "bypassPermissions",
+    route: { ...input.route, provider: "claude" } } })).toContain("Reject them");
+  const idle = markup({ ...preview, watched: { title: "Destination", workspace: "worktree", cwd: "/fixture/checkout", provider: "claude", model: "test", permissionMode: "plan", effort: "low" },
+    input: { ...input, threadId: "watched-id", when: { kind: "idle" },
+      route: { ...input.route, targetMode: "plan", delivery: "thread", condition: "attention" } } });
+  for (const text of ["Destination", "Claude can explore", "watched-id", "Worktree", "/fixture/checkout", "shared project", "need attention", "Send to the watched thread", "send once"]) expect(idle).toContain(text);
+  expect(idle).toContain("First check one minute after creation");
+  expect(idle).toContain("resume the follow-up in Schedules");
+  expect(idle).not.toContain("Next check");
+  const worker = markup({ ...preview, beads: "write", worktreeRoot: "/fixture/worktrees", role: { id: "role-id", name: "Reviewer", text: "Check <changes>", updatedAt: 1 },
+    input: { ...input, workspace: "worktree", when: { kind: "once", at: Date.now() + 3600000 },
+      route: { ...input.route, delivery: "worker", roleId: "role-id" } } });
+  for (const text of ["Reviewer", "role-id", "Beads access · write", "Check &lt;changes&gt;", "latest role instructions", "setup script", "New worktree under /fixture/worktrees",
+    "Once", "Create follow-up"]) expect(worker).toContain(text);
+  expect(worker).not.toContain("Create recurring follow-up");
+});
+
+it("shows the retained local edit on reopening a follow-up", () => {
+  const html = markup(preview, { name: "Evening", prompt: "Edited", when: { kind: "cron", cron: "@hourly" } });
+  for (const text of ["Edited", "Evening", "@hourly"]) expect(html).toContain(text);
+  for (const text of ["Report", "Morning", "@daily"]) expect(html).not.toContain(text);
+});

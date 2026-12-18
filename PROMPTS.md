@@ -1357,12 +1357,18 @@ Move a waiting request first with direct user approval.
 
 ### propose_assistant_settings
 
-Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the local user can review, edit and apply. Never include secrets. Use automaticSaving for local memory saving only. No grants, visibility changes or automation changes.
+Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the local user can review, edit and apply. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for local review. For ordinary requested schedules use create_schedule directly. No grants or visibility changes.
 
 - `primaryId` — Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread.
 - `change.oneOf.3.enabled` — Save edits to existing memory notes automatically and request note updates before manual session changes.
 - `change.oneOf.4.instructions` — Extra instructions appended to the preset.
 - `change.oneOf.5.value` — Embedded browser profile (home, alternate, off), name, enabled model ID (selects its provider), effort (low, medium, high, xhigh, max) or permission mode (plan, default, acceptEdits, auto, bypassPermissions).
+- `change.oneOf.7.when.oneOf.0.at` — Unix milliseconds.
+- `change.oneOf.7.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `change.oneOf.7.projectId` — Repository id or @no-project for general tasks
+- `change.oneOf.7.threadId` — Active ordinary thread to watch, or null. Required for idle, attention and thread delivery.
+- `change.oneOf.7.roleId` — Shared role ID for worker delivery only.
+- `change.oneOf.7.briefing` — Include project changes. Requires a repository and no watched thread.
 
 ### propose_worker_role
 

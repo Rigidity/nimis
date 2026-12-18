@@ -2,10 +2,9 @@ import { z } from "zod";
 import { PROVIDER_PERMISSION_HELP, type Schedule } from "@shared/types";
 import type { def as define } from "./mcp";
 
-const when = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("once"), at: z.number().int().positive().max(8640000000000000).describe("Unix milliseconds.") }),
-  z.strictObject({ kind: z.literal("cron"), cron: z.string().trim().min(1).max(256).describe("Five fields or macro in the Mac's local timezone.") }),
-]);
+const once = z.strictObject({ kind: z.literal("once"), at: z.number().int().positive().max(8640000000000000).describe("Unix milliseconds.") });
+const cron = z.strictObject({ kind: z.literal("cron"), cron: z.string().trim().min(1).max(256).describe("Five fields or macro in the Mac's local timezone.") });
+const when = z.discriminatedUnion("kind", [once, cron]);
 const input = z.strictObject({
   projectId: z.string().min(1).describe("Repository id or @no-project for general tasks"),
   name: z.string().max(200),
@@ -17,6 +16,29 @@ const input = z.strictObject({
   permissionMode: z.enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]).describe("Capped by the creator’s mode. Also caps the target’s mode. " + PROVIDER_PERMISSION_HELP),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
 });
+// Only the local review can turn this draft into an assistant-owned schedule.
+// Keep the regular schedule commands and their delegation checks separate.
+export const followUpEdit = z.strictObject({
+  name: input.shape.name.regex(/^[^\r\n]*$/),
+  prompt: input.shape.prompt,
+  when: z.discriminatedUnion("kind", [
+    once,
+    cron.extend({ cron: cron.shape.cron.regex(/^[^\r\n]+$/) }),
+    z.strictObject({ kind: z.literal("idle") }),
+  ]),
+});
+export const followUp = followUpEdit.extend({
+  action: z.literal("followUp"),
+  projectId: input.shape.projectId,
+  threadId: z.string().min(1).nullable().describe("Active ordinary thread to watch, or null. Required for idle, attention and thread delivery."),
+  condition: z.enum(["ready", "attention"]),
+  delivery: z.enum(["assistant", "thread", "worker"]),
+  roleId: z.string().min(1).optional().describe("Shared role ID for worker delivery only."),
+  workspace: input.shape.workspace,
+  briefing: z.boolean().optional().describe("Include project changes. Requires a repository and no watched thread."),
+});
+export type FollowUp = z.infer<typeof followUp>;
+
 // Sessions with cached definitions may still send the retired confirm flag. The
 // non-strict parse drops it, and the request itself is the decision.
 const revision = {

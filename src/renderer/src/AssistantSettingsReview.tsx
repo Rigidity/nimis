@@ -1,7 +1,9 @@
+import { accessDescription } from "./accessDescription";
+import { FollowUpEditor, type FollowUpDraft } from "./FollowUpEditor";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { OptionSelect } from "./OptionSelect";
-import { providerLabel, providerOfModel, type ProviderId } from "@shared/providers";
-import { BYPASS_ASKS, effortLabel, permissionModeLabel, permissionWithin, type PermissionMode } from "@shared/types";
+import { providerLabel, providerOfModel } from "@shared/providers";
+import { effortLabel, permissionModeLabel, permissionWithin, type PermissionMode } from "@shared/types";
 import { Input } from "@/components/ui/input";
 import { AssistantSettingsDiff } from "./AssistantSettingsDiff";
 import { useEffect, useState } from "react";
@@ -15,6 +17,7 @@ import { errorText, showError } from "./errors";
 export function AssistantSettingsReview({ id }: { id: string }) {
   const [local, setLocal] = useState(!viaHttp());
   const [preview, setPreview] = useState<AssistantSettingsPreview>();
+  const [followUp, setFollowUp] = useState<FollowUpDraft>();
   const [draft, setDraft] = useState<string>();
   const [name, setName] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -48,7 +51,9 @@ export function AssistantSettingsReview({ id }: { id: string }) {
       <Button size="sm" onClick={() => review().catch(showError)}>Review and edit</Button>
       {preview && <Dialog open onOpenChange={open => { if (!open && !busy) setPreview(undefined); }}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
-          {preview.action === "create"
+          {preview.action === "followUp"
+            ? <FollowUpEditor draft={followUp} setDraft={setFollowUp} {...{ preview, busy, save, cancel }} />
+            : preview.action === "create"
             ? <CreationEditor name={name ?? preview.name} draft={draft ?? preview.draft} {...{ preview, setName, setDraft, busy, save, cancel }} />
             : preview.action === "profile"
             ? <ProfileEditor draft={draft ?? preview.draft} {...{ preview, setDraft, busy, save, cancel }} />
@@ -60,7 +65,7 @@ export function AssistantSettingsReview({ id }: { id: string }) {
 }
 
 export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }: {
-  preview: Exclude<AssistantSettingsPreview, AssistantCreationPreview | AssistantProfilePreview>;
+  preview: Extract<AssistantSettingsPreview, { before: string }>;
   draft: string;
   setDraft: (draft: string) => void;
   busy: boolean;
@@ -123,27 +128,6 @@ export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }:
 }
 
 const profileLabels = { browserProfile: "Embedded browser profile", name: "Name", model: "Provider and model", effort: "Reasoning effort", permissionMode: "Permission mode" };
-
-function accessDescription(provider: ProviderId, mode: PermissionMode, bypass: AssistantProfilePreview["bypassAsks"]) {
-  if (provider === "codex") {
-    switch (mode) {
-      case "plan": return "Read-only sandbox with network access. Codex can ask to go beyond it.";
-      case "default": return "Workspace writes and network access. Codex asks before commands outside known safe reads.";
-      case "acceptEdits": return "Workspace edits and network access. Codex can apply local edits without asking.";
-      case "auto": return "Workspace writes and network access without asking. Codex asks before escalation.";
-      case "bypassPermissions": return "Full system and network access without approval prompts.";
-    }
-  }
-  switch (mode) {
-    case "plan": return "Claude can explore in read-only mode.";
-    case "default": return "Claude asks before tools that need approval.";
-    case "acceptEdits": return "Claude can apply edits without asking.";
-    case "auto": return "Claude uses its classifier to decide which actions need approval.";
-    case "bypassPermissions": return "Claude skips normal permission prompts. Remaining safety checks follow Settings · " +
-      BYPASS_ASKS.find(option => option.value === bypass)?.label + "." +
-      (bypass === "approve" ? " Nimis still denies requests to remove the home folder, filesystem root or another top-level path." : "");
-  }
-}
 
 export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: {
   preview: AssistantProfilePreview;

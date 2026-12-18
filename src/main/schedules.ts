@@ -254,7 +254,7 @@ export class Scheduler {
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
-  private check(input: ScheduleInput, previous?: Schedule): Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> & { briefing: boolean } {
+  private check(input: ScheduleInput, previous?: Schedule) {
     if (!isOrdinary(input) || !isOrdinary(input.when)) throw new Error("Schedules require ordinary conversations.");
     if (input.projectId === NO_PROJECT && input.briefing) throw new Error("Briefings require a project.");
     if (input.route === undefined && input.when.kind !== "idle" && input.projectId !== NO_PROJECT && this.store.getProject(input.projectId)?.assistant !== false) throw new Error("Unknown project.");
@@ -273,14 +273,24 @@ export class Scheduler {
     if (!["idle", "cron", "once"].includes(input.when.kind)) throw new Error("Unknown schedule trigger.");
     const when = input.when.kind === "cron" ? { kind: "cron" as const, cron: input.when.cron.trim() } : input.when;
     if (when.kind === "once" && !(typeof when.at === "number" && Number.isFinite(when.at))) throw new Error("Pick a time to run it.");
-    const route = input.route === undefined ? undefined : this.assistantRoute(input, previous).route;
+    const binding = input.route === undefined ? undefined : this.assistantRoute(input, previous);
+    const route = binding?.route;
     if (when.kind === "idle" || route) {
       if (!route) this.idleTarget(input);
       if (isCompactCommand(prompt)) throw new Error("Cannot schedule compaction.");
     }
     const name = input.name.trim() || prompt.split("\n")[0].slice(0, 60);
     const { projectId, threadId, workspace, permissionMode, effort } = input;
-    return { ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(), briefing };
+    const checked: Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> & { briefing: boolean } = {
+      ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(), briefing,
+    };
+    return { checked, role: binding?.role };
+  }
+
+  validateFollowUp(input: ScheduleInput) {
+    const { checked, role } = this.check(input);
+    if (!checked.route) throw new Error("Choose an assistant.");
+    return { role, workspace: checked.workspace, accessRevision: checked.route.accessRevision };
   }
 
   /** When a schedule runs next from now; throws if it never will. */
@@ -293,7 +303,7 @@ export class Scheduler {
   create(input: ScheduleInput, delegation?: { owner: string; ceiling: PermissionMode; requestId: string }): Schedule {
     if (delegation && input.route !== undefined) throw new Error("Assistant routes require the schedule editor.");
     if (delegation && input.when.kind === "idle") throw new Error("Create idle follow-ups in Schedules.");
-    const checked = this.check(input);
+    const { checked } = this.check(input);
     const now = this.host.now();
     const schedule: Schedule = {
       id: randomUUID(),
@@ -325,7 +335,7 @@ export class Scheduler {
     this.checkEditable(current);
     if (!!current.route !== (input.route !== undefined)) throw new Error("Create a separate schedule to change ownership type.");
     if ((input.when.kind === "idle") !== (current.when.kind === "idle")) throw new Error("Create a separate schedule to change trigger type.");
-    const checked = this.check(input, current);
+    const { checked } = this.check(input, current);
     const now = this.host.now();
     // Checked even while paused, so it can't be saved never to run; a paused schedule stays paused,
     // and its next run is worked out again when it's resumed.

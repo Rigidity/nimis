@@ -2,7 +2,7 @@ import { linkedFixture } from "../test/linkedFixture";
 import { MAX_PREFERENCES } from "@shared/assistantPreferences";
 import { legacyPair } from "../test/legacyPair";
 import { PROVIDERS } from "@shared/providers";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { NO_PROJECT, type Thread } from "@shared/types";
@@ -12,6 +12,7 @@ import { z } from "zod";
 import { sessionPrompt, type RunnerHooks } from "./runner";
 import { commit, makeClone, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
+import { slugify } from "./git";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
@@ -2078,6 +2079,291 @@ for (const dispatch of ["direct", "server"])
       expect(JSON.parse(after).jobs[0].activity).toBeUndefined();
     });
   }
+
+for (const path of ["server", "direct"] as const) {
+  it.each(["ordinary", "assistant"] as const)(`${path} reviews assistant follow-ups locally for %s without granting schedule control`, async role => {
+    let now = Date.now();
+    const t = await fixture(() => now);
+    const { backend, project, store } = t;
+    const self = t[role];
+    const owner = await backend.createAssistant({ permissionMode: "default", profile: { name: "Owner", instructions: "" } });
+    const worker = backend.createTemplate({ kind: "role", projectId: project.id, name: "Summary", text: "Summarize changes.",
+      workspace: null, permissionMode: null, effort: null, model: null });
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const change = { action: "followUp", projectId: project.id, name: "Proposal", prompt: "Original",
+      when: { kind: "cron", cron: "@daily" }, workspace: "local", delivery: "assistant", threadId: null, condition: "ready" };
+    const propose = (extra = {}, primaryId: string | null = owner.id) => {
+      const args = { primaryId, change: { ...change, ...extra } };
+      return path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    };
+    for (const extra of [{ route: {} }, { grants: [] }, { permissionMode: "bypassPermissions" }, { when: { kind: "cron", cron: "?" } },
+      { name: "hidden\nline" }, { when: { kind: "cron", cron: "0 9\n* * *" } },
+      { projectId: owner.projectId }, { threadId: t.assistant }, { condition: "attention" }, { delivery: "thread" },
+      { delivery: "worker" }, { roleId: worker.id }, { delivery: "worker", roleId: "missing" }]) {
+      expect((await propose(extra)).isError).toBe(true);
+    }
+    expect((await propose({}, null)).isError).toBe(true);
+    expect(backend.pendingApprovals()).toEqual([]);
+    const edited = { prompt: "Local edit", name: "Hourly", when: { kind: "cron", cron: "@hourly" } };
+    const save = (id: string, extra = {}) => backend.approveAssistantSettings(id, JSON.stringify({ ...edited, ...extra }));
+    const watcher = await t.start(project.id);
+    if (role === "ordinary") backend.watchThread(watcher, self, ["needs-input"]);
+    const blocked = backend.createTemplate({ ...worker, name: "Invalid startup", text: "/clear" });
+    expect((await propose({ delivery: "worker", roleId: blocked.id })).isError).toBe(true);
+    const cancelled = propose({ threadId: watcher, when: { kind: "idle" }, delivery: "thread", condition: "attention" });
+    const [card] = backend.pendingApprovals();
+    expect(card.input).toEqual({});
+    expect(() => save(card.id)).toThrow(/pending/);
+    expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
+    expect(() => backend.answerForThread(watcher, self, card.id, { allow: true })).toThrow(/Only the user|private/);
+    expect(backend.reviewAssistantSettings(card.id)).toMatchObject({ watched: { title: store.getThread(watcher)?.title },
+      input: { threadId: watcher, route: { delivery: "thread", condition: "attention" } } });
+    store.updateProject(project.id, { setupScript: "unrelated" });
+    expect(() => save(card.id)).toThrow(/Invalid/);
+    backend.cancelAssistantSettings(card.id);
+    expect((await cancelled).isError).toBe(true);
+    expect(backend.listSchedules()).toEqual([]);
+    const pending = propose();
+    const [request] = backend.pendingApprovals();
+    expect(backend.reviewAssistantSettings(request.id)).toMatchObject({ home: owner.projectId, primaryId: owner.id,
+      project: project.name, browser: "home", input: { prompt: "Original", permissionMode: owner.permissionMode } });
+    expect(() => save(request.id, { roleId: worker.id })).toThrow(/Invalid/);
+    expect(() => save(request.id, { when: { kind: "cron", cron: "?" } })).toThrow();
+    expect(backend.listSchedules()).toEqual([]);
+    await save(request.id);
+    const result = await pending;
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result)).not.toContain("Local edit");
+    expect(() => save(request.id)).toThrow(/pending/);
+    const [saved] = backend.listSchedules();
+    expect(saved).toMatchObject({ ...edited, route: { primaryId: owner.id, assistantId: owner.projectId, delivery: "assistant" } });
+    expect(backend.scheduleTools.listFor(self, project.id)).toEqual([]);
+    expect(() => backend.scheduleTools.pauseFor(self, saved.id, saved.updatedAt, true)).toThrow();
+    now = saved.nextRunAt!;
+    await backend.runDueSchedules();
+    expect(backend.getEvents(owner.id).some(e => e.event.kind === "user" && e.event.text.includes("Local edit"))).toBe(true);
+    expect(backend.listSchedules()[0].nextRunAt).toBeGreaterThan(now);
+    // Older assistant rows can lack a model. Preview the same configured fallback as createThread.
+    store.updateThread(owner.id, { model: null });
+    await backend.updateSettings({ defaultModel: PROVIDERS.claude.utilityModel });
+    const fresh = propose({ delivery: "worker", roleId: worker.id, when: { kind: "once", at: now + 60000 } });
+    const [once] = backend.pendingApprovals();
+    expect(backend.reviewAssistantSettings(once.id)).toMatchObject({
+      input: { model: PROVIDERS.claude.utilityModel }, role: { id: worker.id, text: worker.text },
+    });
+    now += 70000;
+    expect(() => save(once.id, { when: { kind: "once", at: now - 10000 } })).toThrow();
+    expect(backend.listSchedules()).toHaveLength(1);
+    await save(once.id, { when: { kind: "once", at: now + 120000 } });
+    expect((await fresh).isError).toBeFalsy();
+    expect(backend.listSchedules()).toContainEqual(expect.objectContaining({ nextRunAt: now + 120000,
+      route: expect.objectContaining({ delivery: "worker", roleId: worker.id }) }));
+    expect(backend.pendingApprovals()).toEqual([]);
+  });
+}
+
+it("delivers a locally edited idle follow-up to the watched thread once", async () => {
+  let now = Date.now();
+  const t = await fixture(() => now, true);
+  const { backend, project, ordinary } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const owner = await backend.createAssistant({ provider: "codex", permissionMode: "default", profile: { name: "Owner", instructions: "" } });
+  const target = await t.start(project.id);
+  feedSdk(backend, target, { type: "result", subtype: "success", is_error: false });
+  const draft = { name: "When ready", prompt: "Original", when: { kind: "idle" } };
+  const pending = t.session(ordinary).call("propose_assistant_settings", { primaryId: owner.id, change: {
+    ...draft, action: "followUp", delivery: "thread", threadId: target, projectId: project.id, workspace: "local", condition: "ready",
+  } });
+  const [card] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(card.id);
+  await backend.approveAssistantSettings(card.id, JSON.stringify({ ...draft, prompt: "Edited locally" }));
+  expect((await pending).isError).toBeFalsy();
+  const [saved] = backend.listSchedules();
+  expect(saved).toMatchObject({ threadId: target, route: { primaryId: owner.id, provider: "codex",
+    delivery: "thread", targetMode: "default", condition: "ready" } });
+  now = saved.nextRunAt!;
+  await backend.runDueSchedules();
+  now += 60000;
+  await backend.runDueSchedules();
+  expect(backend.listSchedules()[0]).toMatchObject({ lastThreadId: target, nextRunAt: null, lastError: null });
+  expect(backend.getEvents(target).filter(e => e.event.kind === "user" && e.event.text.includes("Edited locally"))).toHaveLength(1);
+});
+
+it.each(["file", "directory", "redirect"])("rejects worktree root replacement by %s during review", async replacement => {
+  const t = await fixture();
+  const { backend, project } = t;
+  const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Review", text: "Review files",
+    workspace: null, permissionMode: null, effort: null, model: null });
+  const edit = { name: "Later", prompt: "Review", when: { kind: "cron", cron: "@daily" } };
+  const root = join(project.path, "draft-worktrees");
+  mkdirSync(root);
+  const folder = join(root, slugify(project.name));
+  if (replacement !== "redirect") mkdirSync(folder);
+  await backend.updateSettings({ worktreesDir: root });
+  const pending = t.session(t.ordinary).call("propose_assistant_settings", { primaryId: t.assistant, change: {
+    ...edit, action: "followUp", delivery: "worker", projectId: project.id, workspace: "worktree", condition: "ready",
+    roleId: role.id, threadId: null,
+  } });
+  const [card] = backend.pendingApprovals();
+  const preview = backend.reviewAssistantSettings(card.id);
+  if (preview.action !== "followUp" || !preview.worktreeRoot) throw new Error("Missing worktree root");
+  expect(preview.worktreeRoot).toContain("draft-worktrees");
+  if (replacement === "redirect") {
+    renameSync(root, root + "-original");
+    mkdirSync(root + "-other");
+    symlinkSync(root + "-other", root);
+  } else {
+    renameSync(folder, folder + "-old");
+    if (replacement === "file") writeFileSync(folder, "fixture");
+    else mkdirSync(folder);
+  }
+  expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
+  expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+  backend.cancelAssistantSettings(card.id);
+  expect((await pending).isError).toBe(true);
+  expect(backend.listSchedules()).toEqual([]);
+});
+
+it.each(["worker", "thread", "setting-up"])("rejects a scheduled %s when its checkout disappears or is replaced during review", async scenario => {
+  const t = await fixture();
+  const { backend, project } = t;
+  const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Review", text: "Review files",
+    workspace: null, permissionMode: null, effort: null, model: null });
+  const edit = { name: "Later", prompt: "Review", when: { kind: "cron", cron: "@daily" } };
+  const delivery = scenario === "worker" ? "worker" : "thread";
+  const watched = scenario === "setting-up" ? "setup-fixture" : t.ordinary;
+  if (scenario === "setting-up") t.store.insertThread({ ...t.store.getThread(t.ordinary)!, id: watched,
+    workspace: "worktree", worktreePath: project.path, cwd: project.path, status: "setting-up" });
+  const pending = t.session(t.ordinary).call("propose_assistant_settings", { primaryId: t.assistant, change: {
+    ...edit, action: "followUp", delivery, projectId: project.id, workspace: "local", condition: "ready",
+    ...(delivery === "worker" ? { roleId: role.id, threadId: null } : { threadId: watched }),
+  } });
+  const [card] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(card.id);
+  renameSync(project.path, project.path + "-moved");
+  try {
+    expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
+    expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+    mkdirSync(project.path);
+    expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
+    expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+  } finally {
+    if (existsSync(project.path)) renameSync(project.path, project.path + "-replacement");
+    renameSync(project.path + "-moved", project.path);
+  }
+  backend.cancelAssistantSettings(card.id);
+  expect((await pending).isError).toBe(true);
+  expect(backend.listSchedules()).toEqual([]);
+});
+
+it("rejects a follow-up when its watched thread is about to settle", async () => {
+  const t = await fixture();
+  const { backend, assistant, ordinary, project } = t;
+  const threadId = await t.start(project.id);
+  const edit = { name: "Later", prompt: "Review", when: { kind: "idle" } };
+  const pending = t.session(ordinary).call("propose_assistant_settings", { primaryId: assistant, change: {
+    ...edit, action: "followUp", delivery: "thread", threadId, projectId: project.id, workspace: "local", condition: "ready",
+  } });
+  const [card] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(card.id);
+  await backend.settleWhenTurnEnds(threadId);
+  expect(t.store.getThread(threadId)?.settledAt).toBeNull();
+  expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+  backend.cancelAssistantSettings(card.id);
+  expect((await pending).isError).toBe(true);
+  expect(backend.listSchedules()).toEqual([]);
+});
+
+it("allows a watched worktree during setup but rejects a removed worktree at review and save", async () => {
+  const t = await fixture();
+  const { store, backend, assistant, ordinary, project } = t;
+  const id = "setup-fixture";
+  store.insertThread({ ...store.getThread(ordinary)!, id, workspace: "worktree", worktreePath: null, status: "creating" });
+  const edit = { name: "Later", prompt: "Review", when: { kind: "idle" } };
+  const propose = () => t.session(ordinary).call("propose_assistant_settings", { primaryId: assistant, change: {
+    ...edit, action: "followUp", delivery: "thread", threadId: id, projectId: project.id, workspace: "local", condition: "ready",
+  } });
+  const pending = propose();
+  const [card] = backend.pendingApprovals();
+  expect(backend.reviewAssistantSettings(card.id)).toMatchObject({ watched: { workspace: "worktree", cwd: "" } });
+  store.updateThread(id, { status: "idle" });
+  expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
+  expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+  backend.cancelAssistantSettings(card.id);
+  expect((await pending).isError).toBe(true);
+  expect((await propose()).isError).toBe(true);
+  expect(backend.listSchedules()).toEqual([]);
+});
+
+for (const path of ["server", "direct"] as const) {
+  it.each(["ordinary", "assistant"] as const)(`${path} rejects follow-ups for %s when the owner or watched provider is disabled`, async role => {
+    const t = await fixture();
+    const mcp = t.session(t[role]);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const call = (args: Record<string, unknown>) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    const { backend, project, assistant } = t;
+    await backend.updateSettings({ providers: ["claude", "codex"] });
+    const owner = await backend.createAssistant({ provider: "codex", permissionMode: "default", profile: { name: "Other", instructions: "" } });
+    const target = await backend.createThread({ projectId: project.id, prompt: "Hello", workspace: "local", provider: "codex", permissionMode: "default" });
+    const propose = (primaryId: string, threadId: string | null) => call({
+      primaryId, change: { action: "followUp", projectId: project.id, threadId, condition: "ready", delivery: "assistant",
+        prompt: "Review", name: "Later", when: { kind: "cron", cron: "@daily" }, workspace: "local" },
+    });
+    const pending = propose(assistant, target.id);
+    const [request] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(request.id);
+    await backend.updateSettings({ providers: ["claude"] });
+    expect(() => backend.reviewAssistantSettings(request.id)).toThrow(/changed/);
+    backend.cancelAssistantSettings(request.id);
+    expect((await pending).isError).toBe(true);
+    for (const [primaryId, threadId] of [[owner.id, null], [assistant, target.id]] as const) {
+      const denied = propose(primaryId, threadId);
+      expect(backend.pendingApprovals()).toEqual([]);
+      expect((await denied).isError).toBe(true);
+    }
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} rejects stale follow-up scope for %s without disclosing a hidden destination`, async role => {
+    const t = await fixture();
+    const mcp = t.session(t[role]);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const call = (args: Record<string, unknown>) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    const { backend, store, project, assistant } = t;
+    const worker = backend.createTemplate({ kind: "role", projectId: project.id, name: "Review", text: "Review files",
+      workspace: null, permissionMode: null, effort: null, model: null });
+    const target = await t.start(project.id);
+    const edit = { prompt: "Review", name: "Later", when: { kind: "idle" } };
+    const propose = () => call({ primaryId: assistant, change: {
+      ...edit, action: "followUp", delivery: "worker", roleId: worker.id, threadId: target, projectId: project.id, workspace: "worktree", condition: "ready",
+    } });
+    store.updateProject(project.id, { setupScript: "first" });
+    for (const invalidate of [
+      () => backend.updateSettings({ worktreesDir: join(project.path, "other-root") }),
+      () => store.updateProject(project.id, { setupScript: "second" }),
+      () => store.updateProject(project.id, { beads: "write" }),
+      () => backend.updateTemplate(worker.id, { ...worker, text: "Changed" }),
+      () => backend.setAssistantBrowserProfile(t.home, assistant, 0, "off"),
+      () => backend.setEffort(assistant, "high"),
+      () => backend.setPermissionMode(target, "plan"),
+      () => backend.setPermissionMode(t[role], "auto"),
+      () => { const row = store.getThread(target)!; store.deleteThread(target); store.insertThread({ ...row, privacy: "private", title: "Hidden" }); },
+    ]) {
+      const pending = propose();
+      const [card] = backend.pendingApprovals();
+      backend.reviewAssistantSettings(card.id);
+      await invalidate();
+      expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
+      expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+      backend.cancelAssistantSettings(card.id);
+      expect((await pending).isError).toBe(true);
+      expect(backend.listSchedules()).toEqual([]);
+    }
+    const hidden = await propose();
+    expect(hidden.isError).toBe(true);
+    expect(JSON.stringify(hidden)).not.toContain("Hidden");
+  });
+}
 
 it.each(["server", "direct"])("%s keeps coordination available to delegated workers regardless of role guidance", async path => {
   const t = await fixture();
