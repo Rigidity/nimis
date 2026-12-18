@@ -2315,3 +2315,31 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
     await runner.stop();
   }
 });
+
+it("checks schedule destinations before Codex normalizes create and update arguments", async () => {
+  const t = await makeProject({ backend: { scheduleTimer: false } });
+  const owner = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+  const assistant = await t.backend.createAssistant({ permissionMode: "default" });
+  const { runner, server, approvals } = setup({ thread: { permissionMode: "bypassPermissions" }, nimis: nimisMcp(t.backend, owner.id) });
+  server.handle("turn/start", () => ({ turn: { id: "current" } }));
+  runner.send({ text: "schedule", images: [] }, "msg");
+  await tick();
+  const call = (tool: string, args: object) => server.request("item/tool/call", { threadId: "codex-thread", turnId: "current",
+    namespace: "nimis", tool, callId: crypto.randomUUID(), arguments: args }).answer;
+  const task = { name: "Daily", projectId: t.project.id, prompt: "Report", when: { kind: "cron", cron: "@daily" }, threadId: null, workspace: "local" };
+  const destination = { primaryId: assistant.id, delivery: "assistant", condition: "ready" };
+  const input = { ...task, model: "claude-haiku-5-5", effort: "low", permissionMode: "default" };
+  const create = { requestId: "once", input };
+  expect(await call("create_schedule", { ...create, ...destination })).toMatchObject({ result: { success: false } });
+  expect(t.backend.listSchedules()).toEqual([]);
+  expect(await call("create_schedule", { ...create, confirm: true })).toMatchObject({ result: { success: true } });
+  const [saved] = t.backend.listSchedules();
+  const revision = { id: saved.id, expectedUpdatedAt: saved.updatedAt };
+  expect(await call("update_schedule", { ...revision, ...destination, input: { ...input, prompt: "changed" } })).toMatchObject({ result: { success: false } });
+  expect(t.backend.listSchedules()).toEqual([saved]);
+  expect(await call("create_schedule", { requestId: "two", input: { ...task, ...destination } })).toMatchObject({ result: { success: true } });
+  expect(t.backend.listSchedules().find(s => s.route)?.route?.primaryId).toBe(assistant.id);
+  expect(approvals).toEqual([]);
+  await runner.stop();
+  t.backend.shutdown();
+});

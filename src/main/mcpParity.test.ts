@@ -2530,3 +2530,21 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.pendingApprovals()).toEqual([]);
   });
 }
+
+it("holds direct follow-ups after interruption until the first fresh user request", async () => {
+  const t = await fixture();
+  const { backend, ordinary, assistant } = t;
+  const mcp = t.session(ordinary);
+  const input = { projectId: t.project.id, name: "Later", prompt: "Review changes", when: { kind: "cron", cron: "@daily" },
+    primaryId: assistant, workspace: "local", threadId: null, condition: "ready", delivery: "assistant" };
+  const request = () => mcp.call("create_schedule", { requestId: "later", input });
+  await backend.interruptThread(ordinary);
+  expect((await request()).isError).toBe(true);
+  feedSdk(backend, ordinary, { type: "result", subtype: "error_during_execution", is_error: true });
+  expect(t.store.stoppedSinceMessage(ordinary)).toBe(true);
+  expect((await request()).isError).toBe(true);
+  expect(backend.listSchedules()).toEqual([]);
+  backend.sendMessage(ordinary, "Schedule the follow-up");
+  expect((await request()).isError).toBeFalsy();
+  expect(backend.listSchedules()[0]).toMatchObject({ creatorId: ordinary, route: { primaryId: assistant } });
+});

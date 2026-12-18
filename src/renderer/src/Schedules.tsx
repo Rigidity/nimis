@@ -250,8 +250,9 @@ function ScheduleCard({
         <p className="text-xs">
           Unsettle the creator{" "}
           <button type="button" className="underline" onClick={() => openThread(creator.id)}>{creator.title}</button>.
-          {s.paused && (s.when.kind === "cron" ? " Choose Resume for future runs." : " Choose Run now or edit the time if it has passed.")}
-          {s.lastError && " Choose Run now to retry."}
+          {s.route && s.paused && (s.when.kind === "once" ? " Edit the time if it has passed, then choose Resume." : " Choose Resume for future checks.")}
+          {!s.route && s.paused && (s.when.kind === "cron" ? " Choose Resume for future runs." : " Choose Run now or edit the time if it has passed.")}
+          {!s.route && s.lastError && " Choose Run now to retry."}
         </p>
       )}
       {s.skippedAt != null && <p className="text-xs">Skipped while paused from {clockTime(s.skippedAt)}. Use Run now to catch up.</p>}
@@ -303,9 +304,10 @@ function ScheduleEditor({
   const set = <K extends keyof ScheduleDraft>(key: K, value: ScheduleDraft[K]) => setDraft((d) => ({ ...d, [key]: value }));
   const assistants = threads.filter(t => t.assistant && t.assistantId && isOrdinary(t) && !t.assistantDisabled && t.settledAt === null);
   const route = draft.route;
+  const fixedOwner = !!(current?.creatorId && current.route);
   const owner = route && assistants.find(t => t.id === route.primaryId && t.assistantId === route.assistantId);
   // The threads it can write to: the project's open ones, and the one it writes to now, wherever that is.
-  const targets = threads.filter(t => isOrdinary(t) && t.projectId === draft.projectId &&
+  const targets = threads.filter(t => isOrdinary(t) && t.projectId === draft.projectId && (!fixedOwner || t.id !== current?.creatorId) &&
     (route || draft.repeat === "idle" ? !t.assistant && t.settledAt === null : t.settledAt === null || t.id === initial.target));
   const next = draftNextRun(draft, Date.now(), current);
   const input = draftInput(draft);
@@ -349,7 +351,7 @@ function ScheduleEditor({
         <SettingRow id="schedule-owner" title="Owner" description={owner
           ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode, owner.provider)}. Linked accounts are available at run time. Provider, permission or browser profile changes pause delivery. Both conversations must be idle and awake with empty queues. Nimis checks every minute after the trigger.`
           : "Choose an assistant to own this follow-up."}>
-          <OptionSelect id="schedule-owner" label="Owner" value={route?.primaryId ?? "none"}
+          <OptionSelect id="schedule-owner" label="Owner" disabled={fixedOwner} value={route?.primaryId ?? "none"}
             options={[...(!scheduleId ? [{ value: "none", label: "No assistant" }] : []),
               ...assistants.map(t => ({ value: t.id, label: `${t.title} · ${t.id.slice(0, 8)}` }))]}
             onChange={id => {
@@ -360,9 +362,10 @@ function ScheduleEditor({
             }} />
         </SettingRow>
       )}
-      <SettingRow id="schedule-project" title="Project" description="Where its threads run.">
+      <SettingRow id="schedule-project" title="Project" description={fixedOwner ? "Create another schedule to change the assistant or project." : "Where its threads run."}>
         <OptionSelect
           id="schedule-project"
+          disabled={fixedOwner}
           label="Project"
           options={projects.map((p) => ({ value: p.id, label: p.name }))}
           value={draft.projectId}

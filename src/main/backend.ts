@@ -1390,6 +1390,11 @@ export class Backend {
     // Run, once each, schedules that came due while nimis was closed, and wait for the rest. Usage
     // stops were worked out above, so a run that would go past the limit is refused.
     this.restorePrRoutes();
+    // A stop holds until fresh input. The previous turn's flag survives until
+    // the new turn finishes, even when the user has already sent another request.
+    const stopped = (id: string) => this.interrupted.has(id) || this.pendingStops.has(id) ||
+      this.store.stoppedSinceMessage(id) || (this.lastTurnStopped.has(id) && !this.inTurn(id));
+    const available = (t: Thread) => this.activeWatcher(t) && this.getSettings().providers.includes(t.provider);
     this.scheduler = new Scheduler(
       store,
       emit,
@@ -1401,11 +1406,8 @@ export class Backend {
         followUpInput: request => this.followUpInput(request),
         checkParticipants: (creator, assistant, target) => {
           if (!this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");
-          const providers = this.getSettings().providers;
           for (const t of [creator, assistant, target]) {
-            if (t && (!this.localProposalCaller(t) || !this.activeWatcher(t) || this.changingPermissions.has(t.id) ||
-                !providers.includes(t.provider) || this.interrupted.has(t.id) || this.pendingStops.has(t.id) ||
-                this.lastTurnStopped.has(t.id) || this.store.stoppedSinceMessage(t.id))) {
+            if (t && (!this.localProposalCaller(t) || !available(t) || this.changingPermissions.has(t.id) || stopped(t.id))) {
               throw new Error("Follow-up participant unavailable.");
             }
           }
@@ -1416,11 +1418,10 @@ export class Backend {
         },
         idleReady: (thread) => {
           const { id } = thread;
-          if (this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.interrupted.has(id)
-            || this.pendingStops.has(id) || this.forcing.has(id) || thread.status === "error") {
+          if (stopped(id) || this.forcing.has(id) || thread.status === "error") {
             throw new Error("Thread stopped or failed. Continue it manually before resuming this follow-up.");
           }
-          if (!this.activeWatcher(thread) || !this.getSettings().providers.includes(thread.provider)) {
+          if (!available(thread)) {
             throw new Error("Thread unavailable. Review the target before resuming.");
           }
           if (thread.status !== "idle" || thread.snoozedUntil !== null || this.activeWork(thread)

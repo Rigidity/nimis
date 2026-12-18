@@ -49,6 +49,20 @@ const revision = {
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
 };
+const creation = { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") };
+const replacement = { ...revision, input };
+
+// Both provider adapters can strip unexpected fields before invoking the tool.
+// Validate the original envelope so a misplaced destination cannot be lost.
+const legacy = { confirm: z.unknown().optional() };
+const createRequest = z.strictObject({ ...creation, ...legacy });
+const updateRequest = z.strictObject({ ...replacement, ...legacy });
+export function invalidScheduleRequest(name: string, args: unknown) {
+  if (name === "create_schedule") return !createRequest.safeParse(args).success;
+  if (name === "update_schedule") return !updateRequest.safeParse(args).success;
+  return false;
+}
+
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const result = (s: Schedule) => ({ id: s.id, updatedAt: s.updatedAt, paused: s.paused, ...(s.skippedAt ? { skippedAt: s.skippedAt } : {}), nextRunAt: s.nextRunAt, timeZone: timeZone() });
 
@@ -77,7 +91,7 @@ export function scheduleTools(def: typeof define) {
     }),
     create_schedule: def({
       description: "Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Assistant routes wait for readiness and use the latest role instructions. Runs may spend usage and require an unsettled creator.",
-      shape: { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
+      shape: creation,
       run: ({ backend, self }, args) => {
         live(backend, self);
         return result(backend.scheduleTools.createFor(self, args.requestId, args.input));
@@ -85,7 +99,7 @@ export function scheduleTools(def: typeof define) {
     }),
     update_schedule: def({
       description: "Replace a managed schedule using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups.",
-      shape: { ...revision, input },
+      shape: replacement,
       destructive: true,
       run: ({ backend, self }, args) => {
         live(backend, self);
