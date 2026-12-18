@@ -66,13 +66,13 @@ describe("folding the former private window into private threads", () => {
     expect(JSON.stringify(store.listEvents(assistant.id))).toBe(before.assistant);
     expect(store.getThread(ordinary.id)).toEqual(before.ordinary);
     const chatSeed = store.continuity(chat.id)!.summary;
-    expect(chatSeed).toContain("[user]\n> Where in May?");
-    expect(chatSeed).toContain("[you]\n> Oslo.");
+    expect(chatSeed).toMatch(/\[user · [^\]]+\]\n> Where in May\?/);
+    expect(chatSeed).toMatch(/\[you · [^\]]+\]\n> Oslo\./);
     expect(chatSeed).not.toContain("Standing instructions");
     expect(store.continuity(empty.id)!.summary).toContain("No earlier messages.");
     const coachSeed = store.continuity(assistant.id)!.summary;
     expect(coachSeed).toContain("Standing instructions the user saved for this conversation (quoted):\n> Call me Sam.\n> Keep it short.");
-    expect(coachSeed).toContain("[user]\n> Plan my week");
+    expect(coachSeed).toMatch(/\[user · [^\]]+\]\n> Plan my week/);
     // The hidden home goes; the memory stays with the thread until it's deleted.
     expect(store["db"].prepare("SELECT 1 FROM projects WHERE id = ?").get(assistant.projectId)).toBeUndefined();
     expect(store.isPrivateHome(assistant.projectId)).toBe(false);
