@@ -5,6 +5,7 @@ import type { IncognitoApi, IncognitoInfo } from "@shared/incognito";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { isShownImageType, MAX_IMAGE_BYTES, type InlineUpload } from "@shared/types";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { blobBase64 } from "./attachmentFiles";
 import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
 
@@ -21,7 +22,11 @@ export async function incognitoImage(file: File): Promise<InlineUpload> {
 }
 
 // No saved drafts, markdown embeds, remote links or background sends.
-export function IncognitoSession({ api, info }: { api: IncognitoApi; info: IncognitoInfo | null | undefined }) {
+export function IncognitoSession({ api, info, inset = false }: {
+  api: IncognitoApi; info: IncognitoInfo | null | undefined;
+  /** Leaves room for the Mac's window controls, drawn over the top left. */
+  inset?: boolean;
+}) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [assistantId, setAssistantId] = useState("");
   const [draft, setDraft] = useState("");
@@ -72,7 +77,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
     const reply = await api.send(draft, image ? [image] : [], assistantId || undefined).catch(() => null);
     if (!reply) {
       setStatus("ended");
-      setError("This session ended without a reply. Close the window to discard the conversation.");
+      setError("This session ended without a reply. Close Incognito to discard the conversation.");
       return;
     }
     setMessages(previous => [...previous, { from: providerLabel(info.provider), text: reply }]);
@@ -81,13 +86,14 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
 
   return (
     <main className="flex h-full flex-col">
-      <header className="flex items-center gap-3 border-b px-5 py-4">
+      {/* It covers the main window's title bar: drag the window by it, and clear the Mac's window controls. */}
+      <header className={cn("drag flex items-center gap-3 border-b px-5 py-4", inset && "pl-20")}>
         <EyeOff className="size-5" aria-hidden />
         <div className="min-w-0 flex-1">
           <h1 className="text-base font-semibold">Incognito</h1>
           {info && <p className="truncate text-xs text-muted-foreground">{providerLabel(info.provider)} · {modelLabel(info.model)} · Memory off</p>}
         </div>
-        <Button variant="outline" onClick={() => window.close()}>{sending ? "Stop and close" : "Close and discard"}</Button>
+        <Button variant="outline" onClick={() => void api.close().catch(() => {})}>{sending ? "Stop and close" : "Close and discard"}</Button>
       </header>
       <section tabIndex={0} aria-label="Incognito conversation details and history" className="min-h-0 flex-1 overflow-y-auto p-5 select-text">
         {info === undefined ? (

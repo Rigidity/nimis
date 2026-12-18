@@ -9,7 +9,7 @@ import { app, BrowserWindow, nativeTheme } from "electron";
 import { PROVIDERS } from "../src/shared/providers";
 import { INCOGNITO_ENABLED } from "../src/shared/incognito";
 import { processMetrics } from "../src/main/electronMetrics";
-import { installIncognitoWindow } from "../src/main/incognitoWindow";
+import { installIncognito } from "../src/main/incognitoView";
 
 const root = join(import.meta.dirname, "..");
 const calls = [];
@@ -33,16 +33,16 @@ async function until(check, message) {
   assert.fail(message);
 }
 
-async function capture(win, name) {
+async function capture(wc, name) {
   await delay(150);
-  const image = await win.webContents.capturePage();
+  const image = await wc.capturePage();
   assert(!image.isEmpty());
   await writeFile(join(root, "captures", name + ".png"), image.toPNG());
 }
 
-async function close(win) {
-  const closed = once(win, "closed");
-  await win.webContents.executeJavaScript("document.querySelector('button').click()");
+async function close(wc) {
+  const closed = once(wc, "destroyed");
+  await wc.executeJavaScript("document.querySelector('header button').click()");
   await closed;
 }
 
@@ -59,10 +59,10 @@ async function run() {
   await assert.rejects(once(socket, "connect"), { code: "EPERM" });
   listener.close();
   console.log("outbound socket blocked");
-  const host = new BrowserWindow({ width: 440, height: 220, title: "Shortcut fixture" });
+  const host = new BrowserWindow({ width: 900, height: 600, title: "Shortcut fixture" });
   await host.loadURL("data:text/plain,Shortcut%20fixture");
   let ready;
-  const local = installIncognitoWindow();
+  const local = installIncognito();
   local.listen(host, () => ({ rpc, ready }));
   for (provider of ["claude", "codex"]) {
     nativeTheme.themeSource = provider === "claude" ? "light" : "dark";
@@ -70,12 +70,14 @@ async function run() {
     ready = new Promise(resolve => { release = resolve; });
     host.focus();
     await until(() => host.isFocused(), "host focus");
-    const created = once(app, "browser-window-created");
+    const created = once(app, "web-contents-created");
     for (const type of ["keyDown", "keyUp"]) {
       host.webContents.sendInputEvent({ type, keyCode: "N", modifiers: ["meta", "shift"] });
     }
-    const [, win] = await created;
-    const wc = win.webContents;
+    const [, wc] = await created;
+    assert.equal(BrowserWindow.getAllWindows().length, 1);
+    const view = host.contentView.children.at(-1);
+    assert.equal(view.webContents, wc);
     const evaluate = code => wc.executeJavaScript(code);
     const wait = expr => until(() => evaluate(expr), expr);
     assert(!wc.session.isPersistent());
@@ -98,7 +100,7 @@ async function run() {
     assert.equal(calls.at(-1).name, "startIncognito");
     assert.equal(calls.filter(call => call.id === wc.id).length, 1);
     assert(await evaluate('document.querySelector("select").value === "" && !document.querySelector("select").disabled'));
-    await capture(win, provider);
+    await capture(wc, provider);
     if (provider === "claude") {
       await evaluate(`(() => {
         const select = document.querySelector("select");
@@ -125,7 +127,7 @@ async function run() {
     assert(await paste("read"));
     await wait('document.querySelector("[role=alert]") && !document.querySelector("textarea").disabled');
     assert.equal(await evaluate('document.body.innerText.includes("private fixture")'), false);
-    if (provider === "claude") await capture(win, "read-error");
+    if (provider === "claude") await capture(wc, "read-error");
     await paste();
     await wait('!!document.querySelector("footer img")');
     assert(await paste("files"));
@@ -159,7 +161,8 @@ async function run() {
     enter();
     await wait('!document.querySelector("textarea") && !!document.querySelector("[role=alert]")');
     const id = wc.id;
-    await close(win);
+    await close(wc);
+    assert(!host.contentView.children.includes(view));
     assert.equal(calls.at(-1).name, "closeIncognito");
     assert.equal(calls.at(-1).id, id);
     assert.equal(local.rendererPid(), undefined);
@@ -171,8 +174,8 @@ async function run() {
   await missing.loadFile(join(root, "renderer/incognito.html"));
   await until(() => missing.webContents.executeJavaScript('!!document.querySelector("[role=alert]")'), "missing preload");
   assert(await missing.webContents.executeJavaScript('!document.querySelector("textarea")'));
-  await capture(missing, "unavailable");
-  await close(missing);
+  await capture(missing.webContents, "unavailable");
+  missing.destroy();
   console.log("missing preload passed");
 }
 

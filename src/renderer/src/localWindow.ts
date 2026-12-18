@@ -8,7 +8,7 @@ export function localWindow(): boolean {
   return !viaHttp() || document.querySelector<HTMLMetaElement>('meta[name="nimis-local-origin"]')?.content === location.origin;
 }
 
-/** Opens the temporary Incognito window, as Command-Shift-N does. Only the built desktop app has it. */
+/** Opens a temporary Incognito conversation over this window, as Command-Shift-N does. Only the built desktop app has it. */
 export function incognitoOpener(): (() => Promise<void>) | undefined {
   const open = (window as Window & { openIncognito?: () => Promise<void> }).openIncognito;
   return location.protocol === "file:" ? open : undefined;

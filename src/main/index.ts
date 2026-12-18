@@ -18,7 +18,7 @@ import { wakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
 import { INCOGNITO_ENABLED } from "@shared/incognito";
 import { installCaptureShortcut } from "./captureShortcut";
-import { installIncognitoWindow } from "./incognitoWindow";
+import { installIncognito } from "./incognitoView";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
 import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
@@ -62,10 +62,11 @@ let backendStopped = false;
 const browser = new ElectronBrowserHost(
   () => mainWindow,
   (threadId, state) => tellBackend("browserUpdated", threadId, state),
+  () => incognito?.raise(),
 );
 // Only use the bundled local renderer. A dev server can leave stale files in out/.
 const privateTrace = new PrivateTraceGuard();
-const incognito = INCOGNITO_ENABLED && !process.env.ELECTRON_RENDERER_URL ? installIncognitoWindow(() => privateTrace.recording) : undefined;
+const incognito = INCOGNITO_ENABLED && !process.env.ELECTRON_RENDERER_URL ? installIncognito(() => privateTrace.recording, () => sendWindowState()) : undefined;
 const runRoot = defaultRunRoot();
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
 const LOCK_WAIT_MS = 5_000;
@@ -205,7 +206,8 @@ function tellBackend(name: string, ...args: unknown[]): void {
 }
 
 function sendWindowState(): void {
-  tellBackend("windowState", { open: !!mainWindow, focused: !!mainWindow?.isFocused() });
+  // Incognito covers the whole window, so the threads behind it are out of sight.
+  tellBackend("windowState", { open: !!mainWindow, focused: !!mainWindow?.isFocused() && !incognito?.showing() });
 }
 
 function showNotification(id: string, spec: NotificationSpec): void {
@@ -241,7 +243,7 @@ ipcMain.handle("nimis:view-local-link", (event, url: unknown) => {
   });
 });
 
-/** The backend an Incognito window talks to, while there is one. */
+/** The backend Incognito talks to, while there is one. */
 const incognitoBackend = () => quitting || !backend ? null : { rpc: backend, ready: backendReady };
 
 // The new thread page's Incognito button: the same as the shortcut, from the main window only.

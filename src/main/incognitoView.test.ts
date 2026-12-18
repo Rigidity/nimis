@@ -3,23 +3,52 @@ import { expect, it, vi } from "vitest";
 import type { BrowserWindow } from "electron";
 import type { Rpc } from "@shared/rpc";
 import { PrivateTraceGuard } from "./privateTrace";
-import { installIncognitoWindow } from "./incognitoWindow";
+import { installIncognito } from "./incognitoView";
 
 const { handle, fromPartition, create, showMessageBox } = vi.hoisted(() => ({
   handle: vi.fn(), showMessageBox: vi.fn(), fromPartition: vi.fn(), create: vi.fn(),
 }));
 vi.mock("electron", () => ({
-  ipcMain: { handle }, dialog: { showMessageBox },
+  ipcMain: { handle }, dialog: { showMessageBox }, nativeTheme: { shouldUseDarkColors: false },
   session: { fromPartition, defaultSession: {} },
-  BrowserWindow: class extends EventEmitter {
+  WebContentsView: class {
     webContents = Object.assign(new EventEmitter(), {
-      id: create.mock.calls.length + 1, mainFrame: {}, getOSProcessId: () => 901, isDestroyed: () => false, setWindowOpenHandler: vi.fn(),
+      id: create.mock.calls.length + 1, mainFrame: {}, getOSProcessId: () => 901, setWindowOpenHandler: vi.fn(),
+      destroyed: false, focused: false,
+      isDestroyed() { return this.destroyed; },
+      isFocused() { return this.focused; },
+      focus() { this.focused = true; },
+      close(this: EventEmitter & { destroyed: boolean }) {
+        if (!this.destroyed) {
+          this.destroyed = true;
+          this.emit("destroyed");
+        }
+      },
+      loadFile: vi.fn().mockResolvedValue(undefined),
     });
-    constructor(options: unknown) { super(); create(options, this.webContents); }
-    loadFile = vi.fn().mockResolvedValue(undefined);
-    destroy() { this.emit("closed"); }
+    setBackgroundColor = vi.fn();
+    setBounds = vi.fn();
+    constructor(options: unknown) { create(options, this.webContents, this); }
   },
 }));
+
+/** The main window Incognito opens in. */
+function mainWindow() {
+  const children: unknown[] = [];
+  const webContents = Object.assign(new EventEmitter(), { session: {}, focus: vi.fn() });
+  return Object.assign(new EventEmitter(), {
+    webContents, children, size: [1400, 900],
+    isDestroyed: () => false,
+    getContentSize() { return this.size; },
+    contentView: {
+      addChildView(view: unknown) {
+        if (children.includes(view)) children.splice(children.indexOf(view), 1);
+        children.push(view);
+      },
+      removeChildView(view: unknown) { children.splice(children.indexOf(view), 1); },
+    },
+  });
+}
 
 it("binds IPC only to the current isolated main frame and drops ownership on reload or crash", async () => {
   const profiles: ReturnType<typeof vi.fn>[] = [];
@@ -31,12 +60,13 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
     });
   });
   const guard = new PrivateTraceGuard();
-  const local = installIncognitoWindow(() => guard.recording);
-  const host = new EventEmitter();
+  const local = installIncognito(() => guard.recording);
+  const win = mainWindow();
+  const host = win.webContents;
   const call = vi.fn().mockResolvedValue("ok");
   const rpc = { call } as unknown as Rpc;
   let ready = Promise.resolve();
-  local.listen({ webContents: host } as BrowserWindow, () => ({ rpc, ready }));
+  local.listen(win as unknown as BrowserWindow, () => ({ rpc, ready }));
   const mac = process.platform === "darwin";
   const handlers = Object.fromEntries(handle.mock.calls);
   const start = handlers["incognito:start"];
@@ -133,16 +163,16 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
 });
 
 it("keeps recording disabled after a failed close even when no window remains", async () => {
-  const local = installIncognitoWindow();
-  const host = new EventEmitter();
+  const local = installIncognito();
+  const host = mainWindow();
   const rpc = { call: vi.fn().mockRejectedValue(new Error("synthetic")) } as unknown as Rpc;
   const mac = process.platform === "darwin";
   fromPartition.mockImplementation(() => Object.assign(new EventEmitter(), {
     isPersistent: () => false, clearData: vi.fn().mockResolvedValue(undefined),
     setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(),
   }));
-  local.listen({ webContents: host } as BrowserWindow, () => ({ rpc, ready: Promise.resolve() }));
-  host.emit("before-input-event", { preventDefault: vi.fn() }, {
+  local.listen(host as unknown as BrowserWindow, () => ({ rpc, ready: Promise.resolve() }));
+  host.webContents.emit("before-input-event", { preventDefault: vi.fn() }, {
     type: "keyDown", key: "N", shift: true, alt: false, meta: mac, control: !mac,
   });
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -157,4 +187,84 @@ it("keeps recording disabled after a failed close even when no window remains", 
   } finally {
     warn.mockRestore();
   }
+});
+
+it("covers the main window until it closes, and follows its size and stacking", async () => {
+  create.mockClear();
+  showMessageBox.mockClear();
+  fromPartition.mockImplementation(() => Object.assign(new EventEmitter(), {
+    isPersistent: () => false, clearData: vi.fn().mockResolvedValue(undefined),
+    setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(),
+  }));
+  const changed = vi.fn();
+  const local = installIncognito(() => false, changed);
+  const win = mainWindow();
+  const call = vi.fn().mockResolvedValue("ok");
+  const backend = () => ({ rpc: { call } as unknown as Rpc, ready: Promise.resolve() });
+  const close = handle.mock.calls.filter(([name]) => name === "incognito:close").at(-1)![1];
+  const open = () => {
+    local.request(win as unknown as BrowserWindow, backend);
+    return create.mock.calls.at(-1)! as [{ webPreferences: { session: unknown } }, EventEmitter & {
+      mainFrame: object; focused: boolean; isDestroyed(): boolean; emit(name: string, ...args: unknown[]): boolean;
+    }, { setBounds: ReturnType<typeof vi.fn> }];
+  };
+
+  const [options, wc, view] = open();
+  expect(options.webPreferences.session).not.toBe(win.webContents.session);
+  expect(win.children).toEqual([view]);
+  expect(view.setBounds).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 1400, height: 900 });
+  expect(wc.focused).toBe(true);
+  expect(local.showing()).toBe(true);
+  expect(changed).toHaveBeenCalledTimes(1);
+  win.size = [1000, 700];
+  win.emit("resize");
+  expect(view.setBounds).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 1000, height: 700 });
+  // The shortcut again, or the new thread button, returns to the open session.
+  open();
+  expect(create).toHaveBeenCalledTimes(1);
+  // A thread's browser page added later stays under it.
+  const page = {};
+  win.contentView.addChildView(page);
+  local.raise();
+  expect(win.children).toEqual([page, view]);
+
+  // Only the view's own main frame can close it.
+  await close({ sender: win.webContents, senderFrame: {} });
+  await close({ sender: wc, senderFrame: {} });
+  expect(local.showing()).toBe(true);
+  await close({ sender: wc, senderFrame: wc.mainFrame });
+  expect(local.showing()).toBe(false);
+  expect(win.children).toEqual([page]);
+  expect(wc.isDestroyed()).toBe(true);
+  expect(win.webContents.focus).toHaveBeenCalled();
+  expect(changed).toHaveBeenCalledTimes(2);
+  win.emit("resize");
+  expect(view.setBounds).toHaveBeenCalledTimes(2);
+
+  // Command-W closes Incognito alone, never the main window behind it.
+  const mac = process.platform === "darwin";
+  const [, shortcut] = open();
+  const keep = { preventDefault: vi.fn() };
+  shortcut.emit("before-input-event", keep, { type: "keyDown", key: "w", shift: true, alt: false, meta: mac, control: !mac });
+  expect(keep.preventDefault).not.toHaveBeenCalled();
+  const closing = { preventDefault: vi.fn() };
+  shortcut.emit("before-input-event", closing, { type: "keyDown", key: "w", shift: false, alt: false, meta: mac, control: !mac });
+  expect(closing.preventDefault).toHaveBeenCalled();
+  expect(shortcut.isDestroyed()).toBe(true);
+  expect(win.children).toEqual([page]);
+
+  // Closing the main window ends the session with it.
+  const [, second] = open();
+  win.emit("closed");
+  expect(second.isDestroyed()).toBe(true);
+  expect(local.showing()).toBe(false);
+
+  // A page that can't reach Nimis is dismissed instead of left stuck over the window.
+  const [, third] = open();
+  third.emit("preload-error");
+  expect(third.isDestroyed()).toBe(true);
+  expect(win.children).toEqual([page]);
+  expect(showMessageBox).toHaveBeenCalledOnce();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(local.rendererPid()).toBeUndefined();
 });

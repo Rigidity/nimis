@@ -10,10 +10,12 @@ export interface IncognitoInfo {
   assistants: { assistantId: string; name: string }[];
 }
 
-/** Exclusively for the disposable desktop window. Never part of NimisApi. */
+/** Exclusively for the disposable Incognito view in the desktop window. Never part of NimisApi. */
 export interface IncognitoApi {
   start(): Promise<IncognitoInfo | null>;
   send(text: string, images: InlineUpload[], assistantId?: string): Promise<string | null>;
+  /** Ends the session and returns to the main window. */
+  close(): Promise<void>;
 }
 
 // Dedicated desktop command. It never reads or writes #359 capture destinations.
