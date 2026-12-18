@@ -4,6 +4,7 @@ import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
+import { Store } from "./db";
 import { readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 
 const MINUTE = 60_000;
