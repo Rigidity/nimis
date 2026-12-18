@@ -78,7 +78,7 @@ export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }:
     <div className="space-y-2 text-sm" aria-live="polite">
       {draft === preview.before && <p>Already set to {draft === "on" ? "On" : "Off"}. Cancel to keep this setting.</p>}
       <p>{draft === "on"
-        ? "Edits to existing notes save as you type in Memory. Before a manual session change, Nimis asks this assistant to update its notes. This can write files and spend usage."
+        ? "Edits to existing notes save as you type in Memory. During future work, this assistant may write and commit notes without a separate request. Before a manual session change, Nimis asks this assistant to update its notes. This can write files and spend usage."
         : "Save edits manually in Memory. Nimis skips the automatic notes update before manual session changes and asks this assistant to write notes only on request."}</p>
       <p>Applies to future saves and messages. Reopen Memory to refresh an open editor. Work already running and filesystem access are unaffected.</p>
       <p>Existing notes, recall, history and visibility stay unchanged. This ordinary assistant does not become Private or Incognito.</p>

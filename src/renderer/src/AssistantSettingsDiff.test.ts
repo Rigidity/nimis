@@ -94,7 +94,8 @@ it("distinguishes automatic saving from history, visibility, recall and filesyst
     const html = renderToStaticMarkup(createElement(Dialog, {}, editor(value)));
     for (const text of ["target-home", "exact-thread", "Work", "recall", "Private or Incognito", "filesystem access",
       value === "on" ? "spend usage" : "only on request"]) expect(html).toContain(text);
-    if (value === "off") expect(html).toContain("Cancel to keep this setting");
+    if (value === "on") expect(html).toContain("write and commit notes without a separate request");
+    else expect(html).toContain("Cancel to keep this setting");
     if (value === "off") expect(html).toMatch(/disabled[^>]*>Disable automatic saving/);
   }
   clickControl(editor("off"), "Cancel proposal");
