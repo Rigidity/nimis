@@ -3,7 +3,7 @@
 // shows as an event card (see NoticeCard) with a short summary, never as a bare bubble or nothing.
 
 import { githubLink, parseGitHubRef } from "@shared/links";
-import { parseSenderNote } from "@shared/threadRefs";
+import { parseSenderNote, PEER_PREFIX } from "@shared/threadRefs";
 import type { ScheduledInput } from "@shared/types";
 import { isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parseNotice, type Notice } from "./parseNotice";
@@ -22,17 +22,15 @@ export type InputCard =
   /** A message with words of its own: `body` is them, `sender` the thread that sent it, if one did. */
   | { kind: "message"; heading: string; sender?: string; body: string };
 
-/** How Backend.steerDesktopWorker prefixes the paired desktop lead's steering (pinned in mcpQueue.test.ts). */
-export const PEER_PREFIX = "From the lead on the paired desktop (agent input): ";
-
 /** How a message that started a turn shows: null for the user's own, which stay bubbles. */
 export function describeInput(input: InputOrigin): InputCard | null {
   if (input.fromUser || input.directEdit) return null;
   const sent = parseSenderNote(input.text);
   const body = sent?.text ?? input.text;
   if (input.scheduled) {
+    // Its first line, with the rest (a briefing's whole context, say) under Details.
     const { name } = input.scheduled;
-    return { kind: "message", heading: name ? `Schedule · ${name}` : "Scheduled message", sender: sent?.senderId, body };
+    return { kind: "notice", heading: name ? `Schedule · ${name}` : "Scheduled message", rows: [excerpt(body.trim().split("\n")[0] ?? "")] };
   }
   // A thread's message ends with the note naming it, so its text can't pass for the lead's.
   if (sent) return { kind: "message", heading: "Message from another thread", sender: sent.senderId, body };

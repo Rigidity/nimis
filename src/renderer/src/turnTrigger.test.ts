@@ -2,10 +2,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { handoffInNote, handoffOutNote, prActivityMessage, reviewPushMessage } from "@shared/notices";
-import { withSenderNote } from "@shared/threadRefs";
+import { PEER_PREFIX, withSenderNote } from "@shared/threadRefs";
 import { frameWatchNote, NIMIS_NOTE } from "@shared/watchNote";
 import { NoticeCard } from "./ThreadNews";
-import { describeInput, inputSummary, PEER_PREFIX } from "./turnTrigger";
+import { describeInput, inputSummary } from "./turnTrigger";
 
 describe("what started a turn", () => {
   it("leaves the user's own messages and edits as bubbles, even when they look automated", () => {
@@ -28,16 +28,18 @@ describe("what started a turn", () => {
 
   it("shows a schedule's message with its name, and who set it up", () => {
     expect(describeInput({ text: "check my PRs", scheduled: { id: "s", name: "Morning check" } }))
-      .toEqual({ kind: "message", heading: "Schedule · Morning check", body: "check my PRs" });
+      .toEqual({ kind: "notice", heading: "Schedule · Morning check", rows: ["check my PRs"] });
     expect(describeInput({ text: withSenderNote("check my PRs", "owner"), scheduled: { id: "s", name: null } }))
-      .toEqual({ kind: "message", heading: "Scheduled message", sender: "owner", body: "check my PRs" });
+      .toEqual({ kind: "notice", heading: "Scheduled message", rows: ["check my PRs"] });
+    // A briefing's whole context stays under Details, behind its first line.
+    const briefing = "Brief me on my threads.\n\nThreads:\n" + Array.from({ length: 40 }, (_, i) => `- Thread ${i}: replied at length`).join("\n");
+    expect(describeInput({ text: briefing, scheduled: { id: "s", name: "Morning briefing" } }))
+      .toEqual({ kind: "notice", heading: "Schedule · Morning briefing", rows: ["Brief me on my threads."] });
   });
 
   it("shows messages from other threads and the paired desktop lead by sender", () => {
     expect(describeInput({ text: withSenderNote("Please review #12", "worker") }))
       .toEqual({ kind: "message", heading: "Message from another thread", sender: "worker", body: "Please review #12" });
-    // Restored from the queue after a restart, the sender note is all that's left.
-    expect(describeInput({ text: withSenderNote("Please review #12", "worker") })).toMatchObject({ sender: "worker" });
     // Even restored from the queue after a restart, with no sender recorded.
     expect(describeInput({ text: PEER_PREFIX + "stop after tests" }))
       .toEqual({ kind: "message", heading: "Message from the paired desktop lead", body: "stop after tests" });

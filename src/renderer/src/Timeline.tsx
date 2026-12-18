@@ -773,13 +773,15 @@ const ItemList = memo(function ItemList({
     const index = from + i;
     switch (item.kind) {
       case "user": {
-        const showCard = !item.attachments && !item.restored;
-        const updates = showCard && (item.watchUpdates ?? parseThreadNews(item.text));
+        // Watch reports are never returned to the queue, so a restored message is never one.
+        const updates = !item.attachments && !item.restored && (item.watchUpdates ?? parseThreadNews(item.text));
         if (updates) return <ThreadNews key={item.key} seq={item.key} updates={updates} text={item.text} />;
-        const card = showCard && describeInput(item);
+        const card = !item.attachments && describeInput(item);
+        const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue after restart</div>;
         if (card && card.kind === "notice") return (
           <NoticeCard key={item.key} seq={item.key} text={item.text} heading={card.heading} warning={card.warning}>
             <NoticeRows rows={card.rows} />
+            {restored}
           </NoticeCard>
         );
         if (card) return (
@@ -787,6 +789,7 @@ const ItemList = memo(function ItemList({
           <NoticeCard key={item.key} seq={item.key} heading={card.heading}>
             {card.sender && <div className="flex min-w-0 items-center gap-1.5 pb-1 text-muted-foreground">From <ThreadChip threadId={card.sender} className="text-xs" /></div>}
             <div className="pb-0.5 text-sm whitespace-pre-wrap text-foreground/85"><TextWithLinks text={card.body.trim()} /></div>
+            {restored}
           </NoticeCard>
         );
         // A message another thread's agent sent ends with a note naming it, shown as a link instead.

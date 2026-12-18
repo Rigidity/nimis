@@ -623,8 +623,14 @@ describe("turns that begin with no message of their own", () => {
       end({ answers: ["u2"] }),
       ...ownTurn,
     ];
-    for (const events of [covered, closed, reset, setup]) {
-      expect(cards(events).map(card => card.kind === "event" && card.heading)).toEqual(["Background task ended"]);
+    const handedOff: ThreadEvent[] = [
+      { kind: "user", text: "never answered", uuid: "u1" },
+      end({ answers: [] }),
+      { kind: "handoff", percent: 75 },
+      ...ownTurn,
+    ];
+    for (const events of [covered, closed, reset, setup, handedOff]) {
+      expect(cards(events).map(card => card.kind === "event" && card.heading).at(-1)).toBe("Background task ended");
     }
   });
 

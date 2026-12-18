@@ -156,12 +156,12 @@ export type Timeline = {
   byTask: Map<string, Subagent>;
 };
 
-type Between = { ended: { name: string; status?: TaskEvent["status"] }[]; left: InputOrigin[] };
+type Between = { ended: { name: string; status?: TaskEvent["status"] }[] };
 
 const ENDED_LABEL: Record<string, string> = { completed: "Finished", failed: "Failed", stopped: "Stopped" };
 
 /** The card for a turn that began with no message of its own before it (see Item "event"). */
-function continued(key: string, { ended, left }: Between): Item {
+function continued(key: string, { ended }: Between, left: InputOrigin[]): Item {
   const tasks = ended.map(task => `${ENDED_LABEL[task.status ?? ""] ?? "Ended"} · ${task.name}`);
   const heading = left.length
     ? left.length === 1 ? "Continued with an earlier message" : `Continued with ${left.length} earlier messages`
@@ -234,7 +234,9 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
 
   /** Since the thread's last turn ended, while nothing has started another: what might start one. */
   let between: Between | null = null;
-  /** Messages sent to the session that no turn has answered yet, oldest first. */
+  /** Messages sent to the session that no turn has answered yet, oldest first. Only names what a
+   * self-started turn may be picking up, so it's more lenient than recovery's unansweredMessages: a
+   * turn end that lists no answers settles everything, and a new session or handoff drops the rest. */
   const awaiting: { uuid: string; input: InputOrigin }[] = [];
   const settle = (uuids: string[]) => {
     const done = new Set(uuids);
@@ -289,6 +291,8 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         items.push({ kind: "new-session", key, provider: event.provider, model: event.model });
         break;
       case "handoff":
+        // The fresh session gets only notes and recent messages, so it answers none of these.
+        awaiting.length = 0;
         items.push({ kind: "event", key, heading: "Handed off to a fresh session", rows: [`Context passed ${event.percent}% of the window. The conversation carries on from notes and recent messages.`] });
         break;
       case "usage":
@@ -341,7 +345,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         // A sub-agent's traffic goes to its own chat, so it doesn't interleave with the thread's.
         const parent = event.agent ?? null;
         if (!parent && between && event.blocks.length) {
-          items.push(continued(key, between));
+          items.push(continued(key, between, awaiting.map(m => m.input)));
           between = null;
         }
         const agent = parent ? agentFor(parent, seq, at) : null;
@@ -488,7 +492,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         shares = {};
         // Messages the provider says this turn didn't answer are left for the next.
         settle(event.answers ?? awaiting.map(m => m.uuid));
-        between = { ended: [], left: awaiting.map(m => m.input) };
+        between = { ended: [] };
         break;
       }
       case "user-answer":

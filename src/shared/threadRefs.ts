@@ -5,6 +5,9 @@
 const SENDER_NOTE = /\n\n\(Sent by another [Nn]imis thread, id ([^\s)]+)\.\)$/;
 
 /** The message as another thread's agent sent it: its text, then a note naming the sender's id. */
+/** How Backend.steerDesktopWorker prefixes the paired desktop lead's steering (pinned in mcpQueue.test.ts). */
+export const PEER_PREFIX = "From the lead on the paired desktop (agent input): ";
+
 export function withSenderNote(text: string, senderId: string): string {
   return `${text}\n\n(Sent by another Nimis thread, id ${senderId}.)`;
 }
