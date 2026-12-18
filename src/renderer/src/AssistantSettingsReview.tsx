@@ -1,15 +1,16 @@
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
-import { providerLabel } from "@shared/providers";
-import { permissionModeLabel } from "@shared/types";
+import { OptionSelect } from "./OptionSelect";
+import { providerLabel, providerOfModel, type ProviderId } from "@shared/providers";
+import { BYPASS_ASKS, effortLabel, permissionModeLabel, permissionWithin, type PermissionMode } from "@shared/types";
 import { Input } from "@/components/ui/input";
 import { AssistantSettingsDiff } from "./AssistantSettingsDiff";
 import { useEffect, useState } from "react";
-import { MAX_INSTRUCTIONS, MAX_PREFERENCE_LENGTH, type AssistantCreationPreview, type AssistantSettingsPreview } from "@shared/assistantPreferences";
+import { MAX_INSTRUCTIONS, MAX_PREFERENCE_LENGTH, type AssistantCreationPreview, type AssistantProfilePreview, type AssistantSettingsPreview } from "@shared/assistantPreferences";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { viaHttp } from "./httpBridge";
-import { showError } from "./errors";
+import { errorText, showError } from "./errors";
 
 export function AssistantSettingsReview({ id }: { id: string }) {
   const [local, setLocal] = useState(!viaHttp());
@@ -31,7 +32,12 @@ export function AssistantSettingsReview({ id }: { id: string }) {
     try {
       await window.nimis.approveAssistantSettings(id, text, creationName);
     } catch (err) {
-      showError(err);
+      if (preview?.action === "profile" && preview.field === "permissionMode") {
+        // The provider can apply a stricter mode before rejecting the request.
+        setPreview(undefined);
+        setDraft(undefined);
+        showError(new Error(errorText(err) + " Check the current permissions. Cancel this proposal and request a new one to try again."));
+      } else showError(err);
       setBusy(false);
     }
   };
@@ -44,6 +50,8 @@ export function AssistantSettingsReview({ id }: { id: string }) {
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           {preview.action === "create"
             ? <CreationEditor name={name ?? preview.name} draft={draft ?? preview.draft} {...{ preview, setName, setDraft, busy, save, cancel }} />
+            : preview.action === "profile"
+            ? <ProfileEditor draft={draft ?? preview.draft} {...{ preview, setDraft, busy, save, cancel }} />
             : <SettingsEditor draft={draft ?? preview.draft} {...{ preview, setDraft, busy, save, cancel }} />}
         </DialogContent>
       </Dialog>}
@@ -52,7 +60,7 @@ export function AssistantSettingsReview({ id }: { id: string }) {
 }
 
 export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }: {
-  preview: Exclude<AssistantSettingsPreview, AssistantCreationPreview>;
+  preview: Exclude<AssistantSettingsPreview, AssistantCreationPreview | AssistantProfilePreview>;
   draft: string;
   setDraft: (draft: string) => void;
   busy: boolean;
@@ -86,6 +94,105 @@ export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }:
         <Button variant="outline" disabled={busy} onClick={cancel}>Cancel proposal</Button>
         <Button variant={deleting ? "destructive" : "default"} disabled={busy || (!deleting && (text === preview.before || (!instructions && !text)))}
           onClick={() => save(text)}>{deleting ? "Approve deletion" : "Approve and save"}</Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+const profileLabels = { name: "Name", model: "Provider and model", effort: "Reasoning effort", permissionMode: "Permission mode" };
+
+function accessDescription(provider: ProviderId, mode: PermissionMode, bypass: AssistantProfilePreview["bypassAsks"]) {
+  if (provider === "codex") {
+    switch (mode) {
+      case "plan": return "Read-only sandbox with network access. Codex can ask to go beyond it.";
+      case "default": return "Workspace writes and network access. Codex asks before commands outside known safe reads.";
+      case "acceptEdits": return "Workspace edits and network access. Codex can apply local edits without asking.";
+      case "auto": return "Workspace writes and network access without asking. Codex asks before escalation.";
+      case "bypassPermissions": return "Full system and network access without approval prompts.";
+    }
+  }
+  switch (mode) {
+    case "plan": return "Claude can explore in read-only mode.";
+    case "default": return "Claude asks before tools that need approval.";
+    case "acceptEdits": return "Claude can apply edits without asking.";
+    case "auto": return "Claude uses its classifier to decide which actions need approval.";
+    case "bypassPermissions": return "Claude skips normal permission prompts. Remaining safety checks follow Settings · " +
+      BYPASS_ASKS.find(option => option.value === bypass)?.label + "." +
+      (bypass === "approve" ? " Nimis still denies requests to remove the home folder, filesystem root or another top-level path." : "");
+  }
+}
+
+export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: {
+  preview: AssistantProfilePreview;
+  draft: string;
+  setDraft: (draft: string) => void;
+  busy: boolean;
+  save: (text: string) => void;
+  cancel: () => void;
+}) {
+  const { name, field, provider, permissionMode, model, effort, activeSettings } = preview;
+  const value = draft.trim();
+  const nextProvider = field === "model" ? providerOfModel(value) : provider;
+  const nextMode = field === "permissionMode" ? value as PermissionMode : permissionMode;
+  const switching = provider !== nextProvider;
+  const widening = !permissionWithin(nextMode, permissionMode);
+  const blocked = switching && preview.busy ? "Switching providers requires an idle assistant with no queued messages or background work."
+    : widening && provider === "codex" && preview.activeTurn ? "Codex permissions cannot increase during a turn." : null;
+  const label = profileLabels[field];
+  const before = field === "model" ? providerLabel(provider) + " · " + (model ?? "Default")
+    : field === "permissionMode" ? permissionModeLabel(permissionMode, provider) : field === "effort" ? effortLabel(effort) : name;
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle className="break-words">{label} · {name}</DialogTitle>
+        <DialogDescription className="break-all">Home {preview.home}<br />Primary thread {preview.primaryId}</DialogDescription>
+      </DialogHeader>
+      <div className="space-y-2 text-sm">
+        <p className="break-words">Selected · {before}</p>
+        <label className="block font-semibold" htmlFor="profile-value">Proposed {label.toLowerCase()}</label>
+        {field === "name"
+          ? <Input id="profile-value" disabled={busy} maxLength={100} value={draft} onChange={e => setDraft(e.target.value)} />
+          : <OptionSelect id="profile-value" label={label} options={preview.options} value={draft} disabled={busy} onChange={setDraft} />}
+      </div>
+      <div className="space-y-2 text-sm" aria-live="polite">
+        {field === "name" ? <p>The assistant’s display name changes immediately. Its folder and session stay the same.</p> :
+          <>
+            <p className="break-all">Proposed selection · {providerLabel(nextProvider)} · {field === "model" ? value : model ?? "Default"} · {field === "effort" ? value : effort} effort · {permissionModeLabel(nextMode, nextProvider)}</p>
+            {preview.activeTurn && provider === "codex" &&
+              <p className="break-words">{activeSettings ? "Running Codex turn · " + (activeSettings.model ?? "Default") + " · " +
+                effortLabel(activeSettings.effort) + " effort · " + permissionModeLabel(activeSettings.permissionMode, provider) + ". "
+                : "The running Codex turn may use different settings. "}
+                Its existing sandbox permissions stay in effect until the turn finishes or is stopped.</p>}
+            {switching ? <>
+              <p>A new session with {providerLabel(nextProvider)} can use this home’s instructions, preferences, notes and tools.
+                History stays in Nimis. Watches and the checklist carry over.</p>
+              <p>{!preview.hasSession ? "Your next message starts the session." : preview.automaticSaving
+                ? "The current provider gets a turn to update notes first. If that succeeds, the new provider starts a fresh session. Both may incur charges."
+                : "The new session starts immediately without a note update and may incur charges."}</p>
+              {preview.hasSession && <p>After a successful switch, the new provider receives messages queued during the switch and can automatically resume unfinished work. If the switch is called off, queued messages may go to the current provider.</p>}
+            </> : field === "permissionMode" ? <p>{provider === "codex"
+              ? "Codex uses the new sandbox on its next turn. Standard MCP approval rules and delegation limits change when saved."
+              : "Applies to the current Claude session and future turns once confirmed."}</p>
+              : <p>Used on the next turn. The current turn may also change if the provider supports it. Model and effort can affect cost.</p>}
+            {(switching || field === "permissionMode") && <>
+              <p className="font-medium">{widening && "Increases permissions. "}{accessDescription(nextProvider, nextMode, preview.bypassAsks)}</p>
+              {nextProvider === "codex" && (nextMode === "auto" || nextMode === "bypassPermissions") &&
+                <p>Codex skips routine MCP tool prompts, including for actions outside the workspace. Required user decisions still apply.</p>}
+              <p>Provider tools keep their own access. Linked MCP tools remain available on request in every mode, including Plan, without a separate Nimis prompt.</p>
+            </>}
+          </>}
+        <p>Linked accounts, browser profile and privacy stay unchanged.</p>
+        {(field === "model" || field === "effort") &&
+          <p>Scheduled worker roles owned by this assistant inherit its model and effort, which can change unattended costs. A change during worker setup can pause the schedule.</p>}
+        {(switching || field === "permissionMode") &&
+          <p>Schedules tied to the previous provider or permissions can pause at their next check. You may need to recreate them.</p>}
+        {blocked && <p className="font-medium text-destructive">{blocked} Cancel this proposal. Once the assistant is idle, request a new proposal from another thread or use the assistant’s settings.</p>}
+      </div>
+      <DialogFooter>
+        <Button variant="outline" disabled={busy} onClick={cancel}>Cancel proposal</Button>
+        <Button disabled={busy || !!blocked || !value || value === preview[field]} onClick={() => save(value)}>
+          {switching ? "Approve provider switch" : widening ? "Approve increased permissions" : "Approve and save"}
+        </Button>
       </DialogFooter>
     </>
   );

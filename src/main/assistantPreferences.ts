@@ -15,13 +15,20 @@ const changeSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("delete"), index }),
 ]);
 
+export const profileValue = z.string().trim().min(1).max(100).regex(/^[^\r\n]+$/);
+
 const settingsChange = z.discriminatedUnion("action", [
   ...changeSchema.options,
   z.strictObject({
     action: z.literal("create"),
-    name: z.string().trim().min(1).max(100).regex(/^[^\r\n]+$/),
+    name: profileValue,
     preset: z.enum(["blank", "coding"]),
     instructions: z.string().max(MAX_INSTRUCTIONS).optional().describe("Extra instructions appended to the preset."),
+  }),
+  z.strictObject({
+    action: z.literal("profile"),
+    field: z.enum(["name", "model", "effort", "permissionMode"]),
+    value: profileValue.describe("Name, enabled model ID (selects its provider), effort (low, medium, high, xhigh, max) or permission mode (plan, default, acceptEdits, auto, bypassPermissions)."),
   }),
   z.strictObject({ action: z.literal("instructions"), text: z.string().max(MAX_INSTRUCTIONS) }),
 ]);

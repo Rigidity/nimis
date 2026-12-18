@@ -1675,7 +1675,7 @@ export class Store {
       if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions);
       const result = this.insertThread(thread);
       this.db.exec("COMMIT");
-      if (this.proposalScope?.creation && isOrdinary(thread)) this.proposalScope = undefined;
+      if (this.proposalScope?.kind === "create" && isOrdinary(thread)) this.proposalScope = undefined;
       return result;
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -1689,10 +1689,10 @@ export class Store {
 
   // Proposals live only in this process. Invalidate captured versions even on a
   // round trip to the same settings or a fresh session with the same model.
-  private proposalScope?: { ids: Set<string>; creation: boolean };
+  private proposalScope?: { ids: Set<string>; kind: "edit" | "create" | "profile" };
 
-  captureProposalScope(ids: string[], creation = false) {
-    const scope = this.proposalScope = { ids: new Set(ids), creation };
+  captureProposalScope(ids: string[], kind: "edit" | "create" | "profile" = "edit") {
+    const scope = this.proposalScope = { ids: new Set(ids), kind };
     return () => this.proposalScope === scope;
   }
 
@@ -1889,7 +1889,7 @@ export class Store {
   /** Returns the updated thread, or undefined if it no longer exists. */
   updateThread(id: string, patch: Partial<Thread>): Thread | undefined {
     if (("title" in patch && this.proposalScope?.ids.has(id) && this.getThread(id)?.assistant)
-        || "permissionMode" in patch || "sessionId" in patch || "provider" in patch || "model" in patch || "settledAt" in patch) {
+        || "permissionMode" in patch || "sessionId" in patch || "provider" in patch || "model" in patch || (this.proposalScope?.kind === "profile" && "effort" in patch) || "settledAt" in patch) {
       this.invalidateProposals(id);
     }
     if ("privacy" in patch) throw new Error("Thread privacy is immutable.");
@@ -2836,7 +2836,9 @@ export class Store {
   }
 
   setSetting(key: string, value: unknown): void {
-    if (this.proposalScope?.creation && ["defaultModel", "defaultEffort", "defaultPermissionMode", "providers", "worktreesDir", "assistantUpdates", "assistantPreferences", "assistantDisabled"].includes(key)
+    const kind = this.proposalScope?.kind;
+    if (((kind === "profile" && (key === "providers" || key === "bypassAsks"))
+        || (kind === "create" && ["defaultModel", "defaultEffort", "defaultPermissionMode", "providers", "worktreesDir", "assistantUpdates", "assistantPreferences", "assistantDisabled"].includes(key)))
         && JSON.stringify(this.getValue(key)) !== JSON.stringify(value)) {
       this.proposalScope = undefined;
     }
