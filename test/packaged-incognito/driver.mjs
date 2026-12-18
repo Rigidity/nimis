@@ -63,18 +63,17 @@ async function checkDisclosure(win, id, field, stops) {
   await until(() => evaluate(`document.activeElement === ${region}`), "Shift+Tab to disclosure");
   if (await evaluate(`${region}.scrollHeight > ${region}.clientHeight + 1`)) {
     await evaluate(`${region}.scrollTop = 0`);
-    // Chromium animates scroll commands. Wait for the region's scrollend
-    // before sending the reverse key, even when within a pixel of the edge.
-    for (const key of ["End", "Home"]) {
-      await evaluate(`(() => {
-        const region = ${region};
-        region.removeAttribute("data-scrolled");
-        region.addEventListener("scrollend", () => region.setAttribute("data-scrolled", ""), { once: true });
-      })()`);
-      press(key);
-      const edge = key === "End" ? "r.scrollHeight - r.clientHeight" : "0";
-      await until(() => evaluate(`(r => r.hasAttribute("data-scrolled") && Math.abs(r.scrollTop - (${edge})) <= 1)(${region})`),
-        key + " of disclosure " + field);
+    // Page through the whole notice in both directions. Allow Chromium
+    // to animate each page before checking the focused scroll container.
+    for (const key of ["PageDown", "PageUp"]) {
+      const edge = key === "PageDown" ? "r.scrollHeight - r.clientHeight" : "0";
+      for (let page = 0; page < 10; page++) {
+        press(key);
+        await delay(400);
+        assert(await evaluate(`document.activeElement === ${region}`), "Lost focus on " + field);
+        if (await evaluate(`(r => Math.abs(r.scrollTop - (${edge})) <= 1)(${region})`)) break;
+        if (page === 9) assert.fail(key + " did not reach disclosure edge for " + field);
+      }
     }
     console.log("Disclosure keyboard scrolling verified", field);
   }
