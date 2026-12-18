@@ -234,14 +234,14 @@ export class Scheduler {
   /** Only the allocator may replace this placeholder. If interrupted before
    * binding, later checks reject the unexpected directory instead of adopting it. */
   bindWorktree(threadId: string, path: string) {
-    let bound = false;
-    for (const s of this.store.listSchedules()) {
-      if (!s.creatorId || s.threadId !== threadId || !s.route?.accessRevision?.endsWith(ALLOCATING)) continue;
-      const accessRevision = s.route.accessRevision.slice(0, -ALLOCATING.length) + "|" + directoryKey(path);
+    let key: string | undefined;
+    for (const s of this.store.delegatedChecksFor(threadId)) {
+      if (!s.route?.accessRevision?.endsWith(ALLOCATING)) continue;
+      key ??= directoryKey(path);
+      const accessRevision = s.route.accessRevision.slice(0, -ALLOCATING.length) + "|" + key;
       this.store.saveSchedule({ ...s, route: { ...s.route, accessRevision }, updatedAt: Math.max(this.host.now(), s.updatedAt + 1) });
-      bound = true;
     }
-    if (bound) this.changed();
+    if (key) this.changed();
   }
 
   hasActiveDelegation(threadId: string): boolean {
@@ -453,6 +453,7 @@ export class Scheduler {
     const nextRunAt = paused ? null : this.nextFrom(current, now);
     const missed = !current.route && !paused && current.when.kind !== "idle" && nextRun(current.when, current.updatedAt);
     const schedule: Schedule = { ...current, paused, nextRunAt,
+      ...(!paused && current.route && { lastError: null }),
       ...(!current.skippedAt && missed && missed <= now ? { skippedAt: missed } : {}),
       updatedAt: Math.max(now, current.updatedAt + 1) };
     this.store.saveSchedule(schedule);

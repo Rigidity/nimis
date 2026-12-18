@@ -2695,6 +2695,12 @@ export class Store {
       .map((r) => toSchedule(r as Row));
   }
 
+  delegatedChecksFor(threadId: string): Schedule[] {
+    return this.db.prepare(`SELECT s.*, d.owner AS creator FROM schedules s
+      JOIN schedule_delegations d ON d.schedule_id = s.id
+      WHERE s.thread_id = ? AND s.delegated_check_at IS NOT NULL`).all(threadId).map(row => toSchedule(row as Row));
+  }
+
   getSchedule(id: string): Schedule | undefined {
     const r = this.db.prepare("SELECT schedules.*, d.owner AS creator FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id WHERE schedules.id = ?").get(id);
     return r ? toSchedule(r as Row) : undefined;

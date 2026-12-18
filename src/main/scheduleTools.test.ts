@@ -336,6 +336,7 @@ it("waits for the watched thread, rechecks its mode and delivers once to the exa
   expect(paused).toMatchObject({ paused: true, lastThreadId: null });
   t.store.updateThread(threadId, { permissionMode: "default" });
   const resumed = await t.call("set_schedule_paused", { ...revision(paused), paused: false });
+  expect(t.backend.scheduleTools.listFor(t.owner, t.projectId)).toMatchObject([{ paused: false, failed: false }]);
   await t.due(resumed.nextRunAt);
   await t.due(resumed.nextRunAt + 60_000);
   expect(t.store.getSchedule(s.id)).toMatchObject({ lastThreadId: threadId, nextRunAt: null, lastError: null });
@@ -422,7 +423,7 @@ it.each(["missing", "replaced", "during setup"])("keeps worker dispatch bound to
   t.backend.shutdown();
 });
 
-it.each(["creating", "allocated"])("pins a watched worktree across restart (%s)", async stage => {
+it.each(["creating", "allocated", "unchanged"])("pins a watched worktree across restart (%s)", async stage => {
   const t = await followUpFixture();
   const { backend, projectId, primary } = t;
   const watched = await backend.createThread({ projectId, prompt: "first", workspace: "worktree", permissionMode: "default" });
@@ -435,15 +436,33 @@ it.each(["creating", "allocated"])("pins a watched worktree across restart (%s)"
   await ready();
   const cwd = backend.getThread(watched.id)!.worktreePath!;
   expect(cwd).toBeTruthy();
-  const current = t.store.getSchedule(saved.id)!;
-  const edited = await t.call("update_schedule", { ...revision(current), input });
   backend.shutdown();
-  renameSync(cwd, cwd + "-moved");
-  mkdirSync(cwd);
-  const restarted = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => edited.nextRunAt } });
+  if (stage !== "unchanged") {
+    renameSync(cwd, cwd + "-moved");
+    mkdirSync(cwd);
+  }
+  const restarted = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => saved.nextRunAt } });
+  if (stage === "unchanged") {
+    expect(restarted.store.getSchedule(saved.id)).toMatchObject({ lastThreadId: watched.id, nextRunAt: null, lastError: null });
+    expect(restarted.backend.getEvents(watched.id).filter(({ event }) => event.kind === "user" && event.text.includes("Deliver once"))).toHaveLength(1);
+    restarted.backend.shutdown();
+    return;
+  }
   expect(restarted.store.getSchedule(saved.id)).toMatchObject({ paused: true, lastThreadId: null, nextRunAt: null });
   expect(restarted.backend.getQueue(watched.id).items).toEqual([]);
   expect(JSON.stringify(restarted.backend.getEvents(watched.id))).not.toContain("Deliver once");
   expect(() => restarted.backend.setSchedulePaused(saved.id, false)).toThrow(/changed/);
   restarted.backend.shutdown();
+});
+
+it("resumes a recurring role at its next check without offering a missed manual run", async () => {
+  const t = await followUpFixture();
+  const s = await t.schedule();
+  const paused = await t.call("set_schedule_paused", { ...revision(s), paused: true });
+  await t.due(s.nextRunAt + 1000);
+  const resumed = await t.call("set_schedule_paused", { ...revision(paused), paused: false });
+  expect(resumed.nextRunAt).toBeGreaterThan(s.nextRunAt + 1000);
+  expect(resumed).not.toHaveProperty("skippedAt");
+  expect(t.store.getSchedule(s.id)?.lastThreadId).toBeNull();
+  t.backend.shutdown();
 });

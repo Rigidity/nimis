@@ -1494,7 +1494,7 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 
 ### set_schedule_paused
 
-Pause or resume a managed schedule. Resume can spend usage and reports the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.
+Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 

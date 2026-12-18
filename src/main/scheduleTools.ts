@@ -106,7 +106,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     set_schedule_paused: def({
-      description: "Pause or resume a managed schedule. Resume can spend usage and reports the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.",
+      description: "Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.",
       shape: { ...revision, paused: z.boolean() },
       destructive: true,
       run: ({ backend, self }, args) => {
