@@ -1,3 +1,4 @@
+import { FollowUpEditor } from "./FollowUpEditor";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { OptionSelect } from "./OptionSelect";
 import { providerLabel, providerOfModel, type ProviderId } from "@shared/providers";
@@ -48,7 +49,9 @@ export function AssistantSettingsReview({ id }: { id: string }) {
       <Button size="sm" onClick={() => review().catch(showError)}>Review and edit</Button>
       {preview && <Dialog open onOpenChange={open => { if (!open && !busy) setPreview(undefined); }}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
-          {preview.action === "create"
+          {preview.action === "followUp"
+            ? <FollowUpEditor {...{ preview, busy, save, cancel }} />
+            : preview.action === "create"
             ? <CreationEditor name={name ?? preview.name} draft={draft ?? preview.draft} {...{ preview, setName, setDraft, busy, save, cancel }} />
             : preview.action === "profile"
             ? <ProfileEditor draft={draft ?? preview.draft} {...{ preview, setDraft, busy, save, cancel }} />
@@ -60,7 +63,7 @@ export function AssistantSettingsReview({ id }: { id: string }) {
 }
 
 export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }: {
-  preview: Exclude<AssistantSettingsPreview, AssistantCreationPreview | AssistantProfilePreview>;
+  preview: Extract<AssistantSettingsPreview, { before: string }>;
   draft: string;
   setDraft: (draft: string) => void;
   busy: boolean;

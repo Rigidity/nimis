@@ -1,3 +1,4 @@
+import { followUpEdit, type FollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
@@ -151,7 +152,7 @@ import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNt
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, profileValue, readPreferences, type SettingsChange } from "./assistantPreferences";
-import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantProfileChange, type AssistantProfilePreview, type AssistantSettingsPreview, type PreferenceChange } from "@shared/assistantPreferences";
+import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantProfileChange, type AssistantProfilePreview, type AssistantSettingsPreview, type FollowUpPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
@@ -2481,14 +2482,64 @@ export class Backend {
     let proposal: AssistantProposal;
     if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
     else if (change.action !== "create" && typeof primaryId === "string") {
-      proposal = change.action === "automaticSaving" ? this.savingProposal(self, primaryId, change.enabled)
-        : change.action === "profile" ? this.profileProposal(self, primaryId, change) : this.editProposal(self, primaryId, change);
+      if (change.action === "automaticSaving") proposal = this.savingProposal(self, primaryId, change.enabled);
+      else if (change.action === "followUp") proposal = this.followUpProposal(self, primaryId, change);
+      else if (change.action === "profile") proposal = this.profileProposal(self, primaryId, change);
+      else proposal = this.editProposal(self, primaryId, change);
     } else throw new Error("Assistant settings unavailable.");
     const decision = await this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
       "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, proposal);
     if (!decision.allow) throw new Error("Assistant settings not approved.");
     if (proposal.profile) return "User approved a profile change. Their edits may differ.";
     return "User saved assistant settings. Their edits may differ from the proposal.";
+  }
+
+  private followUpProposal(self: string, primaryId: string, change: FollowUp): AssistantProposal {
+    const { projectId, threadId, delivery, roleId, condition, briefing, workspace, name, prompt, when } = change;
+    const unavailable = "Assistant follow-up unavailable. Check the owner, project, destination and timing.";
+    const resolve = () => {
+      const { home, target: owner } = this.settingsTarget(self, primaryId);
+      const project = projectId === NO_PROJECT ? generalTasks : this.store.getProject(projectId);
+      const target = threadId === null ? undefined : this.store.getThread(threadId);
+      if (!project || project.assistant || (threadId !== null && (!target || target.assistant || !this.availableForSettings(target)))) {
+        throw new Error(unavailable);
+      }
+      const browser = this.getAssistantBrowserProfile(home, primaryId);
+      const role = roleId ? this.workerRoles(primaryId, projectId).find(r => r.id === roleId) : undefined;
+      const input = {
+        name, prompt, when, projectId, threadId, briefing, workspace: projectId === NO_PROJECT ? "local" as const : workspace,
+        permissionMode: owner.permissionMode, effort: owner.effort, model: owner.model ?? PROVIDERS[owner.provider].defaultModel,
+        route: { assistantId: home, primaryId, provider: owner.provider, delivery, condition, roleId, targetMode: target?.permissionMode ?? null },
+      };
+      this.scheduler.validateFollowUp(input);
+      const preview: FollowUpPreview = {
+        action: "followUp", home, primaryId, name: owner.title, project: project.name, path: project.path,
+        setup: !!project.setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, input,
+        watched: target && { title: target.title, model: target.model, provider: target.provider, effort: target.effort, permissionMode: target.permissionMode },
+        role: role && { id: role.id, name: role.name, text: role.text, updatedAt: role.updatedAt },
+      };
+      return { preview, revision: browser.revision, setupScript: project.setupScript };
+    };
+    let initial: ReturnType<typeof resolve>;
+    try { initial = resolve(); } catch { throw new Error(unavailable); }
+    const current = this.store.captureProposalScope([self, initial.preview.home, primaryId, ...(threadId ? [threadId] : [])], "profile");
+    const review = () => {
+      try {
+        if (current() && isDeepStrictEqual(initial, resolve())) return initial.preview;
+      } catch { /* Never expose a hidden or replaced destination. */ }
+      throw new Error("Follow-up settings changed. Cancel and request a new proposal.");
+    };
+    const apply = (text: string) => {
+      const { input } = review();
+      let fields: unknown;
+      try { fields = JSON.parse(text); } catch { throw new Error("Invalid schedule edit."); }
+      const edit = followUpEdit.safeParse(fields);
+      if (!edit.success || edit.data.when.kind !== when.kind) throw new Error("Invalid schedule edit.");
+      // Only prompt, name and timing are editable. User-owned routes never
+      // become managed schedules or confer control on the proposing thread.
+      this.createSchedule({ ...input, ...edit.data });
+    };
+    return { review, apply, reviewed: false };
   }
 
   private creationProposal(self: string, change: AssistantCreation): AssistantProposal {

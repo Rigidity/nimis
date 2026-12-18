@@ -17,6 +17,25 @@ const input = z.strictObject({
   permissionMode: z.enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]).describe("Capped by the creator’s mode. Also caps the target’s mode. " + PROVIDER_PERMISSION_HELP),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
 });
+// Only the local review can turn this draft into an assistant-owned schedule.
+// Keep the regular schedule commands and their delegation checks separate.
+export const followUpEdit = z.strictObject({
+  name: input.shape.name,
+  prompt: input.shape.prompt,
+  when: z.discriminatedUnion("kind", [...when.options, z.strictObject({ kind: z.literal("idle") })]),
+});
+export const followUp = followUpEdit.extend({
+  action: z.literal("followUp"),
+  projectId: input.shape.projectId,
+  threadId: z.string().min(1).nullable().describe("Active ordinary thread to watch, or null. Required for idle, attention and thread delivery."),
+  condition: z.enum(["ready", "attention"]),
+  delivery: z.enum(["assistant", "thread", "worker"]),
+  roleId: z.string().min(1).optional().describe("Shared role ID for worker delivery only."),
+  workspace: input.shape.workspace,
+  briefing: z.boolean().optional().describe("Include project changes. Requires a repository and no watched thread."),
+});
+export type FollowUp = z.infer<typeof followUp>;
+
 // Sessions with cached definitions may still send the retired confirm flag. The
 // non-strict parse drops it, and the request itself is the decision.
 const revision = {

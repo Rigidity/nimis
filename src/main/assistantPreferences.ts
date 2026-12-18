@@ -1,3 +1,4 @@
+import { followUp } from "./scheduleTools";
 import { z } from "zod";
 import { MAX_INSTRUCTIONS, MAX_PREFERENCES, MAX_PREFERENCE_LENGTH, type AssistantPreferences, type PreferenceChange } from "@shared/assistantPreferences";
 import { NIMIS_NOTE } from "@shared/watchNote";
@@ -32,6 +33,7 @@ const settingsChange = z.discriminatedUnion("action", [
     value: profileValue.describe("Embedded browser profile (home, alternate, off), name, enabled model ID (selects its provider), effort (low, medium, high, xhigh, max) or permission mode (plan, default, acceptEdits, auto, bypassPermissions)."),
   }),
   z.strictObject({ action: z.literal("instructions"), text: z.string().max(MAX_INSTRUCTIONS) }),
+  followUp,
 ]);
 
 export type SettingsChange = z.infer<typeof settingsChange>;

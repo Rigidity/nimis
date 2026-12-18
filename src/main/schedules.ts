@@ -283,6 +283,12 @@ export class Scheduler {
     return { ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(), briefing };
   }
 
+  validateFollowUp(input: ScheduleInput) {
+    if (!input.route) throw new Error("Choose an assistant.");
+    this.check(input);
+    this.preview(input.when);
+  }
+
   /** When a schedule runs next from now; throws if it never will. */
   private nextFrom(input: Pick<ScheduleInput, "when">, now: number): number {
     const next = nextRunOrError(input.when, now);

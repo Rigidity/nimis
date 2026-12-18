@@ -2079,6 +2079,110 @@ for (const dispatch of ["direct", "server"])
     });
   }
 
+for (const path of ["server", "direct"] as const) {
+  it.each(["ordinary", "assistant"] as const)(`${path} reviews assistant follow-ups locally for %s without granting schedule control`, async role => {
+    let now = Date.now();
+    const t = await fixture(() => now);
+    const { backend, project, store } = t;
+    const self = t[role];
+    const owner = await backend.createAssistant({ permissionMode: "default", profile: { name: "Owner", instructions: "" } });
+    const worker = backend.createTemplate({ kind: "role", projectId: project.id, name: "Summary", text: "Summarize changes.",
+      workspace: null, permissionMode: null, effort: null, model: null });
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const change = { action: "followUp", projectId: project.id, name: "Proposal", prompt: "Original",
+      when: { kind: "cron", cron: "@daily" }, workspace: "local", delivery: "assistant", threadId: null, condition: "ready" };
+    const propose = (extra = {}, primaryId: string | null = owner.id) => {
+      const args = { primaryId, change: { ...change, ...extra } };
+      return path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    };
+    for (const extra of [{ route: {} }, { grants: [] }, { permissionMode: "bypassPermissions" }, { when: { kind: "cron", cron: "?" } },
+      { projectId: owner.projectId }, { threadId: t.assistant }, { condition: "attention" }, { delivery: "thread" },
+      { delivery: "worker" }, { roleId: worker.id }, { delivery: "worker", roleId: "missing" }]) {
+      expect((await propose(extra)).isError).toBe(true);
+    }
+    expect((await propose({}, null)).isError).toBe(true);
+    expect(backend.pendingApprovals()).toEqual([]);
+    const edited = { prompt: "Local edit", name: "Hourly", when: { kind: "cron", cron: "@hourly" } };
+    const save = (id: string, extra = {}) => backend.approveAssistantSettings(id, JSON.stringify({ ...edited, ...extra }));
+    const watcher = await t.start(project.id);
+    if (role === "ordinary") backend.watchThread(watcher, self, ["needs-input"]);
+    const cancelled = propose({ threadId: watcher, when: { kind: "idle" }, delivery: "thread", condition: "attention" });
+    const [card] = backend.pendingApprovals();
+    expect(card.input).toEqual({});
+    expect(() => save(card.id)).toThrow(/pending/);
+    expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
+    expect(() => backend.answerForThread(watcher, self, card.id, { allow: true })).toThrow(/Only the user|private/);
+    expect(backend.reviewAssistantSettings(card.id)).toMatchObject({ watched: { title: store.getThread(watcher)?.title },
+      input: { threadId: watcher, route: { delivery: "thread", condition: "attention" } } });
+    expect(() => save(card.id)).toThrow(/Invalid/);
+    backend.cancelAssistantSettings(card.id);
+    expect((await cancelled).isError).toBe(true);
+    expect(backend.listSchedules()).toEqual([]);
+    const pending = propose();
+    const [request] = backend.pendingApprovals();
+    expect(backend.reviewAssistantSettings(request.id)).toMatchObject({ home: owner.projectId, primaryId: owner.id,
+      project: project.name, browser: "home", input: { prompt: "Original", permissionMode: owner.permissionMode } });
+    expect(() => save(request.id, { roleId: worker.id })).toThrow(/Invalid/);
+    expect(() => save(request.id, { when: { kind: "cron", cron: "?" } })).toThrow();
+    expect(backend.listSchedules()).toEqual([]);
+    await save(request.id);
+    const result = await pending;
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result)).not.toContain("Local edit");
+    expect(() => save(request.id)).toThrow(/pending/);
+    const [saved] = backend.listSchedules();
+    expect(saved).toMatchObject({ ...edited, route: { primaryId: owner.id, assistantId: owner.projectId, delivery: "assistant" } });
+    expect(backend.scheduleTools.listFor(self, project.id)).toEqual([]);
+    expect(() => backend.scheduleTools.pauseFor(self, saved.id, saved.updatedAt, true)).toThrow();
+    now = saved.nextRunAt!;
+    await backend.runDueSchedules();
+    expect(backend.getEvents(owner.id).some(e => e.event.kind === "user" && e.event.text.includes("Local edit"))).toBe(true);
+    expect(backend.listSchedules()[0].nextRunAt).toBeGreaterThan(now);
+    const fresh = propose({ delivery: "worker", roleId: worker.id, when: { kind: "once", at: now + 60000 } });
+    const [once] = backend.pendingApprovals();
+    expect(backend.reviewAssistantSettings(once.id)).toMatchObject({ role: { id: worker.id, text: worker.text } });
+    await save(once.id, { when: { kind: "once", at: now + 120000 } });
+    expect((await fresh).isError).toBeFalsy();
+    expect(backend.listSchedules()).toContainEqual(expect.objectContaining({ nextRunAt: now + 120000,
+      route: expect.objectContaining({ delivery: "worker", roleId: worker.id }) }));
+    expect(backend.pendingApprovals()).toEqual([]);
+  });
+}
+
+it("rejects stale follow-up scope without disclosing a hidden destination", async () => {
+  const t = await fixture();
+  const { backend, store, project, assistant, ordinary } = t;
+  const worker = backend.createTemplate({ kind: "role", projectId: project.id, name: "Review", text: "Review files",
+    workspace: null, permissionMode: null, effort: null, model: null });
+  const target = await t.start(project.id);
+  const edit = { prompt: "Review", name: "Later", when: { kind: "idle" } };
+  const propose = () => t.session(ordinary).call("propose_assistant_settings", { primaryId: assistant, change: {
+    ...edit, action: "followUp", delivery: "worker", roleId: worker.id, threadId: target, projectId: project.id, workspace: "local", condition: "ready",
+  } });
+  for (const invalidate of [
+    () => backend.updateTemplate(worker.id, { ...worker, text: "Changed" }),
+    () => backend.setAssistantBrowserProfile(t.home, assistant, 0, "off"),
+    () => backend.setEffort(assistant, "high"),
+    () => backend.setPermissionMode(target, "plan"),
+    () => backend.setPermissionMode(ordinary, "auto"),
+    () => { const row = store.getThread(target)!; store.deleteThread(target); store.insertThread({ ...row, privacy: "private", title: "Hidden" }); },
+  ]) {
+    const pending = propose();
+    const [card] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(card.id);
+    await invalidate();
+    expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
+    expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+    backend.cancelAssistantSettings(card.id);
+    expect((await pending).isError).toBe(true);
+    expect(backend.listSchedules()).toEqual([]);
+  }
+  const hidden = await propose();
+  expect(hidden.isError).toBe(true);
+  expect(JSON.stringify(hidden)).not.toContain("Hidden");
+});
+
 it.each(["server", "direct"])("%s keeps coordination available to delegated workers regardless of role guidance", async path => {
   const t = await fixture();
   const { backend, project, store } = t;

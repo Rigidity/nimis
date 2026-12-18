@@ -48,7 +48,22 @@ export type AssistantProfilePreview = {
   draft: string;
 };
 
-export type AssistantSettingsPreview = AssistantCreationPreview | AssistantProfilePreview | {
+export type FollowUpPreview = {
+  action: "followUp";
+  home: string;
+  primaryId: string;
+  name: string;
+  project: string;
+  path: string;
+  setup: boolean;
+  input: import("./types").ScheduleInput & { route: import("./types").ScheduleRoute };
+  watched?: Pick<import("./types").Thread, "title" | "model" | "provider" | "effort" | "permissionMode">;
+  role?: Pick<import("./templates").PromptTemplate, "id" | "name" | "text" | "updatedAt">;
+  browser: import("./assistantBrowser").AssistantBrowserProfile;
+  timeZone: string;
+};
+
+export type AssistantSettingsPreview = FollowUpPreview | AssistantCreationPreview | AssistantProfilePreview | {
   home: string;
   primaryId: string;
   name: string;
