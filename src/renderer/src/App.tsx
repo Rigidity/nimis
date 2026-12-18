@@ -3433,6 +3433,20 @@ function SettingsView({
               >
                 <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
               </SettingRow>
+              <SettingRow
+                id="ask-nimis-tools"
+                title="Ask before Nimis tool calls"
+                description="In Default and Accept Edits, every thread asks before using Nimis’s own tools, such as messaging threads or changing schedules."
+                details={
+                  <p>
+                    Off, those calls run without a prompt in every thread. Your own <code>permissions.ask</code> rules and hooks still ask, as do changes only you can
+                    authorize. Plan mode is unaffected.
+                  </p>
+                }
+                compact
+              >
+                <Checkbox id="ask-nimis-tools" checked={draft.askNimisTools} onCheckedChange={(v) => set("askNimisTools", v === true)} />
+              </SettingRow>
             </Card>
             <Heading>Messages and attachments</Heading>
             <Card className="gap-0 py-0">
@@ -3595,6 +3609,15 @@ function SettingsView({
               <Checkbox id="notify-pr-activity" checked={draft.notifyPrActivity} onCheckedChange={(v) => set("notifyPrActivity", v === true)} />
             </SettingRow>
             <ReReviewSettings threads={threads} />
+            <SettingRow
+              id="post-re-reviews"
+              title="Let re-reviews post on the PR"
+              description="Automatic re-reviews post their findings as PR comments or a review, as well as reporting in the thread."
+              details="They can comment or request changes with your gh login, never approve, merge or push. Off, they only report in the thread."
+              compact
+            >
+              <Checkbox id="post-re-reviews" checked={draft.postReReviews} onCheckedChange={(v) => set("postReReviews", v === true)} />
+            </SettingRow>
             <SettingRow
               id="jira-site"
               title="Jira site"

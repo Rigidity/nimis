@@ -18,7 +18,7 @@ The thread header's **Commit & PR** button commits what's uncommitted in the thr
 
 In the thread header, open a PR’s menu, choose **Mark as reviewing**, then turn on **Re-review on push** for each PR you want followed. This is off by default and independent of notifications about PRs the thread implements.
 
-Nimis checks GitHub when you turn this on and uses the first head it sees as the starting point. When the regular GitHub refresh finds new heads, including force pushes, it asks the idle thread to review them together. This uses the thread’s normal agent and permissions and can spend plan usage. The message requests a read-only review with findings and fixes reported in the thread. Threads watching for **finished** receive the opening summary.
+Nimis checks GitHub when you turn this on and uses the first head it sees as the starting point. When the regular GitHub refresh finds new heads, including force pushes, it asks the idle thread to review them together. This uses the thread’s normal agent and permissions and can spend plan usage. The message requests a read-only review with findings and fixes reported in the thread. To have reviews also post their findings on the PR, turn on **Settings → GitHub → Let re-reviews post on the PR**. They can then comment or request changes with your gh login. They never approve, merge or push. Threads watching for **finished** receive the opening summary.
 
 Turn the option off in the same menu. Removing the link or switching to implementing also turns it off. Settling suspends reviews and discards pending pushes. A closed PR can resume on reopening. Merging turns reviews off.
 

@@ -5565,6 +5565,20 @@ describe("link status and auto-settle", () => {
     t.backend.shutdown();
   });
 
+  it("asks re-reviews to post on the PR, never push, only with postReReviews on", async () => {
+    const t = await reviewProject();
+    await t.backend.updateSettings({ postReReviews: true });
+    await t.enable(5);
+    t.push(5, "base");
+    await t.refresh();
+    t.push(5, "next");
+    await t.refresh();
+    await waitFor(() => t.notes().length === 1, "posting re-review");
+    expect(t.notes()[0]).toMatch(/^From Nimis: Re-review to post .*acme\/app#5: base -> next.*Post new findings on the PR.*Never approve, merge, push/s);
+    await waitFor(() => t.statusOf(t.id) === "idle", "re-review");
+    t.backend.shutdown();
+  });
+
   it("baselines opted-in PRs, batches pushes and reports the review to finished watchers", async () => {
     const t = await reviewProject();
     const watcher = await t.start("hello", "local");

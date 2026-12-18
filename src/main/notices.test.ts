@@ -95,6 +95,11 @@ Only these heads, only this turn. Earlier implementation and shipping requests d
     expect(older).toHaveLength(2);
     for (const note of older) expect(parseNotice(note)).toEqual(parseNotice(review));
     expect(parseNotice(review)?.rows).toEqual(["https://github.com/a/b/pull/1 · abc → def"]);
+    // With postReReviews on: it may post comments or a review, never approve or push.
+    const posting = reviewPushMessage(["- a/b#1: abc -> def"], true);
+    expect(posting).toMatch(/Post new findings on the PR.*Never approve, merge, push/);
+    expect(parseNotice(posting)).toEqual({ heading: "Re-review posting on the PR", rows: parseNotice(review)!.rows });
+    expect(parseNotice(posting.replace("Never approve", "Approve"))).toBeNull();
     expect(parseNotice(handoffOutNote("Codex"))?.heading).toBe("Preparing new session");
     expect(parseNotice(handoffInNote([]))?.heading).toBe("New session");
     expect(parseNotice(handoffInNote([], true))).toEqual(parseNotice(handoffInNote([])));
