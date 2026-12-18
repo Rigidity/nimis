@@ -89,12 +89,13 @@ function sharedResult(name: string, result: unknown, hidden: (id: unknown) => bo
 
 /**
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
- * decided. Paired devices can manage remote access, relaunch Nimis and manage an ordinary assistant's
- * integrations (its browser profile and managed MCP accounts: "home" checks both the home and the
- * primary thread). Reply memory inspection, assistant settings proposals, worker role approval and
- * placement of the native browser view stay on the originating Mac.
+ * decided. Paired devices can manage remote access, relaunch Nimis, review, edit, apply or cancel
+ * assistant settings and worker role proposals ("proposal": scoped to the proposal's thread), and manage
+ * an ordinary assistant's integrations (its browser profile and managed MCP accounts: "home" checks both
+ * the home and the primary thread). Reply memory inspection and placement of the native browser view
+ * stay on the originating Mac.
  */
-export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" | "image" | "reorder" } = {
+export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" | "image" | "reorder" | "proposal" } = {
   capture: true,
   listProjects: true,
   addProject: true,
