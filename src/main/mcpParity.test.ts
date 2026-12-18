@@ -2162,6 +2162,29 @@ for (const path of ["server", "direct"] as const) {
   });
 }
 
+it("rejects a scheduled worker when its project folder disappears during review", async () => {
+  const t = await fixture();
+  const { backend, project } = t;
+  const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Review", text: "Review files",
+    workspace: null, permissionMode: null, effort: null, model: null });
+  const edit = { name: "Later", prompt: "Review", when: { kind: "cron", cron: "@daily" } };
+  const pending = t.session(t.ordinary).call("propose_assistant_settings", { primaryId: t.assistant, change: {
+    ...edit, action: "followUp", delivery: "worker", roleId: role.id, threadId: null, projectId: project.id, workspace: "local", condition: "ready",
+  } });
+  const [card] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(card.id);
+  renameSync(project.path, project.path + "-moved");
+  try {
+    expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
+    expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+  } finally {
+    renameSync(project.path + "-moved", project.path);
+  }
+  backend.cancelAssistantSettings(card.id);
+  expect((await pending).isError).toBe(true);
+  expect(backend.listSchedules()).toEqual([]);
+});
+
 it("allows a watched worktree during setup but rejects a removed worktree at review and save", async () => {
   const t = await fixture();
   const { store, backend, assistant, ordinary, project } = t;
@@ -2222,9 +2245,11 @@ for (const path of ["server", "direct"] as const) {
     const target = await t.start(project.id);
     const edit = { prompt: "Review", name: "Later", when: { kind: "idle" } };
     const propose = () => call({ primaryId: assistant, change: {
-      ...edit, action: "followUp", delivery: "worker", roleId: worker.id, threadId: target, projectId: project.id, workspace: "local", condition: "ready",
+      ...edit, action: "followUp", delivery: "worker", roleId: worker.id, threadId: target, projectId: project.id, workspace: "worktree", condition: "ready",
     } });
+    store.updateProject(project.id, { setupScript: "first" });
     for (const invalidate of [
+      () => store.updateProject(project.id, { setupScript: "second" }),
       () => store.updateProject(project.id, { beads: "write" }),
       () => backend.updateTemplate(worker.id, { ...worker, text: "Changed" }),
       () => backend.setAssistantBrowserProfile(t.home, assistant, 0, "off"),

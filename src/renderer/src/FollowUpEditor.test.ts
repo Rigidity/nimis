@@ -7,7 +7,7 @@ import { FollowUpEditor, type FollowUpDraft } from "./FollowUpEditor";
 
 const preview: FollowUpPreview = {
   action: "followUp", home: "exact-home", primaryId: "primary-id", name: "Research",
-  project: "Sample", path: "/fixture/repo", setup: true, browser: "alternate", timeZone: "Local zone",
+  project: "Sample", path: "/fixture/repo", setup: true, bypassAsks: "ask", browser: "alternate", timeZone: "Local zone",
   input: {
     name: "Morning", projectId: "repo-id", threadId: null, prompt: "Report <open> items",
     when: { kind: "cron", cron: "@daily" }, workspace: "local", model: "gpt-test", effort: "high", permissionMode: "auto",
@@ -27,10 +27,13 @@ it("reviews recipient, scope, timing and unattended activity before creating a s
     "alternate", "Report &lt;open&gt; items", "assistant conversation", "unattended", "every recurrence", "Local zone", "Next check",
     "linked accounts", "Cancel proposal", "Create recurring follow-up", "@daily"]) expect(html).toContain(text);
   const { input } = preview;
+  expect(markup({ ...preview, input: { ...input, permissionMode: "default" } })).toContain("Workspace writes and network access");
+  expect(markup({ ...preview, bypassAsks: "reject", input: { ...input, permissionMode: "bypassPermissions",
+    route: { ...input.route, provider: "claude" } } })).toContain("Reject them");
   const idle = markup({ ...preview, watched: { title: "Destination", workspace: "worktree", cwd: "/fixture/checkout", provider: "claude", model: "test", permissionMode: "plan", effort: "low" },
     input: { ...input, threadId: "watched-id", when: { kind: "idle" },
       route: { ...input.route, targetMode: "plan", delivery: "thread", condition: "attention" } } });
-  for (const text of ["Destination", "watched-id", "Worktree", "/fixture/checkout", "shared project", "need attention", "Send to the watched thread", "send once"]) expect(idle).toContain(text);
+  for (const text of ["Destination", "Claude can explore", "watched-id", "Worktree", "/fixture/checkout", "shared project", "need attention", "Send to the watched thread", "send once"]) expect(idle).toContain(text);
   expect(idle).toContain("First check one minute after creation");
   expect(idle).not.toContain("Next check");
   const worker = markup({ ...preview, beads: "write", role: { id: "role-id", name: "Reviewer", text: "Check <changes>", updatedAt: 1 },

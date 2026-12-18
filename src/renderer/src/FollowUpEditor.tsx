@@ -1,3 +1,4 @@
+import { accessDescription } from "./accessDescription";
 import type { FollowUpPreview } from "@shared/assistantPreferences";
 import { providerLabel } from "@shared/providers";
 import { nextRunOrError } from "@shared/schedule";
@@ -22,6 +23,7 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
 }) {
   const { input, role, watched } = preview;
   const { route } = input;
+  const recipient = route.delivery === "thread" ? watched : undefined;
   const { name, prompt, when } = draft ?? input;
   const next = nextRunOrError(when, useNow(when.kind !== "idle", 10_000));
   const repeating = when.kind === "cron";
@@ -49,6 +51,7 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
       </>}
       {route.delivery !== "assistant" && <p>Recipient uses the {input.projectId === NO_PROJECT ? "individual thread" : "shared project"} browser profile, independent of the owner’s browser.</p>}
       {preview.beads && <p>Recipient’s current Beads access · {preview.beads}</p>}
+      <p>{accessDescription(recipient?.provider ?? route.provider, recipient?.permissionMode ?? input.permissionMode, preview.bypassAsks)}</p>
       <p>Delivery uses the recipient’s ordinary access and can act on signed-in accounts.
         This does not grant new permissions or make the conversation private.</p>
       <p>Runs can use linked accounts on request and spend usage unattended{repeating && " on every recurrence"}.

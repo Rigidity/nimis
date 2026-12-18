@@ -2519,9 +2519,12 @@ export class Backend {
       };
       const role = this.scheduler.validateFollowUp(input);
       if (role) checkCommand(rolePrompt(role, prompt), owner.provider, false, false);
+      const folder = role && projectId !== NO_PROJECT ? statSync(project.path, { bigint: true }) : undefined;
+      if (folder && !folder.isDirectory()) throw new Error(unavailable);
       const setupScript = role && input.workspace === "worktree" ? project.setupScript : undefined;
       const preview: FollowUpPreview = {
         action: "followUp", home, primaryId, name: owner.title, project: project.name, path: project.path,
+        bypassAsks: settings.bypassAsks,
         beads: delivery === "assistant" ? undefined : project.beads ?? "off",
         setup: !!setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, input,
         watched: target && {
@@ -2530,7 +2533,7 @@ export class Backend {
         },
         role: role && { id: role.id, name: role.name, text: role.text, updatedAt: role.updatedAt },
       };
-      return { preview, revision: browser.revision, setupScript };
+      return { preview, revision: browser.revision, setupScript, folder: folder && [folder.dev, folder.ino] };
     };
     let initial: ReturnType<typeof resolve>;
     try {

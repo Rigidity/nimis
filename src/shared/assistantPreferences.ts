@@ -56,6 +56,7 @@ export type FollowUpPreview = {
   project: string;
   path: string;
   setup: boolean;
+  bypassAsks: import("./types").BypassAsks;
   beads?: import("./types").Project["beads"];
   input: import("./types").ScheduleInput & { route: import("./types").ScheduleRoute };
   watched?: Pick<import("./types").Thread, "title" | "model" | "provider" | "effort" | "permissionMode" | "workspace" | "cwd">;
