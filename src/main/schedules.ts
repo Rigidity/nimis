@@ -31,6 +31,8 @@ function browserRevision(saved: string) {
   return "0" + saved.slice(grant.length);
 }
 
+const USER_HINT = " If it's the user's and they asked you to change it, pass userRequested.";
+
 /** General tasks have independent folders and never share repository authority. */
 export function sameRepository(callerId: string, destinationId: string): boolean {
   return destinationId !== NO_PROJECT && callerId === destinationId;
@@ -118,9 +120,9 @@ export class Scheduler {
     return owner;
   }
 
-  private authorize(ownerId: string, ceiling: PermissionMode, input: ScheduleInput): void {
+  private authorize(ownerId: string, ceiling: PermissionMode, input: ScheduleInput, userRequested = false): void {
     if (input.route !== undefined) throw new Error("Assistant routes require the schedule editor.");
-    if (input.when.kind === "idle") throw new Error("Create idle follow-ups in Schedules.");
+    if (input.when.kind === "idle" && !userRequested) throw new Error("Idle follow-ups without an assistant are the user's. If the user asked for one, pass userRequested; otherwise use a once or cron time, or an assistant follow-up with primaryId.");
     const owner = this.owner(ownerId, input.projectId);
     if (isCompactCommand(input.prompt)) throw new Error("Cannot schedule compaction.");
     const target = input.threadId === null ? undefined : this.host.getThread(input.threadId);
@@ -133,31 +135,47 @@ export class Scheduler {
     }
   }
 
+  /** Every schedule in the project, in full: the user chose not to keep schedules private from agents. */
   listFor(owner: string, projectId: string) {
-    const caller = this.owner(owner, projectId);
+    this.owner(owner, projectId);
     return this.list().flatMap((s) => {
       if (s.projectId !== projectId) return [];
       const d = this.store.scheduleDelegation(s.id);
-      if (!sameRepository(caller.projectId, projectId) && d?.owner !== owner) return [];
       const managed = d?.owner === owner && !d.edited;
-      if (s.route && !managed) return [];
-      // Even a schedule's name may be the first line of a private prompt.
       return {
-        id: s.id, projectId, managed, when: s.when, paused: s.paused, nextRunAt: s.nextRunAt,
-        lastRunAt: s.lastRunAt, failed: s.lastError !== null, updatedAt: s.updatedAt,
+        id: s.id, projectId, managed, user: !d || !!d.edited, name: s.name, prompt: s.prompt, when: s.when,
+        paused: s.paused, nextRunAt: s.nextRunAt, lastRunAt: s.lastRunAt, failed: s.lastError !== null, lastError: s.lastError,
+        updatedAt: s.updatedAt, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
+        // An assistant follow-up runs with its assistant's current model and effort, so its stored ones would mislead.
+        workspace: s.workspace, ...(!s.route && { model: s.model, effort: s.effort }),
         ...(s.route && { primaryId: s.route.primaryId, delivery: s.route.delivery, condition: s.route.condition,
           roleId: s.route.roleId, briefing: s.briefing, launching: !!s.launching }),
-        ...(managed && s.skippedAt ? { skippedAt: s.skippedAt } : {}),
-        ...(managed && s.lastError?.startsWith("Skipped") ? { skipped: true } : {}),
-        ...(managed ? { name: s.name, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
-          workspace: s.workspace, ...(!s.route && { model: s.model, effort: s.effort }) } : {}),
+        ...(s.skippedAt ? { skippedAt: s.skippedAt } : {}),
+        ...(s.lastError?.startsWith("Skipped") ? { skipped: true } : {}),
       };
     });
   }
 
-  private managed(id: string, owner: string, expected: number) {
+  /**
+   * A user schedule (one the user created or edited, assistant follow-ups included) in any project, for
+   * changing at the user's request. Other agents' unedited schedules stay theirs.
+   */
+  private userSchedule(id: string, owner: string, expected: number) {
     const d = this.store.scheduleDelegation(id);
-    if (!d || d.owner !== owner || d.edited) throw new Error("This thread cannot manage that schedule.");
+    if (d && d.owner === owner && !d.edited) return this.managed(id, owner, expected).s;
+    const s = this.store.getSchedule(id);
+    if (!s) throw new Error("No schedule with that id. Refresh list_schedules.");
+    const caller = this.owner(owner, s.projectId);
+    if (d && !d.edited) throw new Error("This thread cannot manage that schedule. Another agent manages it.");
+    // Assistant follow-ups take the same participants as their own managed changes.
+    if (s.route) this.host.checkParticipants(caller);
+    if (s.updatedAt !== expected || this.running.has(id)) throw new Error("Schedule changed or running. Refresh list_schedules.");
+    return s;
+  }
+
+  private managed(id: string, owner: string, expected: number, hint = "") {
+    const d = this.store.scheduleDelegation(id);
+    if (!d || d.owner !== owner || d.edited) throw new Error(`This thread cannot manage that schedule.${hint}`);
     const s = this.must(id);
     if (s.route) this.host.checkParticipants(this.owner(owner, s.projectId));
     else this.authorize(owner, d.ceiling, s);
@@ -166,7 +184,6 @@ export class Scheduler {
   }
 
   private unique(input: ScheduleInput, except?: string, creator?: string): void {
-    // Hidden user routes must not be discoverable by probing for matching prompts.
     if (this.list().some(s => {
       if (s.id === except || s.projectId !== input.projectId || s.threadId !== input.threadId ||
           s.prompt !== input.prompt || (!s.paused && !s.launching && s.nextRunAt === null)) return false;
@@ -186,29 +203,48 @@ export class Scheduler {
     return input;
   }
 
-  createFor(owner: string, requestId: string, request: ScheduleInput | RequestedFollowUp) {
+  createFor(owner: string, requestId: string, request: ScheduleInput | RequestedFollowUp, userRequested = false) {
     const caller = this.owner(owner, request.projectId);
     const input = this.requested(request);
-    if (!input.route) this.authorize(owner, caller.permissionMode, input);
+    if (!input.route) this.authorize(owner, caller.permissionMode, input, userRequested);
+    // An idle follow-up without an assistant is the user's, as if they made it in Schedules. A retry finds the first.
+    if (!input.route && input.when.kind === "idle") {
+      this.unique(input);
+      return this.create(input);
+    }
     return this.create(input, { owner, ceiling: caller.permissionMode, requestId });
   }
 
-  updateFor(owner: string, id: string, expected: number, request: ScheduleInput | RequestedFollowUp) {
-    const { s, ceiling } = this.managed(id, owner, expected);
+  /** `userRequested` extends this to the user's own schedules (see userSchedule). */
+  updateFor(owner: string, id: string, expected: number, request: ScheduleInput | RequestedFollowUp, userRequested = false) {
+    const d = this.store.scheduleDelegation(id);
+    if (userRequested && !(d && d.owner === owner && !d.edited)) {
+      const s = this.userSchedule(id, owner, expected);
+      if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
+      const input = this.requested(request);
+      const caller = this.owner(owner, s.projectId);
+      if (!input.route) this.authorize(owner, caller.permissionMode, input, true);
+      // Assistant follow-ups run as their assistant; keep that within the caller's permissions too.
+      else if (!permissionWithin(input.permissionMode, caller.permissionMode)) throw new Error("The schedule or target exceeds delegated permissions.");
+      return this.update(id, input);
+    }
+    const { s, ceiling } = this.managed(id, owner, expected, USER_HINT);
     if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
     const input = this.requested(request);
     if (!input.route) this.authorize(owner, ceiling, input);
     return this.update(id, input, true);
   }
 
-  pauseFor(owner: string, id: string, expected: number, paused: boolean) {
-    const { s } = this.managed(id, owner, expected);
+  /** `userRequested` extends this to the user's own schedules. */
+  pauseFor(owner: string, id: string, expected: number, paused: boolean, userRequested = false) {
+    const s = userRequested ? this.userSchedule(id, owner, expected) : this.managed(id, owner, expected, USER_HINT).s;
     if (!paused) this.unique(s, id, owner);
     return this.setPaused(id, paused);
   }
 
-  deleteFor(owner: string, id: string, expected: number) {
-    this.managed(id, owner, expected);
+  deleteFor(owner: string, id: string, expected: number, userRequested = false) {
+    if (userRequested) this.userSchedule(id, owner, expected);
+    else this.managed(id, owner, expected, USER_HINT);
     this.delete(id);
   }
 
@@ -388,7 +424,7 @@ export class Scheduler {
   }
 
   create(input: ScheduleInput, delegation?: Delegation & { requestId: string }): Schedule {
-    if (delegation && !input.route && input.when.kind === "idle") throw new Error("Create idle follow-ups in Schedules.");
+    if (delegation && !input.route && input.when.kind === "idle") throw new Error("Idle follow-ups without an assistant are the user's. If the user asked for one, pass userRequested; otherwise use a once or cron time, or an assistant follow-up with primaryId.");
     const { checked } = this.check(input, undefined, delegation);
     const now = this.host.now();
     const schedule: Schedule = {

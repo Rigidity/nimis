@@ -3,6 +3,7 @@ import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
 
 const slotId = z.string().trim().min(1).describe("The slot's id, from request_slot or list_slots.");
+const userRequested = z.boolean().optional().describe("When the user asked for this. Skips the approval.");
 
 function slotOwner(backend: Backend, threadId: string) {
   const thread = backend.getThread(threadId);
@@ -25,8 +26,8 @@ export function slotTools(define: DefineTool) {
       },
     }),
     release_slot: define({
-      description: "Release or cancel a slot. Other owners require direct user approval.",
-      shape: { slotId },
+      description: "Release or cancel a slot. Other owners require direct user approval unless the user asked (userRequested).",
+      shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         backend.activeCaller(self);
         const state = backend.slots.state();
@@ -34,7 +35,7 @@ export function slotTools(define: DefineTool) {
         if (!slot) throw new Error("This thread has no slot with that id. It may already have been freed.");
         if (slot.threadId !== self) {
           const phase = "heldSince" in slot ? "held" : "waiting";
-          await backend.confirmSharedChange(self, "release_slot", { phase, ...slotOwner(backend, slot.threadId), ...slot }, call.signal);
+          await backend.confirmSharedChange(self, "release_slot", { phase, ...slotOwner(backend, slot.threadId), ...slot }, call.signal, undefined, args.userRequested);
           if (!backend.slots.state()[phase].some(s => s.slotId === slot.slotId)) {
             throw new Error("Slot changed. Check list_slots and request approval again.");
           }
@@ -53,12 +54,12 @@ export function slotTools(define: DefineTool) {
       },
     }),
     prioritize_slot: define({
-      description: "Move a waiting request first with direct user approval.",
-      shape: { slotId },
+      description: "Move a waiting request first with direct user approval unless the user asked (userRequested).",
+      shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         const slot = backend.slots.state().waiting.find(s => s.slotId === args.slotId);
         if (!slot) throw new Error("No request with that id is waiting.");
-        await backend.confirmSharedChange(self, "prioritize_slot", { ...slotOwner(backend, slot.threadId), ...slot }, call.signal);
+        await backend.confirmSharedChange(self, "prioritize_slot", { ...slotOwner(backend, slot.threadId), ...slot }, call.signal, undefined, args.userRequested);
         if (!backend.slots.prioritize(args.slotId)) throw new Error("No request with that id is waiting. list_slots shows the queue.");
         return "Moved to the front.";
       },

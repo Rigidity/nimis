@@ -110,11 +110,14 @@ it("checks actual target mode on create, update, resume, manual and timer runs",
   expect(JSON.stringify(t.backend.getEvents(threadId))).toContain("Sent by another Nimis thread, id " + t.owner);
 });
 
-it("protects UI and other owners' definitions and redacts native names, prompts and errors", async () => {
+it("shows UI and other owners' schedules in full, but changes them only as asked", async () => {
   const t = await fixture();
-  const native = t.backend.createSchedule({ ...t.input, name: "", prompt: "private" });
-  t.store.saveSchedule({ ...native, lastError: "private error" });
-  expect(JSON.stringify(await t.call("list_schedules", { projectId: t.projectId }))).not.toContain("private");
+  const native = t.backend.createSchedule({ ...t.input, name: "", prompt: "visible" });
+  t.store.saveSchedule({ ...native, lastError: "visible error" });
+  expect((await t.call("list_schedules", { projectId: t.projectId })).schedules).toEqual([expect.objectContaining({
+    id: native.id, managed: false, user: true, name: "visible", prompt: "visible", lastError: "visible error", failed: true,
+    threadId: null, permissionMode: t.input.permissionMode, workspace: t.input.workspace, model: t.input.model, effort: t.input.effort,
+  })]);
   await expect(t.call("delete_schedule", revision(native))).rejects.toThrow(/cannot manage/);
   const s = await t.call("create_schedule", t.create);
   expect((await nimisMcp(t.backend, await t.thread()).call("delete_schedule", revision(s))).isError).toBe(true);
@@ -275,7 +278,7 @@ it("applies requested cross-project schedules without a second prompt, then isol
   await expect(t.call("update_schedule", { ...revision(replaced), input: { ...input, permissionMode: "auto" } })).rejects.toThrow(/permissions/);
   expect((await t.call("list_schedules", { projectId })).schedules).toMatchObject([{ managed: true }]);
   const other = await t.thread();
-  expect(t.backend.scheduleTools.listFor(other, projectId)).toEqual([]);
+  expect(t.backend.scheduleTools.listFor(other, projectId)).toEqual([expect.objectContaining({ id: s.id, managed: false, user: false, prompt: "replace" })]);
   expect(() => t.backend.scheduleTools.deleteFor(other, s.id, s.updatedAt)).toThrow(/manage/);
   t.store.updateThread(t.owner, { permissionMode: "plan" });
   await t.due(s.nextRunAt);
@@ -348,7 +351,8 @@ it("honors role and creator limits, locks local edits and never reuses a creatio
   await expect(t.call("update_schedule", { ...revision(paused), input: t.input })).rejects.toThrow(/permissions/);
   t.store.updateThread(t.primary.id, { permissionMode: "default" });
   const local = t.backend.updateSchedule(s.id, { ...t.store.getSchedule(s.id)!, name: "Local edit" });
-  expect(t.backend.scheduleTools.listFor(t.owner, t.projectId)).toEqual([]);
+  // Edited in Schedules, the follow-up is the user's: listed in full, changed only with userRequested.
+  expect(t.backend.scheduleTools.listFor(t.owner, t.projectId)).toEqual([expect.objectContaining({ id: s.id, managed: false, user: true, name: "Local edit" })]);
   await expect(t.call("delete_schedule", revision(local))).rejects.toThrow(/manage/);
   t.backend.deleteSchedule(s.id);
   await expect(t.schedule()).rejects.toThrow(/already used/);
@@ -504,4 +508,43 @@ it("resumes a recurring role at its next check without offering a missed manual 
   expect(resumed).not.toHaveProperty("skippedAt");
   expect(t.store.getSchedule(s.id)?.lastThreadId).toBeNull();
   t.backend.shutdown();
+});
+
+it("changes the user's own schedules and creates idle follow-ups only with userRequested, in any turn", async () => {
+  const t = await fixture();
+  const mine = t.backend.createSchedule({ ...t.input, name: "mine", permissionMode: "bypassPermissions" });
+  const other = await t.thread();
+  const theirs = await nimisMcp(t.backend, other).call("create_schedule", { ...t.create, requestId: "theirs", input: { ...t.input, prompt: "theirs" } });
+  const delegated = JSON.parse(theirs.content[0].text);
+  const user = async () => (await t.call("list_schedules", { projectId: t.projectId })).schedules.find((s: { id: string }) => s.id === mine.id);
+  expect(await user()).toMatchObject({ managed: false });
+  await expect(t.call("set_schedule_paused", { ...revision(mine), paused: true })).rejects.toThrow(/cannot manage.*userRequested/);
+  await expect(t.call("update_schedule", { ...revision(mine), input: { ...t.input, prompt: "changed" } })).rejects.toThrow(/cannot manage.*userRequested/);
+
+  // A higher-permission user schedule can be paused and resumed; edits keep the new run's permission cap.
+  const paused = await t.call("set_schedule_paused", { ...revision(mine), paused: true, userRequested: true });
+  expect(paused).toMatchObject({ paused: true, nextRunAt: null });
+  const resumed = await t.call("set_schedule_paused", { ...revision(paused), paused: false, userRequested: true });
+  expect(resumed.paused).toBe(false);
+  await expect(t.call("update_schedule", { ...revision(resumed), input: { ...t.input, permissionMode: "bypassPermissions" }, userRequested: true })).rejects.toThrow(/exceeds delegated permissions/);
+  const edited = await t.call("update_schedule", { ...revision(resumed), input: { ...t.input, name: "mine", prompt: "changed" }, userRequested: true });
+  expect(t.backend.listSchedules().find((s) => s.id === mine.id)).toMatchObject({ prompt: "changed", permissionMode: "default" });
+  // Another agent's schedule stays out of reach.
+  await expect(t.call("set_schedule_paused", { id: delegated.id, expectedUpdatedAt: delegated.updatedAt, paused: true, userRequested: true })).rejects.toThrow(/cannot manage/);
+  expect(await t.call("delete_schedule", { ...revision(edited), userRequested: true })).toEqual({ deleted: mine.id });
+
+  // Idle follow-ups without an assistant: refused by default, the user's own schedule with the flag.
+  const target = await t.thread();
+  const idle = { ...t.input, name: "when idle", threadId: target, when: { kind: "idle" } };
+  await expect(t.call("create_schedule", { requestId: "idle", input: idle })).rejects.toThrow(/Idle follow-ups.*userRequested/);
+  const follow = await t.call("create_schedule", { requestId: "idle", input: idle, userRequested: true });
+  expect(t.store.scheduleDelegation(follow.id)).toBeFalsy();
+  expect(t.backend.listSchedules().find((s) => s.id === follow.id)).toMatchObject({ when: { kind: "idle" }, threadId: target });
+  // A retry doesn't make a second one.
+  await expect(t.call("create_schedule", { requestId: "idle", input: idle, userRequested: true })).rejects.toThrow(/already sends/);
+
+  // Plan mode still can't reach the user's schedules.
+  const plan = nimisMcp(t.backend, await t.thread("plan"));
+  const refused = await plan.call("set_schedule_paused", { ...revision(t.backend.listSchedules().find((s) => s.id === follow.id)!), paused: true, userRequested: true });
+  expect(refused.content[0].text).toMatch(/plan mode/);
 });
