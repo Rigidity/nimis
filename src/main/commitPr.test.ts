@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
-import { parseCommitPrReply } from "./commitPr";
+import { branchState, parseCommitPrReply } from "./commitPr";
 
 /** A backend whose project is a clone of a local bare `origin`, with a fake GitHub and a fake utility model. */
 async function setup(prompt = "add a greeting", workspace: "worktree" | "local" = "worktree") {
@@ -146,6 +146,67 @@ describe("Commit & PR", () => {
       /Committed \w{7} and pushed .*, but opening its PR failed\.[\s\S]*No commits between/,
     );
     expect(t.thread(t.id)!.links.filter((l) => l.kind === "github-pr")).toEqual([]);
+  });
+});
+
+describe("Commit & PR safeguards", () => {
+  it("lists the files it will commit, and pushes alone to a PR that's already open", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "g.txt"), "g\n");
+    writeFileSync(join(t.cwd, "README.md"), "changed\n");
+    expect((await t.backend.draftCommitPr(t.id)).files).toEqual([" M README.md", "?? g.txt"]);
+    await t.backend.commitAndPr(t.id, { commitMessage: "Add g", title: "Add g", body: "", draft: false });
+    sh(t.cwd, "commit", "-q", "--allow-empty", "-m", "Committed by the agent");
+    expect(await t.backend.draftCommitPr(t.id, false)).toMatchObject({ uncommitted: 0, unpushed: 1, files: [], pr: { number: 1 } });
+    const result = await t.backend.commitAndPr(t.id, { commitMessage: "", title: "", body: "", draft: false });
+    expect(result).toEqual({ commit: null, pr: { url: "https://github.com/octo/demo/pull/1", number: 1, created: false } });
+    expect(t.remoteHead(`refs/heads/${t.branch}`)).toBe(sh(t.cwd, "rev-parse", "HEAD"));
+  });
+
+  it("does nothing when gh can't say whether the branch has a PR, or the PR has no title", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "h.txt"), "h\n");
+    t.github.failWith = new Error("gh: HTTP 502");
+    const request = { commitMessage: "Add h", title: "Add h", body: "", draft: false };
+    await expect(t.backend.draftCommitPr(t.id)).rejects.toThrow(/Couldn't check whether .* already has a PR\.[\s\S]*HTTP 502/);
+    await expect(t.backend.commitAndPr(t.id, request)).rejects.toThrow(/Couldn't check whether/);
+    t.github.failWith = null;
+    await expect(t.backend.commitAndPr(t.id, { ...request, title: " " })).rejects.toThrow(/Write a PR title/);
+    expect(sh(t.cwd, "status", "--porcelain")).toBe("?? h.txt");
+    expect(t.remoteHead(`refs/heads/${t.branch}`)).toBeNull();
+  });
+
+  it("links the PR gh opened even when gh then failed", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "i.txt"), "i\n");
+    t.github.createPr = async (_cwd, pr) => {
+      t.github.put("octo/demo", { kind: "github-pr", number: 7, title: pr.title, state: "open", head: pr.head });
+      throw new Error("gh: timed out");
+    };
+    const result = await t.backend.commitAndPr(t.id, { commitMessage: "Add i", title: "Add i", body: "", draft: false });
+    expect(result.pr).toEqual({ url: "https://github.com/octo/demo/pull/7", number: 7, created: true });
+    expect(t.thread(t.id)!.links).toContainEqual(expect.objectContaining({ ref: "octo/demo#7", role: "implementing" }));
+  });
+
+  it("refuses a branch tracking another name, and knows a GitHub remote's owner", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "j.txt"), "j\n");
+    sh(t.cwd, "push", "-q", "origin", "HEAD:refs/heads/elsewhere");
+    sh(t.cwd, "branch", "-q", "--set-upstream-to=origin/elsewhere");
+    await expect(t.backend.commitAndPr(t.id, { commitMessage: "Add j", title: "Add j", body: "", draft: false })).rejects.toThrow(/tracks origin\/elsewhere, a branch of another name/);
+    expect(sh(t.cwd, "status", "--porcelain")).toBe("?? j.txt");
+    sh(t.cwd, "branch", "-q", "--unset-upstream");
+    // Only read: tests can't reach github.com (GIT_ALLOW_PROTOCOL=file).
+    sh(t.clone, "remote", "set-url", "origin", "https://github.com/alice/demo.git");
+    expect(await branchState(t.cwd)).toMatchObject({ owner: "alice", remote: "origin", base: "main" });
+  });
+
+  it("checks the writing instructions", async () => {
+    const t = await setup();
+    await expect(t.backend.updateSettings({ commitInstructions: "x".repeat(4001) })).rejects.toThrow(/4000 characters/);
+    await expect(t.backend.updateSettings({ commitInstructions: 5 as unknown as string })).rejects.toThrow(/4000 characters/);
+    await t.backend.updateSettings({ commitInstructions: "x".repeat(4000) });
+    expect(t.backend.getSettings().commitInstructions).toHaveLength(4000);
   });
 });
 

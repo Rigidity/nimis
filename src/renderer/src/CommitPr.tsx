@@ -54,9 +54,10 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
     setError(null);
     try {
       const result = await window.nimis.commitAndPr(thread.id, { commitMessage: message, title, body, draft: asDraft });
-      const what = result.pr?.created ? `Opened PR #${result.pr.number}` : `Pushed ${draft.branch}`;
-      const url = result.pr?.url;
-      toast.success(what, url ? { action: { label: "Open", onClick: () => window.open(url, "_blank", "noreferrer") } } : undefined);
+      const { pr } = result;
+      toast.success(pr.created ? `Opened PR #${pr.number}` : `Pushed ${draft.branch} to PR #${pr.number}`, {
+        action: { label: "Open", onClick: () => window.open(pr.url, "_blank", "noreferrer") },
+      });
       onClose();
     } catch (err) {
       // Says what got through first (a commit before a failed push, say); trying again picks up from there.
@@ -104,6 +105,17 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
         {draft?.note && <p className="text-xs text-muted-foreground">{draft.note}</p>}
         {draft && (
           <div className="flex min-h-0 flex-col gap-3">
+            {needsMessage && (
+              <details className="text-xs" open={draft.uncommitted <= 10}>
+                <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">
+                  {draft.uncommitted === 1 ? "The file" : `All ${draft.uncommitted} files`} that will be committed, untracked ones included
+                </summary>
+                <pre className="mt-1.5 max-h-32 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre">
+                  {draft.files.join("\n")}
+                  {draft.uncommitted > draft.files.length && `\n… and ${draft.uncommitted - draft.files.length} more`}
+                </pre>
+              </details>
+            )}
             {needsMessage && (
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="commit-message">Commit message</Label>

@@ -145,7 +145,7 @@ import {
   type ToolCall,
   createdPr,
 } from "./links";
-import { branchState, changeSummary, commitAll, COMMIT_PR_PROMPT, commitPrInput, CommitPrError, parseCommitPrReply, prTemplate, pushBranch } from "./commitPr";
+import { type BranchState, branchState, changeSummary, commitAll, COMMIT_PR_PROMPT, commitPrInput, CommitPrError, parseCommitPrReply, prTemplate, pushBranch } from "./commitPr";
 import { compactReports, frameWatchNote, isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
 import { parsePrReport } from "@shared/notices";
@@ -177,7 +177,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, BASE64, MAX_IMAGE_BASE64, sniffImageType, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
+import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader } from "./runner";
@@ -5874,7 +5874,7 @@ export class Backend {
     if (provider === "claude" && this.privateChats?.inFlight) return true;
     if (this.briefCall?.provider === provider) return true;
     const utilityCalls = [...this.titling.keys(), ...this.headlineCalls.keys()];
-    if (this.utilityModel().provider === provider && utilityCalls.some((id) => id !== threadId || finishing === "turn")) return true;
+    if (this.utilityModel().provider === provider && (this.commitPrCalls.size || utilityCalls.some((id) => id !== threadId || finishing === "turn"))) return true;
     return [...this.reportingSessions].some((id) => {
       const thread = (id !== threadId || finishing === "title") && this.store.getThread(id);
       return thread && thread.provider === provider && isBusy(thread.status);
@@ -7874,57 +7874,70 @@ export class Backend {
     return { thread, cwd: thread.cwd };
   }
 
+  /** The branch's open PR, or a CommitPrError when gh can't say: guessing "none" would open a second one. */
+  private async openBranchPr(cwd: string, state: BranchState): Promise<BranchPr | null> {
+    if (!this.github.branchPr || !this.github.createPr) throw new CommitPrError("Opening PRs isn't available here.");
+    try {
+      return await this.github.branchPr(cwd, state.branch, state.owner, new AbortController().signal);
+    } catch (err) {
+      throw new CommitPrError(`Couldn't check whether ${state.branch} already has a PR.`, errorMessage(err));
+    }
+  }
+
   /** See NimisApi.draftCommitPr. */
   async draftCommitPr(threadId: string, write = true): Promise<CommitPrDraft> {
     const { thread, cwd } = this.commitPrCwd(threadId);
     const state = await branchState(cwd);
-    const abort = new AbortController();
-    const pr = (await this.github.branchPr?.(cwd, state.branch, abort.signal).catch(() => null)) ?? null;
+    const pr = await this.openBranchPr(cwd, state);
     if (!state.uncommitted && !(pr ? state.unpushed : state.ahead)) {
       throw new CommitPrError(pr ? `Nothing to commit or push: ${state.branch} is up to date with its PR.` : `Nothing to commit or open a PR with: ${state.branch} has no changes since ${state.base}.`);
     }
+    const draft = { branch: state.branch, base: state.base, uncommitted: state.uncommitted, files: state.files, unpushed: state.unpushed, pr };
     const fallback = { commitMessage: thread.title, title: thread.title, body: "" };
     const utility = this.utilityModel();
-    let text = fallback;
-    let note: string | null = null;
-    if (!write) note = null;
-    else if (!this.titler.complete) note = "The utility model isn't available, so these start from the thread's title.";
-    else if (this.stopped(utility.provider)) note = "The utility model's provider is stopped at its usage limit, so these start from the thread's title.";
-    else {
-      const project = this.store.getProject(thread.projectId);
-      const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), false, this.getSettings().titleMaxWords);
-      const input = commitPrInput(threadSections(context).join("\n\n"), await changeSummary(cwd, state), await prTemplate(cwd), this.getSettings().commitInstructions);
-      let cost: number | null = null;
-      // The user is waiting on this: past the limit, they start from the title instead.
-      const timer = setTimeout(() => abort.abort(new Error("it took too long")), COMMIT_PR_WAIT_MS);
-      try {
-        const reply = await this.titler.complete(COMMIT_PR_PROMPT, input, abort.signal, utility);
-        cost = reply.costUsd;
-        const written = parseCommitPrReply(reply.text);
-        text = { commitMessage: written.commitMessage || fallback.commitMessage, title: written.title || fallback.title, body: written.body };
-        if (!written.commitMessage || !written.title) note = "The utility model left part of this out, so that part starts from the thread's title.";
-      } catch (err) {
-        note = `The utility model couldn't write these (${errorMessage(abort.signal.reason ?? err)}), so they start from the thread's title.`;
-      } finally {
-        clearTimeout(timer);
-        this.countTitleCost(threadId, utility.provider, cost);
-      }
+    if (!write) return { ...draft, ...fallback, note: null };
+    if (!this.titler.complete) return { ...draft, ...fallback, note: "The utility model isn't available, so these start from the thread's title." };
+    if (this.stopped(utility.provider)) return { ...draft, ...fallback, note: "The utility model's provider is stopped at its usage limit, so these start from the thread's title." };
+    const project = this.store.getProject(thread.projectId);
+    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), false, this.getSettings().titleMaxWords);
+    const input = commitPrInput(threadSections(context).join("\n\n"), await changeSummary(cwd, state), await prTemplate(cwd), this.getSettings().commitInstructions);
+    const abort = new AbortController();
+    this.commitPrCalls.add(abort);
+    // The user is waiting on this: past the limit, they start from the title instead.
+    const timer = setTimeout(() => abort.abort(new Error("it took too long")), COMMIT_PR_WAIT_MS);
+    let cost: number | null = null;
+    try {
+      const reply = await this.titler.complete(COMMIT_PR_PROMPT, input, abort.signal, utility);
+      cost = reply.costUsd;
+      const written = parseCommitPrReply(reply.text);
+      const note = !written.commitMessage || !written.title ? "The utility model left part of this out, so that part starts from the thread's title." : null;
+      return { ...draft, commitMessage: written.commitMessage || fallback.commitMessage, title: written.title || fallback.title, body: written.body, note };
+    } catch (err) {
+      return { ...draft, ...fallback, note: `The utility model couldn't write these (${errorMessage(abort.signal.reason ?? err)}), so they start from the thread's title.` };
+    } finally {
+      clearTimeout(timer);
+      this.commitPrCalls.delete(abort);
+      this.countTitleCost(threadId, utility.provider, cost);
     }
-    return { branch: state.branch, base: state.base, uncommitted: state.uncommitted, unpushed: state.unpushed, pr, ...text, note };
   }
 
-  /** Threads with a Commit & PR running, so a second click can't commit or push the same work twice. */
+  /** Commit & PR's utility model calls, cancelled on quit (see draftCommitPr). */
+  private commitPrCalls = new Set<AbortController>();
+  /** Checkouts with a Commit & PR running, so a second click (or another thread in the same folder) can't commit or push the same work twice. */
   private committing = new Set<string>();
 
   /** See NimisApi.commitAndPr. */
   async commitAndPr(threadId: string, request: CommitPrRequest): Promise<CommitPrResult> {
     const { cwd } = this.commitPrCwd(threadId);
-    if (this.committing.has(threadId)) throw new Error("Commit & PR is already running for this thread.");
-    this.committing.add(threadId);
+    const key = realPath(cwd);
+    if (this.committing.has(key)) throw new Error("Commit & PR is already running in this thread's folder.");
+    this.committing.add(key);
     try {
-      const abort = new AbortController();
       const state = await branchState(cwd);
-      const existing = (await this.github.branchPr?.(cwd, state.branch, abort.signal).catch(() => null)) ?? null;
+      const existing = await this.openBranchPr(cwd, state);
+      const title = request.title.trim();
+      // Checked before anything is committed or pushed, so a missing title can't leave work half published.
+      if (!existing && !title) throw new Error("Write a PR title.");
       let commit: string | null = null;
       if (state.uncommitted) {
         const message = request.commitMessage.trim();
@@ -7943,22 +7956,24 @@ export class Backend {
       }
       if (existing) return { commit, pr: { url: existing.url, number: existing.number, created: false } };
       const pushed = `${commit ? `Committed ${commit.slice(0, 7)} and pushed` : "Pushed"} ${state.branch}`;
-      const title = request.title.trim();
-      if (!title) throw new Error(`${pushed}. Write a PR title to open its PR.`);
-      if (!this.github.createPr) throw new Error(`${pushed}, but opening PRs isn't available here.`);
+      const head = state.owner ? `${state.owner}:${state.branch}` : state.branch;
       let output: string;
       try {
-        output = await this.github.createPr(cwd, { head: state.branch, base: state.base, title, body: request.body.trim(), draft: request.draft }, abort.signal);
+        output = await this.github.createPr!(cwd, { head, base: state.base, title, body: request.body.trim(), draft: request.draft }, new AbortController().signal);
       } catch (err) {
-        throw new CommitPrError(`${pushed}, but opening its PR failed.`, errorMessage(err));
+        // gh can fail after GitHub opened the PR (a timeout, say): then it's there to link.
+        const opened = await this.github.branchPr!(cwd, state.branch, state.owner, new AbortController().signal).catch(() => null);
+        if (!opened) throw new CommitPrError(`${pushed}, but opening its PR failed.`, errorMessage(err));
+        output = opened.url;
       }
       const link = createdPr(output);
-      if (!link) throw new CommitPrError(`${pushed}, but gh didn't say which PR it opened.`, output);
+      const number = Number(/\/pull\/(\d+)/.exec(link?.url ?? "")?.[1]);
+      if (!link?.url || !number) throw new CommitPrError(`${pushed}, but gh didn't say which PR it opened.`, output);
       // Linked as implementing, as an agent's own `gh pr create` is.
       this.saveLinks(threadId, [{ ...link, title, state: request.draft ? "draft" : "open" }], "auto");
-      return { commit, pr: { url: link.url ?? "", number: Number(link.ref.split("#").pop()), created: true } };
+      return { commit, pr: { url: link.url, number, created: true } };
     } finally {
-      this.committing.delete(threadId);
+      this.committing.delete(key);
     }
   }
 
@@ -8175,8 +8190,9 @@ export class Backend {
     const sessionsStopped = this.stopSessions();
     // Cancelled title and headline calls never report their cost.
     const utility = this.utilityModel().provider;
-    if ((this.titling.size || this.headlineCalls.size) && this.usage[utility]) this.turnCutOff(utility);
+    if ((this.titling.size || this.headlineCalls.size || this.commitPrCalls.size) && this.usage[utility]) this.turnCutOff(utility);
     for (const { abort } of this.titling.values()) abort.abort();
+    for (const abort of this.commitPrCalls) abort.abort();
     this.cancelAllHeadlines();
     if (this.briefCall) {
       if (this.usage[this.briefCall.provider]) this.turnCutOff(this.briefCall.provider);

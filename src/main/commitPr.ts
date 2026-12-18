@@ -8,9 +8,12 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { command } from "./commands";
 import { defaultRemote, git, gitBounded, remoteDefaultRef } from "./git";
+import { parseGitHubRemote } from "./links";
 
 /** The longest a commit or push may take, hooks included (a pre-push hook may run the tests). */
 const HOOK_TIMEOUT_MS = 15 * 60_000;
+/** The most uncommitted files listed for the user to check before they're committed. */
+const MAX_LISTED_FILES = 200;
 /** How much of the diff, the commit log and the PR template the utility model sees. */
 const DIFF_CHARS = 24_000;
 const LOG_CHARS = 4_000;
@@ -39,10 +42,14 @@ export class CommitPrError extends Error {
 export interface BranchState {
   branch: string;
   remote: string;
+  /** The GitHub owner of the remote pushed to, when it's on github.com: a fork's PR head is "owner:branch". */
+  owner: string | null;
   /** The remote's default branch, e.g. "main". */
   base: string;
   /** Files with uncommitted changes, untracked ones included. */
   uncommitted: number;
+  /** Their `git status --porcelain` lines, the first MAX_LISTED_FILES of them. */
+  files: string[];
   /** Commits the remote doesn't have on this branch yet (all those since the base when it hasn't been pushed). */
   unpushed: number;
   /** Commits on the branch since the base, so whether there's anything a PR could show. */
@@ -51,7 +58,7 @@ export interface BranchState {
 
 /**
  * Where `cwd` stands, or a CommitPrError saying why its branch can't be committed and pushed from here:
- * a detached HEAD, no remote, or the remote's default branch.
+ * a detached HEAD, no remote, the remote's default branch, or an upstream branch of another name.
  */
 export async function branchState(cwd: string): Promise<BranchState> {
   const branch = await git(cwd, "symbolic-ref", "--short", "-q", "HEAD").catch(() => "");
@@ -62,16 +69,27 @@ export async function branchState(cwd: string): Promise<BranchState> {
   if (!baseRef) throw new CommitPrError(`Couldn't tell ${remote}'s default branch. Fetch it, then try again.`);
   const base = baseRef.slice(remote.length + 1);
   if (branch === base) throw new CommitPrError(`The checkout is on ${base}, the default branch. Commit and open PRs from a branch of their own.`);
-  const status = await git(cwd, "status", "--porcelain", "--untracked-files=all");
+  // Pushes go to the same name on the remote (see pushBranch). Pushing a branch that tracks another
+  // name there would leave its upstream, and the PR from it, behind.
+  const upstream = await git(cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}").catch(() => "");
+  if (upstream.startsWith(`${remote}/`) && upstream !== `${remote}/${branch}` && upstream !== baseRef) {
+    throw new CommitPrError(`${branch} tracks ${upstream}, a branch of another name. Push it yourself, or set its upstream to ${remote}/${branch}.`);
+  }
+  const owner = parseGitHubRemote(await git(cwd, "remote", "get-url", "--push", remote).catch(() => ""))?.split("/")[0] ?? null;
+  // Not git(), which trims the first line's leading status column.
+  const listed = await gitBounded(cwd, ["status", "--porcelain", "--untracked-files=all"], { timeoutMs: 30_000, maxChars: 16 * 1024 * 1024 });
+  if (listed.code !== 0) throw new CommitPrError("Couldn't read the checkout's status.", clipOutput(listed.stderr));
+  const status = listed.stdout.split("\n").filter(Boolean);
   const count = async (range: string) => Number(await git(cwd, "rev-list", "--count", range));
-  // Pushes go to the same name on the remote (see pushBranch), so that's what the remote has of it.
   const pushed = await git(cwd, "rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${branch}`).then(() => `${remote}/${branch}`, () => "");
   const ahead = await count(`${baseRef}..HEAD`);
   return {
     branch,
     remote,
+    owner,
     base,
-    uncommitted: status.split("\n").filter(Boolean).length,
+    uncommitted: status.length,
+    files: status.slice(0, MAX_LISTED_FILES),
     unpushed: pushed ? await count(`${pushed}..HEAD`) : ahead,
     ahead,
   };
@@ -93,7 +111,7 @@ export async function changeSummary(cwd: string, state: BranchState): Promise<st
   if (state.uncommitted) {
     const status = await bounded(["status", "--porcelain", "--untracked-files=all"], LOG_CHARS);
     parts.push(`<uncommitted_files>\n${status}\n</uncommitted_files>`);
-    // The diff of the uncommitted changes, or of the whole branch when everything's committed already.
+    // Tracked files' changes; new files are only named in the list above.
     parts.push(`<uncommitted_diff>\n${await bounded(["diff", "--no-color", "--no-ext-diff", "HEAD"], DIFF_CHARS)}\n</uncommitted_diff>`);
   } else {
     parts.push(`<branch_diff>\n${await bounded(["diff", "--no-color", "--no-ext-diff", `${baseRef}...HEAD`], DIFF_CHARS)}\n</branch_diff>`);
@@ -157,7 +175,10 @@ function gitWithOutput(cwd: string, args: string[], input?: string): Promise<{ c
     };
     child.stdout.on("data", add);
     child.stderr.on("data", add);
-    const timer = setTimeout(() => child.kill("SIGTERM"), HOOK_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      output += `\n(Stopped after ${HOOK_TIMEOUT_MS / 60_000} minutes.)`;
+      child.kill("SIGTERM");
+    }, HOOK_TIMEOUT_MS);
     child.on("error", (err) => {
       clearTimeout(timer);
       reject(err);

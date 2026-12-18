@@ -1,5 +1,6 @@
 import type { GitHubState, PrStatus } from "@shared/types";
-import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchPr, BranchStatus, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
+import type { BranchPr } from "@shared/types";
+import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchStatus, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
 
 /** An issue or PR in the fake GitHub; a PR may have a head branch, and checks and reviews. */
 export interface FakeItem extends Omit<GitHubItem, "pr"> {
@@ -132,7 +133,11 @@ export class FakeGitHub implements GitHub {
   createFailsWith: Error | null = null;
 
   /** The open PR from `branch` in the fake's own repository, newest first. */
-  async branchPr(_cwd: string, branch: string, signal: AbortSignal): Promise<BranchPr | null> {
+  /** Every owner branchPr was asked to match, oldest first. */
+  readonly branchPrOwners: (string | null)[] = [];
+
+  async branchPr(_cwd: string, branch: string, owner: string | null, signal: AbortSignal): Promise<BranchPr | null> {
+    this.branchPrOwners.push(owner);
     await Promise.resolve();
     signal.throwIfAborted();
     if (this.failWith) throw this.failWith;
@@ -149,7 +154,7 @@ export class FakeGitHub implements GitHub {
     if (this.createFailsWith) throw this.createFailsWith;
     this.createdPrs.push(structuredClone(pr));
     const number = this.nextNumber(this.repo);
-    this.put(this.repo, { kind: "github-pr", number, title: pr.title, state: pr.draft ? "draft" : "open", head: pr.head });
+    this.put(this.repo, { kind: "github-pr", number, title: pr.title, state: pr.draft ? "draft" : "open", head: pr.head.replace(/^[^:]*:/, "") });
     return `Creating pull request for ${pr.head} into ${pr.base} in ${this.repo}\n\nhttps://github.com/${this.repo}/pull/${number}`;
   }
 

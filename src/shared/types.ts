@@ -1680,6 +1680,13 @@ export interface PruneResult {
   pruned: number;
 }
 
+/** A branch's open PR on GitHub. */
+export interface BranchPr {
+  number: number;
+  url: string;
+  title: string;
+}
+
 /** What Commit & PR would do for a thread's branch, with text for the user to edit (see NimisApi.draftCommitPr). */
 export interface CommitPrDraft {
   branch: string;
@@ -1687,10 +1694,12 @@ export interface CommitPrDraft {
   base: string;
   /** Files with uncommitted changes, which get committed; 0 when there's nothing to commit. */
   uncommitted: number;
+  /** Their `git status --porcelain` lines (status, then path), at most the first 200, for the user to check. */
+  files: string[];
   /** Commits the remote doesn't have yet, before committing. */
   unpushed: number;
   /** The branch's open PR: then the changes are only committed and pushed. */
-  pr: { number: number; url: string; title: string } | null;
+  pr: BranchPr | null;
   commitMessage: string;
   title: string;
   body: string;
@@ -1711,7 +1720,7 @@ export interface CommitPrResult {
   /** The commit made, or null when there was nothing to commit. */
   commit: string | null;
   /** The PR the branch went to: the one it had, or the one just opened (`created`). */
-  pr: { url: string; number: number; created: boolean } | null;
+  pr: { url: string; number: number; created: boolean };
 }
 
 /** Lines added and removed across a thread's changes, and how many files changed. */
