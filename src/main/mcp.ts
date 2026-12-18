@@ -566,7 +566,7 @@ const TOOLS = {
     shape: {
       threadId: optionalThreadIdArg,
       userRequested: z.boolean().optional().describe(
-        "Only when the user explicitly asked to settle or drop this other thread. Settles it despite pending work: it drops undelivered updates, its snooze and PR follow-ups, and pauses queued messages. It never closes PRs, issues or schedules. Stop a running turn or task first if the user wants. Report every returned item to the user.",
+        "Only in a turn where the user explicitly asked to settle this other thread. Settles despite pending work. Never closes PRs, issues or schedules. Stop a running turn or task first if the user wants. Tell the user what it reports.",
       ),
     },
     destructive: true,
@@ -580,7 +580,8 @@ const TOOLS = {
       }
       if (args.userRequested) {
         const { cleared, left } = await backend.settleAtUserRequest(target.id, self);
-        return ["Settled.", ...(cleared.length ? ["Cleared:", ...cleared.map(c => `- ${c}`)] : []), ...(left.length ? ["Left as is:", ...left.map(l => `- ${l}`)] : [])].join("\n");
+        const section = (title: string, items: string[]) => (items.length ? [title, ...items.map(item => `- ${item}`)] : []);
+        return ["Settled.", ...section("Cleared:", cleared), ...section("Left as is:", left)].join("\n");
       }
       await backend.settleThread(target.id, self);
       return "Settled.";

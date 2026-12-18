@@ -501,49 +501,62 @@ describe("steering threads", () => {
     await t.call("link", { target: "https://github.com/acme/app/pull/22", threadId: second });
     await t.call("link", { target: "#21", threadId: second });
     for (const link of t.thread(second)!.links) t.store.saveLink({ ...link, dismissed: false, state: "open" });
-    expect(await t.fails("settle_thread", { threadId: second })).toMatch(/Pending work.*userRequested/);
+    expect(await t.fails("settle_thread", { threadId: second })).toMatch(/Pending work/);
+    // Only during a turn carrying the user's own message.
+    expect(await t.fails("settle_thread", { threadId: second, userRequested: true })).toMatch(/user's own message/);
+    t.backend.sendUserMessage(t.self, "slow: settle the other thread");
+    await waitFor(() => t.statusOf(t.self) === "running", "the user's turn");
 
     // A running turn, and a turn waiting on an approval, must be interrupted first.
     t.backend.sendMessage(second, "slow");
     t.backend.sendMessage(second, "after that");
-    expect(await t.fails("settle_thread", { threadId: second, userRequested: true })).toMatch(/working right now.*interrupt_thread/);
+    expect(await t.fails("settle_thread", { threadId: second, userRequested: true })).toMatch(/It's working.*interrupt_thread/);
     expect(t.thread(second)!.settledAt).toBeNull();
     await t.call("interrupt_thread", { threadId: second });
     await waitFor(() => t.statusOf(second) === "idle", "the stopped turn");
     const asking = await t.backend.createThread({ projectId: t.project.id, prompt: "run a tool", workspace: "local", permissionMode: "default" });
     await waitFor(() => t.statusOf(asking.id) === "awaiting-approval", "the approval");
-    expect(await t.fails("settle_thread", { threadId: asking.id, userRequested: true })).toMatch(/working right now/);
+    expect(await t.fails("settle_thread", { threadId: asking.id, userRequested: true })).toMatch(/It's working/);
     expect(t.thread(asking.id)!.settledAt).toBeNull();
-    t.backend.snoozeThread(second, 60);
     const queued = t.queued(second).length;
     expect(queued).toBeGreaterThan(0);
-    expect(await t.fails("settle_thread", { threadId: second })).toMatch(/Pending work/);
 
     const report = await t.call("settle_thread", { threadId: second, userRequested: true });
     expect(report.split("\n")).toEqual([
       "Settled.",
-      "Cleared:",
-      "- Its snooze was cleared.",
       "Left as is:",
       `- ${queued} queued message${queued === 1 ? "" : "s"} kept, paused. They're sent only if it's unsettled.`,
       "- PR acme/app#22 is still open.",
       "- Issue acme/app#21 is still open.",
     ]);
     const settled = t.thread(second)!;
-    expect(settled).toMatchObject({ snoozedUntil: null });
     expect(settled.settledAt).not.toBeNull();
     expect(settled.links.map((l) => l.state)).toEqual(["open", "open"]);
     expect(t.queued(second)).toHaveLength(queued);
     expect(await t.call("settle_thread", { threadId: second, userRequested: true })).toBe("Already settled.");
   });
 
-  it("settles another idle thread with userRequested and nothing to report, but not its own", async () => {
+  it("takes userRequested only from a user's turn, for another thread with no background task", async () => {
     const t = await setUp();
     const second = await t.other();
-    expect(await t.call("settle_thread", { threadId: second, userRequested: true })).toBe("Settled.");
+    const third = await t.other();
+    // A turn another thread's message started carries no user request.
+    t.backend.sendMessage(t.self, "slow", second);
+    await waitFor(() => t.statusOf(t.self) === "running", "the agent-sent turn");
+    expect(await t.fails("settle_thread", { threadId: third, userRequested: true })).toMatch(/user's own message/);
+    expect(t.thread(third)!.settledAt).toBeNull();
+    await t.backend.interruptThread(t.self);
+    await waitFor(() => t.statusOf(t.self) === "idle", "the stopped turn");
+
+    t.backend.sendUserMessage(t.self, "slow");
+    await waitFor(() => t.statusOf(t.self) === "running", "the user's turn");
     expect(await t.fails("settle_thread", { userRequested: true })).toMatch(/your own thread without it/);
-    expect(await t.fails("settle_thread", { threadId: t.self, userRequested: true })).toMatch(/your own thread without it/);
     expect(t.thread(t.self)!.settledAt).toBeNull();
+    t.backend.sendMessage(third, "background");
+    await waitFor(() => t.statusOf(third) === "idle" && t.backend["hasActiveTasks"](third), "the background task");
+    expect(await t.fails("settle_thread", { threadId: third, userRequested: true })).toMatch(/It's working.*stop_task/);
+    expect(t.thread(third)!.settledAt).toBeNull();
+    expect(await t.call("settle_thread", { threadId: second, userRequested: true })).toBe("Settled.");
   });
 
   it("settles its own thread at once if it isn't working", async () => {

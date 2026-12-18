@@ -920,13 +920,19 @@ describe("delegated PR follow-up", () => {
     expect(rewatch.error, rewatch.text).toBe(false);
     expect(t.backend.prFollowUp(t.worker)).toBeDefined();
     const caller = await t.start();
+    t.backend.sendUserMessage(caller, "slow");
+    await waitFor(() => t.statusOf(caller) === "running", "the user's turn");
     const asked = (threadId: string, userRequested?: boolean) => t.call("settle_thread", { threadId, userRequested }, caller);
     expect((await asked(t.parent)).text).toMatch(/Pending work/);
+    const held = t.store.getValue<unknown[]>("snoozedNews")!.length;
     const report = await asked(t.parent, true);
     expect(report.error, report.text).toBe(false);
-    expect(report.text).toMatch(/^Settled\.\nCleared:\n- \d+ undelivered watch updates? dropped\.\n/);
-    expect(report.text).toContain(`follow-up on PR ${ref} for it was cancelled.`);
-    expect(report.text).toContain("- Its snooze was cleared.");
+    expect(report.text.split("\n")).toEqual([
+      "Settled.",
+      "Cleared:",
+      `- ${held} undelivered watch update${held === 1 ? "" : "s"} dropped.`,
+      `- ${t.thread(t.worker)!.title}'s follow-up on PR ${ref} for it was cancelled.`,
+    ]);
     expect(t.thread(t.parent)?.settledAt).not.toBeNull();
     expect(t.store.getValue<unknown[]>("snoozedNews") ?? []).toEqual([]);
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();

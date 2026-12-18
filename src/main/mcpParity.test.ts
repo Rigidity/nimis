@@ -1576,10 +1576,17 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.pendingApprovals()).toHaveLength(0);
 
     await invoke("settle_thread", { threadId: child.id }, /Pending work/);
-    await invoke("settle_thread", { threadId: child.id, userRequested: true }, /working right now/);
+    await invoke("settle_thread", { threadId: child.id, userRequested: true }, /It's working/);
     await invoke("settle_thread", { threadId: self, userRequested: true }, /your own thread without it/);
     await invoke("interrupt_thread", { threadId: child.id });
-    expect(await invoke("settle_thread", { threadId: peer, userRequested: true })).toBe("Settled.");
+    await invoke("settle_thread", { threadId: peer });
+    await invoke("unsettle_thread", { threadId: peer });
+    // Only an explicit user request in the caller's turn settles a thread with an open PR, which stays open.
+    const pr = await backend.addLink(peer, "https://github.com/acme/app/pull/77", "implementing");
+    t.store.saveLink({ ...pr, dismissed: false, state: "open" });
+    await invoke("settle_thread", { threadId: peer }, /Pending work/);
+    expect(await invoke("settle_thread", { threadId: peer, userRequested: true })).toBe("Settled.\nLeft as is:\n- PR acme/app#77 is still open.");
+    expect(t.thread(peer)?.links.map(l => l.state)).toEqual(["open"]);
     await invoke("unsettle_thread", { threadId: peer });
     expect([...exercised].sort(), "Add backend parity cases for every new MCP tool").toEqual([...NIMIS_TOOL_NAMES].sort());
   });
