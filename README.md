@@ -53,6 +53,12 @@ Private supports text only with a supported default Claude model. Each send incl
 
 Finish any performance recording before opening Private. After opening Private, restart Nimis to record again. Paired devices can view live performance statistics but cannot start recordings.
 
+## Incognito
+
+Press **Command-Shift-N** in the main desktop window to open a temporary conversation. The selected default model must be on the bundled list. Claude uses `ANTHROPIC_API_KEY` and Codex uses `OPENAI_API_KEY`. API charges may apply. Text and pasted images go to the provider, which may retain them. You can optionally include an ordinary assistant’s instructions on the first send. Assistant history and memory stay off.
+
+Only this device can access the session through Nimis. Closing ends it permanently and starts temporary file cleanup. Nimis retries interrupted cleanup at startup. Unrestricted tools in other sessions can still access local files. Finish performance recording before opening Incognito. Paired devices can view live performance statistics but cannot start recordings.
+
 ## Quick capture
 
 With Nimis running, press **Command+Shift+J** on Mac or **Ctrl+Shift+J** elsewhere, or select the pencil in the top bar. If another app owns the shortcut, use the pencil. On a paired phone, use the pencil to paste text or pick a screenshot. One PNG, JPEG, GIF or WebP image up to 3.75 MiB fits in a capture.
