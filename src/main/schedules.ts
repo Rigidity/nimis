@@ -124,8 +124,8 @@ export class Scheduler {
     const owner = this.owner(ownerId, input.projectId);
     if (isCompactCommand(input.prompt)) throw new Error("Cannot schedule compaction.");
     const target = input.threadId === null ? undefined : this.host.getThread(input.threadId);
-    if (input.threadId !== null && (!target || target.assistant || target.id === ownerId || target.projectId !== input.projectId || target.settledAt !== null)) {
-      throw new Error("Choose another active thread in this project.");
+    if (input.threadId !== null && (!target || target.assistant || target.projectId !== input.projectId || target.settledAt !== null)) {
+      throw new Error("Choose an active non-assistant thread in this project.");
     }
     if (!permissionWithin(input.permissionMode, owner.permissionMode) || !permissionWithin(input.permissionMode, ceiling) ||
         (target && !permissionWithin(target.permissionMode, input.permissionMode))) {
@@ -619,7 +619,7 @@ export class Scheduler {
     if (delegation && !this.host.getThread(delegation.owner)) throw new Error("Skipped: creator deleted. Recreate this schedule in Nimis.");
     if (delegation) recheck();
     const own = s.briefing ? `${s.prompt}\n\n${this.host.briefingContext(s.projectId, this.lastBriefing(s.projectId))}` : s.prompt;
-    const prompt = delegation ? withSenderNote(own, delegation.owner) : own;
+    const prompt = delegation && delegation.owner !== s.threadId ? withSenderNote(own, delegation.owner) : own;
     if (s.threadId === null) {
       const thread = await this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, delegation?.owner, delegation ? recheck : undefined);
       if (s.briefing) this.host.briefingStarted(thread.id, s.name);

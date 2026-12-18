@@ -77,7 +77,7 @@ it("rejects invalid, duplicate, aborted and overprivileged requests", async () =
   const t = await fixture();
   for (const patch of [
     { prompt: " " }, { when: { kind: "once", at: 1 } }, { when: { kind: "cron", cron: "0 0 31 2 *" } },
-    { permissionMode: "auto" }, { threadId: t.owner }, { projectId: "gone" }, { id: "injected" },
+    { permissionMode: "auto" }, { threadId: "gone" }, { projectId: "gone" }, { id: "injected" },
   ]) await expect(t.call("create_schedule", { ...t.create, input: { ...t.input, ...patch } })).rejects.toThrow();
   expect((await t.tools.call("create_schedule", t.create, { signal: AbortSignal.abort() })).isError).toBe(true);
   const s = await t.call("create_schedule", t.create);
@@ -133,6 +133,20 @@ it("rechecks the creator after async project lookup, and after reopening the dat
   await waitFor(() => reopened.backend.listSchedules()[0].lastRunAt === s.nextRunAt, "catch-up");
   expect(reopened.backend.listSchedules()[0].lastError).toMatch(/permissions/);
   expect(reopened.backend.listThreads()).toHaveLength(1);
+});
+
+it("can retarget a repository schedule to its creator without changing project or permission limits", async () => {
+  const t = await fixture();
+  const s = await t.call("create_schedule", t.create);
+  const input = { ...t.input, threadId: t.owner };
+  await expect(t.call("update_schedule", { ...revision(s), input: { ...input, permissionMode: "plan" } })).rejects.toThrow(/permissions/);
+  const updated = await t.call("update_schedule", { ...revision(s), input });
+  await expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/);
+  await t.due(updated.nextRunAt);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ lastThreadId: t.owner, lastError: null });
+  expect(t.backend.listThreads()).toHaveLength(1);
+  const projectId = (await t.backend.addProject(makeRepo(join(t.dir, "other")))).id;
+  await expect(t.call("create_schedule", { ...t.create, requestId: "other", input: { ...input, projectId } })).rejects.toThrow(/in this project/);
 });
 
 it("never leaves a delegated message in a busy target's queue", async () => {

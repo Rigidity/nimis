@@ -2010,6 +2010,29 @@ it.each(["ordinary", "assistant"] as const)("records a direct %s answer exactly 
   ]);
 });
 
+it("lets a running general Codex task schedule itself and skips busy runs", async () => {
+  let now = Date.now();
+  const t = await fixture(() => now);
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const { id } = await t.backend.createThread({ projectId: NO_PROJECT, provider: "codex", prompt: "hello", workspace: "local", permissionMode: "default" });
+  await waitFor(() => t.sessions.has(id), "Codex session");
+  const input = { projectId: NO_PROJECT, name: "task", prompt: "report", threadId: id, workspace: "local",
+    model: t.thread(id)!.model, permissionMode: "default", effort: "low", when: { kind: "cron", cron: "@daily" } };
+  const result = await t.session(id).call("create_schedule", { requestId: "self", input });
+  expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+  expect(t.backend.pendingApprovals()).toEqual([]);
+  const schedule = () => t.backend.listSchedules()[0];
+  now = schedule().nextRunAt!;
+  await t.backend.runDueSchedules();
+  expect(schedule().lastError).toMatch(/busy/);
+  expect(t.backend.getQueue(id).items).toHaveLength(0);
+  feedSdk(t.backend, id, { type: "result", subtype: "success", is_error: false });
+  now = schedule().nextRunAt!;
+  await t.backend.runDueSchedules();
+  expect(schedule()).toMatchObject({ creatorId: id, lastThreadId: id, lastError: null });
+  expect(t.backend.getEvents(id).filter(e => e.event.kind === "user").at(-1)?.event).toMatchObject({ text: input.prompt });
+});
+
 it("inherits a general task destination and applies requested general schedules without a second prompt", async () => {
   const t = await fixture();
   const self = await t.start(NO_PROJECT);

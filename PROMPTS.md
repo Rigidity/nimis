@@ -1146,7 +1146,7 @@ Schedule requested work in any registered repository or @no-project (local). Pre
 - `input.anyOf.0.projectId` — Repository id or @no-project for general tasks
 - `input.anyOf.0.when.oneOf.0.at` — Unix milliseconds.
 - `input.anyOf.0.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
-- `input.anyOf.0.threadId` — Another active thread in this project, or null for a new thread.
+- `input.anyOf.0.threadId` — An active thread in the destination project, including your own thread ID to continue here. Use null for a new thread each run.
 - `input.anyOf.0.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 - `input.anyOf.1.when.oneOf.0.at` — Unix milliseconds.
 - `input.anyOf.1.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
@@ -1574,7 +1574,7 @@ Replace a managed schedule using the full requested definition. Project, ownersh
 - `input.anyOf.0.projectId` — Repository id or @no-project for general tasks
 - `input.anyOf.0.when.oneOf.0.at` — Unix milliseconds.
 - `input.anyOf.0.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
-- `input.anyOf.0.threadId` — Another active thread in this project, or null for a new thread.
+- `input.anyOf.0.threadId` — An active thread in the destination project, including your own thread ID to continue here. Use null for a new thread each run.
 - `input.anyOf.0.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 - `input.anyOf.1.when.oneOf.0.at` — Unix milliseconds.
 - `input.anyOf.1.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
