@@ -208,7 +208,12 @@ export class ElectronBrowserHost implements BrowserHost {
   rehome(threadId: string): void {
     const page = this.pages.get(threadId);
     const win = this.window(threadId);
-    if (!page || !win || win === page.win || page.view.webContents.isDestroyed()) return;
+    if (!page || win === page.win || page.view.webContents.isDestroyed()) return;
+    // Nowhere left to show it (every window closing): close it, as closeAll would have.
+    if (!win) {
+      if (page.win.isDestroyed()) this.close(threadId);
+      return;
+    }
     if (!page.win.isDestroyed()) page.win.contentView.removeChildView(page.view);
     page.view.setVisible(false);
     page.rect = null;

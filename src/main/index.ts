@@ -271,7 +271,7 @@ ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
 
 const music = new ReadAloudMusic();
 ipcMain.handle("nimis:reading-music", (event, active: boolean) => {
-  if (event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame && !quitting) {
+  if (appWindow(event.sender) && event.senderFrame === event.sender.mainFrame && !quitting) {
     return music.setActive(active === true);
   }
 });
@@ -319,7 +319,6 @@ function createWindow(): void {
     for (const win of threadWindows.values()) win.close();
     // The pages were in the windows; a new window starts without them.
     browser.closeAll();
-    sendThreadWindows();
   });
   mainWindow.on("focus", () => {
     // flashFrame keeps flashing until it's turned off.
@@ -403,23 +402,21 @@ function openThreadWindow(threadId: string): void {
   win.on("close", release);
   win.on("closed", release);
   win.on("focus", () => {
-    sendThreadWindows();
+    mainWindow?.flashFrame(false);
     sendWindowState();
   });
-  win.on("blur", () => {
-    sendThreadWindows();
-    sendWindowState();
-  });
+  win.on("blur", sendWindowState);
+  // As in the main window: a page that goes stops the reading music it may have started.
+  win.webContents.on("did-navigate", () => void music.setActive(false));
+  win.webContents.on("render-process-gone", () => void music.setActive(false));
   guardAppPage(win);
   loadApp(win, threadId);
   sendThreadWindows();
 }
 
-/** Which threads have windows of their own, and which of those has the focus, for every app page. */
-function threadWindowsState(): { open: string[]; focused: string | null } {
-  let focused: string | null = null;
-  for (const [id, win] of threadWindows) if (!win.isDestroyed() && win.isFocused()) focused = id;
-  return { open: [...threadWindows.keys()], focused };
+/** Which threads have windows of their own, for every app page. */
+function threadWindowsState(): { open: string[] } {
+  return { open: [...threadWindows.keys()] };
 }
 
 function sendThreadWindows(): void {
@@ -460,7 +457,8 @@ ipcMain.on("nimis:connect", (e) => {
   void backendReady.then(() => {
     if (sender.isDestroyed() || !backendProcess) return;
     const { port1, port2 } = new MessageChannelMain();
-    backendProcess.postMessage({ kind: WINDOW_PORT }, [port1]);
+    // MCP forms show in the main window only (see connectWindow).
+    backendProcess.postMessage({ kind: WINDOW_PORT, forms: sender === mainWindow?.webContents }, [port1]);
     sender.postMessage("nimis:port", null, [port2]);
   });
 });

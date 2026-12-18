@@ -19,7 +19,7 @@ const parentPort = process.parentPort;
 for (const signal of ["SIGINT", "SIGHUP"] as const) process.on(signal, () => {});
 let receiveFromMain: (message: unknown) => void = () => {};
 parentPort.on("message", (e) => {
-  if (e.data?.kind === WINDOW_PORT && e.ports[0]) connectWindow(e.ports[0]);
+  if (e.data?.kind === WINDOW_PORT && e.ports[0]) connectWindow(e.ports[0], e.data.forms !== false);
   else receiveFromMain(e.data);
 });
 const toMain: RpcChannel = { send: (m) => parentPort.postMessage(m), listen: (receive) => (receiveFromMain = receive) };
@@ -66,10 +66,15 @@ const main = new Rpc(toMain, {
   shutdown: () => service?.shutdown(),
 }, wakeClient.event);
 
-/** Answers a window's calls over its port, and sends it every event until it goes. */
-function connectWindow(port: Electron.MessagePortMain): void {
+/**
+ * Answers a window's calls over its port, and sends it every event until it goes. MCP servers' forms
+ * go to the main window only (`withForms`): a thread's own window mustn't take them over.
+ */
+function connectWindow(port: Electron.MessagePortMain, withForms: boolean): void {
   let receive: (message: unknown) => void = () => {};
-  const desktop = forms.attach((id, prompt) => window.emit("serverForm", id, prompt));
+  const desktop = withForms
+    ? forms.attach((id, prompt) => window.emit("serverForm", id, prompt))
+    : { answer: () => {}, close: () => {} };
   const window = new Rpc({ send: (m) => port.postMessage(m), listen: (r) => (receive = r) }, {
     ...started().handlers, answerServerForm: desktop.answer,
   });

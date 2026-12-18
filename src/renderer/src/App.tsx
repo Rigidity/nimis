@@ -112,7 +112,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
-import { openElsewhere, openThreadWindow, useThreadWindows, windowThread } from "./threadWindows";
+import { openElsewhere, openThreadWindow, threadWindowsState, useThreadWindows, windowThread } from "./threadWindows";
 import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
@@ -1198,7 +1198,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const { refreshUsage, projects: registered, threads, threadsLoaded, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   // refreshUsage is a new function each render but always does the same, so the first one is enough.
   useEffect(() => recheckUsageOnFocus(refreshUsage), []);
@@ -1220,12 +1220,18 @@ export function App() {
     }
   }
   const [view, setLocalView] = useState<View>(() => (windowThread ? { kind: "thread", threadId: windowThread } : { kind: "empty" }));
-  // A thread's own window keeps to its thread, and shows anything else in the main window.
+  // A thread's own window keeps to its thread, and shows anything else in the main window. A thread
+  // that has a window of its own (from a notification, a link) brings that window forward.
   const setView = useCallback((next: View) => {
-    if (windowThread && (next.kind !== "thread" || next.threadId !== windowThread)) window.threadWindows?.showInMain(next);
+    if (next.kind === "thread" && openElsewhere(threadWindowsState(), next.threadId)) void openThreadWindow(next.threadId).catch(showError);
+    else if (windowThread && (next.kind !== "thread" || next.threadId !== windowThread)) window.threadWindows?.showInMain(next);
     else setLocalView(next);
   }, []);
-  useEffect(() => window.threadWindows?.onShowView((next) => setLocalView(next as View)), []);
+  // A thread's window counts its new-thread requests from its own start: count them here instead.
+  useEffect(() => window.threadWindows?.onShowView((next) => {
+    const view = next as View;
+    setLocalView(view.kind === "new-thread" ? { ...view, request: ++newThreadRequests.current } : view);
+  }), []);
   const threadWindows = useThreadWindows();
   const narrow = useNarrow() && !windowThread;
   /** The sidebar thread whose name is being edited. */
@@ -1278,12 +1284,15 @@ export function App() {
 
   // Leave views whose thread or project was deleted.
   useEffect(() => {
-    // A thread's own window closes when its thread is deleted (below).
-    if (windowThread) return;
+    // A thread's own window closes once its thread is gone (or never was).
+    if (windowThread) {
+      if (threadsLoaded && !threads.some((t) => t.id === windowThread)) window.close();
+      return;
+    }
     if (view.kind === "thread" && !threads.some((t) => t.id === view.threadId)) setView({ kind: "empty" });
     if ((view.kind === "new-thread" || view.kind === "project-beads" || view.kind === "project-settings") && !projects.some((p) => p.id === view.projectId))
       setView({ kind: "empty" });
-  }, [threads, projects, view]);
+  }, [threads, threadsLoaded, projects, view]);
 
   const addProject = async () => {
     try {
@@ -1298,7 +1307,6 @@ export function App() {
   useEffect(
     () =>
       window.nimis.onEvent((e) => {
-        if (windowThread && e.type === "thread-deleted" && e.threadId === windowThread) window.close();
         // The main window shows those.
         if (e.type !== "open-thread" || windowThread) return;
         const [prefix, trustId, id] = e.threadId.split("/");
@@ -1449,7 +1457,7 @@ export function App() {
   const openApps = useMemo<OpenApps | null>(() => (settings ? { editor: settings.editor, terminal: settings.terminal } : null), [settings?.editor, settings?.terminal]);
 
   // On a phone, the sidebar fills the screen until something is opened, which then fills it in turn.
-  const showMain = !narrow || view.kind !== "empty" || !!windowThread;
+  const showMain = !narrow || view.kind !== "empty";
   // There, the back button (and, where it's safe, a swipe right) goes back to the sidebar, or from a
   // section of Settings to the list of them.
   const main = useRef<HTMLElement>(null);

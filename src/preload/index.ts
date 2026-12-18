@@ -233,8 +233,8 @@ contextBridge.exposeInMainWorld("onQuickCapture", (open: () => void) => {
 });
 
 // Desktop only: threads in windows of their own (see openThreadWindow in src/main/index.ts).
-type ThreadWindows = { open: string[]; focused: string | null };
-let threadWindows: ThreadWindows = { open: [], focused: null };
+type ThreadWindows = { open: string[] };
+let threadWindows: ThreadWindows = { open: [] };
 const threadWindowListeners = new Set<(state: ThreadWindows) => void>();
 // The main process sends it when the page connects (below), and whenever it changes.
 const setThreadWindows = (state: ThreadWindows) => {

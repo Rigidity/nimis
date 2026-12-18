@@ -17,26 +17,40 @@ export function pinnedThread(search: string, desktop: boolean): string | null {
 /** This window's pinned thread, read once: a window never changes thread. */
 export const windowThread = typeof window === "undefined" ? null : pinnedThread(window.location.search, !!window.threadWindows);
 
-const NONE: ThreadWindowsState = { open: [], focused: null };
-const subscribe = (listener: () => void) => window.threadWindows?.subscribe(listener) ?? (() => {});
-// The bridge copies what it returns, so keep one object while the state stays the same.
-let snapshot = NONE;
-let snapshotKey = JSON.stringify(NONE);
-function current(): ThreadWindowsState {
-  const state = window.threadWindows?.current() ?? NONE;
-  const key = JSON.stringify(state);
-  if (key !== snapshotKey) [snapshot, snapshotKey] = [state, key];
-  return snapshot;
+/**
+ * Which threads have windows of their own. Kept here, one object per change: the bridge copies what it
+ * returns, and useSyncExternalStore needs the same object back until the state changes.
+ */
+let state: ThreadWindowsState = (typeof window === "undefined" ? undefined : window.threadWindows?.current()) ?? { open: [] };
+const listeners = new Set<() => void>();
+export function setThreadWindows(next: ThreadWindowsState): void {
+  state = next;
+  for (const listener of listeners) listener();
 }
+if (typeof window !== "undefined") window.threadWindows?.subscribe(setThreadWindows);
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
+export const threadWindowsState = () => state;
 
-/** Which threads have windows of their own, and which of those has the focus. */
+/** Which threads have windows of their own. */
 export function useThreadWindows(): ThreadWindowsState {
-  return useSyncExternalStore(subscribe, current);
+  return useSyncExternalStore(subscribe, threadWindowsState);
 }
 
 /** Whether the thread shows in a window other than this one. */
-export function openElsewhere(state: ThreadWindowsState, threadId: string): boolean {
-  return windowThread !== threadId && state.open.includes(threadId);
+export function openElsewhere(current: ThreadWindowsState, threadId: string, pinned = windowThread): boolean {
+  return pinned !== threadId && current.open.includes(threadId);
+}
+
+/**
+ * Whether this window chimes for a thread needing the user: each thread is one window's, its own
+ * window's while it has one, else the main window's. Not while it's in front of the user.
+ */
+export function chimesFor(threadId: string, inFront: boolean, current: ThreadWindowsState, pinned = windowThread): boolean {
+  const mine = pinned ? threadId === pinned : !current.open.includes(threadId);
+  return mine && !inFront;
 }
 
 /** Opens the thread in a window of its own, or brings that window forward. */

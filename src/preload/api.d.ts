@@ -20,9 +20,8 @@ declare global {
     };
     nimis: NimisApi;
   }
-  /** Which threads have windows of their own, and which of those has the focus. */
+  /** Which threads have windows of their own. */
   interface ThreadWindowsState {
     open: string[];
-    focused: string | null;
   }
 }

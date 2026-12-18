@@ -184,3 +184,21 @@ it("keeps a thread's page in its own window while it has one, and shows one page
   host.close("a");
   expect(main.children).toEqual(new Set([b]));
 });
+
+it("closes a page left in a closed window with no main window to go back to", () => {
+  createView.mockImplementation((_, wc) => Object.assign(wc, {
+    setWindowOpenHandler: vi.fn(), loadURL: vi.fn().mockResolvedValue(undefined), isDestroyed: () => false, close: vi.fn(),
+    getURL: () => "", getTitle: () => "", isLoading: () => false,
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    debugger: { isAttached: () => false, attach: vi.fn(), sendCommand: vi.fn().mockResolvedValue(undefined), on: vi.fn() },
+  }));
+  const own = Object.assign(fakeWindow(), { isDestroyed: () => true });
+  let owner: unknown = own;
+  const listener = vi.fn();
+  const host = new ElectronBrowserHost(() => owner as never, listener);
+  host.open("a", "persist:nimis-browser-p");
+  owner = null;
+  host.rehome("a");
+  expect(host.state("a")).toBeNull();
+  expect(listener).toHaveBeenLastCalledWith("a", null);
+});
