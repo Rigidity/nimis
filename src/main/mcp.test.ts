@@ -469,6 +469,7 @@ describe("steering threads", () => {
     };
     // Unset project fields use the global defaults, as before.
     const global = await t.json("create_thread", { watch: [], prompt: "global", workspace: "local" });
+    expect(global).toMatchObject({ workspace: "local", effort: "medium", permissionMode: "default" });
     expect(await started(global.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", permissionMode: "default" });
 
     t.backend.updateProject(t.project.id, { defaults: { model: "claude-sonnet-5-5", effort: "high", permissionMode: "plan", workspace: "local" } });

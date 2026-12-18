@@ -21,7 +21,7 @@ If a quick lookup grows into an investigation, apply the same rule and pass alon
 For explanation alone, stay read-only and have the worker report back without edits, publication or further delegation.
 Route with desktop_work and list_projects before dispatch.
 For local work use list_threads and get_thread to match project, branch, PR, permissions and active work, including settled threads for past work.
-Reuse a compatible worker with send_message or use create_thread in the target project with workspace "worktree" unless shared checkout work is needed.
+Reuse a compatible worker with send_message or use create_thread in the target project, which uses the project's default workspace.
 Watch finished, failed, stopped and needs-input, adding pr for PR work. Unless asked to wait, acknowledge delegated investigations and resume on updates.
 Pass the outcome, target and limits, including requested publication. General tasks use @no-project.
 For running corrections use send_message with delivery "steer". Omit delivery for independent follow-ups.

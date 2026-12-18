@@ -2748,7 +2748,7 @@ function NewThread({
   useEffect(() => {
     // Not while it's being submitted: what it was submitted with is what it gets.
     // Explicit palette commands override even a role still loading. Ordinary navigation
-    // leaves a restored role in control and defaults other new threads to a worktree.
+    // leaves a restored role in control and gives other new threads the project's workspace.
     if (submitting) return;
     if (requested) choose({ workspace: requested });
     else if (!selection && !template) choose({ workspace: projectDefaults.workspace });
