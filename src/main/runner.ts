@@ -104,6 +104,7 @@ export function sessionServers(hooks: RunnerHooks): ToolServer[] {
 }
 
 export interface RunnerHooks {
+  elicit?: (form: import("@shared/elicitation").Form, signal: AbortSignal) => Promise<import("@shared/elicitation").Reply>;
   /**
    * The assistant's quick-lookup helper's model (see lookupAgent), when it gets one: the utility model,
    * when that's a Claude model. Runners that can't run it as a sub-agent ignore it.

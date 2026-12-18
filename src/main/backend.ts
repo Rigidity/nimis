@@ -481,6 +481,7 @@ interface WatchBatch {
 }
 
 export interface BackendOptions {
+  elicit?: import("./desktopForms").Elicit;
   localPrivateThreads?: boolean;
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
@@ -5002,6 +5003,19 @@ export class Backend {
         },
         nimis: nimisMcp(this, threadId),
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
+        elicit: async (form, signal) => {
+          const current = () => {
+            const owner = this.store.getThread(threadId);
+            return owner && isOrdinary(owner) && !this.desktops.inbound(threadId) && !signal.aborted &&
+              !this.quitting && this.runners.get(threadId) === created ? owner : undefined;
+          };
+          const owner = current();
+          if (!owner || !this.options.elicit) return { action: "cancel" };
+          const reply = await this.options.elicit({
+            ...form, thread: threadId, title: owner.title, delegated: !!owner.parentId,
+          }, signal);
+          return current() ? reply : { action: "cancel" };
+        },
         codexChildren: sessionId => this.store.codexChildren(threadId, sessionId),
         sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
           const continuity = this.store.continuity(threadId);

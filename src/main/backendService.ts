@@ -55,6 +55,7 @@ export interface WindowState {
 
 /** What the backend asks the main process to do: everything that needs Electron. */
 export interface MainHost {
+  elicit?: import("./desktopForms").Elicit;
   wake(request: WakeRequest, accepted: () => void): Promise<WakeResult>;
   approveCalendar?: import("./assistantIntegrations").ApproveCalendar;
   pickDirectory(): Promise<string | null>;
@@ -102,7 +103,7 @@ export interface BackendService {
 }
 
 /** Makes the backend; tests pass one driven by the fake agent. */
-export type MakeBackend = (store: Store, emit: (event: BackendEvent) => void, options: { localPrivateThreads: boolean; wake: MainHost["wake"]; browser: BrowserHost; imagesDir: string; dataDir: string; runDir: string; relauncher: Relauncher; desktopUpdates: Relauncher }) => Backend;
+export type MakeBackend = (store: Store, emit: (event: BackendEvent) => void, options: { elicit?: MainHost["elicit"]; localPrivateThreads: boolean; wake: MainHost["wake"]; browser: BrowserHost; imagesDir: string; dataDir: string; runDir: string; relauncher: Relauncher; desktopUpdates: Relauncher }) => Backend;
 
 const realBackend: MakeBackend = (store, emit, options) => new Backend(store, emit, undefined, undefined, undefined, options);
 
@@ -182,7 +183,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   const localPrivateThreads = DESKTOP_PRIVATE_THREADS && config.rendererUrl === null;
   backend = makeBackend(store, emit, {
     localPrivateThreads,
-    wake: main.wake, browser: main.browser, imagesDir: join(config.userData, "images"), dataDir: config.userData, runDir: config.runRoot, relauncher, desktopUpdates: relauncher,
+    elicit: main.elicit, wake: main.wake, browser: main.browser, imagesDir: join(config.userData, "images"), dataDir: config.userData, runDir: config.runRoot, relauncher, desktopUpdates: relauncher,
   });
   const running = backend;
   // Keep this capability off the common handler table shared with remote clients.

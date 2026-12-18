@@ -11,6 +11,12 @@ let port: Port | null = null;
 const waiting: RpcMessage[] = [];
 let receive: (message: unknown) => void = () => {};
 const listeners = new Set<(event: BackendEvent) => void>();
+const forms = new Map<string, import("@shared/elicitation").Prompt>();
+let onForm: ((id: string, prompt?: import("@shared/elicitation").Prompt) => void) | undefined;
+function clearForms() {
+  for (const id of forms.keys()) onForm?.(id);
+  forms.clear();
+}
 const backend = new Rpc(
   {
     send: (m) => (port ? port.postMessage(m) : waiting.push(m)),
@@ -18,14 +24,24 @@ const backend = new Rpc(
   },
   {},
   (name, args) => {
+    if (name === "serverForm") {
+      const [id, prompt] = args as [string, import("@shared/elicitation").Prompt?];
+      if (prompt) forms.set(id, prompt);
+      else forms.delete(id);
+      onForm?.(id, prompt);
+      return;
+    }
     if (name !== "event") return;
     for (const listener of listeners) listener(args[0] as BackendEvent);
   },
 );
 ipcRenderer.on("nimis:port", (e) => {
+  clearForms();
   port = e.ports[0] ?? null;
   if (!port) return;
-  port.onmessage = (m: { data: unknown }) => receive(m.data);
+  const active = port;
+  port.onmessage = (m: { data: unknown }) => { if (port === active) receive(m.data); };
+  port.onclose = () => { if (port === active) clearForms(); };
   for (const m of waiting.splice(0)) port.postMessage(m);
 });
 ipcRenderer.send("nimis:connect");
@@ -188,6 +204,14 @@ const api: NimisApi = {
 };
 
 contextBridge.exposeInMainWorld("nimis", api);
+contextBridge.exposeInMainWorld("onServerForm", (listener: NonNullable<typeof onForm>) => {
+  onForm = listener;
+  for (const [id, prompt] of forms) listener(id, prompt);
+  return () => { onForm = undefined; };
+});
+contextBridge.exposeInMainWorld("answerServerForm", (id: string, reply: import("@shared/elicitation").Reply) => {
+  if (forms.delete(id)) void backend.call("answerServerForm", id, reply).catch(() => {});
+});
 
 // A global shortcut can create the window before React mounts.
 let openCapture: (() => void) | undefined;
