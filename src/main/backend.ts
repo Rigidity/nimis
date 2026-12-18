@@ -6562,13 +6562,13 @@ export class Backend {
    * approval), it isn't named again, and automatic cleanup may delete it once it's due. `fromThread`
    * is the thread whose agent settles it, if one does.
    */
-  async settleThread(threadId: string, fromThread?: string): Promise<void> {
+  async settleThread(threadId: string, fromThread?: string, userRequested = false): Promise<void> {
     const thread = this.mustThread(threadId);
     if (thread.settledAt !== null) return;
     if (thread.assistant) throw new Error("The assistant doesn't settle: it's there for good.");
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
-    if (fromThread && this.pendingSettlementWork(thread)) throw new Error("Pending work. Finish it or let the user settle this thread in Nimis.");
+    if (fromThread && !userRequested && this.pendingSettlementWork(thread)) throw new Error("Pending work. Finish it or let the user settle this thread in Nimis.");
     this.assignments.delete(threadId);
     this.workerReviews.delete(threadId);
     this.noteStoppedBy(threadId, fromThread);
@@ -6597,6 +6597,70 @@ export class Backend {
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
     this.closeBrowserQuietly(threadId);
+  }
+
+  /**
+   * Settles another thread with pending work, for an agent whose current turn carries the user's own
+   * message. A live turn, approval or background task must be stopped first: settling doesn't cut work
+   * short on an agent's say. Otherwise it settles as the user settling it in Nimis would. PRs, issues
+   * and schedules are never closed or deleted. Returns what was cleared and what was left, to report.
+   */
+  async settleAtUserRequest(threadId: string, fromThread: string): Promise<{ cleared: string[]; left: string[] }> {
+    const thread = this.mustThread(threadId);
+    const id = thread.id;
+    if (!this.userMessagesInTurn(fromThread).length) throw new Error("userRequested needs the user's own message in your current turn. Otherwise leave this thread for the user to settle in Nimis.");
+    if (thread.settledAt !== null || thread.assistant || isSettingUp(thread.status) || this.deleting.has(id)) {
+      await this.settleThread(id, fromThread);
+      return { cleared: [], left: [] };
+    }
+    if (isBusy(thread.status) || this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id)) {
+      throw new Error("It's working. If the user wants it stopped, interrupt it (interrupt_thread or stop_task) first.");
+    }
+    const schedules = this.listSchedules().filter(s => s.threadId === id || s.creatorId === id);
+    if (schedules.some(s => s.launching)) throw new Error("A schedule is starting work for it. Try again once that run has started.");
+
+    const cleared: string[] = [];
+    const left: string[] = [];
+    const count = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+    // What suspendWatches drops: held and batched updates, and update rows in its queued watch notes.
+    let dropped = this.heldNews.filter(row => row.watcher === id).length
+      + [...(this.watchNews.get(id)?.threads.values() ?? [])].reduce((n, items) => n + items.length, 0);
+    for (const item of this.store.listQueue(id)) {
+      const note = this.queuedWatches.get(item.id);
+      if (!note || item.attachments.length || this.forcing.get(id) === item.id) continue;
+      const omit = new Set(note.omit);
+      dropped += note.reports?.filter((report, index) => report.update && !omit.has(index)).length ?? 0;
+    }
+    if (dropped) cleared.push(`${count(dropped, "undelivered watch update")} dropped.`);
+    for (const [worker, route] of this.prRoutes) {
+      if (worker === id) cleared.push(`Its follow-up on PR ${route.ref} was cancelled.`);
+      else if (route.parent === id) cleared.push(`${this.store.getThread(worker)?.title || worker}'s follow-up on PR ${route.ref} for it was cancelled.`);
+    }
+    for (const link of thread.links) {
+      if (DONE_STATES.has(link.state)) continue;
+      const kind = link.kind === "github-pr" ? "PR" : link.kind === "jira" ? "Ticket" : "Issue";
+      left.push(OPEN_STATES.has(link.state) ? `${kind} ${link.ref} is still open.` : `${kind} ${link.ref} (${link.state ?? "state unknown"}) is left as is.`);
+    }
+    for (const { threadId: child } of this.store.watching(id, true)) {
+      const t = this.store.getThread(child);
+      if (t?.parentId === id && (this.activeWork(t) || this.attentionChecks.has(child))) left.push(`Its worker ${t.title || t.id} keeps working.`);
+    }
+    for (const s of schedules) {
+      if (s.nextRunAt === null && !s.paused) continue;
+      // Readiness checks pause these when their target or owner is settled; timed runs are skipped or, undelegated, reopen it.
+      const effect = s.paused ? "It's paused."
+        : s.route || s.when.kind === "idle" ? "It pauses at its next check until resumed."
+        : s.creatorId === id ? "Its runs are skipped while its owner is settled."
+        : s.creatorId ? "Its runs are skipped while this thread is settled."
+        : "It reopens this thread when it next runs.";
+      left.push(`Schedule "${s.name}" (${s.id}) is kept. ${effect}`);
+    }
+    const settling = this.settleThread(id, fromThread, true);
+    // Settling pauses what's left of its queue before its first await.
+    const queued = this.store.listQueue(id).length;
+    if (queued) left.unshift(`${count(queued, "queued message")} kept, paused. The user can resume its queue in Nimis, which sends them and unsettles it. Automatic cleanup of settled threads deletes them with the thread.`);
+    await settling;
+    return { cleared, left };
   }
 
   /**

@@ -1506,9 +1506,10 @@ Set CSS width, desktop (default ≥ 1280px) or fit to panel. Screenshots use lay
 
 ### settle_thread
 
-Archive finished work. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners and destinations to finish or to the user.
+Archive finished work. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners and destinations to finish or to the user, unless the user explicitly asked you to settle that thread: then pass userRequested.
 
 - `threadId` — The thread's id. Defaults to the calling thread.
+- `userRequested` — Only in a turn where the user explicitly asked to settle this other thread. Settles despite pending work. Never closes PRs, issues or schedules. Stop a running turn or task first if the user wants. Tell the user what it reports.
 
 ### show_bead
 

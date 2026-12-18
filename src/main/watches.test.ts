@@ -911,6 +911,56 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("settles a snoozed watcher with held reports and its worker's PR follow-up when the user asks", async () => {
+    const t = await assigned();
+    t.backend.snoozeThread(t.parent, 60);
+    t.backend.sendMessage(t.worker, "hello");
+    await waitFor(() => !!t.store.getValue<unknown[]>("snoozedNews")?.length && t.idle(t.worker), "held news");
+    const rewatch = await t.watch();
+    expect(rewatch.error, rewatch.text).toBe(false);
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    const caller = await t.start();
+    t.backend.sendUserMessage(caller, "slow");
+    await waitFor(() => t.statusOf(caller) === "running", "the user's turn");
+    const asked = (threadId: string, userRequested?: boolean) => t.call("settle_thread", { threadId, userRequested }, caller);
+    expect((await asked(t.parent)).text).toMatch(/Pending work/);
+    const held = t.store.getValue<unknown[]>("snoozedNews")!.length;
+    const report = await asked(t.parent, true);
+    expect(report.error, report.text).toBe(false);
+    expect(report.text.split("\n")).toEqual([
+      "Settled.",
+      "Cleared:",
+      `- ${held} undelivered watch update${held === 1 ? "" : "s"} dropped.`,
+      `- ${t.thread(t.worker)!.title}'s follow-up on PR ${ref} for it was cancelled.`,
+    ]);
+    expect(t.thread(t.parent)?.settledAt).not.toBeNull();
+    expect(t.store.getValue<unknown[]>("snoozedNews") ?? []).toEqual([]);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
+  it("settles a PR follow-up worker when the user asks, cancelling its follow-up and leaving its PRs open", async () => {
+    const t = await assigned();
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    const caller = await t.start();
+    t.backend.sendUserMessage(caller, "slow");
+    await waitFor(() => t.statusOf(caller) === "running", "the user's turn");
+    expect((await t.call("settle_thread", { threadId: t.worker }, caller)).text).toMatch(/Pending work/);
+    const report = await t.call("settle_thread", { threadId: t.worker, userRequested: true }, caller);
+    expect(report.error, report.text).toBe(false);
+    expect(report.text.split("\n")).toEqual([
+      "Settled.",
+      "Cleared:",
+      `- Its follow-up on PR ${ref} was cancelled.`,
+      "Left as is:",
+      "- PR acme/app#1 is still open.",
+      "- PR acme/app#2 is still open.",
+    ]);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    expect(t.thread(t.worker)?.links.map(l => l.state)).toEqual(["open", "open"]);
+    t.backend.shutdown();
+  });
+
   it("escalates a routine marker delivered as commentary without a final answer", async () => {
     const t = await assigned();
     const append = t.store.appendEvent.bind(t.store);

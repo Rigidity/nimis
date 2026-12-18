@@ -178,6 +178,28 @@ it("fails closed after the owner settles", async () => {
   expect(t.backend.listSchedules()[0].lastError).toBeNull();
 });
 
+it("keeps schedules when the user asks to settle their owner or destination", async () => {
+  const t = await fixture();
+  const target = await t.thread();
+  const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId: target } });
+  const own = t.backend.createSchedule({ ...t.input, name: "mine", threadId: target });
+  const paused = t.backend.setSchedulePaused(t.backend.createSchedule({ ...t.input, name: "later", threadId: target }).id, true);
+  await expect(t.call("settle_thread", { threadId: target })).rejects.toThrow(/Pending work/);
+  t.backend.sendUserMessage(t.owner, "slow");
+  const settled = await t.tools.call("settle_thread", { threadId: target, userRequested: true });
+  expect(settled.content[0].text.split("\n")).toEqual(["Settled.", "Left as is:",
+    `- Schedule "morning" (${s.id}) is kept. Its runs are skipped while this thread is settled.`,
+    `- Schedule "mine" (${own.id}) is kept. It reopens this thread when it next runs.`,
+    `- Schedule "later" (${paused.id}) is kept. It's paused.`]);
+  await t.backend.interruptThread(t.owner);
+  await waitFor(() => t.backend.getThread(t.owner)?.status === "idle", "the stopped turn");
+  const other = await t.thread();
+  t.backend.sendUserMessage(other, "slow");
+  const owner = await nimisMcp(t.backend, other).call("settle_thread", { threadId: t.owner, userRequested: true });
+  expect(owner.content[0].text).toBe(`Settled.\nLeft as is:\n- Schedule "morning" (${s.id}) is kept. Its runs are skipped while its owner is settled.`);
+  expect(t.backend.listSchedules().map(item => item.id).sort()).toEqual([s.id, own.id, paused.id].sort());
+});
+
 it("reserves provider approvals for every schedule mutation to the user and revalidates replacement arguments", async () => {
   const t = await fixture();
   const entries = t.tools.server().tools.filter((tool) => tool.name.includes("schedule"));
@@ -385,6 +407,7 @@ it("keeps a recurring role destination reserved while its worker starts", async 
   const threadId = await t.thread();
   const input = { ...t.input, threadId };
   const s = await t.call("create_schedule", { requestId: "daily", input });
+  t.backend.sendUserMessage(t.owner, "slow");
   const running = t.due(s.nextRunAt);
   expect(t.backend.listSchedules()[0]).toMatchObject({ launching: true, nextRunAt: null });
   const retry = t.call("create_schedule", { requestId: "second", input });
@@ -393,7 +416,9 @@ it("keeps a recurring role destination reserved while its worker starts", async 
     expect(retry).rejects.toThrow(/already sends/),
     expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/),
     expect(t.call("settle_thread", { threadId })).rejects.toThrow(/Pending work/),
+    expect(t.call("settle_thread", { threadId, userRequested: true })).rejects.toThrow(/schedule is starting work/),
   ]);
+  expect(t.backend.getThread(threadId)?.settledAt).toBeNull();
   expect((await listing).schedules).toMatchObject([{ launching: true, nextRunAt: null }]);
   await running;
   expect(t.backend.listSchedules()).toMatchObject([{ id: s.id, lastError: null, lastThreadId: expect.any(String) }]);
