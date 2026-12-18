@@ -185,6 +185,25 @@ describe("worker model rules in create_thread", () => {
     });
   });
 
+  it("treats a worker role's preset model and effort as overrides within the rules", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ workerModels: RULES });
+    const role = (model: string | null, effort: "low" | "max" | null) =>
+      t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: `R ${model} ${effort}`, text: "Fix it.", workspace: "local", permissionMode: null, model, effort }).id;
+    const sonnet = await t.start({ roleId: role("claude-sonnet-5-5", null), complexity: "complex", reason: "The role picks Sonnet." });
+    expect(sonnet).toMatchObject({ model: "claude-sonnet-5-5", effort: "high", modelChoice: { decision: expect.stringMatching(/as asked/) } });
+    expect(t.runnerThreads.find((r) => r.id === sonnet.id)).toMatchObject({ model: "claude-sonnet-5-5", effort: "high" });
+    // A role without presets gets the rules' choice.
+    expect(await t.start({ roleId: role(null, null), complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
+    // Presets outside the rules are refused, and nothing starts.
+    const before = t.backend.listThreads().length;
+    expect(await t.start({ roleId: role("claude-haiku-5-5", null), complexity: "simple", reason: "x" })).toMatchObject({ error: expect.stringMatching(/Haiku .* isn't one of the models/) });
+    expect(await t.start({ roleId: role(null, "max"), complexity: "simple", reason: "x" })).toMatchObject({ error: expect.stringMatching(/not max/) });
+    expect(t.backend.listThreads()).toHaveLength(before);
+    // The rules still need a complexity and reason.
+    expect(await t.start({ roleId: role(null, null) })).toMatchObject({ error: expect.stringMatching(/pass complexity/) });
+  });
+
   it("shows the rules and today's choices in get_usage", async () => {
     const t = await setUp();
     expect(JSON.parse((await t.tools.call("get_usage", {})).content[0].text).workerModels).toBeUndefined();
