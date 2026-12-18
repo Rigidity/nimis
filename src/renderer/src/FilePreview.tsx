@@ -2,7 +2,7 @@
 // Links.tsx), on the Mac and on paired devices alike. Text is capped at PREVIEW_BYTES and tables at
 // MAX_TABLE_ROWS; PDFs, audio and video play from a blob: URL of the whole file.
 
-import { ExternalLink } from "lucide-react";
+import { Download, ExternalLink } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { MAX_TABLE_ROWS, parseTable, PREVIEW_BYTES, type PreviewKind, type TextPreview } from "@shared/textPreview";
 import { Button } from "@/components/ui/button";
@@ -15,13 +15,15 @@ import { viaHttp } from "./httpBridge";
 
 /**
  * A file's preview: its kind, how to read it (text for text kinds, the whole file for players), how
- * Markdown renders (Links.tsx's renderPreviewMarkdown) and, on the Mac, how to open it in its app.
+ * Markdown renders (Links.tsx's renderPreviewMarkdown), the name its language goes by when that isn't
+ * the title, and how to get the whole file: in its app on the Mac, as a download from afar.
  */
 export interface FilePreview {
   kind: PreviewKind;
   read: () => Promise<TextPreview | Blob>;
   renderMarkdown?: (text: string) => ReactNode;
-  openInApp?: () => void;
+  path?: string;
+  open?: () => void;
 }
 
 export const MEDIA_KINDS: PreviewKind[] = ["pdf", "audio", "video"];
@@ -62,14 +64,14 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
                 {source ? "Show formatted" : "Show source"}
               </Button>
             )}
-            {preview.openInApp && (
-              <Button type="button" size="xs" variant="outline" onClick={preview.openInApp}>
-                <ExternalLink /> Open in default app
+            {preview.open && (
+              <Button type="button" size="xs" variant="outline" onClick={preview.open}>
+                {viaHttp() ? <><Download /> Download</> : <><ExternalLink /> Open in default app</>}
               </Button>
             )}
           </div>
         </div>
-        {text?.text && <TextBody kind={kind} name={title} text={text.text} renderMarkdown={source ? undefined : preview.renderMarkdown} />}
+        {text?.text && <TextBody kind={kind} name={preview.path ?? title} text={text.text} renderMarkdown={source ? undefined : preview.renderMarkdown} />}
         {result instanceof Blob && MEDIA_KINDS.includes(kind) && <MediaBody kind={kind} name={title} blob={result} onError={() => setUnplayable(true)} />}
       </DialogContent>
     </Dialog>
@@ -87,10 +89,13 @@ export function previewStatus(kind: PreviewKind, result: TextPreview | Blob | Er
 
 const SCROLL = "max-h-[65dvh] min-w-0 overflow-auto rounded-md";
 
+const LONG_LINE = /[^\n]{1000}/;
+
 export function TextBody({ kind, name, text, renderMarkdown }: { kind: PreviewKind; name: string; text: string; renderMarkdown?: (text: string) => ReactNode }) {
   if (kind === "csv" || kind === "tsv") return <TableBody text={text} delimiter={kind === "csv" ? "," : "\t"} />;
   if (kind === "markdown" && renderMarkdown) return <div tabIndex={0} className={cn(SCROLL, "border p-3 text-sm")}>{renderMarkdown(text)}</div>;
-  if (kind === "code") return <CodeBlock tabIndex={0} code={text} language={codeLanguage(name)} unbounded className={SCROLL} />;
+  // Shiki highlights on the main thread, which a minified file's long lines would hold up for a second or more.
+  if (kind === "code" && !LONG_LINE.test(text)) return <CodeBlock tabIndex={0} code={text} language={codeLanguage(name)} unbounded className={SCROLL} />;
   return <pre tabIndex={0} className={cn(SCROLL, "bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere")}>{text}</pre>;
 }
 

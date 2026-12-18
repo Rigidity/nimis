@@ -109,13 +109,13 @@ export function attachmentPreview(a: AttachmentInput, threadId: string, canOpen:
     // Sanitizing the saved name can strip the extension, so the saved path says what it is.
     const kind = previewKind(a.path);
     if (!kind) return;
-    const openInApp = canOpen && !viaHttp() ? () => void window.nimis.openAttachment(threadId, a.path).catch(showError) : undefined;
+    const open = canOpen ? () => void openAttachment(threadId, a.path, a.name, a.size).catch(showError) : undefined;
     const media = previewMediaType(a.path);
-    if (!media) return { kind, openInApp, renderMarkdown: renderPreviewMarkdown, read: () => window.nimis.previewAttachment(threadId, a.path) };
+    if (!media) return { kind, open, path: a.path, renderMarkdown: renderPreviewMarkdown, read: () => window.nimis.previewAttachment(threadId, a.path) };
     // Players read the whole file as base64 in one reply (see MAX_REMOTE_DOWNLOAD_BYTES). A bigger one
     // opens as before: in its app on the Mac, and with the reason it can't from afar.
     if (a.size > MAX_REMOTE_DOWNLOAD_BYTES) return;
-    return { kind, openInApp, read: async () => base64Blob(await window.nimis.readAttachment(threadId, a.path), media) };
+    return { kind, open, read: async () => base64Blob(await window.nimis.readAttachment(threadId, a.path), media) };
   }
   if (a.kind === "upload") return uploadPreview(a.name, a.data);
 }
@@ -161,7 +161,7 @@ export function AttachedFile({ name, size, title, preview, onOpen, onRemove }: {
   );
   const chip = "flex h-8 min-w-0 max-w-60 items-center gap-1.5 rounded-md border bg-background px-2 text-xs";
   const button = (onClick?: () => void) => (
-    <button type="button" className={cn(chip, "hover:border-ring")} title={title ?? name} aria-label={preview ? `Preview ${name}` : undefined} onClick={onClick}>
+    <button type="button" className={cn(chip, "hover:border-ring")} title={title ?? name} aria-label={preview ? `Preview ${name}${size === undefined ? "" : `, ${fileSize(size)}`}` : undefined} onClick={onClick}>
       {body}
     </button>
   );

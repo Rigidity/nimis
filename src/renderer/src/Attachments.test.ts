@@ -25,10 +25,10 @@ it("previews a sent PDF from the thread's own attachment, with a way to open it 
   expect(nimis.readAttachment).toHaveBeenCalledWith("t", "/data/t/report.pdf");
   expect(blob.type).toBe("application/pdf");
   expect(await blob.text()).toBe("%PDF");
-  preview.openInApp!();
+  preview.open!();
   expect(nimis.openAttachment).toHaveBeenCalledWith("t", "/data/t/report.pdf");
   // While a queued message is edited, it previews but doesn't open elsewhere.
-  expect(attachmentPreview(file("report.pdf"), "t", false)!.openInApp).toBeUndefined();
+  expect(attachmentPreview(file("report.pdf"), "t", false)!.open).toBeUndefined();
 });
 
 it("reads text kinds through the capped text preview, and leaves a player file too big to send opening as before", async () => {
@@ -40,12 +40,20 @@ it("reads text kinds through the capped text preview, and leaves a player file t
   expect(attachmentPreview(file("big.mov", MAX_REMOTE_DOWNLOAD_BYTES), "t", true)?.kind).toBe("video");
 });
 
-it("offers no Open in default app on a paired device", async () => {
+it("downloads the whole file instead on a paired device", async () => {
   bridge.http = true;
-  vi.stubGlobal("window", { nimis: { readAttachment: vi.fn(async () => btoa("x")) } });
+  const nimis = { readAttachment: vi.fn(async () => btoa("x")), openAttachment: vi.fn() };
+  const link = { click: vi.fn(), href: "", download: "" };
+  vi.stubGlobal("window", { nimis });
+  vi.stubGlobal("document", { createElement: () => link });
   const preview = attachmentPreview(file("song.mp3"), "t", true)!;
-  expect(preview.openInApp).toBeUndefined();
   expect(((await preview.read()) as Blob).type).toBe("audio/mpeg");
+  preview.open!();
+  await vi.waitFor(() => expect(link.click).toHaveBeenCalled());
+  expect(link.download).toBe("song.mp3");
+  expect(nimis.openAttachment).not.toHaveBeenCalled();
+  // Text keeps its language from the saved path.
+  expect(attachmentPreview(file("notes.txt"), "t", true)!.path).toBe("/data/t/notes.txt");
 });
 
 it("keeps unknown types and staged uploads as they were", () => {
@@ -68,6 +76,7 @@ it("previews uploads and composer files from their own bytes, typed by name", as
 it("makes a previewable chip a button and leaves others as they were", () => {
   const html = renderToStaticMarkup(createElement(AttachedFile, { name: "a.pdf", preview: { kind: "pdf", read: async () => new Blob() } }));
   expect(html).toContain('aria-label="Preview a.pdf"');
+  expect(renderToStaticMarkup(createElement(AttachedFile, { name: "a.pdf", size: 2048, preview: { kind: "pdf", read: async () => new Blob() } }))).toContain('aria-label="Preview a.pdf, 2 KB"');
   expect(renderToStaticMarkup(createElement(AttachedFile, { name: "a.zip" }))).not.toContain("<button");
 });
 
@@ -80,6 +89,8 @@ it("renders tables, code and plain text, and says what was left out", () => {
   expect(renderToStaticMarkup(createElement(TextBody, { kind: "csv", name: "a.csv", text: rows }))).toContain("Showing the first 500 rows.");
   // Code shows as text at once, highlighted once Shiki loads.
   expect(renderToStaticMarkup(createElement(TextBody, { kind: "code", name: "a.ts", text: "const a = 1;" }))).toContain("const a = 1;");
+  // A minified line stays plain text rather than holding up the page while Shiki highlights it.
+  expect(renderToStaticMarkup(createElement(TextBody, { kind: "code", name: "a.js", text: "x".repeat(1000) }))).toMatch(/^<pre/);
   expect(renderToStaticMarkup(createElement(TextBody, { kind: "markdown", name: "a.md", text: "# a" }))).toContain("<pre");
   expect(previewStatus("csv", { text: "a", truncated: true })).toBe("Showing the first 64 KiB of text.");
   expect(previewStatus("pdf", new Blob())).toBe("PDF");
