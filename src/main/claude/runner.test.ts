@@ -279,13 +279,15 @@ describe("ClaudeRunner", () => {
       "echo x > .claude./settings.json", "bash -o pipefail -c \"$X\"", "pwsh -Comm $x", "pwsh -enco abc", "cmd /c %X%", "fish -c \"$X\"",
       "echo x > CONFIG~1/git/config", "cp x .config/./git/config", "cp x .config./git/config", "cp x ~/.docker/config.json",
       "rm'' -rf ~", "rm\"\" -rf ~", "su -c \"$X\"", "watch 'make clean'", "bash --rcfile x -c \"$X\"", "bash -O extglob -c \"$X\"", "tcsh -c \"$X\"",
-      "pwsh -NoProfile -WindowStyle Hidden -Command x", "cmd /s /c \"x\"", "cp x ~/.config/foo/../git/config", "cp x ~/.config/.x/../git/config", "cp x .docker./config.json"];
+      "pwsh -NoProfile -WindowStyle Hidden -Command x", "cmd /s /c \"x\"", "cp x ~/.config/foo/../git/config", "cp x ~/.config/.x/../git/config", "cp x .docker./config.json",
+      "su root -c 'id'", "su - root -c y", "flock -n /tmp/x -c 'make'", "runuser -u x -c y", "script -q -c y /dev/null", "cmd /k x", "ash -c y",
+      "echo '{}' > ~/.docker/config.json;ls", "cp hook ~/.config/git&&ls", "cat .config/git|x", "ls; watch 'make clean'"];
     const no = ["Get-ChildItem C:\\Users\\x", "git push", "git push origin HEAD", "cd ~/repo && git push", "gh pr create --fill", "gh pr merge 3 --squash --delete-branch",
       "npm run format", "npm test", "docker run --rm x", "ls .github", "git commit -m \"fix things\"", "cd ../x && npm ci", "git push origin rigidity/433-x",
       "./scripts/deploy.sh", "git push && ./deploy.sh", "bash ./scripts/release.sh", "pnpm --filter ./packages/a build", "gh release create v1 ./dist/x.tgz",
       "npm publish .", "docker build -t x .", "git reset --hard HEAD~1", "git push origin HEAD~1:main", "git diff origin/main...HEAD && git push",
       "git commit -m \"Fix crash...\" && git push", "git commit -m \"Unlink the old thread\" && git push",
-      "gh pr create --title \"Trash old drafts\"", "git commit -m 'rd fix'", "cp a ~/.config/github-copilot/x", "npm run cmd-check", "git commit -m \"Use pwsh for builds\"", "git log --oneline -3", "curl https://example.com/a.json"];
+      "gh pr create --title \"Trash old drafts\"", "git commit -m 'rd fix'", "cp a ~/.config/github-copilot/x", "npm run cmd-check", "git commit -m \"Use pwsh for builds\"", "npm run watch", "pnpm watch", "make watch", "cargo watch -x test", "gh run watch 123", "gh pr checks --watch", "git log --oneline -3", "curl https://example.com/a.json"];
     const wy = ["/Users/x/.zprofile", "/r/.husky/pre-commit", "/r/.envrc", "~/.claude.json", "/r/.CLAUD~1/x", "/r/.claude./x", "/r/.claude /x", "C:\\r\\.git\\config",
       "/h/.config/git/config", "/r/.pnp.cjs", "//./C:/r/x", "/r/.git\u200d/config", "/r/.gıt/config", "/r/.ｇit/config", "relative/a.ts"];
     const wn = ["/r/src/a.ts", "/r/.github/workflows/ci.yml", "/r/docs/x.md", "/r/../r/a.ts", "/r/a.test.ts", "/r/HEAD~1.txt"];
@@ -293,6 +295,11 @@ describe("ClaudeRunner", () => {
     expect(no.filter(t)).toEqual([]);
     expect(wy.filter(p => !w(p))).toEqual([]);
     expect(wn.filter(w)).toEqual([]);
+    // Linear on long option lists, since this runs on the main process.
+    const started = performance.now();
+    t("sh" + " -o a".repeat(2000) + " y");
+    t("pwsh" + " -x a".repeat(2000) + " y");
+    expect(performance.now() - started).toBeLessThan(1000);
     // A write through a symlink is checked where it lands.
     const dir = mkdtempSync(join(tmpdir(), "nimis-hide-"));
     try {

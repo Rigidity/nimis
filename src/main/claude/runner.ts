@@ -135,14 +135,26 @@ const PROTECTED_NAMES = new Set([".gitconfig", ".gitmodules", ".bashrc", ".bash_
   ".git", ".vscode", ".idea", ".claude", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science", ".ssh"]);
 const PROTECTED_NESTED = [".config/git", ".docker/config.json", ".docker/contexts", ".docker/cli-plugins"];
 // Each as a whole path, so .config/github-copilot isn't .config/git.
-const NESTED = PROTECTED_NESTED.map(nested => new RegExp(`${nested.replace(/\./g, "\\.")}(?=$|[/\\s"'])`));
+const NESTED = PROTECTED_NESTED.map(nested => new RegExp(`${nested.replace(/\./g, "\\.")}(?![\\w.~-])`));
 // Protected names without their dot, for spotting 8.3 short names such as CLAUDE~1 or .GIT~1.
 const SHORT_STEMS = [...PROTECTED_NAMES, ".config", ".docker"].map(name => name.replace(/^\./, "").replace(/[^a-z0-9_-]/g, ""));
 // Removal commands, any of which might be a wide removal Claude Code would otherwise have flagged, and
 // commands whose inner command Claude Code checks but a rule's ask may stand in for.
 // A quote counts only around the whole word ('rm' -rf), not at the start of quoted text ("Unlink it").
 const REMOVAL = /(^|[\s;&|(`$\\/])(?:(['"])(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd)\2|(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd))(?=[\s;&|)'"]|$)|\s-delete\b|\bgit\s+clean\b/i;
-const INDIRECT = /(^|[\s;&|(`$\\/])(eval|source|xargs|watch|invoke-expression|iex)(\s|$)|(^|[\s;&|(`$\\/])((ba|z|da|k|fi|t?c|a)?sh|su|runuser|script|flock\s+\S+)(\s+([-+]o\s+\S+|-\S+(\s+[^-\s]\S*)?))*\s+-\w*c\b|(pwsh|powershell)(\.exe)?(\s+-\S+(\s+[^-\s]\S*)?)*\s+-(c|e)\w*\b|\bcmd(\.exe)?(\s+\/\w+)*\s+\/[ckr]\b|\w['"]{2}\w/i;
+// Each pattern is linear (no nested repetition), since this runs on the main process for every rule's ask.
+const INDIRECT = [
+  /(^|[\s;&|(`$\\/])(eval|source|xargs|invoke-expression|iex)(\s|$)/i,
+  // watch runs its argument as a command, but only where it is the command, not npm run watch.
+  /(^|[;&|(`]|\$\()\s*watch\s/i,
+  // Shells and runners given a command string, whatever options come first: sh -o x -c, su root -c,
+  // flock -n f -c, pwsh -NoProfile -Command, cmd /s /c.
+  /(^|[\s;&|(`$\\/])((ba|z|da|k|fi|t?c|a)?sh|su|runuser|script|flock)(\s[^;&|\n]*?)?\s-\w*c\b/i,
+  /(^|[\s;&|(`$\\/])(pwsh|powershell)(\.exe)?(\s[^;&|\n]*?)?\s-(c|e)\w*\b/i,
+  /\bcmd(\.exe)?\s[^;&|\n]*?\/[ckr]\b/i,
+  // Quote-split words such as r''m.
+  /\w['"]{2}\w/,
+];
 
 // Folded the way Claude Code compares paths: case, compatibility forms, dotless i, long s and invisible
 // characters that some filesystems ignore.
@@ -186,7 +198,7 @@ function landsAt(path: string, depth = 0): string | null {
 export function mayHideCheck(toolName: string, input: Record<string, unknown>): boolean {
   if (SHELLS.has(toolName)) {
     const command = typeof input.command === "string" ? input.command : "";
-    return REMOVAL.test(command) || INDIRECT.test(command) || touchesProtected(command);
+    return REMOVAL.test(command) || INDIRECT.some(pattern => pattern.test(command)) || touchesProtected(command);
   }
   if (WRITERS.has(toolName)) {
     const path = input.file_path ?? input.notebook_path;
