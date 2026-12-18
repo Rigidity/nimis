@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { DesktopState } from "@shared/desktop";
-import type { Project, Thread, SearchResult } from "@shared/types";
+import type { ApprovalRequest, Project, Thread, SearchResult } from "@shared/types";
 import { liveResults } from "./searchView";
 import { projectLabels, sidebarGroups } from "./threadTree";
 
@@ -48,6 +48,14 @@ export function machines(peers: DesktopState[], ids?: string[]) {
     ? { ...m, name: m.name + " · " + m.remote.device!.slice(0, 8) } : m), ids);
 }
 
+/** The rows and pending decisions a sidebar section counts. A linked Mac's section never counts this Mac's. */
+export function sectionRows(mac: { remote?: DesktopState; host?: DesktopState }, limited: { view?: { approvals: ApprovalRequest[] } } | undefined,
+  local: { threads: Thread[]; approvals: ApprovalRequest[] }) {
+  if (!mac.remote) return local;
+  const directory = mac.host?.directory;
+  return { threads: directory?.threads ?? [], approvals: directory?.approvals ?? limited?.view?.approvals ?? [] };
+}
+
 /** A phone or browser using Remote access never receives directories, only the basic thread lists. */
 export const remoteClient = (state?: DesktopState) => !!state && !state.localName;
 
@@ -79,7 +87,7 @@ export function peerStatus(state: DesktopState, remote: boolean, limited?: { vie
   if (off) return "Not sharing threads with this Mac.";
   if (!remote && state.directory) return;
   if (!state.features.includes("decisions/1")) return "Threads unavailable. Update both Macs.";
-  if (!remote && fullExpected(state)) return "Connecting…";
+  if (!remote && fullExpected(state)) return state.error || "Connecting…";
   if (limited && !limited.view) return "Threads unavailable. Check the connection and compatible versions.";
   const fuller = remote ? "Open the desktop app for full history."
     : state.features.includes("threads/1") ? "Enable thread sharing there for full history."

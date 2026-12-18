@@ -10,13 +10,18 @@ import { PendingApproval } from "./Timeline";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
 import { showError, errorText } from "./errors";
-import { needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
+import { fullExpected, needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
 
-/** A basic-sharing Mac's thread list. No `view` means fetching it failed; `stale` disables answering. */
-export type LimitedView = { view?: Omit<DesktopView, "work">; stale: boolean };
+/**
+ * A basic-sharing Mac's thread list. No `view` means fetching it failed; `stale` disables answering;
+ * `fetching` means a newer list is on its way.
+ */
+export type LimitedView = { view?: Omit<DesktopView, "work">; stale: boolean; fetching?: boolean };
 type LimitedEntry = LimitedView & { key: string };
 
 const limitedKey = (p: DesktopState) => [p.device, p.peerSharing].join("/");
+/** How often a folded section's list refreshes, so its header's pending count stays current. */
+export const FOLDED_REFRESH_MS = 30_000;
 
 /** Saves one Mac's fetch. A failed fetch keeps the last list for the same sharing level, marked stale. */
 export function mergeLimited(old: Record<string, LimitedEntry>, p: DesktopState, fetched: LimitedView["view"] | undefined) {
@@ -25,22 +30,36 @@ export function mergeLimited(old: Record<string, LimitedEntry>, p: DesktopState,
   return { ...old, [p.trustId!]: fetched ? { key, view: fetched, stale: false } : { key, view: last?.view, stale: true } };
 }
 
+/**
+ * The Macs to fetch now: each basic one not already being fetched, when its section is unfolded, it holds
+ * the open thread, or its folded list is older than FOLDED_REFRESH_MS.
+ */
+export function limitedTargets(state: DesktopState, folded: string[], open: string | undefined, busy: Set<string>,
+  fetchedAt: Map<string, number>, now: number) {
+  const remote = remoteClient(state);
+  return (state.peers ?? []).filter((p) => {
+    const id = p.trustId!;
+    if (!needsLimitedView(p, remote) || busy.has(id)) return false;
+    return id === open || !folded.includes(id) || now - (fetchedAt.get(id) ?? 0) >= FOLDED_REFRESH_MS;
+  });
+}
+
 /** The lists that still match the latest state. A failing state poll marks them all stale. */
 export function currentLimited(state: DesktopState | undefined, saved: Record<string, LimitedEntry>, failing: boolean) {
   const result: Record<string, LimitedView> = {};
   const remote = remoteClient(state);
   for (const p of state?.peers ?? []) {
     const entry = needsLimitedView(p, remote) ? saved[p.trustId!] : undefined;
-    if (entry?.key === limitedKey(p)) result[p.trustId!] = { view: entry.view, stale: entry.stale || failing };
+    if (entry?.key === limitedKey(p)) result[p.trustId!] = { view: entry.view, stale: entry.stale || failing, fetching: entry.fetching };
   }
   return result;
 }
 
 /**
  * Polls linked Macs. Given the sidebar's folded Mac sections and the open thread's Mac, it also fetches
- * the basic thread lists of unfolded and open Macs every 5 seconds while the window is visible, each Mac on
- * its own so a slow one holds up neither the others nor the state everything else shows. A folded Mac
- * keeps its last list; changing the wanted set fetches straight away.
+ * basic thread lists (see limitedTargets) every 5 seconds while the window is visible, each Mac on its own
+ * so a slow one holds up neither the others nor the state everything else shows. It fetches straight
+ * away when the window shows again or the folded or open Macs change.
  */
 export function useDesktops(sidebar?: { folded: string[]; open?: string }) {
   const [state, set] = useState<DesktopState>();
@@ -70,38 +89,47 @@ export function useDesktops(sidebar?: { folded: string[]; open?: string }) {
       clearTimeout(timer);
     };
   }, [revision]);
-  const sidebarKey = sidebar && JSON.stringify([sidebar.folded.slice().sort(), sidebar.open ?? null]);
+  const target = useRef(sidebar);
+  target.current = sidebar;
+  const busy = useRef(new Set<string>());
+  const fetchedAt = useRef(new Map<string, number>());
+  const tick = useRef(() => {});
+  const enabled = !!sidebar;
   useEffect(() => {
-    if (!sidebarKey) return;
-    const [folded, open] = JSON.parse(sidebarKey) as [string[], string | null];
-    const wanted = (id: string) => id === open || !folded.includes(id);
-    const busy = new Set<string>();
+    if (!enabled) return;
     let done = false,
-      timer: ReturnType<typeof setTimeout>;
-    function tick() {
-      const state = latest.current;
-      timer = setTimeout(tick, state ? 5000 : 250);
-      if (!state || document.hidden) return;
-      const remote = remoteClient(state);
-      for (const p of state.peers ?? []) {
+      timer: ReturnType<typeof setTimeout> | undefined;
+    const run = () => {
+      clearTimeout(timer);
+      timer = setTimeout(run, latest.current ? 5000 : 250);
+      const state = latest.current, wanted = target.current;
+      if (!state || !wanted || document.hidden) return;
+      for (const p of limitedTargets(state, wanted.folded, wanted.open, busy.current, fetchedAt.current, Date.now())) {
         const id = p.trustId!;
-        if (!wanted(id) || busy.has(id) || !needsLimitedView(p, remote)) continue;
-        busy.add(id);
+        busy.current.add(id);
+        setViews((old) => (old[id] ? { ...old, [id]: { ...old[id], fetching: true } } : old));
         void window.nimis
           .desktop({ op: "view", device: p.device!, trustId: id })
           .then((r) => r.view, () => undefined)
           .then((view) => {
-            busy.delete(id);
+            busy.current.delete(id);
+            fetchedAt.current.set(id, Date.now());
             if (!done) setViews((old) => mergeLimited(old, p, view));
           });
       }
-    }
-    tick();
+    };
+    tick.current = run;
+    run();
+    document.addEventListener("visibilitychange", run);
     return () => {
       done = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", run);
+      tick.current = () => {};
     };
-  }, [sidebarKey, revision]);
+  }, [enabled, revision]);
+  const wantedKey = sidebar && sidebar.folded.slice().sort().join("\n") + "|" + (sidebar.open ?? "");
+  useEffect(() => tick.current(), [wantedKey]);
   const limitedViews = useMemo(() => currentLimited(state, views, !!error), [state, views, error]);
   return { state, limited: limitedViews, error, refresh: () => refresh((n) => n + 1) };
 }
@@ -492,7 +520,7 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
   }
   if (!s) return <p>{error}</p>;
   const work = <DesktopWork state={s} threads={threads} refresh={refresh} openThread={openThread} openPeer={openPeer} />;
-  if (!s.localName) return (
+  if (remoteClient(s)) return (
     <Card className="mb-4 gap-3 p-4 text-sm">
       <p>Manage linked devices on a Mac.</p>
       {work}
@@ -636,10 +664,8 @@ export function LimitedRows({ view, selected, open }: { view: NonNullable<Limite
 }
 
 /** What a linked Mac's sidebar section shows besides a full directory: its status, basic rows, or that they're loading. */
-export function MacStatus({ state, full, limited, remote, folded, selected, open }: {
+export function MacStatus({ state, limited, remote, folded, selected, open }: {
   state: DesktopState;
-  /** Its full directory is listed below. */
-  full: boolean;
   limited?: LimitedView;
   remote: boolean;
   folded: boolean;
@@ -650,17 +676,25 @@ export function MacStatus({ state, full, limited, remote, folded, selected, open
   return (
     <>
       {status && <p className="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">{status}</p>}
-      {!folded && !full && (limited?.view ? <LimitedRows view={limited.view} selected={selected} open={open} />
+      {!folded && (limited?.view ? <LimitedRows view={limited.view} selected={selected} open={open} />
         : !limited && needsLimitedView(state, remote) && <p className="px-2 py-1 text-xs text-muted-foreground">Loading threads…</p>)}
     </>
   );
 }
 
-/** How to show a linked Mac's thread: its full conversation, the basic page, a wait for the basic list, or unavailable. */
-export function peerRoute(peer: DesktopState | undefined, limited: LimitedView | undefined, id: string, create: boolean, remote: boolean) {
-  if (!peer) return "unavailable";
-  if (peer.directory) return "full";
-  if (create) return "unavailable";
-  if (limited?.view?.threads.some((t) => t.id === id)) return "limited";
-  return !limited && needsLimitedView(peer, remote) ? "loading" : "unavailable";
+export type PeerRoute =
+  | { kind: "full"; peer: DesktopState; directory: NonNullable<DesktopState["directory"]> }
+  | { kind: "limited"; peer: DesktopState; view: NonNullable<LimitedView["view"]>; stale: boolean; thread: Thread }
+  | { kind: "loading" | "unavailable" };
+
+/** How to show a linked Mac's thread: its full conversation, the basic page, a wait for either, or unavailable. */
+export function peerRoute(peer: DesktopState | undefined, limited: LimitedView | undefined, id: string, create: boolean, remote: boolean): PeerRoute {
+  if (!peer) return { kind: "unavailable" };
+  if (peer.directory) return { kind: "full", peer, directory: peer.directory };
+  // A Mac sharing full history is between connecting and sending its directory.
+  if (!remote && peer.online && !peer.error && fullExpected(peer)) return { kind: "loading" };
+  if (create) return { kind: "unavailable" };
+  const thread = limited?.view?.threads.find((t) => t.id === id);
+  if (thread) return { kind: "limited", peer, view: limited!.view!, stale: limited!.stale, thread };
+  return limited?.fetching || (!limited && needsLimitedView(peer, remote)) ? { kind: "loading" } : { kind: "unavailable" };
 }

@@ -57,7 +57,7 @@ it("preserves the viewer's order when the owner wakes or restores a thread at th
   }
 });
 
-import { peerStatus } from "./sidebarLayout";
+import { peerStatus, sectionRows } from "./sidebarLayout";
 const linked = {
   device: "b", trustId: "t", id: "a", name: "Studio", online: true, features: ["decisions/1"], peerSharing: "legacy",
   jobs: [], projects: [], lan: { enabled: false, discovery: false, addresses: [], discovered: [] },
@@ -82,6 +82,8 @@ it("explains why a linked Mac's threads are limited or missing", () => {
   expect(peerStatus(linked, false, { stale: true })).toMatch(/^Threads unavailable. Check the connection/);
   expect(peerStatus({ ...linked, features: [] }, false)).toBe("Threads unavailable. Update both Macs.");
   expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn }, false)).toBe("Connecting…");
+  expect(peerStatus({ ...linked, peerSharing: "view", features: threadsOn }, false)).toBe("Connecting…");
+  expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn, error: "Incompatible work protocol" }, false)).toBe("Incompatible work protocol");
   expect(peerStatus({ ...linked, online: false, error: "Connection refused." }, false)).toBe("Offline · Connection refused.");
   expect(peerStatus({ ...linked, online: false, error: "Offline. Check LAN addresses." }, false)).toBe("Offline. Check LAN addresses.");
   expect(peerStatus({ ...linked, online: false }, false)).toBe("Offline · Threads return after reconnecting.");
@@ -89,4 +91,16 @@ it("explains why a linked Mac's threads are limited or missing", () => {
   expect(peerStatus({ ...linked, peerSharing: "off" }, false)).toBe("Not sharing threads with this Mac.");
   const directory = { projects: [], threads: [], approvals: [] } as never;
   expect(peerStatus({ ...linked, directory }, false)).toBeUndefined();
+});
+
+it("counts only a linked Mac's own rows and pending decisions in its section", () => {
+  const local = { threads, approvals: [{ id: "here" }] as never[] };
+  expect(sectionRows({}, undefined, local)).toBe(local);
+  // A basic Mac lists no directory rows, and never this Mac's; its pending count comes from its basic list.
+  const basic = sectionRows({ remote: linked }, { view: { approvals: [{ id: "there" }] as never[] } }, local);
+  expect(basic).toEqual({ threads: [], approvals: [{ id: "there" }] });
+  expect(sectionRows({ remote: linked }, undefined, local)).toEqual({ threads: [], approvals: [] });
+  const directory = { projects, threads: [threads[0]], approvals: [{ id: "dir" }] } as never;
+  const host = { ...linked, directory };
+  expect(sectionRows({ remote: host, host }, undefined, local)).toEqual({ threads: [threads[0]], approvals: [{ id: "dir" }] });
 });
