@@ -27,10 +27,10 @@ it("reviews recipient, scope, timing and unattended activity before creating a s
     "alternate", "Report &lt;open&gt; items", "assistant conversation", "unattended", "every recurrence", "Local zone", "Next check",
     "linked accounts", "Cancel proposal", "Create recurring follow-up", "@daily"]) expect(html).toContain(text);
   const { input } = preview;
-  const idle = markup({ ...preview, watched: { title: "Destination", provider: "claude", model: "test", permissionMode: "plan", effort: "low" },
+  const idle = markup({ ...preview, watched: { title: "Destination", workspace: "worktree", cwd: "/fixture/checkout", provider: "claude", model: "test", permissionMode: "plan", effort: "low" },
     input: { ...input, threadId: "watched-id", when: { kind: "idle" },
       route: { ...input.route, targetMode: "plan", delivery: "thread", condition: "attention" } } });
-  for (const text of ["Destination", "watched-id", "need attention", "Send to the watched thread", "send once"]) expect(idle).toContain(text);
+  for (const text of ["Destination", "watched-id", "Worktree", "/fixture/checkout", "shared project", "need attention", "Send to the watched thread", "send once"]) expect(idle).toContain(text);
   expect(idle).toContain("First check one minute after creation");
   expect(idle).not.toContain("Next check");
   const worker = markup({ ...preview, beads: "write", role: { id: "role-id", name: "Reviewer", text: "Check <changes>", updatedAt: 1 },

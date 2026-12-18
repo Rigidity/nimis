@@ -2507,6 +2507,8 @@ export class Backend {
           (threadId !== null && (!target || target.assistant || !providers.includes(target.provider) || !this.availableForSettings(target)))) {
         throw new Error(unavailable);
       }
+      this.checkCanSend(owner);
+      if (target) this.checkCanSend(target, isSettingUp(target.status));
       const browser = this.getAssistantBrowserProfile(home, primaryId);
       const input = {
         name, prompt, when, projectId, threadId, briefing, workspace: projectId === NO_PROJECT ? "local" as const : workspace,
@@ -2517,14 +2519,18 @@ export class Backend {
       };
       const role = this.scheduler.validateFollowUp(input);
       if (role) checkCommand(rolePrompt(role, prompt), owner.provider, false, false);
+      const setupScript = role && input.workspace === "worktree" ? project.setupScript : undefined;
       const preview: FollowUpPreview = {
         action: "followUp", home, primaryId, name: owner.title, project: project.name, path: project.path,
         beads: delivery === "assistant" ? undefined : project.beads ?? "off",
-        setup: !!project.setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, input,
-        watched: target && { title: target.title, model: target.model, provider: target.provider, effort: target.effort, permissionMode: target.permissionMode },
+        setup: !!setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, input,
+        watched: target && {
+          title: target.title, model: target.model, provider: target.provider, effort: target.effort, permissionMode: target.permissionMode,
+          workspace: target.workspace, cwd: target.cwd,
+        },
         role: role && { id: role.id, name: role.name, text: role.text, updatedAt: role.updatedAt },
       };
-      return { preview, revision: browser.revision, setupScript: project.setupScript };
+      return { preview, revision: browser.revision, setupScript };
     };
     let initial: ReturnType<typeof resolve>;
     try {

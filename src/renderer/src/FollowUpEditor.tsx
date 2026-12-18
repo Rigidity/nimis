@@ -2,7 +2,7 @@ import type { FollowUpPreview } from "@shared/assistantPreferences";
 import { providerLabel } from "@shared/providers";
 import { nextRunOrError } from "@shared/schedule";
 import { ROLE_CONTEXT } from "@shared/templates";
-import { permissionModeLabel } from "@shared/types";
+import { NO_PROJECT, permissionModeLabel } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -35,7 +35,8 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
     </DialogHeader>
     <div className="space-y-2 break-words text-sm">
       <p>Owner · {providerLabel(route.provider)} · {input.model} · {input.effort} effort · {permissionModeLabel(input.permissionMode, route.provider)} · Browser {preview.browser}</p>
-      {watched && <p>Watch · {watched.title} · {input.threadId} · {providerLabel(watched.provider)} · {watched.model ?? "Default"} · {watched.effort} effort · {permissionModeLabel(watched.permissionMode, watched.provider)}</p>}
+      {watched && <p>Watch · {watched.title} · {input.threadId} · {providerLabel(watched.provider)} · {watched.model ?? "Default"} · {watched.effort} effort · {permissionModeLabel(watched.permissionMode, watched.provider)}<br />
+        {watched.workspace === "worktree" ? "Worktree" : "Local folder"} · {watched.cwd}</p>}
       <p>Wait for the assistant{watched && " and watched thread"} to be ready{route.condition === "attention" && " and the watched thread to need attention"}.
         {" "}{role ? "Start a new worker each time." : route.delivery === "thread" ? "Send to the watched thread." : "Send to the assistant conversation."}
         {input.briefing && " Include a briefing on project changes."} No phone delivery.</p>
@@ -44,8 +45,9 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
           {preview.setup && input.workspace === "worktree" && " · Project setup script may run"}</p>
         <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words border-l-2 pl-2">{role.text}</pre>
         <p>Workers use the latest role instructions and the owner’s model, effort and permissions at launch.
-          The destination’s browser applies. {ROLE_CONTEXT}</p>
+          {ROLE_CONTEXT}</p>
       </>}
+      {route.delivery !== "assistant" && <p>Recipient uses the {input.projectId === NO_PROJECT ? "individual thread" : "shared project"} browser profile, independent of the owner’s browser.</p>}
       {preview.beads && <p>Recipient’s current Beads access · {preview.beads}</p>}
       <p>Delivery uses the recipient’s ordinary access and can act on signed-in accounts.
         This does not grant new permissions or make the conversation private.</p>
