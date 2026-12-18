@@ -26,6 +26,8 @@ export function sameRepository(callerId: string, destinationId: string): boolean
 /** The longest delay setTimeout takes; a wait any longer is done in steps. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
+type Delegation = { owner: string; ceiling: PermissionMode };
+
 /** What the scheduler needs from the backend to run a schedule. */
 export interface ScheduleHost {
   now(): number;
@@ -34,6 +36,7 @@ export interface ScheduleHost {
   createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
   idleReady(thread: Thread): boolean;
+  recovering(id: string): boolean;
   followUpInput(request: RequestedFollowUp): ScheduleInput;
   checkParticipants(creator: Thread, assistant?: Thread, target?: Thread | null): void;
   workerRoles(owner: string, project: string): PromptTemplate[];
@@ -238,7 +241,8 @@ export class Scheduler {
   }
 
   /** Re-resolve both IDs. Neither an absent home nor a replacement primary may inherit a schedule. */
-  private assistantRoute(input: ScheduleInput, previous?: Schedule, delegation: { owner: string; ceiling: PermissionMode } | undefined = previous && this.store.scheduleDelegation(previous.id)) {
+  private assistantRoute(input: ScheduleInput, previous?: Schedule, delegation?: Delegation) {
+    if (previous) delegation = this.store.scheduleDelegation(previous.id);
     const route = input.route;
     if (!route || !isOrdinary(route) || typeof route.assistantId !== "string" || !route.assistantId ||
         typeof route.primaryId !== "string" || !route.primaryId ||
@@ -289,7 +293,7 @@ export class Scheduler {
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
-  private check(input: ScheduleInput, previous?: Schedule, delegation?: { owner: string; ceiling: PermissionMode }) {
+  private check(input: ScheduleInput, previous?: Schedule, delegation?: Delegation) {
     if (!isOrdinary(input) || !isOrdinary(input.when)) throw new Error("Schedules require ordinary conversations.");
     if (input.projectId === NO_PROJECT && input.briefing) throw new Error("Briefings require a project.");
     if (input.route === undefined && input.when.kind !== "idle" && input.projectId !== NO_PROJECT && this.store.getProject(input.projectId)?.assistant !== false) throw new Error("Unknown project.");
@@ -335,7 +339,7 @@ export class Scheduler {
     return next.at;
   }
 
-  create(input: ScheduleInput, delegation?: { owner: string; ceiling: PermissionMode; requestId: string }): Schedule {
+  create(input: ScheduleInput, delegation?: Delegation & { requestId: string }): Schedule {
     if (delegation && !input.route && input.when.kind === "idle") throw new Error("Create idle follow-ups in Schedules.");
     const { checked } = this.check(input, undefined, delegation);
     const now = this.host.now();
@@ -435,6 +439,12 @@ export class Scheduler {
     let prompt = s.prompt;
     let binding;
     try {
+      // Startup checks due schedules before interrupted turns resume. A pending
+      // recovery is transient. Revalidate the complete binding on the next check.
+      if (s.creatorId && this.host.recovering(s.creatorId)) {
+        this.store.saveSchedule({ ...s, nextRunAt: nextRun({ kind: "idle" }, now) });
+        return;
+      }
       binding = s.route && this.assistantRoute(s, s);
       const target = binding ? binding.target : this.idleTarget(s);
       if (!this.ready(binding?.owner, target, s)) {

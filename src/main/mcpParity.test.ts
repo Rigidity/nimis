@@ -2510,8 +2510,13 @@ for (const path of ["server", "direct"] as const) {
     expect((await invoke("list_schedules", { projectId: project.id })).schedules).toMatchObject([
       { managed: true, primaryId, delivery: "worker", roleId: role.id, condition },
     ]);
-    expect(backend.scheduleTools.listFor(owner.id, project.id)).toEqual([]);
-    expect(() => backend.scheduleTools.deleteFor(owner.id, saved.id, saved.updatedAt)).toThrow(/manage/);
+    for (const other of [owner.id, await t.start(project.id)]) {
+      expect(backend.scheduleTools.listFor(other, project.id)).toEqual([]);
+      expect(() => backend.scheduleTools.deleteFor(other, saved.id, saved.updatedAt)).toThrow(/manage/);
+    }
+    const paused = await invoke("set_schedule_paused", { id: saved.id, expectedUpdatedAt: saved.updatedAt, paused: true, legacyExtra: true });
+    expect(paused.paused).toBe(true);
+    await invoke("set_schedule_paused", { id: saved.id, expectedUpdatedAt: paused.updatedAt, paused: false });
     backend.updateTemplate(role.id, { text: "Latest role instructions" });
     now = saved.nextRunAt;
     await backend.runDueSchedules();

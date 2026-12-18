@@ -760,7 +760,8 @@ async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<s
       if (caller.call.signal?.aborted) throw new Error("Schedule call cancelled.");
       // Never drop a misplaced destination and silently create a regular schedule.
       const { confirm: _legacy, ...request } = args;
-      args = z.strictObject(d.shape).parse(request);
+      args = (d === schedules.create_schedule || d === schedules.update_schedule
+        ? z.strictObject(d.shape) : z.object(d.shape)).parse(request);
     }
     // Covers provider dispatch and cached calls, including tools that read events
     // or mutate state directly without first resolving a Thread.

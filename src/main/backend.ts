@@ -1405,6 +1405,7 @@ export class Backend {
         getThread: (id) => this.deleting.has(id) ? undefined : this.store.getThread(id),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
         workerRoles: (owner, project) => this.workerRoles(owner, project),
+        recovering: id => this.resumes.has(id),
         followUpInput: request => this.followUpInput(request),
         checkParticipants: (creator, assistant, target) => {
           if (!this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");

@@ -342,7 +342,7 @@ it("waits for the watched thread, rechecks its mode and delivers once to the exa
   t.backend.shutdown();
 });
 
-it("keeps a separate creator's Stop before resume across another restart", async () => {
+it.each(["resume", "stop"])("waits for a separate creator to recover before overdue work (%s)", async action => {
   const t = await followUpFixture();
   const { id } = await t.backend.createThread({ projectId: t.projectId, prompt: "use a tool", workspace: "local", permissionMode: "default" });
   await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
@@ -350,12 +350,29 @@ it("keeps a separate creator's Stop before resume across another restart", async
   expect(reply.isError).toBeFalsy();
   const [s] = t.backend.listSchedules();
   t.backend.shutdown();
-  const restart = (now: number) => makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => now } });
-  const second = await restart(s.createdAt);
+  let now = s.nextRunAt!;
+  const restart = () => makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => now } });
+  const second = await restart();
+  expect(second.store.getSchedule(s.id)).toMatchObject({ paused: false, nextRunAt: now + 60_000, lastThreadId: null });
+  expect(second.runnersCreated()).toBe(0);
+  now += 60_000;
+  if (action === "resume") {
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "resumed tool");
+    second.backend.resolveApproval(second.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => second.statusOf(id) === "idle", "resumed creator");
+    await second.backend.runDueSchedules();
+    const ran = second.store.getSchedule(s.id)!;
+    expect(ran).toMatchObject({ paused: false, lastThreadId: expect.any(String), lastError: null });
+    expect(ran.nextRunAt).toBeGreaterThan(now);
+    expect(second.backend.getThread(ran.lastThreadId!)?.parentId).toBe(t.primary.id);
+    second.backend.shutdown();
+    return;
+  }
   await second.backend.interruptThread(id);
   expect(second.backend.getEvents(id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/stopped before it resumed/) });
   second.backend.shutdown();
-  const third = await restart(s.nextRunAt!);
+  const third = await restart();
   expect(third.store.getSchedule(s.id)).toMatchObject({ paused: true, lastThreadId: null, lastError: expect.stringMatching(/creator/i) });
   expect(third.runnersCreated()).toBe(0);
   third.backend.shutdown();
