@@ -28,6 +28,9 @@ it("runs Nimis tool calls but schedule changes without a prompt in Default and A
     await prompted(ask("mcp__nimis__send_message", "rule"));
     await prompted(ask("mcp__nimis__send_message", true));
     await prompted(ask("mcp__nimis__delete_schedule"));
+    // Allowing another thread's approval still asks; denying it doesn't.
+    await prompted(hooks.requestApproval("mcp__nimis__answer_approval", { threadId: "x", approvalId: "a", allow: true, userRequested: true }, "call", undefined, signal));
+    expect(await hooks.requestApproval("mcp__nimis__answer_approval", { threadId: "x", approvalId: "a", allow: false }, "call", undefined, signal)).toMatchObject({ allow: true });
     await prompted(ask("mcp__nimis__send_message", false, "check"));
     await prompted(ask("mcp__other__send_message"));
     await prompted(ask("Bash"));
