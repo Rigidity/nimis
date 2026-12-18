@@ -1691,23 +1691,29 @@ it.each(["ordinary", "assistant"] as const)("tells a %s watcher which approvals 
   const worker = await t.start(t.project.id);
   const signal = new AbortController().signal;
   void t.sessions.get(worker)!.requestApproval("Bash", { command: "ls" }, "toolu_plain", undefined, signal);
-  void t.sessions.get(worker)!.requestApproval("Bash", { command: "git push" }, "toolu_rule", undefined, signal, undefined, null, true);
-  await waitFor(() => backend.pendingApprovals().filter(a => a.threadId === worker).length === 2, "both approvals");
-  const [plain, rule] = backend.pendingApprovals().filter(a => a.threadId === worker);
+  void t.sessions.get(worker)!.requestApproval("Bash", { command: "git push" }, "toolu_rule", undefined, signal, undefined, null, "rule");
+  void t.sessions.get(worker)!.requestApproval("Bash", { command: "cat ~/.ssh/config" }, "toolu_sandbox", undefined, signal, undefined, null, true);
+  await waitFor(() => backend.pendingApprovals().filter(a => a.threadId === worker).length === 3, "all approvals");
+  const [plain, rule, sandbox] = backend.pendingApprovals().filter(a => a.threadId === worker);
   const listed = async () => JSON.parse((await tools.call("get_thread", { threadId: worker })).content[0].text).waitingFor;
-  const answer = (approvalId: string, allow: boolean) => tools.call("answer_approval", { threadId: worker, approvalId, allow });
+  const answer = (approvalId: string, allow: boolean, userRequested?: boolean) => tools.call("answer_approval", { threadId: worker, approvalId, allow, userRequested });
 
-  // Not watching: neither, and answer_approval agrees.
+  // Not watching: none, and answer_approval agrees.
   for (const item of await listed()) expect(item).toMatchObject({ canAllow: false, whyNot: expect.stringMatching(/needs-input/) });
   expect((await answer(plain.id, true)).isError).toBe(true);
   backend.watchThread(self, worker, ["needs-input"]);
   expect(await listed()).toEqual([
     expect.objectContaining({ approvalId: plain.id, canAllow: true }),
-    expect.objectContaining({ approvalId: rule.id, canAllow: false, whyNot: expect.stringMatching(/Only the user can allow this: the user's own rules/) }),
+    expect.objectContaining({ approvalId: rule.id, canAllow: false, whyNot: expect.stringMatching(/Only the user can allow this: the user's own ask rules.*pass userRequested/) }),
+    expect.objectContaining({ approvalId: sandbox.id, canAllow: false, whyNot: expect.stringMatching(/beyond the thread's sandbox/) }),
   ]);
   expect((await answer(rule.id, true)).isError).toBe(true);
   expect(backend.pendingApprovals().some(a => a.id === rule.id)).toBe(true);
-  expect((await answer(rule.id, false)).isError).toBeFalsy();
+  // The user's request reaches their own rules, never a sandbox change.
+  expect((await answer(sandbox.id, true, true)).isError).toBe(true);
+  expect(backend.pendingApprovals().some(a => a.id === sandbox.id)).toBe(true);
+  expect((await answer(rule.id, true, true)).isError).toBeFalsy();
+  expect((await answer(sandbox.id, false)).isError).toBeFalsy();
   expect((await answer(plain.id, true)).isError).toBeFalsy();
   expect(backend.pendingApprovals().filter(a => a.threadId === worker)).toEqual([]);
 });

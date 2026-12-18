@@ -2595,31 +2595,45 @@ describe("answering a watched thread's approvals and questions", () => {
     t.backend.shutdown();
   });
 
-  it("leaves to the user what their rules or a runner marked as theirs, a relaunch of nimis and a safety check, and checks whose approval it is", async () => {
+  it("leaves to the user what a runner marked as theirs and a safety check, allows their own rules only on request, and checks whose approval it is", async () => {
     const t = await setUp();
     const other = await t.start("hello");
     const worker = await t.start("hello");
     await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
     const backend = t.backend as unknown as {
-      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, safetyCheck?: string | null, userOnly?: boolean): Promise<unknown>;
+      requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, safetyCheck?: string | null, userOnly?: boolean | "rule"): Promise<unknown>;
     };
     const signal = new AbortController().signal;
-    void backend.requestApproval(worker, "Bash", { command: "git push" }, "toolu_rule", undefined, signal, undefined, null, true);
-    void backend.requestApproval(worker, "mcp__nimis__relaunch_nimis", { relaunchInto: "main" }, "toolu_relaunch", undefined, signal);
-    void backend.requestApproval(worker, "Write", { file_path: "~/.claude/settings.json" }, "toolu_check", undefined, signal, undefined, "check");
+    const results = [
+      backend.requestApproval(worker, "Bash", { command: "git push" }, "toolu_rule", undefined, signal, undefined, null, "rule"),
+      backend.requestApproval(worker, "mcp__nimis__relaunch_nimis", { relaunchInto: "main" }, "toolu_relaunch", undefined, signal),
+      // A schedule change stays the user's even when one of their own rules asked about it.
+      backend.requestApproval(worker, "mcp__nimis__delete_schedule", { id: "s" }, "toolu_schedule", undefined, signal, undefined, null, "rule"),
+      backend.requestApproval(worker, "Write", { file_path: "~/.claude/settings.json" }, "toolu_check", undefined, signal, undefined, "check"),
+      backend.requestApproval(worker, "Bash", { command: "cat ~/.ssh/config" }, "toolu_sandbox", undefined, signal, undefined, null, true),
+      backend.requestApproval(worker, "Bash", { command: "rm -rf ~" }, "toolu_wide", undefined, signal, undefined, "wide-removal"),
+    ];
     // Every one is news, each with its id.
-    await waitFor(() => t.notes(other).join("").split("is waiting for approval").length === 4, "news of all three");
+    await waitFor(() => t.notes(other).join("").split("is waiting for approval").length === 7, "news of all six");
     const ids = t.backend.pendingApprovals().map((a) => a.id);
     for (const id of ids) expect(t.notes(other).join("")).toContain(`approval ${id} to use`);
     const listed = JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text).waitingFor;
-    for (const [id, why] of [ids[0], ids[1], ids[2]].map((id, i) => [id, [/rules or settings/, /relaunching Nimis/, /safety checks/][i]] as const)) {
-      expect(listed.find((w: { approvalId: string }) => w.approvalId === id)).toMatchObject({ canAllow: false, whyNot: expect.stringMatching(why) });
-      expect(await t.call("answer_approval", { threadId: worker, approvalId: id, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(why) });
+    const whys = [/own ask rules or hooks.*pass userRequested/, /relaunching Nimis/, /changing a schedule/, /safety checks/, /beyond the thread's sandbox/, /top-level path/];
+    for (const [i, id] of ids.entries()) {
+      expect(listed.find((w: { approvalId: string }) => w.approvalId === id)).toMatchObject({ canAllow: false, whyNot: expect.stringMatching(whys[i]) });
+      expect(await t.call("answer_approval", { threadId: worker, approvalId: id, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(whys[i]) });
     }
     // Named for the wrong thread: refused, whatever it would do.
     expect(await t.call("answer_approval", { threadId: other, approvalId: ids[0], allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
-    for (const id of ids) expect((await t.call("answer_approval", { threadId: worker, approvalId: id, allow: false }, other)).error).toBe(false);
+    // On the user's request, a watcher allows what their own rules reserve for them, never the rest.
+    for (const id of ids.slice(1)) {
+      expect(await t.call("answer_approval", { threadId: worker, approvalId: id, allow: true, userRequested: true }, other)).toMatchObject({ error: true, text: expect.not.stringMatching(/userRequested/) });
+    }
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: ids[0], allow: true, userRequested: true }, other)).error).toBe(false);
+    expect(await results[0]).toMatchObject({ allow: true });
+    for (const id of ids.slice(1)) expect((await t.call("answer_approval", { threadId: worker, approvalId: id, allow: false }, other)).error).toBe(false);
     expect(t.backend.pendingApprovals()).toEqual([]);
+    expect(await Promise.all(results.slice(1))).toMatchObject(Array(5).fill({ allow: false }));
     t.backend.shutdown();
   });
 

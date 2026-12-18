@@ -14,10 +14,12 @@ import {
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
 import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
@@ -92,19 +94,130 @@ interface AskDetails {
 }
 
 /**
- * Whether only the user should answer this ask (see RunnerHooks.requestApproval's userOnly): one of
- * their own ask rules or PreToolUse hooks asked for it, it asks to leave the sandbox, their settings or
- * their organization's say to ask them, or it needs them in person. A hook that asks alongside another
- * ask can't be seen: the SDK doesn't pass on hook_asked. AskUserQuestion
- * always needs user interaction, since its card is where it's answered; answering it is what a
- * watching thread's answer_question is for, so that alone doesn't make it the user's.
+ * Whether only the user should answer this ask (see RunnerHooks.requestApproval's userOnly), and why.
+ * "rule" when one of the user's own ask rules or PreToolUse hooks asked for it: a watching thread may
+ * allow those when the user asked it to (answer_approval's userRequested). true for the rest, which only
+ * the user may allow: leaving the sandbox, their blockReadsOutsideWorkingDirectories setting, their
+ * organization's managed settings or ceiling, and calls that need them in person. A hook that asks
+ * alongside another ask can't be seen: the SDK doesn't pass on hook_asked. AskUserQuestion always needs
+ * user interaction, since its card is where it's answered; answering it is what a watching thread's
+ * answer_question is for, so that alone doesn't make it the user's. A rule's ask also hides any safety check
+ * it took the place of, so a removal, an indirect command or a write to a protected path stays true
+ * (mayHideCheck).
  */
-export function forUserOnly(toolName: string, options: AskDetails): boolean {
-  if (options.decisionReasonType === "rule" || options.decisionReasonType === "hook" || options.decisionReasonType === "sandboxOverride") return true;
+export function forUserOnly(toolName: string, options: AskDetails, input: Record<string, unknown> = {}): UserOnly {
+  if (options.decisionReasonType === "sandboxOverride") return true;
+  // A safety check (or a compound command's nested one) stays the user's even when one of their ask rules
+  // matched the call too; without a rule, safetyCheckOf reports it instead.
+  const rule = options.matchedAskRule !== undefined || options.askRuleSource !== undefined;
+  const check = options.decisionReasonType === "safetyCheck" || options.decisionReasonCode === "wide_removal" ||
+    (options.decisionReasonType === "subcommandResults" && !!options.decisionReason?.trim());
+  if (rule && check) return true;
   // The user's own blockReadsOutsideWorkingDirectories, and an organization's managed settings, ask the user in person.
   if (options.decisionReasonCode === "outside_reads_blocked" || options.decisionReasonCode === "org_ask_ceiling") return true;
-  if (options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return true;
-  return !!options.requiresUserInteraction && toolName !== "AskUserQuestion";
+  if (options.askRuleSource === "policySettings" || ruleSource(options.matchedAskRule) === "policySettings") return true;
+  if (!!options.requiresUserInteraction && toolName !== "AskUserQuestion") return true;
+  if (!rule && options.decisionReasonType !== "rule" && options.decisionReasonType !== "hook") return false;
+  // An ask rule names only the first rule that matched and hides any safety check its ask took the place
+  // of, so a call that could have tripped one stays the user's.
+  return mayHideCheck(toolName, input) ? true : "rule";
+}
+
+const SHELLS = new Set(["Bash", "PowerShell", "Monitor"]);
+const WRITERS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+// The files and folders Claude Code's protected-path check guards: its own, git's, editors', shells' and
+// package managers' configuration (Claude Code 0.3.337), plus .ssh.
+const PROTECTED_NAMES = new Set([".gitconfig", ".gitmodules", ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".zshenv",
+  ".zlogin", ".zlogout", ".bash_login", ".bash_aliases", ".bash_logout", ".envrc", ".ripgreprc", ".mcp.json", ".claude.json", ".npmrc",
+  ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion", ".bazeliskrc",
+  ".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "gradle-wrapper.properties",
+  "maven-wrapper.properties", ".devcontainer.json", "pyrightconfig.json",
+  ".git", ".vscode", ".idea", ".claude", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science", ".ssh"]);
+const PROTECTED_NESTED = [".config/git", ".docker/config.json", ".docker/contexts", ".docker/cli-plugins"];
+// Each as a whole path, so .config/github-copilot isn't .config/git.
+const NESTED = PROTECTED_NESTED.map(nested => new RegExp(`${nested.replace(/\./g, "\\.")}(?![\\w.~-])`));
+// Protected names without their dot, for spotting 8.3 short names such as CLAUDE~1 or .GIT~1.
+const SHORT_STEMS = [...PROTECTED_NAMES, ".config", ".docker"].map(name => name.replace(/^\./, "").replace(/[^a-z0-9_-]/g, ""));
+// Removal commands, any of which might be a wide removal Claude Code would otherwise have flagged, and
+// commands whose inner command Claude Code checks but a rule's ask may stand in for.
+// A quote counts only around the whole word ('rm' -rf), not at the start of quoted text ("Unlink it").
+const REMOVAL = /(^|[\s;&|(`$\\/])(?:(['"])(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd)\2|(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd))(?=[\s;&|)'"]|$)|\s-delete\b|\bgit\s+clean\b/i;
+// Each pattern is linear (no nested repetition), since this runs on the main process for every rule's ask.
+const INDIRECT = [
+  /(^|[\s;&|(`$\\/])(eval|source|xargs|invoke-expression|iex)(\s|$)/i,
+  // watch runs its argument as a command, but only where it is the command, not npm run watch.
+  /(^|[;&|(`\n{]|\$\()\s*((sudo|env|nohup|time|exec|command|nice|then|do)\s+)*watch\s/i,
+  // Shells and runners given a command string, whatever options come first: sh -o x -c, su root -c,
+  // flock -n f -c, pwsh -NoProfile -Command, cmd /s /c.
+  /(^|[\s;&|(`$\\/])((ba|z|da|k|fi|t?c|a)?sh|su|runuser|script|flock)(\s[^;&|\n]*?)?\s-\w*c\w*\b/i,
+  // A script piped or fed to a shell.
+  /(\||<<<?|<)\s*((sudo|env)\s+)*((ba|z|da|k|fi|t?c|a)?sh|pwsh|powershell)\b|\b((ba|z|da|k|fi|t?c|a)?sh)\s*(<|-s\b)/i,
+  /(^|[\s;&|(`$\\/])(pwsh|powershell)(\.exe)?(\s[^;&|\n]*?)?\s-(c|e)\w*\b/i,
+  /\bcmd(\.exe)?(\s[^;&|\n]*?)?\s?\/[ckr]\b/i,
+  // Quote-split words such as r''m.
+  /\w['"]{2}\w/,
+];
+
+// Folded the way Claude Code compares paths: case, compatibility forms, dotless i, long s and invisible
+// characters that some filesystems ignore.
+function fold(text: string): string {
+  return text.normalize("NFKC").replace(/[‌-‏‪-‮⁪-⁯﻿]/g, "")
+    .replace(/ı/g, "i").replace(/ſ/g, "s").replace(/\\/g, "/").toLowerCase();
+}
+
+function touchesProtected(text: string): boolean {
+  const folded = fold(text);
+  // Device and UNC prefixes reach a path in disguise.
+  if (/\/\/[.?]\//.test(folded)) return true;
+  // Nested paths, also with ./ and ../ segments and trailing dots and spaces taken out. (Short names such
+  // as CONFIG~1 are caught per segment below.)
+  let tidy = folded.replace(/(^|\/)\.(?=\/)/g, "$1").replace(/\/+/g, "/").replace(/\.+(?=\/)/g, (dots, at: number, all: string) => at > 0 && !"/.".includes(all[at - 1]) ? "" : dots);
+  for (let last = ""; last !== tidy;) [last, tidy] = [tidy, tidy.replace(/(^|[/\s])(?!\.\.\/)[^/\s]+\/\.\.\//, "$1")];
+  if (NESTED.some(nested => nested.test(folded) || nested.test(tidy))) return true;
+  return folded.split(/[/\s"'=<>;&|(),`:]+/).some(raw => {
+    // Trailing dots and spaces are dropped by Windows, so .claude. is .claude.
+    const part = raw.replace(/^~(?=\.)/, "").replace(/[. ]+$/, "");
+    if (PROTECTED_NAMES.has(part) || part.startsWith(".pnp.")) return true;
+    const short = /^\.?([a-z0-9_-]{1,6})~\d+/.exec(part);
+    return !!short && SHORT_STEMS.some(stem => stem.startsWith(short[1]));
+  });
+}
+
+// The real path of a file or its deepest existing folder, since Claude Code checks where a write lands.
+// A link whose target doesn't exist yet, such as one to a git hook, counts as where it points.
+function landsAt(path: string, depth = 0): string | null {
+  if (depth > 8) return null;
+  for (let at = path; ; at = dirname(at)) {
+    try { return join(realpathSync(at), relative(at, path)); } catch { /* not there yet, or a dangling link */ }
+    try {
+      if (lstatSync(at).isSymbolicLink()) return landsAt(join(resolve(realpathSync(dirname(at)), readlinkSync(at)), relative(at, path)), depth + 1);
+    } catch { /* not there */ }
+    if (dirname(at) === at) return null;
+  }
+}
+
+// Longer commands and paths stay the user's, which also bounds the time these checks take.
+const LONGEST = 4000;
+const LONGEST_PATH = 1024;
+
+/** Whether an ask-rule call could also be one of Claude Code's safety checks, which the rule's ask hides. */
+export function mayHideCheck(toolName: string, input: Record<string, unknown>): boolean {
+  if (SHELLS.has(toolName)) {
+    const command = typeof input.command === "string" ? input.command : "";
+    if (command.length > LONGEST) return true;
+    return REMOVAL.test(command) || INDIRECT.some(pattern => pattern.test(command)) || touchesProtected(command);
+  }
+  if (WRITERS.has(toolName)) {
+    const path = input.file_path ?? input.notebook_path;
+    if (typeof path !== "string" || path.length > LONGEST_PATH || touchesProtected(path)) return true;
+    const real = isAbsolute(path) ? landsAt(path) : null;
+    return real === null || touchesProtected(real);
+  }
+  return false;
+}
+
+function ruleSource(rule: unknown): unknown {
+  return typeof rule === "object" && rule !== null ? (rule as { source?: unknown }).source : undefined;
 }
 
 /**
@@ -196,7 +309,8 @@ export class ClaudeRunner implements AgentRunner {
           const { signal, decisionReason, toolUseID, agentID } = options;
           const { decisionReasonType, planFloorAskOnly, serverPolicyAskOnly }: AskDetails = options;
           const linked = hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name);
-          const userOnly = forUserOnly(toolName, options) || (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly || decisionReasonType === "classifier"));
+          // A linked account's policy floors and classifier are the user's alone, even beside an ask rule.
+          const userOnly = (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly || decisionReasonType === "classifier")) || forUserOnly(toolName, options, input);
           if (linked &&
               decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
             return Promise.resolve(toPermissionResult({ allow: true, input }));

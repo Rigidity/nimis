@@ -96,7 +96,6 @@ const WHOLE_CHARS = 4000;
 
 const threadIdArg = z.string().describe("The thread's id, from list_threads or current_thread.");
 const optionalThreadIdArg = z.string().optional().describe("The thread's id. Defaults to the calling thread.");
-const userRequestedArg = z.boolean().optional().describe("When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed.");
 const userAsked = (what: string) => z.boolean().optional().describe(`When the user asked for this. ${what}`);
 const linkArg = z.string().describe('The link: its ref as get_thread shows it ("owner/repo#12", "ABC-123"), or anything link takes (a URL, "#12").');
 const role = z.enum(["implementing", "reviewing"]);
@@ -400,13 +399,13 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Other user-only requests can only be denied. Deny to dismiss questions.',
+      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Claude Code safety checks, schedule changes, relaunches, sandbox changes, organization limits and in-person requests can only be denied. Deny to dismiss questions.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
       allow: z.boolean().describe("true runs the call; false denies it (or dismisses a question)."),
       message: z.string().optional().describe("When denying: why, or what to do instead. The other thread's agent reads it."),
-      userRequested: userRequestedArg,
+      userRequested: userAsked("Adds needs-input to your watch of the thread, or watches it, as needed, and allows what the user's own ask rules or hooks reserve for them."),
     },
     destructive: true,
     run: ({ backend, self }, args) => {
@@ -477,7 +476,7 @@ const TOOLS = {
       threadId: z.string().describe("The id of the thread that asked."),
       approvalId: z.string().describe("The question's id, from the news about it or get_thread's waitingFor."),
       answers: z.record(z.string(), z.string()).describe("Each question's full text, mapped to its answer."),
-      userRequested: userRequestedArg,
+      userRequested: userAsked("Adds needs-input to your watch of the thread, or watches it, as needed, and answers a question the user's own ask rules or hooks reserve for them."),
     },
     run: ({ backend, self }, args) => {
       backend.answerForThread(self, args.threadId, args.approvalId, { allow: true, answers: args.answers }, args.userRequested);

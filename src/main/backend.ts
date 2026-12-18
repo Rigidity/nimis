@@ -183,7 +183,7 @@ import { ChangeTracker } from "./changes";
 import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
-import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader } from "./runner";
+import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader, type UserOnly } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
@@ -681,8 +681,8 @@ interface PendingApproval {
   resolve: (result: ApprovalDecision) => void;
   /** Which of Claude Code's safety checks asked, if one did. */
   safetyCheck: SafetyCheck | null;
-  /** Only the user should allow it (see RunnerHooks.requestApproval). */
-  userOnly: boolean;
+  /** Only the user should allow it, or only on their request (see RunnerHooks.requestApproval). */
+  userOnly: UserOnly;
 }
 
 /** Where setUpWorktree starts. */
@@ -7596,7 +7596,7 @@ export class Backend {
     signal: AbortSignal,
     agentId?: string,
     safetyCheck: SafetyCheck | null = null,
-    userOnly = false,
+    userOnly: UserOnly = false,
     roleProposal?: ApprovalRequest["roleProposal"],
     assistantProposal?: AssistantProposal,
   ): Promise<ApprovalDecision> {
@@ -7673,7 +7673,7 @@ export class Backend {
     if (blocked) throw new Error(blocked);
     const questions = questionsIn(request.toolName, request.input);
     if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
-    const userOnly = decision.allow && this.userOnlyBlocked(pending);
+    const userOnly = decision.allow && this.userOnlyBlocked(pending, userRequested);
     if (userOnly) throw new Error(userOnly);
     // A provider otherwise renders a watcher's response exactly like the user's.
     const answered = decision.answers !== undefined ? checkAnswers(request.input, decision.answers) : undefined;
@@ -7715,24 +7715,33 @@ export class Backend {
     return null;
   }
 
-  private userOnlyBlocked(pending: PendingApproval): string | null {
+  /** Why a watching thread can't allow this one, or null if it can. `userRequested` lifts only the user's own ask rules and hooks. */
+  private userOnlyBlocked(pending: PendingApproval, userRequested = false): string | null {
     const why = this.userOnlyReason(pending);
-    return why && `Only the user can allow this: ${why}. Deny it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
+    if (!why) return null;
+    // Only the user's own ask rules and hooks, never a schedule change or relaunch one of them also caught.
+    const own = pending.userOnly === "rule" && !pending.safetyCheck && !isScheduleMutation(pending.request.toolName) && pending.request.toolName !== RELAUNCH_TOOL;
+    if (own && userRequested) return null;
+    // @prompt User-only approval refusal
+    return `Only the user can allow this: ${why}. ${own ? "If the user asked you to allow it, pass userRequested; otherwise deny" : "Deny"} it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
+    // @endprompt
   }
 
   /**
-   * Why only the user may allow this approval, or null if a watching thread may too: what the runner
-   * marked as theirs (their ask rules and hooks, leaving or widening a sandbox, calls that need them in
-   * person), a relaunch of nimis, and Claude Code's safety checks (writes to its settings, hooks, .git or
-   * shell config, wide removals), which can hand a thread standing permissions.
+   * Why only the user may allow this approval, or null if a watching thread may too: Claude Code's safety
+   * checks (writes to its settings, hooks, .git or shell config, wide removals), which can hand a thread
+   * standing permissions, what the runner marked as theirs (their ask rules and hooks, which a watcher may
+   * allow on their request; leaving or widening a sandbox, their organization's limits and calls that
+   * need them in person, which it never may), schedule changes and a relaunch of nimis.
    */
   private userOnlyReason({ request, safetyCheck, userOnly }: PendingApproval): string | null {
     // @prompt User-only approval reasons
-    if (userOnly) return "the user's own rules or settings ask them about it, it goes beyond the thread's sandbox, or it needs them in person";
     if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
     if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
     if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
     if (request.toolName === RELAUNCH_TOOL) return "relaunching Nimis stops every thread and runs other code";
+    if (userOnly === "rule") return "the user's own ask rules or hooks ask them about it";
+    if (userOnly) return "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person";
     // @endprompt
     return null;
   }

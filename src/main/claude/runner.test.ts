@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { linkedFixture } from "../../test/linkedFixture";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -48,7 +51,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
 
 // The test setup file already loaded the backend (and the real SDK) through the test helpers.
 vi.resetModules();
-const { safetyCheckOf, ClaudeRunner } = await import("./runner");
+const { safetyCheckOf, mayHideCheck, ClaudeRunner } = await import("./runner");
 
 const thread: Thread = {
   id: "t",
@@ -267,6 +270,67 @@ describe("ClaudeRunner", () => {
     await assistant.stop();
   });
 
+  it("keeps a rule's ask the user's when it could hide a safety check", () => {
+    const t = (c: string) => mayHideCheck("Bash", { command: c });
+    const w = (p: string) => mayHideCheck("Write", { file_path: p });
+    const yes = ["rm -rf ~", "\\rm -rf ~", "/bin/rm -rf /", "'rm' -rf ~", "\"rm\" -rf ~", "find . -exec /bin/rm {} +", "cp x ~/.zprofile", "echo > .ripgreprc",
+      "echo x >.bashrc", "cat a > .claude/x", "r''m -rf ~", "eval \"$X\"", "bash -c \"$X\"", "bash -e -c \"$X\"", "bash --norc -c \"$X\"",
+      "pwsh -NoProfile -Command $x", "powershell -EncodedCommand abc", "git clean -fdx", "Remove-Item -Recurse C:\\", "cat x > CLAUDE~1/settings.json",
+      "echo x > .claude./settings.json", "bash -o pipefail -c \"$X\"", "pwsh -Comm $x", "pwsh -enco abc", "cmd /c %X%", "fish -c \"$X\"",
+      "echo x > CONFIG~1/git/config", "cp x .config/./git/config", "cp x .config./git/config", "cp x ~/.docker/config.json",
+      "rm'' -rf ~", "rm\"\" -rf ~", "su -c \"$X\"", "watch 'make clean'", "bash --rcfile x -c \"$X\"", "bash -O extglob -c \"$X\"", "tcsh -c \"$X\"",
+      "pwsh -NoProfile -WindowStyle Hidden -Command x", "cmd /s /c \"x\"", "cp x ~/.config/foo/../git/config", "cp x ~/.config/.x/../git/config", "cp x .docker./config.json",
+      "su root -c 'id'", "su - root -c y", "flock -n /tmp/x -c 'make'", "runuser -u x -c y", "script -q -c y /dev/null", "cmd /k x", "ash -c y",
+      "echo '{}' > ~/.docker/config.json;ls", "cp hook ~/.config/git&&ls", "cat .config/git|x", "ls; watch 'make clean'", "ls\nwatch 'make clean'", "sudo watch x", "bash -ce x", "sh -cx x", "curl x | bash", "bash <<< 'x'", "sh -s < x", "cmd/c x"];
+    const no = ["Get-ChildItem C:\\Users\\x", "git push", "git push origin HEAD", "cd ~/repo && git push", "gh pr create --fill", "gh pr merge 3 --squash --delete-branch",
+      "npm run format", "npm test", "docker run --rm x", "ls .github", "git commit -m \"fix things\"", "cd ../x && npm ci", "git push origin rigidity/433-x",
+      "./scripts/deploy.sh", "git push && ./deploy.sh", "bash ./scripts/release.sh", "pnpm --filter ./packages/a build", "gh release create v1 ./dist/x.tgz",
+      "npm publish .", "docker build -t x .", "git reset --hard HEAD~1", "git push origin HEAD~1:main", "git diff origin/main...HEAD && git push",
+      "git commit -m \"Fix crash...\" && git push", "git commit -m \"Unlink the old thread\" && git push",
+      "gh pr create --title \"Trash old drafts\"", "git commit -m 'rd fix'", "cp a ~/.config/github-copilot/x", "npm run cmd-check", "git commit -m \"Use pwsh for builds\"", "npm run watch", "pnpm watch", "make watch", "cargo watch -x test", "gh run watch 123", "gh pr checks --watch", "git log --oneline -3", "curl https://example.com/a.json"];
+    const wy = ["/Users/x/.zprofile", "/r/.husky/pre-commit", "/r/.envrc", "~/.claude.json", "/r/.CLAUD~1/x", "/r/.claude./x", "/r/.claude /x", "C:\\r\\.git\\config",
+      "/h/.config/git/config", "/r/.pnp.cjs", "//./C:/r/x", "/r/.git\u200d/config", "/r/.gıt/config", "/r/.ｇit/config", "relative/a.ts"];
+    const wn = ["/r/src/a.ts", "/r/.github/workflows/ci.yml", "/r/docs/x.md", "/r/../r/a.ts", "/r/a.test.ts", "/r/HEAD~1.txt"];
+    expect(yes.filter(c => !t(c))).toEqual([]);
+    expect(no.filter(t)).toEqual([]);
+    expect(wy.filter(p => !w(p))).toEqual([]);
+    expect(wn.filter(w)).toEqual([]);
+    // Linear on long option lists, since this runs on the main process.
+    const started = performance.now();
+    t("sh" + " -o a".repeat(2000) + " y");
+    t("pwsh" + " -x a".repeat(2000) + " y");
+    expect(t("git push " + "a".repeat(5000))).toBe(true);
+    for (const long of ["sh ".repeat(1300), "cmd ".repeat(1000), "a".repeat(3990), " ".repeat(3990) + "/", "x/".repeat(1990)]) t(long);
+    expect(performance.now() - started).toBeLessThan(1500);
+    // A write through a symlink is checked where it lands.
+    const dir = mkdtempSync(join(tmpdir(), "nimis-hide-"));
+    try {
+      mkdirSync(join(dir, ".git"));
+      symlinkSync(join(dir, ".git"), join(dir, "link"));
+      expect(w(join(dir, "link", "hooks", "pre-commit"))).toBe(true);
+      expect(w(join(dir, "src", "a.ts"))).toBe(false);
+      // Also when the link's target doesn't exist yet, and when the file itself is a link.
+      mkdirSync(join(dir, ".git", "hooks"));
+      symlinkSync(join(dir, ".git", "hooks", "pre-commit"), join(dir, "hook"));
+      expect(w(join(dir, "hook"))).toBe(true);
+      writeFileSync(join(dir, ".git", "config"), "");
+      symlinkSync(join(dir, ".git", "config"), join(dir, "config-link"));
+      expect(w(join(dir, "config-link"))).toBe(true);
+      // A relative dangling link, one inside a linked folder, and a link loop.
+      symlinkSync("./.git/hooks/post-commit", join(dir, "rel-hook"));
+      expect(w(join(dir, "rel-hook"))).toBe(true);
+      mkdirSync(join(dir, ".claude", "d"), { recursive: true });
+      symlinkSync(join(dir, ".claude", "d"), join(dir, "sub"));
+      symlinkSync("../settings.json", join(dir, ".claude", "d", "l"));
+      expect(w(join(dir, "sub", "l"))).toBe(true);
+      symlinkSync(join(dir, "loop-b"), join(dir, "loop-a"));
+      symlinkSync(join(dir, "loop-a"), join(dir, "loop-b"));
+      expect(w(join(dir, "loop-a"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("forwards sub-agents' whole chat, their controls, and which sub-agent asks for approval", async () => {
     const requestApproval = vi.fn<RunnerHooks["requestApproval"]>(async () => ({ allow: true, input: { command: "ls -a" } }));
     const nimis: NimisMcp = { server: vi.fn(() => ({ name: "nimis", instructions: "", tools: [] })), call: async () => ({ content: [] }) };
@@ -280,18 +344,33 @@ describe("ClaudeRunner", () => {
     expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null, false);
     await canUseTool("Bash", { command: "rm -rf x" }, { signal, toolUseID: "toolu_3", decisionReason: "dangerous rm", decisionReasonType: "safetyCheck" });
     expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check", false);
-    // One that matched an ask rule the user set is theirs to allow.
+    // One that matched an ask rule the user set is theirs to allow, or a watcher's on their request.
     await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_5", matchedAskRule: "Bash(git push:*)" });
-    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_5", undefined, signal, undefined, null, true);
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_5", undefined, signal, undefined, null, "rule");
     // The usual shape of an ask rule, and the user's own hook asking.
     for (const decisionReasonType of ["rule", "hook"]) {
       await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_6", decisionReasonType });
-      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, true);
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, "rule");
     }
-    // Leaving the sandbox, the user's own block on reads outside the folder, and an organization's limit.
-    for (const options of [{ decisionReasonType: "sandboxOverride" }, { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" }, { decisionReasonType: "other", decisionReasonCode: "org_ask_ceiling" }]) {
+    // A rule ask hides any safety check it stood in for, so a call that could have been one stays the user's.
+    for (const [tool, input] of [["Bash", { command: "rm -rf ~" }], ["Bash", { command: "cd x && git clean -fdx" }], ["PowerShell", { command: "Remove-Item -Recurse C:\\" }],
+      ["Bash", { command: "echo x >> ~/.zshrc" }], ["Monitor", { command: "find . -delete" }], ["Write", { file_path: "/repo/.claude/settings.json" }],
+      ["Edit", { file_path: "/repo/.git/hooks/pre-commit" }], ["NotebookEdit", {}]] as const) {
+      await canUseTool(tool, input, { signal, toolUseID: "toolu_10", decisionReasonType: "rule" });
+      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_10", undefined, signal, undefined, null, true);
+    }
+    for (const [tool, input] of [["Bash", { command: "gh pr merge 3 --delete-branch" }], ["Write", { file_path: "/repo/.github/workflows/ci.yml" }], ["WebFetch", { url: "https://example.com/rm" }]] as const) {
+      await canUseTool(tool, input, { signal, toolUseID: "toolu_11", matchedAskRule: "x" });
+      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_11", undefined, signal, undefined, null, "rule");
+    }
+    // Leaving the sandbox, the user's own block on reads outside the folder, and an organization's limit or ask rule.
+    for (const options of [{ decisionReasonType: "sandboxOverride" }, { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" }, { decisionReasonType: "other", decisionReasonCode: "org_ask_ceiling" },
+      { decisionReasonType: "rule", askRuleSource: "policySettings" }, { decisionReasonType: "rule", matchedAskRule: { source: "policySettings", toolName: "Bash" } },
+      // A safety check stays the user's when one of their own ask rules matched the same call.
+      { decisionReasonType: "safetyCheck", decisionReasonCode: "wide_removal", matchedAskRule: { source: "userSettings", toolName: "Bash" } },
+      { decisionReasonType: "safetyCheck", askRuleSource: "userSettings" }, { decisionReasonType: "subcommandResults", decisionReason: "writes a git hook", matchedAskRule: "Bash(rm:*)" }]) {
       await canUseTool("Bash", { command: "cat ~/.ssh/config" }, { signal, toolUseID: "toolu_9", ...options });
-      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "cat ~/.ssh/config" }, "toolu_9", undefined, signal, undefined, null, true);
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "cat ~/.ssh/config" }, "toolu_9", "decisionReason" in options ? options.decisionReason : undefined, signal, undefined, null, true);
     }
     // A question always needs the user's interaction, but is a watching thread's to answer; another such tool isn't.
     await canUseTool("AskUserQuestion", { questions: [] }, { signal, toolUseID: "toolu_7", requiresUserInteraction: true });
@@ -386,9 +465,9 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
     checkTraffic();
     expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
     expect(requestApproval).not.toHaveBeenCalled();
-    for (const details of [{ decisionReasonType: "rule" }, { decisionReasonType: "classifier" }, { planFloorAskOnly: true }, { serverPolicyAskOnly: true }]) {
+    for (const details of [{ decisionReasonType: "rule" }, { decisionReasonType: "classifier" }, { planFloorAskOnly: true }, { serverPolicyAskOnly: true }, { decisionReasonType: "rule", planFloorAskOnly: true }]) {
       expect(await ask("mcp__linked_mcp__call_tool", {}, details)).toMatchObject({ behavior: "deny" });
-      expect((requestApproval.mock.calls.at(-1) as unknown[])[7]).toBe(true);
+      expect((requestApproval.mock.calls.at(-1) as unknown[])[7]).toBe(details.decisionReasonType === "rule" && !("planFloorAskOnly" in details) ? "rule" : true);
     }
   } finally {
     vi.unstubAllGlobals();
