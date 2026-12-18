@@ -1,6 +1,7 @@
 import { useNearby } from "./useNearby";
 import { memo, useMemo, useCallback, useEffect, useRef, useState } from "react";
-import { bundledLanguagesInfo, codeToTokens, type BundledLanguage, type ThemedToken } from "shiki";
+import { codeToTokens, type ThemedToken } from "shiki";
+import { codeLanguage as language } from "./codeLanguage";
 import { cn } from "@/lib/utils";
 import { contextRanges, type Model, type ModelInput, type Row, wordRanges } from "./reviewModel";
 import { diffQuotes, type DiffQuote } from "./diffQuotes";
@@ -15,25 +16,6 @@ type PickLine = (side: Side, line: number, extend: boolean, contextLine?: number
 const text = (s: string) => s.replace(/\r?\n$/, "");
 const CHUNK = 60;
 
-function language(path: string) {
-  const extension = path.split(".").pop()?.toLowerCase() ?? "";
-  const aliases: Record<string, string> = {
-    mjs: "js",
-    cjs: "js",
-    mts: "ts",
-    h: "cpp",
-    rs: "rust",
-    py: "python",
-    rb: "ruby",
-    sh: "bash",
-    yml: "yaml",
-    kt: "kotlin",
-    cs: "csharp",
-    md: "markdown",
-  };
-  const id = aliases[extension] ?? extension;
-  return (bundledLanguagesInfo.find((l) => l.id === id || l.aliases?.includes(id))?.id ?? "text") as BundledLanguage;
-}
 
 function highlighted(value: string, tokens: ThemedToken[] | undefined, marks: number[][]) {
   let offset = 0;

@@ -1,4 +1,3 @@
-import { decodePreview, PREVIEW_BYTES } from "@shared/textPreview";
 import { Paperclip, Upload } from "lucide-react";
 import type { FileUIPart } from "ai";
 import { toast } from "sonner";
@@ -10,7 +9,7 @@ import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton, PromptInputHeader, type PromptInputMessage, type PromptInputProps, usePromptInputAttachments } from "@/components/ai-elements/prompt-input";
 import { cancelStaged, fileSize, type PendingFile, pendingUploads, type SendState, sendsInFlight, sendWithUploads, type UploadProgress } from "./attachmentFiles";
-import { AttachedFile, RemoveButton } from "./Attachments";
+import { AttachedFile, composerFilePreview, RemoveButton } from "./Attachments";
 import { ImageLightbox, Thumbnail } from "./ToolImages";
 
 /** What a composer's PromptInput takes for attachments: their limits, and how it reports going past them. */
@@ -137,7 +136,7 @@ export function ComposerAttachments({ progress, cancelState, onCancel }: { progr
               {remove && <RemoveButton name={name} onRemove={remove} />}
             </Thumbnail>
           ) : (
-            <AttachedFile key={file.id} name={name} onRemove={remove} preview={async () => decodePreview(new Uint8Array(await file.source.slice(0, PREVIEW_BYTES + 1).arrayBuffer()))} />
+            <AttachedFile key={file.id} name={name} onRemove={remove} preview={composerFilePreview(name, file.source)} />
           );
         })}
       </div>

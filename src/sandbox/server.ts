@@ -248,7 +248,11 @@ vite = await createViteServer({
     // sandbox's CSP lets frames load web pages. The app's own CSP is unchanged.
     {
       name: "nimis-sandbox-frames",
-      transformIndexHtml: (html: string) => html.replace("default-src 'self';", "default-src 'self'; frame-src 'self' http: https:;"),
+      // Keeps the app's own blob: frames (file previews).
+      transformIndexHtml: (html: string) => {
+        if (!html.includes("frame-src blob:;")) throw new Error("The sandbox expects index.html's CSP to have frame-src blob:.");
+        return html.replace("frame-src blob:;", "frame-src 'self' http: https: blob:;");
+      },
     },
   ],
   server: { middlewareMode: true, hmr: { server } },

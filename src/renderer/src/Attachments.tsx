@@ -1,18 +1,20 @@
-import { canPreviewText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
-import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Eye, FileText, X } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
-import { type AttachmentInput, base64Bytes, isShownImageType, checkRemoteDownload, type ToolImage } from "@shared/types";
+import { decodePreview, PREVIEW_BYTES, previewKind, previewMediaType } from "@shared/textPreview";
+import { FileText, X } from "lucide-react";
+import { useState } from "react";
+import { type AttachmentInput, base64Bytes, checkRemoteDownload, isShownImageType, MAX_REMOTE_DOWNLOAD_BYTES, type ToolImage } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
-import { errorText, showError } from "./errors";
+import { showError } from "./errors";
+import { type FilePreview, FilePreviewDialog } from "./FilePreview";
+import { renderPreviewMarkdown } from "./Links";
 import { viaHttp } from "./httpBridge";
 import { ImageLightbox, SavedThumbnail } from "./ToolImages";
 
 /**
  * The images and files attached to a message (or being attached, while a queued message is edited):
- * images as thumbnails that open full size, other files by name, which open in their app.
+ * images as thumbnails that open full size, other files by name, which preview in nimis when it can
+ * (with a way to open them in their app on the Mac) and otherwise open in their app.
  * `onRemove` adds a button to take each off. `large` shows images at a size to read them by, as in the chat.
  */
 export function AttachmentList({
@@ -47,7 +49,7 @@ export function AttachmentList({
               size={a.kind === "file" || a.kind === "staged" ? a.size : base64Bytes(a.kind === "upload" ? a.data : "")}
               onOpen={a.kind === "file" && !onRemove ? () => void openAttachment(threadId, a.path, a.name, a.size).catch(showError) : undefined}
               title={a.kind === "file" ? a.path : undefined}
-              preview={previewReader(a, threadId)}
+              preview={attachmentPreview(a, threadId, !onRemove)}
               onRemove={remove}
             />
           );
@@ -66,8 +68,7 @@ async function openAttachment(threadId: string, path: string, name: string, size
   if (!viaHttp()) return window.nimis.openAttachment(threadId, path);
   // Said before asking for it, rather than after the Mac refuses (see MAX_REMOTE_DOWNLOAD_BYTES).
   checkRemoteDownload(name, size);
-  const data = await window.nimis.readAttachment(threadId, path);
-  const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))]));
+  const url = URL.createObjectURL(base64Blob(await window.nimis.readAttachment(threadId, path), ""));
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
@@ -102,36 +103,75 @@ export function RemoveButton({ name, onRemove }: { name: string; onRemove: () =>
   );
 }
 
-function previewReader(a: AttachmentInput, threadId: string) {
-  // Sanitizing the saved name can strip the extension.
-  if (a.kind === "file" && canPreviewText(a.path)) return () => window.nimis.previewAttachment(threadId, a.path);
-  if (a.kind === "upload") {
-    // A queued edit already holds base64. Decode only enough complete groups for the prefix.
-    return async () => {
-      const prefix = a.data.slice(0, Math.ceil((PREVIEW_BYTES + 1) / 3) * 4);
-      return decodePreview(Uint8Array.from(atob(prefix), (c) => c.charCodeAt(0)));
-    };
+/** How an attachment previews, if nimis can preview it (see previewKind). A file too big to send inline (staged) has none. */
+export function attachmentPreview(a: AttachmentInput, threadId: string, canOpen: boolean): FilePreview | undefined {
+  if (a.kind === "file") {
+    // Sanitizing the saved name can strip the extension, so the saved path says what it is.
+    const kind = previewKind(a.path);
+    if (!kind) return;
+    // From afar, nothing over MAX_REMOTE_DOWNLOAD_BYTES downloads, so it isn't offered.
+    const open = canOpen && !(viaHttp() && a.size > MAX_REMOTE_DOWNLOAD_BYTES) ? () => void openAttachment(threadId, a.path, a.name, a.size).catch(showError) : undefined;
+    const media = previewMediaType(a.path);
+    if (!media) return { kind, open, path: a.path, renderMarkdown: renderPreviewMarkdown, read: () => window.nimis.previewAttachment(threadId, a.path) };
+    // Players read the whole file as base64 in one reply (see MAX_REMOTE_DOWNLOAD_BYTES). A bigger one
+    // opens as before: in its app on the Mac, and with the reason it can't from afar.
+    if (a.size > MAX_REMOTE_DOWNLOAD_BYTES) return;
+    return { kind, open, read: async () => base64Blob(await window.nimis.readAttachment(threadId, a.path), media) };
   }
+  if (a.kind === "upload") return uploadPreview(a.name, a.data);
 }
 
-/** A file by name (and size, when known). With `onOpen`, clicking it opens it; `title` shows on hover. */
-export function AttachedFile({ name, size, title, preview, onOpen, onRemove }: { name: string; preview?: () => Promise<TextPreview>; size?: number; title?: string; onOpen?: () => void; onRemove?: () => void }) {
-  const showPreview = preview && canPreviewText(name);
+/** A preview of a file held as base64, as a queued message's new uploads are. */
+function uploadPreview(name: string, data: string): FilePreview | undefined {
+  const kind = previewKind(name);
+  const media = previewMediaType(name);
+  if (!kind) return;
+  if (media) return { kind, read: async () => base64Blob(data, media) };
+  // Decode only enough complete groups for the prefix.
+  return { kind, renderMarkdown: renderPreviewMarkdown, read: async () => decodePreview(Uint8Array.from(atob(data.slice(0, Math.ceil((PREVIEW_BYTES + 1) / 3) * 4)), (c) => c.charCodeAt(0))) };
+}
+
+/** A preview of a file the composer holds, read from the file itself. */
+export function composerFilePreview(name: string, file: Blob): FilePreview | undefined {
+  const kind = previewKind(name);
+  const media = previewMediaType(name);
+  if (!kind) return;
+  // Typed by its name: never a type the browser would run as a page.
+  if (media) return { kind, read: async () => new Blob([file], { type: media }) };
+  return { kind, renderMarkdown: renderPreviewMarkdown, read: async () => decodePreview(new Uint8Array(await file.slice(0, PREVIEW_BYTES + 1).arrayBuffer())) };
+}
+
+function base64Blob(data: string, type: string): Blob {
+  const text = atob(data);
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
+/**
+ * A file by name (and size, when known). With `preview`, clicking it previews it; else, with `onOpen`,
+ * clicking it opens it. `title` shows on hover.
+ */
+export function AttachedFile({ name, size, title, preview, onOpen, onRemove }: { name: string; preview?: FilePreview; size?: number; title?: string; onOpen?: () => void; onRemove?: () => void }) {
   const body = (
     <>
-      {!showPreview && <FileText className="size-4 shrink-0 text-muted-foreground" />}
+      <FileText className="size-4 shrink-0 text-muted-foreground" />
       <span className="min-w-0 truncate font-medium">{name}</span>
       {size !== undefined && <span className="shrink-0 text-muted-foreground">{fileSize(size)}</span>}
     </>
   );
-  const chip = cn("flex h-8 min-w-0 max-w-60 items-center gap-1.5 rounded-md border bg-background px-2 text-xs", showPreview && "rounded-l-none");
+  const chip = "flex h-8 min-w-0 max-w-60 items-center gap-1.5 rounded-md border bg-background px-2 text-xs";
+  const button = (onClick?: () => void) => (
+    <button type="button" className={cn(chip, "hover:border-ring")} title={title ?? name} aria-label={preview ? `Preview ${name}${size === undefined ? "" : `, ${fileSize(size)}`}` : undefined} onClick={onClick}>
+      {body}
+    </button>
+  );
   return (
     <div className="relative flex max-w-full items-center">
-      {showPreview && <PreviewButton name={name} read={preview} />}
-      {onOpen ? (
-        <button type="button" className={cn(chip, "hover:border-ring")} title={title ?? name} onClick={onOpen}>
-          {body}
-        </button>
+      {preview ? (
+        <FilePreviewDialog title={name} preview={preview}>{button()}</FilePreviewDialog>
+      ) : onOpen ? (
+        button(onOpen)
       ) : (
         <div className={chip} title={title ?? name}>
           {body}
@@ -140,80 +180,4 @@ export function AttachedFile({ name, size, title, preview, onOpen, onRemove }: {
       {onRemove && <RemoveButton name={name} onRemove={onRemove} />}
     </div>
   );
-}
-
-function PreviewButton({ name, read }: { name: string; read: () => Promise<TextPreview> }) {
-  return (
-    <TextPreviewDialog title={name} read={read}>
-      <Button type="button" size="icon-sm" variant="outline" className="rounded-r-none border-r-0 shadow-none" title="Preview text" aria-label={`Preview ${name}`}>
-        <Eye />
-      </Button>
-    </TextPreviewDialog>
-  );
-}
-
-/**
- * A dialog, opened by its child, showing the start of a text file, read each time it opens. With
- * `renderText`, the text shows that way (Markdown, say), with a switch to the plain text.
- */
-export function TextPreviewDialog({
-  title,
-  detail,
-  read,
-  renderText,
-  children,
-}: {
-  title: string;
-  detail?: string;
-  read: () => Promise<TextPreview>;
-  renderText?: (text: string) => ReactNode;
-  children: ReactNode;
-}) {
-  const [result, setResult] = useState<TextPreview | Error | undefined>();
-  const [source, setSource] = useState(false);
-  const request = useRef(0);
-
-  async function onOpenChange(open: boolean) {
-    // Ignore late responses after a close or reopen.
-    const id = ++request.current;
-    setResult(undefined);
-    setSource(false);
-    if (!open) return;
-    const value = await read().catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
-    if (id === request.current) setResult(value);
-  }
-
-  const text = result instanceof Error ? undefined : result?.text;
-  const rendered = renderText && !source;
-  return (
-    <Dialog onOpenChange={onOpenChange}>
-      <DialogTrigger asChild>{children}</DialogTrigger>
-      <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-auto sm:max-w-3xl">
-        <DialogTitle className="truncate pr-6">{title}</DialogTitle>
-        {detail && <p className="-mt-1.5 truncate font-mono text-xs text-muted-foreground" title={detail}>{detail}</p>}
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <DialogDescription role="status">{previewStatus(result, renderText ? "Markdown" : "Plain text")}</DialogDescription>
-          {renderText && text && (
-            <Button type="button" size="xs" variant="outline" onClick={() => setSource(!source)}>
-              {source ? "Show formatted" : "Show source"}
-            </Button>
-          )}
-        </div>
-        {text &&
-          (rendered ? (
-            <div tabIndex={0} className="max-h-[65dvh] min-w-0 overflow-auto rounded-md border p-3 text-sm">{renderText(text)}</div>
-          ) : (
-            <pre tabIndex={0} className="max-h-[65dvh] overflow-auto rounded-md bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere">{text}</pre>
-          ))}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function previewStatus(result: TextPreview | Error | undefined, kind: string) {
-  if (result === undefined) return "Loading preview…";
-  // The backend's messages say what went wrong (missing, not text, refused).
-  if (result instanceof Error) return errorText(result);
-  if (result.truncated) return `Showing the first ${PREVIEW_BYTES / 1024} KiB of text.`;
-  return result.text ? kind : "This file is empty.";
 }
