@@ -14,6 +14,8 @@ import {
   tool,
 } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
@@ -100,7 +102,8 @@ interface AskDetails {
  * alongside another ask can't be seen: the SDK doesn't pass on hook_asked. AskUserQuestion always needs
  * user interaction, since its card is where it's answered; answering it is what a watching thread's
  * answer_question is for, so that alone doesn't make it the user's. A rule's ask also hides any safety check
- * it took the place of, so a removal or a write to a protected path stays true (mayHideCheck).
+ * it took the place of, so a removal, an indirect command or a write to a protected path stays true
+ * (mayHideCheck).
  */
 export function forUserOnly(toolName: string, options: AskDetails, input: Record<string, unknown> = {}): UserOnly {
   if (options.decisionReasonType === "sandboxOverride") return true;
@@ -131,17 +134,40 @@ const PROTECTED_NAMES = new Set([".gitconfig", ".gitmodules", ".bashrc", ".bash_
   "maven-wrapper.properties", ".devcontainer.json", "pyrightconfig.json",
   ".git", ".vscode", ".idea", ".claude", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science", ".ssh"]);
 const PROTECTED_NESTED = [".config/git", ".docker/config.json", ".docker/contexts", ".docker/cli-plugins"];
+// Protected names without their dot, for spotting 8.3 short names such as CLAUDE~1 or .GIT~1.
+const SHORT_STEMS = [...PROTECTED_NAMES].map(name => name.replace(/^\./, "").replace(/[^a-z0-9_-]/g, ""));
 // Removal commands, any of which might be a wide removal Claude Code would otherwise have flagged, and
 // commands whose inner command Claude Code checks but a rule's ask may stand in for.
-const REMOVAL = /(^|[\s;&|(`$\\/])(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd)(\s|$)|\s-delete\b|\bgit\s+clean\b/i;
-const INDIRECT = /(^|[\s;&|(`$\\/])(eval|source|xargs|(ba|z|da|k)?sh\s+-\w*c|pwsh\s+-c\w*|powershell\s+-c\w*|invoke-expression|iex)(\s|$)|\w['"]{2}\w/i;
+const REMOVAL = /(^|[\s;&|(`$\\/'"])(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd)(?=[\s'"]|$)|\s-delete\b|\bgit\s+clean\b/i;
+const INDIRECT = /(^|[\s;&|(`$\\/])(eval|source|xargs|invoke-expression|iex)(\s|$)|(^|[\s;&|(`$\\/])(ba|z|da|k)?sh(\s+-\S+)*\s+-\w*c\b|(pwsh|powershell)(\.exe)?(\s+-\S+)*\s+-(c|command|e|ec|enc|encodedcommand)\b|\w['"]{2}\w/i;
+
+// Folded the way Claude Code compares paths: case, compatibility forms, dotless i, long s and invisible
+// characters that some filesystems ignore.
+function fold(text: string): string {
+  return text.normalize("NFKC").replace(/[‌-‏‪-‮⁪-⁯﻿]/g, "")
+    .replace(/ı/g, "i").replace(/ſ/g, "s").replace(/\\/g, "/").toLowerCase();
+}
 
 function touchesProtected(text: string): boolean {
-  const normalized = text.replace(/\\/g, "/").toLowerCase();
-  // Short names (.CLAUD~1), trailing dots or spaces and device or UNC prefixes reach a path in disguise.
-  if (/~\d|\.\.\.|\/\/[.?]\/|[^/.]\.(\/|$)/.test(normalized)) return true;
-  if (PROTECTED_NESTED.some(nested => normalized.includes(nested))) return true;
-  return normalized.split(/[/\s"'=~<>;&|(),`:]+/).some(part => PROTECTED_NAMES.has(part) || part.startsWith(".pnp."));
+  const folded = fold(text);
+  // Device and UNC prefixes reach a path in disguise.
+  if (/\/\/[.?]\//.test(folded)) return true;
+  if (PROTECTED_NESTED.some(nested => folded.includes(nested))) return true;
+  return folded.split(/[/\s"'=<>;&|(),`:]+/).some(raw => {
+    // Trailing dots and spaces are dropped by Windows, so .claude. is .claude.
+    const part = raw.replace(/^~(?=\.)/, "").replace(/[. ]+$/, "");
+    if (PROTECTED_NAMES.has(part) || part.startsWith(".pnp.")) return true;
+    const short = /^\.?([a-z0-9_-]{1,6})~\d+/.exec(part);
+    return !!short && SHORT_STEMS.some(stem => stem.startsWith(short[1]));
+  });
+}
+
+// The real path of a file or its deepest existing folder, since Claude Code checks where a write lands.
+function landsAt(path: string): string | null {
+  for (let at = path; ; at = dirname(at)) {
+    try { return join(realpathSync(at), relative(at, path)); } catch { /* not there yet */ }
+    if (dirname(at) === at) return null;
+  }
 }
 
 /** Whether an ask-rule call could also be one of Claude Code's safety checks, which the rule's ask hides. */
@@ -152,7 +178,9 @@ export function mayHideCheck(toolName: string, input: Record<string, unknown>): 
   }
   if (WRITERS.has(toolName)) {
     const path = input.file_path ?? input.notebook_path;
-    return typeof path !== "string" || touchesProtected(path);
+    if (typeof path !== "string" || touchesProtected(path)) return true;
+    const real = isAbsolute(path) ? landsAt(path) : null;
+    return real === null || touchesProtected(real);
   }
   return false;
 }

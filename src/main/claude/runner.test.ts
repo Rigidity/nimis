@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { linkedFixture } from "../../test/linkedFixture";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -268,14 +271,34 @@ describe("ClaudeRunner", () => {
   });
 
   it("keeps a rule's ask the user's when it could hide a safety check", () => {
-  const t = (c: string) => mayHideCheck("Bash", { command: c });
-  const w = (p: string) => mayHideCheck("Write", { file_path: p });
-  const yes = ["rm -rf ~", "\\rm -rf ~", "/bin/rm -rf /", "find . -exec /bin/rm {} +", "cp x ~/.zprofile", "echo > .ripgreprc", "echo x >.bashrc", "cat a > .claude/x", "r''m -rf ~", "eval \"$X\"", "bash -c \"$X\"", "git clean -fdx", "Remove-Item -Recurse C:\\"];
-  const no = ["Get-ChildItem C:\\Users\\x", "git push", "git push origin HEAD", "cd ~/repo && git push", "gh pr create --fill", "gh pr merge 3 --squash --delete-branch", "npm run format", "npm test", "docker run --rm x", "ls .github", "git commit -m \"fix things\"", "cd ../x && npm ci", "git push origin rigidity/433-x", "./scripts/deploy.sh", "git log --oneline -3", "curl https://example.com/a.json"];
-  const wy = ["/Users/x/.zprofile", "/r/.husky/pre-commit", "/r/.envrc", "~/.claude.json", "/r/.CLAUD~1/x", "/r/.claude./x", "C:\\r\\.git\\config", "/h/.config/git/config", "/r/.pnp.cjs"];
-  const wn = ["/r/src/a.ts", "/r/.github/workflows/ci.yml", "/r/docs/x.md", "/r/../r/a.ts", "/r/a.test.ts"];
-  expect(yes.filter(c => !t(c))).toEqual([]); expect(no.filter(t)).toEqual([]);
-  expect(wy.filter(p => !w(p))).toEqual([]); expect(wn.filter(w)).toEqual([]);
+    const t = (c: string) => mayHideCheck("Bash", { command: c });
+    const w = (p: string) => mayHideCheck("Write", { file_path: p });
+    const yes = ["rm -rf ~", "\\rm -rf ~", "/bin/rm -rf /", "'rm' -rf ~", "\"rm\" -rf ~", "find . -exec /bin/rm {} +", "cp x ~/.zprofile", "echo > .ripgreprc",
+      "echo x >.bashrc", "cat a > .claude/x", "r''m -rf ~", "eval \"$X\"", "bash -c \"$X\"", "bash -e -c \"$X\"", "bash --norc -c \"$X\"",
+      "pwsh -NoProfile -Command $x", "powershell -EncodedCommand abc", "git clean -fdx", "Remove-Item -Recurse C:\\", "cat x > CLAUDE~1/settings.json",
+      "echo x > .claude./settings.json"];
+    const no = ["Get-ChildItem C:\\Users\\x", "git push", "git push origin HEAD", "cd ~/repo && git push", "gh pr create --fill", "gh pr merge 3 --squash --delete-branch",
+      "npm run format", "npm test", "docker run --rm x", "ls .github", "git commit -m \"fix things\"", "cd ../x && npm ci", "git push origin rigidity/433-x",
+      "./scripts/deploy.sh", "git push && ./deploy.sh", "bash ./scripts/release.sh", "pnpm --filter ./packages/a build", "gh release create v1 ./dist/x.tgz",
+      "npm publish .", "docker build -t x .", "git reset --hard HEAD~1", "git push origin HEAD~1:main", "git diff origin/main...HEAD && git push",
+      "git commit -m \"Fix crash...\" && git push", "git log --oneline -3", "curl https://example.com/a.json"];
+    const wy = ["/Users/x/.zprofile", "/r/.husky/pre-commit", "/r/.envrc", "~/.claude.json", "/r/.CLAUD~1/x", "/r/.claude./x", "/r/.claude /x", "C:\\r\\.git\\config",
+      "/h/.config/git/config", "/r/.pnp.cjs", "//./C:/r/x", "/r/.git\u200d/config", "/r/.gıt/config", "/r/.ｇit/config", "relative/a.ts"];
+    const wn = ["/r/src/a.ts", "/r/.github/workflows/ci.yml", "/r/docs/x.md", "/r/../r/a.ts", "/r/a.test.ts", "/r/HEAD~1.txt"];
+    expect(yes.filter(c => !t(c))).toEqual([]);
+    expect(no.filter(t)).toEqual([]);
+    expect(wy.filter(p => !w(p))).toEqual([]);
+    expect(wn.filter(w)).toEqual([]);
+    // A write through a symlink is checked where it lands.
+    const dir = mkdtempSync(join(tmpdir(), "nimis-hide-"));
+    try {
+      mkdirSync(join(dir, ".git"));
+      symlinkSync(join(dir, ".git"), join(dir, "link"));
+      expect(w(join(dir, "link", "hooks", "pre-commit"))).toBe(true);
+      expect(w(join(dir, "src", "a.ts"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("forwards sub-agents' whole chat, their controls, and which sub-agent asks for approval", async () => {
