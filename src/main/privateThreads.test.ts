@@ -1,3 +1,4 @@
+import type { Titler } from "./titler";
 import { existsSync, rmSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { localEvent } from "@shared/privacy";
@@ -126,8 +127,12 @@ describe("private threads", () => {
     const order = () => backend.listThreads(project.id, true).map(x => x.id);
     // The newest thread goes on top, private or not.
     expect(order()).toEqual([second.id, hidden.id, ordinary.id]);
+    const seen = t.events.length;
     const later = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", fromUser: true });
     expect(order()).toEqual([later.id, second.id, hidden.id, ordinary.id]);
+    // The window hears where the private threads went.
+    const moved = t.events.slice(seen).flatMap(e => e.type === "thread-updated" ? [[e.thread.id, e.thread.position]] : []);
+    for (const id of [second.id, hidden.id]) expect(moved).toContainEqual([id, store.getThread(id)!.position]);
     backend.reorderThreads(project.id, [second.id, ordinary.id, hidden.id, later.id]);
     expect(order()).toEqual([second.id, ordinary.id, hidden.id, later.id]);
     // Ordinary positions stay whole and gapless, so shared lists reveal nothing about private ones.
@@ -165,15 +170,18 @@ describe("private threads", () => {
     await backend.shutdown();
   });
 
-  it("keep their tasks and changes out of the backend's shared lists and linked Macs' view", async () => {
-    // Background tasks keep running until the test ends.
-    const t = await makeProject({ fake: { backgroundRuns: () => new Promise(() => {}) } });
+  it("keep their tasks, names being written and changes out of the backend's shared lists and linked Macs' view", async () => {
+    // Background tasks keep running, and names keep being written, until the test ends.
+    const titler = { generate: (_context: unknown, signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("Stopped.")))) } as unknown as Titler;
+    const t = await makeProject({ titler, fake: { backgroundRuns: () => new Promise(() => {}) } });
     const { backend, store, project } = t;
     const tasks = await backend.createThread({ projectId: project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
     const files = await backend.createThread({ projectId: project.id, prompt: "localfiles", workspace: "worktree", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
     await waitFor(() => files.id in backend.changeTotals(true), "the private changes");
     await waitFor(() => tasks.id in backend.liveTasks(true), "the private task");
+    await waitFor(() => backend.titlingThreads(true).includes(tasks.id), "the private thread's name");
     expect(Object.keys(backend.liveTasks())).not.toContain(tasks.id);
+    expect(backend.titlingThreads()).not.toContain(tasks.id);
     expect(Object.keys(backend.changeTotals())).not.toContain(files.id);
     for (const control of [true, false]) {
       const view = JSON.stringify(new PairedThreads(backend, store, control).directory());

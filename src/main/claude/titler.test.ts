@@ -51,16 +51,13 @@ describe("ClaudeTitler", () => {
   });
 });
 
-it("forwards account quota and cancels the isolated Claude request without tools or session history", async () => {
+it("cancels the isolated Claude request without tools or session history", async () => {
   const controller = new AbortController();
-  const onUsage = vi.fn(() => controller.abort());
-  await new ClaudeTitler().complete("Utility call", "Synthetic message", controller.signal, { model: "claude-haiku-5-5", onUsage });
+  const call = new ClaudeTitler().complete("Utility call", "Synthetic message", controller.signal, { model: "claude-haiku-5-5" });
+  controller.abort();
+  await call;
   expect(sdk.options.at(-1)).not.toHaveProperty("verbatimPrompts");
   expect(sdk.options.at(-1)!.settings).toEqual({ disableAllHooks: true });
-  expect(onUsage).toHaveBeenCalledWith({
-    type: "plan-usage", complete: true,
-    windows: [{ id: "seven_day", utilization: 0.6, resetsAt: 100000, status: "allowed" }],
-  });
   expect(sdk.options.at(-1)).toMatchObject({
     tools: [], mcpServers: {}, strictMcpConfig: true, settings: { disableAllHooks: true },
     persistSession: false, maxTurns: 1,

@@ -698,6 +698,12 @@ describe("schedules", () => {
     const shared = t.backend.createSchedule(t.task);
     expect(() => t.backend.updateSchedule(shared.id, { ...t.task, threadId: own.id })).toThrow(/ordinary thread|isn't in this project/);
     t.backend.deleteSchedule(shared.id);
+    // Nor of one sent straight to the thread, without an assistant.
+    const plain = { ...t.task, route: undefined };
+    expect(() => t.backend.createSchedule({ ...plain, threadId: own.id })).toThrow(/isn't in this project/);
+    const direct = t.backend.createSchedule(plain);
+    expect(() => t.backend.updateSchedule(direct.id, { ...plain, threadId: own.id })).toThrow(/isn't in this project/);
+    t.backend.deleteSchedule(direct.id);
     expect(() => t.backend.scheduleTools.createFor(t.owner.id, "attempt", t.task)).toThrow(/editor/);
     expect(t.backend.listSchedules()).toEqual([]);
     t.backend.shutdown();

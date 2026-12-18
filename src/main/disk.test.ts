@@ -266,6 +266,24 @@ describe("disk cleanup", () => {
     expect(existsSync(path)).toBe(true);
   });
 
+  it("never offers a private thread's worktree while it's being created", async () => {
+    const t = await setup();
+    const id = "c0ffee00-private";
+    mkdirSync(t.worktreesDir, { recursive: true });
+    const path = join(realpathSync(t.worktreesDir), "repo", "private");
+    t.store.insertThread({
+      id, projectId: t.project.id, title: "new", titleSource: "user", titledAtTurn: 0, status: "creating", workspace: "worktree",
+      cwd: t.project.path, worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default",
+      effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0, privacy: "private",
+    });
+    t.store.setSetting("pendingWorktrees", { [id]: { branch: "test/private", worktreePath: path } });
+    sh(t.repo, "worktree", "add", "-q", "-b", "test/private", path);
+
+    expect(await t.listed(realpathSync(path))).toBeUndefined();
+    await expect(t.backend.removeDiskWorktree(path)).rejects.toThrow();
+    expect(existsSync(path)).toBe(true);
+  });
+
   it("never offers a project's own folder, even when that project is a worktree in the worktrees folder", async () => {
     const t = await setup();
     const asProject = t.addOrphan("as-project");

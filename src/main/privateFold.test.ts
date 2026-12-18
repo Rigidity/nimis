@@ -116,6 +116,19 @@ describe("folding the former private window into private threads", () => {
     }
   });
 
+  it("folds an assistant into No project when nothing else has used it yet", async () => {
+    const dir = tempDir();
+    const legacy = new Store(join(dir, "nimis.db"));
+    const coach = legacyPrivateAssistant(legacy, "Coach", "claude-haiku-5-5", "Be brief.");
+    expect(legacy["db"].prepare("SELECT 1 FROM projects WHERE id = ?").get(NO_PROJECT)).toBeUndefined();
+    legacy["db"].close();
+    const t = await makeBackend(dir);
+    expect(t.store.legacyPrivateThreads()).toEqual([]);
+    expect(t.store.getThread(coach.id)).toMatchObject({ title: "Coach", privacy: "private", projectId: NO_PROJECT });
+    expect(t.store.continuity(coach.id)!.summary).toContain("> Be brief.");
+    await t.backend.shutdown();
+  });
+
   it("does nothing more on later starts", async () => {
     const dir = tempDir();
     const { chat, assistant, current } = seed(dir);

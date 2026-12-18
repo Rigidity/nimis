@@ -20,7 +20,7 @@ export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}
 
 /** The thread or project a draft belongs to. */
 function draftOwner(key: string): { thread: string } | { project: string } | null {
-  const [kind, id] = key.replace(/^role:/, "").split(":");
+  const [kind, id] = key.replace(/^(role|privacy):/, "").split(":");
   if (kind === "thread" || kind === "fork") return { thread: id };
   if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;

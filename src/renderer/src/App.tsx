@@ -236,11 +236,12 @@ function wakeText(thread: Thread, long = false): string {
 /** A thread's title, shimmering while nimis generates a new one. */
 function ThreadTitle({ thread, titling, className }: { thread: Thread; titling: boolean; className?: string }) {
   const priv = !isOrdinary(thread);
+  const textClass = cn("truncate", !priv && className);
   const title = titling ? (
-    <Shimmer as="span" className={cn("truncate", !priv && className)} duration={1.6}>
+    <Shimmer as="span" className={textClass} duration={1.6}>
       {thread.title}
     </Shimmer>
-  ) : <span className={cn("truncate", !priv && className)}>{thread.title}</span>;
+  ) : <span className={textClass}>{thread.title}</span>;
   if (!priv) return title;
   // Marked wherever the title shows: assistants, other threads and paired devices can't see it.
   return (
@@ -2765,7 +2766,9 @@ function NewThread({
   const { sending: submitting, ...guard } = useComposerSend(draftKey);
   // Only this Mac's window starts private threads, and a fork follows its parent (always ordinary).
   const canPrivate = !fork && localWindow();
-  const [privacy, setPrivacy] = useState<"ordinary" | "private">("ordinary");
+  // Kept with the draft, so a prompt written as private comes back private.
+  const privacyKey = "privacy:" + draftKey;
+  const [privacy, setPrivacy] = useDraft(privacyKey);
   const isPrivate = canPrivate && privacy === "private";
   const openIncognito = fork ? undefined : incognitoOpener();
   useEffect(() => {
@@ -2838,8 +2841,9 @@ function NewThread({
         ...(isPrivate && { privacy: "private" as const }),
       })));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
-      if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection) {
+      if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection && drafts.get(privacyKey) === privacy) {
         setPrompt("");
+        setPrivacy("");
         if (selection) saveRole("");
       }
       if (created) onCreated(created, pageOpen(draftKey));
@@ -2906,8 +2910,8 @@ function NewThread({
           <PromptInputFooter>
             <PromptInputTools className="min-w-0 flex-wrap gap-2">
               {canPrivate && (
-                <ToggleGroup type="single" variant="outline" size="sm" value={privacy} disabled={submitting} aria-label="Privacy"
-                  onValueChange={(v) => v && setPrivacy(v as typeof privacy)}>
+                <ToggleGroup type="single" variant="outline" size="sm" value={isPrivate ? "private" : "ordinary"} disabled={submitting} aria-label="Privacy"
+                  onValueChange={(v) => v && setPrivacy(v === "private" ? "private" : "")}>
                   <ToggleGroupItem value="ordinary" className="h-7 gap-1.5 px-2.5 text-xs">Standard</ToggleGroupItem>
                   <ToggleGroupItem value="private" className="h-7 gap-1.5 px-2.5 text-xs" title="Only on this Mac: assistants, other threads and paired devices can't see it">
                     <LockKeyhole className="size-3.5" /> Private
