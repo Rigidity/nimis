@@ -61,6 +61,10 @@ export function CommitPrDialog({ thread, onClose }: { thread: Thread; onClose: (
     } catch (err) {
       // Says what got through first (a commit before a failed push, say); trying again picks up from there.
       setError(errorText(err));
+      window.nimis.draftCommitPr(thread.id, false).then(
+        (now) => setDraft((old) => old && { ...old, uncommitted: now.uncommitted, unpushed: now.unpushed, pr: now.pr }),
+        () => {},
+      );
     } finally {
       setRunning(false);
     }

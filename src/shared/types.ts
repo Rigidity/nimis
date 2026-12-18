@@ -2138,9 +2138,10 @@ export interface NimisApi {
   /**
    * Commit & PR, step one: where the thread's branch stands and the commit message, PR title and body
    * the utility model wrote for it, for the user to edit. Rejects with why there's nothing to do (a
-   * detached HEAD, the default branch, nothing to commit or push).
+   * detached HEAD, the default branch, nothing to commit or push). With `write` false, only where the
+   * branch stands, with the thread's title as the text and no utility model call.
    */
-  draftCommitPr(threadId: string): Promise<CommitPrDraft>;
+  draftCommitPr(threadId: string, write?: boolean): Promise<CommitPrDraft>;
   /** Commit & PR, step two: commits what's uncommitted, pushes the branch (never forced) and opens its PR unless it has one. Rejects with the git, hook or gh output when a step fails. */
   commitAndPr(threadId: string, request: CommitPrRequest): Promise<CommitPrResult>;
 

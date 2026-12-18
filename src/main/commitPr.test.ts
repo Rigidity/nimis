@@ -113,7 +113,10 @@ describe("Commit & PR", () => {
     expect(t.github.createdPrs).toHaveLength(0);
 
     hook(t.clone, "pre-push", "exit 0");
-    expect(await t.backend.draftCommitPr(t.id)).toMatchObject({ uncommitted: 0, unpushed: 1, pr: null });
+    // The dialog re-reads where the branch stands after a failure, without asking the model again.
+    const calls = t.titler.commitPrRequests.length;
+    expect(await t.backend.draftCommitPr(t.id, false)).toMatchObject({ uncommitted: 0, unpushed: 1, pr: null, note: null });
+    expect(t.titler.commitPrRequests).toHaveLength(calls);
     const result = await t.backend.commitAndPr(t.id, request);
     expect(result).toMatchObject({ commit: null, pr: { created: true } });
     expect(t.remoteHead(`refs/heads/${t.branch}`)).toBe(commit);

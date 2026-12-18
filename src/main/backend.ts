@@ -7875,7 +7875,7 @@ export class Backend {
   }
 
   /** See NimisApi.draftCommitPr. */
-  async draftCommitPr(threadId: string): Promise<CommitPrDraft> {
+  async draftCommitPr(threadId: string, write = true): Promise<CommitPrDraft> {
     const { thread, cwd } = this.commitPrCwd(threadId);
     const state = await branchState(cwd);
     const abort = new AbortController();
@@ -7887,7 +7887,8 @@ export class Backend {
     const utility = this.utilityModel();
     let text = fallback;
     let note: string | null = null;
-    if (!this.titler.complete) note = "The utility model isn't available, so these start from the thread's title.";
+    if (!write) note = null;
+    else if (!this.titler.complete) note = "The utility model isn't available, so these start from the thread's title.";
     else if (this.stopped(utility.provider)) note = "The utility model's provider is stopped at its usage limit, so these start from the thread's title.";
     else {
       const project = this.store.getProject(thread.projectId);
