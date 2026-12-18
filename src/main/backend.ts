@@ -954,8 +954,8 @@ export class Backend {
   private usage: ProviderUsage = {};
   /** Keeps `usage` fresh between turns, null without a reader (see BackendOptions.usageReader). */
   private usageRefresher: UsageRefresher | null = null;
-  /** Providers whose usage the refresher can't read right now, and why (see PlanUsage.unread). */
-  private usageUnread: Partial<Record<ProviderId, NonNullable<PlanUsage["unread"]>>> = {};
+  /** Providers whose usage the refresher can't read right now, and why (see PlanUsage.notRefreshed). */
+  private usageNotRefreshed: Partial<Record<ProviderId, "unavailable" | "failed">> = {};
   /** How usage tracks cost, by provider, learned from turns over time; turns a turn's cost into a share of each limit. */
   private calibrations: Partial<Record<ProviderId, Calibration>> = {};
   /**
@@ -1516,18 +1516,22 @@ export class Backend {
     if (options.usageReader) {
       this.usageRefresher = new UsageRefresher({
         read: options.usageReader,
-        providers: () => enabledProviders(this.getSettings().providers),
+        providers: () => this.getSettings().providers,
         reportedAt: (provider) => this.usage[provider]?.at,
         apply: (provider, report) => {
-          this.recordPlanUsage(provider, provider === "claude" ? claudeReadAgainst(this.usage.claude ?? null, report, this.now()) : report, true);
+          const taken = provider === "claude" ? claudeReadAgainst(this.usage.claude ?? null, report, this.now()) : report;
+          // Every window was an old copy: nothing new was read.
+          if (!taken.windows.length) return false;
+          this.recordPlanUsage(provider, taken, true);
+          return true;
         },
         now: () => this.now(),
         outcome: (provider, outcome, error) => {
           if (outcome === "failed") console.warn(`nimis: couldn't read ${providerLabel(provider)} usage:`, error instanceof Error ? error.message : error);
-          const unread = outcome === "read" ? undefined : outcome;
-          if (this.usageUnread[provider] === unread) return;
-          if (unread) this.usageUnread[provider] = unread;
-          else delete this.usageUnread[provider];
+          const gap = outcome === "read" ? undefined : outcome;
+          if (this.usageNotRefreshed[provider] === gap) return;
+          if (gap) this.usageNotRefreshed[provider] = gap;
+          else delete this.usageNotRefreshed[provider];
           const usage = this.shownUsage(provider);
           if (usage) this.emit({ type: "usage-updated", provider, usage });
         },
@@ -2036,16 +2040,16 @@ export class Backend {
   }
 
   /** A provider's usage as handed out: saying so while it can't be read between turns. */
-  private shownUsage(provider: ProviderId): PlanUsage | undefined {
+  private shownUsage(provider: ProviderId, enabled = this.getSettings().providers): PlanUsage | undefined {
     const usage = this.usage[provider];
-    const off = this.usageRefresher && !enabledProviders(this.getSettings().providers).includes(provider);
-    const unread = off ? "off" : this.usageUnread[provider];
-    return usage && unread ? { ...usage, unread } : usage;
+    const gap = this.usageRefresher && !enabled.includes(provider) ? "off" : this.usageNotRefreshed[provider];
+    return usage && gap ? { ...usage, notRefreshed: gap } : usage;
   }
 
   private shownUsages(): ProviderUsage {
+    const enabled = this.getSettings().providers;
     return Object.fromEntries(PROVIDER_IDS.flatMap((p) => {
-      const usage = this.shownUsage(p);
+      const usage = this.shownUsage(p, enabled);
       return usage ? [[p, usage]] : [];
     }));
   }
@@ -2412,10 +2416,17 @@ export class Backend {
     if (patch.attentionMode && current.attentionMode !== patch.attentionMode) this.attention.end(current.attentionMode, collect?.());
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
-    // Turning a provider off or on changes whether its usage is read between turns (PlanUsage.unread).
-    if (patch.providers !== undefined && this.usageRefresher) {
-      for (const provider of PROVIDER_IDS) {
-        const usage = this.shownUsage(provider);
+    // Turning a provider off or on changes whether its usage is read between turns (PlanUsage.notRefreshed).
+    if (this.usageRefresher) {
+      const enabled = this.getSettings().providers;
+      for (const provider of PROVIDER_IDS.filter((p) => current.providers.includes(p) !== enabled.includes(p))) {
+        if (enabled.includes(provider)) {
+          // Turned on: what went wrong before is forgotten, and it's read straight away.
+          delete this.usageNotRefreshed[provider];
+          this.usageRefresher.forget(provider);
+          void this.usageRefresher.refresh();
+        }
+        const usage = this.shownUsage(provider, enabled);
         if (usage) this.emit({ type: "usage-updated", provider, usage });
       }
     }

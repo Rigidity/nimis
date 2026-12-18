@@ -13,7 +13,7 @@ const MIN_GAP_MS = 60_000;
 /** The longest wait after failures, or for a login that has no plan usage to read. */
 const MAX_BACKOFF_MS = 60 * 60_000;
 /** A read that takes longer than this is given up and counts as a failure. get_usage waits for it. */
-export const READ_TIMEOUT_MS = 15_000;
+const READ_TIMEOUT_MS = 15_000;
 /** How often the timer checks what's due. Short, so a Mac waking from sleep reads within a minute. */
 const TICK_MS = 60_000;
 
@@ -23,8 +23,8 @@ export interface UsageRefreshHooks {
   providers(): ProviderId[];
   /** When the provider's usage was last reported, from any source; undefined if never. */
   reportedAt(provider: ProviderId): number | undefined;
-  /** Records a report read between turns. */
-  apply(provider: ProviderId, report: PlanUsageReport): void;
+  /** Records a report read between turns; false if it was all an old copy, which counts as a failed read. */
+  apply(provider: ProviderId, report: PlanUsageReport): boolean;
   now(): number;
   /** How each read went: "unavailable" when the login has no plan usage to read, with the error when it failed. */
   outcome(provider: ProviderId, outcome: "read" | "unavailable" | "failed", error?: unknown): void;
@@ -62,6 +62,13 @@ export class UsageRefresher {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.abort.abort();
+  }
+
+  /** Forgets a provider's failures and last read, so it's read again at once (as when it's turned back on). */
+  forget(provider: ProviderId): void {
+    const state = this.state(provider);
+    state.attemptAt = -Infinity;
+    state.failures = 0;
   }
 
   /** Reads every provider that is due a periodic read. */
@@ -117,12 +124,13 @@ export class UsageRefresher {
           this.hooks.outcome(provider, "unavailable");
           return;
         }
-        state.failures = 0;
-        this.hooks.outcome(provider, "read");
         // A session that reported while this read was going is newer than it. (Codex reports carry
         // their own read time, which applyPlanUsage also checks; Claude's don't.)
-        if ((this.hooks.reportedAt(provider) ?? -Infinity) > startedAt) return;
-        this.hooks.apply(provider, report);
+        if ((this.hooks.reportedAt(provider) ?? -Infinity) <= startedAt && !this.hooks.apply(provider, report)) {
+          throw new Error(`${provider} answered with an older copy of its usage.`);
+        }
+        state.failures = 0;
+        this.hooks.outcome(provider, "read");
       } catch (error) {
         state.failures++;
         if (!this.abort.signal.aborted) this.hooks.outcome(provider, "failed", error);

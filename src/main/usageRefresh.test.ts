@@ -19,6 +19,7 @@ function setUp(options: { providers?: ProviderId[]; answer?: UsageReader } = {})
     apply: (provider, r) => {
       applied.push({ provider, report: r });
       reported[provider] = now;
+      return true;
     },
     now: () => now,
     outcome: (_, outcome) => outcomes.push(outcome),
@@ -62,9 +63,13 @@ describe("UsageRefresher", () => {
     await t.refresher.refresh();
     expect(t.read).not.toHaveBeenCalled();
     t.advance(USAGE_STALE_MS + 1);
+    let waited = false;
     const first = t.refresher.refresh();
-    const second = t.refresher.refresh();
+    const second = t.refresher.refresh().then(() => (waited = true));
     expect(t.read).toHaveBeenCalledTimes(1);
+    // The second waits for the read in flight, as get_usage does.
+    await t.settle();
+    expect(waited).toBe(false);
     release();
     await Promise.all([first, second]);
     expect(t.applied.map((a) => a.report)).toEqual([report(0.7)]);
@@ -187,7 +192,7 @@ describe("UsageRefresher", () => {
       },
       providers: () => ["claude"],
       reportedAt: () => undefined,
-      apply: () => {},
+      apply: () => true,
       now: () => now,
       outcome: (_, outcome, error) => outcomes.push([outcome, (error as Error)?.message]),
     }, USAGE_POLL_MS, 5_000);
@@ -213,5 +218,50 @@ describe("UsageRefresher", () => {
     fail();
     await reading;
     expect(t.outcomes).toEqual([]);
+  });
+
+  it("goes back to the usual interval once a read works again", async () => {
+    let fail = true;
+    const t = setUp({ answer: async () => { if (fail) throw new Error("offline"); return report(0.5); } });
+    t.refresher.tick();
+    await t.settle();
+    t.advance(2 * USAGE_POLL_MS);
+    fail = false;
+    t.refresher.tick();
+    await t.settle();
+    expect(t.outcomes).toEqual(["failed", "read"]);
+    t.advance(USAGE_POLL_MS);
+    t.refresher.tick();
+    await t.settle();
+    expect(t.read).toHaveBeenCalledTimes(3);
+  });
+
+  it("counts a read that was all an old copy as failed", async () => {
+    const outcomes: string[] = [];
+    const t = setUp();
+    const refresher = new UsageRefresher({ read: t.read, providers: () => ["claude"], reportedAt: () => undefined, apply: () => false, now: t.now, outcome: (_, o) => outcomes.push(o) });
+    await refresher.refresh();
+    expect(outcomes).toEqual(["failed"]);
+    // And backs off: the next read waits two minutes.
+    t.advance(60_000);
+    await refresher.refresh();
+    expect(t.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts an answer with no windows as no plan usage", async () => {
+    const t = setUp({ answer: async () => ({ windows: [], complete: false }) });
+    await t.refresher.refresh();
+    expect(t.outcomes).toEqual(["unavailable"]);
+  });
+
+  it("reads a provider again at once after forgetting its failures", async () => {
+    const t = setUp({ answer: async () => { throw new Error("offline"); } });
+    await t.refresher.refresh();
+    t.advance(60_000);
+    await t.refresher.refresh();
+    expect(t.read).toHaveBeenCalledTimes(1);
+    t.refresher.forget("claude");
+    await t.refresher.refresh();
+    expect(t.read).toHaveBeenCalledTimes(2);
   });
 });

@@ -8,6 +8,7 @@ import {
   type ProviderUsage,
   tightestWindow,
   usageAt,
+  USAGE_REFRESH_NOTES,
   type UsageStop,
   usageStopFor,
   type UsageWindow,
@@ -66,14 +67,6 @@ function Bar({ window, pace, className }: { window: UsageWindow; pace: Pace | nu
 }
 
 const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", deficit: "text-warning", even: "text-muted-foreground" };
-
-/** How usage keeps up to date, by whether Nimis can read it between turns (PlanUsage.unread). */
-const UNREAD_NOTES = {
-  read: "Nimis checks every few minutes and as threads run.",
-  unavailable: "This login doesn't share usage between turns, so it updates as threads run.",
-  failed: "Nimis couldn't check it just now, so it updates as threads run until a check works.",
-  off: "Nimis doesn't check it while the provider is turned off in Settings.",
-};
 
 /**
  * Each provider's plan usage at a glance, in the top right corner (see ProviderMeter). A provider
@@ -176,7 +169,7 @@ function ProviderMeter({
         </div>
       )}
       <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
-        The tick in each bar is where usage would be at an even pace. Latest update from {providerLabel(provider)} {timeAgoPhrase(usage.at)}. {UNREAD_NOTES[usage.unread ?? "read"]}
+        The tick in each bar is where usage would be at an even pace. Latest update from {providerLabel(provider)} {timeAgoPhrase(usage.at)}. {USAGE_REFRESH_NOTES[usage.notRefreshed ?? "read"]}
       </div>
       <button
         type="button"

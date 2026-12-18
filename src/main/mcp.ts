@@ -13,7 +13,7 @@ import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
@@ -113,13 +113,6 @@ const slots = slotTools(def);
 export function isScheduleMutation(name: string): boolean {
   return Object.entries(schedules).some(([key, tool]) => name === `mcp__nimis__${key}` && !tool.readOnly);
 }
-
-/** What get_usage says about a provider whose usage Nimis can't read between turns (PlanUsage.unread). */
-const BETWEEN_TURNS = {
-  unavailable: "This login doesn't share usage between turns; it updates only as threads run.",
-  failed: "The last read between turns failed; usage updates as threads run until one succeeds.",
-  off: "Not read while the provider is turned off in Settings.",
-};
 
 const TOOLS = {
   desktop_work: def({
@@ -679,7 +672,7 @@ const TOOLS = {
             }))
           : "None reported yet (an API key login has none).",
         ...(usage ? { reportedAt: new Date(usage.at).toISOString(), ageMinutes: Math.max(0, Math.round((now - usage.at) / 60_000)) } : {}),
-        ...(usage?.unread ? { betweenTurns: BETWEEN_TURNS[usage.unread] } : {}),
+        ...(usage?.notRefreshed ? { betweenTurns: USAGE_REFRESH_NOTES[usage.notRefreshed] } : {}),
       });
       // The calling thread's provider first, then any other that has reported usage.
       const providers = [thread.provider, ...(Object.keys(all) as (keyof typeof all)[]).filter((p) => p !== thread.provider)];

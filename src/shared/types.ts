@@ -1237,15 +1237,23 @@ export interface PlanUsage {
   /** Start of the latest full Codex read, including limits it retired. */
   snapshotAt?: number;
   windows: UsageWindow[];
-  /** When Claude Code reported it. */
+  /** When it was last reported or read. */
   at: number;
   /**
    * Why Nimis can't read this usage between turns, while it can't: the login doesn't offer it
    * ("unavailable"), the last read failed, or the provider is turned off. Set only on usage handed
    * out, never stored.
    */
-  unread?: "unavailable" | "failed" | "off";
+  notRefreshed?: "unavailable" | "failed" | "off";
 }
+
+/** How usage keeps up to date, by whether Nimis can read it between turns (PlanUsage.notRefreshed). */
+export const USAGE_REFRESH_NOTES = {
+  read: "Nimis checks every few minutes and as threads run.",
+  unavailable: "This login doesn't share usage between turns, so it updates only as threads run.",
+  failed: "Nimis couldn't check it between turns, so it updates as threads run until a check works.",
+  off: "Nimis doesn't check it while the provider is turned off in Settings.",
+};
 
 /**
  * One finished turn in the usage history (see the turn_usage migration in src/main/db.ts). Kept

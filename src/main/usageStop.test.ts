@@ -216,6 +216,8 @@ describe("reading usage between turns", () => {
         usagePollMs: 0,
         usageReader: async (p) => {
           reads.push(p);
+          // Only the provider under test has answers; another one turned on has no plan usage.
+          if (p !== provider) return null;
           const next = answers.shift();
           if (next === undefined) throw new Error("no more answers");
           if (next instanceof Error) throw next;
@@ -255,9 +257,9 @@ describe("reading usage between turns", () => {
     t.later(10 * 60_000);
     await t.backend.freshUsage();
     expect(t.reads).toHaveLength(2);
-    const { unread, ...kept } = t.backend.getUsage().claude!;
+    const { notRefreshed, ...kept } = t.backend.getUsage().claude!;
     expect(kept).toEqual(good);
-    expect(unread).toBe("failed");
+    expect(notRefreshed).toBe("failed");
   });
 
   it("reads nothing for a provider that is turned off", async () => {
@@ -318,31 +320,40 @@ describe("reading usage between turns", () => {
   it("says when usage can't be read between turns, and stops saying so once a read works", async () => {
     const t = await reading([0.3, null, new Error("offline"), 0.4]);
     await t.backend.freshUsage();
-    expect(t.backend.getUsage().claude?.unread).toBeUndefined();
+    expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
     t.later(3 * 60_000);
-    expect((await t.backend.freshUsage()).claude).toMatchObject({ unread: "unavailable", windows: [{ utilization: 0.3 }] });
+    expect((await t.backend.freshUsage()).claude).toMatchObject({ notRefreshed: "unavailable", windows: [{ utilization: 0.3 }] });
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    // The turn's own report still says reads between turns don't work.
+    expect(t.events.filter((e) => e.type === "usage-updated").at(-1)).toMatchObject({ usage: { notRefreshed: "unavailable" } });
     t.later(10 * 60_000);
     const usage = JSON.parse(String((await nimisMcp(t.backend, thread.id).call("get_usage", {})).content[0].text));
-    expect(usage.plans["Claude Code"]).toMatchObject({ betweenTurns: expect.stringMatching(/last read between turns failed/), ageMinutes: 10 });
-    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage: expect.objectContaining({ unread: "unavailable" }) });
-    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage: expect.objectContaining({ unread: "failed" }) });
+    expect(usage.plans["Claude Code"]).toMatchObject({ betweenTurns: expect.stringMatching(/couldn.t check it between turns/), ageMinutes: 10 });
+    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage: expect.objectContaining({ notRefreshed: "unavailable" }) });
+    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage: expect.objectContaining({ notRefreshed: "failed" }) });
     // Never stored: a restart starts without it.
-    expect(t.store.getValue<{ unread?: string }>("planUsage")?.unread).toBeUndefined();
+    expect(t.store.getValue<{ notRefreshed?: string }>("planUsage")?.notRefreshed).toBeUndefined();
     t.later(20 * 60_000);
     expect((await t.backend.freshUsage()).claude).toMatchObject({ windows: expect.arrayContaining([expect.objectContaining({ id: "seven_day", utilization: 0.4 })]) });
-    expect(t.backend.getUsage().claude?.unread).toBeUndefined();
+    expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
     expect(t.events.at(-1)).toMatchObject({ type: "usage-updated", provider: "claude", usage: { windows: expect.any(Array) } });
-    expect((t.events.at(-1) as { usage: { unread?: string } }).usage.unread).toBeUndefined();
+    expect((t.events.at(-1) as { usage: { notRefreshed?: string } }).usage.notRefreshed).toBeUndefined();
   });
 
-  it("says usage isn't read while its provider is turned off", async () => {
-    const t = await reading([0.3]);
+  it("says usage isn't read while its provider is turned off, and reads it afresh once it's back on", async () => {
+    const t = await reading([0.3, new Error("offline"), 0.5]);
     await t.backend.freshUsage();
+    t.later(3 * 60_000);
+    expect((await t.backend.freshUsage()).claude?.notRefreshed).toBe("failed");
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
     await t.backend.updateSettings({ providers: ["codex"] });
-    expect(t.backend.getUsage().claude?.unread).toBe("off");
-    expect(t.events.at(-1)).toMatchObject({ type: "usage-updated", provider: "claude", usage: { unread: "off" } });
+    expect(t.backend.getUsage().claude?.notRefreshed).toBe("off");
+    expect(t.events.filter((e) => e.type === "usage-updated" && e.provider === "claude").at(-1)).toMatchObject({ usage: { notRefreshed: "off" } });
+    // Back on: the failure is forgotten and it's read straight away, without the backoff.
+    await t.backend.updateSettings({ providers: ["claude"] });
+    await waitFor(() => t.backend.getUsage().claude?.windows[0].utilization === 0.5, "the read");
+    expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
   });
 
   it("applies nothing from a read still going when Nimis quits", async () => {

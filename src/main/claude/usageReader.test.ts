@@ -35,6 +35,11 @@ describe("claudeUsageReport", () => {
     });
   });
 
+  it("keeps shares between 0 and 1", () => {
+    const report = claudeUsageReport({ rate_limits_available: true, rate_limits: { five_hour: { utilization: -5, resets_at: null }, seven_day: { utilization: 120, resets_at: null } } });
+    expect(report?.windows.map((w) => w.utilization)).toEqual([0, 1]);
+  });
+
   it("has nothing for an API key", () => {
     expect(claudeUsageReport({ rate_limits_available: false, rate_limits: null })).toBeNull();
     expect(claudeUsageReport(null)).toBeNull();
@@ -57,7 +62,7 @@ describe("readClaudeUsage", () => {
     const report = await readClaudeUsage(new AbortController().signal);
     expect(report?.windows.map((w) => w.id)).toEqual(["seven_day", "seven_day_sonnet"]);
     expect(sdk.usage).toHaveBeenCalledWith({ skipBehaviors: true });
-    expect(sdk.options).toMatchObject({ tools: [], mcpServers: {}, persistSession: false, settingSources: ["user"] });
+    expect(sdk.options).toMatchObject({ tools: [], mcpServers: {}, strictMcpConfig: true, settings: { disableAllHooks: true }, persistSession: false, settingSources: ["user"] });
     expect(sdk.close).toHaveBeenCalled();
     // The input it was given ends without a message once the read is done.
     const next = await (sdk.prompt as AsyncIterator<unknown>).next();
