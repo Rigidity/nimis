@@ -23,7 +23,7 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
   const { input, role, watched } = preview;
   const { route } = input;
   const { name, prompt, when } = draft ?? input;
-  const next = nextRunOrError(when, useNow(true, 10_000));
+  const next = nextRunOrError(when, useNow(when.kind !== "idle", 10_000));
   const repeating = when.kind === "cron";
   return <>
     <DialogHeader>
@@ -63,9 +63,9 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
     </label> : when.kind === "once" ? <label className="text-sm">Once · date and time
       <Input type="datetime-local" value={when.at ? toLocalInput(when.at) : ""} disabled={busy}
         onChange={e => setDraft({ name, prompt, when: { kind: "once", at: fromLocalInput(e.target.value) ?? 0 } })} />
-    </label> : <p>Check every minute and send once when ready.</p>}
-    <p className="text-sm" aria-live="polite">{"error" in next ? next.error :
-      "Next check · " + new Date(next.at).toLocaleString() + " · " + preview.timeZone}</p>
+    </label> : <p>First check one minute after creation. Check every minute and send once when ready.</p>}
+    {when.kind !== "idle" && <p className="text-sm" aria-live="polite">{"error" in next ? next.error :
+      "Next check · " + new Date(next.at).toLocaleString() + " · " + preview.timeZone}</p>}
     <DialogFooter>
       <Button variant="outline" disabled={busy} onClick={cancel}>Cancel proposal</Button>
       <Button disabled={busy || !prompt.trim() || "error" in next} onClick={() => save(JSON.stringify({ name, prompt, when }))}>

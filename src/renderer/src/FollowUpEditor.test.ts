@@ -31,6 +31,8 @@ it("reviews recipient, scope, timing and unattended activity before creating a s
     input: { ...input, threadId: "watched-id", when: { kind: "idle" },
       route: { ...input.route, targetMode: "plan", delivery: "thread", condition: "attention" } } });
   for (const text of ["Destination", "watched-id", "need attention", "Send to the watched thread", "send once"]) expect(idle).toContain(text);
+  expect(idle).toContain("First check one minute after creation");
+  expect(idle).not.toContain("Next check");
   const worker = markup({ ...preview, role: { id: "role-id", name: "Reviewer", text: "Check <changes>", updatedAt: 1 },
     input: { ...input, workspace: "worktree", when: { kind: "once", at: Date.now() + 3600000 },
       route: { ...input.route, delivery: "worker", roleId: "role-id" } } });

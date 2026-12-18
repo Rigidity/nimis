@@ -2516,6 +2516,7 @@ export class Backend {
         route: { assistantId: home, primaryId, provider: owner.provider, delivery, condition, roleId, targetMode: target?.permissionMode ?? null },
       };
       const role = this.scheduler.validateFollowUp(input);
+      if (role) checkCommand(rolePrompt(role, prompt), owner.provider, false, false);
       const preview: FollowUpPreview = {
         action: "followUp", home, primaryId, name: owner.title, project: project.name, path: project.path,
         setup: !!project.setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, input,

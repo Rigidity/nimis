@@ -2108,6 +2108,8 @@ for (const path of ["server", "direct"] as const) {
     const save = (id: string, extra = {}) => backend.approveAssistantSettings(id, JSON.stringify({ ...edited, ...extra }));
     const watcher = await t.start(project.id);
     if (role === "ordinary") backend.watchThread(watcher, self, ["needs-input"]);
+    const blocked = backend.createTemplate({ ...worker, name: "Invalid startup", text: "/clear" });
+    expect((await propose({ delivery: "worker", roleId: blocked.id })).isError).toBe(true);
     const cancelled = propose({ threadId: watcher, when: { kind: "idle" }, delivery: "thread", condition: "attention" });
     const [card] = backend.pendingApprovals();
     expect(card.input).toEqual({});
