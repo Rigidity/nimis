@@ -382,7 +382,7 @@ export class Scheduler {
       ...(current.route && changedTask && { briefedAt: null }),
       ...(changedTask && { skippedAt: undefined, lastError: null, lastRunAt: null, lastThreadId: null }),
       updatedAt: Math.max(now, current.updatedAt + 1) };
-    if (delegated) this.unique(checked, id, this.store.scheduleDelegation(id)?.owner);
+    if (delegated) this.unique(checked, id, current.creatorId);
     else this.store.lockScheduleEdits(id);
     this.store.saveSchedule(schedule);
     this.changed();

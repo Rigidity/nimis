@@ -2548,3 +2548,28 @@ it("holds direct follow-ups after interruption until the first fresh user reques
   expect((await request()).isError).toBeFalsy();
   expect(backend.listSchedules()[0]).toMatchObject({ creatorId: ordinary, route: { primaryId: assistant } });
 });
+
+it("waits for the requesting assistant itself before each recurring delivery", async () => {
+  let now = Date.now();
+  const t = await fixture(() => now);
+  const { backend, assistant } = t;
+  const input = { projectId: t.project.id, name: "Later", prompt: "Self reminder", when: { kind: "cron", cron: "@daily" },
+    primaryId: assistant, workspace: "local", threadId: null, condition: "ready", delivery: "assistant" };
+  const reply = await t.session(assistant).call("create_schedule", { requestId: "daily", input });
+  expect(reply.isError).toBeFalsy();
+  for (const count of [1, 2]) {
+    now = backend.listSchedules()[0].nextRunAt!;
+    await backend.runDueSchedules();
+    expect(backend.getQueue(assistant).items).toEqual([]);
+    const waiting = backend.listSchedules()[0];
+    expect(waiting.nextRunAt).toBe(now + 60_000);
+    feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false });
+    now = waiting.nextRunAt!;
+    await backend.runDueSchedules();
+    expect(backend.listSchedules()[0]).toMatchObject({ lastThreadId: assistant, lastError: null });
+    const events = JSON.stringify(backend.getEvents(assistant));
+    expect(events.match(/Self reminder/g)).toHaveLength(count);
+    expect(events).not.toContain("Sent by another Nimis thread");
+    expect(backend.pendingApprovals()).toEqual([]);
+  }
+});

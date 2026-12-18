@@ -1394,6 +1394,8 @@ export class Backend {
     // the new turn finishes, even when the user has already sent another request.
     const stopped = (id: string) => this.interrupted.has(id) || this.pendingStops.has(id) ||
       this.store.stoppedSinceMessage(id) || (this.lastTurnStopped.has(id) && !this.inTurn(id));
+    // Stopping a pending resume leaves an error rather than an interrupted event across launches.
+    const finished = (t: Thread) => (t.assistant && !this.store.lastInputSequence(t.id)) || this.store.lastTurnSucceeded(t.id);
     const available = (t: Thread) => this.activeWatcher(t) && this.getSettings().providers.includes(t.provider);
     this.scheduler = new Scheduler(
       store,
@@ -1406,9 +1408,13 @@ export class Backend {
         followUpInput: request => this.followUpInput(request),
         checkParticipants: (creator, assistant, target) => {
           if (!this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");
-          for (const t of [creator, assistant, target]) {
-            if (t && (!this.localProposalCaller(t) || !available(t) || this.changingPermissions.has(t.id) || stopped(t.id))) {
-              throw new Error("Follow-up participant unavailable.");
+          for (const [name, t] of [["creator", creator], ["assistant", assistant], ["watched thread", target]] as const) {
+            if (!t) continue;
+            if (!this.localProposalCaller(t) || !available(t) || this.changingPermissions.has(t.id)) {
+              throw new Error(`Follow-up ${name} unavailable.`);
+            }
+            if (stopped(t.id) || (t === creator && !this.inTurn(t.id) && !finished(t))) {
+              throw new Error(`Continue the ${name} manually before resuming this follow-up.`);
             }
           }
         },
@@ -1426,8 +1432,7 @@ export class Backend {
           }
           if (thread.status !== "idle" || thread.snoozedUntil !== null || this.activeWork(thread)
             || this.inTurn(id) || this.queuePaused.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id)) return false;
-          // Stopping a pending resume leaves an error rather than an interrupted event across launches.
-          if (!(thread.assistant && !this.store.lastInputSequence(id)) && !this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
+          if (!finished(thread)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
           this.checkCanSend(thread);
           this.checkUsageStop(thread.provider);
           return true;

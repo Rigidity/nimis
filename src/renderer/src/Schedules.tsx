@@ -197,6 +197,7 @@ function ScheduleCard({
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {whenText(s)} · {project?.name ?? "Unknown project"} ·{" "}
+            {s.route && creator && <><button type="button" className="underline" onClick={() => openThread(creator.id)}>Creator {creator.title} · {creator.id.slice(0, 8)}</button> · </>}
             {s.route && <>Owner {owner ? `${owner.title} · ${owner.id.slice(0, 8)}` : "unavailable"} · {s.route.delivery === "worker" ? `New ${s.workspace} worker · ${roleLabel}` : s.route.delivery === "assistant" ? "Assistant conversation" : "Thread delivery"}
               {s.route.condition === "attention" && " · Needs attention"}{s.threadId && " · "}</>}
             {s.route && !s.threadId ? null : s.threadId === null ? (

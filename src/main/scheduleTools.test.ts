@@ -341,3 +341,22 @@ it("waits for the watched thread, rechecks its mode and delivers once to the exa
   expect(JSON.stringify(t.backend.getEvents(threadId)).match(/Daily report/g)).toHaveLength(1);
   t.backend.shutdown();
 });
+
+it("keeps a separate creator's Stop before resume across another restart", async () => {
+  const t = await followUpFixture();
+  const { id } = await t.backend.createThread({ projectId: t.projectId, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+  await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
+  const reply = await nimisMcp(t.backend, id).call("create_schedule", { requestId: "daily", input: t.input });
+  expect(reply.isError).toBeFalsy();
+  const [s] = t.backend.listSchedules();
+  t.backend.shutdown();
+  const restart = (now: number) => makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => now } });
+  const second = await restart(s.createdAt);
+  await second.backend.interruptThread(id);
+  expect(second.backend.getEvents(id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/stopped before it resumed/) });
+  second.backend.shutdown();
+  const third = await restart(s.nextRunAt!);
+  expect(third.store.getSchedule(s.id)).toMatchObject({ paused: true, lastThreadId: null, lastError: expect.stringMatching(/creator/i) });
+  expect(third.runnersCreated()).toBe(0);
+  third.backend.shutdown();
+});
