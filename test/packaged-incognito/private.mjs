@@ -78,6 +78,7 @@ export async function checkPrivate(main, until, restart, checkDisclosure) {
     await button("Create private assistant");
     assert.match(await checkDisclosure("#private-text"), /pending send/);
     await button("Edit private memory");
+    await wait('document.getElementById("private-memory")?.getAttribute("aria-describedby") === "private-disclosure"');
     await enter("#private-memory", tag + "memory");
     await button("Save memory");
     await enter("#private-text", tag + "assistant");

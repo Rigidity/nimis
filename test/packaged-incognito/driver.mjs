@@ -140,6 +140,7 @@ async function run() {
     assert(disclosure.includes("Incognito"));
     assert(disclosure.includes("selected instructions"));
     assert(!disclosure.includes("Hidden profile"));
+    assert(!await evaluate('document.querySelector("section").innerText.includes("Hidden profile")'));
     const options = await evaluate('Array.from(document.querySelectorAll("select option"), o => [o.value, o.text])');
     assert.deepEqual(options.map(([id]) => id).sort(), ["", "default-home", "selected-home"]);
     const labels = Object.fromEntries(options);
