@@ -5584,6 +5584,14 @@ describe("link status and auto-settle", () => {
     expect(t.notes()[1]).toMatch(/^From Nimis: Read-only re-review .*acme\/app#5: next -> last/s);
     expect(t.notes()[1]).not.toContain("Post new findings");
     await waitFor(() => t.statusOf(t.id) === "idle", "second re-review");
+    // A thread in plan mode can't post, so it only reports even with posting on.
+    await t.backend.updateSettings({ postReReviews: true });
+    t.store.updateThread(t.id, { permissionMode: "plan" });
+    t.push(5, "planned");
+    await t.refresh();
+    await waitFor(() => t.notes().length === 3, "plan-mode re-review");
+    expect(t.notes()[2]).toMatch(/^From Nimis: Read-only re-review .*acme\/app#5: last -> planned/s);
+    await waitFor(() => t.statusOf(t.id) === "idle", "third re-review");
     t.backend.shutdown();
   });
 

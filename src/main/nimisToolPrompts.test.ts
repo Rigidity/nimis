@@ -31,6 +31,9 @@ it("runs Nimis tool calls but schedule changes without a prompt in Default and A
     // Allowing another thread's approval still asks; denying it doesn't.
     await prompted(hooks.requestApproval("mcp__nimis__answer_approval", { threadId: "x", approvalId: "a", allow: true, userRequested: true }, "call", undefined, signal));
     expect(await hooks.requestApproval("mcp__nimis__answer_approval", { threadId: "x", approvalId: "a", allow: false }, "call", undefined, signal)).toMatchObject({ allow: true });
+    // So does answering another thread's question on the user's behalf; an ordinary answer doesn't.
+    await prompted(hooks.requestApproval("mcp__nimis__answer_question", { threadId: "x", approvalId: "q", answers: {}, userRequested: true }, "call", undefined, signal));
+    expect(await hooks.requestApproval("mcp__nimis__answer_question", { threadId: "x", approvalId: "q", answers: {} }, "call", undefined, signal)).toMatchObject({ allow: true });
     await prompted(ask("mcp__nimis__send_message", false, "check"));
     await prompted(ask("mcp__other__send_message"));
     await prompted(ask("Bash"));
