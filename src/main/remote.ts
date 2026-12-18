@@ -288,9 +288,9 @@ export interface RemoteAccessOptions {
   voice?: (text: string, signal: AbortSignal, from?: "glasses") => Promise<string>;
   /**
    * A pending assistant settings or worker role proposal's thread, and whether it switches a browser
-   * profile (see Backend.remoteProposal). Without it, paired devices can't act on proposals.
+   * profile (see Backend.remoteProposal).
    */
-  proposal?: (id: string) => { threadId: string; browserProfile: boolean } | undefined;
+  proposal: (id: string) => { threadId: string; browserProfile: boolean } | undefined;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
   tailnetAddresses?: () => string[];
   /** How often to look again for a missing Tailscale address (tests shorten it). */
@@ -773,9 +773,9 @@ export class RemoteAccess {
             (scope === "queued" && typeof first === "string" &&
               hidden(store.getQueued(first)?.threadId))) throw new Error("Unavailable.");
         if (scope === "proposal") {
-          const proposal = typeof first === "string" ? this.options.proposal?.(first) : undefined;
-          if (!proposal) throw new Error(this.options.proposal ? "This proposal is no longer pending." : "Unavailable.");
-          if (hidden(proposal.threadId)) throw new Error("Unavailable.");
+          const proposal = typeof first === "string" ? this.options.proposal(first) : undefined;
+          // A hidden thread's proposal looks like none at all.
+          if (!proposal || hidden(proposal.threadId)) throw new Error("This proposal is no longer pending.");
           // Switching browser profiles can expose saved logins. Cancelling it from here is fine.
           if (proposal.browserProfile && name !== "cancelAssistantSettings") throw new Error("Review browser profile changes in Nimis on the Mac. You can cancel this proposal here.");
         }

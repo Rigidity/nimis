@@ -2506,7 +2506,7 @@ export class Backend {
     signal = new AbortController().signal) {
     signal.throwIfAborted();
     // @prompt Another assistant settings proposal pending
-    if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. They can approve or cancel it in Nimis on the Mac or from a paired phone. Don't retry until it's decided.");
+    if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the Mac or from a paired phone, then stop. Don't retry until they've decided.");
     // @endprompt
     let proposal: AssistantProposal;
     if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
@@ -2518,11 +2518,8 @@ export class Backend {
     } else throw new Error("Assistant settings unavailable.");
     const decision = this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
       "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, proposal);
-    this.announceProposal(self, "Assistant settings proposal");
-    const outcome = await decision;
-    // @prompt Assistant settings outcome
-    if (!outcome.allow) throw new Error(`Assistant settings not approved. ${outcome.message}`);
-    // @endprompt
+    this.announceProposal(self, "Assistant settings proposal", !proposal.browserProfile);
+    if (!(await decision).allow) throw new Error("Assistant settings not approved.");
     if (proposal.profile) return "User approved a profile change. Their edits may differ.";
     return "User saved assistant settings. Their edits may differ from the proposal.";
   }
@@ -2531,10 +2528,11 @@ export class Backend {
    * Tells the user's phone (ntfy) that a proposal waits for them, as a decision under their attention
    * rules, so they can review it from a paired phone while away from the Mac. In the background.
    */
-  private announceProposal(threadId: string, what: string): void {
+  private announceProposal(threadId: string, what: string, phone = true): void {
     if (!this.getSettings().ntfyTopic) return;
     const title = this.store.getThread(threadId)?.title || "Nimis";
-    void this.phoneUpdate(threadId, { title, message: `${what} waiting. Review it in Nimis on your Mac or paired phone.` }, false)
+    const where = phone ? "on your Mac or paired phone" : "on your Mac";
+    void this.phoneUpdate(threadId, { title, message: `${what} waiting. Review it in Nimis ${where}.` }, false)
       .catch((err: unknown) => console.warn(`[nimis] Couldn't tell the phone about a proposal: ${errorMessage(err)}`));
   }
 
@@ -2544,7 +2542,8 @@ export class Backend {
    */
   remoteProposal(id: string): { threadId: string; browserProfile: boolean } | undefined {
     const pending = this.approvals.get(id);
-    return pending && { threadId: pending.request.threadId, browserProfile: !!pending.assistantProposal?.browserProfile };
+    if (!pending?.assistantProposal && !pending?.request.roleProposal) return undefined;
+    return { threadId: pending.request.threadId, browserProfile: !!pending.assistantProposal?.browserProfile };
   }
 
   private checkFollowUpWorkspace(owner: Thread, target?: Thread | null) {
@@ -2907,7 +2906,7 @@ export class Backend {
     signal.throwIfAborted();
     const current = this.checkRoleProposal(self, input, replaceId);
     if (current && current.projectId !== input.projectId) throw new Error("Worker role unavailable.");
-    // Only the local editor can explicitly clear a saved permission limit.
+    // Only the user's editor can explicitly clear a saved permission limit.
     const draft = this.roleDraft({ ...input, permissionMode: input.permissionMode ?? current?.permissionMode ?? null });
     const replace = current && { id: current.id, updatedAt: current.updatedAt };
     const decision = this.requestApproval(self, "review_worker_role", {}, randomUUID(),

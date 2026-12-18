@@ -672,15 +672,7 @@ throw new Error(fromThread === undefined ? why : `${why} Report the blocked work
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. They can approve or cancel it in Nimis on the Mac or from a paired phone. Don't retry until it's decided.");
-~~~~
-
-### Assistant settings outcome
-
-[`src/main/backend.ts`](src/main/backend.ts)
-
-~~~~ts
-if (!outcome.allow) throw new Error(`Assistant settings not approved. ${outcome.message}`);
+if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the Mac or from a paired phone, then stop. Don't retry until they've decided.");
 ~~~~
 
 ### Assignment origin

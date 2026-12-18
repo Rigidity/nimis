@@ -877,7 +877,7 @@ for (const path of ["server", "direct"] as const) {
     expect(() => t.backend.reviewAssistantSettings(card.id)).toThrow(/full.*Cancel.*remove.*new proposal/);
     expect(() => t.backend.approveAssistantSettings(card.id, "Late")).toThrow(/pending/);
     t.backend.cancelAssistantSettings(card.id);
-    expect((await result).content).toEqual([{ type: "text", text: "Assistant settings not approved. The user denied this tool call." }]);
+    expect((await result).content).toEqual([{ type: "text", text: "Assistant settings not approved." }]);
     expect(t.backend.getAssistantPreferences(t.home).revision).toBe(MAX_PREFERENCES);
   });
 
@@ -897,7 +897,7 @@ for (const path of ["server", "direct"] as const) {
     const missing = request(deletion);
     expect(() => backend.reviewAssistantSettings(missing.id)).toThrow(/not found/);
     backend.cancelAssistantSettings(missing.id);
-    expect((await missing.result).content).toEqual([{ type: "text", text: "Assistant settings not approved. The user denied this tool call." }]);
+    expect((await missing.result).content).toEqual([{ type: "text", text: "Assistant settings not approved." }]);
     const add = request({ action: "add", text: "Draft" });
     expect(backend.reviewAssistantSettings(add.id)).toMatchObject({ before: "" });
     backend.approveAssistantSettings(add.id, "First");

@@ -58,7 +58,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     approveWorkerRole: vi.fn(),
     placeBrowser: vi.fn(() => undefined),
   };
-  const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, ...options });
+  const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, proposal: () => undefined, ...options });
   running.push(remote);
   await remote.start(calls as never);
   const port = await freePort();
@@ -111,7 +111,9 @@ describe("RemoteAccess", () => {
           expect((await call(env, name, args(name, "ordinary"), cookie)).status, `${phase} ${name}`).toBe(200);
           expect(env.calls[name]).toHaveBeenCalledWith(...args(name, "ordinary"));
           for (const id of ["hidden", "missing", 42]) {
-            expect((await call(env, name, args(name, id as string), cookie)).status, `${phase} ${name} ${id}`).toBe(500);
+            // A hidden thread's proposal is indistinguishable from a missing one.
+            const res = await call(env, name, args(name, id as string), cookie);
+            expect(await res.json(), `${phase} ${name} ${id}`).toEqual({ error: "This proposal is no longer pending." });
           }
           const browser = await call(env, name, args(name, "browser"), cookie);
           expect(browser.status, `${phase} ${name} browser`).toBe(name === "cancelAssistantSettings" ? 200 : 500);
@@ -124,15 +126,6 @@ describe("RemoteAccess", () => {
     }
   });
 
-  it("refuses proposal calls when the host can't scope them", async () => {
-    const env = await setup();
-    await env.enable();
-    const cookie = await paired(env);
-    for (const name of proposalCalls) {
-      expect(await (await call(env, name, ["pending"], cookie)).json()).toEqual({ error: "Unavailable." });
-      expect(env.calls[name]).not.toHaveBeenCalled();
-    }
-  });
 
   it("binds capture to the live cookie and ignores client-supplied pairing arguments", async () => {
     const env = await setup();
@@ -654,7 +647,7 @@ describe("RemoteAccess", () => {
     const cookie = await paired(env);
     await env.remote.stop();
 
-    const again = new RemoteAccess({ store: env.store, serveApp: env.serveApp, onChange: () => {} });
+    const again = new RemoteAccess({ store: env.store, serveApp: env.serveApp, onChange: () => {}, proposal: () => undefined });
     running.push(again);
     await again.start(env.calls as never);
     expect(again.state().url).toBe(env.base);
