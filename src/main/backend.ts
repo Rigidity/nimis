@@ -5529,7 +5529,7 @@ export class Backend {
 
   /**
    * Folds in a report of a provider's plan usage, from a session or a read between turns (`read`);
-   * false if it changed nothing.
+   * false if it recorded nothing (applyPlanUsage found nothing to take).
    */
   private recordPlanUsage(provider: ProviderId, report: PlanUsageReport, read = false): boolean {
     const previous = this.usage[provider] ?? null;

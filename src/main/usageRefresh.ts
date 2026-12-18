@@ -23,7 +23,7 @@ export interface UsageRefreshHooks {
   providers(): ProviderId[];
   /** When the provider's usage was last reported, from any source; undefined if never. */
   reportedAt(provider: ProviderId): number | undefined;
-  /** Records a report read between turns; false if it was all an old copy, which counts as a failed read. */
+  /** Records a report read between turns; false if nothing in it was recorded (an old copy), which counts as a failed read. */
   apply(provider: ProviderId, report: PlanUsageReport): boolean;
   now(): number;
   /** How each read went: "unavailable" when the login has no plan usage to read, with the error when it failed. */
@@ -41,8 +41,8 @@ interface ProviderState {
 /**
  * Keeps each provider's plan usage fresh without waiting for a turn: reads it every USAGE_POLL_MS
  * (counted from the last report from anywhere, so running threads keep it fresh for free), and on
- * demand when it is older than USAGE_STALE_MS. Failures are retried after 2 minutes, doubling up to an hour, and keep
- * the last good usage: a failed read changes nothing.
+ * demand when it is older than USAGE_STALE_MS. Failed reads, and logins without plan usage, are
+ * tried again after 2 minutes, doubling up to an hour. A failed read keeps the last good usage.
  */
 export class UsageRefresher {
   private states = new Map<ProviderId, ProviderState>();
@@ -129,7 +129,7 @@ export class UsageRefresher {
         // A session that reported while this read was going is newer than it. (Codex reports carry
         // their own read time, which applyPlanUsage also checks; Claude's don't.)
         if ((this.hooks.reportedAt(provider) ?? -Infinity) <= startedAt && !this.hooks.apply(provider, report)) {
-          throw new Error("The read had nothing newer than the last report.");
+          throw new Error("The read had nothing newer than what was already known.");
         }
         state.failures = 0;
         this.hooks.outcome(provider, "read");

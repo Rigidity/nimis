@@ -224,7 +224,7 @@ describe("reading usage between turns", () => {
           if (next === null) return null;
           if (next instanceof Promise) return next;
           const windows = typeof next === "number" ? [{ utilization: next }] : next;
-          return { windows: windows.map((w) => ({ id: w.id ?? "seven_day", utilization: w.utilization, resetsAt: w.resetsAt ?? RESETS, status: w.status ?? "allowed" })), complete: false };
+          return { windows: windows.map((w) => ({ id: w.id ?? "seven_day", utilization: w.utilization, resetsAt: w.resetsAt ?? RESETS, status: w.status ?? "allowed" })), complete: false, ...(p === "codex" && { codex: { readAt: Date.now() + offset } }) };
         },
       },
     });
@@ -317,6 +317,15 @@ describe("reading usage between turns", () => {
     expect(points()).toBe(2);
   });
 
+  it("counts a Codex read with nothing to record as failed, keeping the last good usage", async () => {
+    const t = await reading([0.3, [{ utilization: 0.9, resetsAt: Date.now() - 60_000 }]], "codex");
+    await t.backend.freshUsage();
+    t.later(3 * 60_000);
+    const sent = t.events.length;
+    expect((await t.backend.freshUsage()).codex).toMatchObject({ notRefreshed: "failed", windows: [{ utilization: 0.3 }] });
+    expect(t.events.slice(sent).filter((e) => e.type === "usage-updated")).toHaveLength(1);
+  });
+
   it("says when usage can't be read between turns, and stops saying so once a read works", async () => {
     const t = await reading([0.3, null, new Error("offline"), 0.4]);
     await t.backend.freshUsage();
@@ -343,8 +352,8 @@ describe("reading usage between turns", () => {
     // One update for the recovery, and it no longer says reads are failing.
     const updates = t.events.slice(recovering).filter((e) => e.type === "usage-updated");
     expect(updates).toHaveLength(1);
-    expect(t.events.at(-1)).toMatchObject({ type: "usage-updated", provider: "claude", usage: { windows: expect.any(Array) } });
-    expect((t.events.at(-1) as { usage: { notRefreshed?: string } }).usage.notRefreshed).toBeUndefined();
+    expect(updates[0]).toMatchObject({ type: "usage-updated", provider: "claude", usage: { windows: expect.any(Array) } });
+    expect((updates[0] as { usage: { notRefreshed?: string } }).usage.notRefreshed).toBeUndefined();
   });
 
   it("says usage isn't read while its provider is turned off, and reads it afresh once it's back on", async () => {
