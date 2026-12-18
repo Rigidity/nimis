@@ -2074,12 +2074,13 @@ describe("thread watches", () => {
     t.backend.sendMessage(a, "more");
     await waitFor(() => t.queued(t.self)[0]?.includes(`(${a})`), "first report in the queue");
     const first = t.backend.getQueue(t.self).items[0];
+    await new Promise(resolve => setTimeout(resolve, 5));
     t.backend.sendMessage(b, "more");
     await waitFor(() => t.queued(t.self).length === 1 && t.queued(t.self)[0].includes(`(${a})`) && t.queued(t.self)[0].includes(`(${b})`), "both in one queued note");
     const [combined] = t.backend.getQueue(t.self).items;
     expect(combined.id).toBe(first.id);
     // It's sent as of its latest report, not the first.
-    expect(t.store.getQueued(first.id)?.origin?.sentAt).toBeGreaterThanOrEqual(first.createdAt);
+    expect(t.store.getQueued(first.id)?.origin?.sentAt).toBeGreaterThan(first.createdAt);
     const grownAt = t.store.getQueued(first.id)!.origin!.sentAt!;
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     await waitFor(() => t.notes(t.self).length === 1 && t.idle(t.self), "the note's turn");

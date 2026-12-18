@@ -9885,7 +9885,7 @@ export class Backend {
     if (append) {
       this.store.updateQueuedMessage(last.id, text, last.attachments);
       // Sent as of its latest report, which is the news the agent reads it for.
-      this.store.setQueuedOrigin(last.id, { ...this.store.getQueued(last.id)?.origin, sentAt: Date.now() });
+      this.store.setQueuedOrigin(last.id, { ...last.origin, sentAt: Date.now() });
       this.recordWatchNote(last.id, text, reports);
       this.emitQueue(watcherId);
       return;

@@ -1080,7 +1080,10 @@ const HITS_PER_THREAD = 3;
 export interface QueuedOrigin {
   scheduled?: ScheduledInput;
   fromNimis?: true;
-  /** When a message put back in the queue after a restart was first sent (see holdInterrupted). */
+  /**
+   * When it was sent, if not when it was queued: first sent, for one put back after a restart (see
+   * holdInterrupted), or its latest report, for a watch note. Kept through edits.
+   */
   sentAt?: number;
 }
 

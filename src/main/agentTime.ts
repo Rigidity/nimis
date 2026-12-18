@@ -1,11 +1,13 @@
 import { DELIVERY_DELAY_NOTED_MS, type StoredEvent } from "@shared/types";
 
 /**
- * A moment as an agent reads it, in the Mac's time zone: "Fri, Dec 18, 3:42 PM PST". Agents get
+ * A moment as an agent reads it, in the Mac's time zone: "Fri, Dec 18, 3:42 PM PST", with the year when it isn't this one. Agents get
  * the date and time a message was sent with it (see sentNote), and in handoff seeds and briefings.
  */
 export function agentTime(ms: number): string {
-  return new Date(ms).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+  const date = new Date(ms);
+  const year = date.getFullYear() !== new Date().getFullYear() ? "numeric" : undefined;
+  return date.toLocaleString("en-US", { weekday: "short", year, month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
 }
 
 /**

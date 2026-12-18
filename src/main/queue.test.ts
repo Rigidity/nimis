@@ -4,6 +4,7 @@ import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { claudeContent } from "./claude/runner";
 import { codexInput } from "./codex/events";
 import { agentTime } from "./agentTime";
+import { isSlashCommand } from "@shared/types";
 
 /** A local thread whose first turn is running. */
 async function busyThread(prompt = "slow one") {
@@ -70,6 +71,13 @@ describe("message queue", () => {
     const [[input]] = send.mock.calls;
     expect(input.sent).toBeUndefined();
     expect(claudeContent(input)).toBe("/review");
+  });
+
+  it.each([
+    ["/review", true], ["/add-dir x", true], ["/plugin:cmd args", true], ["/mcp__srv__prompt", true], ["/review\nmore", true],
+    ["/Users/me/app.ts throws", false], ["/etc/hosts", false], ["  /review", false], ["review", false],
+  ])("reads %j as a slash command: %s", (text, command) => {
+    expect(isSlashCommand(text)).toBe(command);
   });
 
   it("still dates a message that starts with a path", async () => {
