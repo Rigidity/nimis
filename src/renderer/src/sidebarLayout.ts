@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { DesktopState } from "@shared/desktop";
-import type { Project, Thread, SearchResult } from "@shared/types";
+import type { ApprovalRequest, Project, Thread, SearchResult } from "@shared/types";
 import { liveResults } from "./searchView";
 import { projectLabels, sidebarGroups } from "./threadTree";
 
@@ -31,15 +31,85 @@ export function ordered<T extends { id: string }>(items: T[], ids?: string[], un
   return items.slice().sort((a, b) => (rank.get(a.id) ?? fallback) - (rank.get(b.id) ?? fallback));
 }
 
+/**
+ * This Mac, then each linked Mac, in the saved order. `remote` carries a linked Mac's connection for its
+ * status line and basic thread list; `host` is set too when its full directory is listed. A Mac whose full
+ * directory has nothing to list (no projects and no assistant) gets no section.
+ */
 export function machines(peers: DesktopState[], ids?: string[]) {
-  const all: { id: string; name: string; host?: DesktopState }[] = [{ id: "local", name: "This Mac" }];
-  for (const host of peers) {
-    if (!host.online || !host.directory || !host.trustId || !host.device) continue;
-    if (!host.directory.projects.some(p => !p.assistant) && !host.directory.threads.some(t => t.assistant)) continue;
-    all.push({ id: host.trustId, name: host.name?.trim() || "Mac", host });
+  const all: { id: string; name: string; host?: DesktopState; remote?: DesktopState }[] = [{ id: "local", name: "This Mac" }];
+  for (const remote of peers) {
+    if (!remote.trustId || !remote.device) continue;
+    const directory = remote.online ? remote.directory : undefined;
+    if (directory && !directory.projects.some(p => !p.assistant) && !directory.threads.some(t => t.assistant)) continue;
+    all.push({ id: remote.trustId, name: remote.name?.trim() || "Mac", remote, ...(directory && { host: remote }) });
   }
-  return ordered(all.map(m => m.host && all.some(other => other !== m && other.name === m.name)
-    ? { ...m, name: m.name + " · " + m.host.device!.slice(0, 8) } : m), ids);
+  return ordered(all.map(m => m.remote && all.some(other => other !== m && other.name === m.name)
+    ? { ...m, name: m.name + " · " + m.remote.device!.slice(0, 8) } : m), ids);
+}
+
+/** The Mac sections the user folded, from the sidebar layout's flags. */
+export const foldedMacs = (flags: Layout["flags"]) =>
+  Object.keys(flags).filter(k => k.startsWith("mac/") && flags[k]).map(k => k.slice(4));
+
+/**
+ * What a sidebar section lists and counts. `projects` is set when it lists a full directory (this Mac's or
+ * a linked one's); otherwise it shows only its status and basic rows. A linked Mac never borrows this Mac's
+ * projects, rows or decisions.
+ */
+export function macSection(mac: { remote?: DesktopState; host?: DesktopState }, limited: { view?: { approvals: ApprovalRequest[] } } | undefined,
+  local: { projects: Project[]; threads: Thread[]; approvals: ApprovalRequest[] }) {
+  if (!mac.remote) return local;
+  const directory = mac.host?.directory;
+  if (directory) return { projects: directory.projects, threads: directory.threads, approvals: directory.approvals };
+  return { projects: null, threads: [], approvals: limited?.view?.approvals ?? [] };
+}
+
+/** A phone or browser using Remote access never receives directories, only the basic thread lists. */
+export const remoteClient = (state?: DesktopState) => !!state && !state.localName;
+
+/**
+ * Whether a linked Mac's threads come from the basic `view` list: it shares only the basic level or runs an
+ * older version, or this is a Remote access client. A Mac sharing full history that's still connecting
+ * gets its directory shortly, so it doesn't flash a basic list first.
+ */
+export function needsLimitedView(p: DesktopState, remote: boolean) {
+  if (!p.trustId || !p.device || !p.online || p.peerSharing === "off" || !p.features.includes("decisions/1")) return false;
+  return remote || (!p.directory && !awaitingDirectory(p, remote));
+}
+
+/**
+ * A Mac sharing full history with this one that's still connecting: its directory arrives shortly. One that
+ * reports a problem may never send it, so it keeps the basic list. Remote access clients never get one.
+ */
+export const awaitingDirectory = (p: DesktopState, remote: boolean) =>
+  !remote && p.online && !p.directory && !p.error && fullExpected(p);
+
+/** A Mac sharing full history with this one. */
+const fullExpected = (p: DesktopState) =>
+  (p.peerSharing === "view" || p.peerSharing === "control") && p.features.includes("threads/1");
+
+/**
+ * Why a linked Mac's threads are limited or missing, or nothing when its full history is listed. `remote`
+ * is a Remote access client, which only ever gets the basic lists; `limited` is that Mac's basic list, if
+ * fetched yet.
+ */
+export function peerStatus(state: DesktopState, remote: boolean, limited?: { view?: unknown; stale: boolean }) {
+  const off = state.peerSharing === "off";
+  if (!state.online) {
+    if (off) return "Offline · Thread access unavailable. Check trust on both Macs.";
+    return /^offline/i.test(state.error ?? "") ? state.error
+      : "Offline · " + (state.error || "Threads return once both Macs can connect over LAN or Remote access.");
+  }
+  if (off) return "Not sharing threads with this Mac.";
+  if (state.directory) return;
+  if (!state.features.includes("decisions/1")) return "Threads unavailable. Update both Macs.";
+  if (awaitingDirectory(state, remote)) return "Connecting…";
+  if (limited && !limited.view) return "Threads unavailable. Check the connection and compatible versions.";
+  const fuller = remote ? "Open the desktop app for full history."
+    : state.features.includes("threads/1") && !fullExpected(state) ? "Enable thread sharing there for full history."
+    : "Update both Macs for full history.";
+  return (limited?.stale ? "Reconnecting… " : "") + (state.error ? state.error + " · " : "") + "Latest messages and approvals only. " + fuller;
 }
 
 export function organize(layout: Layout, mac: string, source: Project[], rows: Thread[], recent: boolean) {
@@ -60,6 +130,7 @@ export function organize(layout: Layout, mac: string, source: Project[], rows: T
 export function searchMacs(macs: ReturnType<typeof machines>, query: string, projects: Project[], threads: Thread[], local: SearchResult[]) {
   const q = query.trim().toLowerCase();
   return macs.flatMap(mac => {
+    if (mac.remote && !mac.host) return [];
     const directory = mac.host?.directory;
     const source = directory?.projects ?? projects;
     const labels = projectLabels(source.filter(p => !p.assistant));

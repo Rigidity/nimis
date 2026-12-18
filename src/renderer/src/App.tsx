@@ -2,7 +2,7 @@ import { conversationThread } from "./conversation";
 import { QuickCapture } from "./QuickCapture";
 import { isOrdinary } from "@shared/privacy";
 import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
-import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
+import { foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState, SidebarAction } from "@shared/desktop";
 import { PrivateOption, PrivateThreads } from "./PrivateThreads";
 import { TurnSettings } from "./TurnSettings";
@@ -12,7 +12,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Monitor, Pin, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Pin, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -127,7 +127,7 @@ import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { QuestionDrafts } from "./Question";
 import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
-import { DesktopSettings, PairedThreads, useDesktops } from "./Desktops";
+import { DesktopSettings, LimitedThread, MacStatus, peerRoute, useDesktops, type DesktopPoll } from "./Desktops";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -193,7 +193,6 @@ type View =
   | { kind: "settings"; section?: SettingsSection }
   | { kind: "schedules" }
   | PeerView
-  | { kind: "paired" }
   | { kind: "usage-history"; provider: ProviderId };
 
 /** Where the open thread is kept for the tab (sessionStorage), to open it again after a reload. */
@@ -1299,10 +1298,10 @@ export function App() {
   const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
-  const [selectedMac, selectMac] = useState<string>();
-  const pair = useDesktops(view.kind === "paired", selectedMac);
+  const pair = useDesktops({ folded: foldedMacs(layout.flags), open: view.kind === "peer" ? view.trustId : undefined, thread: view.kind === "peer" ? view.id : undefined });
+  const remoteApp = remoteClient(pair.state);
   const peers = pair.state?.peers ?? [];
-  const peer = view.kind === "peer" ? peers.find(p => p.trustId === view.trustId) : pair.state;
+  const peer = view.kind === "peer" ? peers.find(p => p.trustId === view.trustId) : undefined;
   const directory = peer?.directory;
   // Each peer's in-memory drafts and uncertain sends survive navigation.
   const buffers = useRef(new Map<string, { drafts: DraftStore; questions: React.ContextType<typeof QuestionDrafts> }>());
@@ -1321,6 +1320,9 @@ export function App() {
     buffers.current.set(bufferKey, next);
     return next;
   }, [bufferKey]);
+  const peerKey = view.kind === "peer" ? [view.trustId, view.id, view.create].join("/") : "";
+  const openedAt = useMemo(() => Date.now(), [peerKey]);
+  const route = view.kind === "peer" ? peerRoute(pair, view, openedAt) : undefined;
   const [livePeer, setLivePeer] = useState<Pick<Thread, "id" | "status" | "attentionAt">>();
   const connected = peers.filter(p => p.online && p.directory);
   const showPeer = (id: string, create = false, trustId = peer!.trustId!) =>
@@ -1472,9 +1474,6 @@ export function App() {
           <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
             <Search />
           </IconButton>
-          {(pair.state?.device || !!pair.state?.jobs.length) && (
-            <IconButton label="Paired desktop threads" onClick={() => setView({ kind: "paired" })}><Monitor /></IconButton>
-          )}
           <IconButton label="Schedules" onClick={() => setView({ kind: "schedules" })}>
             <CalendarClock />
           </IconButton>
@@ -1537,10 +1536,11 @@ export function App() {
           // Hidden rather than unmounted while searching, so the folds and drags in it are kept.
           className={cn("flex-1 overflow-y-auto px-2 pb-3 pointer-coarse:overscroll-none", searching && "hidden")}
         >
-          {macs.map(({ id, name, host }) => {
-            const selected = host ? view.kind === "peer" && view.trustId === id && !view.create ? view.id : null : openThreadId;
-            const rows = host?.directory?.threads ?? threads;
-            const decisions = (host ? host.directory?.approvals ?? [] : approvals).length;
+          {macs.map(({ id, name, host, remote }) => {
+            const selected = remote ? view.kind === "peer" && view.trustId === id && !view.create ? view.id : null : openThreadId;
+            const basic = pair.limited[id];
+            const { projects: source, threads: rows, approvals: pending } = macSection({ remote, host }, basic, { projects, threads, approvals });
+            const decisions = pending.length;
             const unread = rows.filter(t => t.status !== "awaiting-approval" && waitingOnUser(t, row => focused && selected === row.id, (host ? host.directory?.tasks : tasks)?.[t.id])).length;
             const folded = layout.flags["mac/" + id];
             return <section key={id} className="border-t border-sidebar-border py-1"
@@ -1563,10 +1563,12 @@ export function App() {
                 <ChevronRight className={cn("size-3.5 shrink-0", !folded && "rotate-90")}/>
                 <span className="truncate">{name}</span>
                 {folded && !!unread && <span className="ml-auto text-xs text-info">{unread} unread</span>}
-                {folded && !!decisions && <span className="text-xs text-warning">{decisions} pending</span>}
+                {folded && !!decisions && <span className={cn("text-xs text-warning", !unread && "ml-auto")}>{decisions} pending</span>}
               </button>
-              {!folded && <MacRows key={host?.directory?.grant} mac={id} host={host} layout={layout} recentFirst={recentFirst}
-                source={host?.directory?.projects ?? projects} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
+              {remote && <MacStatus state={remote} limited={basic} remote={remoteApp} folded={!!folded}
+                selected={selected} open={tid => showPeer(tid, false, id)} />}
+              {!folded && source && <MacRows key={host?.directory?.grant} mac={id} host={host} layout={layout} recentFirst={recentFirst}
+                source={source} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
                 openThreadId={selected}
                 live={host ? livePeer : undefined} focused={focused}
                 settings={settings} openApps={openApps} titling={titling}
@@ -1629,14 +1631,21 @@ export function App() {
         )}
         {!!connected.length && view.kind === "new-thread" && !view.fork && !view.beadId && !view.templateId &&
           <RunOn peers={connected} local={projects} localId={view.projectId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
-        {view.kind === "peer" && (directory && peer && view.trustId === peer.trustId ? <>
+        {view.kind === "peer" && (route?.kind === "full" ? <>
           {view.create && <RunOn peers={connected} local={projects} remoteId={view.id} trustId={view.trustId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
           <QuestionDrafts.Provider value={pairedQuestions}>
-            <PairedConversation key={[peer.trustId, directory.grant, view.create, view.id].join("/")}
+            <PairedConversation key={[route.peer.trustId, route.directory.grant, view.create, view.id].join("/")}
               collapseToolCalls={settings?.collapseToolCalls}
-              view={view} state={peer} drafts={pairedDrafts} directory={directory} open={showPeer} error={pair.error} onStatus={setLivePeer} />
+              view={view} state={route.peer} drafts={pairedDrafts} directory={route.directory} open={showPeer} error={pair.error} onStatus={setLivePeer} />
           </QuestionDrafts.Provider>
-        </> : <p role="status" className="m-auto p-5 text-sm">Paired thread unavailable. Check the connection and thread access on the owning Mac.</p>)}
+        </> : route?.kind === "limited" ? (
+          <QuestionDrafts.Provider value={pairedQuestions}>
+            <LimitedThread key={[route.peer.trustId, route.thread.id].join("/")} state={route.peer} view={route.view} stale={route.stale}
+              remote={remoteApp} thread={route.thread} />
+          </QuestionDrafts.Provider>
+        ) : route?.kind === "loading"
+          ? <p role="status" className="m-auto p-5 text-sm text-muted-foreground">Loading thread…</p>
+          : <p role="status" className="m-auto p-5 text-sm">Paired thread unavailable. Check the connection and thread access on the owning Mac.</p>)}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
             key={newThreadKey}
@@ -1682,12 +1691,6 @@ export function App() {
             openThread={(threadId) => setView({ kind: "thread", threadId })}
           />
         )}
-        {view.kind === "paired" && (
-          <QuestionDrafts.Provider value={pairedQuestions}>
-            <PairedThreads key={[peer?.trustId, peer?.peerSharing, directory?.grant].join("/")} openPeer={directory ? showPeer : undefined}
-              selectMac={selectMac} pair={pair} threads={threads} openThread={threadId => setView({ kind: "thread", threadId })} />
-          </QuestionDrafts.Provider>
-        )}
         {view.kind === "settings" && settings && (
           <SettingsView
             settings={settings}
@@ -1700,6 +1703,8 @@ export function App() {
             section={view.section}
             onSection={(section) => setView({ kind: "settings", section })}
             onOpenThread={(threadId) => setView({ kind: "thread", threadId })}
+            onOpenPeer={(id, trustId) => showPeer(id, false, trustId)}
+            desktops={pair}
             onOpenProject={(projectId) => setView({ kind: "project-settings", projectId })}
             onOpenUsageHistory={() => setView({ kind: "usage-history", provider: settings?.providers[0] ?? "claude" })}
           />
@@ -3201,9 +3206,12 @@ function SettingsView({
   section,
   onSection,
   onOpenThread,
+  onOpenPeer,
   onOpenProject,
   onOpenUsageHistory,
+  desktops,
 }: {
+  desktops: DesktopPoll;
   threads: Thread[];
   settings: Settings;
   onPlan: boolean;
@@ -3215,6 +3223,7 @@ function SettingsView({
   section?: SettingsSection;
   onSection: (section: SettingsSection | undefined) => void;
   onOpenThread: (threadId: string) => void;
+  onOpenPeer: (id: string, trustId: string) => void;
   onOpenProject: (projectId: string) => void;
   onOpenUsageHistory: () => void;
 }) {
@@ -3721,7 +3730,7 @@ function SettingsView({
           </>
         );
       case "remote-access":
-        return <><DesktopSettings/><RemoteAccessCard /></>;
+        return <><DesktopSettings pair={desktops} threads={threads} openThread={onOpenThread} openPeer={onOpenPeer} /><RemoteAccessCard /></>;
       case "assistant": {
         const homes = projects.filter(p => p.assistant);
         const primary = defaultHome;

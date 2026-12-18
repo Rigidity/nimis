@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,44 +10,96 @@ import { PendingApproval } from "./Timeline";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
 import { showError, errorText } from "./errors";
+import { awaitingDirectory, needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
 
-export function useDesktops(includeThreads = false, selected?: string) {
+/**
+ * A basic-sharing Mac's thread list. No `view` means fetching it failed; `stale` disables answering;
+ * `at` is when its last fetch was requested.
+ */
+export type LimitedView = { view?: Omit<DesktopView, "work">; stale: boolean; at: number };
+type LimitedEntry = LimitedView & { key: string };
+
+const limitedKey = (p: DesktopState) => [p.device, p.peerSharing].join("/");
+/** How often a folded section's list refreshes, so its header's pending count stays current. */
+export const FOLDED_REFRESH_MS = 30_000;
+/** A fetch still unanswered after this is given up on, so a request that never returns can't freeze a Mac's list. */
+export const FETCH_GIVE_UP_MS = 30_000;
+
+/**
+ * Saves one Mac's fetch. A failed fetch keeps the last list for the same sharing level, marked stale. An
+ * answer to an older request than the saved list's (a fetch given up on that answered late) is ignored.
+ */
+export function mergeLimited(old: Record<string, LimitedEntry>, p: DesktopState, fetched: LimitedView["view"] | undefined, at: number) {
+  const key = limitedKey(p);
+  const last = old[p.trustId!]?.key === key ? old[p.trustId!] : undefined;
+  if (last && last.at > at) return old;
+  return { ...old, [p.trustId!]: fetched ? { key, view: fetched, stale: false, at } : { key, view: last?.view, stale: true, at } };
+}
+
+/**
+ * The Macs to fetch now: each basic one not already being fetched (`busy` maps them to when they started),
+ * when its section is unfolded, it holds the open thread, or its folded list is older than FOLDED_REFRESH_MS.
+ */
+export function limitedTargets(state: DesktopState, folded: string[], open: string | undefined, busy: Map<string, number>,
+  fetchedAt: Map<string, number>, now: number) {
+  const remote = remoteClient(state);
+  return (state.peers ?? []).filter((p) => {
+    const id = p.trustId!;
+    if (!needsLimitedView(p, remote) || now - (busy.get(id) ?? -Infinity) < FETCH_GIVE_UP_MS) return false;
+    return id === open || !folded.includes(id) || now - (fetchedAt.get(id) ?? 0) >= FOLDED_REFRESH_MS;
+  });
+}
+
+/**
+ * Marks the saved list of each Mac that no longer needs one (offline, not sharing, or now listing its full
+ * directory) as stale, so it can't look current again until refetched.
+ */
+export function pruneLimited(old: Record<string, LimitedEntry>, state: DesktopState | undefined) {
+  const remote = remoteClient(state);
+  const live = new Set((state?.peers ?? []).filter((p) => needsLimitedView(p, remote)).map((p) => p.trustId!));
+  let next = old;
+  for (const [id, entry] of Object.entries(old))
+    if (!live.has(id) && !entry.stale) next = { ...next, [id]: { ...entry, stale: true } };
+  return next;
+}
+
+/** The lists that still match the latest state. A failing state poll marks them all stale. */
+export function currentLimited(state: DesktopState | undefined, saved: Record<string, LimitedEntry>, failing: boolean) {
+  const result: Record<string, LimitedView> = {};
+  const remote = remoteClient(state);
+  for (const p of state?.peers ?? []) {
+    const entry = needsLimitedView(p, remote) ? saved[p.trustId!] : undefined;
+    if (entry?.key === limitedKey(p)) result[p.trustId!] = { view: entry.view, stale: entry.stale || failing, at: entry.at };
+  }
+  return result;
+}
+
+/**
+ * Polls linked Macs. Given the sidebar's folded Mac sections and the open thread's Mac, it also fetches
+ * basic thread lists (see limitedTargets) every 5 seconds while the window is visible, each Mac on its own
+ * so a slow one holds up neither the others nor the state everything else shows. It fetches straight
+ * away when the window shows again or the folded Macs or open thread change. Done means unmounted: a
+ * refresh never drops a fetch's result.
+ */
+export function useDesktops(sidebar: { folded: string[]; open?: string; thread?: string }) {
   const [state, set] = useState<DesktopState>();
-  const [snapshot, update] = useState<{ device: string; trustId?: string; access: DesktopState["peerSharing"]; view: Omit<DesktopView, "work"> }>();
-  const view = state?.directory ?? (state?.online && snapshot && snapshot.access === state?.peerSharing &&
-    snapshot.device === state?.device && snapshot.trustId === state.trustId ? snapshot.view : undefined);
+  const [views, setViews] = useState<Record<string, LimitedEntry>>({});
   const [error, failed] = useState("");
-  const [ready, setReady] = useState(false);
   const [revision, refresh] = useState(0);
+  const latest = useRef<DesktopState>(undefined);
   useEffect(() => {
-    if (!includeThreads) setReady(false);
     let done = false,
       timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const { state: all } = await window.nimis.desktop({ op: "state" });
-        const host = all?.peers?.find(p => p.trustId === selected);
-        const state = host && all ? { ...all, ...host, jobs: all.jobs } : all;
+        const { state } = await window.nimis.desktop({ op: "state" });
         if (done) return;
+        latest.current = state;
         set(state);
-        const view =
-          state?.directory ?? (includeThreads && state?.online && state.peerSharing !== "off" && state.features.includes("decisions/1")
-            ? (await window.nimis.desktop({ op: "view", device: state.device!, trustId: state.trustId! })).view
-            : undefined);
-        if (!done) {
-          setReady(!!view);
-          if (view && state?.device && !state.directory) update({ view, device: state.device, trustId: state.trustId, access: state.peerSharing });
-          if (!state?.device || state.directory || state.peerSharing === "off") update(undefined);
-          failed(
-            state?.device && !view && includeThreads && state.peerSharing !== "off"
-              ? "Offline or incompatible. Conversations will return after reconnecting."
-              : "",
-          );
-        }
+        setViews((old) => pruneLimited(old, state));
+        failed("");
       } catch (e) {
-        if (!done) {
-          failed(errorText(e));
-        }
+        if (!done) failed(errorText(e));
       } finally {
         if (!done) timer = setTimeout(poll, 2500);
       }
@@ -57,14 +109,52 @@ export function useDesktops(includeThreads = false, selected?: string) {
       done = true;
       clearTimeout(timer);
     };
-  }, [revision, includeThreads, selected]);
-  return {
-    state,
-    view,
-    error: error || (includeThreads && view && !ready ? "Refreshing paired threads…" : ""),
-    refresh: () => refresh((n) => n + 1),
-  };
+  }, [revision]);
+  const target = useRef(sidebar);
+  target.current = sidebar;
+  const busy = useRef(new Map<string, number>());
+  const fetchedAt = useRef(new Map<string, number>());
+  const tick = useRef(() => {});
+  useEffect(() => {
+    let done = false,
+      timer: ReturnType<typeof setTimeout> | undefined;
+    const run = () => {
+      clearTimeout(timer);
+      timer = setTimeout(run, latest.current ? 5000 : 250);
+      const state = latest.current, wanted = target.current;
+      if (!state || document.hidden) return;
+      for (const p of limitedTargets(state, wanted.folded, wanted.open, busy.current, fetchedAt.current, Date.now())) {
+        const id = p.trustId!;
+        // A list answers for when it was requested, so a thread opened meanwhile waits for the next one.
+        const started = Date.now();
+        busy.current.set(id, started);
+        void window.nimis
+          .desktop({ op: "view", device: p.device!, trustId: id })
+          .then((r) => r.view, () => undefined)
+          .then((view) => {
+            if (busy.current.get(id) === started) busy.current.delete(id);
+            if (started > (fetchedAt.current.get(id) ?? 0)) fetchedAt.current.set(id, started);
+            if (!done) setViews((old) => mergeLimited(old, p, view, started));
+          });
+      }
+    };
+    tick.current = run;
+    run();
+    document.addEventListener("visibilitychange", run);
+    return () => {
+      done = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", run);
+      tick.current = () => {};
+    };
+  }, []);
+  // Opening a thread fetches its Mac's list at once, so a just-assigned worker shows up quickly.
+  const wantedKey = [sidebar.folded.slice().sort().join("\n"), sidebar.open, sidebar.thread].join("|");
+  useEffect(() => tick.current(), [wantedKey]);
+  const limitedViews = useMemo(() => currentLimited(state, views, !!error), [state, views, error]);
+  return { state, limited: limitedViews, error, refresh: () => refresh((n) => n + 1) };
 }
+
 function Connection({ state }: { state: DesktopState }) {
   return (
     <p className="wrap-anywhere font-medium">
@@ -72,6 +162,7 @@ function Connection({ state }: { state: DesktopState }) {
     </p>
   );
 }
+
 function OtherThread({ thread }: { thread: Thread }) {
   const api = useDecisionOwner();
   const [messages, set] = useState<string[]>([]);
@@ -105,22 +196,9 @@ function OtherThread({ thread }: { thread: Thread }) {
     };
   }, [thread.id, thread.updatedAt, retry]);
   return (
-    <Card
-      tabIndex={-1}
-      ref={(node) => {
-        if (node && node.dataset.focused !== "yes") {
-          node.dataset.focused = "yes";
-          node.focus();
-          node.scrollIntoView({ block: "center" });
-        }
-      }}
-      className="max-h-80 overflow-auto p-4 text-sm"
-    >
-      {failed && <Button onClick={() => reload((n) => n + 1)}>Messages unavailable · Retry</Button>}
-      <p>Paired desktop · Latest 20 messages</p>
-      <strong>
-        {thread.title} · {thread.status}
-      </strong>
+    <Card className="gap-2 p-4 text-sm">
+      {failed && <Button variant="outline" onClick={() => reload((n) => n + 1)}>Messages unavailable · Retry</Button>}
+      <p className="text-muted-foreground">Latest 20 messages</p>
       {messages.map((text, i) => (
         <p key={i} className="whitespace-pre-wrap wrap-anywhere">
           {text}
@@ -129,19 +207,10 @@ function OtherThread({ thread }: { thread: Thread }) {
     </Card>
   );
 }
-export function PairedActions({
-  current,
-  view,
-  error,
-  online,
-}: {
-  current: Thread;
-  view: Pick<DesktopView, "approvals">;
-  error: string;
-  online: boolean;
-}) {
+
+export function PairedActions({ current, view, disabled }: { current: Thread; view: Pick<DesktopView, "approvals">; disabled: boolean }) {
   return (
-    <fieldset disabled={!!error || !online} className="min-w-0 space-y-3">
+    <fieldset disabled={disabled} className="min-w-0 space-y-3">
       {view.approvals
         .filter((a) => a.threadId === current.id)
         .map((request) => (
@@ -155,130 +224,98 @@ export function PairedActions({
   );
 }
 
-export function PairedThreads({
-  pair,
-  threads,
-  openThread,
-  openPeer, selectMac,
-}: {
-  selectMac?: (trust: string) => void;
-  openPeer?: (id: string) => void;
-  pair: ReturnType<typeof useDesktops>;
-  threads: Thread[];
-  openThread: (id: string) => void;
+/** A thread's project name for a label. An assistant home's name is private and never labels anything. */
+const projectName = (view: Pick<DesktopView, "projects">, thread: Thread) =>
+  view.projects.find((p) => p.id === thread.projectId && !p.assistant)?.name;
+
+/** A thread on a Mac that shares only the basic level: its latest messages and pending approvals. */
+export function LimitedThread({ state, view, stale, remote, thread }: {
+  state: DesktopState;
+  view: NonNullable<LimitedView["view"]>;
+  stale: boolean;
+  remote: boolean;
+  thread: Thread;
 }) {
-  const { state, view, error } = pair;
-  const off = state?.peerSharing === "off";
-  const [selected, setSelected] = useState({ id: "", visit: 0 });
-  const select = (id: string) => openPeer ? openPeer(id) : setSelected((prev) => ({ id, visit: prev.visit + 1 }));
-  const current = state?.directory ? undefined : view?.threads.find((t) => t.id === selected.id);
+  const project = projectName(view, thread);
   return (
-    <FormPage
-      title="Paired desktop threads"
-      subtitle="Open a conversation to read messages and answer pending requests."
-    >
-      {(state?.peers?.length ?? 0) > 1 && <select className="rounded-md border bg-background p-2" aria-label="Linked Mac"
-        value={state?.trustId} onChange={e => selectMac?.(e.target.value)}>
-        {state?.peers?.map(p => <option key={p.trustId} value={p.trustId}>{desktopName(p)}{p.online ? "" : " · Offline"}</option>)}
-      </select>}
-      {error && <p role="alert">{error}</p>}
-      {state?.device && (
-        <Owner.Provider key={state.trustId} value={{ device: state.device, trustId: state.trustId! }}>
-          <Connection state={state} />
-          {!off && state.sharing && !state.directory && state.online && <p className="text-sm text-muted-foreground">
-            {state.features.includes("threads/1") ? "For full history and sidebar access, enable thread sharing on the other Mac."
-              : "Update both Macs for full history and sidebar access."}
-          </p>}
-          {off ? (
-            <p className="text-sm text-muted-foreground">
-              {state.online ? "Thread sharing is off on the owning Mac." : "Thread access is unavailable. Check trust on both Macs."}
-            </p>
-          ) : state.online && view ? (
-            <>
-              {view.threads
-                .filter((t) => t.settledAt == null || view.approvals.some((a) => a.threadId === t.id))
-                .map((t) => (
-                  <Button
-                    key={t.id}
-                    variant="outline"
-                    className="h-auto whitespace-normal wrap-anywhere"
-                    onClick={() => select(t.id)}
-                  >
-                    {view.projects.find((p) => p.id === t.projectId)?.name} · {t.title} · {t.status}
-                  </Button>
-                ))}
-              {current && (
-                <>
-                  <OtherThread key={selected.visit} thread={current} />
-                  <PairedActions
-                    key={current.id}
-                    current={current}
-                    view={view}
-                    error={error}
-                    online={state.online && state.peerSharing !== "view"}
-                  />
-                </>
-              )}
-            </>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              Remote threads unavailable. Check the connection and compatible versions. No answers will be queued.
-            </p>
-          )}
-        </Owner.Provider>
-      )}
-      {state?.jobs
+    <FormPage title={thread.title} subtitle={[desktopName(state), project, thread.status].filter(Boolean).join(" · ")}>
+      <p className="text-sm text-muted-foreground">{peerStatus(state, remote, { view, stale })}</p>
+      <Owner.Provider value={{ device: state.device!, trustId: state.trustId! }}>
+        <OtherThread thread={thread} />
+        {state.peerSharing === "view" && <p className="text-sm text-muted-foreground">View only. Answer requests on the owning Mac.</p>}
+        <PairedActions current={thread} view={view} disabled={stale || state.peerSharing === "view"} />
+      </Owner.Provider>
+    </FormPage>
+  );
+}
+
+/** Work this Mac's threads assigned to linked Macs, newest first with open work above closed. */
+export function DesktopWork({ state, threads, refresh, openThread, openPeer }: {
+  state: DesktopState;
+  threads: Thread[];
+  refresh: () => void;
+  openThread: (id: string) => void;
+  openPeer: (id: string, trustId: string) => void;
+}) {
+  if (!state.jobs.length) return null;
+  return (
+    <section className="space-y-3 border-t pt-3">
+      <h3 className="font-medium">Desktop work</h3>
+      {state.jobs
         .slice()
         .reverse()
         .sort((a, b) => Number(!!a.closed) - Number(!!b.closed))
-        .map((job) => (
-          <Card key={job.id} className="gap-2 p-4 text-sm wrap-anywhere">
-            <strong>
-              {job.title} · {job.status} {job.pending && " · " + job.pending + " pending"}
-            </strong>
-            <p>
-              {state.projects.find((p) => p.id === job.project)?.name ?? job.project} ·{" "}
-              {job.device === state.device ? state.url : job.device}
-            </p>
-            <p>{job.reason}</p>
-            <Button
-              className="h-auto max-w-full whitespace-normal wrap-anywhere"
-              variant="outline"
-              disabled={!threads.some((t) => t.id === job.owner)}
-              onClick={() => openThread(job.owner)}
-            >
-              Lead · {threads.find((t) => t.id === job.owner)?.title ?? job.owner}
-            </Button>
-            {job.thread && job.device === state.device && view?.threads.some((t) => t.id === job.thread) && (
-              <Button variant="outline" onClick={() => select(job.thread!)}>
-                View worker messages
-              </Button>
-            )}
-            <p>{job.id}</p>
-            {job.error && <p role="alert">{job.error}</p>}
-            {job.result && (
-              <details>
-                <summary>Result</summary>
-                <p className="whitespace-pre-wrap">{job.result}</p>
-              </details>
-            )}
-            {!job.closed &&
-              job.device === state.device &&
-              job.status !== "stopped" &&
-              (job.pending !== "stop" || job.status === "blocked") && (
+        .map((job) => {
+          const peer = state.peers?.find((p) => p.device === job.device);
+          const where = peer ? desktopName(peer) : job.device;
+          const lead = threads.find((t) => t.id === job.owner);
+          return (
+            <Card key={job.id} className="gap-2 p-4 text-sm wrap-anywhere">
+              <strong>
+                {job.title} · {job.status} {job.pending && " · " + job.pending + " pending"}
+              </strong>
+              <p>
+                {(peer ?? state).projects.find((p) => p.id === job.project)?.name ?? job.project} · {where}
+              </p>
+              <p>{job.reason}</p>
+              <div className="flex flex-wrap gap-2">
                 <Button
+                  className="h-auto max-w-full whitespace-normal wrap-anywhere"
                   variant="outline"
-                  onClick={() => {
-                    if (confirm("Cancel " + job.title + " on " + state.url + " and stop its worker when connected?"))
-                      void window.nimis.desktop({ op: "cancel", id: job.id }).then(pair.refresh).catch(showError);
-                  }}
+                  disabled={!lead}
+                  onClick={() => openThread(job.owner)}
                 >
-                  Cancel work
+                  Lead · {lead?.title ?? job.owner}
                 </Button>
+                {job.thread && peer && (peer.directory || needsLimitedView(peer, remoteClient(state))) && (
+                  <Button variant="outline" onClick={() => openPeer(job.thread!, peer.trustId!)}>
+                    View worker
+                  </Button>
+                )}
+                {!job.closed && peer && job.status !== "stopped" && (job.pending !== "stop" || job.status === "blocked") && (
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      if (confirm("Cancel " + job.title + " on " + where + " and stop its worker when connected?"))
+                        void window.nimis.desktop({ op: "cancel", id: job.id }).then(refresh).catch(showError);
+                    }}
+                  >
+                    Cancel work
+                  </Button>
+                )}
+              </div>
+              <p className="text-muted-foreground">{job.id}</p>
+              {job.error && <p role="alert">{job.error}</p>}
+              {job.result && (
+                <details>
+                  <summary>Result</summary>
+                  <p className="whitespace-pre-wrap">{job.result}</p>
+                </details>
               )}
-          </Card>
-        ))}
-    </FormPage>
+            </Card>
+          );
+        })}
+    </section>
   );
 }
 
@@ -478,8 +515,14 @@ function Updates({ state, showLocal }: { state: DesktopState; showLocal: boolean
     </details>
   );
 }
-export function DesktopSettings() {
-  const { state: s, error, refresh } = useDesktops();
+export type DesktopPoll = Pick<ReturnType<typeof useDesktops>, "state" | "error" | "refresh">;
+export function DesktopSettings({ pair, threads, openThread, openPeer }: {
+  pair: DesktopPoll;
+  threads: Thread[];
+  openThread: (id: string) => void;
+  openPeer: (id: string, trustId: string) => void;
+}) {
+  const { state: s, error, refresh } = pair;
   const [local, here] = useState(""),
     [remote, there] = useState(""),
     [invite, code] = useState<{ value: string; trustId?: string }>(),
@@ -504,7 +547,13 @@ export function DesktopSettings() {
     }
   }
   if (!s) return <p>{error}</p>;
-  if (!s.localName) return <p>Manage linked devices on a Mac.</p>;
+  const work = <DesktopWork state={s} threads={threads} refresh={refresh} openThread={openThread} openPeer={openPeer} />;
+  if (remoteClient(s)) return (
+    <Card className="mb-4 gap-3 p-4 text-sm">
+      <p>Manage linked devices on a Mac.</p>
+      {work}
+    </Card>
+  );
   const lan = s.lan;
   const localPanel = s.rolling?.device ?? s.peers?.find(p => p.online)?.device ?? s.device;
   const own = lan.enabled ? (lan.addresses.includes(address) ? address : lan.addresses[0]) : undefined;
@@ -520,7 +569,7 @@ export function DesktopSettings() {
       {s.device && !s.group && <p>Legacy pairing · {s.sharing}. When both Macs update, all limits automatically change to full mutual access. Remove this pairing first to prevent that.</p>}
       {s.device && !s.group && !s.online && <p>If the other Mac removed this pairing while disconnected or during an update, remove it here too. Use a fresh code to link again.</p>}
       {s.peers?.map(p => <DeviceRow key={p.trustId} state={p} showLocal={p.device === localPanel} busy={busy} run={run} />)}
-      {s.device && s.group && <p className="text-muted-foreground">Offline threads stay hidden until reconnection. Disconnected Macs may still work together until removal reaches them. If another Mac was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
+      {s.device && s.group && <p className="text-muted-foreground">An offline Mac's threads return when it reconnects. Disconnected Macs may still work together until removal reaches them. If another Mac was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
       <label>
         <input
           type="checkbox"
@@ -590,6 +639,7 @@ export function DesktopSettings() {
           <Button variant="outline" disabled={busy} onClick={() => void run({ op: "revoke", trustId: s.inviteId! })}>Cancel link</Button>
         </div>}
       </section>}
+      {work}
     </Card>
   );
 }
@@ -617,4 +667,72 @@ function DeviceRow({ state, showLocal, busy, run }: { state: DesktopState; showL
     </div>
     {state.rolling?.completed?.includes(state.device!) ? <p>Verified on this rollout.</p> : <Updates state={state} showLocal={showLocal} />}
   </section>;
+}
+
+/** The sidebar rows of a Mac that shares only the basic level: open threads and those awaiting an answer. */
+export function LimitedRows({ view, selected, open }: { view: NonNullable<LimitedView["view"]>; selected: string | null; open: (id: string) => void }) {
+  const rows = view.threads.filter((t) => t.settledAt == null || view.approvals.some((a) => a.threadId === t.id));
+  if (!rows.length) return <p className="px-2 py-1 text-xs text-muted-foreground">No open threads</p>;
+  return (
+    <div className="grid gap-0.5 py-0.5">
+      {rows.map((t) => {
+        const pending = view.approvals.filter((a) => a.threadId === t.id).length;
+        const project = projectName(view, t);
+        return (
+          <button key={t.id} aria-current={selected === t.id ? "page" : undefined} onClick={() => open(t.id)}
+            className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent">
+            <span className="min-w-0 flex-1 truncate">{t.title}</span>
+            {project && <span className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">{project}</span>}
+            {pending ? <span className="shrink-0 text-xs text-warning">{pending} pending</span>
+              : t.status !== "idle" && <span className="shrink-0 text-xs text-muted-foreground">{t.status.replace(/-/g, " ")}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** What a linked Mac's sidebar section shows besides a full directory: its status, basic rows, or that they're loading. */
+export function MacStatus({ state, limited, remote, folded, selected, open }: {
+  state: DesktopState;
+  limited?: LimitedView;
+  remote: boolean;
+  folded: boolean;
+  selected: string | null;
+  open: (id: string) => void;
+}) {
+  const status = peerStatus(state, remote, limited);
+  return (
+    <>
+      {status && <p className="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">{status}</p>}
+      {!folded && (limited?.view ? <LimitedRows view={limited.view} selected={selected} open={open} />
+        : !limited && needsLimitedView(state, remote) && <p className="px-2 py-1 text-xs text-muted-foreground">Loading threads…</p>)}
+    </>
+  );
+}
+
+export type PeerRoute =
+  | { kind: "full"; peer: DesktopState; directory: NonNullable<DesktopState["directory"]> }
+  | { kind: "limited"; peer: DesktopState; view: NonNullable<LimitedView["view"]>; stale: boolean; thread: Thread }
+  | { kind: "loading" | "unavailable" };
+
+/**
+ * How to show a linked Mac's thread: its full conversation, the basic page, a wait for either, or unavailable.
+ * A thread missing from a list fetched before it was opened (`openedAt`), such as a just-assigned worker,
+ * waits for the next list. Before the first state poll it waits too, unless that poll failed.
+ */
+export function peerRoute(poll: { state?: DesktopState; error: string; limited: Record<string, LimitedView> },
+  open: { trustId: string; id: string; create?: boolean }, openedAt: number): PeerRoute {
+  if (!poll.state) return { kind: poll.error ? "unavailable" : "loading" };
+  const remote = remoteClient(poll.state);
+  const peer = poll.state.peers?.find((p) => p.trustId === open.trustId);
+  if (!peer) return { kind: "unavailable" };
+  if (peer.directory) return { kind: "full", peer, directory: peer.directory };
+  if (awaitingDirectory(peer, remote)) return { kind: "loading" };
+  if (open.create) return { kind: "unavailable" };
+  const limited = poll.limited[open.trustId];
+  const thread = limited?.view?.threads.find((t) => t.id === open.id);
+  if (thread) return { kind: "limited", peer, view: limited!.view!, stale: limited!.stale, thread };
+  const waiting = limited ? limited.at < openedAt : needsLimitedView(peer, remote);
+  return waiting ? { kind: "loading" } : { kind: "unavailable" };
 }
