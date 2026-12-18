@@ -292,6 +292,8 @@ export function installHttpBridge(): void {
     revokeRemoteDevice: fn("revokeRemoteDevice"),
     createVoiceToken: fn("createVoiceToken"),
     revokeVoiceToken: fn("revokeVoiceToken"),
+    createGlassesToken: fn("createGlassesToken"),
+    revokeGlassesToken: fn("revokeGlassesToken"),
     onEvent(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

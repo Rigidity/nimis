@@ -9,7 +9,7 @@ import { call, events, freePort, pair } from "../test/pairedClient";
 import { makeBackend, tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
-import { DEVICE_COOKIE, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
+import { DEVICE_COOKIE, GLASSES_HINT, GLASSES_REPLY_CHARS, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
 
 const running: RemoteAccess[] = [];
 afterEach(async () => {
@@ -416,8 +416,10 @@ describe("RemoteAccess", () => {
     const calls = env.calls as Record<string, unknown>;
     calls.startRemotePairing = () => env.remote.startPairing();
     calls.revokeRemoteDevice = () => env.remote.state();
+    calls.revokeVoiceToken = () => env.remote.revokeVoiceToken();
+    calls.revokeGlassesToken = () => env.remote.revokeGlassesToken();
     for (const [i, cookie] of cookies.entries()) {
-      for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice"]) {
+      for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken", "revokeGlassesToken"]) {
         const res = await call(env, name, name === "updateRemoteAccess" ? [{}] : [null], cookie);
         expect(((await res.json()) as RemoteAccessState).thisDevice, `${name} from ${devices[i].name}`).toBe(devices[i].id);
       }
@@ -871,6 +873,309 @@ describe("RemoteAccess", () => {
       expect((await voice(env, token, "{not json")).status).toBe(400);
       expect((await voice(env, token, "x".repeat(20_000), "text/plain")).status).toBe(413);
       expect(heard).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Even G2 glasses", () => {
+    const ask = (env: Env, token: string | null, body: unknown, path = "/even/v1/chat/completions") =>
+      fetch(`${env.base}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "user-agent": "EvenCore/1.0", "x-openclaw-agent-id": "main", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      });
+    type Answer = { id: string; choices: { message: { content: string } }[]; error: { message: string; type: string } };
+    const json = async (res: Response) => (await res.json()) as Answer;
+    /** What Even's Custom agent sends: only the current question, with a fixed model. */
+    const question = (content: unknown) => ({ model: "openclaw", messages: [{ role: "user", content }] });
+
+    it("answers the last user message as a chat completion, telling the assistant to be brief", async () => {
+      const heard: string[] = [];
+      const env = await setup({ voice: async (text) => (heard.push(text), "  Blue lantern.\n") });
+      await env.enable();
+      expect(env.remote.state().glasses).toBeNull();
+      const { token, state } = env.remote.createGlassesToken();
+      expect(state.glasses).toEqual({ createdAt: 1_000_000, lastUsedAt: null });
+      expect(JSON.stringify(env.store.getValue("remoteGlasses"))).not.toContain(token);
+      // Separate from the voice shortcut's.
+      expect(state.voice).toBeNull();
+
+      const res = await ask(env, token, question("  What did I ask you to remember?  "));
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toMatch(/^application\/json/);
+      const body = await json(res);
+      expect(body).toMatchObject({ object: "chat.completion", model: "nimis", choices: [{ index: 0, message: { role: "assistant", content: "Blue lantern." }, finish_reason: "stop" }] });
+      expect(body.id).toMatch(/^chatcmpl-/);
+      expect(heard).toEqual([`What did I ask you to remember?\n\n${GLASSES_HINT}`]);
+      expect(env.remote.state().glasses?.lastUsedAt).toBe(1_000_000);
+    });
+
+    it("takes the question from odd but valid payloads, at the base or full address", async () => {
+      const heard: string[] = [];
+      const env = await setup({ voice: async (text) => (heard.push(text.replace(`\n\n${GLASSES_HINT}`, "")), "ok") });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      const history = { messages: [{ role: "system", content: "ignored" }, { role: "user", content: "first" }, { role: "assistant", content: "x" }, { role: "user", content: [{ type: "text", text: "second" }, { type: "image_url", image_url: { url: "data:" } }, { type: "text", text: "part" }] }] };
+      for (const path of ["/even/v1/chat/completions", "/even/chat/completions", "/even/v1", "/even", "/even/"]) {
+        expect((await ask(env, token, history, path)).status, path).toBe(200);
+      }
+      expect(heard).toEqual(Array(5).fill("second\npart"));
+    });
+
+    it("refuses requests with nothing to ask, without sending them", async () => {
+      const heard = vi.fn(async () => "ok");
+      const env = await setup({ voice: heard });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      const empty = [{}, { messages: [] }, { messages: "hi" }, { messages: [{ role: "assistant", content: "hi" }] }, question("   "), question(null), question([{ type: "image_url" }]), question([null, 3]), null, [], JSON.stringify("hi")];
+      for (const body of empty) {
+        const res = await ask(env, token, body);
+        expect(res.status, JSON.stringify(body)).toBe(400);
+        expect((await json(res)).error.message).toBe("Nothing was asked.");
+      }
+      const broken = await ask(env, token, "{not json");
+      expect(broken.status).toBe(400);
+      expect((await json(broken)).error.type).toBe("invalid_request_error");
+      expect((await ask(env, token, question("x".repeat(70_000)))).status).toBe(413);
+      expect((await fetch(`${env.base}/even/v1/chat/completions`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(405);
+      expect(heard).not.toHaveBeenCalled();
+      // Refused requests don't count as use.
+      expect(env.remote.state().glasses?.lastUsedAt).toBeNull();
+    });
+
+    it("refuses a destination it can't honor instead of asking the default assistant", async () => {
+      const heard = vi.fn(async () => "ok");
+      const env = await setup({ voice: heard });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      for (const target of [{ assistantId: "private" }, { threadId: "hidden" }, { projectId: "p1" }, { privacy: "incognito" }, { incognito: true }]) {
+        const res = await ask(env, token, { ...question("hi"), ...target });
+        expect(res.status, JSON.stringify(target)).toBe(400);
+        expect((await json(res)).choices[0].message.content).toBe("Unsupported destination.");
+      }
+      expect((await ask(env, token, question("hi"), "/even/v1/chat/completions?assistantId=private")).status).toBe(400);
+      expect(heard).not.toHaveBeenCalled();
+      // Ordinary OpenAI fields are ignored.
+      expect((await ask(env, token, { ...question("hi"), temperature: 0.2, max_tokens: 100, user: "someone", stream: false })).status).toBe(200);
+      expect(heard).toHaveBeenCalledOnce();
+    });
+
+    it("notes the token's use at most once a minute", async () => {
+      const env = await setup({ voice: async () => "ok" });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      await ask(env, token, question("one"));
+      env.advance(30_000);
+      await ask(env, token, question("two"));
+      expect(env.remote.state().glasses?.lastUsedAt).toBe(1_000_000);
+      env.advance(31_000);
+      await ask(env, token, question("three"));
+      expect(env.remote.state().glasses?.lastUsedAt).toBe(1_061_000);
+    });
+
+    it("lists one model for the app's check, only with the token", async () => {
+      const env = await setup({ voice: async () => "ok" });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      for (const path of ["/even/v1/models", "/even/models", "/even", "/even/v1", "/even/v1/"]) {
+        const res = await fetch(`${env.base}${path}`, { headers: { authorization: `Bearer ${token}` } });
+        expect(res.status).toBe(200);
+        expect(await json(res)).toEqual({ object: "list", data: [{ id: "nimis", object: "model", created: 0, owned_by: "nimis" }] });
+        expect((await fetch(`${env.base}${path}`)).status).toBe(401);
+      }
+      expect((await fetch(`${env.base}/even/v1/models`, { method: "POST", headers: { authorization: `Bearer ${token}` } })).status).toBe(405);
+    });
+
+    it("streams the whole reply as one event when asked to", async () => {
+      const env = await setup({ voice: async () => "Short answer." });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      const res = await ask(env, token, { ...question("hi"), stream: true });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toMatch(/^text\/event-stream/);
+      const events = (await res.text()).split("\n\n").filter(Boolean);
+      expect(events.at(-1)).toBe("data: [DONE]");
+      const chunks = events.slice(0, -1).map((e) => JSON.parse(e.replace(/^data: /, "")));
+      expect(chunks.map((c) => c.choices[0].delta.content ?? "").join("")).toBe("Short answer.");
+      expect(chunks.at(-1).choices[0].finish_reason).toBe("stop");
+      // Only a real true streams.
+      const plain = await ask(env, token, { ...question("hi"), stream: "true" });
+      expect(plain.headers.get("content-type")).toMatch(/^application\/json/);
+    });
+
+    it("streams a long reply cut short, answering the last user message", async () => {
+      const heard: string[] = [];
+      const env = await setup({ voice: async (text) => (heard.push(text), "word ".repeat(200).trim()) });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      const res = await ask(env, token, { stream: true, messages: [{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: "c" }] });
+      const content = (await res.text()).split("\n\n").filter((e) => e.startsWith("data: {")).map((e) => JSON.parse(e.slice(6)).choices[0].delta.content ?? "").join("");
+      expect(content.length).toBeLessThanOrEqual(GLASSES_REPLY_CHARS);
+      expect(content.endsWith("…")).toBe(true);
+      expect(heard).toEqual([`c\n\n${GLASSES_HINT}`]);
+    });
+
+    it("cuts a long reply at a word to what the glasses show", async () => {
+      const long = "word ".repeat(200).trim();
+      const env = await setup({ voice: async () => long });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      const content: string = (await json(await ask(env, token, question("hi")))).choices[0].message.content;
+      expect(content.length).toBeLessThanOrEqual(GLASSES_REPLY_CHARS);
+      expect(content).toMatch(/^word( word)*…$/);
+    });
+
+    it("keeps the note that a failed turn didn't finish when cutting its reply", async () => {
+      const env = await setup({ voice: async () => `${"word ".repeat(100).trim()} (The assistant's turn didn't finish.)` });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      const content = (await json(await ask(env, token, question("hi")))).choices[0].message.content;
+      expect(content.length).toBeLessThanOrEqual(GLASSES_REPLY_CHARS);
+      expect(content).toMatch(/^word( word)*… \(The assistant's turn didn't finish\.\)$/);
+    });
+
+    it("never cuts a character in half", async () => {
+      const env = await setup({ voice: async () => "🙂".repeat(300) });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      const content = (await json(await ask(env, token, question("hi")))).choices[0].message.content;
+      expect(content.length).toBeLessThanOrEqual(GLASSES_REPLY_CHARS);
+      expect(content).toMatch(/^(🙂)+…$/u);
+    });
+
+    it("refuses a wrong, missing, replaced or revoked token, the voice token and a device's cookie", async () => {
+      const heard: string[] = [];
+      const env = await setup({ voice: async (text) => (heard.push(text), "ok") });
+      await env.enable();
+      expect((await ask(env, "anything", question("hi"))).status).toBe(401);
+      const { token: first } = env.remote.createGlassesToken();
+      const { token: voiceToken } = env.remote.createVoiceToken();
+      expect((await ask(env, null, question("hi"))).status).toBe(401);
+      expect((await ask(env, `${first}x`, question("hi"))).status).toBe(401);
+      expect((await ask(env, voiceToken, question("hi"))).status).toBe(401);
+      const cookie = await paired(env);
+      const withCookie = await fetch(`${env.base}/even/v1/chat/completions`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(question("hi")) });
+      expect(withCookie.status).toBe(401);
+      // And the glasses token isn't the voice shortcut's.
+      expect((await fetch(`${env.base}/voice`, { method: "POST", headers: { authorization: `Bearer ${first}`, "content-type": "text/plain" }, body: "hi" })).status).toBe(401);
+      const { token: second } = env.remote.createGlassesToken();
+      expect((await ask(env, first, question("hi"))).status).toBe(401);
+      // A live glasses token is no key to the rest of nimis.
+      for (const [path, init] of [
+        ["/api/call/listProjects", { method: "POST", body: "[]" }],
+        ["/api/call/createGlassesToken", { method: "POST", body: "[]" }],
+        ["/api/events", {}],
+        ["/", {}],
+        ["/even/v1/embeddings", { method: "POST", body: "{}" }],
+        ["/evenx/v1/chat/completions", { method: "POST", body: JSON.stringify(question("hi")) }],
+        ["/even/v1/chat%2Fcompletions", { method: "POST", body: JSON.stringify(question("hi")) }],
+        ["/v1/chat/completions", { method: "POST", body: JSON.stringify(question("hi")) }],
+      ] as const) {
+        const res = await fetch(`${env.base}${path}`, { ...init, redirect: "manual", headers: { authorization: `Bearer ${second}`, "content-type": "application/json" } });
+        expect([303, 401], path).toContain(res.status);
+      }
+      expect(env.calls.listProjects).not.toHaveBeenCalled();
+      expect(env.serveApp).not.toHaveBeenCalled();
+      expect(env.remote.state().glasses).not.toBeNull();
+      expect((await ask(env, second, question("hi"))).status).toBe(200);
+      expect(env.remote.revokeGlassesToken().glasses).toBeNull();
+      // Turning the glasses off leaves the voice shortcut alone.
+      expect(env.remote.state().voice).not.toBeNull();
+      const revoked = await ask(env, second, question("hi"));
+      expect(revoked.status).toBe(401);
+      // The wearer sees why: the glasses reportedly show only the reply's content.
+      const refusal = await json(revoked);
+      expect(refusal.error.message).toMatch(/Even G2 glasses/);
+      expect(refusal.choices[0].message.content).toBe(refusal.error.message);
+      expect(heard).toEqual([`hi\n\n${GLASSES_HINT}`]);
+    });
+
+    it("refuses a request whose token was turned off while it came in, and tells the assistant when the glasses stop waiting", async () => {
+      const heard: string[] = [];
+      let aborted: Promise<void> = Promise.resolve();
+      const env = await setup({
+        voice: (text, signal) => {
+          heard.push(text);
+          aborted = new Promise((resolve) => signal.addEventListener("abort", () => resolve()));
+          return new Promise<string>(() => {});
+        },
+      });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      const send = (bearer: string, onResponse?: (res: IncomingMessage) => void) => {
+        const req = request(`${env.base}/even/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" } }, onResponse);
+        req.on("error", () => {});
+        return req;
+      };
+      const body = JSON.stringify(question("hello"));
+      const status = await new Promise<number>((resolve) => {
+        const req = send(token, (res) => resolve(res.statusCode!));
+        req.write(body.slice(0, 5));
+        setTimeout(() => {
+          env.remote.revokeGlassesToken();
+          req.end(body.slice(5));
+        }, 50);
+      });
+      expect(status).toBe(401);
+      expect(heard).toEqual([]);
+
+      const { token: next } = env.remote.createGlassesToken();
+      const req = send(next);
+      req.end(body);
+      await waitFor(() => heard.length === 1, "the assistant hearing it");
+      req.destroy();
+      await aborted;
+    });
+
+    it("keeps backend failures and token storage failures off the glasses", async () => {
+      const env = await setup({
+        voice: async () => {
+          throw new Error("Couldn't open /Users/someone/private/assistant");
+        },
+      });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      const res = await ask(env, token, question("hi"));
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({
+        error: { message: "Nimis couldn't answer.", type: "server_error" },
+        choices: [{ index: 0, message: { role: "assistant", content: "Nimis couldn't answer." }, finish_reason: "stop" }],
+      });
+
+      const heard = vi.fn(async () => "ok");
+      const other = await setup({ voice: heard });
+      await other.enable();
+      const { token: otherToken } = other.remote.createGlassesToken();
+      vi.spyOn(other.store, "setSetting").mockImplementationOnce(() => {
+        throw new Error("Cannot write /synthetic/nimis.db");
+      });
+      const failed = await ask(other, otherToken, question("hi"));
+      expect(failed.status).toBe(500);
+      expect(JSON.stringify(await failed.json())).not.toContain("synthetic");
+      expect(heard).not.toHaveBeenCalled();
+    });
+
+    it("says so when this Nimis can't take questions", async () => {
+      const env = await setup();
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      expect((await ask(env, token, question("hi"))).status).toBe(503);
+    });
+
+    it("asks the real assistant through askAssistant", async () => {
+      const dir = tempDir();
+      const { backend } = await makeBackend(dir);
+      try {
+        await backend.createAssistant({ folder: join(dir, "assistant") });
+        const env = await setup({ voice: (text, signal) => backend.askAssistant(text, { signal }) });
+        await env.enable();
+        const { token } = env.remote.createGlassesToken();
+        const res = await ask(env, token, question("remember blue lantern"));
+        expect(res.status).toBe(200);
+        // The fake agent repeats what it was sent: the question, with the hint to be brief.
+        expect((await json(res)).choices[0].message.content).toMatch(/^You said: remember blue lantern\.\s+\(Asked through my Even G2 glasses/);
+      } finally {
+        backend.shutdown();
+      }
     });
   });
 

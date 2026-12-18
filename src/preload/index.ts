@@ -197,6 +197,8 @@ const api: NimisApi = {
   revokeRemoteDevice: call("revokeRemoteDevice"),
   createVoiceToken: call("createVoiceToken"),
   revokeVoiceToken: call("revokeVoiceToken"),
+  createGlassesToken: call("createGlassesToken"),
+  revokeGlassesToken: call("revokeGlassesToken"),
   onEvent(listener) {
     listeners.add(listener);
     return () => listeners.delete(listener);

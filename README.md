@@ -91,6 +91,14 @@ Talk over a reply to stop it at once. What you say goes to the assistant, and th
 
 On a phone, open Nimis through its `https://` address and tap the button to start. iOS stops the browser's microphone when the screen locks, so a conversation needs the screen on. With the phone locked, use the voice shortcut instead.
 
+### Even G2 glasses
+
+Even Realities G2 glasses can ask the default assistant through the Even app's Custom agent, with the phone locked. Turn on remote access and reach it from the phone through Tailscale (`tailscale serve` gives an `https://` address). In **Settings → Voice → Even G2 glasses**, choose **Make a token** and copy it. In the Even app, open Even AI's settings, choose **Custom agent** under agent configuration, enter `https://<your Mac's tailscale serve address>/even` as the URL and the token, save, then tap the agent to select it. Ask with "Hey Even".
+
+The token only reaches `/even`, an OpenAI-style chat completions endpoint. A POST to `/even`, `/even/v1` or either with `/chat/completions` asks; a GET to any of them but the completions path lists one model, for clients that check. Nimis sends the last user message to the assistant with a visible note to answer in under 300 characters, ignores the model, system message and history, and cuts replies to 400 characters so the glasses show them. Fields naming a destination (`assistantId`, `threadId`, `projectId`, `privacy`, `incognito`) and query strings are refused rather than sent to the default assistant. It answers as JSON in `choices[0].message.content`, or as one server-sent event when a client asks to stream; errors keep their status and also carry their message there. Like the voice shortcut, it waits up to 50 seconds; a slower reply goes to the phone through ntfy when phone notifications are set up. **Turn off** or **New token** refuses the old token's new requests at once; a question already being answered still gets its reply.
+
+Even's own documentation wasn't available to check against. The app version, menu names and request format follow community reports (the app posts `{"model": "openclaw", "messages": [{"role": "user", "content": "..."}]}` with a bearer token to exactly the configured URL, doesn't stream, and shows about 400–500 characters), so the endpoint accepts several URL forms and parses requests tolerantly.
+
 ## Thread permissions
 
 [The MCP parity contract](MCP-PARITY.md) describes the tests, trusted-base comparison and when a change needs a new user decision.
