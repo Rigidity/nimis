@@ -3,9 +3,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { MAX_REMOTE_DOWNLOAD_BYTES } from "@shared/types";
 import { AttachedFile, attachmentPreview, composerFilePreview } from "./Attachments";
-import { codeFence } from "./FilePreview";
+import { codeLanguage } from "./codeLanguage";
+import { previewStatus, TextBody } from "./FilePreview";
 
-afterEach(() => vi.unstubAllGlobals());
+const bridge = vi.hoisted(() => ({ http: false }));
+vi.mock("./httpBridge", () => ({ viaHttp: () => bridge.http }));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  bridge.http = false;
+});
 
 const file = (name: string, size = 3) => ({ kind: "file" as const, name, size, path: `/data/t/${name}` });
 
@@ -24,13 +31,21 @@ it("previews a sent PDF from the thread's own attachment, with a way to open it 
   expect(attachmentPreview(file("report.pdf"), "t", false)!.openInApp).toBeUndefined();
 });
 
-it("reads text kinds through the capped text preview, and refuses to load a player file too big to send", async () => {
+it("reads text kinds through the capped text preview, and leaves a player file too big to send opening as before", async () => {
   const nimis = { readAttachment: vi.fn(), previewAttachment: vi.fn(async () => ({ text: "a,b", truncated: false })) };
   vi.stubGlobal("window", { nimis });
   await expect(attachmentPreview(file("data.csv"), "t", true)!.read()).resolves.toEqual({ text: "a,b", truncated: false });
   expect(nimis.previewAttachment).toHaveBeenCalledWith("t", "/data/t/data.csv");
-  await expect(attachmentPreview(file("big.mov", MAX_REMOTE_DOWNLOAD_BYTES + 1), "t", true)!.read()).rejects.toThrow(/too big to preview here/);
-  expect(nimis.readAttachment).not.toHaveBeenCalled();
+  expect(attachmentPreview(file("big.mov", MAX_REMOTE_DOWNLOAD_BYTES + 1), "t", true)).toBeUndefined();
+  expect(attachmentPreview(file("big.mov", MAX_REMOTE_DOWNLOAD_BYTES), "t", true)?.kind).toBe("video");
+});
+
+it("offers no Open in default app on a paired device", async () => {
+  bridge.http = true;
+  vi.stubGlobal("window", { nimis: { readAttachment: vi.fn(async () => btoa("x")) } });
+  const preview = attachmentPreview(file("song.mp3"), "t", true)!;
+  expect(preview.openInApp).toBeUndefined();
+  expect(((await preview.read()) as Blob).type).toBe("audio/mpeg");
 });
 
 it("keeps unknown types and staged uploads as they were", () => {
@@ -56,7 +71,22 @@ it("makes a previewable chip a button and leaves others as they were", () => {
   expect(renderToStaticMarkup(createElement(AttachedFile, { name: "a.zip" }))).not.toContain("<button");
 });
 
-it("fences code with more backticks than it holds", () => {
-  expect(codeFence("a", "ts")).toBe("```ts\na\n```");
-  expect(codeFence("x ```` y\n", "md")).toBe("`````md\nx ```` y\n`````");
+it("renders tables, code and plain text, and says what was left out", () => {
+  const table = renderToStaticMarkup(createElement(TextBody, { kind: "tsv", name: "a.tsv", text: "h1\th2\n<b>\t2\n" }));
+  expect(table).toContain("<th");
+  expect(table).toContain("&lt;b&gt;");
+  expect(table).not.toContain("first 500 rows");
+  const rows = Array.from({ length: 600 }, (_, i) => `${i}`).join("\n");
+  expect(renderToStaticMarkup(createElement(TextBody, { kind: "csv", name: "a.csv", text: rows }))).toContain("Showing the first 500 rows.");
+  // Code shows as text at once, highlighted once Shiki loads.
+  expect(renderToStaticMarkup(createElement(TextBody, { kind: "code", name: "a.ts", text: "const a = 1;" }))).toContain("const a = 1;");
+  expect(renderToStaticMarkup(createElement(TextBody, { kind: "markdown", name: "a.md", text: "# a" }))).toContain("<pre");
+  expect(previewStatus("csv", { text: "a", truncated: true })).toBe("Showing the first 64 KiB of text.");
+  expect(previewStatus("pdf", new Blob())).toBe("PDF");
+  expect(previewStatus("text", { text: "", truncated: false })).toBe("This file is empty.");
+  expect(previewStatus("pdf", new Error("That file isn't attached to this thread, or is gone."))).toMatch(/isn't attached/);
+});
+
+it("highlights by Shiki's name for a language, and as plain text when Shiki doesn't know it", () => {
+  expect(["a.ts", "b.rs", "c.PY", "d.h", "e.clvm", "f.mk"].map(codeLanguage)).toEqual(["typescript", "rust", "python", "cpp", "text", "text"]);
 });

@@ -12,7 +12,8 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { localLinkTarget } from "@/lib/markdownPlugins";
-import { canPreviewLocalText, previewKind, type PreviewKind } from "@shared/textPreview";
+import { canPreviewLocalText, previewKind } from "@shared/textPreview";
+import { MessageResponse } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
 import { watchLocalImage } from "./localImages";
@@ -573,18 +574,13 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
 
 /**
  * A link to a local text file: opens its start in a dialog, on the Mac and on a paired device alike,
- * formatted by its kind (Markdown, a table, code). The backend decides which files may open (see previewLocalFile).
+ * formatted by its kind (Markdown, a table, code). The backend decides which files may open (see
+ * previewLocalFile); canPreviewLocalText only lets text kinds this far.
  */
-/** How a linked file previews: only ever as text, which is all previewLocalFile reads. */
-const textKind = (path: string): PreviewKind => {
-  const kind = previewKind(path);
-  return kind && !["pdf", "audio", "video"].includes(kind) ? kind : "text";
-};
-
 function LocalTextLink({ url, path, children }: { url: string; path: string; children: ReactNode }) {
   const name = path.slice(path.lastIndexOf("/") + 1);
   return (
-    <FilePreviewDialog title={name} detail={path} preview={{ kind: textKind(path), read: () => window.nimis.previewLocalFile(url) }}>
+    <FilePreviewDialog title={name} detail={path} preview={{ kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url), renderMarkdown: renderPreviewMarkdown }}>
       <button type="button" className="cursor-pointer text-left" title={path}>
         <span className="underline underline-offset-2">{children}</span>
         <FileText className="ml-0.5 inline size-3.5 align-[-0.15em] text-muted-foreground" aria-hidden />
@@ -672,7 +668,10 @@ function ChatImage({ src, alt, ask }: { src: string; alt?: string; ask?: boolean
 }
 
 // Don't let a raw <picture> supply an alternate URL via srcset.
-export const PREVIEW_COMPONENTS = { a: ResponseLink, img: UnavailableImage, "nimis-image": UnavailableImage, source: () => null };
+const PREVIEW_COMPONENTS = { a: ResponseLink, img: UnavailableImage, "nimis-image": UnavailableImage, source: () => null };
+
+/** A previewed Markdown file, rendered as replies are, without loading its images. */
+export const renderPreviewMarkdown = (text: string) => <MessageResponse components={PREVIEW_COMPONENTS}>{text}</MessageResponse>;
 
 export const RESPONSE_COMPONENTS = {
   ...PREVIEW_COMPONENTS,

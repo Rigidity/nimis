@@ -173,6 +173,11 @@ describe("from a device without the Mac's screen", () => {
     expect(handlers.readAttachment(thread.id, file.path)).toBe(Buffer.from(long).toString("base64"));
     renameSync(file.path, file.path + ".pdf");
     await expect(handlers.previewAttachment(thread.id, file.path + ".pdf")).rejects.toThrow(/No text preview/);
+    // Data and source files preview as text too; anything else doesn't.
+    renameSync(file.path + ".pdf", file.path + ".csv");
+    await expect(handlers.previewAttachment(thread.id, file.path + ".csv")).resolves.toMatchObject({ truncated: true });
+    renameSync(file.path + ".csv", file.path + ".zip");
+    await expect(handlers.previewAttachment(thread.id, file.path + ".zip")).rejects.toThrow(/No text preview/);
     symlinkSync(other, file.path);
     await expect(handlers.previewAttachment(thread.id, file.path)).rejects.toThrow(/isn't attached/);
   });

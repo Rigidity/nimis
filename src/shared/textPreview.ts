@@ -95,17 +95,12 @@ export function previewMediaType(name: string): string | null {
   return MEDIA[extension(baseName(name))]?.type ?? null;
 }
 
-/** The language a code file is highlighted as: its extension, which Shiki knows most languages by. */
-export function codeLanguage(name: string): string {
-  return extension(baseName(name));
-}
-
 /** The most rows a CSV or TSV preview shows. */
 export const MAX_TABLE_ROWS = 500;
 
 /**
  * Rows of a CSV (quoted fields, doubled quotes, line breaks in quotes) or TSV (split on tabs), up to
- * `max`. `truncated` says more rows were left out, or that the text was cut off mid-row.
+ * `max`. `truncated` says more rows were left out. A row cut off where the text ends shows as it is.
  */
 export function parseTable(text: string, delimiter: "," | "\t", max = MAX_TABLE_ROWS): { rows: string[][]; truncated: boolean } {
   const rows: string[][] = [];

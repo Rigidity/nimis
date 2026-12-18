@@ -4,29 +4,34 @@
 
 import { ExternalLink } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { codeLanguage, MAX_TABLE_ROWS, parseTable, PREVIEW_BYTES, type PreviewKind, type TextPreview } from "@shared/textPreview";
+import { MAX_TABLE_ROWS, parseTable, PREVIEW_BYTES, type PreviewKind, type TextPreview } from "@shared/textPreview";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { MessageResponse } from "@/components/ai-elements/message";
+import { CodeBlock } from "@/components/ai-elements/code-block";
 import { cn } from "@/lib/utils";
+import { codeLanguage } from "./codeLanguage";
 import { errorText } from "./errors";
 import { viaHttp } from "./httpBridge";
-import { PREVIEW_COMPONENTS } from "./Links";
 
-/** A file's preview: its kind, how to read it (text for text kinds, the whole file for players) and, on the Mac, how to open it in its app. */
+/**
+ * A file's preview: its kind, how to read it (text for text kinds, the whole file for players), how
+ * Markdown renders (Links.tsx's renderPreviewMarkdown) and, on the Mac, how to open it in its app.
+ */
 export interface FilePreview {
   kind: PreviewKind;
   read: () => Promise<TextPreview | Blob>;
+  renderMarkdown?: (text: string) => ReactNode;
   openInApp?: () => void;
 }
 
-const MEDIA_KINDS: PreviewKind[] = ["pdf", "audio", "video"];
+export const MEDIA_KINDS: PreviewKind[] = ["pdf", "audio", "video"];
 const LABEL: Record<PreviewKind, string> = { markdown: "Markdown", csv: "CSV", tsv: "TSV", code: "Code", text: "Plain text", pdf: "PDF", audio: "Audio", video: "Video" };
 
 /** A dialog, opened by its child, previewing a file, read each time it opens. */
 export function FilePreviewDialog({ title, detail, preview, children }: { title: string; detail?: string; preview: FilePreview; children: ReactNode }) {
   const [result, setResult] = useState<TextPreview | Blob | Error | undefined>();
   const [source, setSource] = useState(false);
+  const [unplayable, setUnplayable] = useState(false);
   const request = useRef(0);
 
   async function onOpenChange(open: boolean) {
@@ -34,6 +39,7 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
     const id = ++request.current;
     setResult(undefined);
     setSource(false);
+    setUnplayable(false);
     if (!open) return;
     const value = await preview.read().catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     if (id === request.current) setResult(value);
@@ -49,9 +55,9 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
         <DialogTitle className="truncate pr-6">{title}</DialogTitle>
         {detail && <p className="-mt-1.5 truncate font-mono text-xs text-muted-foreground" title={detail}>{detail}</p>}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <DialogDescription role="status">{previewStatus(kind, result)}</DialogDescription>
+          <DialogDescription role="status">{unplayable ? "This file can't play here." : previewStatus(kind, result)}</DialogDescription>
           <div className="flex shrink-0 gap-1.5">
-            {kind === "markdown" && text?.text && (
+            {kind === "markdown" && preview.renderMarkdown && text?.text && (
               <Button type="button" size="xs" variant="outline" onClick={() => setSource(!source)}>
                 {source ? "Show formatted" : "Show source"}
               </Button>
@@ -63,14 +69,14 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
             )}
           </div>
         </div>
-        {text?.text && <TextBody kind={kind} name={title} text={text.text} source={source} />}
-        {result instanceof Blob && MEDIA_KINDS.includes(kind) && <MediaBody kind={kind} name={title} blob={result} />}
+        {text?.text && <TextBody kind={kind} name={title} text={text.text} renderMarkdown={source ? undefined : preview.renderMarkdown} />}
+        {result instanceof Blob && MEDIA_KINDS.includes(kind) && <MediaBody kind={kind} name={title} blob={result} onError={() => setUnplayable(true)} />}
       </DialogContent>
     </Dialog>
   );
 }
 
-function previewStatus(kind: PreviewKind, result: TextPreview | Blob | Error | undefined) {
+export function previewStatus(kind: PreviewKind, result: TextPreview | Blob | Error | undefined) {
   if (result === undefined) return "Loading preview…";
   // The backend's messages say what went wrong (missing, not text, refused, too big).
   if (result instanceof Error) return errorText(result);
@@ -81,23 +87,11 @@ function previewStatus(kind: PreviewKind, result: TextPreview | Blob | Error | u
 
 const SCROLL = "max-h-[65dvh] min-w-0 overflow-auto rounded-md";
 
-function TextBody({ kind, name, text, source }: { kind: PreviewKind; name: string; text: string; source: boolean }) {
+export function TextBody({ kind, name, text, renderMarkdown }: { kind: PreviewKind; name: string; text: string; renderMarkdown?: (text: string) => ReactNode }) {
   if (kind === "csv" || kind === "tsv") return <TableBody text={text} delimiter={kind === "csv" ? "," : "\t"} />;
-  if ((kind === "markdown" && !source) || kind === "code") {
-    return (
-      <div tabIndex={0} className={cn(SCROLL, kind === "markdown" && "border p-3", "text-sm")}>
-        <MessageResponse components={PREVIEW_COMPONENTS}>{kind === "code" ? codeFence(text, codeLanguage(name)) : text}</MessageResponse>
-      </div>
-    );
-  }
+  if (kind === "markdown" && renderMarkdown) return <div tabIndex={0} className={cn(SCROLL, "border p-3 text-sm")}>{renderMarkdown(text)}</div>;
+  if (kind === "code") return <CodeBlock tabIndex={0} code={text} language={codeLanguage(name)} unbounded className={SCROLL} />;
   return <pre tabIndex={0} className={cn(SCROLL, "bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere")}>{text}</pre>;
-}
-
-/** `text` as a fenced Markdown code block, fenced with more backticks than any run inside it. */
-export function codeFence(text: string, language: string): string {
-  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
-  const fence = "`".repeat(Math.max(3, longest + 1));
-  return `${fence}${language}\n${text}${text.endsWith("\n") ? "" : "\n"}${fence}`;
 }
 
 function TableBody({ text, delimiter }: { text: string; delimiter: "," | "\t" }) {
@@ -123,7 +117,7 @@ function TableBody({ text, delimiter }: { text: string; delimiter: "," | "\t" })
   );
 }
 
-function MediaBody({ kind, name, blob }: { kind: PreviewKind; name: string; blob: Blob }) {
+function MediaBody({ kind, name, blob, onError }: { kind: PreviewKind; name: string; blob: Blob; onError: () => void }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     const u = URL.createObjectURL(blob);
@@ -131,8 +125,8 @@ function MediaBody({ kind, name, blob }: { kind: PreviewKind; name: string; blob
     return () => URL.revokeObjectURL(u);
   }, [blob]);
   if (!url) return null;
-  if (kind === "audio") return <audio controls src={url} className="w-full" aria-label={name} />;
-  if (kind === "video") return <video controls playsInline src={url} className="max-h-[70dvh] w-full rounded-md bg-black" aria-label={name} />;
+  if (kind === "audio") return <audio controls src={url} className="w-full" aria-label={name} onError={onError} />;
+  if (kind === "video") return <video controls playsInline src={url} className="max-h-[70dvh] w-full rounded-md bg-black" aria-label={name} onError={onError} />;
   return (
     <>
       {/* Chromium's own viewer, with its zoom. Phones' browsers may show only a page or two, so they can open it in a tab too. */}

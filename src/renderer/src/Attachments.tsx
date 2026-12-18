@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { fileSize } from "./attachmentFiles";
 import { showError } from "./errors";
 import { type FilePreview, FilePreviewDialog } from "./FilePreview";
+import { renderPreviewMarkdown } from "./Links";
 import { viaHttp } from "./httpBridge";
 import { ImageLightbox, SavedThumbnail } from "./ToolImages";
 
@@ -67,8 +68,7 @@ async function openAttachment(threadId: string, path: string, name: string, size
   if (!viaHttp()) return window.nimis.openAttachment(threadId, path);
   // Said before asking for it, rather than after the Mac refuses (see MAX_REMOTE_DOWNLOAD_BYTES).
   checkRemoteDownload(name, size);
-  const data = await window.nimis.readAttachment(threadId, path);
-  const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))]));
+  const url = URL.createObjectURL(base64Blob(await window.nimis.readAttachment(threadId, path), ""));
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
@@ -111,19 +111,11 @@ export function attachmentPreview(a: AttachmentInput, threadId: string, canOpen:
     if (!kind) return;
     const openInApp = canOpen && !viaHttp() ? () => void window.nimis.openAttachment(threadId, a.path).catch(showError) : undefined;
     const media = previewMediaType(a.path);
-    if (!media) return { kind, openInApp, read: () => window.nimis.previewAttachment(threadId, a.path) };
-    return {
-      kind,
-      openInApp,
-      read: async () => {
-        // Read whole, as base64 in one reply (see MAX_REMOTE_DOWNLOAD_BYTES), so a big one isn't read at all.
-        if (a.size > MAX_REMOTE_DOWNLOAD_BYTES) {
-          if (viaHttp()) checkRemoteDownload(a.name, a.size);
-          throw new Error(`${a.name} is too big to preview here. Open it in its default app instead.`);
-        }
-        return base64Blob(await window.nimis.readAttachment(threadId, a.path), media);
-      },
-    };
+    if (!media) return { kind, openInApp, renderMarkdown: renderPreviewMarkdown, read: () => window.nimis.previewAttachment(threadId, a.path) };
+    // Players read the whole file as base64 in one reply (see MAX_REMOTE_DOWNLOAD_BYTES). A bigger one
+    // opens as before: in its app on the Mac, and with the reason it can't from afar.
+    if (a.size > MAX_REMOTE_DOWNLOAD_BYTES) return;
+    return { kind, openInApp, read: async () => base64Blob(await window.nimis.readAttachment(threadId, a.path), media) };
   }
   if (a.kind === "upload") return uploadPreview(a.name, a.data);
 }
@@ -135,7 +127,7 @@ function uploadPreview(name: string, data: string): FilePreview | undefined {
   if (!kind) return;
   if (media) return { kind, read: async () => base64Blob(data, media) };
   // Decode only enough complete groups for the prefix.
-  return { kind, read: async () => decodePreview(Uint8Array.from(atob(data.slice(0, Math.ceil((PREVIEW_BYTES + 1) / 3) * 4)), (c) => c.charCodeAt(0))) };
+  return { kind, renderMarkdown: renderPreviewMarkdown, read: async () => decodePreview(Uint8Array.from(atob(data.slice(0, Math.ceil((PREVIEW_BYTES + 1) / 3) * 4)), (c) => c.charCodeAt(0))) };
 }
 
 /** A preview of a file the composer holds, read from the file itself. */
@@ -145,10 +137,15 @@ export function composerFilePreview(name: string, file: Blob): FilePreview | und
   if (!kind) return;
   // Typed by its name: never a type the browser would run as a page.
   if (media) return { kind, read: async () => new Blob([file], { type: media }) };
-  return { kind, read: async () => decodePreview(new Uint8Array(await file.slice(0, PREVIEW_BYTES + 1).arrayBuffer())) };
+  return { kind, renderMarkdown: renderPreviewMarkdown, read: async () => decodePreview(new Uint8Array(await file.slice(0, PREVIEW_BYTES + 1).arrayBuffer())) };
 }
 
-const base64Blob = (data: string, type: string) => new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type });
+function base64Blob(data: string, type: string): Blob {
+  const text = atob(data);
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
 
 /**
  * A file by name (and size, when known). With `preview`, clicking it previews it; else, with `onOpen`,
