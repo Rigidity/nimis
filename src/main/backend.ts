@@ -1409,7 +1409,6 @@ export class Backend {
         followUpInput: request => this.followUpInput(request),
         checkParticipants: (creator, assistant, target) => {
           if (!this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");
-          if (target) this.checkWatchedWorkspace(target);
           for (const [name, t] of [["creator", creator], ["assistant", assistant], ["watched thread", target]] as const) {
             if (!t) continue;
             if (!available(t) || (t !== creator && (!this.localProposalCaller(t) || this.changingPermissions.has(t.id)))) {
@@ -1419,6 +1418,7 @@ export class Backend {
               throw new Error(`Continue the ${name} manually before resuming this follow-up.`);
             }
           }
+          if (assistant) this.checkFollowUpWorkspace(assistant, target);
         },
         assistantRevision: (home, primary) => {
           const browser = readAssistantBrowser(this.store, home, primary);
@@ -2514,7 +2514,15 @@ export class Backend {
     return "User saved assistant settings. Their edits may differ from the proposal.";
   }
 
-  private checkWatchedWorkspace(target: Thread) {
+  private checkFollowUpWorkspace(owner: Thread, target?: Thread | null) {
+    try {
+      this.checkCanSend(owner);
+      if (!target) return false;
+      this.checkCanSend(target, isSettingUp(target.status));
+    } catch {
+      // Errors from checkCanSend can include a local path.
+      throw new Error("Follow-up workspace unavailable.");
+    }
     const allocating = target.workspace === "worktree" && target.status === "creating" && !target.worktreePath;
     if (target.workspace === "worktree" && !allocating && !target.worktreePath) throw new Error("Watched worktree unavailable.");
     return allocating;
@@ -2553,13 +2561,11 @@ export class Backend {
             !this.activeWatcher(target) || !this.availableForSettings(target)))) {
         throw new Error(unavailable);
       }
-      this.checkCanSend(owner);
-      if (target) this.checkCanSend(target, isSettingUp(target.status));
+      const allocating = this.checkFollowUpWorkspace(owner, target);
       const browser = this.getAssistantBrowserProfile(home, primaryId);
       const input = this.followUpInput({ ...change, primaryId });
       const { role, workspace: destination, accessRevision } = this.scheduler.validateFollowUp(input);
       if (role) checkCommand(rolePrompt(role, prompt), owner.provider, false, false);
-      const allocating = target && this.checkWatchedWorkspace(target);
       const worktreeRoot = role && destination === "worktree" ? join(settings.worktreesDir, slugify(project.name)) : undefined;
       // The scheduler creates missing parents. Pin the nearest existing folder
       // so replacing it or redirecting a symlink cannot retarget the review.

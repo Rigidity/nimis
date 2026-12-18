@@ -137,7 +137,7 @@ export class Scheduler {
         ...(managed && s.skippedAt ? { skippedAt: s.skippedAt } : {}),
         ...(managed && s.lastError?.startsWith("Skipped") ? { skipped: true } : {}),
         ...(managed ? { name: s.name, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
-          workspace: s.workspace, model: s.model, effort: s.effort } : {}),
+          workspace: s.workspace, ...(!s.route && { model: s.model, effort: s.effort }) } : {}),
       };
     });
   }
