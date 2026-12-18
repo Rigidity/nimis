@@ -529,9 +529,23 @@ it("changes the user's own schedules and creates idle follow-ups only with userR
   await expect(t.call("update_schedule", { ...revision(resumed), input: { ...t.input, permissionMode: "bypassPermissions" }, userRequested: true })).rejects.toThrow(/exceeds delegated permissions/);
   const edited = await t.call("update_schedule", { ...revision(resumed), input: { ...t.input, name: "mine", prompt: "changed" }, userRequested: true });
   expect(t.backend.listSchedules().find((s) => s.id === mine.id)).toMatchObject({ prompt: "changed", permissionMode: "default" });
-  // Another agent's schedule stays out of reach.
-  await expect(t.call("set_schedule_paused", { id: delegated.id, expectedUpdatedAt: delegated.updatedAt, paused: true, userRequested: true })).rejects.toThrow(/cannot manage/);
+  // Another agent's schedule: refused without the flag, changed with it, and an edit makes it the user's.
+  await expect(t.call("set_schedule_paused", { id: delegated.id, expectedUpdatedAt: delegated.updatedAt, paused: true })).rejects.toThrow(/cannot manage/);
+  const theirsPaused = await t.call("set_schedule_paused", { id: delegated.id, expectedUpdatedAt: delegated.updatedAt, paused: true, userRequested: true });
+  expect(theirsPaused.paused).toBe(true);
+  await expect(t.call("update_schedule", { ...revision(theirsPaused), input: { ...t.input, permissionMode: "bypassPermissions" }, userRequested: true })).rejects.toThrow(/exceeds delegated permissions/);
+  // Nor beyond its creator's, even from a thread allowed more: it still runs as its creator.
+  const wider = nimisMcp(t.backend, await t.thread("bypassPermissions"));
+  const raised = await wider.call("update_schedule", { ...revision(theirsPaused), input: { ...t.input, prompt: "theirs", permissionMode: "bypassPermissions" }, userRequested: true });
+  expect(raised.isError && raised.content[0].text).toMatch(/exceeds delegated permissions/);
+  const theirsEdited = await t.call("update_schedule", { ...revision(theirsPaused), input: { ...t.input, prompt: "theirs changed" }, userRequested: true });
+  expect(t.store.scheduleDelegation(delegated.id)).toMatchObject({ owner: other, edited: 1 });
+  expect(await t.call("delete_schedule", { ...revision(theirsEdited), userRequested: true })).toEqual({ deleted: delegated.id });
   expect(await t.call("delete_schedule", { ...revision(edited), userRequested: true })).toEqual({ deleted: mine.id });
+  // Another agent's schedule above the caller's mode can be paused, but not resumed by it.
+  const higher = await nimisMcp(t.backend, await t.thread("bypassPermissions")).call("create_schedule", { ...t.create, requestId: "higher", input: { ...t.input, prompt: "higher", permissionMode: "bypassPermissions" } });
+  const higherPaused = await t.call("set_schedule_paused", { ...revision(JSON.parse(higher.content[0].text)), paused: true, userRequested: true });
+  await expect(t.call("set_schedule_paused", { ...revision(higherPaused), paused: false, userRequested: true })).rejects.toThrow(/exceeds delegated permissions/);
 
   // Idle follow-ups without an assistant: refused by default, the user's own schedule with the flag.
   const target = await t.thread();

@@ -67,7 +67,7 @@ Reopening a thread, including by sending it a message, restores watches for futu
 
 ### Delegate follow-up to the implementer
 
-Assistant and project parents normally watch `finished`, `failed`, `stopped`, `needs-input` and `pr`. After verifying the first handoff and any existing problems, call `watch_thread` with those events and `followPr` set to the linked `owner/repo#number`. This separately enables paid turns for your own implementing child. **Tell threads about PR problems** applies to standalone threads.
+Assistant and project parents normally watch `finished`, `failed`, `stopped`, `needs-input` and `pr`. After verifying the first handoff and any existing problems, call `watch_thread` with those events and `followPr` set to the linked `owner/repo#number`. This separately enables paid turns for your own implementing child. When you ask a thread to follow another thread's worker, it adds `userRequested` and takes over that worker's follow-up. In the same way, `complete_worker` with `userRequested` completes a finished worker that another thread delegated. **Tell threads about PR problems** applies to standalone threads.
 
 One assignment follows one open PR. Settled failures and new review feedback can resume the idle child up to three times. Set `continueOnPass` for a single continuation when a step depends on passing checks. A later refresh rechecks changes held while busy. A further actionable change after the limit or a wait blocked for 30 minutes at refresh prompts the parent to investigate. Status stays on the PR and `get_thread` shows the remaining budget in `prFollowUp`.
 

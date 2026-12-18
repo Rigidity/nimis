@@ -50,10 +50,11 @@ const revision = {
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
 };
-const userRequested = z.boolean().optional().describe("When the user asked for this. Also reaches the user's own schedules in any project, assistant follow-ups included.");
+const userRequested = z.boolean().optional().describe("When the user asked for this. Also reaches the user's and other agents' schedules in any project, assistant follow-ups included.");
 const creation = { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion."),
   userRequested: z.boolean().optional().describe("When the user asked for an idle follow-up without an assistant. It becomes the user's schedule.") };
-const replacement = { ...revision, input, userRequested };
+const replacement = { ...revision, input, userRequested: z.boolean().optional().describe(
+  "When the user asked for this. Also reaches the user's and other agents' schedules in any project, and rebinds an assistant follow-up to its assistant's and watched thread's current provider and permission modes, within the permission caps.") };
 
 // Both provider adapters can strip unexpected fields before invoking the tool.
 // Validate the original envelope so a misplaced destination cannot be lost.
@@ -78,7 +79,7 @@ function live(backend: { activeCaller(id: string, write?: boolean): unknown; get
 export function scheduleTools(def: typeof define) {
   return {
     list_schedules: def({
-      description: "List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's with userRequested. Times use Unix ms and local Mac cron.",
+      description: "List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's and other agents' with userRequested. Times use Unix ms and local Mac cron.",
       shape: { projectId: z.string().min(1).describe("Repository id or @no-project for general tasks") },
       readOnly: true,
       run: ({ backend, self }, { projectId }) => ({ timeZone: timeZone(), schedules: backend.scheduleTools.listFor(self, projectId) }),
@@ -101,7 +102,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     update_schedule: def({
-      description: "Replace a managed schedule, or the user's own with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups.",
+      description: "Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. When a follow-up failed because its assistant's provider or permissions, or its watched thread's mode, changed, userRequested rebinds it.",
       shape: replacement,
       destructive: true,
       run: ({ backend, self }, args) => {

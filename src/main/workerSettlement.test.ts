@@ -128,8 +128,10 @@ it.each([true, false])("requires the active parent and rechecks the worker ceili
   t.backend.sendMessage(other.id, "hello");
   expect(t.statusOf(other.id)).toBe("running");
   expect(t.store.watchersOf(t.threadId)).toEqual([]);
+  // The parent's current review outranks another thread's.
   expect(t.backend.reviewWorker(other.id, t.threadId)).toBeUndefined();
   expect(() => t.backend.confirmWorker(other.id, t.threadId, token)).toThrow(/No current review/);
+  expect(() => t.backend.confirmWorker(other.id, t.threadId, token, true)).toThrow(/No current review/);
   await waitFor(() => t.statusOf(other.id) === "idle", "unrelated report");
   expect((await t.confirm(token)).isError).toBeFalsy();
   t.store.updateThread(t.threadId, { permissionMode: "bypassPermissions" });
@@ -137,6 +139,26 @@ it.each([true, false])("requires the active parent and rechecks the worker ceili
   expect((await t.confirm(token)).isError).toBe(true);
   await waitFor(() => t.statusOf(t.id) === "idle", "parent report");
   expect(t.current().settledAt).toBeNull();
+});
+
+it.each([true, false])("completes another thread's worker only on the user's request (ordinary %s)", async ordinary => {
+  const t = await setup(false, ordinary);
+  const other = ordinary ? await t.backend.createAssistant({ permissionMode: "default" })
+    : await t.backend.createThread({ projectId: t.current().projectId, prompt: "hello", workspace: "local", permissionMode: "default" });
+  if (!ordinary) await waitFor(() => t.statusOf(other.id) === "idle", "other ready");
+  else { t.backend.sendMessage(other.id, "hello"); await waitFor(() => t.statusOf(other.id) === "idle", "other ready"); }
+  for (const id of [t.id, t.threadId]) t.store.updateThread(id, { permissionMode: "default" });
+  const mcp = nimisMcp(t.backend, other.id);
+  t.backend.sendMessage(other.id, "slow report");
+  const token = JSON.parse((await mcp.call("get_thread", { threadId: t.threadId })).content[0].text).completionToken;
+  expect(token).toBeTruthy();
+  const complete = (userRequested?: boolean) => mcp.call("complete_worker", { threadId: t.threadId, completionToken: token, fullyResolved: true, userRequested });
+  expect((await complete()).content[0].text).toMatch(/Another thread delegated this worker.*userRequested/);
+  expect((await complete(true)).isError).toBeFalsy();
+  // Its parent can't replace a completion the user asked another thread for.
+  t.backend.sendMessage(t.id, "slow report");
+  expect(await t.inspect()).toBeUndefined();
+  await waitFor(() => !!t.current().settledAt, "settled after the other thread's report");
 });
 
 it("excludes unrelated workers, opt-outs and open PRs", async () => {

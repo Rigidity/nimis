@@ -2567,7 +2567,8 @@ for (const path of ["server", "direct"] as const) {
     for (const other of [owner.id, await t.start(project.id)]) {
       expect(backend.scheduleTools.listFor(other, project.id)).toEqual([expect.objectContaining({ id: saved.id, managed: false, user: false, delivery: "worker" })]);
       expect(() => backend.scheduleTools.deleteFor(other, saved.id, saved.updatedAt)).toThrow(/manage/);
-      expect(() => backend.scheduleTools.deleteFor(other, saved.id, saved.updatedAt, true)).toThrow(/Another agent manages it/);
+      // With the user's request it reaches another agent's schedule; a stale revision keeps it intact here.
+      expect(() => backend.scheduleTools.deleteFor(other, saved.id, saved.updatedAt - 1, true)).toThrow(/Refresh list_schedules/);
     }
     const paused = await invoke("set_schedule_paused", { id: saved.id, expectedUpdatedAt: saved.updatedAt, paused: true, legacyExtra: true });
     expect(paused.paused).toBe(true);

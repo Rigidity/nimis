@@ -5,6 +5,7 @@ import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { Store } from "./db";
+import { readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -421,6 +422,38 @@ describe("schedules", () => {
     t.store.updateThread(t.owner.id, { permissionMode: "default" });
     tools.deleteFor(t.first.id, s.id, edited.updatedAt, true);
     expect(t.backend.listSchedules()).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("rebinds a follow-up to its assistant's new provider and mode only on the user's request, within the caps", async () => {
+    const t = await owned("plan");
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const when = { kind: "cron", cron: "@hourly" } as const;
+    const task = { ...t.task, when };
+    const s = t.backend.createSchedule(task);
+    await t.backend.startNewSession(t.owner.id, PROVIDERS.codex.defaultModel);
+    t.store.updateThread(t.owner.id, { permissionMode: "default" });
+    t.advance(HOUR);
+    await t.backend.runDueSchedules();
+    const failed = t.store.getSchedule(s.id)!;
+    expect(failed).toMatchObject({ paused: true, lastError: expect.stringMatching(/provider changed.*rebind/) });
+    const tools = t.backend.scheduleTools;
+    const request = { name: "Reports", prompt: t.task.prompt, when, projectId: t.project.id, threadId: null,
+      delivery: "assistant", condition: "ready", workspace: t.task.workspace, primaryId: t.owner.id } as const;
+    // The schedule editor, and an edit without the request, keep refusing.
+    expect(() => t.backend.updateSchedule(s.id, { ...task, permissionMode: "default", route: { ...t.route, provider: "codex" } })).toThrow(/access changed/);
+    expect(() => tools.updateFor(t.first.id, s.id, failed.updatedAt, request)).toThrow(/userRequested/);
+    // Above the caller's mode it stays refused even on request.
+    t.store.updateThread(t.owner.id, { permissionMode: "auto" });
+    expect(() => tools.updateFor(t.first.id, s.id, failed.updatedAt, request, true)).toThrow(/exceeds delegated permissions/);
+    t.store.updateThread(t.owner.id, { permissionMode: "default" });
+    const rebound = tools.updateFor(t.first.id, s.id, failed.updatedAt, request, true);
+    expect(rebound).toMatchObject({ permissionMode: "default", route: { provider: "codex", primaryId: t.owner.id } });
+    expect(tools.pauseFor(t.first.id, s.id, rebound.updatedAt, false, true)).toMatchObject({ paused: false, lastError: null });
+    // A changed browser profile still needs a new schedule.
+    saveAssistantBrowser(t.store, t.owner.projectId, t.owner.id, readAssistantBrowser(t.store, t.owner.projectId, t.owner.id).revision, "off");
+    const resumed = t.store.getSchedule(s.id)!;
+    expect(() => tools.updateFor(t.first.id, s.id, resumed.updatedAt, request, true)).toThrow(/browser profile/);
     t.backend.shutdown();
   });
 
