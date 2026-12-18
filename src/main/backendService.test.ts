@@ -196,7 +196,7 @@ it("tells the assistant which questions come from the glasses, for their phone c
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
   });
-  expect((await res.json()).choices[0].message.content).toBe("Re: hi");
+  expect(((await res.json()) as { choices: { message: { content: string } }[] }).choices[0]!.message.content).toBe("Re: hi");
   expect(asked).toEqual(["glasses"]);
 });
 
