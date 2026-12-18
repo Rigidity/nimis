@@ -1052,9 +1052,9 @@ export function omittedAssignments(entries: StoredEvent[]): string {
     const { event } = entry;
     if (!who || (event.kind !== "user" && event.kind !== "user-answer")) return [];
     const text = event.kind === "user" ? event.text : answerHistory(event);
-    const line = quote(`${who} · ${agentTime(sentAt(entry))}`, text);
+    const line = quote(label(entry, who), text);
     if (line.length <= HISTORY_CHARS / 24) return [line];
-    return [`[${who}, event ${entry.seq} · ${agentTime(sentAt(entry))}]
+    return [`[${label(entry, `${who}, event ${entry.seq}`)}]
 > ${text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
   });
   return [...lines, "Older history omitted. Earlier requests may be superseded. Recover missing corrections before acting on them. get_events gives incomplete excerpts and omits answers. Use current instructions or ask the coordinator for missing context."].join("\n");

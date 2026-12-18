@@ -2513,7 +2513,7 @@ export class Store {
   /** After the queue pause is durable, close the interrupted batch and put its
    * unresolved inputs first together. Preserve restrictions on direct input
    * without granting fresh consent or promoting automated reports to edits. */
-  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
+  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; firstSentAt?: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
     this.db.exec("BEGIN");
     try {
       const first = Number(this.db.prepare("SELECT COALESCE(MIN(position), 1) AS pos FROM queued_messages WHERE thread_id = ?").get(threadId)!.pos);
@@ -2521,15 +2521,13 @@ export class Store {
         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`);
       // Keep the timeline intact but never quote these inputs ahead of queue delivery.
       const mark = this.db.prepare("UPDATE events SET json = json_set(json, '$.requeued', json('true')) WHERE thread_id = ? AND seq = ?");
-      // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
-      const sent = this.db.prepare("SELECT COALESCE(json_extract(json, '$.queuedAt'), at) AS sent FROM events WHERE thread_id = ? AND seq = ?");
       messages.forEach((m, i) => {
         mark.run(threadId, m.seq);
         if (m.report) return;
         const id = randomUUID();
         insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.direct ? 1 : 0);
-        const sentAt = sent.get(threadId, m.seq)?.sent;
-        const origin = { ...(!m.direct && m.origin), ...(typeof sentAt === "number" && { sentAt }) };
+        // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
+        const origin = { ...(!m.direct && m.origin), ...(m.firstSentAt !== undefined && { sentAt: m.firstSentAt }) };
         if (Object.keys(origin).length) this.setQueuedOrigin(id, origin);
       });
       const restoredSeqs = messages.filter(m => !m.report).map(m => m.seq);

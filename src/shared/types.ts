@@ -763,6 +763,12 @@ export interface ScheduledInput {
   name: string | null;
 }
 
+/**
+ * How long a message can wait (queued, or across a restart) before when it was delivered is worth
+ * saying as well as when it was sent: to the agent (see sentNote) and on its bubble.
+ */
+export const DELIVERY_DELAY_NOTED_MS = 60_000;
+
 export interface StoredEvent {
   seq: number;
   threadId: string;

@@ -45,7 +45,7 @@ export type ToolItem = {
  * `at` is when the event it starts from happened, which buildTimeline sets on every row.
  */
 export type Item = { at?: number } & (
-  /** `attachments` are what the user attached to it. `queuedAt`: it waited in the queue from then. */
+  /** `attachments` are what the user attached to it. `queuedAt`: when it was queued, for one delivered from the queue. */
   | ({ kind: "user"; key: string; text: string; queuedAt?: number; restored?: true; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
   | { kind: "assistant-text"; key: string; text: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }

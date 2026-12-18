@@ -1,4 +1,4 @@
-import { messageSentAt, queuedSince, sentNote } from "./agentTime";
+import { eventSentAt, sentNote } from "./agentTime";
 import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
@@ -1791,11 +1791,11 @@ export class Backend {
     if (codex && plan && unanswered && plan.resend.length) {
       // Display-only watch updates lack the live routing metadata needed to revalidate delivery.
       const wanted = new Set(plan.resend.map(m => m.uuid));
-      const originals = new Map<string, { seq: number; direct: boolean; report: boolean; origin?: QueuedOrigin }>();
-      for (const { seq, event } of events) {
+      const originals = new Map<string, { seq: number; firstSentAt: number; direct: boolean; report: boolean; origin?: QueuedOrigin }>();
+      for (const { seq, at, event } of events) {
         if (event.kind !== "user" || !event.uuid || !wanted.has(event.uuid)) continue;
         const origin = { ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: event.fromNimis }) };
-        originals.set(event.uuid, { seq, direct: !!(event.fromUser || event.directEdit), report: !!event.watchUpdates?.length, ...(Object.keys(origin).length && { origin }) });
+        originals.set(event.uuid, { seq, firstSentAt: eventSentAt({ at, event }), direct: !!(event.fromUser || event.directEdit), report: !!event.watchUpdates?.length, ...(Object.keys(origin).length && { origin }) });
       }
       const restored = plan.resend.map(m => ({ ...m, ...originals.get(m.uuid)! }));
       const inputs = restored.filter(m => !m.report);
@@ -4893,7 +4893,9 @@ export class Backend {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
       const item = queue.items[index];
-      this.store.setQueuedOrigin(messageId, null);
+      // An edit drops where it came from, but not when it was first sent.
+      const sentAt = this.store.getQueued(messageId)?.origin?.sentAt;
+      this.store.setQueuedOrigin(messageId, sentAt !== undefined ? { sentAt } : null);
       if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
       else if (!this.queueAuthors.has(messageId)) {
         // The user's own message stays theirs, attachments included, edited as they asked.
@@ -5125,7 +5127,7 @@ export class Backend {
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const author = this.queuedAuthor(id);
     const reports = this.queuedWatches.get(id)?.reports;
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...queuedSince(item.origin?.sentAt ?? item.createdAt), ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), queuedAt: item.origin?.sentAt ?? item.createdAt, ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : undefined;
@@ -5457,7 +5459,7 @@ export class Backend {
       // @endprompt
       // When it was sent, so the agent can tell when something was asked. A resent message keeps its
       // first time; a recovery nudge has no message of its own and is sent now.
-      const sentAt = stored ? messageSentAt(stored) : Date.now();
+      const sentAt = stored ? stored.queuedAt ?? stored.at : Date.now();
       input.sent = `${NIMIS_NOTE} ${sentNote(sentAt, Date.now())}`;
       input.preferences = (withdrawal + personal) || undefined;
     }

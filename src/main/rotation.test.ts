@@ -8,11 +8,11 @@ import { makeClone, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
-import { nimisMcp } from "./mcp";
+import { nimisMcp, recentMessages as threadMessages } from "./mcp";
 import { HANDOFF_NOTES, handoffInNote, handoffOutNote } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
-import { compactionSeed, continueConversation, handoffSeed, toolHistory, HISTORY_MESSAGES, HISTORY_RULE, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
+import { compactionSeed, continueConversation, handoffSeed, toolHistory, HISTORY_MESSAGES, HISTORY_RULE, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, omittedAssignments, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
 import type { StoredEvent } from "@shared/types";
 import { buildItems } from "../renderer/src/timelineItems";
 import type { Titler } from "./titler";
@@ -1414,4 +1414,10 @@ it("dates a quoted message from when it was queued, not when it was delivered", 
   const waited: StoredEvent = { threadId: "a", seq: 1, at: 600_000, event: { kind: "user", text: "later", fromUser: true, queuedAt: 0 } };
   expect(recentMessages([waited]).text).toBe(`${L("user")}\n> later`);
   expect(userMessagesSince([waited]).text).toBe(`${L("user")}\n> later`);
+});
+
+it("dates get_thread's messages and shortened history from when they were sent", () => {
+  const waited: StoredEvent = { threadId: "a", seq: 7, at: 600_000, event: { kind: "user", text: "x".repeat(5000), fromUser: true, queuedAt: 0 } };
+  expect(threadMessages([waited])[0]).toMatchObject({ from: "user", at: agentTime(0) });
+  expect(omittedAssignments([waited]).split("\n")[0]).toBe(`[user, event 7 · ${agentTime(0)}]`);
 });

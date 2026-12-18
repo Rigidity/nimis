@@ -3,7 +3,7 @@
 // new session is seeded with what Nimis already holds: the assistant's notes, a pointer to its
 // checklist, and recent messages quoted as history.
 
-import { agentTime, messageSentAt } from "./agentTime";
+import { agentTime, eventSentAt } from "./agentTime";
 import { isCompactCommand, replyText, type StoredEvent } from "@shared/types";
 import { HANDOFF_NOTES } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
@@ -77,7 +77,7 @@ export function recentMessages(events: Iterable<StoredEvent>, wholeAfter = Infin
     const { event } = entry;
     const whole = entry.seq > wholeAfter && (event.kind === "user-answer" ||
       (event.kind === "user" && (event.delegatedBy || event.fromUser || event.directEdit)));
-    const line = quote(`${who} · ${agentTime(sentAt(entry))}`, !whole && text.length > SEED_MESSAGE_CHARS ? text.slice(0, SEED_MESSAGE_CHARS - 1) + "…" : text);
+    const line = quote(label(entry, who), !whole && text.length > SEED_MESSAGE_CHARS ? text.slice(0, SEED_MESSAGE_CHARS - 1) + "…" : text);
     if (size + line.length > SEED_CHARS) break;
     size += line.length;
     lines.push(line);
@@ -86,9 +86,9 @@ export function recentMessages(events: Iterable<StoredEvent>, wholeAfter = Infin
   return { text: lines.reverse().join("\n\n"), oldest };
 }
 
-/** When a seed message was sent (see messageSentAt). */
-function sentAt({ at, event }: StoredEvent): number {
-  return messageSentAt({ at, queuedAt: event.kind === "user" ? event.queuedAt : undefined });
+/** A quoted message's label: who sent it and when. */
+function label(entry: StoredEvent, who: string): string {
+  return `${who} · ${agentTime(eventSentAt(entry))}`;
 }
 
 function answerHistory(event: Extract<StoredEvent["event"], { kind: "user-answer" }>): string {
@@ -113,7 +113,7 @@ export function userMessagesSince(events: Iterable<StoredEvent>): { text: string
     if (event.kind !== "user" && event.kind !== "user-answer") continue;
     const who = speaker(entry);
     if (!who) continue;
-    const line = quote(`${who} · ${agentTime(sentAt(entry))}`, event.kind === "user" ? event.text : answerHistory(event));
+    const line = quote(label(entry, who), event.kind === "user" ? event.text : answerHistory(event));
     if (lines.length >= HISTORY_MESSAGES || size + line.length > HISTORY_CHARS) return { text: lines.reverse().join("\n\n"), missed: entry.seq };
     size += line.length;
     lines.push(line);
@@ -128,9 +128,9 @@ export function omittedAssignments(entries: StoredEvent[]): string {
     const { event } = entry;
     if (!who || (event.kind !== "user" && event.kind !== "user-answer")) return [];
     const text = event.kind === "user" ? event.text : answerHistory(event);
-    const line = quote(`${who} · ${agentTime(sentAt(entry))}`, text);
+    const line = quote(label(entry, who), text);
     if (line.length <= HISTORY_CHARS / 24) return [line];
-    return [`[${who}, event ${entry.seq} · ${agentTime(sentAt(entry))}]
+    return [`[${label(entry, `${who}, event ${entry.seq}`)}]
 > ${text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
   });
   return [...lines, "Older history omitted. Earlier requests may be superseded. Recover missing corrections before acting on them. get_events gives incomplete excerpts and omits answers. Use current instructions or ask the coordinator for missing context."].join("\n");

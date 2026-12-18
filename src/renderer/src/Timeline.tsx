@@ -580,7 +580,7 @@ export const Timeline = memo(function Timeline({
             ))}
             {ctx.orphanApprovals.map((a) => (
               <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
-                <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false }} approval={a} live ctx={ctx} />
+                <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false, at: a.requestedAt }} approval={a} live ctx={ctx} />
               </div>
             ))}
             <StreamingReply remotePartial={paired?.partial} threadId={threadId} working={running && approvals.length === 0} compacting={compacting} />
@@ -820,7 +820,7 @@ const ItemList = memo(function ItemList({
             )}
             {item.restored && <span className="text-xs text-muted-foreground">Returned to the queue after restart</span>}
             {sent && <SenderLine senderId={sent.senderId} />}
-            <Timestamp at={item.at} queuedAt={item.queuedAt} className="-mt-1 self-end" />
+            <Timestamp at={item.at} sentAt={item.queuedAt} className="-mt-1 self-end" />
           </Message>
         );
       }

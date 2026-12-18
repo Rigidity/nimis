@@ -3,7 +3,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { claudeContent } from "./claude/runner";
 import { codexInput } from "./codex/events";
-import { sentNote } from "./agentTime";
+import { agentTime } from "./agentTime";
 
 /** A local thread whose first turn is running. */
 async function busyThread(prompt = "slow one") {
@@ -39,9 +39,9 @@ describe("message queue", () => {
     const sent = expect.stringMatching(/^From Nimis: Sent \w{3}, \w{3} \d+, \d+:\d\d [AP]M .+\.$/);
     expect(claudeContent(input)).toEqual([{ type: "text", text: sent }, { type: "text", text: "final request" }]);
     expect(codexInput(input)).toEqual([{ type: "text", text: sent, text_elements: [] }, { type: "text", text: "final request", text_elements: [] }]);
-    // Delivered within a minute: no delivery time, and the timeline doesn't call it queued.
+    // Delivered within a minute: sent when it was queued, with no delivery time.
     expect(input.sent).not.toContain("delivered");
-    expect(t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user")?.event).not.toHaveProperty("queuedAt");
+    expect(t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user")?.event).toMatchObject({ queuedAt: expect.any(Number) });
   });
 
   it("tells the agent and the timeline when a message that waited in the queue was sent", async () => {
@@ -50,12 +50,12 @@ describe("message queue", () => {
     t.backend.sendUserMessage(t.id, "while you work");
     const queuedAt = t.items()[0].createdAt;
     // Delivered five minutes later, once the turn ends.
-    vi.useFakeTimers({ toFake: ["Date"], now: queuedAt + 5 * 60_000 });
+    vi.useFakeTimers({ toFake: ["Date"], now: queuedAt + 5 * 60_000, shouldAdvanceTime: true });
     await waitFor(() => send.mock.calls.length > 0, "the queued turn", 20_000);
     vi.useRealTimers();
     const [[input]] = send.mock.calls;
-    expect(input.sent).toBe(`From Nimis: ${sentNote(queuedAt, queuedAt + 5 * 60_000)}`);
-    expect(input.sent).toContain(", delivered ");
+    // Sent when it was queued; delivered about five minutes later (the clock runs on from there).
+    expect(input.sent).toMatch(new RegExp(`^From Nimis: Sent ${agentTime(queuedAt)}, delivered .+\\.$`));
     const stored = t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user");
     expect(stored?.event).toMatchObject({ text: "while you work", queuedAt });
   }, 30_000);

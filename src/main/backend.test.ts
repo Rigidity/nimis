@@ -1405,11 +1405,16 @@ describe("resuming after a restart", () => {
     ] }]);
     const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null, codex: { unidentifiedThrough: Infinity } }) } });
     await t.backend.resumeInterrupted();
-    expect(t.store.listQueue("t").map(m => m.origin)).toEqual([{ scheduled }, { fromNimis: true }, undefined]);
+    // Each keeps when it was first sent; only the automated ones keep where they came from.
+    const sentAt = expect.any(Number);
+    expect(t.store.listQueue("t").map(m => m.origin)).toEqual([{ scheduled, sentAt }, { fromNimis: true, sentAt }, { sentAt }]);
     t.backend.resumeQueue("t");
     await waitFor(() => t.results("t").length === 3, "the requeued inputs");
     const started = t.backend.getEvents("t").flatMap(({ event }) => event.kind === "user" && !event.requeued ? [event] : []);
     expect(started.map(event => describeInput(event)?.heading ?? null)).toEqual(["Schedule · Nightly", "Private change request", null]);
+    // Each is delivered as sent when it was first sent, not when the restart put it back.
+    const first = t.backend.getEvents("t").flatMap(({ at, event }) => event.kind === "user" && event.requeued ? [at] : []);
+    expect(started.map(event => event.queuedAt)).toEqual(first);
     t.backend.shutdown();
   });
 

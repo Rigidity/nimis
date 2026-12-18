@@ -768,9 +768,9 @@ it("keeps where an automated message came from when an interrupted turn puts it 
   const typed = store.appendEvent("t", { kind: "user", text: "typed" });
   const waited = store.appendEvent("t", { kind: "user", text: "waited", queuedAt: 5 });
   store.holdInterrupted("t", "Review the queue", [], [
-    { seq: scheduled.seq, direct: false, report: false, text: "scheduled", origin },
-    { seq: typed.seq, direct: true, report: false, text: "typed", origin },
-    { seq: waited.seq, direct: true, report: false, text: "waited" },
+    { seq: scheduled.seq, firstSentAt: scheduled.at, direct: false, report: false, text: "scheduled", origin },
+    { seq: typed.seq, firstSentAt: typed.at, direct: true, report: false, text: "typed", origin },
+    { seq: waited.seq, firstSentAt: 5, direct: true, report: false, text: "waited" },
   ]);
   // A direct message keeps only when it was first sent (a queued one, when it was queued), never an automated origin.
   expect(store.listQueue("t").map(m => [m.text, m.origin])).toEqual([

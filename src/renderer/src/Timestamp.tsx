@@ -1,26 +1,29 @@
 import { cn } from "@/lib/utils";
 import { Separator } from "@/components/ui/separator";
-import { dayLabel, fullDateTime, sameDay, timeOnDay, timeOfDay } from "./time";
+import { DELIVERY_DELAY_NOTED_MS } from "@shared/types";
+import { dayLabel, fullDateTime, sameDay, timeOnDay, timeOfDay, useMinuteTick } from "./time";
 
 /**
  * When a chat row happened, compactly ("3:42 PM"), with the full date and time on hover. Day
  * separators carry the date, so the time alone is enough here. Nothing when `at` isn't known. A
- * message that waited in the queue says when it was queued too.
+ * message that waited (in the queue, or for a restart) a minute or more says when it was sent too.
  */
-export function Timestamp({ at, queuedAt, className }: { at: number | undefined; queuedAt?: number; className?: string }) {
+export function Timestamp({ at, sentAt, className }: { at: number | undefined; sentAt?: number; className?: string }) {
   if (at === undefined) return null;
-  const title = queuedAt === undefined ? fullDateTime(at) : `Queued ${fullDateTime(queuedAt)}\nDelivered ${fullDateTime(at)}`;
+  const waited = sentAt !== undefined && at - sentAt >= DELIVERY_DELAY_NOTED_MS;
+  const title = waited ? `Sent ${fullDateTime(sentAt)}\nDelivered ${fullDateTime(at)}` : fullDateTime(at);
   return (
-    <time dateTime={new Date(at).toISOString()} title={title} className={cn("shrink-0 text-[11px] font-normal whitespace-nowrap text-muted-foreground/70 tabular-nums", className)}>
-      {queuedAt !== undefined && `Queued ${sameDay(queuedAt, at) ? timeOfDay(queuedAt) : timeOnDay(queuedAt)} · delivered `}
+    <time dateTime={new Date(at).toISOString()} title={title} className={cn("shrink-0 text-[11px] font-normal whitespace-nowrap text-muted-foreground tabular-nums", className)}>
+      {waited && `Sent ${sameDay(sentAt, at) ? timeOfDay(sentAt) : timeOnDay(sentAt)} · delivered `}
       {timeOfDay(at)}
     </time>
   );
 }
 
-
 /** Starts a day in a chat: "Today", "Yesterday", "Wednesday, December 16". */
 export function DaySeparator({ at }: { at: number }) {
+  // "Today" becomes "Yesterday" at midnight, with the thread still open.
+  useMinuteTick();
   return (
     <div role="separator" aria-label={dayLabel(at)} className="flex items-center gap-2.5 text-[11px] font-medium text-muted-foreground/80">
       <Separator className="flex-1" />
