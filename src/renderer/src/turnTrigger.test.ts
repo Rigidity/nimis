@@ -30,7 +30,7 @@ describe("what started a turn", () => {
     expect(describeInput({ text: "check my PRs", scheduled: { id: "s", name: "Morning check" } }))
       .toEqual({ kind: "notice", heading: "Schedule · Morning check", rows: ["check my PRs"] });
     expect(describeInput({ text: withSenderNote("check my PRs", "owner"), scheduled: { id: "s", name: null } }))
-      .toEqual({ kind: "notice", heading: "Scheduled message", rows: ["check my PRs"] });
+      .toEqual({ kind: "notice", heading: "Scheduled message", rows: ["check my PRs"], sender: "owner" });
     // A briefing's whole context stays under Details, behind its first line.
     const briefing = "Brief me on my threads.\n\nThreads:\n" + Array.from({ length: 40 }, (_, i) => `- Thread ${i}: replied at length`).join("\n");
     expect(describeInput({ text: briefing, scheduled: { id: "s", name: "Morning briefing" } }))
@@ -60,6 +60,11 @@ describe("what started a turn", () => {
       [`${NIMIS_NOTE} Private change request for acme/app#7 at 0123456789abcdef. Confidential feedback (quoted): "x"`,
         "Private change request", ["https://github.com/acme/app/pull/7 · 0123456"]],
       [`${NIMIS_NOTE} The paired desktop finished the task.\nMore detail`, "Note from Nimis", ["The paired desktop finished the task."]],
+      // As Desktops writes its reports, without the instruction that follows.
+      [`${NIMIS_NOTE} Paired desktop Studio assignments: j1 · done, j2 · failed. Check desktop_work, finish pending work and report once.`,
+        "Paired desktop", ["Paired desktop Studio assignments: j1 · done, j2 · failed"]],
+      [`${NIMIS_NOTE} Paired desktop assignment j1 rejected push. The worker may still be running. Check desktop_work before retrying failed operations.`,
+        "Paired desktop", ["Paired desktop assignment j1 rejected push. The worker may still be running"]],
     ];
     for (const [text, heading, rows, warning] of cases) {
       expect(describeInput({ text, fromNimis: true }), heading).toEqual({ kind: "notice", heading, rows, ...(warning && { warning }) });

@@ -655,7 +655,7 @@ export type ThreadEvent =
    */
   /** `fromUser`: the user typed or spoke it into Nimis themselves; unset for anything a thread, schedule or Nimis sent. */
   /**
-   * `scheduled`: a schedule sent it (see Schedules.dispatch), by id and name as it was then.
+   * `scheduled`: a schedule sent it (see Scheduler.run), by id and name as it was then.
    * `fromNimis`: Nimis wrote it (an update, a note about a PR, a new session's first message), so the
    * timeline may summarize it. Unset on history from before it was recorded.
    */

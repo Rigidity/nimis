@@ -1075,14 +1075,14 @@ const MAX_MESSAGE_HITS = 500;
 /** How many of its matching messages a search result shows. */
 const HITS_PER_THREAD = 3;
 
-/** A queued message as stored, without what the backend tracks in memory. */
-/** `fromUser`: the user typed (or spoke) it into Nimis, rather than a thread, schedule or Nimis sending it. */
 /** Where an automated queued message came from, for its turn's card (see ThreadEvent "user"). */
 export interface QueuedOrigin {
   scheduled?: ScheduledInput;
   fromNimis?: true;
 }
 
+/** A queued message as stored, without what the backend tracks in memory. */
+/** `fromUser`: the user typed (or spoke) it into Nimis, rather than a thread, schedule or Nimis sending it. */
 export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending"> & { fromUser?: boolean; directEdit?: boolean; origin?: QueuedOrigin };
 
 type Row = Record<string, unknown>;

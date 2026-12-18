@@ -18,7 +18,8 @@ export interface InputOrigin {
 }
 
 export type InputCard =
-  | ({ kind: "notice" } & Notice)
+  /** `sender`: the thread that sent it or set it up, if one did. */
+  | ({ kind: "notice"; sender?: string } & Notice)
   /** A message with words of its own: `body` is them, `sender` the thread that sent it, if one did. */
   | { kind: "message"; heading: string; sender?: string; body: string };
 
@@ -30,7 +31,10 @@ export function describeInput(input: InputOrigin): InputCard | null {
   if (input.scheduled) {
     // Its first line, with the rest (a briefing's whole context, say) under Details.
     const { name } = input.scheduled;
-    return { kind: "notice", heading: name ? `Schedule · ${name}` : "Scheduled message", rows: [excerpt(body.trim().split("\n")[0] ?? "")] };
+    return {
+      kind: "notice", heading: name ? `Schedule · ${name}` : "Scheduled message",
+      rows: [excerpt(body.trim().split("\n")[0] ?? "")], ...(sent && { sender: sent.senderId }),
+    };
   }
   // A thread's message ends with the note naming it, so its text can't pass for the lead's.
   if (sent) return { kind: "message", heading: "Message from another thread", sender: sent.senderId, body };
@@ -84,6 +88,8 @@ function nimisNote(text: string): Notice | null {
   }
   const followUp = /^(\S+#\d+) at ([\da-f]+) — (.+?)\.\n/.exec(body);
   if (followUp) return { heading: "PR follow-up", rows: [`${prUrl(followUp[1])} · ${followUp[3]}`], warning: true };
+  const desktop = /^(Paired desktop .+?)\. Check desktop_work\b/s.exec(body);
+  if (desktop) return { heading: "Paired desktop", rows: [excerpt(desktop[1])] };
   const change = /^Private change request for (\S+) at ([\da-f]+)\./.exec(body);
   if (change) return { heading: "Private change request", rows: [`${prUrl(change[1])} · ${change[2].slice(0, 7)}`] };
   return { heading: "Note from Nimis", rows: [excerpt(body.split("\n")[0])] };

@@ -780,6 +780,7 @@ const ItemList = memo(function ItemList({
         const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue after restart</div>;
         if (card && card.kind === "notice") return (
           <NoticeCard key={item.key} seq={item.key} text={item.text} heading={card.heading} warning={card.warning}>
+            {card.sender && <div className="flex min-w-0 items-center gap-1.5 pb-1 text-muted-foreground">Set up by <ThreadChip threadId={card.sender} className="text-xs" /></div>}
             <NoticeRows rows={card.rows} />
             {restored}
           </NoticeCard>

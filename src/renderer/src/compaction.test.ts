@@ -40,6 +40,10 @@ describe("contextSize", () => {
     expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, session]))).toEqual({ tokens: null, lastRequestAt: null });
   });
 
+  it("drops it after an automatic handoff to a fresh session too", () => {
+    expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, { kind: "handoff", percent: 75 }]))).toEqual({ tokens: null, lastRequestAt: null });
+  });
+
   it("is unknown before the session has made a request", () => {
     expect(contextSize(stored([1, { kind: "user", text: "hi" }]))).toEqual({ tokens: null, lastRequestAt: null });
   });
