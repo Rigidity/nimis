@@ -19,6 +19,7 @@ import {
   usageWindowLabel,
 } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
+import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
 
 export type ToolItem = {
@@ -538,9 +539,24 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
 function stampTimes(items: Item[], times: ReadonlyMap<number, number>): void {
   const at = (key: string) => times.get(Number.parseInt(key, 10));
   for (const item of items) {
-    item.at ??= at(item.key);
-    if (item.kind === "tools") for (const tool of item.tools) tool.at ??= at(tool.key);
+    item.at = at(item.key);
+    if (item.kind === "tools") for (const tool of item.tools) tool.at = at(tool.key);
   }
+}
+
+/**
+ * The rows, from `from` on, that start a local day in a chat, by key: the first shown row with a
+ * time, and each after it on a later (or earlier) day than the row with a time before it.
+ */
+export function dayStarts(items: Item[], from = 0): Set<string> {
+  const starts = new Set<string>();
+  let last: number | undefined;
+  for (const item of items.slice(from)) {
+    if (item.at === undefined) continue;
+    if (last === undefined || !sameDay(last, item.at)) starts.add(item.key);
+    last = item.at;
+  }
+  return starts;
 }
 
 /**

@@ -2,7 +2,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
+import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -693,4 +693,38 @@ describe("row times", () => {
     const [item] = buildItems([{ seq: 1, threadId: "t", at: 90_000, event: { kind: "user", text: "later", uuid: "u", queuedAt: 10_000 } }]);
     expect(item).toMatchObject({ kind: "user", at: 90_000, queuedAt: 10_000 });
   });
+});
+
+describe("day separators", () => {
+  const day = 86_400_000;
+  const noon = new Date(2026, 11, 18, 12).getTime();
+  const row = (key: string, at?: number) => ({ kind: "error" as const, key, text: "", setup: false, ...(at !== undefined && { at }) });
+
+  it("starts the first shown row and each new local day", () => {
+    const items = [row("1", noon - day), row("2", noon - day + 60_000), row("3", noon), row("4", noon + 1)];
+    expect([...dayStarts(items)]).toEqual(["1", "3"]);
+    // Shown from a later row, the first one shown starts its day.
+    expect([...dayStarts(items, 1)]).toEqual(["2", "3"]);
+    expect([...dayStarts(items, 3)]).toEqual(["4"]);
+  });
+
+  it("skips rows with no time without breaking the day", () => {
+    expect([...dayStarts([row("1"), row("2", noon), row("3"), row("4", noon + 1)])]).toEqual(["2"]);
+    expect([...dayStarts([])]).toEqual([]);
+  });
+});
+
+it("times derived and divider rows from the event each comes from", () => {
+  const events: StoredEvent[] = [
+    { seq: 1, threadId: "t", at: 1_000, event: { kind: "resumed", uuid: "n", covers: [] } },
+    { seq: 2, threadId: "t", at: 2_000, event: { kind: "error", text: "broke" } },
+    { seq: 3, threadId: "t", at: 3_000, event: { kind: "handoff", percent: 80 } },
+    { seq: 4, threadId: "t", at: 4_000, event: { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null } },
+    { seq: 5, threadId: "t", at: 5_000, event: { kind: "task", taskId: "b", change: "ended", status: "completed", description: "Lint" } },
+    { seq: 6, threadId: "t", at: 6_000, event: { kind: "reply", blocks: [{ type: "text", text: "on my own" }] } },
+  ];
+  expect(buildItems(events).map((i) => [i.kind, i.key, i.at])).toEqual([
+    ["resumed", "1", 1_000], ["error", "2", 2_000], ["event", "3", 3_000], ["result", "4", 4_000],
+    ["event", "6.continued", 6_000], ["assistant-text", "6.0", 6_000],
+  ]);
 });

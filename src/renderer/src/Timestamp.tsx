@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import { Separator } from "@/components/ui/separator";
-import { dayLabel, fullDateTime, sameDay, timeOfDay } from "./time";
+import { dayLabel, fullDateTime, sameDay, timeOnDay, timeOfDay } from "./time";
 
 /**
  * When a chat row happened, compactly ("3:42 PM"), with the full date and time on hover. Day
@@ -12,16 +12,12 @@ export function Timestamp({ at, queuedAt, className }: { at: number | undefined;
   const title = queuedAt === undefined ? fullDateTime(at) : `Queued ${fullDateTime(queuedAt)}\nDelivered ${fullDateTime(at)}`;
   return (
     <time dateTime={new Date(at).toISOString()} title={title} className={cn("shrink-0 text-[11px] font-normal whitespace-nowrap text-muted-foreground/70 tabular-nums", className)}>
-      {queuedAt !== undefined && `Queued ${sameDay(queuedAt, at) ? timeOfDay(queuedAt) : clockDay(queuedAt)} · delivered `}
+      {queuedAt !== undefined && `Queued ${sameDay(queuedAt, at) ? timeOfDay(queuedAt) : timeOnDay(queuedAt)} · delivered `}
       {timeOfDay(at)}
     </time>
   );
 }
 
-/** A time on another day: "Dec 16, 3:42 PM". */
-function clockDay(ms: number): string {
-  return new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-}
 
 /** Starts a day in a chat: "Today", "Yesterday", "Wednesday, December 16". */
 export function DaySeparator({ at }: { at: number }) {

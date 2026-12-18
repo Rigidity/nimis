@@ -1,4 +1,4 @@
-import { DELIVERY_DELAY_NOTED_MS, sentNote } from "./agentTime";
+import { messageSentAt, queuedSince, sentNote } from "./agentTime";
 import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
@@ -5125,7 +5125,7 @@ export class Backend {
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const author = this.queuedAuthor(id);
     const reports = this.queuedWatches.get(id)?.reports;
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(Date.now() - item.createdAt >= DELIVERY_DELAY_NOTED_MS && { queuedAt: item.createdAt }), ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...queuedSince(item.origin?.sentAt ?? item.createdAt), ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : undefined;
@@ -5457,7 +5457,7 @@ export class Backend {
       // @endprompt
       // When it was sent, so the agent can tell when something was asked. A resent message keeps its
       // first time; a recovery nudge has no message of its own and is sent now.
-      const sentAt = stored?.queuedAt ?? stored?.at ?? Date.now();
+      const sentAt = stored ? messageSentAt(stored) : Date.now();
       input.sent = `${NIMIS_NOTE} ${sentNote(sentAt, Date.now())}`;
       input.preferences = (withdrawal + personal) || undefined;
     }

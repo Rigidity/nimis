@@ -301,7 +301,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 [`src/main/rotation.ts`](src/main/rotation.ts)
 
 > From Nimis: Automatic handoff: your last session's context passed 75% of its window, so Nimis moved you to a fresh session between turns. The same conversation continues with fresh context. Check list_checklist and live threads as needed.\
-> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
+> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed. Labels end with when it was sent.\
 > Earlier assignments, instructions and restrictions:\
 > \<earlier\>\
 > Recent conversation, oldest first:\
@@ -314,7 +314,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > \<message\>
 
 > From Nimis: Automatic handoff: your last session's context passed 75% of its window, so Nimis moved you to a fresh session between turns. The same conversation continues with fresh context. Check list_checklist and live threads as needed.\
-> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
+> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed. Labels end with when it was sent.\
 > No recent messages.
 
 > From Nimis: Your context was compacted. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
@@ -324,14 +324,14 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
 
-> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
+> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed. Labels end with when it was sent.\
 > Earlier assignments, instructions and restrictions:\
 > \<earlier\>\
 > Recent conversation:\
 > \<recent\>\
 > End of history. The next input is separate.
 
-> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. Consult your checklist as needed. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
+> From Nimis: This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. Consult notes/ as needed. Current Assistant Memory restrictions override any request to read or update files. Skip the folder if memory is unavailable. Consult your checklist as needed. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed. Labels end with when it was sent.\
 > Earlier assignments, instructions and restrictions:\
 > \<earlier\>\
 > Recent conversation:\
@@ -1054,7 +1054,7 @@ export function omittedAssignments(entries: StoredEvent[]): string {
     const text = event.kind === "user" ? event.text : answerHistory(event);
     const line = quote(`${who} · ${agentTime(sentAt(entry))}`, text);
     if (line.length <= HISTORY_CHARS / 24) return [line];
-    return [`[${who} · ${agentTime(sentAt(entry))}, event ${entry.seq}]
+    return [`[${who}, event ${entry.seq} · ${agentTime(sentAt(entry))}]
 > ${text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
   });
   return [...lines, "Older history omitted. Earlier requests may be superseded. Recover missing corrections before acting on them. get_events gives incomplete excerpts and omits answers. Use current instructions or ask the coordinator for missing context."].join("\n");
@@ -1879,7 +1879,7 @@ Older database migrations also preserve notices for retired goals and holds in [
 [`src/main/rotation.ts`](src/main/rotation.ts)
 
 > From Nimis: Automatic handoff: Nimis replaced tracked work with watches, PR links and list_checklist for unassigned items. Prior goal and tracked-item permissions expired. The same conversation continues with fresh context. Check list_checklist and live threads as needed.\
-> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed.\
+> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed. Labels end with when it was sent.\
 > Recent conversation, oldest first:\
 > \<recent\>\
 > End of recent conversation.

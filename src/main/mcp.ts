@@ -1,3 +1,4 @@
+import { agentTime, messageSentAt } from "./agentTime";
 import { ROLE_CONTEXT } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
@@ -919,7 +920,7 @@ function watchDetails(backend: Backend, threadId: string) {
  */
 export function recentMessages(events: StoredEvent[], compact = false) {
   const messages = events.flatMap(({ event: e, threadId, seq, at: storedAt }) => {
-    const at = e.kind === "user" ? e.queuedAt ?? storedAt : storedAt;
+    const at = agentTime(messageSentAt({ at: storedAt, queuedAt: e.kind === "user" ? e.queuedAt : undefined }));
     const [from, text] =
       e.kind === "user" && !e.requeued
         ? ([inputOrigin(e), e.text] as const)

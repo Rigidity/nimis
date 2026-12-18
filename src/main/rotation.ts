@@ -3,7 +3,7 @@
 // new session is seeded with what Nimis already holds: the assistant's notes, a pointer to its
 // checklist, and recent messages quoted as history.
 
-import { agentTime } from "./agentTime";
+import { agentTime, messageSentAt } from "./agentTime";
 import { isCompactCommand, replyText, type StoredEvent } from "@shared/types";
 import { HANDOFF_NOTES } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
@@ -86,9 +86,9 @@ export function recentMessages(events: Iterable<StoredEvent>, wholeAfter = Infin
   return { text: lines.reverse().join("\n\n"), oldest };
 }
 
-/** When a seed message was sent: a queued one when it was queued. */
+/** When a seed message was sent (see messageSentAt). */
 function sentAt({ at, event }: StoredEvent): number {
-  return event.kind === "user" ? event.queuedAt ?? at : at;
+  return messageSentAt({ at, queuedAt: event.kind === "user" ? event.queuedAt : undefined });
 }
 
 function answerHistory(event: Extract<StoredEvent["event"], { kind: "user-answer" }>): string {
@@ -130,7 +130,7 @@ export function omittedAssignments(entries: StoredEvent[]): string {
     const text = event.kind === "user" ? event.text : answerHistory(event);
     const line = quote(`${who} · ${agentTime(sentAt(entry))}`, text);
     if (line.length <= HISTORY_CHARS / 24) return [line];
-    return [`[${who} · ${agentTime(sentAt(entry))}, event ${entry.seq}]
+    return [`[${who}, event ${entry.seq} · ${agentTime(sentAt(entry))}]
 > ${text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
   });
   return [...lines, "Older history omitted. Earlier requests may be superseded. Recover missing corrections before acting on them. get_events gives incomplete excerpts and omits answers. Use current instructions or ask the coordinator for missing context."].join("\n");
@@ -152,7 +152,7 @@ export function upgradeSeed(recent: string, earlier = ""): string {
 }
 
 export const HISTORY_RULE = "These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.";
-const HISTORY_SOURCES = 'Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed.';
+const HISTORY_SOURCES = 'Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed. Labels end with when it was sent.';
 
 export function toolHistory(recent: string, earlier: string, assistant: boolean): string {
   return `${NIMIS_NOTE} This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. ${assistant ? HANDOFF_NOTES + " Consult your checklist as needed. " : ""}${HISTORY_RULE} ${HISTORY_SOURCES}

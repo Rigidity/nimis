@@ -10,6 +10,22 @@ export function agentTime(ms: number): string {
 export const DELIVERY_DELAY_NOTED_MS = 60_000;
 
 /**
+ * When a message was sent: when it was queued, for one that waited in the queue, or else when it was
+ * recorded. Used for the note sent with it, handoff history and get_thread alike.
+ */
+export function messageSentAt({ at, queuedAt }: { at: number; queuedAt?: number }): number {
+  return queuedAt ?? at;
+}
+
+/**
+ * `{ queuedAt }` for a user event delivered from the queue, when it waited long enough to matter;
+ * nothing otherwise, so a message delivered at once reads as sent when it was recorded.
+ */
+export function queuedSince(sentAt: number, now = Date.now()): { queuedAt?: number } {
+  return now - sentAt >= DELIVERY_DELAY_NOTED_MS ? { queuedAt: sentAt } : {};
+}
+
+/**
  * When a message was sent, for the note dispatched with it: "Sent Fri, Dec 18, 3:42 PM PST." When it
  * waited (in the queue, or for a restart), when it was delivered too, as the agent has no clock.
  */

@@ -36,6 +36,7 @@ import {
   type AgentApproval,
   agentChain,
   buildTimeline,
+  dayStarts,
   compactedLabel,
   currentTurnStart,
   hiddenReviewerApprovals,
@@ -56,7 +57,6 @@ import {
 } from "./timelineItems";
 import { ToolImages } from "./ToolImages";
 import { DaySeparator, Timestamp } from "./Timestamp";
-import { sameDay } from "./time";
 import { QuestionForm, QuestionList } from "./Question";
 import { forkAnchors as anchorsFor, type ForkRef, forksByReply } from "./forkView";
 import { ReadAloudButton, useAutoRead } from "./ReadAloud";
@@ -627,7 +627,6 @@ export const Timeline = memo(function Timeline({
 function ReplyActions({ at, seq, reply, ctx }: { at: number | undefined; seq: number | undefined; reply: TurnReply | undefined; ctx: Ctx }) {
   const forks = seq === undefined ? [] : (ctx.forksAt.get(seq) ?? []);
   const { onFork, onOpenThread } = ctx;
-  if (at === undefined && seq === undefined && !reply) return null;
   return (
     <div data-unringed className="-mt-1 flex min-h-4 flex-wrap items-center gap-1 text-xs text-muted-foreground">
       <Timestamp at={at} className="mr-1" />
@@ -765,7 +764,10 @@ const ItemList = memo(function ItemList({
   liveAfter,
   settingUp = false,
   lastSetupKey,
+  days = true,
 }: {
+  /** Whether day separators divide it (a sub-agent's chat, all from one turn, goes without). */
+  days?: boolean;
   items: Item[];
   from?: number;
   ctx: Ctx;
@@ -775,12 +777,10 @@ const ItemList = memo(function ItemList({
 }) {
   const codexModels = useCodexModels();
   // A day separator starts the list and each new day.
-  let lastAt: number | undefined;
+  const starts = useMemo(() => (days ? dayStarts(items, from) : new Set<string>()), [days, items, from]);
   return items.slice(from).flatMap((item, i) => {
     const row = renderItem(item, from + i);
-    const newDay = item.at !== undefined && (lastAt === undefined || !sameDay(lastAt, item.at));
-    if (item.at !== undefined) lastAt = item.at;
-    return newDay ? [<DaySeparator key={`day-${item.key}`} at={item.at!} />, row] : [row];
+    return starts.has(item.key) && item.at !== undefined ? [<DaySeparator key={`day-${item.key}`} at={item.at} />, row] : [row];
   });
 
   function renderItem(item: Item, index: number) {
@@ -862,14 +862,15 @@ const ItemList = memo(function ItemList({
         return <TimedRow key={item.key} at={item.at}><AutoSettledRow links={item.links} /></TimedRow>;
       case "worktree-removed":
         return (
-          <div key={item.key} className="flex min-w-0 items-start gap-1.5 px-1 text-xs text-muted-foreground">
-            <HardDrive className="mt-px size-3.25 shrink-0" />
-            <span className="min-w-0">
-              Removed the worktree <code className="break-all">{item.path}</code> to free disk space.
-              {item.branch && (item.branchKept ? ` Its branch ${item.branch} was kept: it has commits that aren't merged.` : ` Its branch ${item.branch} was deleted.`)}
-            </span>
-            <Timestamp at={item.at} className="ml-auto pl-2" />
-          </div>
+          <TimedRow key={item.key} at={item.at}>
+            <div className="flex min-w-0 items-start gap-1.5 px-1 text-xs text-muted-foreground">
+              <HardDrive className="mt-px size-3.25 shrink-0" />
+              <span className="min-w-0">
+                Removed the worktree <code className="break-all">{item.path}</code> to free disk space.
+                {item.branch && (item.branchKept ? ` Its branch ${item.branch} was kept: it has commits that aren't merged.` : ` Its branch ${item.branch} was deleted.`)}
+              </span>
+            </div>
+          </TimedRow>
         );
       case "new-session":
         return (
@@ -968,7 +969,7 @@ function ErrorRow({ text, at }: { text: string; at?: number }) {
 
 /** A tool call's time in its header, shown on hover and while it's open (a tap opens it on a phone). */
 function HoverTime({ at }: { at: number | undefined }) {
-  return <Timestamp at={at} className="hidden group-hover/tool:inline group-focus-within/tool:inline group-data-[state=open]/tool:inline" />;
+  return <Timestamp at={at} className="sr-only group-hover/tool:not-sr-only group-focus-within/tool:not-sr-only group-data-[state=open]/tool:not-sr-only" />;
 }
 
 /** A divider's time, after its label: "Done · 12s · 3 steps · 4:29 PM". */
@@ -1043,7 +1044,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
         </button>
         <div className="flex min-h-7 items-center gap-2 pr-3 pb-1.5 pl-9.5 text-xs text-muted-foreground">
           <span className={cn("min-w-0 flex-1 truncate", status === "running" ? "font-mono" : "", status === "failed" && "text-destructive")}>{activity}</span>
-          <Timestamp at={agent.startedAt} className="hidden group-hover/agent:inline" />
+          <Timestamp at={agent.startedAt} className="sr-only group-hover/agent:not-sr-only group-focus-within/agent:not-sr-only" />
           <SubagentStats agent={agent} status={status} className="shrink-0" />
           {!ctx.remote && <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />}
         </div>
@@ -1074,7 +1075,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
             </Message>
           </div>
         )}
-        <ItemList items={agent.items} ctx={ctx} liveAfter={running ? agent.liveAfter ?? -1 : null} />
+        <ItemList items={agent.items} ctx={ctx} liveAfter={running ? agent.liveAfter ?? -1 : null} days={false} />
         {!said && agent.report && (
           // Sessions from before nimis asked for sub-agents' text only have their report.
           <Message from="assistant" className="max-w-full">

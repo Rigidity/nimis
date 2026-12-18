@@ -206,7 +206,7 @@ describe("automatic assistant handoff", () => {
     const codexWorker = guidance(toolHistory(recent, earlier, false));
     const codexAssistant = guidance(toolHistory(recent, earlier, true));
     // Codex tool handoffs add only facts about the refresh and the fresh-session source legend to compaction guidance.
-    const legend = ['Quoted lines start with "> ".', "Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed."];
+    const legend = ['Quoted lines start with "> ".', "Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed.", "Labels end with when it was sent."];
     expect(extra(codexWorker, guidance(compactionSeed(`${earlier}\n${recent}`)))).toEqual([...facts, ...legend].sort());
     expect(extra(guidance(compactionSeed(recent)), codexWorker)).toEqual(["Your context was compacted."]);
     // Assistants get the same guidance plus their memory and checklist notes.
@@ -1408,4 +1408,10 @@ it("inspects both confirmed inputs and distinguishes a later partial scan", asyn
   writeFileSync(join(dir, "b.md"), "x".repeat(256 * 1024 + 1));
   expect(inspect()).toMatchObject({ partial: false, inspectionPartial: true, entries: [{ text: "slow" }] });
   t.backend.shutdown();
+});
+
+it("dates a quoted message from when it was queued, not when it was delivered", () => {
+  const waited: StoredEvent = { threadId: "a", seq: 1, at: 600_000, event: { kind: "user", text: "later", fromUser: true, queuedAt: 0 } };
+  expect(recentMessages([waited]).text).toBe(`${L("user")}\n> later`);
+  expect(userMessagesSince([waited]).text).toBe(`${L("user")}\n> later`);
 });

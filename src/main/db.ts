@@ -1079,6 +1079,8 @@ const HITS_PER_THREAD = 3;
 export interface QueuedOrigin {
   scheduled?: ScheduledInput;
   fromNimis?: true;
+  /** When a message put back in the queue after a restart was first sent (see holdInterrupted). */
+  sentAt?: number;
 }
 
 /** A queued message as stored, without what the backend tracks in memory. */
@@ -2519,12 +2521,16 @@ export class Store {
         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`);
       // Keep the timeline intact but never quote these inputs ahead of queue delivery.
       const mark = this.db.prepare("UPDATE events SET json = json_set(json, '$.requeued', json('true')) WHERE thread_id = ? AND seq = ?");
+      // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
+      const sent = this.db.prepare("SELECT COALESCE(json_extract(json, '$.queuedAt'), at) AS sent FROM events WHERE thread_id = ? AND seq = ?");
       messages.forEach((m, i) => {
         mark.run(threadId, m.seq);
         if (m.report) return;
         const id = randomUUID();
         insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.direct ? 1 : 0);
-        if (m.origin && !m.direct) this.setQueuedOrigin(id, m.origin);
+        const sentAt = sent.get(threadId, m.seq)?.sent;
+        const origin = { ...(!m.direct && m.origin), ...(typeof sentAt === "number" && { sentAt }) };
+        if (Object.keys(origin).length) this.setQueuedOrigin(id, origin);
       });
       const restoredSeqs = messages.filter(m => !m.report).map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs });

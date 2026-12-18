@@ -110,9 +110,11 @@ export function NoticeCard({ seq, at, text, heading, warning, more, overflow, ch
         {details ? (
           <CollapsibleTrigger className="group flex min-h-9 w-full items-center gap-2 rounded-sm font-medium text-foreground/75 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
             {title}
-            <Timestamp at={at} className="ml-auto" />
-            <span className={cn("group-data-[state=open]:hidden", at === undefined && "ml-auto")}>{more ? `+${more} more` : "Details"}</span>
-            <span className={cn("group-data-[state=closed]:hidden", at === undefined && "ml-auto")}>Hide details</span>
+            <span className="ml-auto flex items-center gap-2">
+              <Timestamp at={at} />
+              <span className="group-data-[state=open]:hidden">{more ? `+${more} more` : "Details"}</span>
+              <span className="group-data-[state=closed]:hidden">Hide details</span>
+            </span>
             <ChevronRight className="size-4 group-data-[state=open]:rotate-90" />
           </CollapsibleTrigger>
         ) : <div className="flex min-h-9 items-center gap-2 font-medium text-foreground/75">{title}<Timestamp at={at} className="ml-auto" /></div>}

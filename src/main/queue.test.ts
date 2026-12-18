@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { claudeContent } from "./claude/runner";
@@ -23,6 +23,8 @@ async function busyThread(prompt = "slow one") {
 }
 
 describe("message queue", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("delivers the user's final queued edit as ordinary direct input to both providers", async () => {
     const t = await busyThread();
     const send = vi.spyOn(t.runners[0], "send");
@@ -37,6 +39,9 @@ describe("message queue", () => {
     const sent = expect.stringMatching(/^From Nimis: Sent \w{3}, \w{3} \d+, \d+:\d\d [AP]M .+\.$/);
     expect(claudeContent(input)).toEqual([{ type: "text", text: sent }, { type: "text", text: "final request" }]);
     expect(codexInput(input)).toEqual([{ type: "text", text: sent, text_elements: [] }, { type: "text", text: "final request", text_elements: [] }]);
+    // Delivered within a minute: no delivery time, and the timeline doesn't call it queued.
+    expect(input.sent).not.toContain("delivered");
+    expect(t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user")?.event).not.toHaveProperty("queuedAt");
   });
 
   it("tells the agent and the timeline when a message that waited in the queue was sent", async () => {
@@ -46,11 +51,8 @@ describe("message queue", () => {
     const queuedAt = t.items()[0].createdAt;
     // Delivered five minutes later, once the turn ends.
     vi.useFakeTimers({ toFake: ["Date"], now: queuedAt + 5 * 60_000 });
-    try {
-      await waitFor(() => send.mock.calls.length > 0, "the queued turn", 20_000);
-    } finally {
-      vi.useRealTimers();
-    }
+    await waitFor(() => send.mock.calls.length > 0, "the queued turn", 20_000);
+    vi.useRealTimers();
     const [[input]] = send.mock.calls;
     expect(input.sent).toBe(`From Nimis: ${sentNote(queuedAt, queuedAt + 5 * 60_000)}`);
     expect(input.sent).toContain(", delivered ");
