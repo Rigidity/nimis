@@ -48,17 +48,30 @@ export function machines(peers: DesktopState[], ids?: string[]) {
     ? { ...m, name: m.name + " · " + m.remote.device!.slice(0, 8) } : m), ids);
 }
 
-/** Why a linked Mac's threads are limited or missing, or nothing when its full history is shared. */
-export function peerStatus(state: DesktopState, limited: boolean) {
+/** A Mac sharing full history with this one, whose directory arrives once it has connected. */
+export const fullExpected = (p: DesktopState) =>
+  (p.peerSharing === "view" || p.peerSharing === "control") && p.features.includes("threads/1");
+
+/**
+ * Why a linked Mac's threads are limited or missing, or nothing when its full history is listed. `remote`
+ * is a Remote access client, which only ever gets the basic lists; `limited` is that Mac's basic list, if
+ * fetched yet.
+ */
+export function peerStatus(state: DesktopState, remote: boolean, limited?: { view?: unknown; stale: boolean }) {
   const off = state.peerSharing === "off";
-  if (!state.online) return "Offline · " + (off ? "Thread access unavailable. Check trust on both Macs." : state.error || "Threads return after reconnecting.");
+  if (!state.online) {
+    if (off) return "Offline · Thread access unavailable. Check trust on both Macs.";
+    return /^offline/i.test(state.error ?? "") ? state.error : "Offline · " + (state.error || "Threads return after reconnecting.");
+  }
   if (off) return "Not sharing threads with this Mac.";
-  if (state.directory) return;
-  const fuller = state.features.includes("threads/1")
-    ? "Enable thread sharing there for full history."
+  if (!remote && state.directory) return;
+  if (!state.features.includes("decisions/1")) return "Threads unavailable. Update both Macs.";
+  if (!remote && fullExpected(state)) return "Connecting…";
+  if (limited && !limited.view) return "Threads unavailable. Check the connection and compatible versions.";
+  const fuller = remote ? "Open the desktop app for full history."
+    : state.features.includes("threads/1") ? "Enable thread sharing there for full history."
     : "Update both Macs for full history.";
-  return limited ? "Latest messages and approvals only. " + fuller
-    : "Threads unavailable. Check the connection and compatible versions. " + fuller;
+  return (limited?.stale ? "Reconnecting… " : "") + "Latest messages and approvals only. " + fuller;
 }
 
 export function organize(layout: Layout, mac: string, source: Project[], rows: Thread[], recent: boolean) {

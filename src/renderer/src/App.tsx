@@ -127,7 +127,7 @@ import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { QuestionDrafts } from "./Question";
 import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
-import { DesktopSettings, LimitedRows, LimitedThread, useDesktops } from "./Desktops";
+import { DesktopSettings, LimitedRows, LimitedThread, needsLimitedView, remoteClient, useDesktops } from "./Desktops";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -1295,9 +1295,11 @@ export function App() {
   const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
-  const pair = useDesktops(true);
+  // Basic thread lists are fetched for unfolded Mac sections and the open thread's Mac only.
+  const pair = useDesktops(trustId => !layout.flags["mac/" + trustId] || (view.kind === "peer" && view.trustId === trustId));
+  const remoteApp = remoteClient(pair.state);
   const peers = pair.state?.peers ?? [];
-  const peer = view.kind === "peer" ? peers.find(p => p.trustId === view.trustId) : pair.state;
+  const peer = view.kind === "peer" ? peers.find(p => p.trustId === view.trustId) : undefined;
   const directory = peer?.directory;
   // Each peer's in-memory drafts and uncertain sends survive navigation.
   const buffers = useRef(new Map<string, { drafts: DraftStore; questions: React.ContextType<typeof QuestionDrafts> }>());
@@ -1316,8 +1318,8 @@ export function App() {
     buffers.current.set(bufferKey, next);
     return next;
   }, [bufferKey]);
-  const limitedThread = view.kind === "peer" && !view.create && !directory
-    ? pair.limited[view.trustId]?.view.threads.find(t => t.id === view.id) : undefined;
+  const limited = view.kind === "peer" && !view.create && !directory ? pair.limited[view.trustId] : undefined;
+  const limitedThread = view.kind === "peer" ? limited?.view?.threads.find(t => t.id === view.id) : undefined;
   const [livePeer, setLivePeer] = useState<Pick<Thread, "id" | "status" | "attentionAt">>();
   const connected = peers.filter(p => p.online && p.directory);
   const showPeer = (id: string, create = false, trustId = peer!.trustId!) =>
@@ -1534,9 +1536,10 @@ export function App() {
           {macs.map(({ id, name, host, remote }) => {
             const selected = remote ? view.kind === "peer" && view.trustId === id && !view.create ? view.id : null : openThreadId;
             const limited = remote && !host ? pair.limited[id] : undefined;
-            const status = remote && peerStatus(remote, !!limited);
+            const status = remote && peerStatus(remote, remoteApp, limited);
+            const loading = remote && !host && !limited && needsLimitedView(remote, remoteApp);
             const rows = remote ? host?.directory?.threads ?? [] : threads;
-            const decisions = (remote ? host?.directory?.approvals ?? limited?.view.approvals ?? [] : approvals).length;
+            const decisions = (remote ? host?.directory?.approvals ?? limited?.view?.approvals ?? [] : approvals).length;
             const unread = rows.filter(t => t.status !== "awaiting-approval" && waitingOnUser(t, row => focused && selected === row.id, (host ? host.directory?.tasks : tasks)?.[t.id])).length;
             const folded = layout.flags["mac/" + id];
             return <section key={id} className="border-t border-sidebar-border py-1"
@@ -1561,8 +1564,9 @@ export function App() {
                 {folded && !!unread && <span className="ml-auto text-xs text-info">{unread} unread</span>}
                 {folded && !!decisions && <span className={cn("text-xs text-warning", !unread && "ml-auto")}>{decisions} pending</span>}
               </button>
-              {status && <p role="status" className="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">{status}</p>}
-              {!folded && limited && <LimitedRows view={limited.view} selected={selected} open={tid => showPeer(tid, false, id)} />}
+              {status && <p className="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">{status}</p>}
+              {!folded && limited?.view && <LimitedRows view={limited.view} selected={selected} open={tid => showPeer(tid, false, id)} />}
+              {!folded && loading && <p className="px-2 py-1 text-xs text-muted-foreground">Loading threads…</p>}
               {!folded && (!remote || host) && <MacRows key={host?.directory?.grant} mac={id} host={host} layout={layout} recentFirst={recentFirst}
                 source={host?.directory?.projects ?? projects} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
                 openThreadId={selected}
@@ -1627,18 +1631,21 @@ export function App() {
         )}
         {!!connected.length && view.kind === "new-thread" && !view.fork && !view.beadId && !view.templateId &&
           <RunOn peers={connected} local={projects} localId={view.projectId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
-        {view.kind === "peer" && (directory && peer && view.trustId === peer.trustId ? <>
+        {view.kind === "peer" && (directory && peer ? <>
           {view.create && <RunOn peers={connected} local={projects} remoteId={view.id} trustId={view.trustId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
           <QuestionDrafts.Provider value={pairedQuestions}>
             <PairedConversation key={[peer.trustId, directory.grant, view.create, view.id].join("/")}
               collapseToolCalls={settings?.collapseToolCalls}
               view={view} state={peer} drafts={pairedDrafts} directory={directory} open={showPeer} error={pair.error} onStatus={setLivePeer} />
           </QuestionDrafts.Provider>
-        </> : peer && limitedThread ? (
+        </> : peer && limited?.view && limitedThread ? (
           <QuestionDrafts.Provider value={pairedQuestions}>
-            <LimitedThread key={[peer.trustId, limitedThread.id].join("/")} state={peer} limited={pair.limited[peer.trustId!]} thread={limitedThread} />
+            <LimitedThread key={[peer.trustId, limitedThread.id].join("/")} state={peer} view={limited.view} stale={limited.stale}
+              remote={remoteApp} thread={limitedThread} />
           </QuestionDrafts.Provider>
-        ) : <p role="status" className="m-auto p-5 text-sm">Paired thread unavailable. Check the connection and thread access on the owning Mac.</p>)}
+        ) : peer && !view.create && !limited && needsLimitedView(peer, remoteApp)
+          ? <p role="status" className="m-auto p-5 text-sm text-muted-foreground">Loading thread…</p>
+          : <p role="status" className="m-auto p-5 text-sm">Paired thread unavailable. Check the connection and thread access on the owning Mac.</p>)}
         {view.kind === "new-thread" && settings && currentProject && (
           <NewThread
             key={newThreadKey}

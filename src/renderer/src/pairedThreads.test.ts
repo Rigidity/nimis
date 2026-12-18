@@ -2,56 +2,76 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Thread, ApprovalRequest, ThreadEvent } from "@shared/types";
-import { DesktopWork, LimitedRows, LimitedThread, PairedActions, needsLimitedView } from "./Desktops";
-import { machines, peerStatus, searchMacs } from "./sidebarLayout";
+import { DesktopWork, LimitedRows, LimitedThread, PairedActions, currentLimited, mergeLimited, needsLimitedView, remoteClient } from "./Desktops";
 import { PendingApproval, Timeline } from "./Timeline";
 
 const base: DesktopState = {
   device: "b", trustId: "t", id: "a", name: "Studio", url: "Second desktop", online: true, features: ["decisions/1"],
-  jobs: [], projects: [], lan: { enabled: false, discovery: false, addresses: [], discovered: [] },
+  jobs: [], projects: [], lan: { enabled: false, discovery: false, addresses: [], discovered: [] }, peerSharing: "legacy",
 };
+const thread = {
+  id: "remote", title: "Investigate sync", settledAt: null, projectId: "p", status: "awaiting-approval", provider: "claude",
+} as Thread;
+const request = { threadId: thread.id, id: "a", toolUseId: "tool", toolName: "Bash", input: { command: "echo hello" } } as ApprovalRequest;
+const view = { threads: [thread], approvals: [request], projects: [{ id: "p", name: "app" } as Project] };
 
-it("lists a basic-sharing Mac's threads in the sidebar with its connection status", () => {
-  const thread = {
-    id: "remote", title: "Investigate sync", settledAt: null, projectId: "p", status: "awaiting-approval", provider: "claude",
-  } as Thread;
+it("fetches basic thread lists only for Macs without full sharing, or for every Mac on a Remote access client", () => {
+  const directory = { projects: [], threads: [], approvals: [] } as never;
+  expect(needsLimitedView(base, false)).toBe(true);
+  expect(needsLimitedView({ ...base, peerSharing: "off" }, false)).toBe(false);
+  expect(needsLimitedView({ ...base, online: false }, false)).toBe(false);
+  expect(needsLimitedView({ ...base, features: [] }, false)).toBe(false);
+  expect(needsLimitedView({ ...base, directory }, false)).toBe(false);
+  // Full sharing that's still connecting waits for its directory instead of flashing a basic list.
+  const full = { ...base, peerSharing: "control" as const, features: ["decisions/1", "threads/1"] };
+  expect(needsLimitedView(full, false)).toBe(false);
+  expect(needsLimitedView({ ...full, features: ["decisions/1"] }, false)).toBe(true);
+  // A phone never receives directories, so it lists every reachable Mac's basic threads.
+  expect(needsLimitedView(full, true)).toBe(true);
+  expect(remoteClient({ ...base, localName: "Desk" })).toBe(false);
+  expect(remoteClient(base)).toBe(true);
+});
+
+it("keeps a failed refresh's last list as stale, and drops it when sharing or the Mac changes", () => {
+  const other = { ...base, trustId: "u", device: "c" };
+  const first = mergeLimited({}, [base, other], [view, undefined]);
+  expect(first.t).toMatchObject({ view, stale: false });
+  expect(first.u).toMatchObject({ view: undefined, stale: true });
+  const failed = mergeLimited(first, [base], [undefined]);
+  expect(failed.t).toMatchObject({ view, stale: true });
+  expect(failed.u).toBeUndefined();
+  expect(mergeLimited(first, [{ ...base, peerSharing: "view" }], [undefined]).t).toMatchObject({ view: undefined, stale: true });
+
+  const state = { ...base, localName: "Desk", peers: [base] };
+  expect(currentLimited(state, first, false)).toEqual({ t: { view, stale: false } });
+  expect(currentLimited(state, first, true)).toEqual({ t: { view, stale: true } });
+  for (const changed of [{ ...base, peerSharing: "view" as const }, { ...base, online: false }, { ...base, peerSharing: "off" as const }])
+    expect(currentLimited({ ...state, peers: [changed] }, first, false)).toEqual({});
+  expect(currentLimited({ ...state, peers: [] }, first, false)).toEqual({});
+});
+
+it("lists a basic-sharing Mac's open threads and those awaiting an answer, and answers from the thread page", () => {
   const settled = { ...thread, id: "old", title: "Finished", settledAt: 1 } as Thread;
-  const request = { threadId: thread.id, id: "a", toolUseId: "tool", toolName: "Bash", input: { command: "echo hello" } } as ApprovalRequest;
-  const view = { threads: [thread, settled], approvals: [request], projects: [{ id: "p", name: "app" } as Project] };
-
-  expect(needsLimitedView(base)).toBe(true);
-  expect(needsLimitedView({ ...base, peerSharing: "off" })).toBe(false);
-  expect(needsLimitedView({ ...base, online: false })).toBe(false);
-  expect(needsLimitedView({ ...base, features: [] })).toBe(false);
-  expect(needsLimitedView({ ...base, directory: { projects: [], threads: [], approvals: [] } as never })).toBe(false);
-
-  // Each linked Mac gets a section, whatever it shares, and limited ones never borrow this Mac's rows in search.
-  const macs = machines([base, { ...base, trustId: "u", device: "c", online: false }]);
-  expect(macs.map(m => [m.name, !!m.remote, !!m.host])).toEqual([["This Mac", false, false], ["Studio · b", true, false], ["Studio · c", true, false]]);
-  expect(searchMacs(macs, "", [], [{ ...thread, id: "local" }], []).map(m => m.id)).toEqual([]);
-
-  expect(peerStatus(base, true)).toBe("Latest messages and approvals only. Update both Macs for full history.");
-  expect(peerStatus({ ...base, features: ["decisions/1", "threads/1"] }, true)).toContain("Enable thread sharing there");
-  expect(peerStatus(base, false)).toMatch(/^Threads unavailable/);
-  expect(peerStatus({ ...base, online: false, error: "Connection refused." }, false)).toBe("Offline · Connection refused.");
-  expect(peerStatus({ ...base, online: false, peerSharing: "off" }, false)).toContain("Check trust on both Macs");
-  expect(peerStatus({ ...base, peerSharing: "off" }, false)).toBe("Not sharing threads with this Mac.");
-  expect(peerStatus({ ...base, directory: { projects: [], threads: [], approvals: [] } as never }, false)).toBeUndefined();
-
-  const rows = renderToStaticMarkup(createElement(LimitedRows, { view, selected: "remote", open: () => {} }));
+  const asking = { ...thread, id: "asking", title: "Settled but asking", settledAt: 1 } as Thread;
+  const rowsView = { ...view, threads: [thread, settled, asking], approvals: [request, { ...request, id: "b", threadId: "asking" }] };
+  const rows = renderToStaticMarkup(createElement(LimitedRows, { view: rowsView, selected: "remote", open: () => {} }));
   expect(rows).toContain("Investigate sync");
+  expect(rows).toContain("Settled but asking");
   expect(rows).toContain("1 pending");
   expect(rows).toContain('aria-current="page"');
   expect(rows).not.toContain("Finished");
 
-  const page = (stale: boolean, state = base) =>
-    renderToStaticMarkup(createElement(LimitedThread, { state, limited: { view, stale }, thread }));
+  const page = (stale: boolean, state = base, remote = false) =>
+    renderToStaticMarkup(createElement(LimitedThread, { state, view, stale, remote, thread }));
   expect(page(false)).toContain("Investigate sync");
   expect(page(false)).toContain("Studio · b · app · awaiting-approval");
   expect(page(false)).toContain("Latest 20 messages");
+  expect(page(false)).toContain("Update both Macs for full history.");
+  expect(page(false, base, true)).toContain("Open the desktop app for full history.");
   expect(page(false)).toContain("echo hello");
   expect(page(false)).not.toMatch(/<fieldset disabled/);
   expect(page(true)).toMatch(/<fieldset disabled/);
+  expect(page(true)).toContain("Reconnecting…");
   expect(page(false, { ...base, peerSharing: "view" })).toMatch(/<fieldset disabled/);
 });
 
@@ -60,20 +80,34 @@ it("keeps desktop work assignments, their lead, worker and cancel controls", () 
     id: "job1", owner: "lead", project: "p", device: "b", title: "Fix tests", status: "running", reason: "Faster Mac",
     thread: "w", result: "Done", closed: false,
   };
-  const state = { ...base, peers: [base], jobs: [job, { ...job, id: "job2", title: "Closed one", closed: true }] } as DesktopState;
-  const html = renderToStaticMarkup(createElement(DesktopWork, {
-    state, threads: [{ id: "lead", title: "Lead thread" } as Thread], refresh() {}, openThread() {}, openPeer() {},
+  const jobs = [
+    job,
+    { ...job, id: "job2", title: "Closed one", closed: true },
+    { ...job, id: "job3", title: "Stopped one", status: "stopped" },
+    { ...job, id: "job4", title: "Stopping", pending: "stop" },
+    { ...job, id: "job5", title: "Blocked stop", pending: "stop", status: "blocked" },
+    { ...job, id: "job6", title: "Removed Mac", device: "gone" },
+  ];
+  const render = (peer: DesktopState) => renderToStaticMarkup(createElement(DesktopWork, {
+    state: { ...base, peers: [peer], jobs }, threads: [{ id: "lead", title: "Lead thread" } as Thread], refresh() {}, openThread() {}, openPeer() {},
   }));
-  for (const text of ["Desktop work", "Fix tests", "Studio", "Lead · Lead thread", "View worker", "Cancel work", "Result"])
-    expect(html).toContain(text);
+  const cards = (html: string) => Object.fromEntries(html.split('data-slot="card"').slice(1).map(c => [c.match(/<strong>([^<·]+)/)![1].trim(), c]));
+  const html = render(base);
+  for (const text of ["Desktop work", "Fix tests", "Studio", "Lead · Lead thread", "Result"]) expect(html).toContain(text);
   expect(html.indexOf("Fix tests")).toBeLessThan(html.indexOf("Closed one"));
-  expect(html.match(/Cancel work/g)).toHaveLength(1);
-  expect(renderToStaticMarkup(createElement(DesktopWork, { state: { ...state, jobs: [] }, threads: [], refresh() {}, openThread() {}, openPeer() {} }))).toBe("");
+  const card = cards(html);
+  expect(Object.keys(card)).toHaveLength(6);
+  for (const title of ["Fix tests", "Blocked stop"]) expect(card[title]).toContain("Cancel work");
+  for (const title of ["Closed one", "Stopped one", "Stopping", "Removed Mac"]) expect(card[title]).not.toContain("Cancel work");
+  expect(card["Fix tests"]).toContain("View worker");
+  expect(card["Removed Mac"]).not.toContain("View worker");
+  expect(card["Removed Mac"]).toContain("gone");
+  for (const peer of [{ ...base, online: false }, { ...base, peerSharing: "off" as const }])
+    expect(render(peer)).not.toContain("View worker");
+  expect(renderToStaticMarkup(createElement(DesktopWork, { state: { ...base, jobs: [] }, threads: [], refresh() {}, openThread() {}, openPeer() {} }))).toBe("");
 });
 
 it("disables paired approvals while offline or stale", () => {
-  const thread = { id: "remote", provider: "claude" } as Thread;
-  const request = { threadId: thread.id, id: "a", toolUseId: "tool", toolName: "Bash", input: { command: "echo hello" } } as ApprovalRequest;
   const pair = { view: { threads: [thread], approvals: [request], projects: [], work: [] } };
   const approvals = [
     request,

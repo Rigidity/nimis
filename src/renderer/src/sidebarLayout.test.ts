@@ -56,3 +56,34 @@ it("preserves the viewer's order when the owner wakes or restores a thread at th
     expect(restored.main[0].activeThreads.map(t => t.id)).toEqual(["two", "one"]);
   }
 });
+
+import { peerStatus } from "./sidebarLayout";
+const linked = {
+  device: "b", trustId: "t", id: "a", name: "Studio", online: true, features: ["decisions/1"], peerSharing: "legacy",
+  jobs: [], projects: [], lan: { enabled: false, discovery: false, addresses: [], discovered: [] },
+} as DesktopState;
+
+it("gives every linked Mac a section, and limited ones never borrow this Mac's rows in search", () => {
+  const macs = machines([linked, { ...linked, trustId: "u", device: "c", online: false }]);
+  expect(macs.map(m => [m.name, !!m.remote, !!m.host])).toEqual([["This Mac", false, false], ["Studio · b", true, false], ["Studio · c", true, false]]);
+  const local = [{ threadId: "one", title: true, hits: [], hitCount: 0, links: [] }];
+  expect(searchMacs(macs, "demo", projects, threads, local).map(m => m.id)).toEqual(["local"]);
+});
+
+it("explains why a linked Mac's threads are limited or missing", () => {
+  const threadsOn = ["decisions/1", "threads/1"];
+  expect(peerStatus(linked, false)).toBe("Latest messages and approvals only. Update both Macs for full history.");
+  expect(peerStatus({ ...linked, features: threadsOn }, false)).toContain("Enable thread sharing there");
+  expect(peerStatus(linked, true)).toBe("Latest messages and approvals only. Open the desktop app for full history.");
+  expect(peerStatus(linked, false, { view: {}, stale: true })).toMatch(/^Reconnecting… Latest messages/);
+  expect(peerStatus(linked, false, { stale: true })).toMatch(/^Threads unavailable. Check the connection/);
+  expect(peerStatus({ ...linked, features: [] }, false)).toBe("Threads unavailable. Update both Macs.");
+  expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn }, false)).toBe("Connecting…");
+  expect(peerStatus({ ...linked, online: false, error: "Connection refused." }, false)).toBe("Offline · Connection refused.");
+  expect(peerStatus({ ...linked, online: false, error: "Offline. Check LAN addresses." }, false)).toBe("Offline. Check LAN addresses.");
+  expect(peerStatus({ ...linked, online: false }, false)).toBe("Offline · Threads return after reconnecting.");
+  expect(peerStatus({ ...linked, online: false, peerSharing: "off" }, false)).toContain("Check trust on both Macs");
+  expect(peerStatus({ ...linked, peerSharing: "off" }, false)).toBe("Not sharing threads with this Mac.");
+  const directory = { projects: [], threads: [], approvals: [] } as never;
+  expect(peerStatus({ ...linked, directory }, false)).toBeUndefined();
+});
