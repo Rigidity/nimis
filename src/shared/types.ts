@@ -1248,7 +1248,7 @@ export interface PlanUsage {
 }
 
 /** How usage keeps up to date, by whether Nimis can read it between turns (PlanUsage.notRefreshed). */
-export const USAGE_REFRESH_NOTES = {
+export const USAGE_REFRESH_NOTES: Record<NonNullable<PlanUsage["notRefreshed"]> | "read", string> = {
   read: "Nimis checks every few minutes and as threads run.",
   unavailable: "This login doesn't share usage between turns, so it updates only as threads run.",
   failed: "Nimis couldn't check it between turns, so it updates as threads run until a check works.",

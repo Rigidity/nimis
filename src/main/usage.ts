@@ -91,8 +91,9 @@ const sameReset = (a: UsageWindow, b: UsageWindow) => a.resetsAt !== null && b.r
  *   and a model's weekly limit among them would stop and restart work each time.
  * - A window lower than known in the same period, or past its reset, is left out: usage doesn't
  *   normally fall within a period, so it's an old copy (Claude Code answers from one, up to an hour
- *   old, when it can't reach the usage endpoint) and must not lift a usage stop. Once what's known
- *   is older than any such copy, a lower reading is taken: usage really fell (a plan upgrade, say).
+ *   old, when it can't reach the usage endpoint) and must not lift a usage stop. Once the window's
+ *   last known reading is older than any such copy, a lower one is taken: usage really fell (a plan
+ *   upgrade, say).
  *   A copy no lower than what's known can't be told from a fresh reading.
  * - A window a session found reached stays so until it resets, as the read's whole points can be
  *   just under the limit.
@@ -102,7 +103,9 @@ export function claudeReadAgainst(previous: PlanUsage | null, report: PlanUsageR
     const before = previousWindow(previous, w.id);
     if (!before && !READ_WINDOWS.has(w.id)) return [];
     if (windowHasReset(w, now)) return [];
-    const recent = previous !== null && previous.at > now - CLAUDE_COPY_MAX_AGE_MS;
+    // Each window by itself: another window taken on every read mustn't keep this one's drop out for good.
+    const takenAt = before?.readings?.at(-1)?.at ?? previous?.at ?? -Infinity;
+    const recent = takenAt > now - CLAUDE_COPY_MAX_AGE_MS;
     if (recent && before && sameReset(before, w) && w.utilization < before.utilization) return [];
     return [before?.status === "rejected" && sameReset(before, w) ? { ...w, status: "rejected" } : w];
   });

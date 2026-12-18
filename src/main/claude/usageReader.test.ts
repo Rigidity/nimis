@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const sdk = vi.hoisted(() => ({ usage: vi.fn(), close: vi.fn(), options: undefined as unknown, prompt: undefined as unknown }));
@@ -62,7 +63,7 @@ describe("readClaudeUsage", () => {
     const report = await readClaudeUsage(new AbortController().signal);
     expect(report?.windows.map((w) => w.id)).toEqual(["seven_day", "seven_day_sonnet"]);
     expect(sdk.usage).toHaveBeenCalledWith({ skipBehaviors: true });
-    expect(sdk.options).toMatchObject({ tools: [], mcpServers: {}, strictMcpConfig: true, settings: { disableAllHooks: true }, persistSession: false, settingSources: ["user"] });
+    expect(sdk.options).toMatchObject({ tools: [], mcpServers: {}, strictMcpConfig: true, settings: { disableAllHooks: true }, persistSession: false, settingSources: ["user"], cwd: tmpdir() });
     expect(sdk.close).toHaveBeenCalled();
     // The input it was given ends without a message once the read is done.
     const next = await (sdk.prompt as AsyncIterator<unknown>).next();

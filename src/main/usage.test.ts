@@ -256,6 +256,16 @@ describe("claudeReadAgainst", () => {
     // In a new period usage can be lower.
     expect(claudeReadAgainst(known, { windows: [w("seven_day", 0.1, 99_000_000)], complete: false }, now).windows).toHaveLength(1);
     // Once what's known is older than any copy Claude Code keeps, a lower reading is real.
+    expect(claudeReadAgainst(known, read, 3_599_000).windows).toEqual([]);
     expect(claudeReadAgainst(known, read, 3_600_001).windows.map((x) => x.id)).toEqual(["seven_day"]);
+  });
+
+  it("times each window by its own last reading, so another window taken on every read doesn't hold a real drop out", () => {
+    const fresh = { ...w("five_hour", 0.2, null), readings: [{ at: 3_500_000, utilization: 0.2 }] };
+    const old = { ...w("seven_day", 0.95, 9_000_000), readings: [{ at: 0, utilization: 0.95 }] };
+    const known: PlanUsage = { windows: [fresh, old], at: 3_500_000 };
+    const read = { windows: [w("five_hour", 0.3, null), w("seven_day", 0.4, 9_000_000)], complete: false };
+    expect(claudeReadAgainst(known, read, 3_600_001).windows.map((x) => x.id)).toEqual(["five_hour", "seven_day"]);
+    expect(claudeReadAgainst(known, read, 3_599_000).windows.map((x) => x.id)).toEqual(["five_hour"]);
   });
 });

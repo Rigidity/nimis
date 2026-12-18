@@ -1520,8 +1520,10 @@ export class Backend {
         reportedAt: (provider) => this.usage[provider]?.at,
         apply: (provider, report) => {
           const taken = provider === "claude" ? claudeReadAgainst(this.usage.claude ?? null, report, this.now()) : report;
-          // Every window was an old copy: nothing new was read.
+          // Nothing in the read is newer than what's known.
           if (!taken.windows.length) return false;
+          // Cleared first, so the update it sends doesn't still say reads are failing.
+          delete this.usageNotRefreshed[provider];
           this.recordPlanUsage(provider, taken, true);
           return true;
         },
@@ -2421,7 +2423,7 @@ export class Backend {
       const enabled = this.getSettings().providers;
       for (const provider of PROVIDER_IDS.filter((p) => current.providers.includes(p) !== enabled.includes(p))) {
         if (enabled.includes(provider)) {
-          // Turned on: what went wrong before is forgotten, and it's read straight away.
+          // Turned on: what went wrong before is forgotten, and it's read now if its usage is stale.
           delete this.usageNotRefreshed[provider];
           this.usageRefresher.forget(provider);
           void this.usageRefresher.refresh();

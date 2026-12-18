@@ -263,5 +263,9 @@ describe("UsageRefresher", () => {
     t.refresher.forget("claude");
     await t.refresher.refresh();
     expect(t.read).toHaveBeenCalledTimes(2);
+    // Its earlier failures are gone too: after this one, the gap is two minutes, not four.
+    t.advance(2 * 60_000);
+    await t.refresher.refresh();
+    expect(t.read).toHaveBeenCalledTimes(3);
   });
 });

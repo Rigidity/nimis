@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { describeUsageStop, type PlanUsage, usageStopFor } from "@shared/types";
+import { describeUsageStop, type PlanUsage, USAGE_REFRESH_NOTES, usageStopFor } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
@@ -279,7 +279,7 @@ describe("reading usage between turns", () => {
     t.later(3 * 60_000);
     await t.backend.freshUsage();
     expect(t.reads).toHaveLength(2);
-    expect(t.backend.getUsage().claude).toMatchObject({ at: stoppedAt, windows: [{ utilization: 0.95 }] });
+    expect(t.backend.getUsage().claude).toMatchObject({ at: stoppedAt, windows: [{ utilization: 0.95 }], notRefreshed: "failed" });
     await expect(t.backend.createThread({ projectId: t.project.id, prompt: "new", workspace: "local" })).rejects.toThrow(STOPPED);
     t.later(3 * 60_000);
     await t.backend.freshUsage();
@@ -327,6 +327,8 @@ describe("reading usage between turns", () => {
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
     // The turn's own report still says reads between turns don't work.
     expect(t.events.filter((e) => e.type === "usage-updated").at(-1)).toMatchObject({ usage: { notRefreshed: "unavailable" } });
+    const unavailable = JSON.parse(String((await nimisMcp(t.backend, thread.id).call("get_usage", {})).content[0].text));
+    expect(unavailable.plans["Claude Code"].betweenTurns).toBe(USAGE_REFRESH_NOTES.unavailable);
     t.later(10 * 60_000);
     const usage = JSON.parse(String((await nimisMcp(t.backend, thread.id).call("get_usage", {})).content[0].text));
     expect(usage.plans["Claude Code"]).toMatchObject({ betweenTurns: expect.stringMatching(/couldn.t check it between turns/), ageMinutes: 10 });
@@ -350,9 +352,13 @@ describe("reading usage between turns", () => {
     await t.backend.updateSettings({ providers: ["codex"] });
     expect(t.backend.getUsage().claude?.notRefreshed).toBe("off");
     expect(t.events.filter((e) => e.type === "usage-updated" && e.provider === "claude").at(-1)).toMatchObject({ usage: { notRefreshed: "off" } });
+    const usage = JSON.parse(String((await nimisMcp(t.backend, (await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", model: "gpt-6-luna" })).id).call("get_usage", {})).content[0].text));
+    expect(usage.plans["Claude Code"].betweenTurns).toBe(USAGE_REFRESH_NOTES.off);
     // Back on: the failure is forgotten and it's read straight away, without the backoff.
+    const before = t.reads.length;
     await t.backend.updateSettings({ providers: ["claude"] });
-    await waitFor(() => t.backend.getUsage().claude?.windows[0].utilization === 0.5, "the read");
+    expect(t.reads.length).toBe(before + 1);
+    await waitFor(() => t.events.some((e) => e.type === "usage-updated" && e.provider === "claude" && e.usage.windows[0].utilization === 0.5), "the read");
     expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
   });
 

@@ -127,7 +127,7 @@ export class UsageRefresher {
         // A session that reported while this read was going is newer than it. (Codex reports carry
         // their own read time, which applyPlanUsage also checks; Claude's don't.)
         if ((this.hooks.reportedAt(provider) ?? -Infinity) <= startedAt && !this.hooks.apply(provider, report)) {
-          throw new Error(`${provider} answered with an older copy of its usage.`);
+          throw new Error("The read had nothing newer than the last report.");
         }
         state.failures = 0;
         this.hooks.outcome(provider, "read");
