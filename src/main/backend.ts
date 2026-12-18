@@ -86,7 +86,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { MAX_TIMER_MS, sameRepository, Scheduler } from "./schedules";
+import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./schedules";
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
@@ -2545,11 +2545,6 @@ export class Backend {
   private followUpProposal(self: string, primaryId: string, change: FollowUp): AssistantProposal {
     const { projectId, threadId, delivery, briefing, prompt, when } = change;
     const unavailable = "Assistant follow-up unavailable. Check the owner, project, destination and timing.";
-    const directory = (path: string) => {
-      const stat = statSync(path, { bigint: true });
-      if (!stat.isDirectory()) throw new Error(unavailable);
-      return [stat.dev, stat.ino];
-    };
     const resolve = () => {
       const { home, target: owner } = this.settingsTarget(self, primaryId);
       const project = projectId === NO_PROJECT ? generalTasks : this.store.getProject(projectId);
@@ -2590,10 +2585,10 @@ export class Backend {
       };
       // The same path can point to a different checkout while the review is open.
       return {
-        worktreeRoot, parent: existing && [existing, directory(existing)],
-        preview, accessRevision, setupScript, ownerFolder: directory(owner.cwd),
-        projectFolder: projectId !== NO_PROJECT && (role || briefing || allocating) ? directory(project.path) : undefined,
-        watchedFolder: target && !allocating ? directory(target.cwd) : undefined,
+        worktreeRoot, parent: existing && [existing, scheduleDirectory(existing)],
+        preview, accessRevision, setupScript, ownerFolder: scheduleDirectory(owner.cwd),
+        projectFolder: projectId !== NO_PROJECT && (role || briefing || allocating) ? scheduleDirectory(project.path) : undefined,
+        watchedFolder: target && !allocating ? scheduleDirectory(target.cwd) : undefined,
       };
     };
     let initial: ReturnType<typeof resolve>;

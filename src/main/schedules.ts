@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
 import { checkCommand, NO_PROJECT, needsAttention } from "@shared/types";
@@ -8,6 +9,15 @@ import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from 
 import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type Thread } from "@shared/types";
 import { rolePrompt, type PromptTemplate } from "@shared/templates";
 import type { Store } from "./db";
+
+/** Compare directory identity without exposing local paths through tool errors. */
+export function scheduleDirectory(path: string) {
+  try {
+    const stat = statSync(path, { bigint: true });
+    if (stat.isDirectory()) return [stat.dev, stat.ino];
+  } catch { /* A moved or inaccessible destination cannot receive work. */ }
+  throw new Error("Follow-up directory unavailable.");
+}
 
 // Legacy schedules also captured a managed grant revision. Ignore only a
 // canonical nonnegative revision, keeping the exact browser revision and profile.
@@ -270,7 +280,7 @@ export class Scheduler {
     }
     if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Create a new schedule.");
     if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Review the schedule.");
-    const accessRevision = this.host.assistantRevision(assistantId, primaryId);
+    let accessRevision = this.host.assistantRevision(assistantId, primaryId);
     const role = delivery === "worker" ? this.host.workerRoles(primaryId, input.projectId).find(r => r.id === route.roleId) : undefined;
     if (delivery === "worker" && !role) throw new Error("Worker role unavailable. Choose a role for this project.");
     const target = input.threadId === null ? null : this.idleTarget(input);
@@ -279,6 +289,12 @@ export class Scheduler {
     if (delegation) {
       const creator = this.owner(delegation.owner, input.projectId);
       this.host.checkParticipants(creator, owner, target);
+      // Keep the exact repository across edits, retries and worker setup. The
+      // same project ID and path can point at a replacement checkout.
+      if (input.projectId !== NO_PROJECT) {
+        const project = this.store.getProject(input.projectId)!; // verified by owner()
+        accessRevision += ":" + scheduleDirectory(project.path).join(":");
+      }
       if (target?.id === creator.id) throw new Error("Choose another thread to watch.");
       if (previous && (previous.projectId !== input.projectId || previous.route?.primaryId !== primaryId ||
           previous.route.assistantId !== assistantId)) throw new Error("Create a new follow-up to change assistant or project.");
@@ -296,7 +312,7 @@ export class Scheduler {
       }
       if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId ||
           previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || browserRevision(previous.route.accessRevision) !== accessRevision)) {
-        throw new Error("Assistant access changed. Create a new schedule to use the new access.");
+        throw new Error("Assistant access changed. Check the browser profile and project folder, then create a new schedule.");
       }
     }
     return { owner, target, role, route: { ...(role && { roleId: role.id }), assistantId, primaryId, delivery, condition, accessRevision, targetMode, provider: owner.provider } };

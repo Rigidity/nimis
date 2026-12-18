@@ -1,3 +1,4 @@
+import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
@@ -396,5 +397,27 @@ it("keeps a recurring role destination reserved while its worker starts", async 
   await running;
   expect(t.backend.listSchedules()).toMatchObject([{ id: s.id, lastError: null, lastThreadId: expect.any(String) }]);
   expect(t.store.getSchedule(s.id)!.nextRunAt).toBeGreaterThan(s.nextRunAt);
+  t.backend.shutdown();
+});
+
+it.each(["missing", "replaced", "during setup"])("keeps worker dispatch bound to the registered directory (%s)", async reason => {
+  const t = await followUpFixture();
+  const path = t.store.getProject(t.projectId)!.path;
+  const moved = path + "-moved";
+  renameSync(path, moved);
+  const denied = await t.tools.call("create_schedule", { requestId: "daily", input: t.input });
+  expect(denied.isError).toBe(true);
+  expect(JSON.stringify(denied)).not.toContain(path);
+  expect(t.backend.listSchedules()).toEqual([]);
+  renameSync(moved, path);
+  const s = await t.schedule();
+  const running = reason === "during setup" && t.due(s.nextRunAt);
+  renameSync(path, moved);
+  if (reason === "replaced") mkdirSync(path);
+  await (running || t.due(s.nextRunAt));
+  const paused = t.store.getSchedule(s.id)!;
+  expect(paused).toMatchObject({ paused: true, lastThreadId: null, nextRunAt: null, lastError: expect.any(String) });
+  expect(paused.lastError).not.toContain(path);
+  expect(t.backend.listThreads().every(item => item.id === t.primary.id || item.id === t.owner)).toBe(true);
   t.backend.shutdown();
 });
