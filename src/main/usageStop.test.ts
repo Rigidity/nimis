@@ -337,8 +337,12 @@ describe("reading usage between turns", () => {
     // Never stored: a restart starts without it.
     expect(t.store.getValue<{ notRefreshed?: string }>("planUsage")?.notRefreshed).toBeUndefined();
     t.later(20 * 60_000);
+    const recovering = t.events.length;
     expect((await t.backend.freshUsage()).claude).toMatchObject({ windows: expect.arrayContaining([expect.objectContaining({ id: "seven_day", utilization: 0.4 })]) });
     expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
+    // One update for the recovery, and it no longer says reads are failing.
+    const updates = t.events.slice(recovering).filter((e) => e.type === "usage-updated");
+    expect(updates).toHaveLength(1);
     expect(t.events.at(-1)).toMatchObject({ type: "usage-updated", provider: "claude", usage: { windows: expect.any(Array) } });
     expect((t.events.at(-1) as { usage: { notRefreshed?: string } }).usage.notRefreshed).toBeUndefined();
   });
@@ -356,8 +360,12 @@ describe("reading usage between turns", () => {
     expect(usage.plans["Claude Code"].betweenTurns).toBe(USAGE_REFRESH_NOTES.off);
     // Back on: the failure is forgotten and it's read straight away, without the backoff.
     const before = t.reads.length;
+    const sent = t.events.length;
     await t.backend.updateSettings({ providers: ["claude"] });
     expect(t.reads.length).toBe(before + 1);
+    // The update sent as it's turned on no longer says the last read failed.
+    const turnedOn = t.events.slice(sent).find((e) => e.type === "usage-updated" && e.provider === "claude");
+    expect(turnedOn && "usage" in turnedOn && turnedOn.usage.notRefreshed).toBeUndefined();
     await waitFor(() => t.events.some((e) => e.type === "usage-updated" && e.provider === "claude" && e.usage.windows[0].utilization === 0.5), "the read");
     expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
   });
@@ -372,5 +380,19 @@ describe("reading usage between turns", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(t.backend.getUsage().claude).toBeUndefined();
     expect(t.events.some((e) => e.type === "usage-updated")).toBe(false);
+  });
+
+  it("reads usage on its own once started, with no turn and no one asking", async () => {
+    const reads: string[] = [];
+    await makeProject({ backend: { usageReader: async (p) => (reads.push(p), null) } });
+    await waitFor(() => reads.includes("claude"), "a read");
+  });
+
+  it("says nothing about turned-off providers without a reader, which never reads anything", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    await t.backend.updateSettings({ providers: ["codex"] });
+    expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
   });
 });

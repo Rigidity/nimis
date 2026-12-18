@@ -231,7 +231,7 @@ describe("calibrate and estimateShares", () => {
 
 describe("claudeReadAgainst", () => {
   const w = (id: string, utilization: number, resetsAt: number | null, status = "allowed") => ({ id, utilization, resetsAt, status });
-  const usage = (windows: ReturnType<typeof w>[]): PlanUsage => ({ windows, at: 0 });
+  const usage = (windows: PlanUsage["windows"]): PlanUsage => ({ windows, at: 0 });
   const now = 1_000;
 
   it("adds only the 5-hour and weekly windows besides those sessions report", () => {
@@ -245,6 +245,9 @@ describe("claudeReadAgainst", () => {
     expect(claudeReadAgainst(reached, { windows: [w("seven_day", 1, 9_000_000)], complete: false }, now).windows[0].status).toBe("rejected");
     // A new period (another reset time) is allowed again.
     expect(claudeReadAgainst(reached, { windows: [w("seven_day", 0.01, 99_000_000)], complete: false }, now).windows[0].status).toBe("allowed");
+    // A real drop, taken once the known reading is over an hour old, isn't reached any more.
+    const old = usage([{ ...w("seven_day", 1, 9_000_000, "rejected"), readings: [{ at: 0, utilization: 1 }] }]);
+    expect(claudeReadAgainst(old, { windows: [w("seven_day", 0.4, 9_000_000)], complete: false }, 3_600_001).windows[0].status).toBe("allowed");
     // Without reset times there's no telling it's the same period.
     expect(claudeReadAgainst(usage([w("seven_day", 1, null, "rejected")]), { windows: [w("seven_day", 1, null)], complete: false }, now).windows[0].status).toBe("allowed");
   });
@@ -267,5 +270,8 @@ describe("claudeReadAgainst", () => {
     const read = { windows: [w("five_hour", 0.3, null), w("seven_day", 0.4, 9_000_000)], complete: false };
     expect(claudeReadAgainst(known, read, 3_600_001).windows.map((x) => x.id)).toEqual(["five_hour", "seven_day"]);
     expect(claudeReadAgainst(known, read, 3_599_000).windows.map((x) => x.id)).toEqual(["five_hour"]);
+    // The window's last reading counts, not its first.
+    const recent = { ...old, readings: [{ at: 0, utilization: 0.9 }, { at: 3_500_000, utilization: 0.95 }] };
+    expect(claudeReadAgainst({ windows: [fresh, recent], at: 3_500_000 }, read, 3_600_001).windows.map((x) => x.id)).toEqual(["five_hour"]);
   });
 });

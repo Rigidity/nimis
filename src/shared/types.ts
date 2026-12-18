@@ -1240,7 +1240,7 @@ export interface PlanUsage {
   /** When it was last reported or read. */
   at: number;
   /**
-   * Why Nimis can't read this usage between turns, while it can't: the login doesn't offer it
+   * Why Nimis isn't reading this usage between turns right now: the login doesn't offer it
    * ("unavailable"), the last read failed, or the provider is turned off. Set only on usage handed
    * out, never stored.
    */

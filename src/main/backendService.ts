@@ -106,7 +106,10 @@ export interface BackendService {
 /** Makes the backend; tests pass one driven by the fake agent. */
 export type MakeBackend = (store: Store, emit: (event: BackendEvent) => void, options: { elicit?: MainHost["elicit"]; localPrivateThreads: boolean; wake: MainHost["wake"]; browser: BrowserHost; imagesDir: string; dataDir: string; runDir: string; relauncher: Relauncher; desktopUpdates: Relauncher }) => Backend;
 
-const realBackend: MakeBackend = (store, emit, options) => new Backend(store, emit, undefined, undefined, undefined, { ...options, usageReader: readPlanUsage });
+/** What the real backend gets besides the service's options: plan usage read between turns. */
+export const REAL_BACKEND_OPTIONS = { usageReader: readPlanUsage };
+
+const realBackend: MakeBackend = (store, emit, options) => new Backend(store, emit, undefined, undefined, undefined, { ...options, ...REAL_BACKEND_OPTIONS });
 
 export function startBackend(config: BackendConfig, main: MainHost, makeBackend: MakeBackend = realBackend): BackendService {
   const databaseFile = join(config.userData, "nimis.db");

@@ -95,8 +95,8 @@ const sameReset = (a: UsageWindow, b: UsageWindow) => a.resetsAt !== null && b.r
  *   last known reading is older than any such copy, a lower one is taken: usage really fell (a plan
  *   upgrade, say).
  *   A copy no lower than what's known can't be told from a fresh reading.
- * - A window a session found reached stays so until it resets, as the read's whole points can be
- *   just under the limit.
+ * - A window a session found reached stays so until it resets or really falls, as the read's whole
+ *   points can be just under the limit.
  */
 export function claudeReadAgainst(previous: PlanUsage | null, report: PlanUsageReport, now: number): PlanUsageReport {
   const windows = report.windows.flatMap((w) => {
@@ -107,7 +107,8 @@ export function claudeReadAgainst(previous: PlanUsage | null, report: PlanUsageR
     const takenAt = before?.readings?.at(-1)?.at ?? previous?.at ?? -Infinity;
     const recent = takenAt > now - CLAUDE_COPY_MAX_AGE_MS;
     if (recent && before && sameReset(before, w) && w.utilization < before.utilization) return [];
-    return [before?.status === "rejected" && sameReset(before, w) ? { ...w, status: "rejected" } : w];
+    const reached = before?.status === "rejected" && sameReset(before, w) && w.utilization >= before.utilization;
+    return [reached ? { ...w, status: "rejected" } : w];
   });
   return { ...report, windows };
 }

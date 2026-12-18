@@ -1522,9 +1522,11 @@ export class Backend {
           const taken = provider === "claude" ? claudeReadAgainst(this.usage.claude ?? null, report, this.now()) : report;
           // Nothing in the read is newer than what's known.
           if (!taken.windows.length) return false;
-          // Cleared first, so the update it sends doesn't still say reads are failing.
+          // Cleared first, so the update it sends doesn't still say reads are failing. If it sends
+          // none (nothing changed), the note goes back for outcome() to clear and send.
+          const gap = this.usageNotRefreshed[provider];
           delete this.usageNotRefreshed[provider];
-          this.recordPlanUsage(provider, taken, true);
+          if (!this.recordPlanUsage(provider, taken, true) && gap) this.usageNotRefreshed[provider] = gap;
           return true;
         },
         now: () => this.now(),
@@ -2423,7 +2425,7 @@ export class Backend {
       const enabled = this.getSettings().providers;
       for (const provider of PROVIDER_IDS.filter((p) => current.providers.includes(p) !== enabled.includes(p))) {
         if (enabled.includes(provider)) {
-          // Turned on: what went wrong before is forgotten, and it's read now if its usage is stale.
+          // Turned on: what went wrong before is forgotten, and providers with stale usage are read now.
           delete this.usageNotRefreshed[provider];
           this.usageRefresher.forget(provider);
           void this.usageRefresher.refresh();

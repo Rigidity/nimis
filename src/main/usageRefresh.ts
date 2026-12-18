@@ -6,7 +6,7 @@ export type UsageReader = (provider: ProviderId, signal: AbortSignal) => Promise
 
 /** How often each provider's usage is read while nothing else has reported it. */
 export const USAGE_POLL_MS = 5 * 60_000;
-/** Usage older than this is read again when the window shows it or an agent asks for it. */
+/** Usage older than this is read again when the app shows it (getUsage) or an agent asks for it (get_usage). */
 export const USAGE_STALE_MS = 2 * 60_000;
 /** Reads of one provider on demand are at least this far apart; after failures the gap doubles with each one. */
 const MIN_GAP_MS = 60_000;
