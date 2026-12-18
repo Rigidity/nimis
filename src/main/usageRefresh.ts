@@ -8,7 +8,7 @@ export type UsageReader = (provider: ProviderId, signal: AbortSignal) => Promise
 export const USAGE_POLL_MS = 5 * 60_000;
 /** Usage older than this is read again when the app shows it (getUsage) or an agent asks for it (get_usage). */
 export const USAGE_STALE_MS = 2 * 60_000;
-/** Reads of one provider on demand are at least this far apart; after failures the gap doubles with each one. */
+/** Reads of one provider are at least this far apart; after failures the gap doubles with each one. */
 const MIN_GAP_MS = 60_000;
 /** The longest wait after failures, or for a login that has no plan usage to read. */
 const MAX_BACKOFF_MS = 60 * 60_000;
@@ -41,7 +41,7 @@ interface ProviderState {
 /**
  * Keeps each provider's plan usage fresh without waiting for a turn: reads it every USAGE_POLL_MS
  * (counted from the last report from anywhere, so running threads keep it fresh for free), and on
- * demand when it is older than USAGE_STALE_MS. Failures back off, doubling up to an hour, and keep
+ * demand when it is older than USAGE_STALE_MS. Failures are retried after 2 minutes, doubling up to an hour, and keep
  * the last good usage: a failed read changes nothing.
  */
 export class UsageRefresher {
@@ -75,7 +75,9 @@ export class UsageRefresher {
   tick(): void {
     for (const provider of this.hooks.providers()) {
       const state = this.state(provider);
-      const due = Math.max(state.attemptAt + this.backoff(state, this.pollMs), (this.hooks.reportedAt(provider) ?? -Infinity) + this.pollMs);
+      // After a failure (say, waking before the network is back) the next try comes after the backoff, not a whole poll.
+      const retry = state.failures ? this.backoff(state, MIN_GAP_MS) : this.pollMs;
+      const due = Math.max(state.attemptAt + retry, (this.hooks.reportedAt(provider) ?? -Infinity) + this.pollMs);
       if (this.hooks.now() >= due) void this.read(provider);
     }
   }

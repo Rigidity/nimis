@@ -89,21 +89,29 @@ describe("UsageRefresher", () => {
     refresher.tick();
     await t.settle();
     expect(failures).toEqual([["failed", new Error("offline")]]);
-    // After one failure the next periodic read waits twice as long.
-    t.advance(USAGE_POLL_MS);
+    // After one failure the next periodic read comes two minutes later, not a whole poll.
+    t.advance(2 * 60_000 - 1);
     refresher.tick();
     expect(t.read).toHaveBeenCalledTimes(1);
-    t.advance(USAGE_POLL_MS);
+    t.advance(1);
     refresher.tick();
     await t.settle();
     expect(t.read).toHaveBeenCalledTimes(2);
-    // On demand it waits too: two minutes after the second failure, not one.
-    t.advance(2 * 60_000);
-    await refresher.refresh();
+    // Then four minutes.
+    t.advance(4 * 60_000 - 1);
+    refresher.tick();
     expect(t.read).toHaveBeenCalledTimes(2);
-    t.advance(2 * 60_000);
+    t.advance(1);
+    refresher.tick();
+    await t.settle();
+    expect(t.read).toHaveBeenCalledTimes(3);
+    // On demand it waits the same: eight minutes after the third failure.
+    t.advance(4 * 60_000);
     await refresher.refresh();
     expect(t.read).toHaveBeenCalledTimes(3);
+    t.advance(4 * 60_000);
+    await refresher.refresh();
+    expect(t.read).toHaveBeenCalledTimes(4);
   });
 
   it("backs off for a login without plan usage too, up to an hour, saying it's unavailable", async () => {
@@ -111,10 +119,10 @@ describe("UsageRefresher", () => {
     t.refresher.tick();
     await t.settle();
     expect(t.outcomes).toEqual(["unavailable"]);
-    t.advance(USAGE_POLL_MS);
+    t.advance(2 * 60_000 - 1);
     t.refresher.tick();
     expect(t.read).toHaveBeenCalledTimes(1);
-    t.advance(USAGE_POLL_MS);
+    t.advance(1);
     t.refresher.tick();
     await t.settle();
     expect(t.read).toHaveBeenCalledTimes(2);

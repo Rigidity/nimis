@@ -1522,12 +1522,10 @@ export class Backend {
           const taken = provider === "claude" ? claudeReadAgainst(this.usage.claude ?? null, report, this.now()) : report;
           // Nothing in the read is newer than what's known.
           if (!taken.windows.length) return false;
-          // Cleared first, so the update it sends doesn't still say reads are failing. If it sends
-          // none (nothing changed), the note goes back for outcome() to clear and send.
-          const gap = this.usageNotRefreshed[provider];
+          // Cleared first, so the update it sends doesn't still say reads are failing. If nothing is
+          // recorded the read counts as failed, and outcome() sets the note again.
           delete this.usageNotRefreshed[provider];
-          if (!this.recordPlanUsage(provider, taken, true) && gap) this.usageNotRefreshed[provider] = gap;
-          return true;
+          return this.recordPlanUsage(provider, taken, true);
         },
         now: () => this.now(),
         outcome: (provider, outcome, error) => {
