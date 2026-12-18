@@ -14,7 +14,7 @@ export function configuredSigner(file = config) {
   try {
     value = readFileSync(file, "utf8").trim();
   } catch (cause) {
-    throw Error(`Cannot read ${file}. See Installing on macOS in README.md.`, { cause });
+    throw Error(`Cannot read ${file}. See docs/install-macos.md.`, { cause });
   }
   if (!/^[a-f0-9]{40}$/i.test(value)) throw Error(`Expected one certificate SHA-1 fingerprint in ${file}`);
   return value.toLowerCase();
