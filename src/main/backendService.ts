@@ -1,4 +1,3 @@
-import { DESKTOP_PRIVATE_THREADS } from "@shared/privateThreads";
 import { localEvent } from "@shared/privacy";
 // Everything nimis runs in its backend process (see backendProcess.ts): the database, the backend and
 // its handlers, remote access, relaunching, voice input and the logic of system notifications. The
@@ -104,7 +103,7 @@ export interface BackendService {
 }
 
 /** Makes the backend; tests pass one driven by the fake agent. */
-export type MakeBackend = (store: Store, emit: (event: BackendEvent) => void, options: { elicit?: MainHost["elicit"]; localPrivateThreads: boolean; wake: MainHost["wake"]; browser: BrowserHost; imagesDir: string; dataDir: string; runDir: string; relauncher: Relauncher; desktopUpdates: Relauncher }) => Backend;
+export type MakeBackend = (store: Store, emit: (event: BackendEvent) => void, options: { elicit?: MainHost["elicit"]; wake: MainHost["wake"]; browser: BrowserHost; imagesDir: string; dataDir: string; runDir: string; relauncher: Relauncher; desktopUpdates: Relauncher }) => Backend;
 
 /** What the real backend gets besides the service's options: plan usage read between turns. */
 export const REAL_BACKEND_OPTIONS = { usageReader: readPlanUsage };
@@ -115,6 +114,8 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   const databaseFile = join(config.userData, "nimis.db");
   const store = new Store(databaseFile);
   const windows = new Set<(event: BackendEvent) => void>();
+  /** Whether main's trace guard has private threads, so this Mac's window may get them (see showPrivate). */
+  let privateShown = false;
   let windowState: WindowState = { open: false, focused: false };
   const inBackground = () => !windowState.open || !windowState.focused;
   // Assigned below; events raised while the backend starts find it missing (and notifications off).
@@ -122,8 +123,10 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   let remote: RemoteAccess | undefined;
 
   function emit(event: BackendEvent): void {
-    if (localEvent(event, store)) return;
-    for (const send of windows) send(event);
+    // This Mac's windows show private threads, once the trace guard allows. Paired devices, notifications and the Dock don't.
+    const local = localEvent(event, store);
+    if (!local || privateShown) for (const send of windows) send(event);
+    if (local) return;
     remote?.broadcast(event);
     if (event.type === "thread-attention" || event.type === "paired-attention") requestAttention();
     notifier.handle(event);
@@ -184,9 +187,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     // Its UI comes from electron-vite's dev server, which goes when it quits.
     cannotRestart: config.rendererUrl ? "Nimis is running from `npm run dev`, so it can't start itself again as it is. Restart `npm run dev` instead, or relaunch into a branch." : undefined,
   });
-  const localPrivateThreads = DESKTOP_PRIVATE_THREADS && config.rendererUrl === null;
   backend = makeBackend(store, emit, {
-    localPrivateThreads,
     elicit: main.elicit, wake: main.wake, browser: main.browser, imagesDir: join(config.userData, "images"), dataDir: config.userData, runDir: config.runRoot, relauncher, desktopUpdates: relauncher,
   });
   const running = backend;
@@ -206,18 +207,37 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     onChange: (state) => emit({ type: "remote-access-updated", state }),
     voice: (text, signal, from) => running.askAssistant(text, { signal, from }),
     proposal: (id) => running.remoteProposal(id),
+    approvalThread: (id) => running.approvalThread(id),
   });
-  const protectTrace = localPrivateThreads || !!incognito;
+  // Private threads stay in this Mac's window, so a performance trace must never capture them. Any
+  // private thread, even one deleted since, keeps recording off until Nimis restarts (see
+  // privateTrace.ts). RPCs to main arrive in order, so this lands before any recording request.
+  // While a recording runs (or one this backend's predecessor started never finished), the window
+  // gets no private threads.
+  const allowPrivate = async () => {
+    await main.privateTrace("private");
+    if (privateShown) return;
+    privateShown = true;
+    // A window that loaded while they were withheld loads again, approvals and tasks included.
+    for (const send of windows) send({ type: "resync" });
+  };
+  const showPrivate = async () => {
+    if (!privateShown && store.hasLocalThreads()) await allowPrivate().catch(() => {});
+    return privateShown;
+  };
+  void showPrivate();
   const handlers = withNotifications(
     createHandlers(backend, {
       approveCalendar: main.approveCalendar,
       pickDirectory: () => main.pickDirectory(),
       openPath: (path) => main.openPath(path),
       mainPerf: () => main.perf(),
-      privateTrace: protectTrace ? async step => {
-        if (step === "private" && !localPrivateThreads) throw new Error("Private threads unavailable.");
+      privateTrace: async step => {
+        if (step === "private") return allowPrivate();
+        // A recording starts only when nothing is withheld, so its end has nothing to bring back.
         await main.privateTrace(step);
-      } : undefined,
+      },
+      showPrivate,
       traceBlocked: incognito?.active,
       recordTrace: (seconds) => main.recordTrace(seconds),
       launch,
@@ -230,10 +250,10 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     opener,
   );
   // A paired caller must not learn whether a local-only conversation is active.
-  const paired = protectTrace ? {
+  const paired = {
     ...handlers,
     recordPerfTrace: () => { throw new Error("Performance recording unavailable."); },
-  } : handlers;
+  };
   void remote.start(paired as CallTable);
 
   const access = remote;

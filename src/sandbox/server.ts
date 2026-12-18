@@ -106,6 +106,7 @@ const remote = new RemoteAccess({
   onChange: (state) => emit({ type: "remote-access-updated", state }),
   voice: (text, signal, from) => backend.askAssistant(text, { signal, from }),
   proposal: (id) => backend.remoteProposal(id),
+  approvalThread: (id) => backend.approvalThread(id),
 });
 const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));
@@ -120,14 +121,13 @@ const logNotification: typeof fetch = async (url, init) => {
   return new Response("{}", { status: 200 });
 };
 
-const localPrivateThreads = process.env.NIMIS_SANDBOX_PRIVATE_THREADS === "1";
 const backend = new Backend(
   store,
   emit,
   args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler({ headlines: true }) : undefined,
   github,
-  { browser, localPrivateThreads, desktopLoopback: args["desktop-loopback"], imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : { usageReader: readPlanUsage }) },
+  { browser, desktopLoopback: args["desktop-loopback"], imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : { usageReader: readPlanUsage }) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.
@@ -219,10 +219,6 @@ const server = createHttpServer(async (req, res) => {
 
   const match = url.pathname.match(/^\/api\/call\/(\w+)$/);
   if (match) {
-    if (match[1] === "privateThreads" && (req.headers.origin !== `http://127.0.0.1:${port}` ||
-        req.headers.host !== `127.0.0.1:${port}` || req.headers["content-type"] !== "application/json")) {
-      return sendJson(res, 403, { error: "Local access only." });
-    }
     const fn = calls[match[1]];
     if (req.method !== "POST" || !fn) return sendJson(res, 404, { error: `Unknown API call ${match[1]}` });
     return serveCall(req, res, fn);
@@ -241,10 +237,10 @@ vite = await createViteServer({
   plugins: [
     ...rendererConfig.plugins,
     {
-      name: "nimis-private-threads",
-      transformIndexHtml: (html: string) => localPrivateThreads
-        ? html.replace("<head>", `<head><meta name="private-threads-origin" content="${url}">`)
-        : html,
+      name: "nimis-local-origin",
+      // Only the sandbox's own page offers private threads. Paired devices get the same HTML from
+      // another origin, and the remote API refuses them anyway.
+      transformIndexHtml: (html: string) => html.replace("<head>", `<head><meta name="nimis-local-origin" content="${url}">`),
     },
     // The browser panel shows pages in an iframe here (the desktop app draws them natively), so the
     // sandbox's CSP lets frames load web pages. The app's own CSP is unchanged.

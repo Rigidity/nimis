@@ -517,7 +517,9 @@ describe("withNotifications", () => {
     expect(s.answered).toEqual([]);
 
     opener.open("t");
-    expect(handlers.listThreads()).toEqual(["threads"]);
+    // The open follows the list, even one that has to wait (see BackendService.showPrivate).
+    expect(await handlers.listThreads()).toEqual(["threads"]);
+    expect(sent).toEqual([]);
     await new Promise((r) => setImmediate(r));
     expect(sent).toEqual(["t"]);
   });

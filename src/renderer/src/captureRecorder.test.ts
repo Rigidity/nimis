@@ -68,11 +68,11 @@ it("unmounting the recorder while checking the host withholds audio", async () =
   expect(onText).not.toHaveBeenCalled();
 });
 
-it.each([true, false])("blocks the dictation shortcut during private entry (quick capture %s)", quick => {
+it.each([true, false])("blocks the dictation shortcut while an alert dialog is open (quick capture %s)", quick => {
   const add = vi.fn();
   const prepareSpeech = vi.fn();
   vi.stubGlobal("window", { nimis: { prepareSpeech }, addEventListener: add, removeEventListener: vi.fn() });
-  vi.stubGlobal("document", { querySelector: (selector: string) => selector.includes("[data-private-threads]") ? {} : null });
+  vi.stubGlobal("document", { querySelector: (selector: string) => selector.includes("[role=alertdialog]") ? {} : null });
   const capture = { onBusy: vi.fn(), transcribe: vi.fn() };
   VoiceInput({ enabled: true, onText: vi.fn(), capture: quick ? capture : undefined });
   const key = add.mock.calls.find(([name]) => name === "keydown")![1];

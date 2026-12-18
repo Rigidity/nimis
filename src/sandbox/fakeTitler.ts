@@ -1,4 +1,3 @@
-import { PRIVATE_ASSISTANT_PROMPT, PRIVATE_PROMPT } from "../main/privateThreads";
 import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
 import { HEADLINE_PROMPT, readHeadline, replyHeadline } from "@shared/headline";
 import { COMMIT_PR_PROMPT } from "../main/commitPr";
@@ -48,8 +47,6 @@ export class FakeTitler implements Titler {
   readonly headlineRequests: string[] = [];
 
   private async headline(system: string, prompt: string, signal: AbortSignal): Promise<TitleReply> {
-    if (system === PRIVATE_ASSISTANT_PROMPT) return { text: "Scripted reply to " + JSON.parse(prompt).messages.at(-1).text, costUsd: 0 };
-    if (system === PRIVATE_PROMPT) return { text: "Scripted reply to " + JSON.parse(prompt).at(-1).text, costUsd: 0 };
     if (system === SPOKEN_BRIEF_PROMPT) {
       await this.wait(signal);
       const reply = JSON.parse(prompt) as string;

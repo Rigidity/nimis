@@ -254,6 +254,18 @@ ipcMain.handle("nimis:view-local-link", (event, url: unknown) => {
   });
 });
 
+/** The backend an Incognito window talks to, while there is one. */
+const incognitoBackend = () => quitting || !backend ? null : { rpc: backend, ready: backendReady };
+
+// The new thread page's Incognito button: the same as the shortcut, from the main window only.
+ipcMain.handle("nimis:open-incognito", (event) => {
+  const win = mainWindow;
+  if (!incognito || !win || quitting || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) {
+    throw new Error("Incognito requires the built desktop app.");
+  }
+  incognito.request(win, incognitoBackend);
+});
+
 // Preview is available only to the desktop settings window. No remote or MCP route.
 ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || quitting || process.platform !== "darwin") {
@@ -291,7 +303,7 @@ function createWindow(): void {
   // A new window doesn't know the threads yet, and until the page has loaded its threads, a thread a
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
-  incognito?.listen(mainWindow, () => quitting || !backend ? null : { rpc: backend, ready: backendReady });
+  incognito?.listen(mainWindow, incognitoBackend);
   mainWindow.webContents.on("did-start-loading", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("render-process-gone", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));

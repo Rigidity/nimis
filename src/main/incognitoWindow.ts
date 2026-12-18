@@ -38,6 +38,19 @@ export function installIncognitoWindow(reserved = () => false) {
     return id === null || !owner?.dispatched ? null : owner.rpc.call("sendIncognito", id, text, images, assistantId).catch(() => null);
   });
 
+  /** The shortcut, or the Incognito button of the main window's new thread page. */
+  function request(win: BrowserWindow, backend: () => Connection | null) {
+    if (tracing || reserved()) {
+      void dialog.showMessageBox(win, {
+        message: "Incognito didn’t open",
+        detail: "Try again after performance recording ends. If recording failed, restart Nimis first.",
+      });
+      return;
+    }
+    const connection = backend();
+    if (connection) open(connection);
+  }
+
   function open(connection: Connection) {
     if (current) {
       if (current.isMinimized()) current.restore();
@@ -106,17 +119,10 @@ export function installIncognitoWindow(reserved = () => false) {
       win.webContents.on("before-input-event", (event, input) => {
         if (!incognitoShortcut(input, process.platform === "darwin")) return;
         event.preventDefault();
-        if (tracing || reserved()) {
-          void dialog.showMessageBox(win, {
-            message: "Incognito didn’t open",
-            detail: "Try again after performance recording ends. If recording failed, restart Nimis first.",
-          });
-          return;
-        }
-        const connection = backend();
-        if (connection) open(connection);
+        request(win, backend);
       });
     },
+    request,
     backendExited(rpc: Rpc) {
       if (owner?.rpc === rpc) current?.destroy();
     },

@@ -264,6 +264,8 @@ export class ClaudeRunner implements AgentRunner {
         model: thread.model ?? undefined,
         permissionMode: thread.permissionMode,
         effort: thread.effort,
+        // Claude Code's auto-memory is shared by every session in a folder, so a private thread doesn't write to it.
+        ...(thread.privacy === "private" && { settings: { autoMemoryEnabled: false } }),
         // Lets the user switch a live session into bypass mode later; it does not enable it.
         allowDangerouslySkipPermissions: true,
         // The assistant is told how it works, and a fork, whose conversation is full of its parent's paths, where it works now.

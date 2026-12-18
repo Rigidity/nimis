@@ -1,6 +1,5 @@
 // Imported before the desktop entry point only in the throwaway package.
 import { blocked } from "./offline.mjs";
-import { checkPrivate } from "./private.mjs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -101,9 +100,8 @@ async function run() {
   app.focus({ steal: true });
   host.focus();
   await until(() => host.isFocused(), "main window focus");
-  await checkPrivate(main, until, restart, field => checkDisclosure(host, "private-disclosure", field, [field]));
   // An ordinary close and an abrupt exit must both reset the selected profile.
-  const cases = restart ? [["codex", "plain"]] : [["claude", "private"], ["claude", "selected"], ["claude", "plain"], ["codex", "selected"]];
+  const cases = restart ? [["codex", "plain"]] : [["claude", "unlisted"], ["claude", "selected"], ["claude", "plain"], ["codex", "selected"]];
   for (const [provider, mode] of cases) {
     const settings = { providers: ["claude", "codex"], defaultModel: PROVIDERS[provider].defaultModel };
     await main("window.nimis.updateSettings(" + JSON.stringify(settings) + ")");
@@ -126,7 +124,7 @@ async function run() {
     assert(await evaluate('typeof window.nimis === "undefined" && typeof window.incognito.send === "function"'));
     assert.equal(await evaluate("localStorage.length"), 0);
     assert.equal(await evaluate('document.querySelectorAll("article").length'), 0);
-    if (mode === "private") {
+    if (mode === "unlisted") {
       const [width, height] = win.getMinimumSize();
       win.setSize(width, height);
       await wait(`innerWidth <= ${width} && innerHeight <= ${height}`);
@@ -139,8 +137,6 @@ async function run() {
     assert(disclosure.includes(provider === "claude" ? "Anthropic API key" : "OpenAI API key"));
     assert(disclosure.includes("Incognito"));
     assert(disclosure.includes("selected instructions"));
-    assert(!disclosure.includes("Hidden profile"));
-    assert(!await evaluate('document.querySelector("section").innerText.includes("Hidden profile")'));
     const options = await evaluate('Array.from(document.querySelectorAll("select option"), o => [o.value, o.text])');
     assert.deepEqual(options.map(([id]) => id).sort(), ["", "default-home", "selected-home"]);
     const labels = Object.fromEntries(options);
@@ -148,16 +144,15 @@ async function run() {
     assert.match(labels["default-home"], /^Assistant \d+ · Writer$/);
     assert.match(labels["selected-home"], /^Assistant \d+ · Editor$/);
     assert(await evaluate('document.querySelector("select").value === "" && !document.querySelector("select").disabled'));
-    if (mode === "private") {
+    if (mode === "unlisted") {
       // Attempt an unlisted home through the actual bridge before any successful send.
-      const { projectId } = JSON.parse(readFileSync(join(state, "private.json"), "utf8"));
-      assert.equal(await evaluate('window.incognito.send("forbidden", [], ' + JSON.stringify(projectId) + ')'), null);
+      assert.equal(await evaluate('window.incognito.send("forbidden", [], "not-a-home")'), null);
       assert(!existsSync(join(state, "provider-started")));
       assert.equal(sessions().length, 0);
       const closed = once(win, "closed");
       win.close();
       await closed;
-      console.log("Private home refused before provider startup");
+      console.log("Unlisted home refused before provider startup");
       continue;
     }
     if (mode === "selected") {
@@ -194,7 +189,7 @@ async function run() {
     const dir = join(profile, sessions()[0]);
     assert.equal(readFileSync(join(dir, "prompt"), "utf8"), marker + "2");
     assert(existsSync(join(dir, "attachment.png")));
-    console.log(provider, mode, "verified default opt-out, private exclusion, exact instructions and two turns");
+    console.log(provider, mode, "verified default opt-out, exact instructions and two turns");
     if (!restart && provider === "codex") {
       writeFileSync(join(state, "interrupt"), sessions()[0]);
       process.kill(process.pid, "SIGKILL");

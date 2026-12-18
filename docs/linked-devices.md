@@ -2,7 +2,7 @@
 
 Link several Macs you own so each can see and continue the others' threads.
 
-**Only link Macs you own.** All linked Macs have full mutual access, including private assistant conversations, tools, files shown in diffs, approvals, paid work, setup scripts, app updates and membership changes. There is no primary Mac. **Existing valid pairs automatically gain full mutual access when both update**, even if thread access was previously off or view only. Revoke an unwanted pairing before updating. While one Mac is older, the previous pairing and restrictions still apply. Unpaired installations stay separate.
+**Only link Macs you own.** All linked Macs have full mutual access, including assistant conversations, tools, files shown in diffs, approvals, paid work, setup scripts, app updates and membership changes. Private threads stay on their own Mac. There is no primary Mac. **Existing valid pairs automatically gain full mutual access when both update**, even if thread access was previously off or view only. Revoke an unwanted pairing before updating. While one Mac is older, the previous pairing and restrictions still apply. Unpaired installations stay separate.
 
 1. Open **Settings → Remote access → Linked devices**. On a trusted network enable encrypted LAN on each Mac and select a private IPv4 address. Allow Local Network access if macOS asks. Enable Bonjour to find changed addresses. It advertises a device ID and port 4781. Discovery alone grants no access.
 2. For Tailscale alone or as fallback, enable Remote access behind Tailscale Serve on both Macs and enter their HTTPS origins on the inviter. Leave both blank for LAN only. Each pair needs a mutually reachable route.

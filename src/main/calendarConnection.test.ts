@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { afterEach, expect, it, vi } from "vitest";
-import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { createHandlers } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import type { ApproveCalendar } from "./assistantIntegrations";
@@ -104,7 +104,7 @@ it("cancels a profile switch before sending a token or accepting an in-flight re
 
 it("denies private storage homes without consulting a calendar server or changing ordinary settings", async () => {
   const t = await setup();
-  const hidden = t.store.createPrivateAssistant("Private", "claude", "claude-haiku-5-5");
+  const hidden = legacyPrivateAssistant(t.store, "Private");
   const before = t.get();
   const home = hidden.projectId;
   expect(() => t.service.settingsAccess(home, hidden.id)).toThrow();

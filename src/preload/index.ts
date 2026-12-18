@@ -69,7 +69,6 @@ const api: NimisApi = {
   removeProject: call("removeProject"),
   toggleProjectCollapsed: call("toggleProjectCollapsed"),
   reorderProjects: call("reorderProjects"),
-  privateThreads: call("privateThreads"),
   listThreads: call("listThreads"),
   reorderThreads: call("reorderThreads"),
   createThread: call("createThread"),
@@ -233,6 +232,9 @@ contextBridge.exposeInMainWorld("onQuickCapture", (open: () => void) => {
   }
   return () => { openCapture = undefined; };
 });
+
+// Desktop window only, like the shortcut it stands for. No remote bridge.
+contextBridge.exposeInMainWorld("openIncognito", () => ipcRenderer.invoke("nimis:open-incognito"));
 
 // Mac desktop only. These actions have no remote bridge.
 if (process.platform === "darwin") {

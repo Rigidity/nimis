@@ -1007,14 +1007,18 @@ export class Desktops {
     requireThat(a.op === "human" && a.device === this.data.id);
     const [id, value, reason] = a.args;
     switch (a.method) {
-      case "getEvents":
+      case "getEvents": {
+        // A linked Mac never reads a private thread.
+        const threadId = z.string().parse(id);
+        requireThat(!b.isLocalOnly(threadId), "Thread unavailable.");
         return {
           events: this.store.listMessageEvents(
-            z.string().parse(id),
+            threadId,
             value == null ? 20 : 1,
             value == null ? undefined : z.number().int().positive().parse(value) + 1,
           ),
         };
+      }
       case "respondDecision":
         b.respondDecision(id as Parameters<Backend["respondDecision"]>[0]);
         break;

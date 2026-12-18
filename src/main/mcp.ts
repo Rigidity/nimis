@@ -372,7 +372,7 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Replace watched events. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private assistant or circular watches.",
+      "Replace watched events. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.",
     shape: {
       threadId: threadIdArg,
       events: watchEvents.min(1).describe(`Replacement events: ${watchKinds}.`),

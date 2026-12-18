@@ -4,7 +4,7 @@ import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { makeClone, makeBackend, tempDir, waitFor } from "../test/helpers";
+import { legacyPrivateAssistant, legacyPrivateChat, makeClone, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { liveClaudeEvents } from "./claude/events";
 import { CodexEvents } from "./codex/events";
@@ -13,7 +13,7 @@ import { HANDOFF_NOTES, handoffInNote, handoffOutNote } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
 import { compactionSeed, continueConversation, handoffSeed, toolHistory, HISTORY_MESSAGES, HISTORY_RULE, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, omittedAssignments, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
-import type { StoredEvent } from "@shared/types";
+import { NO_PROJECT, type StoredEvent } from "@shared/types";
 import { buildItems } from "../renderer/src/timelineItems";
 import type { Titler } from "./titler";
 import type { BackendOptions } from "./backend";
@@ -605,40 +605,28 @@ describe("automatic assistant handoff", () => {
 
   it("keeps private histories and memory out of ordinary handoffs, other assistants and spoken summaries", async () => {
     const marker = randomUUID();
-    const model = "claude-haiku-5-5";
-    const options = { localPrivateThreads: true };
-    const t = await setup(tempDir(), options);
-    await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, modelHeadlines: false, autoTitle: false });
-    const local = t.backend.privateThreads.bind(t.backend);
-    const hidden = (await local({ action: "createAssistant", model, name: marker + " name" })).current!;
-    const { assistantId, version } = hidden.assistant!;
-    const saved = await local({ action: "saveMemory", id: hidden.id, assistantId, version, text: marker + " note" });
-    t.complete.mockResolvedValue({ text: marker + " reply", costUsd: 0 });
-    const send = { action: "send", model, messageCount: 0, text: marker + " question" } as const;
-    await local({ ...send, id: hidden.id, assistantId, version: saved.current!.assistant!.version });
-    const chat = (await local({ ...send, id: null })).current!;
-    expect(t.complete.mock.calls[0][1]).toContain(marker + " note");
-    expect(t.inputs).toEqual([]);
-
-    // Private text sends are sessionless. Simulate a stored private handoff
-    // alongside the real automatic rotation of the ordinary assistant.
-    t.store.updateThread(hidden.id, { sessionId: "private-session" });
-    expect(t.store.rotateAssistant(hidden.id, "private-session", 2, marker + " seed")).toBe(true);
+    const t = await setup(tempDir());
+    await t.backend.updateSettings({ providers: ["claude"], defaultModel: "claude-haiku-5-5", modelHeadlines: false, autoTitle: false });
+    // What the former private window left; the next start folds them into private threads.
+    const hidden = legacyPrivateAssistant(t.store, marker + " name", undefined, marker + " note");
+    const assistantId = hidden.projectId;
+    t.store.appendEvent(hidden.id, { kind: "user", text: marker + " question", fromUser: true });
+    t.store.appendEvent(hidden.id, { kind: "reply", blocks: [{ type: "text", text: marker + " reply" }] });
+    const chat = legacyPrivateChat(t.store, marker + " chat", [[marker + " question", marker + " reply"]]);
     t.backend.sendUserMessage(t.id, "ordinary history");
     await waitFor(() => !!t.store.continuity(t.id)?.pending, "ordinary handoff");
     const seed = t.store.continuity(t.id)!.summary;
     expect(seed).toContain("ordinary history");
-    expect(t.complete).toHaveBeenCalledTimes(2);
+    expect(t.complete).not.toHaveBeenCalled();
     await t.backend.shutdown();
 
-    const u = await setup(t.dir, options);
+    const u = await setup(t.dir);
     u.metric.tokens = 10;
     expect(u.id).toBe(t.id);
-    expect(u.store.continuity(hidden.id)?.summary).toBe(marker + " seed");
-    const opened = await u.backend.privateThreads({ action: "open", id: hidden.id, assistantId });
-    expect(opened.current?.assistant?.text).toBe(marker + " note");
-    expect(opened.current?.messages.at(-1)?.text).toBe(marker + " reply");
-    for (const id of [hidden.id, chat.id]) expect(() => u.backend.watchThread(u.id, id, ["finished"])).toThrow("Unknown thread");
+    expect(u.store.getThread(hidden.id)).toMatchObject({ privacy: "private", assistant: false, projectId: NO_PROJECT });
+    expect(u.store.continuity(hidden.id)).toMatchObject({ pending: true, summary: expect.stringContaining(marker + " note") });
+    expect(u.store.listEvents(hidden.id).at(-1)?.event).toMatchObject({ kind: "reply" });
+    for (const id of [hidden.id, chat.id]) expect(() => u.backend.watchThread(u.id, id, ["finished"])).toThrow(/Unknown thread|unavailable/);
 
     u.send("continue");
     await u.done(2);

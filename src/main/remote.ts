@@ -1,4 +1,4 @@
-import { localEvent } from "@shared/privacy";
+import { isOrdinary, localEvent } from "@shared/privacy";
 // Remote access: serves the nimis UI and `window.nimis` over HTTP to paired devices, such as a phone,
 // so threads can be followed and approvals answered away from the Mac. Off until the user turns it on.
 //
@@ -76,6 +76,17 @@ const MAX_DEVICE_NAME = 60;
 type ApiCall = Exclude<keyof NimisApi, "onEvent">;
 export type CallTable = Record<string, (...args: unknown[]) => unknown>;
 
+/** Drops private threads from the window's own lists before they reach a paired device. */
+function sharedResult(name: string, result: unknown, hidden: (id: unknown) => boolean): unknown {
+  if (name === "listThreads" && Array.isArray(result)) return result.filter((t: { id?: unknown }) => !hidden(t?.id));
+  if (name === "pendingApprovals" && Array.isArray(result)) return result.filter((a: { threadId?: unknown }) => !hidden(a?.threadId));
+  if ((name === "titlingThreads" || name === "compactingThreads") && Array.isArray(result)) return result.filter((id) => !hidden(id));
+  if ((name === "liveTasks" || name === "changeTotals") && result && typeof result === "object") {
+    return Object.fromEntries(Object.entries(result).filter(([id]) => !hidden(id)));
+  }
+  return result;
+}
+
 /**
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
  * decided. Paired devices can manage remote access and relaunch Nimis, and review, edit, apply or
@@ -117,7 +128,6 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   assistantFolder: true,
   testNotification: true,
   startNewSession: "id",
-  privateThreads: false,
   listThreads: "id",
   reorderThreads: "reorder",
   createThread: true,
@@ -271,6 +281,7 @@ export interface RemoteStore {
   isLocalOnly(id: string): boolean;
   isPrivateHome(id: string): boolean;
   getQueued(id: string): { threadId: string } | undefined;
+  assertRemovable(id: string): void;
   getValue<T>(key: string): T | null;
   setSetting(key: string, value: unknown): void;
 }
@@ -293,6 +304,8 @@ export interface RemoteAccessOptions {
    * profile (see Backend.remoteProposal).
    */
   proposal: (id: string) => { threadId: string; browserProfile: boolean } | undefined;
+  /** The thread an approval waits in, private ones included, whatever the window may show now. */
+  approvalThread(id: string): string | undefined;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
   tailnetAddresses?: () => string[];
   /** How often to look again for a missing Tailscale address (tests shorten it). */
@@ -760,7 +773,7 @@ export class RemoteAccess {
         }
         return result;
       }, MAX_CALL_BODY);
-      return serveCall(req, res, (...args) => {
+      return serveCall(req, res, async (...args) => {
         const store = this.options.store;
         const name = call[1];
         // Direct thread and project calls take the id first. Queue mutations
@@ -781,7 +794,20 @@ export class RemoteAccess {
           // Switching browser profiles can expose saved logins. Cancelling it from here is fine.
           if (proposal.browserProfile && name !== "cancelAssistantSettings") throw new Error("Review browser profile changes in Nimis on the Mac. You can cancel this proposal here.");
         }
-        return fn(...args);
+        // The handlers serve this Mac's window, private threads included. Only it starts one.
+        if (name === "createThread" && (typeof first !== "object" || first === null || !isOrdinary(first))) throw new Error("Unavailable.");
+        // The window is told why. A paired device isn't told that a project holds private threads.
+        if (name === "removeProject" && typeof first === "string") {
+          try {
+            store.assertRemovable(first);
+          } catch {
+            throw new Error("Project cannot be removed.");
+          }
+        }
+        if (name === "resolveApproval" || name === "answerQuestion") {
+          if (typeof first !== "string" || hidden(this.options.approvalThread(first))) throw new Error("Unavailable.");
+        }
+        return sharedResult(name, await fn(...args), hidden);
       }, MAX_CALL_BODY);
     }
     if (path.startsWith("/api/")) return sendJson(res, 404, { error: "Not found." });

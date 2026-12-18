@@ -209,6 +209,10 @@ for (const role of ["assistant", "ordinary"])
     });
     expect(preview.events!.length).toBeLessThanOrEqual(20);
     expect(preview.events!.some((e) => e.event.kind === "user")).toBe(true);
+    // Not a private thread on that Mac, even by its id.
+    const hidden = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secretWord931", privacy: "private", fromUser: true });
+    await expect(x.ui({ op: "human", trustId: x.state().trustId!, device: y.state().id, method: "getEvents", args: [hidden.id, null] }))
+      .rejects.toThrow(/Thread unavailable/);
     expect(worker.permissionMode).toBe("default");
     expect(b.backend.getEvents(worker.id).find((e) => e.event.kind === "user")!.event).not.toHaveProperty("fromUser");
     expect(() => y.inspect(worker.id)).toThrow(/forwarded/);

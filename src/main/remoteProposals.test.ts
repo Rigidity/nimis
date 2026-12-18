@@ -36,7 +36,7 @@ async function fixture() {
     pickDirectory: async () => null, openPath: async () => {}, launch: async () => {}, speech: new FakeSpeech(() => {}),
   });
   const remote = new RemoteAccess({
-    store, serveApp: (_req, res) => res.end(), onChange: () => {}, proposal: id => backend.remoteProposal(id),
+    store, serveApp: (_req, res) => res.end(), onChange: () => {}, proposal: id => backend.remoteProposal(id), approvalThread: id => backend.approvalThread(id),
   });
   running.push(remote);
   await remote.start(handlers as unknown as CallTable);

@@ -318,8 +318,9 @@ export function withNotifications(handlers: Handlers, notifier: Notifier, opener
       // mark its thread seen, via the separately authorized desktop request.
       if (!threadId.startsWith("paired/")) return markThreadSeen(threadId);
     },
-    listThreads: (...args) => {
-      const threads = listThreads(...args);
+    listThreads: async (...args) => {
+      // The window's list can wait on main (see BackendService.showPrivate). A pending open follows it.
+      const threads = await listThreads(...args);
       opener.threadsRequested();
       return threads;
     },

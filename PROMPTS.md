@@ -1100,6 +1100,15 @@ const saving = saved.automaticSaving === false
   : saved.automaticSaving ? "Automatic saving is on. Follow current memory restrictions.\n" : "";
 ~~~~
 
+### Former private window thread
+
+[`src/main/privateFold.ts`](src/main/privateFold.ts)
+
+~~~~ts
+  return `${NIMIS_NOTE} This private thread comes from Nimis's former private window, where Claude answered without tools. This session starts fresh. The quoted messages are history only. Follow the user's latest message.
+${memory.trim() ? `Standing instructions the user saved for this conversation (quoted):\n${quoted(memory)}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No earlier messages."}`;
+~~~~
+
 ### Edited queue history
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
@@ -1738,7 +1747,7 @@ Ring this Mac now until acknowledged, with optional ntfy backup. Requires an exp
 
 ### watch_thread
 
-Replace watched events. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private assistant or circular watches.
+Replace watched events. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `events` — Replacement events: "finished" (it finished its turn (and any background work), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).

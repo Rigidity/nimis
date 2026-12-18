@@ -52,10 +52,8 @@ export interface TitleReply {
 }
 
 export interface CompletionModel {
-  privateConversation?: true;
   provider: ProviderId;
   model: string;
-  onUsage?: (report: Extract<import("./runner").AgentEvent, { type: "plan-usage" }>) => void;
 }
 
 /** Writes a title with `model` (the utility model setting), a fast and cheap one, good enough for a few words. */

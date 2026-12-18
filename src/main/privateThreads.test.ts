@@ -1,287 +1,229 @@
-import { expect, it, vi } from "vitest";
-import { makeBackend, tempDir, waitFor } from "../test/helpers";
+import type { Titler } from "./titler";
+import { existsSync, rmSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { localEvent } from "@shared/privacy";
+import { githubLink } from "@shared/links";
+import { NO_PROJECT, type Thread } from "@shared/types";
+import { makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 import { PairedThreads } from "./pairedThreads";
-import { NO_PROJECT } from "@shared/types";
 
-const marker = "sentinelQuartz8748";
-const model = "claude-haiku-5-5";
-const backend = { localPrivateThreads: true };
-const send = (text: string, id: string | null = null) => ({ action: "send", id, text, model, messageCount: id ? 2 : 0 } as const);
-const complete = vi.fn(async (_system: string, _prompt: string) => ({ text: "private answer", costUsd: 0 }));
-const titler = { generate: vi.fn(), complete };
-
-it("keeps the opt-in local and refuses another provider, ordinary IDs and ambiguous destinations", async () => {
-  const off = await makeBackend(tempDir(), { titler });
-  expect(() => off.backend.privateThreads(send(marker))).toThrow(/unavailable/);
-  await off.backend.shutdown();
-  const t = await makeBackend(tempDir(), { titler, backend });
-  await t.backend.updateSettings({ providers: ["claude", "codex"], defaultModel: "gpt-6-luna", autoTitle: false });
-  expect((await t.backend.privateThreads({ action: "list" })).model).toBeNull();
-  await expect(t.backend.privateThreads(send(marker))).rejects.toThrow(/unavailable/);
-  await t.backend.updateSettings({ defaultModel: model });
-  const ordinary = await t.backend.createThread({ projectId: NO_PROJECT, workspace: "local", prompt: "ordinary" });
-  complete.mockClear();
-  for (const id of [ordinary.id, "", "stale"]) {
-    await expect(t.backend.privateThreads(send(marker, id))).rejects.toThrow();
-    await expect(t.backend.privateThreads({ action: "delete", id, messageCount: 4 })).rejects.toThrow();
-    await expect(t.backend.privateThreads({ action: "open", id })).rejects.toThrow();
-  }
-  expect(complete).not.toHaveBeenCalled();
-  expect(t.store.getThread(ordinary.id)).toBeDefined();
-  await t.backend.shutdown();
-});
-
-it("reopens only local history after restart and never publishes it to ordinary runners, MCP or paired desktops", async () => {
-  const dir = tempDir();
-  const t = await makeBackend(dir, { titler, backend });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, autoTitle: false });
-  const first = await t.backend.privateThreads(send(marker));
-  const id = first.current!.id;
-  expect(t.store.getLocalThread(id)?.privacy).toBe("private");
-  expect(t.backend.getEvents(id)).toEqual([]);
-  expect(t.backend.searchThreads(marker)).toEqual([]);
-  expect(JSON.stringify(t.events)).not.toContain(marker);
-  expect(t.runnersCreated()).toBe(0);
-  await t.backend.shutdown();
-  const u = await makeBackend(dir, { titler, backend });
-  const opened = await u.backend.privateThreads({ action: "open", id });
-  expect(opened.current).toEqual(first.current);
-  await u.backend.privateThreads(send("continue", id));
-  expect(complete.mock.calls.at(-1)![1]).toContain(marker);
-  await u.backend.privateThreads(send("different"));
-  expect(complete.mock.calls.at(-1)![1]).not.toContain(marker);
-  const ordinary = await u.backend.createThread({ projectId: NO_PROJECT, workspace: "local", prompt: "ordinary" });
-  const tools = nimisMcp(u.backend, ordinary.id);
-  expect((await tools.call("get_thread", { threadId: id })).isError).toBe(true);
-  const desktop = new PairedThreads(u.backend, u.store, true);
-  expect(await desktop.handle({ kind: "read", id, after: 0 }, () => {})).toEqual({ missingThread: true });
-  expect(JSON.stringify([u.events, u.backend.listThreads(), u.runnerThreads, desktop.directory(),
-    await tools.call("list_threads", {})])).not.toContain(marker);
-  await u.backend.privateThreads({ action: "delete", id, messageCount: 4 });
-  expect(u.store.getLocalThread(id)).toBeUndefined();
-  expect(u.store.listEvents(id)).toEqual([]);
-  await u.backend.shutdown();
-});
-
-it("blocks overlapping turns and keeps provider errors and failed messages out of history", async () => {
-  const t = await makeBackend(tempDir(), { backend, titler });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
-  let reject!: (error: Error) => void;
-  complete.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
-  const result = t.backend.privateThreads(send(marker));
-  await expect(t.backend.privateThreads(send("another"))).rejects.toThrow(/Wait/);
-  const reopening = t.backend.privateThreads({ action: "list" });
-  reject(new Error(marker));
-  await expect(result).rejects.toThrow(/^Private reply unavailable/);
-  expect(await reopening).toMatchObject({ threads: [], lastSendFailed: true });
-  expect(JSON.stringify(await reopening)).not.toContain(marker);
-  expect(t.store.privateChats()).toEqual([]);
-  await t.backend.shutdown();
-});
-
-it("stops in-flight private replies at the weekly threshold and refuses new sends until lifted", async () => {
-  let finish!: () => void;
-  let signal!: AbortSignal;
-  const t = await makeBackend(tempDir(), { backend, titler: {
-    generate: vi.fn(),
-    complete: async (_, __, abort, options) => {
-      signal = abort;
-      await new Promise<void>(resolve => { finish = resolve; });
-      options.onUsage!({ type: "plan-usage", complete: true,
-        windows: [{ id: "seven_day", utilization: 0.6, status: "allowed", resetsAt: Date.now() + 60000 }] });
-      return { text: marker, costUsd: null };
-    },
-  } });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, usageStopPercent: 50 });
-  const reply = t.backend.privateThreads(send(marker));
-  finish();
-  await expect(reply).rejects.toThrow(/weekly limit/);
-  expect(signal.aborted).toBe(true);
-  expect(t.store.privateChats()).toHaveLength(0);
-  await expect(t.backend.privateThreads(send(marker))).rejects.toThrow(/weekly limit/);
-  await t.backend.updateSettings({ usageStopPercent: 90 });
-  const next = t.backend.privateThreads(send("again"));
-  finish();
-  expect((await next).current?.messages).toHaveLength(2);
-  await t.backend.shutdown();
-});
-
-it("waits for a pending answer when reopening the list or thread after dismissal", async () => {
-  const t = await makeBackend(tempDir(), { backend, titler });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
-  let finish!: () => void;
-  const delay = () => complete.mockImplementationOnce(() => new Promise(resolve => {
-    finish = () => resolve({ text: "delayed", costUsd: 0 });
-  }));
-  delay();
-  const first = t.backend.privateThreads(send(marker));
-  const list = t.backend.privateThreads({ action: "list" });
-  finish();
-  const id = (await first).current!.id;
-  expect((await list).threads.map(thread => thread.id)).toEqual([id]);
-  delay();
-  const next = t.backend.privateThreads(send("follow-up", id));
-  const reopened = t.backend.privateThreads({ action: "open", id });
-  finish();
-  expect((await reopened).current).toEqual((await next).current);
-  await t.backend.shutdown();
-});
-
-it("keeps local integration approval and private history scoped to different identities", async () => {
-  const t = await makeBackend(tempDir(), { backend, titler });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
-  const primary = await t.backend.createAssistant({});
-  const home = primary.projectId;
-  const id = (await t.backend.privateThreads(send(marker))).current!.id;
-  const service = t.backend.integrations;
-  expect(service.settingsAccess(home, primary.id).available).toEqual([]);
-  expect(() => service.settingsAccess(home, id)).toThrow();
-  expect(service.server(id, () => true)).toBeUndefined();
-  expect((await nimisMcp(t.backend, primary.id).call("get_events", { threadId: id })).isError).toBe(true);
-  await expect(t.backend.privateThreads({ action: "open", id: primary.id })).rejects.toThrow();
-  await expect(t.backend.privateThreads(send(marker, primary.id))).rejects.toThrow();
-  expect(t.store.getAssistantThread(home)?.id).toBe(primary.id);
-  await t.backend.shutdown();
-});
-
-it("rejects replies and deletes from stale tabs and keeps failure notices out of other threads", async () => {
-  const t = await makeBackend(tempDir(), { backend, titler });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
-  const id = (await t.backend.privateThreads(send(marker))).current!.id;
-  const other = (await t.backend.privateThreads(send("other"))).current!.id;
-  await t.backend.privateThreads(send("newer", id));
-  complete.mockClear();
-  await expect(t.backend.privateThreads(send("stale", id))).rejects.toThrow(/history changed/);
-  await expect(t.backend.privateThreads({ action: "delete", id, messageCount: 2 })).rejects.toThrow(/history changed/);
-  expect(complete).not.toHaveBeenCalled();
-  expect((await t.backend.privateThreads({ action: "open", id })).current?.messages).toHaveLength(4);
-  complete.mockRejectedValueOnce(new Error(marker));
-  await expect(t.backend.privateThreads({ ...send("retry", id), messageCount: 4 })).rejects.toThrow(/unavailable/);
-  expect((await t.backend.privateThreads({ action: "open", id: other })).lastSendFailed).toBe(false);
-  await t.backend.shutdown();
-});
-
-it("rolls back both messages when the reply write fails and rejects a deleted destination", async () => {
-  const dir = tempDir();
-  const t = await makeBackend(dir, { backend, titler });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
-  const first = (await t.backend.privateThreads(send(marker))).current!;
-  const append = t.store.appendEvent.bind(t.store);
-  const spy = vi.spyOn(t.store, "appendEvent").mockImplementation((id, event) => {
-    if (event.kind === "reply") throw new Error("write failed");
-    return append(id, event);
+describe("private threads", () => {
+  it("run like ordinary threads in a project worktree, shown only in this Mac's window", async () => {
+    const t = await makeProject();
+    const { backend, store, project } = t;
+    const thread = await backend.createThread({ projectId: project.id, prompt: "fix the bug", workspace: "worktree", privacy: "private", fromUser: true });
+    expect(thread).toMatchObject({ privacy: "private", projectId: project.id, workspace: "worktree" });
+    await waitFor(() => t.results(thread.id).length === 1, "first turn");
+    const current = store.getThread(thread.id)!;
+    expect(current.worktreePath && existsSync(current.worktreePath)).toBeTruthy();
+    expect(t.runnerThreads.map(r => r.id)).toContain(thread.id);
+    backend.sendMessage(thread.id, "and the test");
+    await waitFor(() => t.results(thread.id).length === 2, "second turn");
+    expect(backend.listThreads(undefined, true).map(x => x.id)).toContain(thread.id);
+    expect(backend.listThreads().map(x => x.id)).not.toContain(thread.id);
+    expect(backend.getLocalThread(thread.id)?.id).toBe(thread.id);
+    expect(backend.getThread(thread.id)).toBeUndefined();
+    // Its events reach the window (the service keeps them from paired devices and notifications).
+    expect(t.events.some(e => e.type === "thread-updated" && e.thread.id === thread.id)).toBe(true);
+    expect(t.events.filter(e => "threadId" in e && e.threadId === thread.id).every(e => localEvent(e, store))).toBe(true);
+    expect(store.search("fix the bug")).toEqual([]);
+    expect(store.listTurnUsage(0).map(r => r.threadId)).not.toContain(thread.id);
+    await backend.shutdown();
   });
-  await expect(t.backend.privateThreads(send("uncommitted", first.id))).rejects.toThrow(/unavailable/);
-  expect(spy).toHaveBeenCalledTimes(2);
-  spy.mockRestore();
-  await t.backend.shutdown();
-  const u = await makeBackend(dir, { backend, titler });
-  expect((await u.backend.privateThreads({ action: "open", id: first.id })).current).toEqual(first);
-  await u.backend.privateThreads({ action: "delete", id: first.id, messageCount: 2 });
-  await expect(u.backend.privateThreads(send("stale", first.id))).rejects.toThrow(/not found/);
-  await u.backend.shutdown();
-});
 
-it("does not shift visible project positions on reorder after the first private send", async () => {
-  const t = await makeBackend(tempDir(), { backend, titler });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
-  t.store.insertProject({ id: "visible", name: "visible", path: tempDir(), setupScript: "", createdAt: 1 });
-  t.store.reorderProjects([]);
-  const before = t.store.listProjects();
-  const collapse = () => t.backend.toggleProjectCollapsed(NO_PROJECT);
-  expect(collapse).toThrow("Project not found.");
-  await t.backend.privateThreads(send(marker));
-  expect(collapse).toThrow("Project not found.");
-  t.store.reorderProjects([]);
-  expect(t.store.listProjects()).toEqual(before);
-  await t.backend.shutdown();
-});
-
-it("keeps history readable but rejects both stale and substituted models before dispatch", async () => {
-  const t = await makeBackend(tempDir(), { backend, titler });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
-  const first = (await t.backend.privateThreads(send(marker))).current!;
-  const other = "claude-sonnet-5-5";
-  await t.backend.updateSettings({ defaultModel: other });
-  complete.mockClear();
-  for (const requested of [model, other]) {
-    await expect(t.backend.privateThreads({ ...send("stale", first.id), model: requested })).rejects.toThrow(/unavailable/);
-  }
-  expect(complete).not.toHaveBeenCalled();
-  expect(await t.backend.privateThreads({ action: "open", id: first.id })).toMatchObject({ current: first, model: null });
-  await t.backend.privateThreads({ action: "delete", id: first.id, messageCount: 2 });
-  expect(t.store.privateChats()).toEqual([]);
-  await t.backend.shutdown();
-});
-
-it("keeps private exchanges out of the ordinary reply inspector and rejects stale receipts", async () => {
-  const t = await makeBackend(tempDir(), { backend, titler });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model });
-  const primary = await t.backend.createAssistant({});
-  const home = primary.projectId;
-  const { id } = (await t.backend.privateThreads(send(marker))).current!;
-  t.backend.sendUserMessage(primary.id, "silent");
-  await waitFor(() => t.results(primary.id).length === 1 && t.statusOf(primary.id) === "idle", "ordinary reply");
-  const seq = t.backend.getEvents(primary.id).find(e => e.event.kind === "turn-end")!.seq;
-  const inspect = () => t.backend.inspectReplyMemory(home, primary.id, seq);
-  expect(inspect()).not.toBeNull();
-  expect(JSON.stringify([inspect(), t.events, t.runners.map(r => r["lastContext"])])).not.toContain(marker);
-  expect(t.backend.inspectReplyMemory(id, primary.id, seq)).toBeNull();
-  expect(t.backend.inspectReplyMemory(home, id, seq)).toBeNull();
-  expect(t.backend.inspectReplyMemory(NO_PROJECT, id, t.store.lastEventSequence(id))).toBeNull();
-  await t.backend.manageAssistant(primary.id, "reset");
-  expect(inspect()).toBeNull();
-  expect((await t.backend.privateThreads({ action: "open", id })).current?.messages[0].text).toBe(marker);
-  await t.backend.shutdown();
-});
-
-it("keeps overlapping private usage out of ordinary share estimates", async () => {
-  const t = await makeBackend(tempDir(), { backend, titler });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, autoTitle: false });
-  const { id } = await t.backend.createThread({ projectId: NO_PROJECT, prompt: "hello", workspace: "local" });
-  const settled = (n: number) => waitFor(() => t.results(id).length === n && t.statusOf(id) === "idle", "ordinary result");
-  const calibration = () => t.store.getValue<import("./usage").Calibration>("planUsageCalibration")!.five_hour;
-  await settled(1);
-  expect(calibration().anchor).not.toBeNull();
-  let finish!: () => void;
-  complete.mockImplementationOnce(() => new Promise(resolve => {
-    finish = () => resolve({ text: "private", costUsd: 1 });
-  }));
-  const pending = t.backend.privateThreads(send(marker));
-  expect(calibration().anchor).toBeNull();
-  t.backend.sendMessage(id, "overlap");
-  await settled(2);
-  expect(calibration().anchor).toBeNull();
-  finish();
-  await pending;
-  t.backend.sendMessage(id, "after");
-  await settled(3);
-  expect(calibration().anchor).not.toBeNull();
-  expect(calibration().samples).toEqual([]);
-  await t.backend.shutdown();
-});
-
-it("refuses private chat and home IDs in local and paired capture without falling back", async () => {
-  const t = await makeBackend(tempDir(), { backend, titler });
-  await t.backend.updateSettings({ providers: ["claude"], defaultModel: model, voiceModel: "base.en" });
-  const ordinary = await t.backend.createAssistant({});
-  const hidden = t.store.createPrivateAssistant(marker, "claude", model);
-  const chat = (await t.backend.privateThreads(send(marker))).current!;
-  const speech = vi.fn(async () => "text");
-  for (const device of [undefined, "phone"]) {
-    const { choices } = await t.backend.capture({ op: "choices" }, device, speech);
-    expect(choices?.map(c => c.assistantId)).toEqual([ordinary.projectId]);
-    expect(JSON.stringify(choices)).not.toContain(marker);
-    for (const assistantId of [hidden.projectId, hidden.id, chat.id]) {
-      const target = { scopeId: choices![0].scopeId, assistantId };
-      expect(await t.backend.capture({ op: "check", operation: "send", target }, device, speech)).toEqual({ ok: false });
-      expect(await t.backend.capture({ op: "send", target, text: marker }, device, speech)).toEqual({ ok: false });
-      expect(await t.backend.capture({ op: "transcribe", target, audio: "samples" }, device, speech)).toEqual({ ok: false });
+  it("keep their tools and other threads' tools away from each other", async () => {
+    const t = await makeProject();
+    const { backend, project } = t;
+    const ordinary = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", fromUser: true });
+    const hidden = await backend.createThread({ projectId: NO_PROJECT, prompt: "secretWord512", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => t.results(ordinary.id).length === 1 && t.results(hidden.id).length === 1, "both turns");
+    const own = nimisMcp(backend, hidden.id);
+    const tools = own.server().tools.map(tool => tool.name as Parameters<typeof own.call>[0]);
+    expect(tools.length).toBeGreaterThan(20);
+    for (const name of tools) {
+      // Arguments are checked first, which tells the caller nothing about any thread.
+      const result = await own.call(name, { threadId: ordinary.id }) as { isError?: boolean; content: { text: string }[] };
+      expect(result.isError, name).toBe(true);
+      expect(result.content[0].text, name).not.toContain(ordinary.title);
     }
-  }
-  expect(speech).not.toHaveBeenCalled();
-  expect(t.runnersCreated()).toBe(0);
-  expect(t.backend.getEvents(ordinary.id)).toEqual([]);
-  await t.backend.shutdown();
+    expect(await own.call("get_thread", { threadId: ordinary.id })).toMatchObject({ content: [{ text: "Thread unavailable." }] });
+    const other = nimisMcp(backend, ordinary.id);
+    expect(JSON.stringify(await other.call("list_threads", {}))).not.toContain(hidden.id);
+    for (const name of ["get_thread", "get_events", "send_message", "watch_thread", "rename_thread", "settle_thread", "answer_approval", "answer_question", "interrupt_thread"] as const) {
+      expect(await other.call(name, { threadId: hidden.id, text: "x", title: "x", events: ["finished"], approvalId: "a", allow: true, answers: {} }))
+        .toMatchObject({ isError: true, content: [{ text: "Thread unavailable." }] });
+    }
+    await backend.shutdown();
+  });
+
+  it("start only from the user, with no parent, fork, links or schedule", async () => {
+    const t = await makeProject();
+    const { backend, project } = t;
+    const parent = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", fromUser: true });
+    await waitFor(() => t.results(parent.id).length === 1, "parent turn");
+    const input = { projectId: project.id, prompt: "x", workspace: "local", privacy: "private" } as const;
+    const before = backend.listThreads(undefined, true).length;
+    await expect(backend.createThread(input)).rejects.toThrow(/unavailable/);
+    await expect(backend.createThread({ ...input, fromUser: true }, parent.id)).rejects.toThrow(/unavailable/);
+    await expect(backend.createThread({ ...input, fromUser: true, links: [{ target: "#1" }] })).rejects.toThrow(/unavailable/);
+    await expect(backend.createThread({ ...input, fromUser: true }, undefined, [], () => {})).rejects.toThrow(/unavailable/);
+    await expect(backend.createThread({ ...input, fromUser: true, fork: { threadId: parent.id, seq: 1 } })).rejects.toThrow(/unavailable/);
+    await expect(backend.createThread({ ...input, fromUser: true, privacy: "incognito" as "private" })).rejects.toThrow(/unavailable/);
+    expect(backend.listThreads(undefined, true)).toHaveLength(before);
+    await backend.shutdown();
+  });
+
+  it("keep their project from being removed and stay out of automatic cleanup", async () => {
+    const t = await makeProject();
+    const { backend, store, project } = t;
+    const thread: Thread = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => t.results(thread.id).length === 1, "turn");
+    await expect(backend.removeProject(project.id)).rejects.toThrow(/private threads/);
+    // It works in the project's own folder, which stays free for other projects and worktrees.
+    expect(store.protectedFolders()).not.toContain(project.path);
+    store.updateThread(thread.id, { settledAt: 1 });
+    await backend.updateSettings({ cleanUpSettled: true });
+    await backend.sweepSettled();
+    expect(store.getThread(thread.id)).toBeDefined();
+    await backend.deleteThread(thread.id, true);
+    expect(store.getThread(thread.id)).toBeUndefined();
+    await backend.removeProject(project.id);
+    await backend.shutdown();
+  });
+
+  it("have no links, aren't named in bulk, and move only when the window lists them", async () => {
+    const t = await makeProject();
+    const { backend, store, project } = t;
+    const pr = "https://github.com/acme/widgets/pull/7";
+    const ordinary = await backend.createThread({ projectId: project.id, prompt: "review", workspace: "local", fromUser: true });
+    const hidden = await backend.createThread({ projectId: project.id, prompt: "review", workspace: "local", privacy: "private", fromUser: true });
+    const second = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => [ordinary, hidden, second].every(x => t.results(x.id).length === 1), "turns");
+    const links = (id: string) => store["db"].prepare("SELECT COUNT(*) AS n FROM thread_links WHERE thread_id = ?").get(id)?.n;
+    // As if each thread's prompt, branch or tool call named the PR.
+    const found = { ...githubLink("acme/widgets", "github-pr", 7), role: "reviewing" as const };
+    const internals = backend as unknown as {
+      detectLinks(id: string, detect: () => { links: typeof found[]; jiraSite: null }): void;
+      saveLinks(id: string, links: typeof found[], source: string): unknown[];
+    };
+    for (const x of [ordinary, hidden]) internals.detectLinks(x.id, () => ({ links: [found], jiraSite: null }));
+    await waitFor(() => links(ordinary.id) === 1, "the ordinary thread's link");
+    expect(links(hidden.id)).toBe(0);
+    expect(internals.saveLinks(hidden.id, [found], "agent")).toEqual([]);
+    // Nor does one teach Nimis its Jira site.
+    internals.detectLinks(hidden.id, () => ({ links: [], jiraSite: "acme.atlassian.net" } as never));
+    expect(JSON.stringify(backend.getSettings())).not.toContain("acme.atlassian.net");
+    await expect(backend.addLink(hidden.id, pr)).rejects.toThrow(/Private threads can't have links/);
+    expect(links(hidden.id)).toBe(0);
+
+    await waitFor(() => backend.titlingThreads(true).length === 0, "first titles");
+    for (const x of [ordinary, hidden]) store.updateThread(x.id, { titleSource: "auto" });
+    const retitle = vi.spyOn(backend as unknown as { retitle: (id: string) => Promise<boolean> }, "retitle");
+    await backend.regenerateOpenTitles();
+    expect(retitle.mock.calls.map(([id]) => id)).toContain(ordinary.id);
+    expect(retitle.mock.calls.map(([id]) => id)).not.toContain(hidden.id);
+
+    const order = () => backend.listThreads(project.id, true).map(x => x.id);
+    // The newest thread goes on top, private or not.
+    expect(order()).toEqual([second.id, hidden.id, ordinary.id]);
+    let seen = t.events.length;
+    // The window hears where the private threads went.
+    const heard = () => {
+      const moved = t.events.slice(seen).flatMap(e => e.type === "thread-updated" ? [[e.thread.id, e.thread.position]] : []);
+      for (const id of [second.id, hidden.id]) expect(moved).toContainEqual([id, store.getThread(id)!.position]);
+      seen = t.events.length;
+    };
+    const later = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", fromUser: true });
+    expect(order()).toEqual([later.id, second.id, hidden.id, ordinary.id]);
+    heard();
+    // As when an ordinary thread is taken back from settled (or woken from snooze).
+    await backend.settleThread(ordinary.id);
+    backend.unsettleThread(ordinary.id);
+    expect(order()).toEqual([ordinary.id, later.id, second.id, hidden.id]);
+    heard();
+    backend.reorderThreads(project.id, [second.id, ordinary.id, hidden.id, later.id]);
+    expect(order()).toEqual([second.id, ordinary.id, hidden.id, later.id]);
+    // Ordinary positions stay whole and gapless, so shared lists reveal nothing about private ones.
+    expect(backend.listThreads(project.id).map(x => x.position)).toEqual([1, 2]);
+    // A list without them (all a paired device can send) keeps each just above the same ordinary thread.
+    backend.reorderThreads(project.id, [later.id, ordinary.id]);
+    expect(order()).toEqual([hidden.id, later.id, second.id, ordinary.id]);
+    expect(backend.listThreads(project.id).map(x => x.position)).toEqual([1, 2]);
+    expect(() => backend.getStorage({ threadId: hidden.id })).toThrow("Unknown thread.");
+    await backend.shutdown();
+  });
+
+  it("delete with their worktree, and keep their approvals out of the backend's shared lists", async () => {
+    const t = await makeProject();
+    const { backend, store, project } = t;
+    const thread = await backend.createThread({ projectId: project.id, prompt: "question", workspace: "worktree", privacy: "private", fromUser: true });
+    await waitFor(() => backend.pendingApprovals(true).some(a => a.threadId === thread.id), "the private question");
+    // Paired Macs and other shared callers use the defaults.
+    expect(backend.pendingApprovals().map(a => a.threadId)).not.toContain(thread.id);
+    // A linked Mac's view of this Mac, with control or without.
+    for (const control of [true, false]) expect(JSON.stringify(new PairedThreads(backend, store, control).directory())).not.toContain(thread.id);
+    await backend.interruptThread(thread.id);
+    await waitFor(() => t.statusOf(thread.id) !== "running" && t.statusOf(thread.id) !== "awaiting-approval", "the interrupt");
+    const worktree = store.getThread(thread.id)!.worktreePath!;
+    expect(existsSync(worktree)).toBe(true);
+    await backend.deleteThread(thread.id, true);
+    expect(store.getThread(thread.id)).toBeUndefined();
+    expect(existsSync(worktree)).toBe(false);
+    // And when its folder was removed outside Nimis.
+    const gone = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "worktree", privacy: "private", fromUser: true });
+    await waitFor(() => t.results(gone.id).length === 1, "turn");
+    rmSync(store.getThread(gone.id)!.worktreePath!, { recursive: true, force: true });
+    await backend.deleteThread(gone.id, true);
+    expect(store.getThread(gone.id)).toBeUndefined();
+    await backend.shutdown();
+  });
+
+  it("keep their tasks, names being written and changes out of the backend's shared lists and linked Macs' view", async () => {
+    // Background tasks keep running, and names keep being written, until the test ends.
+    const titler = { generate: (_context: unknown, signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("Stopped.")))) } as unknown as Titler;
+    const t = await makeProject({ titler, fake: { backgroundRuns: () => new Promise(() => {}) } });
+    const { backend, store, project } = t;
+    const tasks = await backend.createThread({ projectId: project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
+    const files = await backend.createThread({ projectId: project.id, prompt: "localfiles", workspace: "worktree", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
+    await waitFor(() => files.id in backend.changeTotals(true), "the private changes");
+    await waitFor(() => tasks.id in backend.liveTasks(true), "the private task");
+    await waitFor(() => backend.titlingThreads(true).includes(tasks.id), "the private thread's name");
+    expect(Object.keys(backend.liveTasks())).not.toContain(tasks.id);
+    expect(backend.titlingThreads()).not.toContain(tasks.id);
+    expect(Object.keys(backend.changeTotals())).not.toContain(files.id);
+    for (const control of [true, false]) {
+      const view = JSON.stringify(new PairedThreads(backend, store, control).directory());
+      for (const id of [tasks.id, files.id]) expect(view).not.toContain(id);
+    }
+    await backend.shutdown();
+  });
+
+  it("wake from snooze on their own", async () => {
+    const t = await makeProject();
+    const { backend, project } = t;
+    const hidden = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => t.results(hidden.id).length === 1, "turn");
+    backend.snoozeThread(hidden.id, 0.001);
+    expect(t.store.snoozedThreads().map(x => x.id)).toContain(hidden.id);
+    await waitFor(() => t.thread(hidden.id)?.snoozedUntil === null, "the snooze to end");
+    await backend.shutdown();
+  });
+
+  it("send nothing to the phone and stay out of other threads' recaps", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+    const t = await makeProject({ backend: { fetch } });
+    const { backend, project } = t;
+    await backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test" });
+    const ordinary = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", fromUser: true });
+    const hidden = await backend.createThread({ projectId: project.id, prompt: "secretWord777", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => t.results(ordinary.id).length === 1 && t.results(hidden.id).length === 1, "both turns");
+    await backend.notifyUser(ordinary.id, { message: "visibleNote" }, true);
+    await backend.notifyUser(hidden.id, { message: "secretNote" }, true).catch(() => {});
+    await backend.updateSettings({ attentionMode: "normal" });
+    expect(JSON.stringify(fetch.mock.calls)).toContain("visibleNote");
+    const shared = JSON.stringify([fetch.mock.calls, t.events.filter(e => e.type === "thread-attention" && e.threadId !== hidden.id)]);
+    for (const value of [hidden.id, "secretWord777", "secretNote", t.thread(hidden.id)!.title]) expect(shared).not.toContain(value);
+    await backend.shutdown();
+  });
 });
