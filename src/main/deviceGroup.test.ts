@@ -6,9 +6,10 @@ import { Desktops } from "./desktops";
 import { mergeGroup, members, type Group } from "./deviceGroup";
 import type { RelaunchInfo } from "@shared/types";
 
-type Mac = Awaited<ReturnType<typeof mac>>;
-async function mac(name: string) {
-  const t = await makeProject();
+type Mac = Awaited<ReturnType<typeof machine>>;
+const mac = (name: string) => machine(name);
+async function machine(name: string, options?: Parameters<typeof makeProject>[0]) {
+  const t = await makeProject(options);
   t.store.setSetting("remoteAccess", { enabled: true });
   const info: RelaunchInfo = { running: { branch: "main", commit: "old" }, state: { status: "idle" } };
   const launcher = { info: async () => structuredClone(info), build: vi.fn(async () => {}), relaunch: vi.fn(async () => {}) };
@@ -394,7 +395,10 @@ it("keeps signed removals from an active author across a revoked carrier and exc
 });
 
 it("recognizes the same active job on another checkout after migrating a v1 journal", async () => {
-  const [a, b, c] = await Promise.all(["a", "b", "c"].map(mac));
+  // At the default 2% pace the lead's "slow" turn (needed by the caller check) or the "slow task" worker
+  // on b (which keeps the job open for the duplicate check) can end before the restart and pairing finish.
+  const full = { fake: { timeScale: 1 } };
+  const [a, b, c] = await Promise.all([machine("a", full), machine("b", full), mac("c")]);
   for (const m of [b, c]) vi.spyOn(m.backend, "listProjects").mockReturnValue([{ ...m.project, githubRepo: "org/demo" }]);
   const pair = await legacyPair(a, b);
   a.d = pair.x; b.d = pair.y;
