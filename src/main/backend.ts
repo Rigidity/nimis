@@ -1,4 +1,4 @@
-import { followUpEdit, type FollowUp } from "./scheduleTools";
+import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
@@ -1398,6 +1398,18 @@ export class Backend {
         getThread: (id) => this.deleting.has(id) ? undefined : this.store.getThread(id),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
         workerRoles: (owner, project) => this.workerRoles(owner, project),
+        followUpInput: request => this.followUpInput(request),
+        checkParticipants: (creator, assistant, target) => {
+          if (!this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");
+          const providers = this.getSettings().providers;
+          for (const t of [creator, assistant, target]) {
+            if (t && (!this.localProposalCaller(t) || !this.activeWatcher(t) || this.changingPermissions.has(t.id) ||
+                !providers.includes(t.provider) || this.interrupted.has(t.id) || this.pendingStops.has(t.id) ||
+                this.lastTurnStopped.has(t.id) || this.store.stoppedSinceMessage(t.id))) {
+              throw new Error("Follow-up participant unavailable.");
+            }
+          }
+        },
         assistantRevision: (home, primary) => {
           const browser = readAssistantBrowser(this.store, home, primary);
           return `0:${browser.revision}:${browser.profile}`;
@@ -2494,8 +2506,22 @@ export class Backend {
     return "User saved assistant settings. Their edits may differ from the proposal.";
   }
 
+  private followUpInput(request: RequestedFollowUp) {
+    const { primaryId, projectId, threadId, delivery, roleId, condition, briefing, workspace, name, prompt, when } = request;
+    const owner = this.store.getThread(primaryId);
+    const target = threadId === null ? undefined : this.store.getThread(threadId);
+    if (!owner?.assistant || !owner.assistantId || (threadId !== null && !target)) throw new Error("Follow-up destination unavailable.");
+    return {
+      name, prompt, when, projectId, threadId, briefing, workspace,
+      permissionMode: owner.permissionMode, effort: owner.effort,
+      model: delivery === "worker" ? threadModel({ provider: owner.provider, model: owner.model ?? undefined }, this.getSettings()).model
+        : owner.model ?? PROVIDERS[owner.provider].defaultModel,
+      route: { assistantId: owner.assistantId, primaryId, provider: owner.provider, delivery, condition, roleId, targetMode: target?.permissionMode ?? null },
+    };
+  }
+
   private followUpProposal(self: string, primaryId: string, change: FollowUp): AssistantProposal {
-    const { projectId, threadId, delivery, roleId, condition, briefing, workspace, name, prompt, when } = change;
+    const { projectId, threadId, delivery, briefing, prompt, when } = change;
     const unavailable = "Assistant follow-up unavailable. Check the owner, project, destination and timing.";
     const directory = (path: string) => {
       const stat = statSync(path, { bigint: true });
@@ -2516,13 +2542,7 @@ export class Backend {
       this.checkCanSend(owner);
       if (target) this.checkCanSend(target, isSettingUp(target.status));
       const browser = this.getAssistantBrowserProfile(home, primaryId);
-      const input = {
-        name, prompt, when, projectId, threadId, briefing, workspace,
-        permissionMode: owner.permissionMode, effort: owner.effort,
-        model: delivery === "worker" ? threadModel({ provider: owner.provider, model: owner.model ?? undefined }, settings).model
-          : owner.model ?? PROVIDERS[owner.provider].defaultModel,
-        route: { assistantId: home, primaryId, provider: owner.provider, delivery, condition, roleId, targetMode: target?.permissionMode ?? null },
-      };
+      const input = this.followUpInput({ ...change, primaryId });
       const { role, workspace: destination, accessRevision } = this.scheduler.validateFollowUp(input);
       if (role) checkCommand(rolePrompt(role, prompt), owner.provider, false, false);
       const allocating = target?.workspace === "worktree" && target.status === "creating" && !target.worktreePath;

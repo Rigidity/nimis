@@ -1140,13 +1140,20 @@ Read buffered logs and uncaught errors oldest first without clearing them.
 
 ### create_schedule
 
-Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. Runs may spend usage unattended, require an unsettled creator and report skipped runs for busy targets.
+Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Assistant routes wait for readiness and use the latest role instructions. Runs may spend usage and require an unsettled creator.
 
-- `input.projectId` — Repository id or @no-project for general tasks
-- `input.when.oneOf.0.at` — Unix milliseconds.
-- `input.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
-- `input.threadId` — Another active thread in this project, or null for a new thread.
-- `input.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
+- `input.anyOf.0.projectId` — Repository id or @no-project for general tasks
+- `input.anyOf.0.when.oneOf.0.at` — Unix milliseconds.
+- `input.anyOf.0.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `input.anyOf.0.threadId` — Another active thread in this project, or null for a new thread.
+- `input.anyOf.0.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
+- `input.anyOf.1.when.oneOf.0.at` — Unix milliseconds.
+- `input.anyOf.1.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `input.anyOf.1.projectId` — Repository id or @no-project for general tasks
+- `input.anyOf.1.threadId` — Active ordinary thread to watch, or null. Required for idle, attention and thread delivery.
+- `input.anyOf.1.roleId` — Shared role ID for worker delivery only.
+- `input.anyOf.1.briefing` — Include project changes. Requires a repository and no watched thread.
+- `input.anyOf.1.primaryId` — Exact ordinary assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling.
 - `requestId` — Unique per creation. Reuse on retry, even after deletion.
 
 ### create_thread
@@ -1357,7 +1364,7 @@ Move a waiting request first with direct user approval.
 
 ### propose_assistant_settings
 
-Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the local user can review, edit and apply. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for local review. For ordinary requested schedules use create_schedule directly. No grants or visibility changes.
+Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the local user can review, edit and apply. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for local review. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.
 
 - `primaryId` — Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread.
 - `change.oneOf.3.enabled` — Save edits to existing memory notes automatically and request note updates before manual session changes.
@@ -1438,7 +1445,7 @@ Resume your interrupt_thread pause only when idle and all messages are yours. Re
 
 ### run_schedule_now
 
-Dispatch once even if paused. May spend usage. Next time stays fixed. Retry with the same revision. Success confirms dispatch only.
+Dispatch a regular schedule once even if paused. Assistant follow-ups run only after readiness checks. May spend usage. Next time stays fixed. Retry with the same revision. Success confirms dispatch only.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 
@@ -1486,7 +1493,7 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 
 ### set_schedule_paused
 
-Pause or resume a managed schedule. Resume can spend usage and reports the first skipped recurring time. Use run_schedule_now to catch up or run an expired one-off.
+Pause or resume a managed schedule. Resume can spend usage and reports the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 
@@ -1559,14 +1566,21 @@ Stops watching a thread (see watch_thread).
 
 ### update_schedule
 
-Replace a managed schedule using the full requested definition. Project and pause state stay fixed.
+Replace a managed schedule using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `input.projectId` — Repository id or @no-project for general tasks
-- `input.when.oneOf.0.at` — Unix milliseconds.
-- `input.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
-- `input.threadId` — Another active thread in this project, or null for a new thread.
-- `input.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
+- `input.anyOf.0.projectId` — Repository id or @no-project for general tasks
+- `input.anyOf.0.when.oneOf.0.at` — Unix milliseconds.
+- `input.anyOf.0.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `input.anyOf.0.threadId` — Another active thread in this project, or null for a new thread.
+- `input.anyOf.0.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
+- `input.anyOf.1.when.oneOf.0.at` — Unix milliseconds.
+- `input.anyOf.1.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
+- `input.anyOf.1.projectId` — Repository id or @no-project for general tasks
+- `input.anyOf.1.threadId` — Active ordinary thread to watch, or null. Required for idle, attention and thread delivery.
+- `input.anyOf.1.roleId` — Shared role ID for worker delivery only.
+- `input.anyOf.1.briefing` — Include project changes. Requires a repository and no watched thread.
+- `input.anyOf.1.primaryId` — Exact ordinary assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling.
 
 ### wait_for
 

@@ -1,11 +1,12 @@
+import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
-import { NO_PROJECT, needsAttention } from "@shared/types";
+import { checkCommand, NO_PROJECT, needsAttention } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import { isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
 import { randomUUID } from "node:crypto";
 import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from "@shared/schedule";
 import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type Thread } from "@shared/types";
-import type { PromptTemplate } from "@shared/templates";
+import { rolePrompt, type PromptTemplate } from "@shared/templates";
 import type { Store } from "./db";
 
 // Legacy schedules also captured a managed grant revision. Ignore only a
@@ -33,6 +34,8 @@ export interface ScheduleHost {
   createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
   idleReady(thread: Thread): boolean;
+  followUpInput(request: RequestedFollowUp): ScheduleInput;
+  checkParticipants(creator: Thread, assistant?: Thread, target?: Thread | null): void;
   workerRoles(owner: string, project: string): PromptTemplate[];
   assistantRevision(home: string, primary: string): string;
   /** Sends a message to a thread as the user would; throws if it can't. */
@@ -117,14 +120,17 @@ export class Scheduler {
   listFor(owner: string, projectId: string) {
     const caller = this.owner(owner, projectId);
     return this.list().flatMap((s) => {
-      if (s.route || s.projectId !== projectId) return [];
+      if (s.projectId !== projectId) return [];
       const d = this.store.scheduleDelegation(s.id);
       if (!sameRepository(caller.projectId, projectId) && d?.owner !== owner) return [];
       const managed = d?.owner === owner && !d.edited;
+      if (s.route && !managed) return [];
       // Even a schedule's name may be the first line of a private prompt.
       return {
         id: s.id, projectId, managed, when: s.when, paused: s.paused, nextRunAt: s.nextRunAt,
         lastRunAt: s.lastRunAt, failed: s.lastError !== null, updatedAt: s.updatedAt,
+        ...(s.route && { primaryId: s.route.primaryId, delivery: s.route.delivery, condition: s.route.condition,
+          roleId: s.route.roleId, briefing: s.briefing }),
         ...(managed && s.skippedAt ? { skippedAt: s.skippedAt } : {}),
         ...(managed && s.lastError?.startsWith("Skipped") ? { skipped: true } : {}),
         ...(managed ? { name: s.name, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
@@ -137,35 +143,51 @@ export class Scheduler {
     const d = this.store.scheduleDelegation(id);
     if (!d || d.owner !== owner || d.edited) throw new Error("This thread cannot manage that schedule.");
     const s = this.must(id);
-    this.authorize(owner, d.ceiling, s);
+    if (s.route) this.host.checkParticipants(this.owner(owner, s.projectId));
+    else this.authorize(owner, d.ceiling, s);
     if (s.updatedAt !== expected || this.running.has(id)) throw new Error("Schedule changed or running. Refresh list_schedules.");
     return { s, ceiling: d.ceiling };
   }
 
-  private unique(input: ScheduleInput, except?: string): void {
+  private unique(input: ScheduleInput, except?: string, creator?: string): void {
     // Hidden user routes must not be discoverable by probing for matching prompts.
-    if (this.list().some((s) => !s.route && s.id !== except && s.projectId === input.projectId && s.threadId === input.threadId &&
-      s.prompt === input.prompt && (s.paused || s.nextRunAt !== null))) {
+    if (this.list().some(s => {
+      if (s.id === except || s.projectId !== input.projectId || s.threadId !== input.threadId ||
+          s.prompt !== input.prompt || (!s.paused && s.nextRunAt === null)) return false;
+      if (!input.route) return !s.route;
+      return s.creatorId === creator && !this.store.scheduleDelegation(s.id)?.edited &&
+        s.route?.primaryId === input.route.primaryId && s.route.delivery === input.route.delivery && s.route.roleId === input.route.roleId;
+    })) {
       throw new Error("A schedule already sends that prompt to this destination. Check list_schedules.");
     }
   }
 
-  createFor(owner: string, requestId: string, input: ScheduleInput) {
-    const caller = this.owner(owner, input.projectId);
-    this.authorize(owner, caller.permissionMode, input);
+  // Never accept a caller-built route or access revision. Resolve the exact
+  // primary, then let assistantRoute check the home, provider and live access.
+  private requested(input: ScheduleInput | RequestedFollowUp): ScheduleInput {
+    if ("primaryId" in input) return this.host.followUpInput(input);
+    if (input.route !== undefined) throw new Error("Raw assistant routes require the schedule editor.");
+    return input;
+  }
+
+  createFor(owner: string, requestId: string, request: ScheduleInput | RequestedFollowUp) {
+    const caller = this.owner(owner, request.projectId);
+    const input = this.requested(request);
+    if (!input.route) this.authorize(owner, caller.permissionMode, input);
     return this.create(input, { owner, ceiling: caller.permissionMode, requestId });
   }
 
-  updateFor(owner: string, id: string, expected: number, input: ScheduleInput) {
+  updateFor(owner: string, id: string, expected: number, request: ScheduleInput | RequestedFollowUp) {
     const { s, ceiling } = this.managed(id, owner, expected);
-    if (s.projectId !== input.projectId) throw new Error("Cannot change project.");
-    this.authorize(owner, ceiling, input);
+    if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
+    const input = this.requested(request);
+    if (!input.route) this.authorize(owner, ceiling, input);
     return this.update(id, input, true);
   }
 
   pauseFor(owner: string, id: string, expected: number, paused: boolean) {
     const { s } = this.managed(id, owner, expected);
-    if (!paused) this.unique(s, id);
+    if (!paused) this.unique(s, id, owner);
     return this.setPaused(id, paused);
   }
 
@@ -176,6 +198,7 @@ export class Scheduler {
 
   async runFor(owner: string, id: string, expected: number) {
     const { s } = this.managed(id, owner, expected);
+    if (s.route) throw new Error("Assistant schedules run only after their checks.");
     if (s.nextRunAt !== null && s.nextRunAt <= this.host.now()) throw new Error("Already due.");
     // Consume this revision before dispatch, even on failure or a restart.
     const claimed = { ...s, updatedAt: Math.max(s.updatedAt + 1, this.host.now()) };
@@ -195,7 +218,7 @@ export class Scheduler {
   /** Keep delegated schedules recoverable even while paused or awaiting retry. */
   needsThread(threadId: string): boolean {
     return this.store.listSchedules().some(s => {
-      if (s.route) return (s.route.primaryId === threadId || s.threadId === threadId) && (s.paused || s.nextRunAt !== null);
+      if (s.route) return (s.route.primaryId === threadId || s.threadId === threadId || s.creatorId === threadId) && (s.paused || s.nextRunAt !== null);
       if (s.when.kind === "idle") return s.threadId === threadId && s.nextRunAt !== null;
       if (!s.creatorId) return s.threadId === threadId && !s.paused;
       return (s.creatorId === threadId || s.threadId === threadId) &&
@@ -215,7 +238,7 @@ export class Scheduler {
   }
 
   /** Re-resolve both IDs. Neither an absent home nor a replacement primary may inherit a schedule. */
-  private assistantRoute(input: ScheduleInput, previous?: Schedule) {
+  private assistantRoute(input: ScheduleInput, previous?: Schedule, delegation: { owner: string; ceiling: PermissionMode } | undefined = previous && this.store.scheduleDelegation(previous.id)) {
     const route = input.route;
     if (!route || !isOrdinary(route) || typeof route.assistantId !== "string" || !route.assistantId ||
         typeof route.primaryId !== "string" || !route.primaryId ||
@@ -239,6 +262,18 @@ export class Scheduler {
     const target = input.threadId === null ? null : this.idleTarget(input);
     const targetMode = target?.permissionMode ?? null;
     if (route.targetMode !== targetMode) throw new Error("Thread permissions changed. Review the schedule.");
+    if (delegation) {
+      const creator = this.owner(delegation.owner, input.projectId);
+      this.host.checkParticipants(creator, owner, target);
+      if (target?.id === creator.id) throw new Error("Choose another thread to watch.");
+      if (previous && (previous.projectId !== input.projectId || previous.route?.primaryId !== primaryId ||
+          previous.route.assistantId !== assistantId)) throw new Error("Create a new follow-up to change assistant or project.");
+      if (!permissionWithin(owner.permissionMode, creator.permissionMode) || !permissionWithin(owner.permissionMode, delegation.ceiling) ||
+          (role?.permissionMode && !permissionWithin(owner.permissionMode, role.permissionMode))) {
+        throw new Error("The assistant exceeds delegated permissions or the role limit.");
+      }
+      if (role) checkCommand(rolePrompt(role, input.prompt), owner.provider, false, false);
+    }
     // Editing a prompt or resuming must not silently recapture wider authority.
     if (previous?.route) {
       if (!previous.route.assistantId || !previous.route.primaryId) throw new Error("Incomplete owner binding. Create a new schedule.");
@@ -254,7 +289,7 @@ export class Scheduler {
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
-  private check(input: ScheduleInput, previous?: Schedule) {
+  private check(input: ScheduleInput, previous?: Schedule, delegation?: { owner: string; ceiling: PermissionMode }) {
     if (!isOrdinary(input) || !isOrdinary(input.when)) throw new Error("Schedules require ordinary conversations.");
     if (input.projectId === NO_PROJECT && input.briefing) throw new Error("Briefings require a project.");
     if (input.route === undefined && input.when.kind !== "idle" && input.projectId !== NO_PROJECT && this.store.getProject(input.projectId)?.assistant !== false) throw new Error("Unknown project.");
@@ -273,7 +308,7 @@ export class Scheduler {
     if (!["idle", "cron", "once"].includes(input.when.kind)) throw new Error("Unknown schedule trigger.");
     const when = input.when.kind === "cron" ? { kind: "cron" as const, cron: input.when.cron.trim() } : input.when;
     if (when.kind === "once" && !(typeof when.at === "number" && Number.isFinite(when.at))) throw new Error("Pick a time to run it.");
-    const binding = input.route === undefined ? undefined : this.assistantRoute(input, previous);
+    const binding = input.route === undefined ? undefined : this.assistantRoute(input, previous, delegation);
     const route = binding?.route;
     if (when.kind === "idle" || route) {
       if (!route) this.idleTarget(input);
@@ -301,9 +336,8 @@ export class Scheduler {
   }
 
   create(input: ScheduleInput, delegation?: { owner: string; ceiling: PermissionMode; requestId: string }): Schedule {
-    if (delegation && input.route !== undefined) throw new Error("Assistant routes require the schedule editor.");
-    if (delegation && input.when.kind === "idle") throw new Error("Create idle follow-ups in Schedules.");
-    const { checked } = this.check(input);
+    if (delegation && !input.route && input.when.kind === "idle") throw new Error("Create idle follow-ups in Schedules.");
+    const { checked } = this.check(input, undefined, delegation);
     const now = this.host.now();
     const schedule: Schedule = {
       id: randomUUID(),
@@ -318,7 +352,7 @@ export class Scheduler {
       updatedAt: now,
     };
     if (delegation) {
-      this.unique(checked);
+      this.unique(checked, undefined, delegation.owner);
       this.store.delegateSchedule(schedule.id, delegation.owner, delegation.ceiling, delegation.requestId);
     }
     this.store.saveSchedule(schedule);
@@ -348,7 +382,7 @@ export class Scheduler {
       ...(current.route && changedTask && { briefedAt: null }),
       ...(changedTask && { skippedAt: undefined, lastError: null, lastRunAt: null, lastThreadId: null }),
       updatedAt: Math.max(now, current.updatedAt + 1) };
-    if (delegated) this.unique(checked, id);
+    if (delegated) this.unique(checked, id, this.store.scheduleDelegation(id)?.owner);
     else this.store.lockScheduleEdits(id);
     this.store.saveSchedule(schedule);
     this.changed();
@@ -416,6 +450,7 @@ export class Scheduler {
         recipient = target;
         if (binding) prompt += `\n\nScheduled follow-up owned by assistant thread ${binding.owner.id}.`;
       } else throw new Error("Missing schedule target.");
+      if (s.creatorId && (binding?.role || recipient.id !== s.creatorId)) prompt = withSenderNote(prompt, s.creatorId);
       this.store.saveSchedule(claim);
     } catch (err) {
       this.store.saveSchedule({ ...s, paused: true, nextRunAt: null, updatedAt: claim.updatedAt, lastError: errorMessage(err) });
@@ -458,7 +493,7 @@ export class Scheduler {
       this.running.delete(s.id);
       if (this.stopped) return;
       if (s.briefing) this.host.briefingStarted(recipient.id, null);
-    } else this.host.sendMessage(recipient.id, prompt);
+    } else this.host.sendMessage(recipient.id, prompt, s.creatorId);
     const delivered = { lastThreadId: recipient.id, lastError: null,
       nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null, ...(s.briefing && { briefedAt: now }) };
     if (binding?.role) this.record(s.id, delivered);

@@ -244,3 +244,100 @@ it("applies requested cross-project schedules without a second prompt, then isol
   await t.due(s.nextRunAt);
   expect(t.backend.listSchedules()[0].lastError).toMatch(/permissions/);
 });
+
+async function followUpFixture() {
+  const t = await fixture();
+  const primary = await t.backend.createAssistant({ permissionMode: "default" });
+  const role = t.backend.createTemplate({ kind: "role", projectId: t.projectId, name: "Reports", text: "Summarize.",
+    workspace: null, permissionMode: null, effort: null, model: null });
+  const input = { projectId: t.projectId, name: "Follow up", prompt: "Daily report", when: t.input.when,
+    primaryId: primary.id, workspace: "local", threadId: null, condition: "ready", delivery: "worker", roleId: role.id };
+  const schedule = () => t.call("create_schedule", { requestId: "daily", input });
+  return { ...t, primary, role, input, schedule };
+}
+
+it("keeps delegated checks dormant on older builds and rechecks creator permissions on startup", async () => {
+  const t = await followUpFixture();
+  const s = await t.schedule();
+  const db = new DatabaseSync(join(t.dir, "nimis.db"), { readOnly: true });
+  try {
+    expect(db.prepare("SELECT next_run_at, delegated_next_run_at, idle_check_at, assistant_check_at, delegated_check_at FROM schedules").get())
+      .toEqual({ next_run_at: null, delegated_next_run_at: null, idle_check_at: null, assistant_check_at: null, delegated_check_at: s.nextRunAt });
+  } finally {
+    db.close();
+  }
+  await expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/);
+  t.store.updateThread(t.owner, { permissionMode: "plan" });
+  t.backend.shutdown();
+  const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => s.nextRunAt } });
+  expect(reopened.backend.listSchedules()[0]).toMatchObject({ paused: true, lastThreadId: null, lastError: expect.stringMatching(/permissions/) });
+  reopened.backend.shutdown();
+});
+
+it.each(["stopped", "private", "settled", "role", "deleted role", "missing delegation", "disabled", "setup"] as const)(
+  "never falls back from a delegated role after a change at dispatch (%s)", async reason => {
+    const t = await followUpFixture();
+    const { backend, store, primary, owner, role } = t;
+    const s = await t.schedule();
+    if (reason === "stopped") {
+      backend["interrupted"].add(owner);
+      await expect(t.call("delete_schedule", revision(s))).rejects.toThrow(/unavailable/);
+    }
+    if (reason === "private") store["db"].prepare("UPDATE threads SET privacy = 'private' WHERE id = ?").run(primary.id);
+    if (reason === "settled") await backend.settleThread(owner);
+    if (reason === "role") backend.updateTemplate(role.id, { permissionMode: "plan" });
+    if (reason === "deleted role") backend.deleteTemplate(role.id);
+    if (reason === "missing delegation") store["db"].prepare("DELETE FROM schedule_delegations WHERE schedule_id = ?").run(s.id);
+    if (reason === "disabled") await backend.manageAssistant(primary.id, "disable");
+    const running = t.due(s.nextRunAt);
+    if (reason === "setup") store.updateThread(owner, { permissionMode: "plan" });
+    await running;
+    expect(store.getSchedule(s.id)).toMatchObject({ paused: true, nextRunAt: null, lastThreadId: null, lastError: expect.any(String) });
+    expect(backend.listThreads().every(item => item.id === primary.id || item.id === owner)).toBe(true);
+    backend.shutdown();
+  });
+
+it("honors role and creator limits, locks local edits and never reuses a creation request", async () => {
+  const t = await followUpFixture();
+  t.backend.updateTemplate(t.role.id, { permissionMode: "plan" });
+  await expect(t.schedule()).rejects.toThrow(/role limit/);
+  t.backend.updateTemplate(t.role.id, { permissionMode: null });
+  const s = await t.schedule();
+  const paused = await t.call("set_schedule_paused", { ...revision(s), paused: true });
+  t.store.updateThread(t.owner, { permissionMode: "plan" });
+  await expect(t.call("set_schedule_paused", { ...revision(paused), paused: false })).rejects.toThrow(/permissions/);
+  t.store.updateThread(t.owner, { permissionMode: "auto" });
+  t.store.updateThread(t.primary.id, { permissionMode: "auto" });
+  await expect(t.call("update_schedule", { ...revision(paused), input: t.input })).rejects.toThrow(/permissions/);
+  t.store.updateThread(t.primary.id, { permissionMode: "default" });
+  const local = t.backend.updateSchedule(s.id, { ...t.store.getSchedule(s.id)!, name: "Local edit" });
+  expect(t.backend.scheduleTools.listFor(t.owner, t.projectId)).toEqual([]);
+  await expect(t.call("delete_schedule", revision(local))).rejects.toThrow(/manage/);
+  t.backend.deleteSchedule(s.id);
+  await expect(t.schedule()).rejects.toThrow(/already used/);
+  t.backend.shutdown();
+});
+
+it("waits for the watched thread, rechecks its mode and delivers once to the exact thread", async () => {
+  const t = await followUpFixture();
+  const threadId = await t.thread();
+  const { roleId, ...base } = t.input;
+  const input = { ...base, threadId, delivery: "thread", when: { kind: "idle" } };
+  const s = await t.call("create_schedule", { requestId: "idle", input });
+  t.store.updateThread(threadId, { status: "running" });
+  await t.due(s.nextRunAt);
+  const waiting = t.store.getSchedule(s.id)!;
+  expect(waiting.nextRunAt).toBeGreaterThan(s.nextRunAt);
+  expect(t.backend.getQueue(threadId).items).toEqual([]);
+  t.store.updateThread(threadId, { status: "idle", permissionMode: "auto" });
+  await t.due(waiting.nextRunAt!);
+  const paused = t.store.getSchedule(s.id)!;
+  expect(paused).toMatchObject({ paused: true, lastThreadId: null });
+  t.store.updateThread(threadId, { permissionMode: "default" });
+  const resumed = await t.call("set_schedule_paused", { ...revision(paused), paused: false });
+  await t.due(resumed.nextRunAt);
+  await t.due(resumed.nextRunAt + 60_000);
+  expect(t.store.getSchedule(s.id)).toMatchObject({ lastThreadId: threadId, nextRunAt: null, lastError: null });
+  expect(JSON.stringify(t.backend.getEvents(threadId)).match(/Daily report/g)).toHaveLength(1);
+  t.backend.shutdown();
+});
