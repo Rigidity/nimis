@@ -9,7 +9,7 @@ export function PrivacyDisclosure(props: Disclosure) {
   const temporary = props.privacy === "incognito";
   if (temporary && props.provider !== "claude" && props.provider !== "codex") throw new Error("Unknown provider");
   return (
-    <aside id={temporary ? "disclosure" : "private-disclosure"} className="space-y-2 text-sm leading-relaxed text-foreground">
+    <aside id={temporary ? "disclosure" : undefined} className="space-y-2 text-sm leading-relaxed text-foreground">
       <strong>{temporary ? "Incognito · Only on this device in Nimis" : "Private · Only on this Mac in Nimis"}</strong>
       {temporary ? <>
         <p>Nimis saves no conversation history or memory. Closing ends the session. You can’t reopen it. Temporary file cleanup starts on close. After a crash or incomplete cleanup, Nimis retries on startup.</p>

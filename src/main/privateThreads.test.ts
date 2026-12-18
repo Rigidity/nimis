@@ -110,6 +110,9 @@ describe("private threads", () => {
     await waitFor(() => links(ordinary.id) === 1, "the ordinary thread's link");
     expect(links(hidden.id)).toBe(0);
     expect(internals.saveLinks(hidden.id, [found], "agent")).toEqual([]);
+    // Nor does one teach Nimis its Jira site.
+    internals.detectLinks(hidden.id, () => ({ links: [], jiraSite: "acme.atlassian.net" } as never));
+    expect(JSON.stringify(backend.getSettings())).not.toContain("acme.atlassian.net");
     await expect(backend.addLink(hidden.id, pr)).rejects.toThrow(/Private threads can't have links/);
     expect(links(hidden.id)).toBe(0);
 
@@ -163,12 +166,13 @@ describe("private threads", () => {
   });
 
   it("keep their tasks and changes out of the backend's shared lists and linked Macs' view", async () => {
-    const t = await makeProject();
+    // Background tasks keep running until the test ends.
+    const t = await makeProject({ fake: { backgroundRuns: () => new Promise(() => {}) } });
     const { backend, store, project } = t;
     const tasks = await backend.createThread({ projectId: project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
     const files = await backend.createThread({ projectId: project.id, prompt: "localfiles", workspace: "worktree", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
-    await waitFor(() => tasks.id in backend.liveTasks(true), "the private task");
     await waitFor(() => files.id in backend.changeTotals(true), "the private changes");
+    await waitFor(() => tasks.id in backend.liveTasks(true), "the private task");
     expect(Object.keys(backend.liveTasks())).not.toContain(tasks.id);
     expect(Object.keys(backend.changeTotals())).not.toContain(files.id);
     for (const control of [true, false]) {

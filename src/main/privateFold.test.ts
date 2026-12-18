@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NO_PROJECT } from "@shared/types";
@@ -18,6 +18,8 @@ function seed(dir: string) {
   const assistant = legacyPrivateAssistant(store, "Coach", "claude-haiku-5-5", "Call me Sam.\nKeep it short.");
   store.appendEvent(assistant.id, { kind: "user", text: "Plan my week", fromUser: true });
   store.appendEvent(assistant.id, { kind: "reply", blocks: [{ type: "text", text: "Mon: gym." }] });
+  // The window kept chats' agent sessions, which can't follow the thread into a new folder.
+  store["db"].prepare("UPDATE threads SET session_id = 'window-session' WHERE id = ?").run(chat.id);
   store.insertProject({ id: "p", name: "p", path: join(dir, "p"), setupScript: "", createdAt: 0 });
   const ordinary = store.insertThread({ id: "ordinary", projectId: "p", title: "Ordinary", titleSource: "user", titledAtTurn: 0, status: "idle",
     workspace: "local", cwd: join(dir, "p"), worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
@@ -55,7 +57,7 @@ describe("folding the former private window into private threads", () => {
     expect(store.legacyPrivateThreads()).toEqual([]);
     for (const [legacy, title] of [[chat, "Trip ideas"], [empty, "Empty"], [assistant, "Coach"]] as const) {
       const thread = store.getThread(legacy.id)!;
-      expect(thread).toMatchObject({ title, privacy: "private", projectId: NO_PROJECT, assistant: false, workspace: "local", cwd: general(store, legacy.id) });
+      expect(thread).toMatchObject({ title, privacy: "private", projectId: NO_PROJECT, assistant: false, workspace: "local", cwd: general(store, legacy.id), sessionId: null });
       expect(existsSync(thread.cwd)).toBe(true);
       expect(store.continuity(legacy.id)?.pending).toBe(true);
     }
@@ -121,8 +123,11 @@ describe("folding the former private window into private threads", () => {
     const state = (store: Store) => [chat.id, assistant.id, current.id].map(id => ({ thread: store.getThread(id), continuity: store.continuity(id), events: store.listEvents(id) }));
     const after = state(first.store);
     await first.backend.shutdown();
+    // With nothing left to fold, no new copy is made.
+    rmSync(join(dir, "nimis.db.before-private-fold"));
     const second = await makeBackend(dir);
     expect(state(second.store)).toEqual(after);
+    expect(existsSync(join(dir, "nimis.db.before-private-fold"))).toBe(false);
     expect(foldLegacyPrivateThreads(second.store, () => { throw new Error("not called"); })).toBe(0);
     await second.backend.shutdown();
   });

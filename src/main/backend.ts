@@ -3406,6 +3406,7 @@ export class Backend {
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
     this.emit({ type: "thread-updated", thread });
+    if (!local) this.privateMoved(thread.projectId);
     if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
     const paired = reservedId && this.desktops.inbound(id);
@@ -6894,6 +6895,7 @@ export class Backend {
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.cleanupTried.delete(threadId);
     this.store.moveThreadToTop(threadId);
+    this.privateMoved(thread.projectId);
 
     // Catch up at once, so a PR merged from here on (by the turn a reply starts, say) counts again.
     const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
@@ -7009,6 +7011,7 @@ export class Backend {
     const id = thread.id;
     this.conflictRevision++;
     this.store.moveThreadToTop(id);
+    this.privateMoved(thread.projectId);
     const attention = "snoozeAttention:" + id;
     const pending = this.store.getValue<number>(attention);
     const finished = !writing && pending !== null && pending === this.store.lastEventSequence(id) && !this.inTurn(id);
@@ -7395,9 +7398,22 @@ export class Backend {
     return null;
   }
 
+  /**
+   * An ordinary thread that went on top can move private ones in its project (see Store.belowTop). Their
+   * new places go to this Mac's window, the only one that shows them.
+   */
+  private privateMoved(projectId: string): void {
+    if (!this.store.hasLocalThreads()) return;
+    for (const thread of this.store.listThreads(projectId, true)) {
+      if (this.isLocalOnly(thread.id)) this.emit({ type: "thread-updated", thread });
+    }
+  }
+
   private protectedPaths(except?: string): UsedPath[] {
+    // A private thread's worktree is protected while it's being created too, before the thread records it.
+    const pending = Object.entries(this.pendingWorktrees()).filter(([id]) => id !== except && this.isLocalOnly(id)).map(([, p]) => p.worktreePath);
     // Git lists the resolved checkout, even when the saved folder is a symlink.
-    const keys = new Set(this.store.protectedFolders(except).flatMap(path => [diskPathKey(path), protectedPath(path)]));
+    const keys = new Set([...this.store.protectedFolders(except), ...pending].flatMap(path => [diskPathKey(path), protectedPath(path)]));
     return Array.from(keys, key => ({ key: key.toLowerCase(), protected: true, threadId: null }));
   }
 
