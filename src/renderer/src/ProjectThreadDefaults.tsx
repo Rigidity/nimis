@@ -26,7 +26,10 @@ export function ProjectThreadDefaults({ value, settings, onChange }: { value: Pr
       <SettingRow id="project-model" title="Model"
         description={off ? <SettingWarning>Its provider is turned off, so new threads use the global default.</SettingWarning> : "New threads in this project. Overrides Settings › New threads."}>
         <OptionSelect id="project-model" label="Model" onOpenChange={settings.providers.includes("codex") ? modelPickerOpen : undefined} value={value.model ?? GLOBAL} onChange={v => set("model", v)}
-          options={withGlobal(modelLabel(settings.defaultModel, codexModels), modelOptions(value.model ?? null, settings.providers, codexModels))} />
+          options={withGlobal(modelLabel(settings.defaultModel, codexModels), [
+            ...(off ? [{ value: value.model!, label: `${modelLabel(value.model!, codexModels)} (provider off)` }] : []),
+            ...modelOptions(value.model ?? null, settings.providers, codexModels),
+          ])} />
       </SettingRow>
       <SettingRow id="project-permissions" title="Permissions">
         <OptionSelect id="project-permissions" label="Permission mode" value={value.permissionMode ?? GLOBAL} onChange={v => set("permissionMode", v)}

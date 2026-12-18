@@ -5903,6 +5903,13 @@ describe("threadModel", () => {
     expect(threadModel({ model: "claude-haiku-5-5" }, settings, { provider: "claude", model: "claude-opus-5-5" })).toEqual({ provider: "claude", model: "claude-haiku-5-5" });
   });
 
+  it("falls back from a project's model to the global one, then the provider's own", () => {
+    // Project model Claude, global model Codex, asked for Codex: the global Codex model.
+    expect(threadModel({ provider: "codex" }, settings, undefined, "gpt-6.2-sol")).toEqual({ provider: "codex", model: "gpt-6.2-sol" });
+    expect(threadModel({ provider: "codex" }, settings, undefined, "claude-opus-5-5").model).toBe("gpt-6.3-astra");
+    expect(threadModel({}, settings, undefined, "gpt-6.2-sol")).toEqual({ provider: "claude", model: "claude-sonnet-5-5" });
+  });
+
   it("refuses a provider nimis doesn't have", () => {
     expect(() => threadModel({ provider: "nope" as never }, settings)).toThrow(/isn't a provider Nimis can run threads with/);
   });

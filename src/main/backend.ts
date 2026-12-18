@@ -3306,7 +3306,7 @@ export class Backend {
     // Explicit input wins over the project's defaults, which win over the global ones.
     const defaults = this.newThreadDefaults(forked?.projectId ?? input.projectId);
     // A fork runs with its parent's provider: it carries on the parent's session.
-    const { provider, model } = threadModel(input, defaults, forked);
+    const { provider, model } = threadModel(input, defaults, forked, settings.defaultModel);
     // A fork carries on its parent's session, whichever provider it is; a new thread needs one that's on.
     if (!input.fork && !settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to start ${agentName(provider)} threads.`);
     this.checkUsageStop(provider, fromThread);
@@ -10186,10 +10186,11 @@ export function projectPath(input: string): string {
  * or the asked-for model's, or the default model's. The model is the one asked for, or the default
  * model if it's the provider's, or the provider's own default.
  */
-export function threadModel(input: Pick<CreateThreadInput, "provider" | "model">, settings: Pick<Settings, "defaultModel">, parent?: Pick<Thread, "provider" | "model">): { provider: ProviderId; model: string } {
+export function threadModel(input: Pick<CreateThreadInput, "provider" | "model">, settings: Pick<Settings, "defaultModel">, parent?: Pick<Thread, "provider" | "model">, globalModel?: string): { provider: ProviderId; model: string } {
   if (input.provider !== undefined && !isProviderId(input.provider)) throw new Error(`"${input.provider}" isn't a provider Nimis can run threads with.`);
   const provider = parent?.provider ?? input.provider ?? (input.model ? providerOfModel(input.model) : providerOfModel(settings.defaultModel));
-  const fallback = parent?.model && modelFits(parent.model, provider) ? parent.model : modelFits(settings.defaultModel, provider) ? settings.defaultModel : PROVIDERS[provider].defaultModel;
+  // A project's default model, then the global one (`globalModel`), then the provider's own.
+  const fallback = [parent?.model, settings.defaultModel, globalModel].find((m): m is string => !!m && modelFits(m, provider)) ?? PROVIDERS[provider].defaultModel;
   const model = input.model || fallback;
   if (!modelFits(model, provider)) throw new Error(`${modelLabel(model)} isn't one of ${providerLabel(provider)}'s models.`);
   return { provider, model };

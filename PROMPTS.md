@@ -128,7 +128,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B22** For local work use list_threads and get_thread to match project, branch, PR, permissions and active work, including settled threads for past work.
 
-**B23** Reuse a compatible worker with send_message or use create_thread in the target project, defaulting to a worktree.
+**B23** Reuse a compatible worker with send_message or use create_thread in the target project with workspace "worktree" unless shared checkout work is needed.
 
 **B24** Watch finished, failed, stopped and needs-input, adding pr for PR work.
 
@@ -1173,7 +1173,7 @@ Schedule requested work in any registered repository or @no-project (local). Pre
 
 ### create_thread
 
-Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to a new worktree and user permissions capped by yours. Watch events arrive after your turn.
+Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace "worktree" for isolation. Watch events arrive after your turn.
 
 - `roleId` — Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings.
 - `prompt` — Include the requested outcome, target and relevant instructions. Workers cannot see this conversation.

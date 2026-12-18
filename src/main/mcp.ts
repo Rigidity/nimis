@@ -269,7 +269,7 @@ const TOOLS = {
 
   create_thread: def({
     description:
-      "Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to a new worktree and user permissions capped by yours. Watch events arrive after your turn.",
+      "Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace \"worktree\" for isolation. Watch events arrive after your turn.",
     shape: {
       privacy: z.literal("ordinary").optional(),
       roleId: z.string().min(1).optional().describe("Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings."),
@@ -338,7 +338,7 @@ const TOOLS = {
         args.watch,
       );
       return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
-        ...(workerRole && { roleId: workerRole.id, workspace: thread.workspace, effort: thread.effort, access: ROLE_CONTEXT }) };
+        workspace: thread.workspace, effort: thread.effort, ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }) };
     },
   }),
 
