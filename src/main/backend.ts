@@ -1412,7 +1412,7 @@ export class Backend {
           if (target) this.checkWatchedWorkspace(target);
           for (const [name, t] of [["creator", creator], ["assistant", assistant], ["watched thread", target]] as const) {
             if (!t) continue;
-            if (!this.localProposalCaller(t) || !available(t) || this.changingPermissions.has(t.id)) {
+            if (!available(t) || (t !== creator && (!this.localProposalCaller(t) || this.changingPermissions.has(t.id)))) {
               throw new Error(`Follow-up ${name} unavailable.`);
             }
             if (stopped(t.id) || (t === creator && !this.inTurn(t.id) && !finished(t))) {
@@ -6429,7 +6429,7 @@ export class Backend {
         const child = this.store.getThread(threadId);
         return child?.parentId === id && (this.activeWork(child) || this.attentionChecks.has(threadId));
       })
-      || this.store.hasActiveDelegatedSchedule(id) || [...this.prRoutes.values()].some(route => route.parent === id);
+      || this.scheduler.hasActiveDelegation(id) || [...this.prRoutes.values()].some(route => route.parent === id);
   }
 
   private pendingSettlementWork(thread: Thread, self = false): boolean {

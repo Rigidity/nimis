@@ -2500,6 +2500,13 @@ for (const path of ["server", "direct"] as const) {
     await invoke("create_schedule", { primaryId, delivery, condition, requestId: "one",
       input: { ...base, model: "claude-haiku-5-5", effort: "low", permissionMode: "default" } }, true);
     expect(backend.listSchedules()).toEqual([]);
+    store.updateThread(self, { permissionMode: "plan" });
+    await invoke("create_schedule", { requestId: "one", input }, true);
+    store.updateThread(self, { permissionMode: "default" });
+    backend.updateTemplate(role.id, { permissionMode: "plan" });
+    await invoke("create_schedule", { requestId: "one", input: { ...input, delivery: "worker", roleId: role.id } }, true);
+    backend.updateTemplate(role.id, { permissionMode: null });
+    expect(backend.listSchedules()).toEqual([]);
     const first = await invoke("create_schedule", { requestId: "one", input });
     const revision = { id: first.id, expectedUpdatedAt: first.updatedAt };
     await invoke("run_schedule_now", revision, true);

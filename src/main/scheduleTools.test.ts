@@ -380,11 +380,19 @@ it.each(["resume", "stop"])("waits for a separate creator to recover before over
 
 it("keeps a recurring role destination reserved while its worker starts", async () => {
   const t = await followUpFixture();
-  const s = await t.schedule();
+  const threadId = await t.thread();
+  const input = { ...t.input, threadId };
+  const s = await t.call("create_schedule", { requestId: "daily", input });
   const running = t.due(s.nextRunAt);
   expect(t.backend.listSchedules()[0]).toMatchObject({ launching: true, nextRunAt: null });
-  const retry = t.call("create_schedule", { requestId: "second", input: t.input });
-  await expect(retry).rejects.toThrow(/already sends/);
+  const retry = t.call("create_schedule", { requestId: "second", input });
+  const listing = t.call("list_schedules", { projectId: t.projectId });
+  await Promise.all([
+    expect(retry).rejects.toThrow(/already sends/),
+    expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/),
+    expect(t.call("settle_thread", { threadId })).rejects.toThrow(/Pending work/),
+  ]);
+  expect((await listing).schedules).toMatchObject([{ launching: true, nextRunAt: null }]);
   await running;
   expect(t.backend.listSchedules()).toMatchObject([{ id: s.id, lastError: null, lastThreadId: expect.any(String) }]);
   expect(t.store.getSchedule(s.id)!.nextRunAt).toBeGreaterThan(s.nextRunAt);

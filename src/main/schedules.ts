@@ -133,7 +133,7 @@ export class Scheduler {
         id: s.id, projectId, managed, when: s.when, paused: s.paused, nextRunAt: s.nextRunAt,
         lastRunAt: s.lastRunAt, failed: s.lastError !== null, updatedAt: s.updatedAt,
         ...(s.route && { primaryId: s.route.primaryId, delivery: s.route.delivery, condition: s.route.condition,
-          roleId: s.route.roleId, briefing: s.briefing }),
+          roleId: s.route.roleId, briefing: s.briefing, launching: !!s.launching }),
         ...(managed && s.skippedAt ? { skippedAt: s.skippedAt } : {}),
         ...(managed && s.lastError?.startsWith("Skipped") ? { skipped: true } : {}),
         ...(managed ? { name: s.name, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
@@ -218,10 +218,20 @@ export class Scheduler {
       ? { ...s, launching: true, lastError: null } : s);
   }
 
+  hasActiveDelegation(threadId: string): boolean {
+    if (this.store.hasActiveDelegatedSchedule(threadId)) return true;
+    // An in-flight claim has no due time until worker creation completes.
+    for (const id of this.running) {
+      const s = this.store.getSchedule(id);
+      if (s?.creatorId && (s.creatorId === threadId || s.threadId === threadId)) return true;
+    }
+    return false;
+  }
+
   /** Keep delegated schedules recoverable even while paused or awaiting retry. */
   needsThread(threadId: string): boolean {
-    return this.store.listSchedules().some(s => {
-      if (s.route) return (s.route.primaryId === threadId || s.threadId === threadId || s.creatorId === threadId) && (s.paused || s.nextRunAt !== null);
+    return this.list().some(s => {
+      if (s.route) return (s.route.primaryId === threadId || s.threadId === threadId || s.creatorId === threadId) && (s.paused || s.nextRunAt !== null || !!s.launching);
       if (s.when.kind === "idle") return s.threadId === threadId && s.nextRunAt !== null;
       if (!s.creatorId) return s.threadId === threadId && !s.paused;
       return (s.creatorId === threadId || s.threadId === threadId) &&
