@@ -270,8 +270,9 @@ ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
 });
 
 const music = new ReadAloudMusic();
+// Main window only: one window's read-aloud holds the music's pause (a thread's own window doesn't pause it).
 ipcMain.handle("nimis:reading-music", (event, active: boolean) => {
-  if (appWindow(event.sender) && event.senderFrame === event.sender.mainFrame && !quitting) {
+  if (event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame && !quitting) {
     return music.setActive(active === true);
   }
 });
@@ -406,9 +407,6 @@ function openThreadWindow(threadId: string): void {
     sendWindowState();
   });
   win.on("blur", sendWindowState);
-  // As in the main window: a page that goes stops the reading music it may have started.
-  win.webContents.on("did-navigate", () => void music.setActive(false));
-  win.webContents.on("render-process-gone", () => void music.setActive(false));
   guardAppPage(win);
   loadApp(win, threadId);
   sendThreadWindows();

@@ -1273,7 +1273,8 @@ export function App() {
   const [reopen, setReopen] = useState(() => sessionStorage.getItem(OPEN_THREAD_KEY));
   useEffect(() => {
     if (reopen && threads.some((t) => t.id === reopen)) {
-      setView({ kind: "thread", threadId: reopen });
+      // Not setView: a thread with its own window shows its note here again, without taking the focus.
+      setLocalView({ kind: "thread", threadId: reopen });
       setReopen(null);
     }
   }, [threads, reopen]);
