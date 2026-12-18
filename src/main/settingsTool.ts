@@ -24,7 +24,7 @@ export const settingsChangeShape = {
   threadId: z.string().optional().describe("The thread for autoSettle or pr."),
   autoSettle: onOff("This thread's auto-settle, overriding the default."),
   pr: z.string().optional().describe("A PR the thread implements, as owner/repo#number, for prConflicts."),
-  prConflicts: onOff("Pause (false) or resume (true) resolving this PR's merge conflicts. Only applies while resolveConflicts is on."),
+  prConflicts: onOff("Pause (false) or resume (true) resolving this PR's merge conflicts; resuming also clears a block. Only applies while resolveConflicts is on."),
 };
 
 export type SettingsToolChange = z.infer<z.ZodObject<typeof settingsChangeShape>>;

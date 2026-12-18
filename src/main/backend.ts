@@ -6930,7 +6930,7 @@ export class Backend {
       autoSettleMerged: settings.autoSettleMerged, resolveConflicts: settings.resolveConflicts, providers: settings.providers,
       ...(projectId !== undefined && { beads: this.store.getProject(projectId)?.beads ?? "off" }),
       ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings),
-        ...(link && { pr: link.ref, prConflicts: settings.resolveConflicts && !thread.links.find(l => l.id === link.id)?.conflictResolution?.paused }) } }),
+        ...(link && prConflictState(settings.resolveConflicts, link.ref, thread.links.find(l => l.id === link.id)?.conflictResolution)) } }),
     };
   }
 
@@ -10449,4 +10449,13 @@ export function threadModel(input: Pick<CreateThreadInput, "provider" | "model">
   const model = input.model || fallback;
   if (!modelFits(model, provider)) throw new Error(`${modelLabel(model)} isn't one of ${providerLabel(provider)}'s models.`);
   return { provider, model };
+}
+
+/**
+ * A PR's conflict resolution as change_settings reports it: on only while it would run. A blocked
+ * resolution, or one out of attempts, waits for the user (a resume clears it), so it says why.
+ */
+function prConflictState(defaultOn: boolean, pr: string, state: ThreadLink["conflictResolution"]) {
+  const stopped = state?.blocked ? "blocked" : state?.attempts === 3 ? "out of attempts" : undefined;
+  return { pr, prConflicts: defaultOn && !state?.paused && !stopped, ...(stopped && { prConflictsStopped: stopped }) };
 }
