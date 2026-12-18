@@ -347,7 +347,7 @@ const TOOLS = {
       threadId: threadIdArg,
       text: z.string().describe("The message."),
       pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message."),
-      userRequested: userAsked("Steers or delivers even to a thread with higher permissions than yours."),
+      userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours."),
       delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. Use interrupt_thread for urgent stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
     },
     run: async ({ backend, self, call }, args) => {

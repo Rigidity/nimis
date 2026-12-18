@@ -817,6 +817,8 @@ describe("user-requested overrides", () => {
     t.backend.sendUserMessage(second, "first");
     t.backend.sendUserMessage(second, "second");
     t.backend.sendUserMessage(second, "third");
+    const third = await t.other();
+    const queued = t.backend.sendAgentMessage(second, "from the third thread", third)!;
     await t.backend.interruptThread(second);
     await waitFor(() => t.statusOf(second) === "idle", "the user's stop");
     const revision = async () => ({ threadId: second, revision: (await t.json("get_queue", { threadId: second })).revision });
@@ -824,21 +826,26 @@ describe("user-requested overrides", () => {
     // Without the flag the user's queue stays theirs.
     expect(await t.fails("resume_queue", await revision())).toMatch(/did not create this pause.*userRequested/);
     expect(await t.fails("edit_queued", { ...await revision(), messageId: ids()[0], text: "changed" })).toMatch(/did not create this pause/);
-    expect(t.queued(second)).toEqual(["first", "second", "third"]);
+    expect(t.queued(second).slice(0, 3)).toEqual(["first", "second", "third"]);
 
     await agentTurn(t, t.self, second);
     await t.call("edit_queued", { ...await revision(), messageId: ids()[0], text: "changed", userRequested: true });
     await t.call("move_queued", { ...await revision(), messageId: ids()[0], neighborId: ids()[1], userRequested: true });
     await t.call("remove_queued", { ...await revision(), messageId: ids()[2], userRequested: true });
     // An edited message isn't relabelled as the agent's.
-    expect(t.queued(second)).toEqual(["second", "changed"]);
+    expect(t.queued(second).slice(0, 2)).toEqual(["second", "changed"]);
     expect(t.statusOf(second)).toBe("idle");
+
+    // Another thread's message edited with the flag becomes the editor's.
+    await t.call("edit_queued", { ...await revision(), messageId: queued.messageId, text: "rewritten", userRequested: true });
+    expect(t.queued(second).at(-1)).toBe(`rewritten\n\n(Sent by another Nimis thread, id ${t.self}.)`);
 
     // Resuming takes back a settled thread, as the user resuming it in Nimis does.
     await t.backend.settleThread(second);
     await t.call("resume_queue", { ...await revision(), userRequested: true });
     expect(t.thread(second)!.settledAt).toBeNull();
     await waitFor(() => t.userTexts(second).includes("changed"), "the resumed messages");
+    await waitFor(() => t.userTexts(second).some((text) => text.includes("rewritten") && text.includes(t.self) && !text.includes(third)), "the rewritten message, from the editor");
   });
 
   it("controls a thread with higher permissions only with userRequested, and says why control is refused", async () => {

@@ -536,4 +536,11 @@ it("changes the user's own schedules and creates idle follow-ups only with userR
   const follow = await t.call("create_schedule", { requestId: "idle", input: idle, userRequested: true });
   expect(t.store.scheduleDelegation(follow.id)).toBeFalsy();
   expect(t.backend.listSchedules().find((s) => s.id === follow.id)).toMatchObject({ when: { kind: "idle" }, threadId: target });
+  // A retry doesn't make a second one.
+  await expect(t.call("create_schedule", { requestId: "idle", input: idle, userRequested: true })).rejects.toThrow(/already sends/);
+
+  // Plan mode still can't reach the user's schedules.
+  const plan = nimisMcp(t.backend, await t.thread("plan"));
+  const refused = await plan.call("set_schedule_paused", { ...revision(t.backend.listSchedules().find((s) => s.id === follow.id)!), paused: true, userRequested: true });
+  expect(refused.content[0].text).toMatch(/plan mode/);
 });

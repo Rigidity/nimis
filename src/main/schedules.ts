@@ -208,8 +208,11 @@ export class Scheduler {
     const caller = this.owner(owner, request.projectId);
     const input = this.requested(request);
     if (!input.route) this.authorize(owner, caller.permissionMode, input, userRequested);
-    // An idle follow-up without an assistant is the user's, as if they made it in Schedules.
-    if (!input.route && input.when.kind === "idle") return this.create(input);
+    // An idle follow-up without an assistant is the user's, as if they made it in Schedules. A retry finds the first.
+    if (!input.route && input.when.kind === "idle") {
+      this.unique(input);
+      return this.create(input);
+    }
     return this.create(input, { owner, ceiling: caller.permissionMode, requestId });
   }
 

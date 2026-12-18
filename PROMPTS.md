@@ -1213,7 +1213,7 @@ Track commitments until watched or linked, completed or dropped.
 Edit your queued message by ID and latest revision, or any queued message with userRequested. Withdraw and resend cross-project corrections. Manual edits and restarts revoke control.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
-- `userRequested` — When the user asked for this. Edits any queued message, including the user's, in any thread's queue.
+- `userRequested` — When the user asked for this. Edits any queued message, including the user's, in another non-assistant thread's queue.
 
 ### evaluate
 
@@ -1432,10 +1432,10 @@ Release or cancel a slot. Other owners require direct user approval unless the u
 
 ### remove_queued
 
-Withdraw one message you queued with send_message. Never sends or resumes work.
+Withdraw one message you queued with send_message, or any queued message with userRequested. Never sends or resumes work.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
-- `userRequested` — When the user asked for this. Removes any queued message, including the user's, from any thread's queue.
+- `userRequested` — When the user asked for this. Removes any queued message, including the user's, from another non-assistant thread's queue.
 
 ### rename_thread
 
@@ -1497,7 +1497,7 @@ Send as yourself. Reopens settled threads. Busy threads queue by default (return
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `text` — The message.
 - `pr` — For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message.
-- `userRequested` — When the user asked for this. Steers or delivers even to a thread with higher permissions than yours.
+- `userRequested` — When the user asked for this. With delivery, steers or delivers even to a thread with higher permissions than yours.
 - `delivery` — Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. Use interrupt_thread for urgent stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups.
 
 ### set_link_role
@@ -1805,7 +1805,7 @@ User-selected Auto and Bypass modes, SDK support for switching modes, user setti
 - Main agents outside plan mode can use `steer` for running corrections or `idleOnly` for immediate delivery to idle workers with both queues empty. Local cross-project delivery is supported at equal or lower permissions. No self or assistant targets. Steering may queue or start a paid turn if the worker becomes idle. It never interrupts or resumes a paused queue.
 - For urgent stops or revocations use `interrupt_thread`. It pauses the queue. Wait for idle and refresh the revision. Only the interrupter can `resume_queue` while still owning every message, unless the user asked: then `userRequested` resumes any paused queue. Resuming can spend usage.
 
-Outside plan mode, edit only your messages to non-assistant threads at equal or lower permissions. When the user asked, `userRequested` on `edit_queued`, `remove_queued`, `move_queued`, `resume_queue`, `stop_task` and steering reaches any message, pause, task or thread regardless of permissions. Use `edit_queued` for replacement text, `remove_queued` to withdraw or `move_queued` to swap adjacent messages you own. To replace a queued cross-project correction, withdraw it before resending. Editing preserves attribution and rejects empty text or switching to compact. Attachments and forced delivery use the UI.
+Outside plan mode, edit only your messages to non-assistant threads at equal or lower permissions. When the user asked, `userRequested` on `edit_queued`, `remove_queued`, `move_queued`, `resume_queue`, `stop_task` and steering reaches any message, pause or task of another non-assistant thread regardless of its permissions. Another thread's message you edit becomes yours. Use `edit_queued` for replacement text, `remove_queued` to withdraw or `move_queued` to swap adjacent messages you own. To replace a queued cross-project correction, withdraw it before resending. Editing preserves attribution and rejects empty text or switching to compact. Attachments and forced delivery use the UI.
 
 Other pauses, active editors, sends and approvals can block changes. Manual saves revoke control of that message. Manual reordering revokes control of that queue. Restart clears all ownership. After restart or lost ownership, resume with `userRequested` if the user asked, or leave it to the user.
 

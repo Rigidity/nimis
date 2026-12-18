@@ -70,8 +70,9 @@ const result = (s: Schedule) => ({ id: s.id, updatedAt: s.updatedAt, paused: s.p
 
 /** An explicit stop ends the caller's authority to change schedules until its next turn.
  * Settled and missing callers get the scheduler's own explanation. */
-function live(backend: { activeCaller(id: string): unknown; getThread(id: string): { settledAt: number | null } | undefined }, self: string) {
-  if (backend.getThread(self)?.settledAt === null) backend.activeCaller(self);
+function live(backend: { activeCaller(id: string, write?: boolean): unknown; getThread(id: string): { settledAt: number | null } | undefined }, self: string, userRequested?: boolean) {
+  // Reaching the user's schedules is a write that plan mode doesn't allow.
+  if (backend.getThread(self)?.settledAt === null || userRequested) backend.activeCaller(self, !!userRequested);
 }
 
 export function scheduleTools(def: typeof define) {
@@ -95,7 +96,7 @@ export function scheduleTools(def: typeof define) {
       description: "Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Assistant routes wait for readiness and use the latest role instructions. Runs may spend usage and require an unsettled creator.",
       shape: creation,
       run: ({ backend, self }, args) => {
-        live(backend, self);
+        live(backend, self, args.userRequested);
         return result(backend.scheduleTools.createFor(self, args.requestId, args.input, args.userRequested));
       },
     }),
@@ -104,7 +105,7 @@ export function scheduleTools(def: typeof define) {
       shape: replacement,
       destructive: true,
       run: ({ backend, self }, args) => {
-        live(backend, self);
+        live(backend, self, args.userRequested);
         return result(backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, args.userRequested));
       },
     }),
@@ -113,7 +114,7 @@ export function scheduleTools(def: typeof define) {
       shape: { ...revision, paused: z.boolean(), userRequested },
       destructive: true,
       run: ({ backend, self }, args) => {
-        live(backend, self);
+        live(backend, self, args.userRequested);
         return result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused, args.userRequested));
       },
     }),
@@ -132,7 +133,7 @@ export function scheduleTools(def: typeof define) {
       shape: { ...revision, userRequested },
       destructive: true,
       run: ({ backend, self }, args) => {
-        live(backend, self);
+        live(backend, self, args.userRequested);
         backend.scheduleTools.deleteFor(self, args.id, args.expectedUpdatedAt, args.userRequested);
         return { deleted: args.id };
       },

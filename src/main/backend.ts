@@ -4784,9 +4784,17 @@ export class Backend {
       if (correction && target.parentId !== self && !sameRepository(this.mustThread(self).projectId, target.projectId)) {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
-      // Another author's message keeps its attachments and reads as theirs, edited as asked.
-      if (this.ownsQueuedMessage(self, queue.items[index])) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
-      else this.store.updateQueuedMessage(messageId, correction ? checkedCorrection(text) : text, queue.items[index].attachments);
+      const item = queue.items[index];
+      if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
+      else if (!this.queueAuthors.has(messageId)) {
+        // The user's own message stays theirs, attachments included, edited as they asked.
+        this.store.updateQueuedMessage(messageId, text, item.attachments);
+      } else {
+        // Another thread's message or watch news becomes the editing thread's, so it isn't delivered under another name.
+        this.forgetWatchNote(messageId);
+        this.queueAuthors.set(messageId, { sender: self, correction: false, agentMessage: true });
+        this.store.updateQueuedMessage(messageId, withSenderNote(text, self), item.attachments);
+      }
       this.prInput(threadId, text);
     } else if (change.kind === "remove") {
       this.store.dequeue(messageId);

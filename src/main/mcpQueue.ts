@@ -11,16 +11,16 @@ export function queueTools(define: DefineTool) {
     edit_queued: define({
       description: "Edit your queued message by ID and latest revision, or any queued message with userRequested. Withdraw and resend cross-project corrections. Manual edits and restarts revoke control.",
       destructive: true,
-      shape: { ...queued, text: z.string().trim().min(1), userRequested: userRequested("Edits any queued message, including the user's, in any thread's queue.") },
+      shape: { ...queued, text: z.string().trim().min(1), userRequested: userRequested("Edits any queued message, including the user's, in another non-assistant thread's queue.") },
       run: ({ backend, self, call }, args) => {
         call.signal?.throwIfAborted();
         return backend.changeAgentQueue(self, args, { kind: "edit", text: args.text, userRequested: args.userRequested });
       },
     }),
     remove_queued: define({
-      description: "Withdraw one message you queued with send_message. Never sends or resumes work.",
+      description: "Withdraw one message you queued with send_message, or any queued message with userRequested. Never sends or resumes work.",
       destructive: true,
-      shape: { ...queued, userRequested: userRequested("Removes any queued message, including the user's, from any thread's queue.") },
+      shape: { ...queued, userRequested: userRequested("Removes any queued message, including the user's, from another non-assistant thread's queue.") },
       run: ({ backend, self, call }, { userRequested, ...args }) => {
         call.signal?.throwIfAborted();
         return backend.changeAgentQueue(self, args, { kind: "remove", userRequested });
