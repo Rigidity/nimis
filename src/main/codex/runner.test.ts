@@ -847,13 +847,15 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it("leaves to the user only what goes beyond the sandbox: every ask in Auto and Plan, and widening it", async () => {
+  it("leaves to the user only what goes beyond the sandbox: every ask but a question in Auto and Plan, and widening it", async () => {
     for (const [mode, userOnly] of [["default", false], ["acceptEdits", false], ["auto", true], ["plan", true]] as const) {
       const { server, runner, approvals } = setup({ thread: { permissionMode: mode } });
       await tick();
       await server.request("item/commandExecution/requestApproval", { threadId: "codex-thread", itemId: "c1", command: "ls" }).answer;
       await server.request("item/permissions/requestApproval", { threadId: "codex-thread", itemId: "x", permissions: {} }).answer;
-      expect(approvals.map((a) => [a.name, a.userOnly])).toEqual([["Bash", userOnly], ["RequestPermissions", true]]);
+      // A blocking question is a watcher's to answer in every mode.
+      await server.request("item/tool/requestUserInput", { threadId: "codex-thread", itemId: "q", isBlocking: true, questions: [{ id: "reason", question: "Why?", options: null }] }).answer;
+      expect(approvals.map((a) => [a.name, a.userOnly])).toEqual([["Bash", userOnly], ["RequestPermissions", true], ["AskUserQuestion", false]]);
       await runner.stop();
     }
   });

@@ -784,7 +784,7 @@ export class CodexRunner implements AgentRunner {
         return failed("Question outside the current turn. No answers received.");
       const questions = blockingQuestions(p.arguments);
       if (!questions) return failed("Provide distinct questions and choices. No answers received.");
-      const decision = await this.approve(requestId, { ...p, itemId: p.callId, isBlocking: true }, QUESTION_TOOL, { questions });
+      const decision = await this.approve(requestId, { ...p, itemId: p.callId }, QUESTION_TOOL, { questions });
       if (!decision.allow || !decision.input.answers) return failed("No answers received. Stop dependent work until the user answers.");
       return toolResponse({ content: [{ type: "text", text: JSON.stringify(decision.input.answers) }] });
     }

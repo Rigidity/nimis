@@ -103,12 +103,18 @@ interface AskDetails {
  */
 export function forUserOnly(toolName: string, options: AskDetails): UserOnly {
   if (options.decisionReasonType === "sandboxOverride") return true;
+  // A safety check (or a compound command's nested one) stays the user's even when one of their ask rules
+  // matched the call too; without a rule, safetyCheckOf reports it instead.
+  const rule = options.matchedAskRule !== undefined || options.askRuleSource !== undefined;
+  const check = options.decisionReasonType === "safetyCheck" || options.decisionReasonCode === "wide_removal" ||
+    (options.decisionReasonType === "subcommandResults" && !!options.decisionReason?.trim());
+  if (rule && check) return true;
   // The user's own blockReadsOutsideWorkingDirectories, and an organization's managed settings, ask the user in person.
   if (options.decisionReasonCode === "outside_reads_blocked" || options.decisionReasonCode === "org_ask_ceiling") return true;
   if (options.askRuleSource === "policySettings" || ruleSource(options.matchedAskRule) === "policySettings") return true;
   if (!!options.requiresUserInteraction && toolName !== "AskUserQuestion") return true;
   if (options.decisionReasonType === "rule" || options.decisionReasonType === "hook") return "rule";
-  if (options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return "rule";
+  if (rule) return "rule";
   return false;
 }
 

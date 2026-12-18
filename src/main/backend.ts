@@ -7674,33 +7674,32 @@ export class Backend {
     return null;
   }
 
-  /** Why a watching thread can't allow this one, or null if it can: `userRequested` lifts what the user's request covers. */
+  /** Why a watching thread can't allow this one, or null if it can. `userRequested` lifts only the user's own ask rules and hooks. */
   private userOnlyBlocked(pending: PendingApproval, userRequested = false): string | null {
-    const reason = this.userOnlyReason(pending);
-    if (!reason || (reason.onRequest && userRequested)) return null;
+    const why = this.userOnlyReason(pending);
+    if (!why) return null;
+    const own = pending.userOnly === "rule" && !pending.safetyCheck;
+    if (own && userRequested) return null;
     // @prompt User-only approval refusal
-    return reason.onRequest
-      ? `Only the user can allow this: ${reason.why}. If the user asked you to allow it, pass userRequested; otherwise deny it, or leave it for the user, who can allow it in Nimis or from a paired phone.`
-      : `Only the user can allow this: ${reason.why}. Deny it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
+    return `Only the user can allow this: ${why}. ${own ? "If the user asked you to allow it, pass userRequested; otherwise deny" : "Deny"} it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
     // @endprompt
   }
 
   /**
-   * Why only the user may allow this approval, or null if a watching thread may too. `onRequest` when a
-   * watching thread may still allow it because the user asked it to (answer_approval's userRequested):
-   * the user's own ask rules and hooks, schedule changes and a relaunch of nimis. Never on request:
-   * leaving or widening a sandbox, an organization's limits, calls that need the user in person, and
-   * Claude Code's safety checks (writes to its settings, hooks, .git or shell config, wide removals),
-   * which can hand a thread standing permissions.
+   * Why only the user may allow this approval, or null if a watching thread may too: Claude Code's safety
+   * checks (writes to its settings, hooks, .git or shell config, wide removals), which can hand a thread
+   * standing permissions, what the runner marked as theirs (their ask rules and hooks, which a watcher may
+   * allow on their request; leaving or widening a sandbox, their organization's limits and calls that
+   * need them in person, which it never may), schedule changes and a relaunch of nimis.
    */
-  private userOnlyReason({ request, safetyCheck, userOnly }: PendingApproval): { why: string; onRequest: boolean } | null {
+  private userOnlyReason({ request, safetyCheck, userOnly }: PendingApproval): string | null {
     // @prompt User-only approval reasons
-    if (safetyCheck === "wide-removal") return { why: "it removes the filesystem root, the home folder or another top-level path", onRequest: false };
-    if (safetyCheck) return { why: "it's one of Claude Code's safety checks, which the user decides", onRequest: false };
-    if (userOnly === "rule") return { why: "the user's own ask rules or hooks ask them about it", onRequest: true };
-    if (userOnly) return { why: "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person", onRequest: false };
-    if (isScheduleMutation(request.toolName)) return { why: "changing a schedule can commit future usage or remove planned work", onRequest: true };
-    if (request.toolName === RELAUNCH_TOOL) return { why: "relaunching Nimis stops every thread and runs other code", onRequest: true };
+    if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
+    if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
+    if (userOnly === "rule") return "the user's own ask rules or hooks ask them about it";
+    if (userOnly) return "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person";
+    if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
+    if (request.toolName === RELAUNCH_TOOL) return "relaunching Nimis stops every thread and runs other code";
     // @endprompt
     return null;
   }

@@ -2590,7 +2590,7 @@ describe("answering a watched thread's approvals and questions", () => {
     t.backend.shutdown();
   });
 
-  it("leaves to the user what a runner marked as theirs and a safety check, allows their rules and a relaunch only on request, and checks whose approval it is", async () => {
+  it("leaves to the user what a runner marked as theirs and a safety check, allows their own rules only on request, and checks whose approval it is", async () => {
     const t = await setUp();
     const other = await t.start("hello");
     const worker = await t.start("hello");
@@ -2612,22 +2612,22 @@ describe("answering a watched thread's approvals and questions", () => {
     const ids = t.backend.pendingApprovals().map((a) => a.id);
     for (const id of ids) expect(t.notes(other).join("")).toContain(`approval ${id} to use`);
     const listed = JSON.parse((await t.call("get_thread", { threadId: worker }, other)).text).waitingFor;
-    const whys = [/own ask rules or hooks.*pass userRequested/, /relaunching Nimis.*pass userRequested/, /changing a schedule.*pass userRequested/, /safety checks/, /beyond the thread's sandbox/, /top-level path/];
+    const whys = [/own ask rules or hooks.*pass userRequested/, /relaunching Nimis/, /changing a schedule/, /safety checks/, /beyond the thread's sandbox/, /top-level path/];
     for (const [i, id] of ids.entries()) {
       expect(listed.find((w: { approvalId: string }) => w.approvalId === id)).toMatchObject({ canAllow: false, whyNot: expect.stringMatching(whys[i]) });
       expect(await t.call("answer_approval", { threadId: worker, approvalId: id, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(whys[i]) });
     }
     // Named for the wrong thread: refused, whatever it would do.
     expect(await t.call("answer_approval", { threadId: other, approvalId: ids[0], allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
-    // On the user's request, a watcher allows what their own rules, a relaunch and a schedule change reserve for them, never the rest.
-    for (const id of ids.slice(3)) {
+    // On the user's request, a watcher allows what their own rules reserve for them, never the rest.
+    for (const id of ids.slice(1)) {
       expect(await t.call("answer_approval", { threadId: worker, approvalId: id, allow: true, userRequested: true }, other)).toMatchObject({ error: true, text: expect.not.stringMatching(/userRequested/) });
     }
-    for (const id of ids.slice(0, 3)) expect((await t.call("answer_approval", { threadId: worker, approvalId: id, allow: true, userRequested: true }, other)).error).toBe(false);
-    expect(await Promise.all(results.slice(0, 3))).toMatchObject([{ allow: true }, { allow: true }, { allow: true }]);
-    for (const id of ids.slice(3)) expect((await t.call("answer_approval", { threadId: worker, approvalId: id, allow: false }, other)).error).toBe(false);
+    expect((await t.call("answer_approval", { threadId: worker, approvalId: ids[0], allow: true, userRequested: true }, other)).error).toBe(false);
+    expect(await results[0]).toMatchObject({ allow: true });
+    for (const id of ids.slice(1)) expect((await t.call("answer_approval", { threadId: worker, approvalId: id, allow: false }, other)).error).toBe(false);
     expect(t.backend.pendingApprovals()).toEqual([]);
-    expect(await Promise.all(results.slice(3))).toMatchObject([{ allow: false }, { allow: false }, { allow: false }]);
+    expect(await Promise.all(results.slice(1))).toMatchObject(Array(5).fill({ allow: false }));
     t.backend.shutdown();
   });
 

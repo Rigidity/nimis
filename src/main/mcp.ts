@@ -397,13 +397,13 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks, a schedule change or a relaunch only when the user asked (userRequested). Claude Code safety checks, sandbox changes, organization limits and in-person requests can only be denied. Deny to dismiss questions.',
+      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Claude Code safety checks, schedule changes, relaunches, sandbox changes, organization limits and in-person requests can only be denied. Deny to dismiss questions.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
       allow: z.boolean().describe("true runs the call; false denies it (or dismisses a question)."),
       message: z.string().optional().describe("When denying: why, or what to do instead. The other thread's agent reads it."),
-      userRequested: z.boolean().optional().describe("When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed, and allows what the user's own ask rules or hooks, a schedule change or a relaunch reserve for them."),
+      userRequested: z.boolean().optional().describe("When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed, and allows what the user's own ask rules or hooks reserve for them."),
     },
     destructive: true,
     run: ({ backend, self }, args) => {
