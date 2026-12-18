@@ -1,5 +1,4 @@
 import { isOrdinary } from "@shared/privacy";
-import { dirname, join } from "node:path";
 import { NO_PROJECT } from "@shared/types";
 import { cleanProjectDefaults } from "@shared/projectDefaults";
 import { parseSenderNote } from "@shared/threadRefs";
@@ -8,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { replyText as eventReplyText } from "@shared/types";
 import { DatabaseSync } from "node:sqlite";
-import { DEFAULT_PROVIDER, PROVIDERS, isProviderId, type ProviderId } from "@shared/providers";
+import { DEFAULT_PROVIDER, isProviderId, type ProviderId } from "@shared/providers";
 import { claudeRecord, taskType } from "./claude/events";
 import type {
   CodexHistory,
@@ -1501,7 +1500,8 @@ export class Store {
     const ordinary = rows.filter(r => r.privacy === "ordinary").map(r => String(r.id));
     const known = new Set(ordinary);
     const listed = [...new Set(ids.filter(id => known.has(id)))];
-    const order = [...listed, ...ordinary.filter(id => !listed.includes(id))];
+    const chosen = new Set(listed);
+    const order = [...listed, ...ordinary.filter(id => !chosen.has(id))];
     const position = new Map(order.map((id, i) => [id, i + 1]));
     const hidden = new Set(rows.filter(r => r.privacy === "private").map(r => String(r.id)));
     const groups = new Map<string | null, string[]>();
@@ -1538,7 +1538,7 @@ export class Store {
     }
   }
 
-  private reorder(table: "projects" | "threads" | "queued_messages", where: string, params: string[], ids: string[]): void {
+  private reorder(table: "projects" | "queued_messages", where: string, params: string[], ids: string[]): void {
     const listed = new Set(ids);
     const existing = (this.db.prepare(`SELECT id FROM ${table} WHERE ${where} ORDER BY position, created_at`).all(...params) as Row[]).map(
       (r) => r.id as string,
@@ -1605,7 +1605,7 @@ export class Store {
   listThreads(projectId?: string, includePrivate = false): Thread[] {
     // Historical databases without the privacy migration have no local IDs.
     const ordinary = !this.localIds.size ? "1" : includePrivate
-      ? `(privacy = 'ordinary' OR NOT (${LEGACY_PRIVATE}))`
+      ? `NOT (${LEGACY_PRIVATE})`
       : "privacy = 'ordinary'";
     const rows = projectId
       ? this.db.prepare(`SELECT * FROM threads WHERE ${ordinary} AND project_id = ? ORDER BY position, created_at`).all(projectId)

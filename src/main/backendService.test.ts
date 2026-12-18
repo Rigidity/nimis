@@ -599,15 +599,22 @@ describe("private desktop trace exclusion", () => {
     services.splice(services.indexOf(t.service), 1);
     const guard = new PrivateTraceGuard();
     guard.step("record");
-    const u = start(undefined, null, t.dir, guard);
+    let backend!: Backend;
+    const u = start(b => (backend = b), null, t.dir, guard);
     const h = u.service.handlers;
     const shown = async () => ((await h.listThreads()) as Thread[]).map(thread => thread.id);
     expect(await shown()).not.toContain(id);
+    // As a private thread resumed at startup would: waiting on an approval while the recording runs.
+    const asking = await backend.createThread({ projectId: NO_PROJECT, prompt: "question", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => backend.pendingApprovals(true).some(a => a.threadId === asking.id), "the private question");
+    const lists = async () => JSON.stringify(await Promise.all([h.pendingApprovals(), h.liveTasks(), h.titlingThreads(), h.compactingThreads(), h.changeTotals()]));
+    expect(await lists()).not.toContain(asking.id);
     u.publish({ type: "thread-partial", threadId: id, text: "withheld" });
     expect(JSON.stringify(u.events)).not.toContain(id);
     await expect(h.createThread({ projectId: NO_PROJECT, prompt: "hi", workspace: "local", privacy: "private" })).rejects.toThrow(/Wait for performance recording/);
     guard.step("finished");
     expect(await shown()).toContain(id);
+    expect(await lists()).toContain(asking.id);
     // A window that loaded meanwhile gets them too.
     expect(u.events.some(e => e.type === "thread-updated" && e.thread.id === id)).toBe(true);
     u.publish({ type: "thread-partial", threadId: id, text: "shown" });

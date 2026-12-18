@@ -1009,10 +1009,11 @@ export class Desktops {
     switch (a.method) {
       case "getEvents":
         // A linked Mac never reads a private thread.
-        requireThat(!b.isLocalOnly(z.string().parse(id)), "Thread unavailable.");
+        const threadId = z.string().parse(id);
+        requireThat(!b.isLocalOnly(threadId), "Thread unavailable.");
         return {
           events: this.store.listMessageEvents(
-            z.string().parse(id),
+            threadId,
             value == null ? 20 : 1,
             value == null ? undefined : z.number().int().positive().parse(value) + 1,
           ),

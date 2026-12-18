@@ -234,7 +234,12 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       pickDirectory: () => main.pickDirectory(),
       openPath: (path) => main.openPath(path),
       mainPerf: () => main.perf(),
-      privateTrace: step => step === "private" ? allowPrivate() : main.privateTrace(step),
+      privateTrace: async step => {
+        if (step === "private") return allowPrivate();
+        await main.privateTrace(step);
+        // Threads withheld during the recording come back now.
+        if (step === "finished") void showPrivate();
+      },
       showPrivate,
       traceBlocked: incognito?.active,
       recordTrace: (seconds) => main.recordTrace(seconds),

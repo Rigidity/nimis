@@ -78,6 +78,18 @@ describe("stopping all work at a weekly usage threshold", () => {
     expect(t.runnerThreads.at(-1)!.sessionId).toBe(t.thread(held.id)!.sessionId);
   });
 
+  it("stops a private thread's session too", async () => {
+    const t = await makeProject();
+    await t.backend.updateSettings({ usageStopPercent: 40 });
+    const held = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => t.backend.pendingApprovals(true).length === 1, "the approval request");
+    await t.backend.createThread({ projectId: t.project.id, prompt: "burn", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(held.id) === "idle", "the private thread to stop");
+    expect(t.backend.pendingApprovals(true)).toEqual([]);
+    expect(t.backend.getEvents(held.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(STOPPED) });
+    await t.backend.shutdown();
+  });
+
   it("stops at once when the threshold is lowered past usage, pausing queues, and lets them go when it's turned off", async () => {
     const t = await makeProject();
     // Usage reported, at 16%.

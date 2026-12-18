@@ -1,10 +1,11 @@
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { localEvent } from "@shared/privacy";
 import { githubLink } from "@shared/links";
 import { NO_PROJECT, type Thread } from "@shared/types";
 import { makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
+import { PairedThreads } from "./pairedThreads";
 
 describe("private threads", () => {
   it("run like ordinary threads in a project worktree, shown only in this Mac's window", async () => {
@@ -112,6 +113,7 @@ describe("private threads", () => {
     await expect(backend.addLink(hidden.id, pr)).rejects.toThrow(/Private threads can't have links/);
     expect(links(hidden.id)).toBe(0);
 
+    await waitFor(() => backend.titlingThreads(true).length === 0, "first titles");
     for (const x of [ordinary, hidden]) store.updateThread(x.id, { titleSource: "auto" });
     const retitle = vi.spyOn(backend as unknown as { retitle: (id: string) => Promise<boolean> }, "retitle");
     await backend.regenerateOpenTitles();
@@ -142,6 +144,8 @@ describe("private threads", () => {
     await waitFor(() => backend.pendingApprovals(true).some(a => a.threadId === thread.id), "the private question");
     // Paired Macs and other shared callers use the defaults.
     expect(backend.pendingApprovals().map(a => a.threadId)).not.toContain(thread.id);
+    // A linked Mac's view of this Mac, with control or without.
+    for (const control of [true, false]) expect(JSON.stringify(new PairedThreads(backend, store, control).directory())).not.toContain(thread.id);
     await backend.interruptThread(thread.id);
     await waitFor(() => t.statusOf(thread.id) !== "running" && t.statusOf(thread.id) !== "awaiting-approval", "the interrupt");
     const worktree = store.getThread(thread.id)!.worktreePath!;
@@ -149,6 +153,12 @@ describe("private threads", () => {
     await backend.deleteThread(thread.id, true);
     expect(store.getThread(thread.id)).toBeUndefined();
     expect(existsSync(worktree)).toBe(false);
+    // And when its folder was removed outside Nimis.
+    const gone = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "worktree", privacy: "private", fromUser: true });
+    await waitFor(() => t.results(gone.id).length === 1, "turn");
+    rmSync(store.getThread(gone.id)!.worktreePath!, { recursive: true, force: true });
+    await backend.deleteThread(gone.id, true);
+    expect(store.getThread(gone.id)).toBeUndefined();
     await backend.shutdown();
   });
 

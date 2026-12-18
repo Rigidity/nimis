@@ -7250,7 +7250,7 @@ export class Backend {
       // The folder was deleted outside nimis: there are no files to lose, but the branch is still there.
       try {
         const branch = await this.cleanupBranch(project.path, thread.worktreePath);
-        if (!(await this.canPruneWorktrees(project.path))) throw new Error("Worktree cleanup unavailable.");
+        if (!(await this.canPruneWorktrees(project.path, thread.id))) throw new Error("Worktree cleanup unavailable.");
         const { branchKept } = await forgetMissingWorktree(project.path, branch, forkStart(thread, false));
         if (branchKept) keptBranch = branch;
         // A previous prune may already have dropped this registration. Report an
@@ -7436,7 +7436,7 @@ export class Backend {
     const all = "all" in scope;
     const projects = this.store.listProjects();
     // Storage is reported from the shared list, so a private thread is unknown here as it was before.
-    if ("threadId" in scope && (this.isLocalOnly(scope.threadId) || !this.store.hasThread(scope.threadId))) throw new Error("Unknown thread.");
+    if ("threadId" in scope && !this.getThread(scope.threadId)) throw new Error("Unknown thread.");
     if ("projectId" in scope && scope.projectId !== NO_PROJECT && !projects.some((p) => p.id === scope.projectId)) throw new Error("No such project.");
     const threads = this.store.listThreads().filter((t) => all || ("threadId" in scope ? t.id === scope.threadId : t.projectId === scope.projectId));
     const settings = this.getSettings();
@@ -7560,8 +7560,9 @@ export class Backend {
   }
 
   // Git prunes every missing checkout in the repository, even ones excluded from the list.
-  private async canPruneWorktrees(repo: string): Promise<boolean> {
-    const paths = this.protectedPaths();
+  /** `except` is a thread being deleted, whose own (private) checkout doesn't count. */
+  private async canPruneWorktrees(repo: string, except?: string): Promise<boolean> {
+    const paths = this.protectedPaths(except);
     return !paths.length || !(await listWorktrees(repo)).some(w =>
       !w.locked && (w.prunable || !existsSync(w.path)) && usedByOthers(w.path, null, paths));
   }
