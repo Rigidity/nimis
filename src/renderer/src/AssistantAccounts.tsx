@@ -110,9 +110,9 @@ export function CalendarSettings({ view, disabled, editor }: {
           <AlertDialogHeader>
             <AlertDialogTitle>Send the account token to this {review?.tokenScoped ? "custom" : "calendar"} MCP server?</AlertDialogTitle>
             <AlertDialogDescription asChild>
-              <div className="space-y-2 break-all">
-                <p className="font-mono text-xs">https://{review?.server}/mcp</p>
-                <p>Account {review?.accountId}</p>
+              <div className="space-y-2 break-words">
+                <p className="break-all font-mono text-xs">https://{review?.server}/mcp</p>
+                <p className="break-all">Account {review?.accountId}</p>
                 <p>{review?.tokenScoped
                   ? "This label is local. The token must identify a single account on this server."
                   : "The server must confirm this account via account_info."}</p>
