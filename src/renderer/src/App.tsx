@@ -3539,12 +3539,12 @@ function SettingsView({
               <SettingRow id="alert-preview" title="Show alert previews" description="Include details in desktop and phone alerts, including catch-ups. Turn off for shared screens. Read aloud has separate controls." compact>
                 <Checkbox id="alert-preview" checked={draft.alertPreview} onCheckedChange={v => set("alertPreview", v === true)} />
               </SettingRow>
-            </Card>
-            <Heading>Desktop alerts</Heading>
-            <Card className="gap-0 py-0">
               <SettingRow id="alert-sound" title="Play a sound" description="Only for threads you aren’t viewing." compact>
                 <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
               </SettingRow>
+            </Card>
+            <Heading>Desktop alerts</Heading>
+            <Card className="gap-0 py-0">
               <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux." compact>
                 <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
               </SettingRow>
@@ -3627,7 +3627,7 @@ function SettingsView({
                 title="Transcription model"
                 description={
                   <>
-                    Press {voiceShortcutLabel()} or hold the microphone to dictate a draft.
+                    Click the microphone to start or stop dictation, or hold {voiceShortcutLabel()} while speaking.
                     {draft.voiceModel !== "off" && speech.status === "unavailable" && (
                       <SettingWarning>
                         whisper.cpp isn't installed. Install it with <code>brew install whisper-cpp</code>.
@@ -3704,7 +3704,7 @@ function SettingsView({
                     id="glasses-phone-replies"
                     title="Copy glasses replies to your phone"
                     description={glassesPhoneBlocked
-                      ?? (draft.glassesPhoneReplies && glassesPhoneHeld ? "Copies paused. In Settings → Assistant, set Decisions to Immediate for this attention mode."
+                      ?? (draft.glassesPhoneReplies && glassesPhoneHeld ? `Copies paused. In Settings → Assistant, set ${settings.attentionMode === "normal" ? "Normal" : "Focus"} · Decisions to Immediate for the default assistant.`
                         : "Send an ntfy notification for replies shown on the glasses. Late replies follow your usual notification rules either way.")}
                     details="Copies use the title “Nimis” and require immediate delivery for decisions. To hear them on AirPods, enable Announce Notifications for ntfy on your iPhone."
                     compact
@@ -3952,6 +3952,7 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
       {PROVIDER_IDS.map((provider) => {
         const found = status?.find((s) => s.provider === provider);
         const on = draft.providers.includes(provider);
+        const lastEnabled = on && draft.providers.length === 1;
         return (
           <SettingRow
             key={provider}
@@ -3960,7 +3961,7 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
             description={
               <>
                 {PROVIDER_NOTES[provider].description}
-                {on && draft.providers.length === 1 && " Enable another provider before turning this one off."}
+                {lastEnabled && " Enable another provider before turning this one off."}
                 {found && !found.installed && <SettingWarning>{PROVIDER_NOTES[provider].missing}</SettingWarning>}
               </>
             }
@@ -3971,7 +3972,7 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
               id={`provider-${provider}`}
               checked={on}
               // The last one on stays on: threads need something to run with.
-              disabled={on && draft.providers.length === 1}
+              disabled={lastEnabled}
               onCheckedChange={(v) => toggle(provider, v === true)}
             />
           </SettingRow>
