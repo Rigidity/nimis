@@ -57,7 +57,7 @@ it("preserves the viewer's order when the owner wakes or restores a thread at th
   }
 });
 
-import { peerStatus, sectionRows } from "./sidebarLayout";
+import { foldedMacs, macSection, peerStatus } from "./sidebarLayout";
 const linked = {
   device: "b", trustId: "t", id: "a", name: "Studio", online: true, features: ["decisions/1"], peerSharing: "legacy",
   jobs: [], projects: [], lan: { enabled: false, discovery: false, addresses: [], discovered: [] },
@@ -87,24 +87,27 @@ it("explains why a linked Mac's threads are limited or missing", () => {
   expect(peerStatus({ ...linked, features: [] }, false)).toBe("Threads unavailable. Update both Macs.");
   expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn }, false)).toBe("Connecting…");
   expect(peerStatus({ ...linked, peerSharing: "view", features: threadsOn }, false)).toBe("Connecting…");
-  expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn, error: "Incompatible work protocol" }, false)).toBe("Incompatible work protocol");
+  // A problem means its directory may never come: say so, with the basic list it falls back to.
+  expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn, error: "Incompatible work protocol" }, false))
+    .toBe("Incompatible work protocol · Latest messages and approvals only. Enable thread sharing there for full history.");
   expect(peerStatus({ ...linked, online: false, error: "Connection refused." }, false)).toBe("Offline · Connection refused.");
   expect(peerStatus({ ...linked, online: false, error: "Offline. Check LAN addresses." }, false)).toBe("Offline. Check LAN addresses.");
-  expect(peerStatus({ ...linked, online: false }, false)).toBe("Offline · Threads return after reconnecting.");
+  expect(peerStatus({ ...linked, online: false }, false)).toBe("Offline · Threads return once both Macs can connect over LAN or Remote access.");
   expect(peerStatus({ ...linked, online: false, peerSharing: "off" }, false)).toContain("Check trust on both Macs");
   expect(peerStatus({ ...linked, peerSharing: "off" }, false)).toBe("Not sharing threads with this Mac.");
   const directory = { projects: [], threads: [], approvals: [] } as never;
   expect(peerStatus({ ...linked, directory }, false)).toBeUndefined();
 });
 
-it("counts only a linked Mac's own rows and pending decisions in its section", () => {
-  const local = { threads, approvals: [{ id: "here" }] as never[] };
-  expect(sectionRows({}, undefined, local)).toBe(local);
-  // A basic Mac lists no directory rows, and never this Mac's; its pending count comes from its basic list.
-  const basic = sectionRows({ remote: linked }, { view: { approvals: [{ id: "there" }] as never[] } }, local);
-  expect(basic).toEqual({ threads: [], approvals: [{ id: "there" }] });
-  expect(sectionRows({ remote: linked }, undefined, local)).toEqual({ threads: [], approvals: [] });
-  const directory = { projects, threads: [threads[0]], approvals: [{ id: "dir" }] } as never;
+it("lists only a linked Mac's own projects, rows and decisions in its section", () => {
+  const local = { projects, threads, approvals: [{ id: "here" }] as never[] };
+  expect(macSection({}, undefined, local)).toBe(local);
+  // A basic Mac lists no directory, and never this Mac's projects or rows; its pending count comes from its basic list.
+  const basic = macSection({ remote: linked }, { view: { approvals: [{ id: "there" }] as never[] } }, local);
+  expect(basic).toEqual({ projects: null, threads: [], approvals: [{ id: "there" }] });
+  expect(macSection({ remote: linked }, undefined, local)).toEqual({ projects: null, threads: [], approvals: [] });
+  const directory = { projects: [generalTasks], threads: [threads[0]], approvals: [{ id: "dir" }] } as never;
   const host = { ...linked, directory };
-  expect(sectionRows({ remote: host, host }, undefined, local)).toEqual({ threads: [threads[0]], approvals: [{ id: "dir" }] });
+  expect(macSection({ remote: host, host }, undefined, local)).toEqual({ projects: [generalTasks], threads: [threads[0]], approvals: [{ id: "dir" }] });
+  expect(foldedMacs({ "mac/t": true, "mac/u": false, "local/fold/x": true, "mac/local": true })).toEqual(["t", "local"]);
 });

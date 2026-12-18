@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Thread, ApprovalRequest, ThreadEvent } from "@shared/types";
-import { DesktopSettings, DesktopWork, FOLDED_REFRESH_MS, LimitedRows, LimitedThread, MacStatus, PairedActions, currentLimited, limitedTargets, mergeLimited, peerRoute } from "./Desktops";
+import { DesktopSettings, DesktopWork, FETCH_GIVE_UP_MS, FOLDED_REFRESH_MS, type LimitedView, LimitedRows, LimitedThread, MacStatus, PairedActions, currentLimited, limitedTargets, mergeLimited, peerRoute } from "./Desktops";
 import { needsLimitedView, remoteClient } from "./sidebarLayout";
 import { PendingApproval, Timeline } from "./Timeline";
 
@@ -64,6 +64,9 @@ it("lists a basic-sharing Mac's open threads and those awaiting an answer, and a
   expect(rows).toContain("1 pending");
   expect(rows).toContain('aria-current="page"');
   expect(rows).not.toContain("Finished");
+  const running = renderToStaticMarkup(createElement(LimitedRows, { view: { ...view, approvals: [], threads: [{ ...thread, status: "running" }, { ...thread, id: "i", title: "Quiet", status: "idle" }] }, selected: null, open: () => {} }));
+  expect(running).toContain(">running<");
+  expect(running).not.toContain(">idle<");
 
   const page = (stale: boolean, state = base, remote = false) =>
     renderToStaticMarkup(createElement(LimitedThread, { state, view, stale, remote, thread }));
@@ -372,27 +375,31 @@ it("shows a linked Mac's status, basic rows or loading in its sidebar section, a
   }));
   expect(section({})).toContain("Loading threads…");
   expect(section({ folded: true })).not.toContain("Loading threads…");
-  const listed = section({ limited: { view, stale: false } });
+  const listed = section({ limited: { view, stale: false, at: 1 } });
   expect(listed).toContain("Investigate sync");
   expect(listed).toContain("Latest messages and approvals only.");
-  expect(section({ limited: { view, stale: false }, folded: true })).not.toContain("Investigate sync");
-  expect(section({ limited: { view: { ...view, threads: [] }, stale: false } })).toContain("No open threads");
-  expect(section({ limited: { stale: true } })).toContain("Threads unavailable");
-  expect(section({ limited: { stale: true } })).not.toContain("Loading threads…");
-  expect(section({ state: { ...base, online: false } })).toBe('<p class="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">Offline · Threads return after reconnecting.</p>');
+  expect(section({ limited: { view, stale: false, at: 1 }, folded: true })).not.toContain("Investigate sync");
+  expect(section({ limited: { view: { ...view, threads: [] }, stale: false, at: 1 } })).toContain("No open threads");
+  expect(section({ limited: { stale: true, at: 1 } })).toContain("Threads unavailable");
+  expect(section({ limited: { stale: true, at: 1 } })).not.toContain("Loading threads…");
+  expect(section({ state: { ...base, online: false } })).toBe('<p class="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">Offline · Threads return once both Macs can connect over LAN or Remote access.</p>');
   const directory = { projects: [], threads: [], approvals: [] } as never;
   expect(section({ state: { ...base, directory } })).toBe("");
   // An assistant home's name never labels a row.
   const assistantView = { ...view, projects: [{ id: "p", name: "Private home", assistant: true } as Project] };
-  expect(section({ limited: { view: assistantView, stale: false } })).not.toContain("Private home");
+  expect(section({ limited: { view: assistantView, stale: false, at: 1 } })).not.toContain("Private home");
 
-  const kind = (...args: Parameters<typeof peerRoute>) => peerRoute(...args).kind;
+  // The route as App asks for it: the poll's state on this Mac or a phone, and the open thread.
+  const route = (peer: DesktopState | undefined, limited: LimitedView | undefined, id: string, create: boolean, remote: boolean, openedAt: number) =>
+    peerRoute({ state: { ...base, localName: remote ? undefined : "Desk", peers: peer ? [peer] : [] }, error: "", limited: limited ? { t: limited } : {} },
+      { trustId: "t", id, create }, openedAt);
+  const kind = (...args: Parameters<typeof route>) => route(...args).kind;
   const full = { ...base, peerSharing: "control" as const, features: ["decisions/1", "threads/1"] };
   const opened = 10;
   expect(kind(undefined, undefined, "remote", false, false, opened)).toBe("unavailable");
-  expect(peerRoute({ ...base, directory }, undefined, "remote", true, false, opened)).toMatchObject({ kind: "full", directory });
+  expect(route({ ...base, directory }, undefined, "remote", true, false, opened)).toMatchObject({ kind: "full", directory });
   expect(kind(base, undefined, "remote", false, false, opened)).toBe("loading");
-  expect(peerRoute(base, { view, stale: true, at: 5 }, "remote", false, false, opened)).toMatchObject({ kind: "limited", thread, stale: true });
+  expect(route(base, { view, stale: true, at: 5 }, "remote", false, false, opened)).toMatchObject({ kind: "limited", thread, stale: true });
   // A thread missing from a list fetched before it was opened, such as a just-assigned worker, waits for
   // the next list; one missing from a newer list is unavailable, without flickering on later fetches.
   expect(kind(base, { view, stale: false, at: 5 }, "missing", false, false, opened)).toBe("loading");
@@ -410,6 +417,9 @@ it("shows a linked Mac's status, basic rows or loading in its sidebar section, a
   expect(kind(failing, undefined, "remote", false, false, opened)).toBe("loading");
   expect(kind(failing, { view, stale: false, at: 20 }, "remote", false, false, opened)).toBe("limited");
   expect(kind(failing, undefined, "project", true, false, opened)).toBe("unavailable");
+  // Before the first state poll it waits, unless that poll failed.
+  expect(peerRoute({ error: "", limited: {} }, { trustId: "t", id: "remote" }, opened).kind).toBe("loading");
+  expect(peerRoute({ error: "Disconnected", limited: {} }, { trustId: "t", id: "remote" }, opened).kind).toBe("unavailable");
   // A phone loads every Mac's basic list.
   expect(kind(full, undefined, "remote", false, true, opened)).toBe("loading");
   expect(kind(full, { view, stale: false, at: 20 }, "remote", false, true, opened)).toBe("limited");
@@ -421,14 +431,16 @@ it("fetches unfolded and open Macs, refreshes folded ones slowly, and never fetc
     directory: { projects: [], threads: [], approvals: [] } as never };
   const state = { ...base, localName: "Desk", peers: [base, other, fullMac] };
   const ids = (folded: string[], open?: string, busy: string[] = [], fetched: [string, number][] = [], now = 100_000) =>
-    limitedTargets(state, folded, open, new Set(busy), new Map(fetched), now).map(p => p.trustId);
+    limitedTargets(state, folded, open, new Map(busy.map(id => [id, 99_000])), new Map(fetched), now).map(p => p.trustId);
   expect(ids([])).toEqual(["t", "u"]);
   expect(ids(["t"], undefined, [], [["t", 90_000]])).toEqual(["u"]);
   expect(ids(["t"], "t", [], [["t", 90_000]])).toEqual(["t", "u"]);
   expect(ids(["t"], undefined, [], [["t", 100_000 - FOLDED_REFRESH_MS]])).toEqual(["t", "u"]);
   expect(ids([], undefined, ["u"])).toEqual(["t"]);
+  // A fetch that never answers is given up on, so the Mac's list can't freeze.
+  expect(limitedTargets(state, [], undefined, new Map([["u", 100_000 - FETCH_GIVE_UP_MS]]), new Map(), 100_000).map(p => p.trustId)).toEqual(["t", "u"]);
   // A phone fetches the basic list of a Mac that shares full history too.
-  expect(limitedTargets({ ...state, localName: undefined, peers: [{ ...fullMac, directory: undefined }] }, [], undefined, new Set(), new Map(), 0)
+  expect(limitedTargets({ ...state, localName: undefined, peers: [{ ...fullMac, directory: undefined }] }, [], undefined, new Map(), new Map(), 0)
     .map(p => p.trustId)).toEqual(["f"]);
 });
 

@@ -2,7 +2,7 @@ import { conversationThread } from "./conversation";
 import { QuickCapture } from "./QuickCapture";
 import { isOrdinary } from "@shared/privacy";
 import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
-import { machines, ordered, organize, remoteClient, searchMacs, sectionRows, useLayout } from "./sidebarLayout";
+import { foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState, SidebarAction } from "@shared/desktop";
 import { PrivateOption, PrivateThreads } from "./PrivateThreads";
 import { TurnSettings } from "./TurnSettings";
@@ -1295,8 +1295,7 @@ export function App() {
   const isSeen = (t: Thread) => focused && currentThread?.id === t.id;
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
-  const foldedMacs = Object.keys(layout.flags).filter(k => k.startsWith("mac/") && layout.flags[k]).map(k => k.slice(4));
-  const pair = useDesktops({ folded: foldedMacs, open: view.kind === "peer" ? view.trustId : undefined, thread: view.kind === "peer" ? view.id : undefined });
+  const pair = useDesktops({ folded: foldedMacs(layout.flags), open: view.kind === "peer" ? view.trustId : undefined, thread: view.kind === "peer" ? view.id : undefined });
   const remoteApp = remoteClient(pair.state);
   const peers = pair.state?.peers ?? [];
   const peer = view.kind === "peer" ? peers.find(p => p.trustId === view.trustId) : undefined;
@@ -1318,11 +1317,9 @@ export function App() {
     buffers.current.set(bufferKey, next);
     return next;
   }, [bufferKey]);
-  const limited = view.kind === "peer" ? pair.limited[view.trustId] : undefined;
   const peerKey = view.kind === "peer" ? [view.trustId, view.id, view.create].join("/") : "";
   const openedAt = useMemo(() => Date.now(), [peerKey]);
-  const route = view.kind !== "peer" ? undefined : !pair.state ? { kind: pair.error ? "unavailable" as const : "loading" as const }
-    : peerRoute(peer, limited, view.id, !!view.create, remoteApp, openedAt);
+  const route = view.kind === "peer" ? peerRoute(pair, view, openedAt) : undefined;
   const [livePeer, setLivePeer] = useState<Pick<Thread, "id" | "status" | "attentionAt">>();
   const connected = peers.filter(p => p.online && p.directory);
   const showPeer = (id: string, create = false, trustId = peer!.trustId!) =>
@@ -1538,8 +1535,8 @@ export function App() {
         >
           {macs.map(({ id, name, host, remote }) => {
             const selected = remote ? view.kind === "peer" && view.trustId === id && !view.create ? view.id : null : openThreadId;
-            const basic = remote && !host ? pair.limited[id] : undefined;
-            const { threads: rows, approvals: pending } = sectionRows({ remote, host }, basic, { threads, approvals });
+            const basic = pair.limited[id];
+            const { projects: source, threads: rows, approvals: pending } = macSection({ remote, host }, basic, { projects, threads, approvals });
             const decisions = pending.length;
             const unread = rows.filter(t => t.status !== "awaiting-approval" && waitingOnUser(t, row => focused && selected === row.id, (host ? host.directory?.tasks : tasks)?.[t.id])).length;
             const folded = layout.flags["mac/" + id];
@@ -1567,8 +1564,8 @@ export function App() {
               </button>
               {remote && <MacStatus state={remote} limited={basic} remote={remoteApp} folded={!!folded}
                 selected={selected} open={tid => showPeer(tid, false, id)} />}
-              {!folded && (!remote || host) && <MacRows key={host?.directory?.grant} mac={id} host={host} layout={layout} recentFirst={recentFirst}
-                source={host?.directory?.projects ?? projects} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
+              {!folded && source && <MacRows key={host?.directory?.grant} mac={id} host={host} layout={layout} recentFirst={recentFirst}
+                source={source} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
                 openThreadId={selected}
                 live={host ? livePeer : undefined} focused={focused}
                 settings={settings} openApps={openApps} titling={titling}

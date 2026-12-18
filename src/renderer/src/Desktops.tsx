@@ -10,18 +10,20 @@ import { PendingApproval } from "./Timeline";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
 import { showError, errorText } from "./errors";
-import { fullExpected, needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
+import { awaitingDirectory, needsLimitedView, peerStatus, remoteClient } from "./sidebarLayout";
 
 /**
  * A basic-sharing Mac's thread list. No `view` means fetching it failed; `stale` disables answering;
  * `at` is when its last fetch was requested.
  */
-export type LimitedView = { view?: Omit<DesktopView, "work">; stale: boolean; at?: number };
+export type LimitedView = { view?: Omit<DesktopView, "work">; stale: boolean; at: number };
 type LimitedEntry = LimitedView & { key: string };
 
 const limitedKey = (p: DesktopState) => [p.device, p.peerSharing].join("/");
 /** How often a folded section's list refreshes, so its header's pending count stays current. */
 export const FOLDED_REFRESH_MS = 30_000;
+/** A fetch still unanswered after this is given up on, so a request that never returns can't freeze a Mac's list. */
+export const FETCH_GIVE_UP_MS = 30_000;
 
 /** Saves one Mac's fetch. A failed fetch keeps the last list for the same sharing level, marked stale. */
 export function mergeLimited(old: Record<string, LimitedEntry>, p: DesktopState, fetched: LimitedView["view"] | undefined, at: number) {
@@ -31,15 +33,15 @@ export function mergeLimited(old: Record<string, LimitedEntry>, p: DesktopState,
 }
 
 /**
- * The Macs to fetch now: each basic one not already being fetched, when its section is unfolded, it holds
- * the open thread, or its folded list is older than FOLDED_REFRESH_MS.
+ * The Macs to fetch now: each basic one not already being fetched (`busy` maps them to when they started),
+ * when its section is unfolded, it holds the open thread, or its folded list is older than FOLDED_REFRESH_MS.
  */
-export function limitedTargets(state: DesktopState, folded: string[], open: string | undefined, busy: Set<string>,
+export function limitedTargets(state: DesktopState, folded: string[], open: string | undefined, busy: Map<string, number>,
   fetchedAt: Map<string, number>, now: number) {
   const remote = remoteClient(state);
   return (state.peers ?? []).filter((p) => {
     const id = p.trustId!;
-    if (!needsLimitedView(p, remote) || busy.has(id)) return false;
+    if (!needsLimitedView(p, remote) || now - (busy.get(id) ?? -Infinity) < FETCH_GIVE_UP_MS) return false;
     return id === open || !folded.includes(id) || now - (fetchedAt.get(id) ?? 0) >= FOLDED_REFRESH_MS;
   });
 }
@@ -92,7 +94,7 @@ export function useDesktops(sidebar: { folded: string[]; open?: string; thread?:
   }, [revision]);
   const target = useRef(sidebar);
   target.current = sidebar;
-  const busy = useRef(new Set<string>());
+  const busy = useRef(new Map<string, number>());
   const fetchedAt = useRef(new Map<string, number>());
   const tick = useRef(() => {});
   useEffect(() => {
@@ -105,14 +107,14 @@ export function useDesktops(sidebar: { folded: string[]; open?: string; thread?:
       if (!state || document.hidden) return;
       for (const p of limitedTargets(state, wanted.folded, wanted.open, busy.current, fetchedAt.current, Date.now())) {
         const id = p.trustId!;
-        busy.current.add(id);
         // A list answers for when it was requested, so a thread opened meanwhile waits for the next one.
         const started = Date.now();
+        busy.current.set(id, started);
         void window.nimis
           .desktop({ op: "view", device: p.device!, trustId: id })
           .then((r) => r.view, () => undefined)
           .then((view) => {
-            busy.current.delete(id);
+            if (busy.current.get(id) === started) busy.current.delete(id);
             fetchedAt.current.set(id, started);
             if (!done) setViews((old) => mergeLimited(old, p, view, started));
           });
@@ -204,6 +206,10 @@ export function PairedActions({ current, view, disabled }: { current: Thread; vi
   );
 }
 
+/** A thread's project name for a label. An assistant home's name is private and never labels anything. */
+const projectName = (view: Pick<DesktopView, "projects">, thread: Thread) =>
+  view.projects.find((p) => p.id === thread.projectId && !p.assistant)?.name;
+
 /** A thread on a Mac that shares only the basic level: its latest messages and pending approvals. */
 export function LimitedThread({ state, view, stale, remote, thread }: {
   state: DesktopState;
@@ -212,7 +218,7 @@ export function LimitedThread({ state, view, stale, remote, thread }: {
   remote: boolean;
   thread: Thread;
 }) {
-  const project = view.projects.find((p) => p.id === thread.projectId && !p.assistant)?.name;
+  const project = projectName(view, thread);
   return (
     <FormPage title={thread.title} subtitle={[desktopName(state), project, thread.status].filter(Boolean).join(" · ")}>
       <p className="text-sm text-muted-foreground">{peerStatus(state, remote, { view, stale })}</p>
@@ -651,13 +657,14 @@ export function LimitedRows({ view, selected, open }: { view: NonNullable<Limite
     <div className="grid gap-0.5 py-0.5">
       {rows.map((t) => {
         const pending = view.approvals.filter((a) => a.threadId === t.id).length;
-        const project = view.projects.find((p) => p.id === t.projectId && !p.assistant)?.name;
+        const project = projectName(view, t);
         return (
           <button key={t.id} aria-current={selected === t.id ? "page" : undefined} onClick={() => open(t.id)}
             className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-sidebar-accent aria-[current=page]:bg-sidebar-accent">
             <span className="min-w-0 flex-1 truncate">{t.title}</span>
             {project && <span className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">{project}</span>}
-            {!!pending && <span className="shrink-0 text-xs text-warning">{pending} pending</span>}
+            {pending ? <span className="shrink-0 text-xs text-warning">{pending} pending</span>
+              : t.status !== "idle" && <span className="shrink-0 text-xs text-muted-foreground">{t.status.replace(/-/g, " ")}</span>}
           </button>
         );
       })}
@@ -692,17 +699,20 @@ export type PeerRoute =
 /**
  * How to show a linked Mac's thread: its full conversation, the basic page, a wait for either, or unavailable.
  * A thread missing from a list fetched before it was opened (`openedAt`), such as a just-assigned worker,
- * waits for the next list.
+ * waits for the next list. Before the first state poll it waits too, unless that poll failed.
  */
-export function peerRoute(peer: DesktopState | undefined, limited: LimitedView | undefined, id: string, create: boolean,
-  remote: boolean, openedAt: number): PeerRoute {
+export function peerRoute(poll: { state?: DesktopState; error: string; limited: Record<string, LimitedView> },
+  open: { trustId: string; id: string; create?: boolean }, openedAt: number): PeerRoute {
+  if (!poll.state) return { kind: poll.error ? "unavailable" : "loading" };
+  const remote = remoteClient(poll.state);
+  const peer = poll.state.peers?.find((p) => p.trustId === open.trustId);
   if (!peer) return { kind: "unavailable" };
   if (peer.directory) return { kind: "full", peer, directory: peer.directory };
-  // A Mac sharing full history is between connecting and sending its directory.
-  if (!remote && peer.online && !peer.error && fullExpected(peer)) return { kind: "loading" };
-  if (create) return { kind: "unavailable" };
-  const thread = limited?.view?.threads.find((t) => t.id === id);
+  if (awaitingDirectory(peer, remote)) return { kind: "loading" };
+  if (open.create) return { kind: "unavailable" };
+  const limited = poll.limited[open.trustId];
+  const thread = limited?.view?.threads.find((t) => t.id === open.id);
   if (thread) return { kind: "limited", peer, view: limited!.view!, stale: limited!.stale, thread };
-  const waiting = limited ? (limited.at ?? 0) < openedAt : needsLimitedView(peer, remote);
+  const waiting = limited ? limited.at < openedAt : needsLimitedView(peer, remote);
   return waiting ? { kind: "loading" } : { kind: "unavailable" };
 }
