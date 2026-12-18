@@ -38,12 +38,12 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
     <div className="space-y-2 break-words text-sm">
       <p>Owner · {providerLabel(route.provider)} · {input.model} · {input.effort} effort · {permissionModeLabel(input.permissionMode, route.provider)} · Browser {preview.browser}</p>
       {watched && <p>Watch · {watched.title} · {input.threadId} · {providerLabel(watched.provider)} · {watched.model ?? "Default"} · {watched.effort} effort · {permissionModeLabel(watched.permissionMode, watched.provider)}<br />
-        {watched.workspace === "worktree" ? "Worktree" : "Local folder"} · {watched.cwd}</p>}
+        {watched.cwd ? (watched.workspace === "worktree" ? "Worktree" : "Local folder") + " · " + watched.cwd : "Worktree being created"}</p>}
       <p>Wait for the assistant{watched && " and watched thread"} to be ready{route.condition === "attention" && " and the watched thread to need attention"}.
         {" "}{role ? "Start a new worker each time." : route.delivery === "thread" ? "Send to the watched thread." : "Send to the assistant conversation."}
         {input.briefing && " Include a briefing on project changes."} No phone delivery.</p>
       {role && <>
-        <p>Role · {role.name} · {role.id} · {input.workspace === "worktree" ? "New worktree" : "Local folder"}
+        <p>Role · {role.name} · {role.id} · {preview.worktreeRoot ? "New worktree under " + preview.worktreeRoot : "Local folder"}
           {preview.setup && input.workspace === "worktree" && " · Project setup script may run"}</p>
         <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-words border-l-2 pl-2">{role.text}</pre>
         <p>Workers use the latest role instructions and the owner’s model, effort and permissions at launch.

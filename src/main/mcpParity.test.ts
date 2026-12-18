@@ -2162,15 +2162,19 @@ for (const path of ["server", "direct"] as const) {
   });
 }
 
-it.each(["worker", "thread"])("rejects a scheduled %s when its checkout disappears or is replaced during review", async delivery => {
+it.each(["worker", "thread", "setting-up"])("rejects a scheduled %s when its checkout disappears or is replaced during review", async scenario => {
   const t = await fixture();
   const { backend, project } = t;
   const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Review", text: "Review files",
     workspace: null, permissionMode: null, effort: null, model: null });
   const edit = { name: "Later", prompt: "Review", when: { kind: "cron", cron: "@daily" } };
+  const delivery = scenario === "worker" ? "worker" : "thread";
+  const watched = scenario === "setting-up" ? "setup-fixture" : t.ordinary;
+  if (scenario === "setting-up") t.store.insertThread({ ...t.store.getThread(t.ordinary)!, id: watched,
+    workspace: "worktree", worktreePath: project.path, cwd: project.path, status: "setting-up" });
   const pending = t.session(t.ordinary).call("propose_assistant_settings", { primaryId: t.assistant, change: {
     ...edit, action: "followUp", delivery, projectId: project.id, workspace: "local", condition: "ready",
-    ...(delivery === "worker" ? { roleId: role.id, threadId: null } : { threadId: t.ordinary }),
+    ...(delivery === "worker" ? { roleId: role.id, threadId: null } : { threadId: watched }),
   } });
   const [card] = backend.pendingApprovals();
   backend.reviewAssistantSettings(card.id);
@@ -2201,7 +2205,7 @@ it("allows a watched worktree during setup but rejects a removed worktree at rev
   } });
   const pending = propose();
   const [card] = backend.pendingApprovals();
-  expect(backend.reviewAssistantSettings(card.id)).toMatchObject({ watched: { workspace: "worktree" } });
+  expect(backend.reviewAssistantSettings(card.id)).toMatchObject({ watched: { workspace: "worktree", cwd: "" } });
   store.updateThread(id, { status: "idle" });
   expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
   expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
@@ -2254,6 +2258,7 @@ for (const path of ["server", "direct"] as const) {
     } });
     store.updateProject(project.id, { setupScript: "first" });
     for (const invalidate of [
+      () => backend.updateSettings({ worktreesDir: join(project.path, "other-root") }),
       () => store.updateProject(project.id, { setupScript: "second" }),
       () => store.updateProject(project.id, { beads: "write" }),
       () => backend.updateTemplate(worker.id, { ...worker, text: "Changed" }),

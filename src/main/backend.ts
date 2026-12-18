@@ -2524,30 +2524,33 @@ export class Backend {
       };
       const { role, workspace: destination, accessRevision } = this.scheduler.validateFollowUp(input);
       if (role) checkCommand(rolePrompt(role, prompt), owner.provider, false, false);
-      const setupScript = role && destination === "worktree" ? project.setupScript : undefined;
+      const allocating = target?.workspace === "worktree" && target.status === "creating" && !target.worktreePath;
+      if (target?.workspace === "worktree" && !allocating && !target.worktreePath) throw new Error(unavailable);
+      const worktreeRoot = role && destination === "worktree" ? join(settings.worktreesDir, slugify(project.name)) : undefined;
+      const setupScript = worktreeRoot ? project.setupScript : undefined;
       const preview: FollowUpPreview = {
         action: "followUp", home, primaryId, name: owner.title, project: project.name, path: project.path,
         bypassAsks: settings.bypassAsks,
         beads: delivery === "assistant" ? undefined : project.beads ?? "off",
-        setup: !!setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        worktreeRoot, setup: !!setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         input: { ...input, workspace: destination },
         watched: target && {
           title: target.title, model: target.model, provider: target.provider, effort: target.effort, permissionMode: target.permissionMode,
-          workspace: target.workspace, cwd: target.cwd,
+          workspace: target.workspace, cwd: allocating ? "" : target.cwd,
         },
         role: role && { id: role.id, name: role.name, text: role.text, updatedAt: role.updatedAt },
       };
       // The same path can point to a different checkout while the review is open.
       return {
         preview, accessRevision, setupScript, ownerFolder: directory(owner.cwd),
-        projectFolder: projectId !== NO_PROJECT && (role || briefing) ? directory(project.path) : undefined,
-        watchedFolder: target && !isSettingUp(target.status) ? directory(target.cwd) : undefined,
+        projectFolder: projectId !== NO_PROJECT && (role || briefing || allocating) ? directory(project.path) : undefined,
+        watchedFolder: target && !allocating ? directory(target.cwd) : undefined,
       };
     };
     let initial: ReturnType<typeof resolve>;
     try {
       initial = resolve();
-      // An expired one-time draft can still be edited. createSchedule checks the final time.
+      // A one-time draft that expires during review can still be edited. createSchedule checks the final time.
       this.scheduler.preview(when);
     } catch { throw new Error(unavailable); }
     const current = this.store.captureProposalScope([self, initial.preview.home, primaryId, ...(threadId ? [threadId] : [])], "profile");
