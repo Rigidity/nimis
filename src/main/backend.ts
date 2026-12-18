@@ -8046,13 +8046,15 @@ export class Backend {
     return !!parent && enabled(parent) && permissionWithin(t.permissionMode, parent.permissionMode);
   }
 
-  private conflictReady(t: Thread, resumed = false): boolean {
+  private conflictReady(t: Thread, role: "worker" | "resumed" | "parent"): boolean {
     const id = t.id;
-    return this.activeWatcher(t) && t.status === "idle" && t.permissionMode !== "plan" && t.snoozedUntil === null
+    // A settled parent still limits the worker's authority but receives no watch updates.
+    return (role === "parent" || t.settledAt === null) && this.watcherAvailable(t)
+      && t.status === "idle" && t.permissionMode !== "plan" && t.snoozedUntil === null
       && !this.inTurn(id) && !this.hasActiveTasks(id) && !this.hasPendingApproval(id)
       && !this.queuePaused.has(id) && !this.store.listQueue(id).length && !this.resumes.has(id)
       && !this.handoffs.has(id) && !this.changingPermissions.has(id) && !this.interrupted.has(id)
-      && !this.pendingStops.has(id) && (resumed || (!this.lastTurnStopped.has(id) && !this.store.stoppedSinceMessage(id)))
+      && !this.pendingStops.has(id) && (role === "resumed" || (!this.lastTurnStopped.has(id) && !this.store.stoppedSinceMessage(id)))
       && this.getSettings().providers.includes(t.provider);
   }
 
@@ -8072,7 +8074,7 @@ export class Backend {
     const status = saved.pr;
     const target = status?.target;
     const prior = snapshot.links.find(l => l.id === saved.id)?.conflictResolution;
-    if (!status?.conflicts || snapshot.assistant || !this.conflictReady(snapshot, !!prior)) return;
+    if (!status?.conflicts || snapshot.assistant || !this.conflictReady(snapshot, prior ? "resumed" : "worker")) return;
     if (prior?.paused || prior?.blocked || prior?.attempts === 3) return;
     const path = snapshot.cwd;
     if (!path) return;
@@ -8087,9 +8089,9 @@ export class Backend {
     if (this.quitting || this.launching || revision !== this.conflictRevision || !this.getSettings().resolveConflicts
       || !worker || !link || link.role !== "implementing" || !OPEN_STATES.has(link.state)
       || link.updatedAt !== saved.updatedAt || seq !== this.store.lastEventSequence(id)
-      || !this.conflictReady(worker, !!link.conflictResolution) || !this.canTakeNote(worker)) return;
+      || !this.conflictReady(worker, link.conflictResolution ? "resumed" : "worker") || !this.canTakeNote(worker)) return;
     const parent = worker.parentId && this.store.getThread(worker.parentId);
-    if (worker.parentId && (!parent || !this.conflictReady(parent) || !permissionWithin(worker.permissionMode, parent.permissionMode))) return;
+    if (worker.parentId && (!parent || !this.conflictReady(parent, "parent") || !permissionWithin(worker.permissionMode, parent.permissionMode))) return;
     const state = link.conflictResolution;
     if (state?.paused || state?.blocked || state?.attempts === 3) return;
     if (root && this.store.listThreads().some(t => {
@@ -9635,9 +9637,13 @@ export class Backend {
     return watcher && this.activeWatcher(watcher) ? watcher : undefined;
   }
 
-  private activeWatcher({ id, settledAt, assistantDisabled }: Thread): boolean {
+  private activeWatcher(t: Thread): boolean {
+    return t.settledAt === null && this.watcherAvailable(t);
+  }
+
+  private watcherAvailable({ id, assistantDisabled }: Thread): boolean {
     if (assistantDisabled || id === this.managingAssistant) return false;
-    return settledAt === null && !this.deleting.has(id) && !this.settleAfterTurn.has(id);
+    return !this.deleting.has(id) && !this.settleAfterTurn.has(id);
   }
 
   private takeWatchBatch(watcherId: string) {

@@ -5265,6 +5265,58 @@ describe("link status and auto-settle", () => {
   });
 
 
+  it.each(["eligible", "hold", "paused", "interrupted", "settled worker", "permission", "provider"])(
+    "checks conflict repair without waking a settled parent (%s)", async scenario => {
+      const t = await ghProject({ watchBatchMs: 10 });
+      await t.backend.updateSettings({ resolveConflicts: false, providers: ["claude", "codex"] });
+      const parent = await t.start("coordinate", "local");
+      const { id } = await t.backend.createThread({
+        projectId: t.project.id, prompt: "openpr", workspace: "worktree", permissionMode: "bypassPermissions",
+        provider: "codex",
+      }, parent);
+      await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "worker");
+      await t.backend.refreshLinks(id);
+      t.backend.watchThread(parent, id, ["pr", "finished"]);
+      await t.backend.settleThread(parent);
+      const before = t.backend.getEvents(parent);
+      const settledAt = t.thread(parent)!.settledAt;
+      expect(settledAt).not.toBeNull();
+      await t.send(id, "conflictpr");
+      await t.backend.refreshLinks(id);
+      const { ref } = t.pr(id);
+      const link = () => t.link(id, ref)!;
+      switch (scenario) {
+        case "hold":
+          await t.backend.createAssistant({});
+          t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
+            action: "save", id: null, note: { category: "Holds", text: "Pause work", why: "", when: "",
+              projectId: t.project.id, threadId: id },
+          });
+          break;
+        case "paused": await t.backend.setConflictResolution(id, link().id, false); break;
+        case "interrupted": before.push(t.store.appendEvent(parent, { kind: "interrupted" })); break;
+        case "settled worker": await t.backend.settleThread(id); break;
+        case "permission": t.store.updateThread(parent, { permissionMode: "default" }); break;
+        case "provider":
+          await t.backend.updateSettings({ providers: ["codex"] });
+          expect(t.thread(id)?.provider).toBe("codex");
+          expect(t.thread(parent)?.provider).toBe("claude");
+          break;
+      }
+      await t.backend.updateSettings({ resolveConflicts: true });
+      await t.backend.refreshLinks(id);
+      if (scenario === "eligible") {
+        await waitFor(() => link().conflictResolution?.blocked === true, "worker finished repair turn");
+        expect(t.results(id)).toHaveLength(3);
+      }
+      expect(link().conflictResolution?.attempts ?? 0).toBe(scenario === "eligible" ? 1 : 0);
+      await new Promise(resolve => setTimeout(resolve, 30)); // let any watch batch flush
+      expect(t.backend.getEvents(parent)).toEqual(before);
+      expect(t.thread(parent)).toMatchObject({ settledAt, status: "idle" });
+      await t.backend.shutdown();
+    },
+  );
+
   it.each([false, true])("resolves existing conflicts independently of CI notes (child=%s)", async child => {
     const t = await ghProject();
     expect(t.backend.getSettings().resolveConflicts).toBe(true);
