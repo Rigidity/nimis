@@ -1258,7 +1258,7 @@ Show Nimis settings, or change them when the user asked (userRequested): attenti
 - `threadId` — The thread for autoSettle or pr.
 - `autoSettle` — This thread's auto-settle, overriding the default.
 - `pr` — A PR the thread implements, as owner/repo#number, for prConflicts.
-- `prConflicts` — Pause (false) or resume (true) resolving this PR's merge conflicts. Only applies while resolveConflicts is on.
+- `prConflicts` — Pause (false) or resume (true) resolving this PR's merge conflicts; resuming also clears a block. Only applies while resolveConflicts is on.
 - `userRequested` — When the user asked for this. Required to change anything.
 
 ### clear_console
