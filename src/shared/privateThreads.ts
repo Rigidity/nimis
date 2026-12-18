@@ -1,5 +1,5 @@
-// Enable only in the offline, disposable desktop fixture until release verification.
-export const DESKTOP_PRIVATE_THREADS = false;
+// Built desktop renderer only. Ordinary creation remains the default.
+export const DESKTOP_PRIVATE_THREADS = true;
 export const TRACE_IN_PROGRESS = "Wait for performance recording to finish, then close and reopen this dialog. If recording failed, restart Nimis.";
 
 type AssistantTarget = { assistantId?: string; version?: string };

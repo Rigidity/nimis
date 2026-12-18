@@ -45,6 +45,14 @@ To search those files for one turn, start a message to the assistant with `Recal
 
 Nimis keeps notes and overrides with the assistant home project in its local database. Their combined JSON limit is 32,000 characters. They accompany subsequent assistant turns as advisory context, including after a handoff. Raw files stay available to the agent in its home. Exclusion is a recall instruction, not access control or erasure of prior conversations. Keep secrets and grants out of notes. Notes do not assign work or grant permission. Older notes that pause automatic conflict resolution are marked. Changing their links changes the scope of that pause, and removing them removes that particular pause. To stop or resume it, use the live controls or give direct instructions.
 
+## Private conversations
+
+In the packaged desktop app or local preview, choose **Private thread** or **Private assistant** when creating a conversation. Ordinary creation stays the default. Use the lock button to reopen saved Private history on the same device. Other threads and paired devices cannot access it through Nimis.
+
+Private supports text only with a supported default Claude model. Each send includes previous exchanges and, for an assistant, its manual memory. Closing discards drafts but does not cancel a pending send. Check history before retrying a lost reply. Your provider may retain data and apply plan limits or API charges. Unrestricted tools in other sessions can still read local files.
+
+Finish any performance recording before opening Private. After opening Private, restart Nimis to record again. Paired devices can view live performance statistics but cannot start recordings.
+
 ## Quick capture
 
 With Nimis running, press **Command+Shift+J** on Mac or **Ctrl+Shift+J** elsewhere, or select the pencil in the top bar. If another app owns the shortcut, use the pencil. On a paired phone, use the pencil to paste text or pick a screenshot. One PNG, JPEG, GIF or WebP image up to 3.75 MiB fits in a capture.
