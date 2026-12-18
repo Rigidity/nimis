@@ -1,0 +1,160 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ProviderId } from "@shared/providers";
+import { type PlanUsageReport, USAGE_POLL_MS, USAGE_STALE_MS, type UsageReader, UsageRefresher } from "./usageRefresh";
+
+const report = (utilization: number): PlanUsageReport => ({ windows: [{ id: "seven_day", utilization, resetsAt: null, status: "allowed" }], complete: false });
+
+/** A refresher on a fake clock, whose reads answer with `answer` (a report, null, or a throw). */
+function setUp(options: { providers?: ProviderId[]; answer?: UsageReader } = {}) {
+  let now = 1_000_000;
+  const reported: Partial<Record<ProviderId, number>> = {};
+  const applied: { provider: ProviderId; report: PlanUsageReport }[] = [];
+  const read = vi.fn<UsageReader>(options.answer ?? (async () => report(0.5)));
+  const refresher = new UsageRefresher({
+    read,
+    providers: () => options.providers ?? ["claude"],
+    reportedAt: (p) => reported[p],
+    apply: (provider, r) => {
+      applied.push({ provider, report: r });
+      reported[provider] = now;
+    },
+    now: () => now,
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  return { refresher, read, applied, reported, settle, advance: (ms: number) => (now += ms), now: () => now };
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe("UsageRefresher", () => {
+  it("reads at start and every poll interval after the last report", async () => {
+    const t = setUp();
+    t.refresher.tick();
+    await t.settle();
+    expect(t.applied).toHaveLength(1);
+    t.advance(USAGE_POLL_MS - 1);
+    t.refresher.tick();
+    expect(t.read).toHaveBeenCalledTimes(1);
+    t.advance(1);
+    t.refresher.tick();
+    await t.settle();
+    expect(t.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("puts the periodic read off while sessions keep reporting", async () => {
+    const t = setUp();
+    t.refresher.tick();
+    await t.settle();
+    t.advance(USAGE_POLL_MS - 1000);
+    t.reported.claude = t.now(); // a turn just reported
+    t.advance(1000);
+    t.refresher.tick();
+    expect(t.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads on demand only usage older than the stale age, and not twice at once", async () => {
+    let release!: () => void;
+    const t = setUp({ answer: () => new Promise((resolve) => (release = () => resolve(report(0.7)))) });
+    t.reported.claude = t.now();
+    await t.refresher.refresh();
+    expect(t.read).not.toHaveBeenCalled();
+    t.advance(USAGE_STALE_MS + 1);
+    const first = t.refresher.refresh();
+    const second = t.refresher.refresh();
+    expect(t.read).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([first, second]);
+    expect(t.applied.map((a) => a.report)).toEqual([report(0.7)]);
+  });
+
+  it("keeps the last good usage and backs off when reads fail", async () => {
+    const failures: unknown[] = [];
+    const t = setUp({ answer: async () => { throw new Error("offline"); } });
+    const refresher = new UsageRefresher({
+      read: t.read,
+      providers: () => ["claude"],
+      reportedAt: () => undefined,
+      apply: () => { throw new Error("nothing should be applied"); },
+      now: t.now,
+      failed: (_, error) => failures.push(error),
+    });
+    refresher.tick();
+    await t.settle();
+    expect(failures).toHaveLength(1);
+    // After one failure the next periodic read waits twice as long.
+    t.advance(USAGE_POLL_MS);
+    refresher.tick();
+    expect(t.read).toHaveBeenCalledTimes(1);
+    t.advance(USAGE_POLL_MS);
+    refresher.tick();
+    await t.settle();
+    expect(t.read).toHaveBeenCalledTimes(2);
+    // On demand it waits too: two minutes after the second failure, not one.
+    t.advance(2 * 60_000);
+    await refresher.refresh();
+    expect(t.read).toHaveBeenCalledTimes(2);
+    t.advance(2 * 60_000);
+    await refresher.refresh();
+    expect(t.read).toHaveBeenCalledTimes(3);
+  });
+
+  it("caps the back-off at an hour, and treats a login without plan usage the same way", async () => {
+    const t = setUp({ answer: async () => null });
+    for (let i = 0; i < 10; i++) {
+      t.refresher.tick();
+      await t.settle();
+      t.advance(60 * 60_000);
+    }
+    expect(t.read).toHaveBeenCalledTimes(10);
+    expect(t.applied).toEqual([]);
+  });
+
+  it("drops a read that a session's newer report overtook", async () => {
+    let release!: () => void;
+    const t = setUp({ answer: () => new Promise((resolve) => (release = () => resolve(report(0.1)))) });
+    const reading = t.refresher.refresh();
+    t.advance(1000);
+    t.reported.claude = t.now();
+    release();
+    await reading;
+    expect(t.applied).toEqual([]);
+  });
+
+  it("only reads enabled providers", async () => {
+    const t = setUp({ providers: ["codex"] });
+    await t.refresher.refresh(["claude", "codex"]);
+    expect(t.read.mock.calls.map(([p]) => p)).toEqual(["codex"]);
+  });
+
+  it("checks every minute once started, so a Mac waking from sleep catches up", async () => {
+    vi.useFakeTimers();
+    const t = setUp();
+    t.refresher.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.read).toHaveBeenCalledTimes(1);
+    // Asleep: the wall clock jumps on, then the next tick sees the usage is due.
+    t.advance(3 * 3_600_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.read).toHaveBeenCalledTimes(2);
+    t.refresher.stop();
+    t.advance(3 * 3_600_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels a read in flight when stopped, applying nothing", async () => {
+    let seen: AbortSignal | undefined;
+    let release!: () => void;
+    const t = setUp();
+    t.read.mockImplementationOnce((_, signal) => {
+      seen = signal;
+      return new Promise<PlanUsageReport | null>((resolve) => (release = () => resolve(report(0.2))));
+    });
+    const reading = t.refresher.refresh();
+    t.refresher.stop();
+    expect(seen?.aborted).toBe(true);
+    release();
+    await reading;
+    expect(t.applied).toEqual([]);
+  });
+});

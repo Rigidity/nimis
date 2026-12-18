@@ -149,6 +149,7 @@ import { useInConversation, VoiceConversationControl } from "./VoiceConversation
 import { AutoReadButton, ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
 import { UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
+import { recheckUsageOnFocus } from "./usageRecheck";
 import { onProfilerRender } from "./perfMonitor";
 import { PerfOverlay } from "./PerfOverlay";
 import { forkPoints } from "@shared/forks";
@@ -1193,6 +1194,8 @@ export function App() {
   const editLengths = useCallback(() => setEditingLengths(true), []);
   const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
+  // refreshUsage only reads the backend's usage, so the first one serves for good.
+  useEffect(() => recheckUsageOnFocus(refreshUsage), []);
   useReadAloudCleanup(threads, attentionSettings);
   const sidebar = useSidebarWidth();
   const [recentFirst, setRecentFirst] = useState(() => localStorage.getItem("nimis.threadOrder") === "recent");

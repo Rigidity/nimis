@@ -179,6 +179,7 @@ import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
+import { type PlanUsageReport, type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { Desktops } from "./desktops";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
@@ -502,6 +503,10 @@ export interface BackendOptions {
   githubLowQuotaPollIntervalMs?: number;
   /** The clock settling, cleanup and GitHub's back-off go by; tests move it forward. */
   now?: () => number;
+  /** Reads plan usage without a turn (see UsageRefresher). Without one, usage updates only as sessions report it. */
+  usageReader?: UsageReader;
+  /** Overrides USAGE_POLL_MS. 0 turns off the timer; reads on demand still happen. */
+  usagePollMs?: number;
   /** Overrides RESUME_GAP_MS; tests use a short gap. */
   resumeGapMs?: number;
   /** Overrides OWN_TURN_WAIT_MS; tests use a short wait. */
@@ -947,6 +952,8 @@ export class Backend {
   private deleting = new Map<string, Promise<{ keptBranch: string | null }>>();
   /** Each provider's plan usage limits as last reported by any of its sessions. */
   private usage: ProviderUsage = {};
+  /** Keeps `usage` fresh between turns, null without a reader (see BackendOptions.usageReader). */
+  private usageRefresher: UsageRefresher | null = null;
   /** How usage tracks cost, by provider, learned from turns over time; turns a turn's cost into a share of each limit. */
   private calibrations: Partial<Record<ProviderId, Calibration>> = {};
   /**
@@ -1504,6 +1511,19 @@ export class Backend {
     // Establish wake rechecks before any delivery timer can flush.
     this.wakeSnoozed();
     this.assistantUpdater.start();
+    if (options.usageReader) {
+      this.usageRefresher = new UsageRefresher({
+        read: options.usageReader,
+        providers: () => enabledProviders(this.getSettings().providers),
+        reportedAt: (provider) => this.usage[provider]?.at,
+        apply: (provider, report) => {
+          if (!this.quitting) this.recordPlanUsage(provider, report);
+        },
+        now: () => this.now(),
+        failed: (provider, error) => console.warn(`nimis: couldn't read ${providerLabel(provider)} usage:`, error instanceof Error ? error.message : error),
+      }, options.usagePollMs);
+      this.usageRefresher.start();
+    }
     if (options.countChangesOnStart !== false) void this.changes.countAll();
     // After the attention checks the cut-offs above queued (see launching).
     queueMicrotask(() => {
@@ -1992,7 +2012,23 @@ export class Backend {
 
   // Usage
 
+  /** Usage as last reported. Usage older than USAGE_STALE_MS is read again; the result comes as usage-updated. */
   getUsage(): ProviderUsage {
+    void this.usageRefresher?.refresh();
+    return { ...this.usage };
+  }
+
+  /**
+   * Usage, read again first when older than USAGE_STALE_MS, waiting at most `waitMs` for that. On a
+   * failed or slow read it's the last good usage.
+   */
+  async freshUsage(waitMs = 15_000): Promise<ProviderUsage> {
+    const refreshing = this.usageRefresher?.refresh();
+    if (refreshing) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([refreshing, new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs)))]);
+      clearTimeout(timer);
+    }
     return { ...this.usage };
   }
 
@@ -5450,11 +5486,15 @@ export class Backend {
   private onPlanUsage(threadId: string, report: Extract<AgentEvent, { type: "plan-usage" }>): void {
     const provider = this.store.getThread(threadId)?.provider;
     if (!provider) return;
+    if (this.recordPlanUsage(provider, report)) this.reportingSessions.add(threadId);
+  }
+
+  /** Folds in a report of a provider's plan usage, from a session or a read between turns; false if it changed nothing. */
+  private recordPlanUsage(provider: ProviderId, report: PlanUsageReport): boolean {
     const previous = this.usage[provider] ?? null;
     const usage = applyPlanUsage(previous, report, Date.now());
-    if (!usage) return;
+    if (!usage) return false;
     this.usage[provider] = usage;
-    this.reportingSessions.add(threadId);
     this.store.setSetting(usageKey(provider), usage);
     // Only the main limit. Merged windows can be stale or belong to a different limit.
     if (provider === "codex") {
@@ -5466,6 +5506,7 @@ export class Backend {
     }
     this.emit({ type: "usage-updated", provider, usage });
     this.updateUsageStop(provider);
+    return true;
   }
 
   /** Something the session did that goes in the thread's timeline. */
@@ -7932,6 +7973,7 @@ export class Backend {
     this.watchNews.clear();
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    this.usageRefresher?.stop();
     this.scheduler.stop();
     this.assistantUpdater.stop();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);

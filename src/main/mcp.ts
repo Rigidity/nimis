@@ -657,8 +657,8 @@ const TOOLS = {
       "Last reported provider limits, resets, weekly stop threshold and thread cost. API keys show cost only.",
     shape: {},
     readOnly: true,
-    run: ({ backend, self }) => {
-      const all = backend.getUsage();
+    run: async ({ backend, self }) => {
+      const all = await backend.freshUsage();
       const stopAt = backend.getSettings().usageStopPercent;
       const now = Date.now();
       const thread = mustThread(backend, self);
@@ -671,7 +671,7 @@ const TOOLS = {
               ...(w.status === "rejected" ? { reached: true } : {}),
             }))
           : "None reported yet (an API key login has none).",
-        ...(usage ? { reportedAt: new Date(usage.at).toISOString() } : {}),
+        ...(usage ? { reportedAt: new Date(usage.at).toISOString(), ageMinutes: Math.max(0, Math.round((now - usage.at) / 60_000)) } : {}),
       });
       // The calling thread's provider first, then any other that has reported usage.
       const providers = [thread.provider, ...(Object.keys(all) as (keyof typeof all)[]).filter((p) => p !== thread.provider)];

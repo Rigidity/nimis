@@ -194,3 +194,63 @@ describe("stopping all work at a weekly usage threshold", () => {
     expect((await t.backend.updateSettings({ usageStopPercent: null })).usageStopPercent).toBeNull();
   });
 });
+
+describe("reading usage between turns", () => {
+  beforeEach(resetFakeUsage);
+
+  /** A backend whose usage reads answer with `answers` in turn (a throw for an Error), on a clock tests move. */
+  async function reading(answers: (number | Error)[]) {
+    let offset = 0;
+    const reads: string[] = [];
+    const t = await makeProject({
+      backend: {
+        now: () => Date.now() + offset,
+        usagePollMs: 0,
+        usageReader: async (provider) => {
+          reads.push(provider);
+          const next = answers.shift();
+          if (next === undefined) throw new Error("no more answers");
+          if (next instanceof Error) throw next;
+          return { windows: [{ id: "seven_day", utilization: next, resetsAt: Date.now() + 86_400_000, status: "allowed" }], complete: false };
+        },
+      },
+    });
+    await t.backend.updateSettings({ providers: ["claude"] });
+    return { ...t, reads, later: (ms: number) => (offset += ms) };
+  }
+
+  it("stops work when usage read without a turn crosses the threshold, as an agent's get_usage asks", async () => {
+    const t = await reading([0.95]);
+    await t.backend.updateSettings({ usageStopPercent: 90 });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    // The turn's own report is fresh, so nothing is read yet.
+    await t.backend.freshUsage();
+    expect(t.reads).toEqual([]);
+    // Usage spent on another Mac: the next look after the data went stale reads it.
+    t.later(3 * 60_000);
+    const usage = JSON.parse(String((await nimisMcp(t.backend, thread.id).call("get_usage", {})).content[0].text));
+    expect(t.reads).toEqual(["claude"]);
+    expect(usage.plans["Claude Code"]).toMatchObject({ limits: expect.arrayContaining([expect.objectContaining({ limit: "Weekly", used: "95%" })]), ageMinutes: expect.any(Number) });
+    expect(t.events).toContainEqual(expect.objectContaining({ type: "usage-updated", provider: "claude" }));
+    expect(() => t.backend.sendMessage(thread.id, "go on")).toThrow(STOPPED);
+  });
+
+  it("keeps the last good usage when a read fails", async () => {
+    const t = await reading([0.3, new Error("offline")]);
+    t.backend.getUsage();
+    await waitFor(() => t.backend.getUsage().claude?.windows[0].utilization === 0.3, "the first read");
+    const good = t.backend.getUsage().claude;
+    t.later(10 * 60_000);
+    await t.backend.freshUsage();
+    expect(t.reads).toHaveLength(2);
+    expect(t.backend.getUsage().claude).toEqual(good);
+  });
+
+  it("reads nothing for a provider that is turned off", async () => {
+    const t = await reading([0.3]);
+    await t.backend.updateSettings({ providers: ["codex"] });
+    await t.backend.freshUsage();
+    expect(t.reads).toEqual(["codex"]);
+  });
+});

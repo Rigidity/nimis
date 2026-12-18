@@ -5,8 +5,10 @@ import type { Thread } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { ClaudeRunner, readClaudeTranscript } from "./claude/runner";
 import { ClaudeTitler } from "./claude/titler";
+import { readClaudeUsage } from "./claude/usageReader";
 import { CodexRunner, readCodexTranscript } from "./codex/runner";
 import { CodexTitler } from "./codex/titler";
+import { readCodexUsage } from "./codex/usageReader";
 import type { Transcript } from "./resume";
 import type { AgentRunner, RunnerHooks } from "./runner";
 import type { TitleContext, TitleReply, Titler } from "./titler";
@@ -41,5 +43,15 @@ export class ProviderTitler implements Titler {
 
   generate(context: TitleContext, signal: AbortSignal, model: { provider: ProviderId; model: string }): Promise<TitleReply> {
     return this.titlers[model.provider].generate(context, signal, model);
+  }
+}
+
+/** Reads a provider's plan usage without a turn (see UsageRefresher). */
+export function readPlanUsage(provider: ProviderId, signal: AbortSignal): Promise<import("./usageRefresh").PlanUsageReport | null> {
+  switch (provider) {
+    case "claude":
+      return readClaudeUsage(signal);
+    case "codex":
+      return readCodexUsage(signal);
   }
 }

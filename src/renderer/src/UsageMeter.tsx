@@ -168,7 +168,7 @@ function ProviderMeter({
         </div>
       )}
       <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
-        The tick in each bar is where usage would be at an even pace. Latest update from {providerLabel(provider)} {timeAgoPhrase(usage.at)}. It updates as threads run.
+        The tick in each bar is where usage would be at an even pace. Latest update from {providerLabel(provider)} {timeAgoPhrase(usage.at)}. Nimis checks every few minutes and as threads run.
       </div>
       <button
         type="button"
