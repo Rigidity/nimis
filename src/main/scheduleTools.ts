@@ -17,14 +17,20 @@ const input = z.strictObject({
   permissionMode: z.enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]).describe("Capped by the creator’s mode. Also caps the target’s mode. " + PROVIDER_PERMISSION_HELP),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
 });
-const confirm = z.literal(true).describe("Confirms the requested change, including recurrence and usage.");
+// Sessions with cached definitions may still send the retired confirm flag. The
+// non-strict parse drops it, and the request itself is the decision.
 const revision = {
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
-  confirm,
 };
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const result = (s: Schedule) => ({ id: s.id, updatedAt: s.updatedAt, paused: s.paused, ...(s.skippedAt ? { skippedAt: s.skippedAt } : {}), nextRunAt: s.nextRunAt, timeZone: timeZone() });
+
+/** An explicit stop ends the caller's authority to change schedules until its next turn.
+ * Settled and missing callers get the scheduler's own explanation. */
+function live(backend: { activeCaller(id: string): unknown; getThread(id: string): { settledAt: number | null } | undefined }, self: string) {
+  if (backend.getThread(self)?.settledAt === null) backend.activeCaller(self);
+}
 
 export function scheduleTools(def: typeof define) {
   return {
@@ -44,27 +50,37 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     create_schedule: def({
-      description: "Schedule requested work. Preview timing with preview_schedule. Cross-project creation and replacement and @no-project (local) require direct approval. Runs may spend usage, require an unsettled creator and report skipped runs for busy targets.",
-      shape: { input, confirm, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
-      run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.createFor(self, args.requestId, args.input, call.signal)),
+      description: "Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. Runs may spend usage unattended, require an unsettled creator and report skipped runs for busy targets.",
+      shape: { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
+      run: ({ backend, self }, args) => {
+        live(backend, self);
+        return result(backend.scheduleTools.createFor(self, args.requestId, args.input));
+      },
     }),
     update_schedule: def({
       description: "Replace a managed schedule using the full requested definition. Project and pause state stay fixed.",
       shape: { ...revision, input },
       destructive: true,
-      run: async ({ backend, self, call }, args) => result(await backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, call.signal)),
+      run: ({ backend, self }, args) => {
+        live(backend, self);
+        return result(backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input));
+      },
     }),
     set_schedule_paused: def({
       description: "Pause or resume a managed schedule. Resume can spend usage and reports the first skipped recurring time. Use run_schedule_now to catch up or run an expired one-off.",
       shape: { ...revision, paused: z.boolean() },
       destructive: true,
-      run: ({ backend, self }, args) => result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused)),
+      run: ({ backend, self }, args) => {
+        live(backend, self);
+        return result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused));
+      },
     }),
     run_schedule_now: def({
       description: "Dispatch once even if paused. May spend usage. Next time stays fixed. Retry with the same revision. Success confirms dispatch only.",
       shape: revision,
       destructive: true,
       run: async ({ backend, self }, args) => {
+        live(backend, self);
         const thread = await backend.scheduleTools.runFor(self, args.id, args.expectedUpdatedAt);
         return { threadId: thread.id };
       },
@@ -74,6 +90,7 @@ export function scheduleTools(def: typeof define) {
       shape: revision,
       destructive: true,
       run: ({ backend, self }, args) => {
+        live(backend, self);
         backend.scheduleTools.deleteFor(self, args.id, args.expectedUpdatedAt);
         return { deleted: args.id };
       },

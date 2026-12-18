@@ -20,7 +20,7 @@ async function fixture() {
     projectId, name: "morning", prompt: "report", threadId: null, workspace: "local",
     model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when: { kind: "cron", cron: "@daily" },
   };
-  const create = { requestId: "abc", confirm: true, input };
+  const create = { requestId: "abc", input };
   async function call(name: NimisToolName, args: Record<string, unknown>) {
     const result = await tools.call(name, args);
     if (result.isError) throw new Error(result.content[0].text);
@@ -33,7 +33,7 @@ async function fixture() {
 }
 
 function revision(s: { id: string; updatedAt: number }) {
-  return { id: s.id, expectedUpdatedAt: s.updatedAt, confirm: true };
+  return { id: s.id, expectedUpdatedAt: s.updatedAt };
 }
 
 it("reports a missed time on resume without hiding the last dispatch", async () => {
@@ -72,13 +72,12 @@ it("uses native timing, preserves pause and consumes revisions even with a froze
   expect(t.backend.listSchedules()).toEqual([]);
 });
 
-it("rejects invalid, duplicate, unconfirmed, aborted and overprivileged requests", async () => {
+it("rejects invalid, duplicate, aborted and overprivileged requests", async () => {
   const t = await fixture();
   for (const patch of [
     { prompt: " " }, { when: { kind: "once", at: 1 } }, { when: { kind: "cron", cron: "0 0 31 2 *" } },
     { permissionMode: "auto" }, { threadId: t.owner }, { projectId: "gone" }, { id: "injected" },
   ]) await expect(t.call("create_schedule", { ...t.create, input: { ...t.input, ...patch } })).rejects.toThrow();
-  await expect(t.call("create_schedule", { ...t.create, confirm: false })).rejects.toThrow();
   expect((await t.tools.call("create_schedule", t.create, { signal: AbortSignal.abort() })).isError).toBe(true);
   const s = await t.call("create_schedule", t.create);
   await expect(t.call("create_schedule", { ...t.create, requestId: "other" })).rejects.toThrow(/already/);
@@ -187,28 +186,56 @@ it("reserves provider approvals for every schedule mutation to the user and reva
     expect(isScheduleMutation("mcp__nimis__" + entry.name)).toBe(writes);
     expect(!!entry.readOnly).toBe(!writes);
   }
-  const create = entries.find((entry) => entry.name === "create_schedule")!;
-  expect((await create.run({ ...t.create, confirm: false }, {})).isError).toBe(true);
-  expect(t.backend.listSchedules()).toEqual([]);
+  // Cached definitions may still send the retired confirm flag. Both paths ignore it.
+  const server = async (name: string, args: Record<string, unknown>) => {
+    const reply = (await entries.find((entry) => entry.name === name)!.run(args, {})).content[0];
+    if (reply.type !== "text") throw new Error("Missing schedule reply");
+    return JSON.parse(reply.text);
+  };
+  const cached = await server("create_schedule", { ...t.create, confirm: true });
+  const updated = await server("update_schedule", { ...revision(cached), confirm: true, input: { ...t.input, prompt: "server" } });
+  const direct = await t.call("update_schedule", { ...revision(updated), confirm: true, input: { ...t.input, prompt: "direct" } });
+  expect(t.backend.listSchedules()[0].prompt).toBe("direct");
+  expect(await t.call("delete_schedule", { ...revision(direct), confirm: true })).toEqual({ deleted: cached.id });
+  const again = await t.call("create_schedule", { ...t.create, requestId: "direct", confirm: true });
+  expect(again.id).not.toBe(cached.id);
+  expect(t.backend.pendingApprovals()).toEqual([]);
 });
 
-it("requires the user for cross-project schedules, then isolates ownership and rechecks the ceiling", async () => {
+it("rejects schedule changes from a stopped caller and a creator whose mode dropped", async () => {
+  const t = await fixture();
+  const target = await t.thread();
+  const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId: target } });
+  // An explicit stop ends the turn's authority for every schedule mutation.
+  const { interrupted } = t.backend as unknown as { interrupted: Set<string> };
+  interrupted.add(t.owner);
+  await expect(t.call("create_schedule", { ...t.create, requestId: "stopped" })).rejects.toThrow(/unavailable/);
+  for (const [name, args] of [
+    ["update_schedule", { ...revision(s), input: t.input }], ["set_schedule_paused", { ...revision(s), paused: true }],
+    ["run_schedule_now", revision(s)], ["delete_schedule", revision(s)],
+  ] as const) await expect(t.call(name, args)).rejects.toThrow(/unavailable/);
+  interrupted.delete(t.owner);
+  // The creator's current mode still bounds the schedule.
+  t.store.updateThread(t.owner, { permissionMode: "plan" });
+  await expect(t.call("update_schedule", { ...revision(s), input: { ...t.input, threadId: target } })).rejects.toThrow(/permissions/);
+  await expect(t.call("run_schedule_now", revision(s))).rejects.toThrow(/permissions/);
+  expect(t.backend.listSchedules()).toHaveLength(1);
+});
+
+it("applies requested cross-project schedules without a second prompt, then isolates ownership and rechecks the ceiling", async () => {
   const t = await fixture();
   const projectId = (await t.backend.addProject(makeRepo(join(t.dir, "other")))).id;
   const input = { ...t.input, projectId };
   const args = { ...t.create, input };
-  await expect(t.call("create_schedule", args)).rejects.toThrow(/during a turn/);
-  t.backend.sendUserMessage(t.owner, "slow");
-  const denied = t.call("create_schedule", args);
-  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
-  await expect(denied).rejects.toThrow(/approve/);
-  const created = t.call("create_schedule", args);
-  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
-  const s = await created;
-  const replacement = t.call("update_schedule", { ...revision(s), input: { ...input, prompt: "replace" } });
-  t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
-  await expect(replacement).rejects.toThrow(/approve/);
-  expect(t.backend.listSchedules()[0]).toMatchObject({ prompt: input.prompt, updatedAt: s.updatedAt });
+  // The request is the decision, as for a schedule in the caller's own repository.
+  const s = await t.call("create_schedule", args);
+  expect(t.backend.pendingApprovals()).toEqual([]);
+  const replaced = await t.call("update_schedule", { ...revision(s), input: { ...input, prompt: "replace" } });
+  expect(t.backend.pendingApprovals()).toEqual([]);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ prompt: "replace", updatedAt: replaced.updatedAt });
+  // Cross-project replacement still can't move the schedule or exceed the creator's mode.
+  await expect(t.call("update_schedule", { ...revision(replaced), input: { ...input, projectId: t.projectId } })).rejects.toThrow(/project/);
+  await expect(t.call("update_schedule", { ...revision(replaced), input: { ...input, permissionMode: "auto" } })).rejects.toThrow(/permissions/);
   expect((await t.call("list_schedules", { projectId })).schedules).toMatchObject([{ managed: true }]);
   const other = await t.thread();
   expect(t.backend.scheduleTools.listFor(other, projectId)).toEqual([]);

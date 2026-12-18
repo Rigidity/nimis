@@ -28,7 +28,6 @@ export const MAX_TIMER_MS = 2 ** 31 - 1;
 /** What the scheduler needs from the backend to run a schedule. */
 export interface ScheduleHost {
   now(): number;
-  confirmSchedule?(owner: string, input: ScheduleInput, signal?: AbortSignal, previous?: Schedule): Promise<void>;
   getThread(id: string): Thread | undefined;
   /** Starts a new thread; throws if it can't (work is stopped at the usage limit, the project is gone…). */
   createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
@@ -151,30 +150,15 @@ export class Scheduler {
     }
   }
 
-  private async confirmCrossProject(owner: string, input: ScheduleInput, signal?: AbortSignal, previous?: Schedule) {
-    if (sameRepository(this.owner(owner, input.projectId).projectId, input.projectId)) return;
-    if (!this.host.confirmSchedule) throw new Error("User confirmation unavailable.");
-    await this.host.confirmSchedule(owner, input, signal, previous);
-  }
-
-  async createFor(owner: string, requestId: string, input: ScheduleInput, signal?: AbortSignal) {
+  createFor(owner: string, requestId: string, input: ScheduleInput) {
     const caller = this.owner(owner, input.projectId);
-    this.authorize(owner, caller.permissionMode, input);
-    if (input.projectId === NO_PROJECT) input = this.check(input);
-    await this.confirmCrossProject(owner, input, signal);
-    signal?.throwIfAborted();
     this.authorize(owner, caller.permissionMode, input);
     return this.create(input, { owner, ceiling: caller.permissionMode, requestId });
   }
 
-  async updateFor(owner: string, id: string, expected: number, input: ScheduleInput, signal?: AbortSignal) {
+  updateFor(owner: string, id: string, expected: number, input: ScheduleInput) {
     const { s, ceiling } = this.managed(id, owner, expected);
     if (s.projectId !== input.projectId) throw new Error("Cannot change project.");
-    this.authorize(owner, ceiling, input);
-    if (input.projectId === NO_PROJECT) input = this.check(input);
-    await this.confirmCrossProject(owner, input, signal, s);
-    signal?.throwIfAborted();
-    this.managed(id, owner, expected);
     this.authorize(owner, ceiling, input);
     return this.update(id, input, true);
   }

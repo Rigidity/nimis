@@ -1140,14 +1140,13 @@ Read buffered logs and uncaught errors oldest first without clearing them.
 
 ### create_schedule
 
-Schedule requested work. Preview timing with preview_schedule. Cross-project creation and replacement and @no-project (local) require direct approval. Runs may spend usage, require an unsettled creator and report skipped runs for busy targets.
+Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. Runs may spend usage unattended, require an unsettled creator and report skipped runs for busy targets.
 
 - `input.projectId` — Repository id or @no-project for general tasks
 - `input.when.oneOf.0.at` — Unix milliseconds.
 - `input.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
 - `input.threadId` — Another active thread in this project, or null for a new thread.
 - `input.permissionMode` — Capped by the creator’s mode. Also caps the target’s mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
-- `confirm` — Confirms the requested change, including recurrence and usage.
 - `requestId` — Unique per creation. Reuse on retry, even after deletion.
 
 ### create_thread
@@ -1180,7 +1179,6 @@ Current thread ID, project, status, branch, links, watches and wake settings. Pa
 Permanently delete the requested managed schedule. Already dispatched work continues.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `confirm` — Confirms the requested change, including recurrence and usage.
 
 ### desktop_work
 
@@ -1436,7 +1434,6 @@ Resume your interrupt_thread pause only when idle and all messages are yours. Re
 Dispatch once even if paused. May spend usage. Next time stays fixed. Retry with the same revision. Success confirms dispatch only.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `confirm` — Confirms the requested change, including recurrence and usage.
 
 ### screenshot
 
@@ -1485,7 +1482,6 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 Pause or resume a managed schedule. Resume can spend usage and reports the first skipped recurring time. Use run_schedule_now to catch up or run an expired one-off.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `confirm` — Confirms the requested change, including recurrence and usage.
 
 ### set_viewport
 
@@ -1559,7 +1555,6 @@ Stops watching a thread (see watch_thread).
 Replace a managed schedule using the full requested definition. Project and pause state stay fixed.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `confirm` — Confirms the requested change, including recurrence and usage.
 - `input.projectId` — Repository id or @no-project for general tasks
 - `input.when.oneOf.0.at` — Unix milliseconds.
 - `input.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.

@@ -159,9 +159,9 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   await prompted(ask("snooze_thread", args, true));
   await prompted(ask("snooze_thread", args, false, "check"));
   await prompted(ask("snooze_thread", args, false, null, "provider warning"));
+  // No Nimis card for any requested schedule, so the provider's own prompt always applies.
   for (const name of ["create_schedule", "update_schedule"]) {
-    await deferred(ask(name, { input: { projectId: role === "ordinary" ? t.home : t.project.id } }));
-    await prompted(ask(name, { input: { projectId: t.thread(self)!.projectId } }));
+    for (const projectId of [t.home, t.project.id, NO_PROJECT]) await prompted(ask(name, { input: { projectId } }));
   }
   await prompted(ask("run_schedule_now"));
   await t.backend.updateSettings({ buildSlots: 1 });
@@ -1297,7 +1297,7 @@ for (const path of ["server", "direct"] as const) {
     const when = { kind: "cron", cron: "@daily" } as const;
     const input = { projectId: project, name: "test", prompt: "report", threadId: null, workspace: "local",
       model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when } as const;
-    const schedule = { input, confirm: true, requestId: "request" };
+    const schedule = { input, requestId: "request" };
     await invoke("preview_schedule", { when });
     backend.updateProject(project, { name: NO_PROJECT });
     const repoTask = JSON.parse(await invoke("create_thread", { project, prompt: "report", workspace: "local", watch: [] }));
@@ -1318,18 +1318,26 @@ for (const path of ["server", "direct"] as const) {
     expect(generalWorker.workspace).toBe("local");
     backend.deleteTemplate(globalRole.id);
     const generalSchedule = { ...schedule, requestId: "general", input: { ...input, projectId: NO_PROJECT } };
-    await decide(invoke("create_schedule", generalSchedule, /approve/), false);
-    const pending = invoke("create_schedule", { ...generalSchedule, input: { ...generalSchedule.input, workspace: "worktree" } });
-    expect(backend.pendingApprovals()[0].input).toMatchObject({ workspace: "local" });
-    const saved = JSON.parse(await decide(pending, true));
+    // A requested general schedule applies at once, normalized to a local folder.
+    const saved = JSON.parse(await invoke("create_schedule", { ...generalSchedule, input: { ...generalSchedule.input, workspace: "worktree" } }));
+    expect(backend.pendingApprovals()).toEqual([]);
+    expect(backend.listSchedules()[0]).toMatchObject({ projectId: NO_PROJECT, workspace: "local", creatorId: self });
     expect(backend.scheduleTools.listFor(childTask.id, NO_PROJECT)).toEqual([]);
     expect(backend.scheduleTools.listFor(self, NO_PROJECT)[0].managed).toBe(true);
     backend.scheduleTools.deleteFor(self, saved.id, backend.listSchedules()[0].updatedAt);
     await invoke("create_schedule", { ...schedule, input: { ...input, permissionMode: "auto" } }, /permissions/);
-    await decide(invoke("create_schedule", schedule, /approve/), false);
     expect(backend.listSchedules()).toEqual([]);
-    const created = JSON.parse(await decide(invoke("create_schedule", schedule), true));
-    const revision = (id = created.id) => ({ id, confirm: true, expectedUpdatedAt: backend.listSchedules()[0].updatedAt });
+    // The assistant's home is never a schedule destination.
+    await invoke("create_schedule", { ...schedule, requestId: "home", input: { ...input, projectId: t.home } }, /accessible repository/);
+    // After an explicit stop, no schedule change until the next turn.
+    const interrupted = (backend as unknown as { interrupted: Set<string> }).interrupted;
+    interrupted.add(self);
+    await invoke("create_schedule", { ...schedule, requestId: "stopped" }, /unavailable/);
+    interrupted.delete(self);
+    // Cross-project for both roles, and still no second prompt.
+    const created = JSON.parse(await invoke("create_schedule", schedule));
+    expect(backend.pendingApprovals()).toEqual([]);
+    const revision = (id = created.id) => ({ id, expectedUpdatedAt: backend.listSchedules()[0].updatedAt });
     const beforeRoutes = backend.listSchedules();
     for (const name of ["create_schedule", "update_schedule"] as const) {
       const route = { assistantId: t.home, primaryId: t.assistant, provider: "claude", targetMode: null, delivery: "assistant", condition: "ready" };
@@ -1344,15 +1352,11 @@ for (const path of ["server", "direct"] as const) {
     expect(JSON.parse(await invoke("list_schedules", { projectId: project })).schedules[0].managed).toBe(true);
     expect(backend.scheduleTools.listFor(other, project)).toEqual([]);
     expect(() => backend.scheduleTools.deleteFor(other, created.id, created.updatedAt)).toThrow(/manage/);
-    const replace = invoke("update_schedule", { ...revision(), input: { ...input, name: "changed" } }, /approve/);
-    expect(backend.pendingApprovals()[0].input).toMatchObject({
-      operation: "replace", previous: { id: created.id, name: input.name }, name: "changed",
-      project: t.store.getProject(project)!.name, destination: "New thread", timeZone: expect.any(String),
-    });
-    await decide(replace, false);
     const replacement = { ...input, name: "changed", prompt: "updated report" };
+    await invoke("update_schedule", { ...revision(), input: { ...replacement, permissionMode: "auto" } }, /permissions/);
     expect(backend.listSchedules()[0]).toMatchObject({ prompt: input.prompt, updatedAt: created.updatedAt });
-    await decide(invoke("update_schedule", { ...revision(), input: replacement }), true);
+    await invoke("update_schedule", { ...revision(), input: replacement });
+    expect(backend.pendingApprovals()).toEqual([]);
     expect(backend.listSchedules()[0]).toMatchObject({ name: replacement.name, prompt: replacement.prompt });
     expect(revision().expectedUpdatedAt).toBeGreaterThan(created.updatedAt);
     await invoke("set_schedule_paused", { ...revision(), paused: true });
@@ -1365,9 +1369,9 @@ for (const path of ["server", "direct"] as const) {
 
     const existing = await t.start(project);
     feedSdk(backend, existing, { type: "result", subtype: "success", is_error: false });
-    const targetSchedule = JSON.parse(await decide(invoke("create_schedule", {
+    const targetSchedule = JSON.parse(await invoke("create_schedule", {
       ...schedule, requestId: "existing", input: { ...input, threadId: existing },
-    }), true));
+    }));
     await invoke("settle_thread", { threadId: existing }, /Pending work/);
     expect(t.thread(existing)?.settledAt).toBeNull();
     // An idle target still has a live provider. Dispatch must not race an increase
@@ -1389,11 +1393,10 @@ for (const path of ["server", "direct"] as const) {
     await checkPrompt(existing, input.prompt);
     await invoke("delete_schedule", revision(targetSchedule.id));
 
-    const secondSchedule = JSON.parse(await decide(invoke("create_schedule", { ...schedule, requestId: "second" }), true));
-    const staleUpdate = invoke("update_schedule", { id: secondSchedule.id, expectedUpdatedAt: secondSchedule.updatedAt,
-      confirm: true, input: replacement }, /manage/);
+    const secondSchedule = JSON.parse(await invoke("create_schedule", { ...schedule, requestId: "second" }));
     backend.updateSchedule(secondSchedule.id, { ...input, name: "user edit" });
-    await decide(staleUpdate, true);
+    // A user edit takes the schedule back from the agent, even with the revision it last saw.
+    await invoke("update_schedule", { id: secondSchedule.id, expectedUpdatedAt: secondSchedule.updatedAt, input: replacement }, /manage/);
     expect(backend.listSchedules()[0].name).toBe("user edit");
 
     // Both callers target an ordinary worker, never the private assistant.
@@ -1900,7 +1903,7 @@ it.each(["ordinary", "assistant"] as const)("records a direct %s answer exactly 
   ]);
 });
 
-it("inherits a general task destination without treating it as shared schedule authority", async () => {
+it("inherits a general task destination and applies requested general schedules without a second prompt", async () => {
   const t = await fixture();
   const self = await t.start(NO_PROJECT);
   const child = { prompt: "report", workspace: "local", watch: [] };
@@ -1913,20 +1916,17 @@ it("inherits a general task destination without treating it as shared schedule a
   for (const action of ["create_schedule", "update_schedule"] as const) {
     const previous = t.backend.listSchedules()[0];
     const args = previous ? { id: previous.id, expectedUpdatedAt: previous.updatedAt, input: { ...input, name: "changed" } } : { requestId: "first", input };
-    const deferred = t.sessions.get(self)!.requestApproval("mcp__nimis__" + action, { ...args, confirm: true },
+    // The provider's own prompt stays with the user; Nimis adds no card after it.
+    const asked = t.sessions.get(self)!.requestApproval("mcp__nimis__" + action, args,
       "call", undefined, new AbortController().signal, undefined, null, false);
+    const [provider] = t.backend.pendingApprovals();
+    expect(provider.toolName).toBe("mcp__nimis__" + action);
+    t.backend.resolveApproval(provider.id, false);
+    expect(await asked).toMatchObject({ allow: false });
+    const result = await t.session(self).call(action, args);
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
     expect(t.backend.pendingApprovals()).toEqual([]);
-    expect(await deferred).toMatchObject({ allow: true });
-    for (const allow of [false, true]) {
-      const pending = t.session(self).call(action, { ...args, confirm: true });
-      const [approval] = t.backend.pendingApprovals();
-      expect(approval.input).toMatchObject({ projectId: NO_PROJECT, workspace: "local" });
-      expect(approval.reason).toMatch(/Only the user/);
-      t.backend.resolveApproval(approval.id, allow);
-      expect(!!(await pending).isError).toBe(!allow);
-      if (!allow) expect(t.backend.listSchedules()[0]).toEqual(previous);
-    }
-    expect(t.backend.listSchedules()[0]).toMatchObject({ workspace: "local", name: args.input.name });
+    expect(t.backend.listSchedules()[0]).toMatchObject({ projectId: NO_PROJECT, workspace: "local", name: args.input.name });
   }
 });
 
