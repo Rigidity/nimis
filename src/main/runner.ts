@@ -168,6 +168,8 @@ export interface RunnerHooks {
 export interface AgentInput {
   /** Ephemeral dispatch provenance. Never reconstructed from message text. */
   origin?: string;
+  /** When it was sent (see sentNote), so the agent can tell when it was asked. */
+  sent?: string;
   /** Advisory settings context, separate from commands and the user's message. */
   preferences?: string;
   text: string;

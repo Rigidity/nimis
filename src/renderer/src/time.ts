@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DELIVERY_DELAY_NOTED_MS } from "@shared/types";
 
 /** How long ago `ms` was, compactly: "now", "5m", "3h", "2d", or a date after a week. */
 export function timeAgo(ms: number): string {
@@ -46,14 +47,17 @@ export function useMinuteTick(): void {
  * "Fri 3:00 PM" within a week, "Dec 18, 3:00 PM" after that. `now` is for tests.
  */
 export function clockTime(ms: number, now = Date.now()): string {
-  const at = new Date(ms);
-  const time = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((startOfDay(at) - startOfDay(new Date(now))) / 86_400_000);
+  const time = timeOfDay(ms);
+  const days = Math.round((startOfDay(ms) - startOfDay(now)) / 86_400_000);
   if (days <= 0) return time;
   if (days === 1) return `tomorrow ${time}`;
-  if (days < 7) return `${at.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
-  return `${at.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
+  if (days < 7) return `${new Date(ms).toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
+  return timeOnDay(ms);
+}
+
+/** A time with its date: "Dec 16, 3:42 PM". */
+export function timeOnDay(ms: number): string {
+  return `${new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${timeOfDay(ms)}`;
 }
 
 /** The current time, updated every `intervalMs` (a second by default) while `active`. */
@@ -66,4 +70,45 @@ export function useNow(active: boolean, intervalMs = 1000): number {
     return () => clearInterval(timer);
   }, [active, intervalMs]);
   return now;
+}
+
+/** A clock time, as a chat row shows when it happened: "3:42 PM". */
+export function timeOfDay(ms: number): string {
+  return new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+/** The full date and time, for a hover title: "Friday, December 18, 2026 at 3:42:10 PM". */
+export function fullDateTime(ms: number): string {
+  return new Date(ms).toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" });
+}
+
+function startOfDay(ms: number): number {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+/** Whether two moments fall on the same local day. */
+export function sameDay(a: number, b: number): boolean {
+  return startOfDay(a) === startOfDay(b);
+}
+
+/**
+ * A day separator's label: "Today", "Yesterday", "Wednesday, December 16", and the year too when it
+ * isn't this one. `now` is for tests.
+ */
+export function dayLabel(ms: number, now = Date.now()): string {
+  const days = Math.round((startOfDay(now) - startOfDay(ms)) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  const thisYear = new Date(ms).getFullYear() === new Date(now).getFullYear();
+  return new Date(ms).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", ...(!thisYear && { year: "numeric" }) });
+}
+
+/**
+ * When a message that waited a minute or more before delivery at `at` was sent: "Sent 4:54 PM", or
+ * "Sent Dec 16, 4:54 PM" from another day. Nothing for one delivered as it was sent.
+ */
+export function sentLabel(at: number, sentAt: number | undefined): string | undefined {
+  if (sentAt === undefined || at - sentAt < DELIVERY_DELAY_NOTED_MS) return undefined;
+  return `Sent ${sameDay(sentAt, at) ? timeOfDay(sentAt) : timeOnDay(sentAt)}`;
 }

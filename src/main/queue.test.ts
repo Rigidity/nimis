@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { claudeContent } from "./claude/runner";
 import { codexInput } from "./codex/events";
+import { agentTime } from "./agentTime";
+import { isSlashCommand } from "@shared/types";
 
 /** A local thread whose first turn is running. */
 async function busyThread(prompt = "slow one") {
@@ -22,17 +24,68 @@ async function busyThread(prompt = "slow one") {
 }
 
 describe("message queue", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("delivers the user's final queued edit as ordinary direct input to both providers", async () => {
     const t = await busyThread();
     const send = vi.spyOn(t.runners[0], "send");
     t.backend.sendUserMessage(t.id, "draft");
-    const [{ id }] = t.items();
+    const [{ id, createdAt }] = t.items();
     t.backend.updateQueuedMessage(id, { editor: "w", text: "first edit" });
     t.backend.updateQueuedMessage(id, { editor: "w", text: "final request" });
     await waitFor(() => send.mock.calls.length > 0, "the edited turn");
     const [[input]] = send.mock.calls;
-    expect(claudeContent(input)).toBe("final request");
-    expect(codexInput(input)).toEqual([{ type: "text", text: "final request", text_elements: [] }]);
+    // Direct input: no origin, only when it was sent.
+    expect(input.origin).toBeUndefined();
+    const sent = expect.stringMatching(/^From Nimis: Sent \w{3}, \w{3} \d+, \d+:\d\d [AP]M .+\.$/);
+    expect(claudeContent(input)).toEqual([{ type: "text", text: sent }, { type: "text", text: "final request" }]);
+    expect(codexInput(input)).toEqual([{ type: "text", text: sent, text_elements: [] }, { type: "text", text: "final request", text_elements: [] }]);
+    // Delivered within a minute: sent when it was queued, with no delivery time.
+    expect(input.sent).not.toContain("delivered");
+    // An edit keeps when the message was first sent.
+    expect(t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user")?.event).toMatchObject({ sentAt: createdAt });
+  });
+
+  it("tells the agent and the timeline when a message that waited in the queue was sent", async () => {
+    const t = await busyThread();
+    const send = vi.spyOn(t.runners[0], "send");
+    t.backend.sendUserMessage(t.id, "while you work");
+    const sentAt = t.items()[0].createdAt;
+    // Delivered five minutes later, once the turn ends.
+    vi.useFakeTimers({ toFake: ["Date"], now: sentAt + 5 * 60_000, shouldAdvanceTime: true });
+    await waitFor(() => send.mock.calls.length > 0, "the queued turn", 20_000);
+    vi.useRealTimers();
+    const [[input]] = send.mock.calls;
+    // Sent when it was queued; delivered about five minutes later, when it was recorded.
+    const stored = t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user")!;
+    expect(stored.event).toMatchObject({ text: "while you work", sentAt });
+    expect(stored.at - sentAt).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(input.sent).toBe(`From Nimis: Sent ${agentTime(sentAt)}, delivered ${agentTime(stored.at)}.`);
+  }, 30_000);
+
+  it("leaves the send time off slash commands so they still run", async () => {
+    const t = await busyThread();
+    const send = vi.spyOn(t.runners[0], "send");
+    t.backend.sendUserMessage(t.id, "/review");
+    await waitFor(() => send.mock.calls.length > 0, "the queued command");
+    const [[input]] = send.mock.calls;
+    expect(input.sent).toBeUndefined();
+    expect(claudeContent(input)).toBe("/review");
+  });
+
+  it.each([
+    ["/review", true], ["/add-dir x", true], ["/plugin:cmd args", true], ["/mcp__srv__prompt", true], ["/review\nmore", true],
+    ["/Users/me/app.ts throws", false], ["/etc/hosts", false], ["  /review", false], ["review", false],
+  ])("reads %j as a slash command: %s", (text, command) => {
+    expect(isSlashCommand(text)).toBe(command);
+  });
+
+  it("still dates a message that starts with a path", async () => {
+    const t = await busyThread();
+    const send = vi.spyOn(t.runners[0], "send");
+    t.backend.sendUserMessage(t.id, "/Users/me/app.ts throws on line 4");
+    await waitFor(() => send.mock.calls.length > 0, "the queued message");
+    expect(send.mock.calls[0][0].sent).toMatch(/^From Nimis: Sent /);
   });
 
   it.each([undefined, "worker"])("continues edited work without changing its origin (sender %s)", async sender => {

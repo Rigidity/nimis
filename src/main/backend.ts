@@ -1,3 +1,4 @@
+import { eventSentAt, sentNote } from "./agentTime";
 import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
@@ -37,6 +38,7 @@ import {
   checkCompactArguments,
   checkCommand,
   isCompactCommand,
+  isSlashCommand,
   PERMISSION_MODES,
   permissionModeLabel,
   permissionModes,
@@ -4892,7 +4894,9 @@ export class Backend {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
       const item = queue.items[index];
-      this.store.setQueuedOrigin(messageId, null);
+      // An edit drops where it came from, but not when it was first sent.
+      const sentAt = this.store.getQueued(messageId)?.origin?.sentAt;
+      this.store.setQueuedOrigin(messageId, sentAt !== undefined ? { sentAt } : null);
       if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
       else if (!this.queueAuthors.has(messageId)) {
         // The user's own message stays theirs, attachments included, edited as they asked.
@@ -5124,7 +5128,7 @@ export class Backend {
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const author = this.queuedAuthor(id);
     const reports = this.queuedWatches.get(id)?.reports;
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), sentAt: item.origin?.sentAt ?? item.createdAt, ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : undefined;
@@ -5454,6 +5458,9 @@ export class Backend {
           : source ?? (stored?.fromUser ? "" : "Non-user input. Check the current assignment.");
       if (origin) input.origin = NIMIS_NOTE + " " + origin;
       // @endprompt
+      // When it was sent, so the agent can tell when something was asked. A resent message keeps its
+      // first time. Slash commands stay plain text, and a recovery nudge has no message of its own.
+      if (stored && !isSlashCommand(text)) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}`;
       input.preferences = (withdrawal + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);
@@ -9877,6 +9884,8 @@ export class Backend {
     const text = frameWatchNote(reports.map(item => item.line));
     if (append) {
       this.store.updateQueuedMessage(last.id, text, last.attachments);
+      // Sent as of its latest report, which is the news the agent reads it for.
+      this.store.setQueuedOrigin(last.id, { ...last.origin, sentAt: Date.now() });
       this.recordWatchNote(last.id, text, reports);
       this.emitQueue(watcherId);
       return;

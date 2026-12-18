@@ -764,12 +764,20 @@ it("keeps where an automated message came from when an interrupted turn puts it 
     model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
   });
   const origin = { scheduled: { id: "s", name: "Nightly" }, fromNimis: true as const };
-  const seq = (text: string) => store.appendEvent("t", { kind: "user", text }).seq;
+  const scheduled = store.appendEvent("t", { kind: "user", text: "scheduled" });
+  const typed = store.appendEvent("t", { kind: "user", text: "typed" });
+  const waited = store.appendEvent("t", { kind: "user", text: "waited", sentAt: 5 });
   store.holdInterrupted("t", "Review the queue", [], [
-    { seq: seq("scheduled"), direct: false, report: false, text: "scheduled", origin },
-    { seq: seq("typed"), direct: true, report: false, text: "typed", origin },
+    { seq: scheduled.seq, direct: false, report: false, text: "scheduled", origin },
+    { seq: typed.seq, direct: true, report: false, text: "typed", origin },
+    { seq: waited.seq, direct: true, report: false, text: "waited" },
   ]);
-  expect(store.listQueue("t").map(m => [m.text, m.origin])).toEqual([["scheduled", origin], ["typed", undefined]]);
+  // A direct message keeps only when it was first sent (a queued one, when it was queued), never an automated origin.
+  expect(store.listQueue("t").map(m => [m.text, m.origin])).toEqual([
+    ["scheduled", { ...origin, sentAt: scheduled.at }],
+    ["typed", { sentAt: typed.at }],
+    ["waited", { sentAt: 5 }],
+  ]);
   store["db"].close();
   rmSync(dir, { recursive: true, force: true });
 });

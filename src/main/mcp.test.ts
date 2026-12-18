@@ -293,12 +293,12 @@ describe("reading", () => {
     expect(thread).toMatchObject({ id: second, status: "error", error: "error during execution", model: "fake-agent", permissionMode: "bypassPermissions" });
     expect(thread.you).toBeUndefined();
     expect(thread.recentMessages).toEqual([
-      { from: "assistant", text: `You said: ${"x".repeat(389)}…` },
-      { from: "user", text: "agent please" },
-      { from: "assistant", text: SPLIT },
-      { from: "assistant", text: SURVEY },
-      { from: "assistant", text: BACKGROUND },
-      { from: "user", text: "fail now" },
+      { at: expect.stringMatching(/ [AP]M /), from: "assistant", text: `You said: ${"x".repeat(389)}…` },
+      { at: expect.stringMatching(/ [AP]M /), from: "user", text: "agent please" },
+      { at: expect.stringMatching(/ [AP]M /), from: "assistant", text: SPLIT },
+      { at: expect.stringMatching(/ [AP]M /), from: "assistant", text: SURVEY },
+      { at: expect.stringMatching(/ [AP]M /), from: "assistant", text: BACKGROUND },
+      { at: expect.stringMatching(/ [AP]M /), from: "user", text: "fail now" },
     ]);
     // Only the last six.
     await turn("one");
@@ -316,13 +316,13 @@ describe("reading", () => {
     const preview = await t.json("get_thread", { threadId: second, compact: true });
     expect(preview).toMatchObject({ workspace: "local", queuedMessages: 0, permissionMode: thread.permissionMode });
     expect(preview.recentMessages).toEqual([
-      { from: "user", text: `${"y".repeat(399)}…` },
-      { from: "assistant", text: `You said: ${"y".repeat(389)}…` },
+      { at: expect.stringMatching(/ [AP]M /), from: "user", text: `${"y".repeat(399)}…` },
+      { at: expect.stringMatching(/ [AP]M /), from: "assistant", text: `You said: ${"y".repeat(389)}…` },
     ]);
     const latest = (await t.json("get_thread", { threadId: second })).recentMessages.slice(-2);
     expect(latest).toEqual([
-      { from: "user", text: `${"y".repeat(399)}…` },
-      { from: "assistant", text: `You said: ${long}` },
+      { at: expect.stringMatching(/ [AP]M /), from: "user", text: `${"y".repeat(399)}…` },
+      { at: expect.stringMatching(/ [AP]M /), from: "assistant", text: `You said: ${long}` },
     ]);
   });
 
@@ -347,10 +347,10 @@ describe("reading", () => {
     t.store.appendEvent(second, { kind: "setup", stream: "info", text: "setup output" });
     t.store.appendEvent(second, { kind: "error", text: "it broke" });
     expect((await t.json("get_thread", { threadId: second })).recentMessages).toEqual([
-      { from: "unattributed", text: "first" },
-      { from: "assistant", text: "You said: first" },
-      { from: "assistant", text: "kept" },
-      { from: "nimis", text: "Error: it broke" },
+      { at: expect.stringMatching(/ [AP]M /), from: "unattributed", text: "first" },
+      { at: expect.stringMatching(/ [AP]M /), from: "assistant", text: "You said: first" },
+      { at: expect.stringMatching(/ [AP]M /), from: "assistant", text: "kept" },
+      { at: expect.stringMatching(/ [AP]M /), from: "nimis", text: "Error: it broke" },
     ]);
   });
 

@@ -1,3 +1,4 @@
+import { agentTime, eventSentAt } from "./agentTime";
 import { ROLE_CONTEXT } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
@@ -918,7 +919,8 @@ function watchDetails(backend: Backend, threadId: string) {
  * errors, shortened, but for the last of them when it's the agent's and the caller wants detail.
  */
 export function recentMessages(events: StoredEvent[], compact = false) {
-  const messages = events.flatMap(({ event: e, threadId, seq }) => {
+  const messages = events.flatMap(({ event: e, threadId, seq, at: storedAt }) => {
+    const at = agentTime(eventSentAt({ at: storedAt, event: e }));
     const [from, text] =
       e.kind === "user" && !e.requeued
         ? ([inputOrigin(e), e.text] as const)
@@ -927,11 +929,11 @@ export function recentMessages(events: StoredEvent[], compact = false) {
           : e.kind === "reply"
             ? (["assistant", replyText(e)] as const)
             : [null, ""];
-    return from && text.trim() ? [{ from, text, threadId, seq }] : [];
+    return from && text.trim() ? [{ from, text, threadId, seq, at }] : [];
   });
-  return messages.map(({ from, text, threadId, seq }, i) => {
-    if (compact || i !== messages.length - 1 || from !== "assistant") return { from, text: truncate(text, RECENT_CHARS) };
-    return { from, ...replyPage(text, threadId, seq) };
+  return messages.map(({ from, text, threadId, seq, at }, i) => {
+    if (compact || i !== messages.length - 1 || from !== "assistant") return { from, at, text: truncate(text, RECENT_CHARS) };
+    return { from, at, ...replyPage(text, threadId, seq) };
   });
 }
 

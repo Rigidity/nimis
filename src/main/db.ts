@@ -41,6 +41,7 @@ import { MAX_CHECKLIST, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
 import { type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
+import { eventSentAt } from "./agentTime";
 import { isWatchEvent, type WatchEvent } from "./watches";
 
 const USAGE_PROJECT_NAME = `CASE WHEN p.id != '${NO_PROJECT}' AND lower(trim(p.name)) = 'no project'
@@ -1079,6 +1080,11 @@ const HITS_PER_THREAD = 3;
 export interface QueuedOrigin {
   scheduled?: ScheduledInput;
   fromNimis?: true;
+  /**
+   * When it was sent, if not when it was queued: first sent, for one put back after a restart (see
+   * holdInterrupted), or its latest report, for a watch note. Kept through edits.
+   */
+  sentAt?: number;
 }
 
 /** A queued message as stored, without what the backend tracks in memory. */
@@ -2518,13 +2524,16 @@ export class Store {
       const insert = this.db.prepare(`INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at, from_user, direct_edit)
         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`);
       // Keep the timeline intact but never quote these inputs ahead of queue delivery.
-      const mark = this.db.prepare("UPDATE events SET json = json_set(json, '$.requeued', json('true')) WHERE thread_id = ? AND seq = ?");
+      const mark = this.db.prepare("UPDATE events SET json = json_set(json, '$.requeued', json('true')) WHERE thread_id = ? AND seq = ? RETURNING at, json");
       messages.forEach((m, i) => {
-        mark.run(threadId, m.seq);
+        const row = mark.get(threadId, m.seq) as Row | undefined;
         if (m.report) return;
         const id = randomUUID();
         insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.direct ? 1 : 0);
-        if (m.origin && !m.direct) this.setQueuedOrigin(id, m.origin);
+        // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
+        const sentAt = row && eventSentAt({ at: row.at as number, event: JSON.parse(row.json as string) as ThreadEvent });
+        const origin = { ...(!m.direct && m.origin), ...(sentAt !== undefined && { sentAt }) };
+        if (Object.keys(origin).length) this.setQueuedOrigin(id, origin);
       });
       const restoredSeqs = messages.filter(m => !m.report).map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs });
@@ -2698,12 +2707,12 @@ export class Store {
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
-    const row = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
+    const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
+    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

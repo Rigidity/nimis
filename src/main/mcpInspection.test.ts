@@ -8,6 +8,7 @@ import { CodexEvents } from "./codex/events";
 import { watchLine } from "./watches";
 import { parseWatchLine } from "@shared/watchUpdate";
 import { nimisMcp, type NimisToolName } from "./mcp";
+import { agentTime } from "./agentTime";
 
 async function fixture(workspace: "local" | "worktree" = "local") {
   const t = await makeProject({ backend: { changesDelayMs: 60000 } });
@@ -75,6 +76,16 @@ it("uses the same recorded origin in excerpts and thread previews", async () => 
     expect((await call("get_events")).items[0].from).toBe(from);
     expect((await call("get_thread")).recentMessages.at(-1).from).toBe(from);
   }
+});
+
+it("gives each event's send time as agents read it", async () => {
+  const { store, id, call } = await fixture();
+  const queued = store.appendEvent(id, { kind: "user", text: "waited", sentAt: 5 });
+  const reply = store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "done" }] });
+  const items = (await call("get_events")).items;
+  expect(items.find((e: { seq: number }) => e.seq === queued.seq).at).toBe(agentTime(5));
+  expect(items.find((e: { seq: number }) => e.seq === reply.seq).at).toBe(agentTime(reply.at));
+  expect((await call("search_thread", { query: "waited" })).items[0].at).toBe(agentTime(5));
 });
 
 it("pages by exclusive sequence and only matches visible text before clipping", async () => {

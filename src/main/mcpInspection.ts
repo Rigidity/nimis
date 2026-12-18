@@ -1,3 +1,4 @@
+import { agentTime, eventSentAt } from "./agentTime";
 import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
@@ -38,9 +39,9 @@ function visibleText(payload: string) {
   if (event.kind === "user" && !event.welcome && !event.requeued) {
     const sent = parseSenderNote(event.text);
     const from = inputOrigin(event);
-    return { from, text: sent?.text ?? event.text };
+    return { from, text: sent?.text ?? event.text, event };
   }
-  if (event.kind === "reply" && event.agent === undefined) return { from: "assistant", text: replyText(event) };
+  if (event.kind === "reply" && event.agent === undefined) return { from: "assistant", text: replyText(event), event };
   return null;
 }
 
@@ -55,11 +56,11 @@ function messages(backend: Backend, id: string, before = Number.MAX_SAFE_INTEGER
     scanned++;
     const message = payload && visibleText(payload);
     if (!message || !message.text.trim() || hidden(message.text, message.from)) continue;
-    const { from, text } = message;
+    const { from, text, event } = message;
     const match = query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;
     if (match < 0) continue;
     const start = text.length <= 600 ? 0 : Math.max(0, match - 120);
-    items.push({ seq, at, from, text: text.slice(start, start + 600), truncated: start > 0 || text.length > 600,
+    items.push({ seq, at: agentTime(eventSentAt({ at, event })), from, text: text.slice(start, start + 600), truncated: start > 0 || text.length > 600,
       ...(from === "assistant" && text.length > 600 && { read_message: replyCursor(id, seq, 0) }) });
   }
   return { items, nextBeforeSeq: null };

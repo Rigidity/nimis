@@ -2,7 +2,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
+import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -30,7 +30,7 @@ it("marks only restored bubbles when the recovery notice arrives", () => {
 it("shows a Codex tool handoff without treating ordinary resumes as resets", () => {
   const session = { kind: "session" as const, sessionId: "fresh", model: "session-default" };
   expect(buildItems(stored({ ...session, toolsRefreshed: true }, session))).toEqual([
-    { kind: "new-session", key: "1", provider: "codex", model: null, toolsRefreshed: true },
+    { at: 0, kind: "new-session", key: "1", provider: "codex", model: null, toolsRefreshed: true },
   ]);
 });
 
@@ -39,8 +39,8 @@ it("keeps optional replies actionable after reload without turning prose into qu
   const text = "Which?\n- A\n- B";
   const events = stored({ kind: "reply", blocks: [{ type: "text", text }, { type: "text", text: "", optionalQuestions }] });
   expect(buildItems(JSON.parse(JSON.stringify(events)))).toEqual([
-    { kind: "assistant-text", key: "1.0", text },
-    { kind: "assistant-text", key: "1.1", text: "", optionalQuestions },
+    { at: 0, kind: "assistant-text", key: "1.0", text },
+    { at: 0, kind: "assistant-text", key: "1.1", text: "", optionalQuestions },
   ]);
 });
 
@@ -115,8 +115,8 @@ describe("buildItems", () => {
   it("keeps the attachments on the user's message", () => {
     const image = { kind: "image" as const, name: "shot.png", mediaType: "image/png", file: "abc.png" };
     const [plain, attached] = buildItems(stored({ kind: "user", text: "hi" }, { kind: "user", text: "", attachments: [image] }));
-    expect(plain).toEqual({ kind: "user", key: "1", text: "hi" });
-    expect(attached).toEqual({ kind: "user", key: "2", text: "", attachments: [image] });
+    expect(plain).toEqual({ at: 0, kind: "user", key: "1", text: "hi" });
+    expect(attached).toEqual({ at: 0, kind: "user", key: "2", text: "", attachments: [image] });
   });
 
   it("shows the images a tool returned, such as a screenshot, apart from its text", () => {
@@ -160,16 +160,16 @@ describe("buildItems", () => {
     };
     const items = buildItems(stored(toolUse("a"), toolResult("a", "ok"), { kind: "linked", link }, toolUse("b")));
     expect(items.map((i) => i.kind)).toEqual(["tools", "linked", "tools"]);
-    expect(items[1]).toEqual({ kind: "linked", key: "3", link });
+    expect(items[1]).toEqual({ at: 0, kind: "linked", key: "3", link });
     // And where nimis settled the thread because its PRs were done.
     const merged = { ...link, state: "merged" };
     const settled = buildItems(stored(toolUse("a"), { kind: "auto-settled", links: [merged] }));
-    expect(settled.at(-1)).toEqual({ kind: "auto-settled", key: "2", links: [merged] });
+    expect(settled.at(-1)).toEqual({ at: 0, kind: "auto-settled", key: "2", links: [merged] });
     // And where disk cleanup removed its worktree.
     const removed = buildItems(stored(toolUse("a"), { kind: "worktree-removed", path: "/w/x", branch: "b", branchKept: true }));
-    expect(removed.at(-1)).toEqual({ kind: "worktree-removed", key: "2", path: "/w/x", branch: "b", branchKept: true });
+    expect(removed.at(-1)).toEqual({ at: 0, kind: "worktree-removed", key: "2", path: "/w/x", branch: "b", branchKept: true });
     const session = buildItems(stored(toolUse("a"), { kind: "new-session", provider: "codex", model: "gpt-6.3-astra" }));
-    expect(session.at(-1)).toEqual({ kind: "new-session", key: "2", provider: "codex", model: "gpt-6.3-astra" });
+    expect(session.at(-1)).toEqual({ at: 0, kind: "new-session", key: "2", provider: "codex", model: "gpt-6.3-astra" });
   });
 
   it("gives a turn's summary the usage recorded for it, and no later turn's", () => {
@@ -467,13 +467,13 @@ describe("resumed rows", () => {
 
   it("says when only background tasks were lost, and keeps them", () => {
     const [item] = buildItems(stored({ kind: "resumed", uuid: "n", covers: [], lostTasks: [task], turnEnded: true }));
-    expect(item).toEqual({ kind: "resumed", key: "1", lostTasks: [task], turnEnded: true });
+    expect(item).toEqual({ at: 0, kind: "resumed", key: "1", lostTasks: [task], turnEnded: true });
     expect(resumedLabel(item as { lostTasks?: (typeof task)[]; turnEnded?: boolean })).toBe("Nimis restarted, which ended this thread's background tasks, and picked it up again");
   });
 
   it("keeps whether the session had outlived the restart", () => {
     const [item] = buildItems(stored({ kind: "resumed", uuid: "n", covers: [], leftover: true }));
-    expect(item).toEqual({ kind: "resumed", key: "1", leftover: true });
+    expect(item).toEqual({ at: 0, kind: "resumed", key: "1", leftover: true });
   });
 
   it("says when a cut-off turn also lost background tasks", () => {
@@ -487,7 +487,7 @@ describe("compaction", () => {
 
   it("marks where the conversation was compacted, and how much it shrank", () => {
     const [manual, auto] = buildItems(stored(boundary({ trigger: "manual", pre_tokens: 152_400, post_tokens: 11_800 }), boundary({ trigger: "auto", pre_tokens: 190_000 })));
-    expect(manual).toEqual({ kind: "compacted", key: "1", auto: false, preTokens: 152_400, postTokens: 11_800 });
+    expect(manual).toEqual({ at: 0, kind: "compacted", key: "1", auto: false, preTokens: 152_400, postTokens: 11_800 });
     expect(compactedLabel(manual as Extract<typeof manual, { kind: "compacted" }>)).toBe("Conversation compacted · 152k → 12k tokens");
     expect(compactedLabel(auto as Extract<typeof auto, { kind: "compacted" }>)).toBe("Conversation compacted automatically · 190k tokens");
   });
@@ -573,7 +573,7 @@ describe("turns that begin with no message of their own", () => {
       { kind: "task", taskId: "b2", change: "ended", status: "failed", summary: "Lint" },
       reply("The tests passed"),
       end({ answers: [] }),
-    ])).toEqual([{ kind: "event", key: "7.continued", heading: "2 background tasks ended", rows: ["Finished · Run the test suite", "Failed · Lint"] }]);
+    ])).toEqual([{ at: 0, kind: "event", key: "7.continued", heading: "2 background tasks ended", rows: ["Finished · Run the test suite", "Failed · Lint"] }]);
   });
 
   it("shows a message sent during a turn that the next turn answers, with any work that ended too", () => {
@@ -587,8 +587,8 @@ describe("turns that begin with no message of their own", () => {
       end({ answers: ["u2"] }),
       reply("on my own"),
     ])).toEqual([
-      { kind: "event", key: "6.continued", heading: "Continued with an earlier message", rows: ["Message from another thread · also check docs", "Stopped · Watcher"] },
-      { kind: "event", key: "8.continued", heading: "Continued on its own", rows: [] },
+      { at: 0, kind: "event", key: "6.continued", heading: "Continued with an earlier message", rows: ["Message from another thread · also check docs", "Stopped · Watcher"] },
+      { at: 0, kind: "event", key: "8.continued", heading: "Continued on its own", rows: [] },
     ]);
   });
 
@@ -665,8 +665,65 @@ describe("turns that begin with no message of their own", () => {
 
   it("shows an automatic handoff where it happened", () => {
     expect(cards([{ kind: "user", text: "a", uuid: "u1" }, reply("one"), end(), { kind: "handoff", percent: 75 }])).toEqual([{
-      kind: "event", key: "4", heading: "Handed off to a fresh session",
+      at: 0, kind: "event", key: "4", heading: "Handed off to a fresh session",
       rows: ["Context passed 75% of the window. The conversation carries on from notes and recent messages."],
     }]);
   });
+});
+
+describe("row times", () => {
+  it("stamps every row, tool call and sub-agent row with when its event happened", () => {
+    const events: StoredEvent[] = [
+      { seq: 1, threadId: "t", at: 1_000, event: { kind: "user", text: "go", uuid: "u" } },
+      { seq: 2, threadId: "t", at: 2_000, event: { kind: "reply", blocks: [{ type: "text", text: "on it" }, { type: "tool", id: "a", name: "Bash", input: {} }] } },
+      { seq: 3, threadId: "t", at: 3_000, event: { kind: "reply", blocks: [{ type: "tool", id: "b", name: "Read", input: {} }] } },
+      { seq: 4, threadId: "t", at: 4_000, event: { kind: "reply", blocks: [{ type: "tool", id: "agent", name: "Agent", input: { description: "look" } }] } },
+      { seq: 5, threadId: "t", at: 5_000, event: { kind: "reply", agent: "agent", blocks: [{ type: "text", text: "found it" }] } },
+      { seq: 6, threadId: "t", at: 6_000, event: { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null } },
+    ];
+    const { items, agents } = buildTimeline(events);
+    expect(items.map((i) => [i.kind, i.at])).toEqual([["user", 1_000], ["assistant-text", 2_000], ["tools", 2_000], ["result", 6_000]]);
+    const tools = items.find((i) => i.kind === "tools");
+    expect(tools?.kind === "tools" && tools.tools.map((t) => [t.id, t.at])).toEqual([["a", 2_000], ["b", 3_000], ["agent", 4_000]]);
+    expect(agents.get("agent")?.items.map((i) => i.at)).toEqual([5_000]);
+  });
+
+  it("keeps when a queued message was queued", () => {
+    const [item] = buildItems([{ seq: 1, threadId: "t", at: 90_000, event: { kind: "user", text: "later", uuid: "u", sentAt: 10_000 } }]);
+    expect(item).toMatchObject({ kind: "user", at: 90_000, sentAt: 10_000 });
+  });
+});
+
+describe("day separators", () => {
+  const day = 86_400_000;
+  const noon = new Date(2026, 11, 18, 12).getTime();
+  const row = (key: string, at?: number) => ({ kind: "error" as const, key, text: "", setup: false, ...(at !== undefined && { at }) });
+
+  it("starts the first shown row and each new local day", () => {
+    const items = [row("1", noon - day), row("2", noon - day + 60_000), row("3", noon), row("4", noon + 1)];
+    expect([...dayStarts(items)]).toEqual(["1", "3"]);
+    // Shown from a later row, the first one shown starts its day.
+    expect([...dayStarts(items, 1)]).toEqual(["2", "3"]);
+    expect([...dayStarts(items, 3)]).toEqual(["4"]);
+  });
+
+  it("skips rows with no time without breaking the day", () => {
+    expect([...dayStarts([row("1"), row("2", noon), row("3"), row("4", noon + 1)])]).toEqual(["2"]);
+    expect([...dayStarts([])]).toEqual([]);
+  });
+});
+
+it("times derived and divider rows from the event each comes from", () => {
+  const events: StoredEvent[] = [
+    { seq: 1, threadId: "t", at: 1_000, event: { kind: "resumed", uuid: "n", covers: [] } },
+    { seq: 2, threadId: "t", at: 2_000, event: { kind: "error", text: "broke" } },
+    { seq: 3, threadId: "t", at: 3_000, event: { kind: "handoff", percent: 80 } },
+    { seq: 4, threadId: "t", at: 4_000, event: { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null } },
+    { seq: 5, threadId: "t", at: 5_000, event: { kind: "task", taskId: "b", change: "ended", status: "completed", description: "Lint" } },
+    { seq: 6, threadId: "t", at: 6_000, event: { kind: "reply", blocks: [{ type: "text", text: "on my own" }] } },
+  ];
+  expect(buildItems(events).map((i) => [i.kind, i.key, i.at])).toEqual([
+    ["resumed", "1", 1_000], ["error", "2", 2_000], ["event", "3", 3_000], ["result", "4", 4_000],
+    ["event", "6.continued", 6_000], ["assistant-text", "6.0", 6_000],
+  ]);
 });
