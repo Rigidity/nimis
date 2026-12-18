@@ -2850,6 +2850,7 @@ function NewThread({
       if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection && drafts.get(privacyKey) === privacy) {
         setPrompt("");
         setPrivacy("");
+        toast.dismiss(privacyKey);
         if (selection) saveRole("");
       }
       if (created) onCreated(created, pageOpen(draftKey));

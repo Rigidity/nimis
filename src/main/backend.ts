@@ -7396,16 +7396,16 @@ export class Backend {
     return null;
   }
 
-  /**
-   * An ordinary thread that went on top can move private ones in its project (see Store.belowTop). Their
-   * new places go to this Mac's window, the only one that shows them.
-   */
   /** Puts `thread` on top of its project, telling the window where the private threads it passed went. */
   private moveToTop(thread: Thread): void {
     this.store.moveThreadToTop(thread.id);
     this.privateMoved(thread.projectId);
   }
 
+  /**
+   * An ordinary thread that went on top can move private ones in its project (see Store.belowTop). Their
+   * new places go to this Mac's window, the only one that shows them.
+   */
   private privateMoved(projectId: string): void {
     if (!this.store.hasLocalThreads()) return;
     for (const thread of this.store.listThreads(projectId, true)) {

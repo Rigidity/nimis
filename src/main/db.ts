@@ -1660,8 +1660,10 @@ export class Store {
     return typeof saved?.text === "string" ? saved.text : "";
   }
 
-  /** A copy of the database before the window's data first changes. Kept, like migration copies. */
-  /** Called only when there are rows to fold, so even one without messages is copied (its memory, say). */
+  /**
+   * A copy of the database before the window's data first changes. Kept, like migration copies. Called
+   * only when there are rows to fold, so even one without messages is copied (its memory, say).
+   */
   backUpLegacyPrivate(): void {
     this.backUp(`${this.file}.before-private-fold`, true);
   }
