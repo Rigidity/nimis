@@ -47,7 +47,7 @@ Nimis keeps notes and overrides with the assistant home project in its local dat
 
 ## Private conversations
 
-In the packaged desktop app, choose **Private thread** or **Private assistant** when creating a conversation. Ordinary creation stays the default. Use the lock button to reopen saved Private history on the same device. Other threads and paired devices cannot access it through Nimis.
+In the packaged desktop app or local preview, choose **Private thread** or **Private assistant** when creating a conversation. Ordinary creation stays the default. Use the lock button to reopen saved Private history on the same device. Other threads and paired devices cannot access it through Nimis.
 
 Private supports text only with a supported default Claude model. Each send includes previous exchanges and, for an assistant, its manual memory. Closing discards drafts but does not cancel a pending send. Check history before retrying a lost reply. Your provider may retain data and apply plan limits or API charges. Unrestricted tools in other sessions can still read local files.
 

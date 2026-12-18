@@ -62,7 +62,7 @@ function start(wrap: (backend: Backend) => void = () => {}, rendererUrl: string 
   services.push(service);
   const events: BackendEvent[] = [];
   const stop = service.addWindow((e) => events.push(e));
-  return { dir, db, publish, main, service, asked, notifications, events, stop, repo: makeRepo(join(dir, "repo")) };
+  return { dir, db, publish, main, service, asked, notifications, events, stop };
 }
 
 const services: BackendService[] = [];
@@ -74,7 +74,7 @@ afterEach(async () => {
 async function finishedThread(t: ReturnType<typeof start>) {
   const h = t.service.handlers;
   await h.updateSettings({ worktreesDir: join(t.dir, "worktrees"), alertNotify: true, alertBounce: true });
-  const project = (await h.addProject(t.repo)) as Project;
+  const project = (await h.addProject(makeRepo(join(t.dir, "repo")))) as Project;
   const thread = (await h.createThread({ projectId: project.id, prompt: "hello", workspace: "local" })) as Thread;
   await waitFor(() => t.events.some((e) => e.type === "thread-attention" && e.threadId === thread.id), "the thread to finish");
   return thread;
@@ -83,7 +83,7 @@ async function finishedThread(t: ReturnType<typeof start>) {
 describe("the backend service", () => {
   it("sends a window every event until it goes", async () => {
     const t = start();
-    await t.service.handlers.addProject(t.repo);
+    await t.service.handlers.addProject(makeRepo(join(t.dir, "repo")));
     expect(t.events.map((e) => e.type)).toContain("projects-changed");
     t.stop();
     const before = t.events.length;
@@ -121,7 +121,7 @@ describe("the backend service", () => {
     const t = start(b => { backend = b; });
     t.service.windowState({ open: true, focused: false });
     await backend.updateSettings({ alertNotify: true });
-    const project = await backend.addProject(t.repo);
+    const project = await backend.addProject(makeRepo(join(t.dir, "repo")));
     const thread = await backend.createThread({ projectId: project.id, prompt: "tools", permissionMode: "default", workspace: "local" });
     await waitFor(() => t.notifications.size === 1, "approval notification");
     const [id] = t.notifications.keys();
@@ -187,7 +187,7 @@ vi.mock("@shared/incognito", async importOriginal => {
   return { ...actual, get INCOGNITO_ENABLED() { return gate.enabled || actual.INCOGNITO_ENABLED; } };
 });
 
-it("offers Private on the packaged desktop while keeping Incognito disabled", async () => {
+it("offers Private with the built desktop renderer while keeping Incognito disabled", async () => {
   const { service } = start();
   expect(service.incognito).toBeUndefined();
   await expect(service.handlers.privateThreads({ action: "list" })).resolves.toMatchObject({ threads: [], assistants: [] });
@@ -233,6 +233,9 @@ it.each(["claude", "codex"] as const)("keeps %s Incognito turns outside normal b
   expect(JSON.stringify(t.events)).not.toContain(marker);
   expect(t.notifications.size).toBe(0);
   expect(t.asked).toEqual([]);
+  // This fixture needs no Git repository. Background maintenance can remove
+  // its lock between recursive enumeration and stat. Keep every file in scope.
+  expect(existsSync(join(t.dir, "repo", ".git"))).toBe(false);
   for (const file of readdirSync(t.dir, { recursive: true, encoding: "utf8" })) {
     const path = join(t.dir, file);
     if (statSync(path).isFile()) expect(readFileSync(path).includes(marker)).toBe(false);

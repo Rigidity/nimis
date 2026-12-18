@@ -1,4 +1,4 @@
-// Packaged desktop only. Ordinary creation remains the default.
+// Built desktop renderer only. Ordinary creation remains the default.
 export const DESKTOP_PRIVATE_THREADS = true;
 export const TRACE_IN_PROGRESS = "Wait for performance recording to finish, then close and reopen this dialog. If recording failed, restart Nimis.";
 
