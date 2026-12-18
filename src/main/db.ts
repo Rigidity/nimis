@@ -22,6 +22,7 @@ import type {
   Project,
   QueuedMessage,
   Schedule,
+  ScheduledInput,
   SearchHit,
   SearchResult,
   Settings,
@@ -856,6 +857,8 @@ export const MIGRATIONS = [
   // Older builds know either delegated timers or assistant checks, never both
   // authorization paths together. Keep their due columns empty for this case.
   `ALTER TABLE schedules ADD COLUMN delegated_check_at INTEGER;`,
+  // The schedule that sent a queued message, so its turn shows where it came from.
+  `ALTER TABLE queued_messages ADD COLUMN scheduled TEXT;`,
 ];
 
 /**
@@ -1074,7 +1077,7 @@ const HITS_PER_THREAD = 3;
 
 /** A queued message as stored, without what the backend tracks in memory. */
 /** `fromUser`: the user typed (or spoke) it into Nimis, rather than a thread, schedule or Nimis sending it. */
-export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending"> & { fromUser?: boolean; directEdit?: boolean };
+export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending"> & { fromUser?: boolean; directEdit?: boolean; scheduled?: ScheduledInput };
 
 type Row = Record<string, unknown>;
 
@@ -1247,6 +1250,7 @@ function toQueued(r: Row): StoredQueuedMessage {
     createdAt: r.created_at as number,
     ...(r.from_user === 1 && { fromUser: true }),
     ...(r.direct_edit === 1 && { directEdit: true }),
+    ...(typeof r.scheduled === "string" && { scheduled: JSON.parse(r.scheduled) as ScheduledInput }),
   };
 }
 
@@ -2532,6 +2536,8 @@ export class Store {
          VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?, ?)`,
       )
       .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt, m.fromUser ? 1 : 0);
+    // Separately, so stores at earlier migrations (in upgrade tests) can still queue messages.
+    if (m.scheduled) this.db.prepare("UPDATE queued_messages SET scheduled = ? WHERE id = ?").run(JSON.stringify(m.scheduled), m.id);
   }
 
   updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[], directEdit = false): void {

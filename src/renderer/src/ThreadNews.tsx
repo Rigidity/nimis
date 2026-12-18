@@ -85,18 +85,37 @@ export function ThreadNews({ seq, updates, text }: {
   );
 }
 
+/**
+ * How the timeline shows anything that started a turn without the user writing it: updates, notes
+ * from Nimis, messages from schedules and other threads, handoffs and turns the session took itself.
+ * `text` is the message as the agent got it, under Details; cards with none have no Details.
+ */
 export function NoticeCard({ seq, text, heading, warning, more, overflow, children }: {
   seq: string;
-  text: string;
+  text?: string;
   heading: string;
   warning?: boolean;
   more?: number;
   overflow?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
+  const frame = cn("rounded-lg border border-l-3 bg-muted/30 px-3 pb-2 text-xs [overflow-wrap:anywhere]", warning ? "border-l-warning" : "border-l-info");
+  if (text === undefined && !overflow) {
+    return (
+      <div data-seq={seq} className="w-full min-w-0">
+        <div className={cn(frame, !children && "pb-0")}>
+          <div className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 font-medium text-foreground/75">
+            <Bell className="size-3.5" />
+            {heading}
+          </div>
+          {children}
+        </div>
+      </div>
+    );
+  }
   return (
     <div data-seq={seq} className="w-full min-w-0">
-      <Collapsible className={cn("rounded-lg border border-l-3 bg-muted/30 px-3 pb-2 text-xs [overflow-wrap:anywhere]", warning ? "border-l-warning" : "border-l-info")}>
+      <Collapsible className={frame}>
         <CollapsibleTrigger className="group flex min-h-9 w-full items-center gap-2 rounded-sm font-medium text-foreground/75 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
           <Bell className="size-3.5" />
           {heading}
@@ -107,7 +126,7 @@ export function NoticeCard({ seq, text, heading, warning, more, overflow, childr
         {children}
         <CollapsibleContent>
           {overflow}
-          <div className="mt-2 border-t pt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</div>
+          {text !== undefined && <div className="mt-2 border-t pt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</div>}
         </CollapsibleContent>
       </Collapsible>
     </div>

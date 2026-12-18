@@ -13,6 +13,7 @@ import { NIMIS_NOTE } from "@shared/watchNote";
 import { withSenderNote } from "@shared/threadRefs";
 import { compactionSeed, continueConversation, handoffSeed, toolHistory, HISTORY_MESSAGES, HISTORY_RULE, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, recentMessages, SEED_MESSAGES, userMessagesSince } from "./rotation";
 import type { StoredEvent } from "@shared/types";
+import { buildItems } from "../renderer/src/timelineItems";
 import type { Titler } from "./titler";
 import type { BackendOptions } from "./backend";
 import { sessionPrompt, type AgentInput, type AgentRecord, type RunnerHooks } from "./runner";
@@ -378,13 +379,16 @@ describe("automatic assistant handoff", () => {
     u.backend.shutdown();
   });
 
-  it("switches silently at 75%, keeps the timeline and resumes after restart without a synthetic turn", async () => {
+  it("switches at 75% between turns, shows it in the timeline and resumes after restart without a synthetic turn", async () => {
     const t = await setup();
     expect(t.backend.getSettings().assistantRotationPercent).toBe(75);
     t.send("Reply briefly");
     await waitFor(() => !!t.store.continuity(t.id), "handoff");
     expect(t.thread(t.id)?.sessionId).toBeNull();
     expect(t.eventKinds(t.id)).not.toContain("new-session");
+    // Not a reset: the one event that says it happened, after the turn that went past the threshold.
+    expect(t.eventKinds(t.id).slice(-2)).toEqual(["turn-end", "handoff"]);
+    expect(buildItems(t.backend.getEvents(t.id)).at(-1)).toMatchObject({ kind: "handoff", percent: 75 });
     expect(t.sent).toEqual(["Reply briefly"]);
     t.backend.shutdown();
     const u = await setup(t.dir);
@@ -565,6 +569,13 @@ describe("automatic assistant handoff", () => {
     // It ends, the session reports it in a turn of its own, and the handoff follows that turn.
     t.finishBackground();
     await waitFor(() => !!t.store.continuity(t.id)?.pending, "handoff after the report");
+    // The turn the session took by itself shows what started it, and the handoff after it.
+    const items = buildItems(t.backend.getEvents(t.id));
+    const own = items.findIndex(item => item.kind === "continued");
+    expect(items[own]).toMatchObject({ heading: "Background task ended", rows: [expect.stringMatching(/^Finished · /)] });
+    expect(items.slice(0, own).filter(item => item.kind === "result")).toHaveLength(1);
+    expect(items.slice(own).map(item => item.kind)).toContain("result");
+    expect(items.at(-1)).toMatchObject({ kind: "handoff" });
     t.backend.shutdown();
   });
 

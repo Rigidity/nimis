@@ -1045,6 +1045,30 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
+  it("marks the turns it starts as scheduled, directly and through the stored queue", async () => {
+    const t = await scheduling();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    const s = t.backend.createSchedule(t.input({ threadId: thread.id, prompt: "check again", name: "Nightly check" }));
+    t.setClock(s.nextRunAt!);
+    await t.backend.runDueSchedules();
+    expect(t.queued(thread.id)).toEqual(["check again"]);
+    // The stored queue entry keeps where it came from.
+    expect(t.store.listQueue(thread.id)[0].scheduled).toEqual({ id: s.id, name: "Nightly check" });
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => t.results(thread.id).length === 2, "the scheduled turn");
+    const users = () => t.backend.getEvents(thread.id).flatMap(({ event }) => event.kind === "user" ? [event] : []);
+    expect(users()[1]).toMatchObject({ text: "check again", scheduled: { id: s.id, name: "Nightly check" } });
+    expect(users()[0]).not.toHaveProperty("scheduled");
+    // Unnamed, straight to an idle thread.
+    const unnamed = t.backend.createSchedule(t.input({ threadId: thread.id, prompt: "and again" }));
+    t.setClock(unnamed.nextRunAt! + HOUR);
+    await t.backend.runScheduleNow(unnamed.id);
+    await waitFor(() => users().length === 3, "the second scheduled message");
+    expect(users()[2]).toMatchObject({ text: "and again", scheduled: { id: unnamed.id, name: "and again" } });
+    t.backend.shutdown();
+  });
+
   it("is refused while work is stopped at the usage limit, says why, and runs again at its next time", async () => {
     const t = await scheduling();
     const s = t.backend.createSchedule(t.input());

@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { describeInput } from "../renderer/src/turnTrigger";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
@@ -5355,6 +5356,8 @@ describe("link status and auto-settle", () => {
     expect(messages[0]).toContain("Resolve the conflict preserving both sides");
     expect(messages[0]).toContain("CONFLICT_RETRY");
     expect(messages[0]).not.toMatch(/respect holds|never merge|push within|infer approval/i);
+    // The timeline shows a short summary, not the instructions.
+    expect(describeInput({ text: messages[0] })).toMatchObject({ kind: "notice", heading: "Merge conflict", warning: true });
     t.runners.at(-1)!.conflictReply = "CONFLICT_RETRY";
     await pause(false);
     await waitFor(() => attempts() === 3 && t.statusOf(id) === "idle", "retry limit");

@@ -1,3 +1,4 @@
+import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
@@ -553,4 +554,62 @@ it("keeps simultaneous Codex questions with their reviewers when the original ca
   expect(hiddenReviewerApprovals(timeline, approvals, 10).map(({ request, who }) => [request.id, who?.toolUseId])).toEqual([["a", "a"], ["b", "b"]]);
   expect(hiddenReviewerApprovals(timeline, approvals, 0)).toEqual([]);
   expect(hiddenReviewerApprovals(timeline, [{ ...approvals[0], toolUseId: "pending", agentId: "a" }], 10)[0].who?.toolUseId).toBe("a");
+});
+
+describe("turns that begin with no message of their own", () => {
+  const reply = (text: string, extra: Partial<Extract<ThreadEvent, { kind: "reply" }>> = {}): ThreadEvent => ({ kind: "reply", blocks: [{ type: "text", text }], ...extra });
+  const end = (extra: Partial<Extract<ThreadEvent, { kind: "turn-end" }>> = {}): ThreadEvent =>
+    ({ kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null, ...extra });
+  const cards = (events: ThreadEvent[]) => buildItems(stored(...events)).filter(item => item.kind === "continued" || item.kind === "handoff");
+
+  it("says which background work ended when the session reports it in a turn of its own", () => {
+    expect(cards([
+      { kind: "user", text: "build it", uuid: "u1", fromUser: true },
+      { kind: "task", taskId: "b1", change: "started", type: "command", description: "Run the test suite" },
+      reply("Started the tests"),
+      end({ answers: ["u1"] }),
+      { kind: "task", taskId: "b1", change: "ended", status: "completed" },
+      { kind: "task", taskId: "b2", change: "ended", status: "failed", summary: "Lint" },
+      reply("The tests passed"),
+      end({ answers: [] }),
+    ])).toEqual([{ kind: "continued", key: "7.continued", heading: "2 background tasks ended", rows: ["Finished · Run the test suite", "Failed · Lint"] }]);
+  });
+
+  it("shows a message sent during a turn that the next turn answers", () => {
+    expect(cards([
+      { kind: "user", text: "first", uuid: "u1", fromUser: true },
+      reply("working"),
+      { kind: "user", text: withSenderNote("also check docs", "w"), uuid: "u2", delegatedBy: "w" },
+      end({ answers: ["u1"] }),
+      reply("checking docs"),
+      end({ answers: ["u2"] }),
+      reply("on my own"),
+    ])).toEqual([
+      { kind: "continued", key: "5.continued", heading: "Continued with an earlier message", rows: ["also check docs"] },
+      { kind: "continued", key: "7.continued", heading: "Continued on its own", rows: [] },
+    ]);
+  });
+
+  it("adds nothing when a message, resume or the same Codex turn comes first", () => {
+    expect(cards([
+      { kind: "user", text: "a", uuid: "u1" },
+      reply("one"),
+      end(),
+      { kind: "user", text: "b", uuid: "u2" },
+      reply("two"),
+      end({ codexTurnId: "c2" }),
+      reply("late part of turn two", { codexTurnId: "c2" }),
+      { kind: "resumed", covers: [] },
+      reply("picked up"),
+      end(),
+      // A sub-agent's traffic and an empty reply aren't the thread's turn.
+      reply("sub-agent", { agent: "tool1" }),
+      { kind: "reply", blocks: [], contextTokens: 10 },
+    ])).toEqual([]);
+  });
+
+  it("shows an automatic handoff where it happened", () => {
+    expect(cards([{ kind: "user", text: "a", uuid: "u1" }, reply("one"), end(), { kind: "handoff", percent: 75 }]))
+      .toEqual([{ kind: "handoff", key: "4", percent: 75 }]);
+  });
 });

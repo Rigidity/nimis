@@ -54,6 +54,7 @@ import {
   type QueueSend,
   type Schedule,
   type ScheduleInput,
+  type ScheduledInput,
   type Settings,
   type SearchResult,
   type StoredEvent,
@@ -1440,11 +1441,11 @@ export class Backend {
           this.checkUsageStop(thread.provider);
           return true;
         },
-        sendMessage: (threadId, text, owner) => {
+        sendMessage: (threadId, text, owner, scheduled) => {
           // A queued message loses its delegation and could run later under different permissions.
           if (owner && this.changingPermissions.has(threadId)) throw new Error("Scheduled target is changing permissions.");
           if (owner && (this.handoffs.has(threadId) || this.resumes.has(threadId))) throw new Error("Scheduled target is switching sessions.");
-          this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input." });
+          this.deliverMessage(threadId, text, { fromThread: owner, unsnooze: false, source: "Scheduled input.", scheduled });
         },
         queued: (threadId) => this.store.listQueue(threadId).map((m) => m.text),
         briefingContext: (projectId, since) => this.briefingContext(projectId, since),
@@ -3877,6 +3878,8 @@ export class Backend {
         await this.stopForHandoff(id);
         if (!abort.signal.aborted && this.rotationReady(id, sessionId, model, percent, "stopped")
           && this.store.rotateAssistant(id, sessionId, seq, seed)) {
+          // Nothing else in the timeline says the conversation moved on to a fresh session.
+          this.appendEvent(id, { kind: "handoff", percent });
           this.clearRotationDue(id);
           this.emitThread(id);
         }
@@ -4480,7 +4483,7 @@ export class Backend {
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean; scheduled?: ScheduledInput }): string | null {
     const { fromThread, uploads } = how;
     const delegatedBy = how.delegated ? fromThread : undefined;
     const thread = this.mustThread(threadId);
@@ -4515,7 +4518,7 @@ export class Backend {
       // it so that a withdrawal reaches the session before a turn on that news.
       const ahead = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId));
       const id = randomUUID();
-      this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }) });
+      this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(how.scheduled && { scheduled: how.scheduled }) });
       if (ahead) this.putNewsLast(threadId);
       if (how.watch) this.recordWatchNote(id, trimmed, how.watch);
       else if (fromThread && !attachments.length) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction, agentMessage: !!delegatedBy });
@@ -4552,9 +4555,9 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { delegatedBy, source, welcome, fromUser, note, watch, steer = false }: { delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean } = {}): string {
+    { delegatedBy, source, welcome, fromUser, note, watch, scheduled, steer = false }: { delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean; scheduled?: ScheduledInput } = {}): string {
     const uuid = randomUUID();
-    this.appendEvent(threadId, { kind: "user", text, uuid, ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...withAttachments(attachments) });
+    this.appendEvent(threadId, { kind: "user", text, uuid, ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(scheduled && { scheduled }), ...withAttachments(attachments) });
     this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined));
     return uuid;
   }
@@ -5016,7 +5019,7 @@ export class Backend {
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const author = this.queuedAuthor(id);
     const reports = this.queuedWatches.get(id)?.reports;
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.directEdit && { directEdit: true as const }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.directEdit && { directEdit: true as const }), ...(item.scheduled && !item.directEdit && { scheduled: item.scheduled }), ...withAttachments(attachments) });
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : undefined;

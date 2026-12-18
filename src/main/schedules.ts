@@ -6,7 +6,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
 import { randomUUID } from "node:crypto";
 import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from "@shared/schedule";
-import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type Thread } from "@shared/types";
+import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type ScheduledInput, type Thread } from "@shared/types";
 import { rolePrompt, type PromptTemplate } from "@shared/templates";
 import type { Store } from "./db";
 
@@ -57,7 +57,7 @@ export interface ScheduleHost {
   workerRoles(owner: string, project: string): PromptTemplate[];
   assistantRevision(home: string, primary: string): string;
   /** Sends a message to a thread as the user would; throws if it can't. */
-  sendMessage(threadId: string, text: string, owner?: string): void;
+  sendMessage(threadId: string, text: string, owner?: string, scheduled?: ScheduledInput): void;
   /** The texts of the messages waiting in a thread's queue. */
   queued(threadId: string): string[];
   /** For a briefing: what changed in the project since `since` (null before its first), to add to its prompt. */
@@ -583,7 +583,7 @@ export class Scheduler {
       this.running.delete(s.id);
       if (this.stopped) return;
       if (s.briefing) this.host.briefingStarted(recipient.id, null);
-    } else this.host.sendMessage(recipient.id, prompt, s.creatorId);
+    } else this.host.sendMessage(recipient.id, prompt, s.creatorId, { id: s.id, name: s.name.trim() || null });
     const delivered = { lastThreadId: recipient.id, lastError: null,
       nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null, ...(s.briefing && { briefedAt: now }) };
     if (binding?.role) this.record(s.id, delivered);
@@ -667,7 +667,7 @@ export class Scheduler {
     // waiting is skipped, so a thread held at an approval overnight doesn't wake to a pile of copies.
     if (this.host.queued(thread.id).includes(s.prompt)) throw new Error("Skipped: the prompt from its last run is still waiting in the thread's queue.");
     if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Skipped: scheduled target is busy. Run again when it is idle.");
-    this.host.sendMessage(thread.id, prompt, delegation?.owner);
+    this.host.sendMessage(thread.id, prompt, delegation?.owner, { id: s.id, name: s.name.trim() || null });
     return thread;
   }
 
