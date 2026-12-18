@@ -89,6 +89,7 @@ import { ProjectBeads } from "./ProjectBeads";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { githubState, jiraSites, linksLine, reReviewRules } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
+import { DevServerChips } from "./DevServers";
 import { SubagentPanel, type SubagentPanelTargets, useOpenSubagent } from "./Subagents";
 import { activity, count as countOf, isWorking, waitingOnUser, watchedWork } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
@@ -2251,6 +2252,7 @@ const ThreadView = memo(function ThreadView({
                 <ChangeCounts totals={changeTotals} />
               </button>
             )}
+            <DevServerChips ports={thread.listeningPorts} onOpen={onOpenLocal} />
             {thread.model && (
               <span className="flex items-center gap-1.5" title="Model">
                 <Cpu />
