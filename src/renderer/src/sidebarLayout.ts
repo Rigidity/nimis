@@ -31,15 +31,34 @@ export function ordered<T extends { id: string }>(items: T[], ids?: string[], un
   return items.slice().sort((a, b) => (rank.get(a.id) ?? fallback) - (rank.get(b.id) ?? fallback));
 }
 
+/**
+ * Every linked Mac gets a sidebar section. `host` is set only when the Mac shares its full directory
+ * and has something to list; otherwise `remote` alone carries its connection for a status line and,
+ * at the basic sharing level, its limited thread list.
+ */
 export function machines(peers: DesktopState[], ids?: string[]) {
-  const all: { id: string; name: string; host?: DesktopState }[] = [{ id: "local", name: "This Mac" }];
-  for (const host of peers) {
-    if (!host.online || !host.directory || !host.trustId || !host.device) continue;
-    if (!host.directory.projects.some(p => !p.assistant) && !host.directory.threads.some(t => t.assistant)) continue;
-    all.push({ id: host.trustId, name: host.name?.trim() || "Mac", host });
+  const all: { id: string; name: string; host?: DesktopState; remote?: DesktopState }[] = [{ id: "local", name: "This Mac" }];
+  for (const remote of peers) {
+    if (!remote.trustId || !remote.device) continue;
+    const directory = remote.online ? remote.directory : undefined;
+    if (directory && !directory.projects.some(p => !p.assistant) && !directory.threads.some(t => t.assistant)) continue;
+    all.push({ id: remote.trustId, name: remote.name?.trim() || "Mac", remote, ...(directory && { host: remote }) });
   }
-  return ordered(all.map(m => m.host && all.some(other => other !== m && other.name === m.name)
-    ? { ...m, name: m.name + " · " + m.host.device!.slice(0, 8) } : m), ids);
+  return ordered(all.map(m => m.remote && all.some(other => other !== m && other.name === m.name)
+    ? { ...m, name: m.name + " · " + m.remote.device!.slice(0, 8) } : m), ids);
+}
+
+/** Why a linked Mac's threads are limited or missing, or nothing when its full history is shared. */
+export function peerStatus(state: DesktopState, limited: boolean) {
+  const off = state.peerSharing === "off";
+  if (!state.online) return "Offline · " + (off ? "Thread access unavailable. Check trust on both Macs." : state.error || "Threads return after reconnecting.");
+  if (off) return "Not sharing threads with this Mac.";
+  if (state.directory) return;
+  const fuller = state.features.includes("threads/1")
+    ? "Enable thread sharing there for full history."
+    : "Update both Macs for full history.";
+  return limited ? "Latest messages and approvals only. " + fuller
+    : "Threads unavailable. Check the connection and compatible versions. " + fuller;
 }
 
 export function organize(layout: Layout, mac: string, source: Project[], rows: Thread[], recent: boolean) {
@@ -60,6 +79,7 @@ export function organize(layout: Layout, mac: string, source: Project[], rows: T
 export function searchMacs(macs: ReturnType<typeof machines>, query: string, projects: Project[], threads: Thread[], local: SearchResult[]) {
   const q = query.trim().toLowerCase();
   return macs.flatMap(mac => {
+    if (mac.remote && !mac.host) return [];
     const directory = mac.host?.directory;
     const source = directory?.projects ?? projects;
     const labels = projectLabels(source.filter(p => !p.assistant));

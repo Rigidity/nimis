@@ -2,52 +2,79 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Thread, ApprovalRequest, ThreadEvent } from "@shared/types";
-import { PairedThreads, PairedActions } from "./Desktops";
+import { DesktopWork, LimitedRows, LimitedThread, PairedActions, needsLimitedView } from "./Desktops";
+import { machines, peerStatus, searchMacs } from "./sidebarLayout";
 import { PendingApproval, Timeline } from "./Timeline";
 
-it("hides disconnected conversations and actions until reconnection", () => {
+const base: DesktopState = {
+  device: "b", trustId: "t", id: "a", name: "Studio", url: "Second desktop", online: true, features: ["decisions/1"],
+  jobs: [], projects: [], lan: { enabled: false, discovery: false, addresses: [], discovered: [] },
+};
+
+it("lists a basic-sharing Mac's threads in the sidebar with its connection status", () => {
   const thread = {
-    id: "remote",
-    title: "Investigate sync",
-    settledAt: null,
-    projectId: "p",
-    status: "awaiting-approval",
-    provider: "claude",
+    id: "remote", title: "Investigate sync", settledAt: null, projectId: "p", status: "awaiting-approval", provider: "claude",
   } as Thread;
-  const request = {
-    threadId: thread.id,
-    id: "a",
-    toolUseId: "tool",
-    toolName: "Bash",
-    input: { command: "echo hello" },
-  } as ApprovalRequest;
-  const pair = {
-    state: {
-      device: "b",
-      id: "a",
-      url: "Second desktop",
-      online: false,
-      features: [],
-      jobs: [],
-      projects: [],
-      lan: { enabled: false, discovery: false, addresses: [], discovered: [] },
-    },
-    view: { threads: [thread], approvals: [request], projects: [], work: [] },
-    error: "Disconnected",
-    refresh: () => {},
+  const settled = { ...thread, id: "old", title: "Finished", settledAt: 1 } as Thread;
+  const request = { threadId: thread.id, id: "a", toolUseId: "tool", toolName: "Bash", input: { command: "echo hello" } } as ApprovalRequest;
+  const view = { threads: [thread, settled], approvals: [request], projects: [{ id: "p", name: "app" } as Project] };
+
+  expect(needsLimitedView(base)).toBe(true);
+  expect(needsLimitedView({ ...base, peerSharing: "off" })).toBe(false);
+  expect(needsLimitedView({ ...base, online: false })).toBe(false);
+  expect(needsLimitedView({ ...base, features: [] })).toBe(false);
+  expect(needsLimitedView({ ...base, directory: { projects: [], threads: [], approvals: [] } as never })).toBe(false);
+
+  // Each linked Mac gets a section, whatever it shares, and limited ones never borrow this Mac's rows in search.
+  const macs = machines([base, { ...base, trustId: "u", device: "c", online: false }]);
+  expect(macs.map(m => [m.name, !!m.remote, !!m.host])).toEqual([["This Mac", false, false], ["Studio · b", true, false], ["Studio · c", true, false]]);
+  expect(searchMacs(macs, "", [], [{ ...thread, id: "local" }], []).map(m => m.id)).toEqual([]);
+
+  expect(peerStatus(base, true)).toBe("Latest messages and approvals only. Update both Macs for full history.");
+  expect(peerStatus({ ...base, features: ["decisions/1", "threads/1"] }, true)).toContain("Enable thread sharing there");
+  expect(peerStatus(base, false)).toMatch(/^Threads unavailable/);
+  expect(peerStatus({ ...base, online: false, error: "Connection refused." }, false)).toBe("Offline · Connection refused.");
+  expect(peerStatus({ ...base, online: false, peerSharing: "off" }, false)).toContain("Check trust on both Macs");
+  expect(peerStatus({ ...base, peerSharing: "off" }, false)).toBe("Not sharing threads with this Mac.");
+  expect(peerStatus({ ...base, directory: { projects: [], threads: [], approvals: [] } as never }, false)).toBeUndefined();
+
+  const rows = renderToStaticMarkup(createElement(LimitedRows, { view, selected: "remote", open: () => {} }));
+  expect(rows).toContain("Investigate sync");
+  expect(rows).toContain("1 pending");
+  expect(rows).toContain('aria-current="page"');
+  expect(rows).not.toContain("Finished");
+
+  const page = (stale: boolean, state = base) =>
+    renderToStaticMarkup(createElement(LimitedThread, { state, limited: { view, stale }, thread }));
+  expect(page(false)).toContain("Investigate sync");
+  expect(page(false)).toContain("Studio · b · app · awaiting-approval");
+  expect(page(false)).toContain("Latest 20 messages");
+  expect(page(false)).toContain("echo hello");
+  expect(page(false)).not.toMatch(/<fieldset disabled/);
+  expect(page(true)).toMatch(/<fieldset disabled/);
+  expect(page(false, { ...base, peerSharing: "view" })).toMatch(/<fieldset disabled/);
+});
+
+it("keeps desktop work assignments, their lead, worker and cancel controls", () => {
+  const job = {
+    id: "job1", owner: "lead", project: "p", device: "b", title: "Fix tests", status: "running", reason: "Faster Mac",
+    thread: "w", result: "Done", closed: false,
   };
-  const html = renderToStaticMarkup(
-    createElement(PairedThreads, { pair, threads: [], openThread: () => {} }),
-  );
-  expect(html).toContain("Second desktop");
-  expect(html).not.toContain("Investigate sync");
-  expect(html).not.toContain("Allow");
-  expect(html).toContain("Disconnected");
-  const off = renderToStaticMarkup(createElement(PairedThreads, {
-    pair: { ...pair, error: "", state: { ...pair.state, peerSharing: "off", online: true } }, threads: [], openThread: () => {},
+  const state = { ...base, peers: [base], jobs: [job, { ...job, id: "job2", title: "Closed one", closed: true }] } as DesktopState;
+  const html = renderToStaticMarkup(createElement(DesktopWork, {
+    state, threads: [{ id: "lead", title: "Lead thread" } as Thread], refresh() {}, openThread() {}, openPeer() {},
   }));
-  expect(off).toContain("Thread sharing is off on the owning Mac.");
-  expect(off).not.toMatch(/Investigate sync|Offline|Check the connection|enable thread sharing/);
+  for (const text of ["Desktop work", "Fix tests", "Studio", "Lead · Lead thread", "View worker", "Cancel work", "Result"])
+    expect(html).toContain(text);
+  expect(html.indexOf("Fix tests")).toBeLessThan(html.indexOf("Closed one"));
+  expect(html.match(/Cancel work/g)).toHaveLength(1);
+  expect(renderToStaticMarkup(createElement(DesktopWork, { state: { ...state, jobs: [] }, threads: [], refresh() {}, openThread() {}, openPeer() {} }))).toBe("");
+});
+
+it("disables paired approvals while offline or stale", () => {
+  const thread = { id: "remote", provider: "claude" } as Thread;
+  const request = { threadId: thread.id, id: "a", toolUseId: "tool", toolName: "Bash", input: { command: "echo hello" } } as ApprovalRequest;
+  const pair = { view: { threads: [thread], approvals: [request], projects: [], work: [] } };
   const approvals = [
     request,
     { ...request, id: "b", threadId: "other", input: { command: "unrelated" } },

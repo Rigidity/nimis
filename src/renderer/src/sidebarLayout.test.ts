@@ -20,7 +20,9 @@ it("restores reconnecting Macs in saved order and disambiguates only duplicate n
   const peer = (id: string) => ({ device: id, trustId: id, online: true, name: "Studio", directory: { projects, threads } } as DesktopState);
   const a = peer("a"), b = peer("b");
   const order = ["b", "local", "a"];
-  expect(machines([a, { ...b, online: false }], order).map(m => m.name)).toEqual(["This Mac", "Studio"]);
+  // An offline Mac keeps its place with a status line, but its directory isn't listed until it reconnects.
+  const offline = machines([a, { ...b, online: false }], order);
+  expect(offline.map(m => [m.name, !!m.host])).toEqual([["Studio · b", false], ["This Mac", false], ["Studio · a", true]]);
   expect(machines([a, b], order).map(m => m.name)).toEqual(["Studio · b", "This Mac", "Studio · a"]);
 });
 
