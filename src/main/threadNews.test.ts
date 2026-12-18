@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { groupThreadUpdates, parseThreadNews } from "../renderer/src/parseThreadNews";
-import { addToWatchNote, watchLine, watchNote, type WatchNews } from "./watches";
+import { addToWatchNote, watchLine, watchNote, watchReport, type WatchNews } from "./watches";
 
 const thread = { id: "t1", title: 'Handle "quoted" (nested) titles' };
 const note = (...events: WatchNews[]) => watchNote(events.map((event) => watchLine(thread, event)));
@@ -173,5 +173,40 @@ get_thread shows more of a thread, including what it's waiting for, which answer
     for (const other of ["hi", "From nimis: hello", "See " + text, text + " edited", text.replace("stopped", "updated"), text.replace("- ", "- unknown\n- ")]) {
       expect(parseThreadNews(other)).toBeNull();
     }
+  });
+});
+
+describe("every kind of watch news in the timeline", () => {
+  const pr = { kind: "github-pr" as const, role: "implementing" as const, ref: "acme/app#431", title: "Fix search", url: "https://github.com/acme/app/pull/431",
+    pr: { head: "abc1234", checks: "failing" as const, failed: [{ name: "test", summary: null, url: null }], running: 0, review: "changes-requested" as const, unresolved: 2, conflicts: true } };
+  const worker = { id: "w1", title: "Search fix", links: [pr] };
+  const news: [WatchNews, string][] = [
+    [{ kind: "finished", lastReply: "Done" }, "Finished"],
+    [{ kind: "failed", error: "Crashed" }, "Failed"],
+    [{ kind: "stopped" }, "Stopped"],
+    [{ kind: "approval", approvalId: "a1", toolName: "Bash", input: { command: "npm test" } }, "Needs approval"],
+    [{ kind: "question", approvalId: "q1", question: "Which branch?" }, "Needs answer"],
+    [{ kind: "pr", ref: pr.ref, change: "merged" }, "Merged"],
+    [{ kind: "pr", ref: pr.ref, change: "closed" }, "Closed"],
+    [{ kind: "pr", ref: pr.ref, change: "conflicts" }, "Conflicts"],
+    [{ kind: "pr", ref: pr.ref, change: "stalled" }, "Needs follow-up"],
+    [{ kind: "pr-ci", ref: pr.ref, head: "abc1234" }, "CI rollup failing (1 failed)"],
+    [{ kind: "pr-review", ref: pr.ref, head: "abc1234" }, "Review decision changes-requested, 2 unresolved"],
+  ];
+
+  it.each(news)("reads %j back as the update stored with it", (event, status) => {
+    const report = watchReport(worker, event, "Demo")!;
+    const fromText = parseThreadNews(watchNote([report.line]))!;
+    expect(fromText).toHaveLength(1);
+    expect(fromText[0]).toMatchObject({ id: "w1", status });
+    expect(report.update).toMatchObject({ id: "w1", status });
+  });
+
+  it("shows each item of a batch", () => {
+    const lines = news.map(([event]) => watchReport(worker, event, "Demo")!.line);
+    const updates = parseThreadNews(watchNote(lines))!;
+    expect(updates.map(u => u.status)).toEqual(news.map(([, status]) => status));
+    const { visible, rest } = groupThreadUpdates(updates);
+    expect(visible.length + rest.length).toBe(news.length);
   });
 });

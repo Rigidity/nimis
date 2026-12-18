@@ -36,7 +36,7 @@ export function contextSize(events: StoredEvent[]): ContextSize {
   let tokens: number | null = null;
   let lastRequestAt: number | null = null;
   for (const { at, event } of events) {
-    if (event.kind === "session" && event.toolsRefreshed) {
+    if ((event.kind === "session" && event.toolsRefreshed) || event.kind === "handoff") {
       tokens = null;
       lastRequestAt = null;
     } else if (event.kind === "reply" && !event.agent && event.contextTokens) {

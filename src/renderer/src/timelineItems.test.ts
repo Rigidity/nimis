@@ -1,3 +1,4 @@
+import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
@@ -553,4 +554,119 @@ it("keeps simultaneous Codex questions with their reviewers when the original ca
   expect(hiddenReviewerApprovals(timeline, approvals, 10).map(({ request, who }) => [request.id, who?.toolUseId])).toEqual([["a", "a"], ["b", "b"]]);
   expect(hiddenReviewerApprovals(timeline, approvals, 0)).toEqual([]);
   expect(hiddenReviewerApprovals(timeline, [{ ...approvals[0], toolUseId: "pending", agentId: "a" }], 10)[0].who?.toolUseId).toBe("a");
+});
+
+describe("turns that begin with no message of their own", () => {
+  const reply = (text: string, extra: Partial<Extract<ThreadEvent, { kind: "reply" }>> = {}): ThreadEvent => ({ kind: "reply", blocks: [{ type: "text", text }], ...extra });
+  const end = (extra: Partial<Extract<ThreadEvent, { kind: "turn-end" }>> = {}): ThreadEvent =>
+    ({ kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null, ...extra });
+  const cards = (events: ThreadEvent[]) => buildItems(stored(...events)).filter(item => item.kind === "event");
+  const ownTurn = [{ kind: "task", taskId: "b9", change: "ended", status: "completed" } as ThreadEvent, reply("reporting")];
+
+  it("says which background work ended when the session reports it in a turn of its own", () => {
+    expect(cards([
+      { kind: "user", text: "build it", uuid: "u1", fromUser: true },
+      { kind: "task", taskId: "b1", change: "started", type: "command", description: "Run the test suite" },
+      reply("Started the tests"),
+      end({ answers: ["u1"] }),
+      { kind: "task", taskId: "b1", change: "ended", status: "completed" },
+      { kind: "task", taskId: "b2", change: "ended", status: "failed", summary: "Lint" },
+      reply("The tests passed"),
+      end({ answers: [] }),
+    ])).toEqual([{ kind: "event", key: "7.continued", heading: "2 background tasks ended", rows: ["Finished · Run the test suite", "Failed · Lint"] }]);
+  });
+
+  it("shows a message sent during a turn that the next turn answers, with any work that ended too", () => {
+    expect(cards([
+      { kind: "user", text: "first", uuid: "u1", fromUser: true },
+      reply("working"),
+      { kind: "user", text: withSenderNote("also check docs", "w"), uuid: "u2", delegatedBy: "w" },
+      end({ answers: ["u1"] }),
+      { kind: "task", taskId: "b1", change: "ended", status: "stopped", summary: "Watcher" },
+      reply("checking docs"),
+      end({ answers: ["u2"] }),
+      reply("on my own"),
+    ])).toEqual([
+      { kind: "event", key: "6.continued", heading: "Continued with an earlier message", rows: ["Message from another thread · also check docs", "Stopped · Watcher"] },
+      { kind: "event", key: "8.continued", heading: "Continued on its own", rows: [] },
+    ]);
+  });
+
+  it("never blames a message a restart, a failed turn or a new session already dealt with", () => {
+    const covered: ThreadEvent[] = [
+      { kind: "user", text: "relaunch nimis", uuid: "u1", fromUser: true },
+      reply("relaunching"),
+      // Nimis restarted mid-turn; the hidden message it resumed with stands for u1.
+      { kind: "resumed", uuid: "nudge", covers: ["u1"] },
+      reply("back"),
+      end({ answers: ["nudge"] }),
+      ...ownTurn,
+    ];
+    const closed: ThreadEvent[] = [
+      { kind: "user", text: "crash please", uuid: "u1" },
+      { kind: "error", text: "The session ended", closes: ["u1"] },
+      end({ answers: [] }),
+      ...ownTurn,
+    ];
+    const reset: ThreadEvent[] = [
+      { kind: "user", text: "old", uuid: "u1" },
+      end({ answers: [] }),
+      { kind: "new-session", provider: "claude", model: null },
+      { kind: "user", text: "new", uuid: "u2" },
+      end({ answers: ["u2"] }),
+      ...ownTurn,
+    ];
+    const setup: ThreadEvent[] = [
+      { kind: "user", text: "first task", uuid: "u1" },
+      { kind: "error", text: "Setup failed", during: "setup" },
+      { kind: "user", text: "again", uuid: "u2" },
+      end({ answers: ["u2"] }),
+      ...ownTurn,
+    ];
+    const handedOff: ThreadEvent[] = [
+      { kind: "user", text: "never answered", uuid: "u1" },
+      end({ answers: [] }),
+      { kind: "handoff", percent: 75 },
+      ...ownTurn,
+    ];
+    for (const events of [covered, closed, reset, setup, handedOff]) {
+      expect(cards(events).map(card => card.kind === "event" && card.heading).at(-1)).toBe("Background task ended");
+    }
+  });
+
+  it("keeps naming a message until a turn answers it", () => {
+    expect(cards([
+      { kind: "user", text: "first", uuid: "u1", fromUser: true },
+      { kind: "user", text: "second", uuid: "u2", fromUser: true },
+      { kind: "user", text: "third", uuid: "u3", fromUser: true },
+      end({ answers: ["u1"] }),
+      reply("on second"),
+      end({ answers: ["u2"] }),
+      reply("on third"),
+      end({ answers: ["u3"] }),
+    ]).map(card => card.kind === "event" && card.rows)).toEqual([["second", "third"], ["third"]]);
+  });
+
+  it("adds nothing when a message or resume comes first, or for sub-agents and empty replies", () => {
+    expect(cards([
+      { kind: "user", text: "a", uuid: "u1" },
+      reply("one"),
+      end(),
+      { kind: "user", text: "b", uuid: "u2" },
+      reply("two"),
+      end(),
+      { kind: "resumed", covers: [] },
+      reply("picked up"),
+      end(),
+      reply("sub-agent", { agent: "tool1" }),
+      { kind: "reply", blocks: [], contextTokens: 10 },
+    ])).toEqual([]);
+  });
+
+  it("shows an automatic handoff where it happened", () => {
+    expect(cards([{ kind: "user", text: "a", uuid: "u1" }, reply("one"), end(), { kind: "handoff", percent: 75 }])).toEqual([{
+      kind: "event", key: "4", heading: "Handed off to a fresh session",
+      rows: ["Context passed 75% of the window. The conversation carries on from notes and recent messages."],
+    }]);
+  });
 });

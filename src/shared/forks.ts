@@ -45,6 +45,7 @@ export function forkPoints(events: readonly StoredEvent[], provider: ProviderId 
       case "worktree-removed":
         break;
       case "new-session":
+      case "handoff":
       case "session":
       case "compacted":
       case "task":

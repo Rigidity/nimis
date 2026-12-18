@@ -22,6 +22,7 @@ import type {
   Project,
   QueuedMessage,
   Schedule,
+  ScheduledInput,
   SearchHit,
   SearchResult,
   Settings,
@@ -856,6 +857,8 @@ export const MIGRATIONS = [
   // Older builds know either delegated timers or assistant checks, never both
   // authorization paths together. Keep their due columns empty for this case.
   `ALTER TABLE schedules ADD COLUMN delegated_check_at INTEGER;`,
+  // Where a queued message came from (a schedule, Nimis itself), so its turn shows it.
+  `ALTER TABLE queued_messages ADD COLUMN origin TEXT;`,
 ];
 
 /**
@@ -1072,9 +1075,15 @@ const MAX_MESSAGE_HITS = 500;
 /** How many of its matching messages a search result shows. */
 const HITS_PER_THREAD = 3;
 
+/** Where an automated queued message came from, for its turn's card (see ThreadEvent "user"). */
+export interface QueuedOrigin {
+  scheduled?: ScheduledInput;
+  fromNimis?: true;
+}
+
 /** A queued message as stored, without what the backend tracks in memory. */
 /** `fromUser`: the user typed (or spoke) it into Nimis, rather than a thread, schedule or Nimis sending it. */
-export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending"> & { fromUser?: boolean; directEdit?: boolean };
+export type StoredQueuedMessage = Omit<QueuedMessage, "editor" | "sending"> & { fromUser?: boolean; directEdit?: boolean; origin?: QueuedOrigin };
 
 type Row = Record<string, unknown>;
 
@@ -1247,6 +1256,7 @@ function toQueued(r: Row): StoredQueuedMessage {
     createdAt: r.created_at as number,
     ...(r.from_user === 1 && { fromUser: true }),
     ...(r.direct_edit === 1 && { directEdit: true }),
+    ...(typeof r.origin === "string" && { origin: JSON.parse(r.origin) as QueuedOrigin }),
   };
 }
 
@@ -2501,7 +2511,7 @@ export class Store {
   /** After the queue pause is durable, close the interrupted batch and put its
    * unresolved inputs first together. Preserve restrictions on direct input
    * without granting fresh consent or promoting automated reports to edits. */
-  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[] }[]): StoredEvent {
+  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
     this.db.exec("BEGIN");
     try {
       const first = Number(this.db.prepare("SELECT COALESCE(MIN(position), 1) AS pos FROM queued_messages WHERE thread_id = ?").get(threadId)!.pos);
@@ -2512,7 +2522,9 @@ export class Store {
       messages.forEach((m, i) => {
         mark.run(threadId, m.seq);
         if (m.report) return;
-        insert.run(randomUUID(), threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.direct ? 1 : 0);
+        const id = randomUUID();
+        insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.direct ? 1 : 0);
+        if (m.origin && !m.direct) this.setQueuedOrigin(id, m.origin);
       });
       const restoredSeqs = messages.filter(m => !m.report).map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs });
@@ -2532,6 +2544,13 @@ export class Store {
          VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queued_messages WHERE thread_id = ?), ?, ?)`,
       )
       .run(m.id, m.threadId, m.text, JSON.stringify(m.attachments), m.threadId, m.createdAt, m.fromUser ? 1 : 0);
+    // Separately, so stores at earlier migrations (in upgrade tests) can still queue messages.
+    if (m.origin) this.setQueuedOrigin(m.id, m.origin);
+  }
+
+  /** Null once a thread or the user rewrites it: it's no longer what the schedule or Nimis sent. */
+  setQueuedOrigin(id: string, origin: QueuedOrigin | null): void {
+    this.db.prepare("UPDATE queued_messages SET origin = ? WHERE id = ?").run(origin && JSON.stringify(origin), id);
   }
 
   updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[], directEdit = false): void {

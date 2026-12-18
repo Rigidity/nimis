@@ -5,6 +5,7 @@ import { makeProject, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
 
 import { prIdentity } from "@shared/workDecision";
+import { describeInput } from "../renderer/src/turnTrigger";
 
 /** A backend with an assistant and one finished worker thread. */
 async function setup() {
@@ -31,6 +32,10 @@ async function setup() {
   const verifyOrigin = () => {
     const event = t.backend.getEvents(worker.id).filter(e => e.event.kind === "user").at(-1)!.event;
     expect(event).not.toHaveProperty("fromUser");
+    // Shown as an event card whose summary leaves the confidential feedback to its Details.
+    const card = describeInput(event as { text: string });
+    expect(card).toMatchObject({ kind: "notice", heading: "Private change request" });
+    expect(JSON.stringify(card)).not.toContain("Private edits");
     const input = sent.mock.calls.map(([input]) => input).find(input => input.text.includes("Private change request"));
     expect(input?.origin).toContain("Automated input.");
   };

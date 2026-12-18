@@ -654,7 +654,12 @@ export type ThreadEvent =
    * `attachments` are the images and files sent with it; `text` can be empty when there are some.
    */
   /** `fromUser`: the user typed or spoke it into Nimis themselves; unset for anything a thread, schedule or Nimis sent. */
-  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; directEdit?: true; delegatedBy?: string }
+  /**
+   * `scheduled`: a schedule sent it (see Scheduler.run), by id and name as it was then.
+   * `fromNimis`: Nimis wrote it (an update, a note about a PR, a new session's first message), so the
+   * timeline may summarize it. Unset on history from before it was recorded.
+   */
+  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -744,8 +749,19 @@ export type ThreadEvent =
    * its conversation any more, only in its notes (see Backend.startNewSession).
    */
   | { kind: "new-session"; provider: ProviderId; model: string | null }
+  /**
+   * Nimis moved the assistant to a fresh session between turns because its context passed `percent`
+   * of its window (see Backend.tryRotation). The next message carries the handoff to the new session.
+   */
+  | { kind: "handoff"; percent: number }
   /** Direct answers on the assistant. Only the answer is the user's. Never a resumable message. */
   | { kind: "user-answer"; uuid: string; choices: { question: string; answer: string }[] };
+
+/** The schedule that sent a message, as it was when it fired. */
+export interface ScheduledInput {
+  id: string;
+  name: string | null;
+}
 
 export interface StoredEvent {
   seq: number;

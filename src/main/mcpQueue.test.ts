@@ -10,6 +10,7 @@ import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { HISTORY_RULE, toolHistory } from "./rotation";
+import { describeInput } from "../renderer/src/turnTrigger";
 
 async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse = false, general = false) {
   // Hold the turns open deterministically. Only the approval test needs a scripted response.
@@ -66,6 +67,17 @@ it.each([true, false])("checks parent ownership for general task correction edit
     expect(edit.isError).toBeFalsy();
     expect(t.queue().items[1].text).toBe(withSenderNote("revised", t.self));
   }
+  t.backend.shutdown();
+});
+
+it("forgets where a queued message came from once a thread rewrites it", async () => {
+  const t = await fixture("slow", "worker");
+  const queued = await t.send("check again");
+  t.store.setQueuedOrigin(queued.messageId, { scheduled: { id: "s", name: "Nightly" } });
+  expect(t.store.listQueue(t.threadId)[0].origin).toEqual({ scheduled: { id: "s", name: "Nightly" } });
+  const { revision } = await t.call("get_queue", {});
+  await t.call("edit_queued", { revision, messageId: queued.messageId, text: "check something else" });
+  expect(t.store.listQueue(t.threadId)[0]).not.toHaveProperty("origin");
   t.backend.shutdown();
 });
 
@@ -175,6 +187,8 @@ it("attributes paired corrections without granting direct input", async () => {
   expect(t.dispatch.mock.calls[0][0].origin).toContain("Steering from the paired desktop lead");
   expect(t.dispatch.mock.calls[0][0].text).toBe("From the lead on the paired desktop (agent input): Check the layout");
   expect(t.backend.getEvents(t.threadId).at(-1)?.event).not.toHaveProperty("fromUser");
+  const event = t.backend.getEvents(t.threadId).at(-1)!.event as { text: string };
+  expect(describeInput(event)).toEqual({ kind: "message", heading: "Message from the paired desktop lead", body: "Check the layout" });
 });
 
 it("preserves literal notice text on a normal message without treating it as a correction", async () => {

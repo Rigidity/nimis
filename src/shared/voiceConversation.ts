@@ -374,6 +374,7 @@ export class VoiceConversation {
       case "auto-settled":
       case "worktree-removed":
       case "new-session":
+      case "handoff":
       case "user-answer":
         return;
       default: {

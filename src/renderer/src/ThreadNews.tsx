@@ -85,30 +85,40 @@ export function ThreadNews({ seq, updates, text }: {
   );
 }
 
+/**
+ * How the timeline shows anything that started a turn without the user writing it: updates, notes
+ * from Nimis, messages from schedules and other threads, handoffs and turns the session took itself.
+ * `text` is the message as the agent got it, under Details; cards with none have no Details.
+ */
 export function NoticeCard({ seq, text, heading, warning, more, overflow, children }: {
   seq: string;
-  text: string;
+  text?: string;
   heading: string;
   warning?: boolean;
   more?: number;
   overflow?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
+  const details = text !== undefined || !!overflow;
+  const title = <><Bell className="size-3.5" />{heading}</>;
   return (
     <div data-seq={seq} className="w-full min-w-0">
-      <Collapsible className={cn("rounded-lg border border-l-3 bg-muted/30 px-3 pb-2 text-xs [overflow-wrap:anywhere]", warning ? "border-l-warning" : "border-l-info")}>
-        <CollapsibleTrigger className="group flex min-h-9 w-full items-center gap-2 rounded-sm font-medium text-foreground/75 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-          <Bell className="size-3.5" />
-          {heading}
-          <span className="ml-auto group-data-[state=open]:hidden">{more ? `+${more} more` : "Details"}</span>
-          <span className="ml-auto group-data-[state=closed]:hidden">Hide details</span>
-          <ChevronRight className="size-4 group-data-[state=open]:rotate-90" />
-        </CollapsibleTrigger>
+      <Collapsible className={cn("rounded-lg border border-l-3 bg-muted/30 px-3 pb-2 text-xs [overflow-wrap:anywhere]", warning ? "border-l-warning" : "border-l-info", !children && !details && "pb-0")}>
+        {details ? (
+          <CollapsibleTrigger className="group flex min-h-9 w-full items-center gap-2 rounded-sm font-medium text-foreground/75 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+            {title}
+            <span className="ml-auto group-data-[state=open]:hidden">{more ? `+${more} more` : "Details"}</span>
+            <span className="ml-auto group-data-[state=closed]:hidden">Hide details</span>
+            <ChevronRight className="size-4 group-data-[state=open]:rotate-90" />
+          </CollapsibleTrigger>
+        ) : <div className="flex min-h-9 items-center gap-2 font-medium text-foreground/75">{title}</div>}
         {children}
-        <CollapsibleContent>
-          {overflow}
-          <div className="mt-2 border-t pt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</div>
-        </CollapsibleContent>
+        {details && (
+          <CollapsibleContent>
+            {overflow}
+            {text !== undefined && <div className="mt-2 border-t pt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</div>}
+          </CollapsibleContent>
+        )}
       </Collapsible>
     </div>
   );

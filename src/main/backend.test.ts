@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { describeInput } from "../renderer/src/turnTrigger";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
@@ -1393,6 +1394,23 @@ describe("resuming after a restart", () => {
       paused: expect.any(String), items: [{ text: "first", attachments: [file] }, { text: "correction" }, { id: "next" }],
     });
     again.backend.shutdown();
+  });
+
+  it("keeps where requeued Codex inputs came from, but not for the user's own", async () => {
+    const scheduled = { id: "s", name: "Nightly" };
+    const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
+      { kind: "user", text: "check again", uuid: "a", scheduled },
+      { kind: "user", text: "From Nimis: Private change request for acme/app#3 at abcdef1234. Confidential feedback (quoted): \"x\"", uuid: "b", fromNimis: true },
+      { kind: "user", text: "mine", uuid: "c", fromUser: true },
+    ] }]);
+    const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null, codex: { unidentifiedThrough: Infinity } }) } });
+    await t.backend.resumeInterrupted();
+    expect(t.store.listQueue("t").map(m => m.origin)).toEqual([{ scheduled }, { fromNimis: true }, undefined]);
+    t.backend.resumeQueue("t");
+    await waitFor(() => t.results("t").length === 3, "the requeued inputs");
+    const started = t.backend.getEvents("t").flatMap(({ event }) => event.kind === "user" && !event.requeued ? [event] : []);
+    expect(started.map(event => describeInput(event)?.heading ?? null)).toEqual(["Schedule · Nightly", "Private change request", null]);
+    t.backend.shutdown();
   });
 
   it("does not replay a watch update as plain input after recovery and unwatch", async () => {
@@ -4977,6 +4995,44 @@ describe("link status and auto-settle", () => {
     next.backend.shutdown();
   });
 
+  it("starts a queued message with where it came from, unless the user edited it", async () => {
+    const t = await ghProject();
+    const id = await t.start("hello", "local");
+    t.backend.shutdown();
+    const origin = { scheduled: { id: "s", name: "Nightly" }, fromNimis: true as const };
+    for (const key of ["kept", "edited"]) t.store.enqueue({ id: key, threadId: id, text: "From Nimis: " + key, attachments: [], createdAt: 1, origin });
+    t.store.updateQueuedMessage("edited", "From Nimis: my words", [], true);
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.resumeInterrupted();
+    next.backend.resumeQueue(id);
+    await waitFor(() => !!next.store.userMessage(id, "edited"), "both dispatched");
+    const started = (key: string) => next.backend.getEvents(id).find(({ event }) => event.kind === "user" && event.uuid === key)!.event;
+    expect(started("kept")).toMatchObject({ scheduled: origin.scheduled, fromNimis: true });
+    expect(started("edited")).not.toHaveProperty("scheduled");
+    expect(started("edited")).not.toHaveProperty("fromNimis");
+    next.backend.shutdown();
+  });
+
+  it("keeps a note Nimis queued for a busy thread marked as its own, across a restart", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    const text = "From Nimis: Desktop work on the paired desktop finished.\nIts report follows.";
+    t.backend["sendNimisNote"](thread.id, text);
+    expect(t.store.listQueue(thread.id).map(m => m.origin)).toEqual([{ fromNimis: true }]);
+    t.backend.shutdown();
+    const next = await makeBackend(t.dir);
+    await next.backend.resumeInterrupted();
+    // The resumed turn asks again; once it's answered, the queue moves on.
+    await waitFor(() => next.backend.pendingApprovals().length === 1, "the resumed approval request");
+    next.backend.resolveApproval(next.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => next.backend.getEvents(thread.id).some(({ event }) => event.kind === "user" && event.text === text), "the note dispatched");
+    const note = next.backend.getEvents(thread.id).find(({ event }) => event.kind === "user" && event.text === text)!.event;
+    expect(note).toMatchObject({ fromNimis: true });
+    expect(describeInput(note as { text: string })).toEqual({ kind: "notice", heading: "Note from Nimis", rows: ["Desktop work on the paired desktop finished."] });
+    next.backend.shutdown();
+  });
+
   it("routes pasted PR reports as direct edits on restart without granting authority", async () => {
     const t = await ghProject();
     const id = await t.start("hello", "local");
@@ -5355,6 +5411,9 @@ describe("link status and auto-settle", () => {
     expect(messages[0]).toContain("Resolve the conflict preserving both sides");
     expect(messages[0]).toContain("CONFLICT_RETRY");
     expect(messages[0]).not.toMatch(/respect holds|never merge|push within|infer approval/i);
+    // The timeline shows a short summary, not the instructions.
+    const note = t.backend.getEvents(id).findLast(({ event }) => event.kind === "user" && event.text === messages[0])!.event as { text: string };
+    expect(describeInput(note)).toMatchObject({ kind: "notice", heading: "Merge conflict", warning: true });
     t.runners.at(-1)!.conflictReply = "CONFLICT_RETRY";
     await pause(false);
     await waitFor(() => attempts() === 3 && t.statusOf(id) === "idle", "retry limit");

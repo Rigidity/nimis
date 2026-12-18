@@ -4,6 +4,7 @@ import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
+import { Store } from "./db";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -1042,6 +1043,30 @@ describe("schedules", () => {
     await t.backend.runDueSchedules();
     expect(t.queued(thread.id)).toEqual(["something else", "check again"]);
     expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: s.nextRunAt! + 2 * HOUR, lastError: expect.stringMatching(/still waiting in the thread's queue/) });
+    t.backend.shutdown();
+  });
+
+  it("marks the turns it starts as scheduled, directly and through the stored queue", async () => {
+    const t = await scheduling();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
+    const s = t.backend.createSchedule(t.input({ threadId: thread.id, prompt: "check again", name: "Nightly check" }));
+    t.setClock(s.nextRunAt!);
+    await t.backend.runDueSchedules();
+    expect(t.queued(thread.id)).toEqual(["check again"]);
+    // The stored queue entry keeps where it came from, as a restarted Nimis would read it.
+    expect(new Store(t.store.file).listQueue(thread.id)[0].origin).toEqual({ scheduled: { id: s.id, name: "Nightly check" } });
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => t.results(thread.id).length === 2, "the scheduled turn");
+    const users = () => t.backend.getEvents(thread.id).flatMap(({ event }) => event.kind === "user" ? [event] : []);
+    expect(users()[1]).toMatchObject({ text: "check again", scheduled: { id: s.id, name: "Nightly check" } });
+    expect(users()[0]).not.toHaveProperty("scheduled");
+    // Unnamed, straight to an idle thread.
+    const unnamed = t.backend.createSchedule(t.input({ threadId: thread.id, prompt: "and again" }));
+    t.setClock(unnamed.nextRunAt! + HOUR);
+    await t.backend.runScheduleNow(unnamed.id);
+    await waitFor(() => users().length === 3, "the second scheduled message");
+    expect(users()[2]).toMatchObject({ text: "and again", scheduled: { id: unnamed.id, name: "and again" } });
     t.backend.shutdown();
   });
 

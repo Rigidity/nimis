@@ -25,10 +25,10 @@ import { parseChatBlocks } from "@/lib/markdownPlugins";
 import { localUrls } from "./localUrls";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
-import { parseNotice } from "./parseNotice";
+import { describeInput } from "./turnTrigger";
 import { NoticeCard, ThreadNews } from "./ThreadNews";
 import { parseThreadNews } from "./parseThreadNews";
-import { SenderLine, ToolThreadLine } from "./ThreadRefs";
+import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
 import { useLiveTasks, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
 import { SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
@@ -773,13 +773,24 @@ const ItemList = memo(function ItemList({
     const index = from + i;
     switch (item.kind) {
       case "user": {
-        const showCard = !item.attachments && !item.restored;
-        const updates = showCard && (item.watchUpdates ?? parseThreadNews(item.text));
+        // Watch reports are never returned to the queue, so a restored message is never one.
+        const updates = !item.attachments && !item.restored && (item.watchUpdates ?? parseThreadNews(item.text));
         if (updates) return <ThreadNews key={item.key} seq={item.key} updates={updates} text={item.text} />;
-        const notice = showCard && parseNotice(item.text);
-        if (notice) return (
-          <NoticeCard key={item.key} seq={item.key} text={item.text} heading={notice.heading} warning={notice.warning}>
-            <ul>{notice.rows.map((row, i) => <li key={i} className="py-0.5"><TextWithLinks text={row} /></li>)}</ul>
+        const card = !item.attachments && describeInput(item);
+        const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue after restart</div>;
+        if (card && card.kind === "notice") return (
+          <NoticeCard key={item.key} seq={item.key} text={item.text} heading={card.heading} warning={card.warning}>
+            {card.sender && <div className="flex min-w-0 items-center gap-1.5 pb-1 text-muted-foreground">Set up by <ThreadChip threadId={card.sender} className="text-xs" /></div>}
+            <NoticeRows rows={card.rows} />
+            {restored}
+          </NoticeCard>
+        );
+        if (card) return (
+          // In full, as it's what the agent was asked: a delegated worker's assignment, say.
+          <NoticeCard key={item.key} seq={item.key} heading={card.heading}>
+            {card.sender && <div className="flex min-w-0 items-center gap-1.5 pb-1 text-muted-foreground">From <ThreadChip threadId={card.sender} className="text-xs" /></div>}
+            <div className="pb-0.5 text-sm whitespace-pre-wrap text-foreground/85"><TextWithLinks text={card.body.trim()} /></div>
+            {restored}
           </NoticeCard>
         );
         // A message another thread's agent sent ends with a note naming it, shown as a link instead.
@@ -857,6 +868,12 @@ const ItemList = memo(function ItemList({
             <div className="h-px flex-1 bg-border" />
           </div>
         );
+      case "event":
+        return (
+          <NoticeCard key={item.key} seq={item.key} heading={item.heading}>
+            {item.rows.length > 0 && <NoticeRows rows={item.rows} />}
+          </NoticeCard>
+        );
       case "error":
         return <ErrorRow key={item.key} text={item.text} />;
       case "resumed": {
@@ -915,6 +932,10 @@ const ItemList = memo(function ItemList({
     }
   });
 });
+
+function NoticeRows({ rows }: { rows: string[] }) {
+  return <ul>{rows.map((row, i) => <li key={i} className="py-0.5"><TextWithLinks text={row} /></li>)}</ul>;
+}
 
 function ErrorRow({ text }: { text: string }) {
   return (

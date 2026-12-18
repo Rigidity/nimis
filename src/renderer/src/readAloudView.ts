@@ -61,6 +61,7 @@ export function turnReplies(events: readonly StoredEvent[]): TurnReply[] {
       case "auto-settled":
       case "worktree-removed":
       case "new-session":
+      case "handoff":
         break;
       case "user-answer":
         break;

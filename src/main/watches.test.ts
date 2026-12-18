@@ -11,6 +11,7 @@ import { watchNoteLines } from "@shared/watchNote";
 import type { Thread, ThreadEvent } from "@shared/types";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { addToWatchNote, WATCH_EVENTS, type WatchNews, watchLine, watchReport, watchNote } from "./watches";
+import { describeInput } from "../renderer/src/turnTrigger";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Every kind of news. */
@@ -794,6 +795,8 @@ describe("delegated PR follow-up", () => {
     await waitFor(() => t.idle(t.worker), "idle");
     await change(0);
     expect(t.userTexts(t.worker).at(-1)).toContain("failed checks");
+    const note = t.backend.getEvents(t.worker).findLast(({ event }) => event.kind === "user")!.event as { text: string; fromNimis?: true };
+    expect(describeInput(note)).toMatchObject({ kind: "notice", heading: "PR follow-up", rows: [expect.stringMatching(/^https:\/\/github\.com\/acme\/app\/pull\/1 · failed checks$/)], warning: true });
     await waitFor(() => t.idle(t.worker), "failure handled");
     await change(1);
     await change(0);
