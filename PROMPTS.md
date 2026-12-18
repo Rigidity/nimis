@@ -1189,7 +1189,7 @@ Current thread ID, project, status, branch, links, watches and wake settings. Pa
 Permanently delete the requested managed schedule. Already dispatched work continues.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `userRequested` — Only in a turn carrying the user's own message that asked for this. Also covers the user's own schedules visible in list_schedules.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Also pauses, resumes or deletes the user's own schedules in your repository.
 
 ### desktop_work
 
@@ -1447,7 +1447,7 @@ Wait for one slot before heavy commands, including builds and tests. Run when gr
 
 ### resume_queue
 
-Resume your interrupt_thread pause only when idle and all messages are yours. Refresh get_queue first. After restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.
+Resume your interrupt_thread pause only when idle and all messages are yours, or any paused queue when the user asked (userRequested). Refresh get_queue first. Otherwise after restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
 - `userRequested` — Only in a turn carrying the user's own message that asked for this. Resumes any paused queue of another idle thread, whoever paused it or queued its messages. Reopens a settled thread.
@@ -1505,7 +1505,7 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `userRequested` — Only in a turn carrying the user's own message that asked for this. Also covers the user's own schedules visible in list_schedules.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Also pauses, resumes or deletes the user's own schedules in your repository.
 
 ### set_viewport
 

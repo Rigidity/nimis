@@ -69,12 +69,14 @@ describe("nimis MCP server", () => {
     expect((await tools.call("wake_user", batch)).isError).toBe(true);
     expect((await tools.call("wake_user", batch)).content[0].text).toMatch(new RegExp(`Worker ${worker.id} is still running`));
     expect(wake).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
     t.backend.sendMessage(worker.id, "queued behind the slow turn");
     await t.backend.interruptThread(worker.id);
     await waitFor(() => t.statusOf(worker.id) === "idle", "second worker interrupted");
     // Queued work still refuses the alarm; a stopped worker rings, noted for the user.
     expect(t.store.listQueue(worker.id)).toHaveLength(1);
-    expect((await tools.call("wake_user", batch)).content[0].text).toMatch(/still running, waiting or has queued work/);
+    expect((await tools.call("wake_user", batch)).content[0].text).toMatch(/has queued messages, even if its queue is paused/);
+    expect(wake).not.toHaveBeenCalled();
     t.backend.removeQueuedMessage(t.store.listQueue(worker.id)[0].id);
     expect(JSON.parse((await tools.call("wake_user", { ...batch, requestId: "stopped" })).content[0].text))
       .toMatchObject({ alarm: "started", note: `Worker ${worker.id} was stopped. Tell the user.` });
@@ -89,6 +91,12 @@ describe("nimis MCP server", () => {
     const restarted = await makeBackend(t.dir, { backend: { wake, fetch, now: () => new Date(2026, 0, 1, 23).getTime() } });
     await restarted.backend.updateSettings({ phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
     const coordinator = nimisMcp(restarted.backend, assistant.id);
+    // The stop outlives a restart.
+    wake.mockResolvedValueOnce("duplicate");
+    expect(JSON.parse((await coordinator.call("wake_user", { ...batch, requestId: "stopped" })).content[0].text))
+      .toMatchObject({ note: `Worker ${worker.id} was stopped. Tell the user.` });
+    wake.mockClear();
+    fetch.mockClear();
     restarted.backend.sendMessage(worker.id, "retry");
     await waitFor(() => restarted.statusOf(worker.id) === "idle" && restarted.results(worker.id).at(-1)?.ok === true, "worker retry done");
     let finish!: () => void;
@@ -842,6 +850,20 @@ describe("user-requested overrides", () => {
     await t.call("resume_queue", { threadId: second, revision: queue.revision, userRequested: true });
     expect(t.thread(second)!.settledAt).toBeNull();
     await waitFor(() => t.userTexts(second).includes("second"), "the resumed message");
+
+    // With no pause in the way, the user's queued text still can't be edited or moved.
+    await waitFor(() => t.statusOf(second) === "idle", "the resumed turn");
+    t.backend.sendUserMessage(second, "slow");
+    await waitFor(() => t.statusOf(second) === "running", "another turn");
+    t.backend.sendUserMessage(second, "third");
+    t.backend.sendUserMessage(second, "fourth");
+    queue = await t.json("get_queue", { threadId: second });
+    expect(queue.paused).toBeFalsy();
+    const [third, fourth] = t.backend.getQueue(second).items.map((i) => i.id);
+    const live = { threadId: second, revision: queue.revision };
+    expect(await t.fails("edit_queued", { ...live, messageId: third, text: "changed" })).toMatch(/own untouched/);
+    expect(await t.fails("move_queued", { ...live, messageId: third, neighborId: fourth })).toMatch(/own untouched/);
+    expect(t.queued(second)).toEqual(["third", "fourth"]);
   });
 
   it("snoozes a thread with higher permissions only when the user asked, and says why control is refused", async () => {
@@ -855,6 +877,7 @@ describe("user-requested overrides", () => {
     t.backend.sendMessage(low.id, "slow", t.self);
     await waitFor(() => t.statusOf(low.id) === "running", "the agent-sent turn");
     expect(await text("snooze_thread", { threadId: target, minutes: 5 })).toMatch(/higher permissions than your thread/);
+    expect(await text("unsnooze_thread", { threadId: target })).toMatch(/higher permissions than your thread/);
     await t.backend.interruptThread(low.id);
     await waitFor(() => t.statusOf(low.id) === "idle", "the stopped turn");
 
@@ -910,5 +933,20 @@ describe("user-requested overrides", () => {
     const second = await t.other();
     expect(await t.fails("stop_task", { threadId: second, taskId: "a", toolUseId: "b", confirm: true })).toMatch(/interrupt_thread/);
     expect(await t.fails("complete_worker", { threadId: second, completionToken: "x", fullyResolved: true })).toMatch(/settle_thread/);
+  });
+
+  it("answers a question the user asked about through a new needs-input watch, leaving none after a refusal", async () => {
+    const t = await setUp();
+    const asking = await t.backend.createThread({ projectId: t.project.id, prompt: "question", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the question");
+    const [question] = t.backend.pendingApprovals();
+    await userTurn(t, t.self);
+    // A refused answer sets up no watch.
+    expect(await t.fails("answer_question", { threadId: asking.id, approvalId: question.id, answers: { nonsense: "x" }, userRequested: true })).not.toMatch(/watch/);
+    expect(t.backend.watchesOf(t.self).watching).toEqual([]);
+    const answers = Object.fromEntries((question.input.questions as { question: string; options: { label: string }[] }[])
+      .map((q) => [q.question, q.options[0].label]));
+    expect(await t.call("answer_question", { threadId: asking.id, approvalId: question.id, answers, userRequested: true })).toBe("Answered.");
+    expect(t.backend.watchesOf(t.self).watching).toEqual([expect.objectContaining({ threadId: asking.id, events: ["needs-input"] })]);
   });
 });

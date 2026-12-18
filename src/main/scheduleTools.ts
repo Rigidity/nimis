@@ -49,7 +49,7 @@ const revision = {
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
 };
-const userRequested = z.boolean().optional().describe("Only in a turn carrying the user's own message that asked for this. Also covers the user's own schedules visible in list_schedules.");
+const userRequested = z.boolean().optional().describe("Only in a turn carrying the user's own message that asked for this. Also pauses, resumes or deletes the user's own schedules in your repository.");
 const creation = { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") };
 const replacement = { ...revision, input };
 

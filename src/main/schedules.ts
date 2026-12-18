@@ -156,15 +156,21 @@ export class Scheduler {
   }
 
   /**
-   * A user schedule (one the user created or edited) that `owner` can see in list_schedules, for
-   * pausing, resuming or deleting at the user's request. Editing it stays with the user.
+   * A user schedule (one the user created or edited) in `owner`'s repository, for pausing, resuming or
+   * deleting at the user's request. Editing it stays with the user. Resuming it also needs
+   * `owner`'s permissions to cover the schedule's and its target thread's, as delegated runs do.
    */
-  private userSchedule(id: string, owner: string, expected: number) {
+  private userSchedule(id: string, owner: string, expected: number, resuming = false) {
     const d = this.store.scheduleDelegation(id);
     if (d && d.owner === owner && !d.edited) return this.managed(id, owner, expected).s;
     const s = this.store.getSchedule(id);
-    if (!s || s.route || (d && !d.edited) || !sameRepository(this.owner(owner, s.projectId).projectId, s.projectId)) {
+    const caller = s && this.owner(owner, s.projectId);
+    if (!s || !caller || s.route || (d && !d.edited) || !sameRepository(caller.projectId, s.projectId)) {
       throw new Error("This thread cannot manage that schedule.");
+    }
+    const target = s.threadId === null ? undefined : this.host.getThread(s.threadId);
+    if (resuming && (!permissionWithin(s.permissionMode, caller.permissionMode) || (target && !permissionWithin(target.permissionMode, caller.permissionMode)))) {
+      throw new Error("The schedule or its target has higher permissions than your thread. Leave resuming it to the user.");
     }
     if (s.updatedAt !== expected || this.running.has(id)) throw new Error("Schedule changed or running. Refresh list_schedules.");
     return s;
@@ -218,7 +224,7 @@ export class Scheduler {
 
   /** `userRequested` (checked by the caller) extends this to the user's own schedules. */
   pauseFor(owner: string, id: string, expected: number, paused: boolean, userRequested = false) {
-    const s = userRequested ? this.userSchedule(id, owner, expected) : this.managed(id, owner, expected).s;
+    const s = userRequested ? this.userSchedule(id, owner, expected, !paused) : this.managed(id, owner, expected).s;
     if (!paused) this.unique(s, id, owner);
     return this.setPaused(id, paused);
   }

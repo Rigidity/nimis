@@ -528,6 +528,11 @@ it("pauses, resumes and deletes the user's own schedules only when the user aske
   // Editing it stays with the user, as does another thread's schedule.
   await expect(t.call("update_schedule", { ...revision(resumed), input: { ...t.input, prompt: "changed" } })).rejects.toThrow(/cannot manage/);
   await expect(t.call("set_schedule_paused", { id: delegated.id, expectedUpdatedAt: delegated.updatedAt, paused: true, userRequested: true })).rejects.toThrow(/cannot manage/);
+  // Resuming one with higher permissions than the caller's stays with the user; pausing it doesn't.
+  const strong = t.backend.createSchedule({ ...t.input, name: "strong", permissionMode: "bypassPermissions" });
+  const pausedStrong = await t.call("set_schedule_paused", { ...revision(strong), paused: true, userRequested: true });
+  await expect(t.call("set_schedule_paused", { ...revision(pausedStrong), paused: false, userRequested: true })).rejects.toThrow(/higher permissions/);
+  await t.call("delete_schedule", { ...revision(pausedStrong), userRequested: true });
   expect(await t.call("delete_schedule", { ...revision(resumed), userRequested: true })).toEqual({ deleted: mine.id });
   expect(t.backend.listSchedules().map((s) => s.id)).toEqual([delegated.id]);
 });

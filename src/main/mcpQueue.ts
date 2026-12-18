@@ -36,7 +36,7 @@ export function queueTools(define: DefineTool) {
       },
     }),
     resume_queue: define({
-      description: "Resume your interrupt_thread pause only when idle and all messages are yours. Refresh get_queue first. After restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.",
+      description: "Resume your interrupt_thread pause only when idle and all messages are yours, or any paused queue when the user asked (userRequested). Refresh get_queue first. Otherwise after restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.",
       destructive: true,
       shape: { ...queue, userRequested: userRequested("Resumes any paused queue of another idle thread, whoever paused it or queued its messages. Reopens a settled thread.") },
       run: ({ backend, self, call }, { threadId, revision, userRequested }) => {

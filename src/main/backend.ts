@@ -3324,10 +3324,12 @@ export class Backend {
     const ended: string[] = [];
     for (const id of workers) {
       const worker = this.getThread(id);
-      if (!worker || (worker.status !== "idle" && worker.status !== "error") || this.resumes.has(id) ||
-          this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length) {
-        throw new Error(`No alarm. Worker ${id} is still running, waiting or has queued work. Wait until it finishes, fails or is stopped.`);
+      if (!worker) throw new Error(`No alarm. There is no worker ${id}.`);
+      if ((worker.status !== "idle" && worker.status !== "error") || this.resumes.has(id) ||
+          this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id)) {
+        throw new Error(`No alarm. Worker ${id} is still running or waiting. Wait until it finishes, fails or is stopped.`);
       }
+      if (this.store.listQueue(id).length) throw new Error(`No alarm. Worker ${id} has queued messages, even if its queue is paused. Check them first.`);
       // A failed or stopped worker is often exactly why the user wants waking.
       if (this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id)) ended.push(`Worker ${id} was stopped.`);
       else if (worker.status === "error" || !this.store.lastTurnSucceeded(id)) ended.push(`Worker ${id} failed.`);
@@ -5947,7 +5949,7 @@ export class Backend {
     if (threadId !== self) throw new Error("stop_task stops only your own thread's background tasks. To stop another thread's work, use interrupt_thread.");
     const thread = this.controlTarget(self, threadId);
     const task = this.tasks.get(threadId)?.get(taskId);
-    if (threadId !== self || !task || !task.backgrounded
+    if (!task || !task.backgrounded
       || !(thread.provider === "claude" && task.active || thread.provider === "codex" && task.type === "command")
       || task.parent !== null || !toolUseId || task.toolUseId !== toolUseId
       || (task.type !== "agent" && task.type !== "command")) {
@@ -6632,7 +6634,7 @@ export class Backend {
   async settleAtUserRequest(threadId: string, fromThread: string): Promise<{ cleared: string[]; left: string[] }> {
     const thread = this.mustThread(threadId);
     const id = thread.id;
-    if (!this.userMessagesInTurn(fromThread).length) throw new Error("userRequested needs the user's own message in your current turn. Otherwise leave this thread for the user to settle in Nimis.");
+    this.requireUserRequest(fromThread, " Otherwise leave this thread for the user to settle in Nimis.");
     if (thread.settledAt !== null || thread.assistant || isSettingUp(thread.status) || this.deleting.has(id)) {
       await this.settleThread(id, fromThread);
       return { cleared: [], left: [] };
@@ -7492,13 +7494,10 @@ export class Backend {
     const pending = this.approvals.get(approvalId);
     if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
     const { request } = pending;
-    if (userRequested) {
-      this.requireUserRequest(fromThread);
-      // Set up the needs-input watch answering requires, with its usual checks. An existing watch keeps its own events and options.
-      const watched = this.store.watching(fromThread).some((w) => w.threadId === threadId);
-      if (!watched && !this.answerBlocked(fromThread, pending, true)) this.watchThread(fromThread, threadId, ["needs-input"]);
-    }
-    const blocked = this.answerBlocked(fromThread, pending);
+    // On the user's request, set up the needs-input watch answering requires once every other check passes.
+    // An existing watch keeps its own events and options.
+    const watching = userRequested && !this.store.watching(fromThread, true).some((w) => w.threadId === threadId);
+    const blocked = this.answerBlocked(fromThread, pending, watching);
     if (blocked) throw new Error(blocked);
     const questions = questionsIn(request.toolName, request.input);
     if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
@@ -7506,6 +7505,10 @@ export class Backend {
     if (userOnly) throw new Error(userOnly);
     // A provider otherwise renders a watcher's response exactly like the user's.
     const answered = decision.answers !== undefined ? checkAnswers(request.input, decision.answers) : undefined;
+    if (watching) {
+      this.requireUserRequest(fromThread);
+      this.watchThread(fromThread, threadId, ["needs-input"]);
+    }
     const updatedInput = answered && { ...request.input, answers: Object.fromEntries(
       // @prompt Answers and denials from a watcher
       Object.entries(answered).map(([key, value]) => [key, `Answer from watching thread ${fromThread}: ${value}`]),
@@ -9426,8 +9429,8 @@ export class Backend {
   }
 
   /** For overrides an agent claims with userRequested: its current turn must carry the user's own message. */
-  requireUserRequest(threadId: string): void {
-    if (!this.userMessagesInTurn(threadId).length) throw new Error("userRequested needs the user's own message in your current turn.");
+  requireUserRequest(threadId: string, otherwise = ""): void {
+    if (!this.userMessagesInTurn(threadId).length) throw new Error(`userRequested needs the user's own message in your current turn.${otherwise}`);
   }
 
   private userMessagesInTurn(threadId: string) {
