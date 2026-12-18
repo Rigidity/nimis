@@ -240,6 +240,16 @@ export interface Project {
   /** Whether this is the assistant's project: its home folder, holding only the assistant's thread (see Thread.assistant). */
   assistant: boolean;
   defaultAssistant?: boolean;
+  /** New threads' settings in this project, each overriding Settings › New threads when set (see newThreadDefaults). */
+  defaults?: ProjectDefaults;
+}
+
+/** A project's own defaults for new threads. A missing key uses the global default. The model also picks the provider. */
+export interface ProjectDefaults {
+  model?: string;
+  effort?: EffortLevel;
+  permissionMode?: PermissionMode;
+  workspace?: Workspace;
 }
 
 export type ThreadStatus = "creating" | "setting-up" | "idle" | "running" | "awaiting-approval" | "error";
@@ -1126,8 +1136,8 @@ export interface CreateThreadInput {
    * thread, so never pass a placeholder or a suggestion here.
    */
   title?: string;
-  /** "worktree" creates a new branch and worktree; "local" runs in the project root. */
-  workspace: Workspace;
+  /** "worktree" creates a new branch and worktree; "local" runs in the project root. The project's default when not given. */
+  workspace?: Workspace;
   /** The coding agent to run it with: the provider of `model` when not given, else the default model's. */
   provider?: ProviderId;
   model?: string;
@@ -1922,7 +1932,7 @@ export interface NimisApi {
   editBead(projectId: string, edit: BeadEdit): Promise<Bead>;
   listBeads(threadId: string, view: BeadView): Promise<Bead[]>;
   linkBead(threadId: string, id: string | null, ifUnlinkedIn?: string): Promise<void>;
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Promise<Project>;
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>): Promise<Project>;
   removeProject(id: string): Promise<void>;
   toggleProjectCollapsed(id: string): Promise<void>;
   /** Puts the projects in the sidebar in this order. */

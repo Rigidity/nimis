@@ -2,7 +2,8 @@ import { NO_PROJECT, permissionWithin, type Thread } from "@shared/types";
 // The schedule editor's form, and turning it into a schedule and back. Kept free of React so it's testable.
 
 import { cronPreset, nextRunOrError, pendingScheduleCheck, presetCron, type RepeatPreset, type ScheduleWhen } from "@shared/schedule";
-import type { EffortLevel, PermissionMode, Schedule, ScheduleInput, ScheduleRoute, Settings, Workspace } from "@shared/types";
+import type { EffortLevel, PermissionMode, Project, Schedule, ScheduleInput, ScheduleRoute, Settings, Workspace } from "@shared/types";
+import { newThreadDefaults } from "@shared/projectDefaults";
 
 export type Repeat = "idle" | "once" | RepeatPreset["kind"];
 
@@ -87,8 +88,27 @@ function parseTime(time: string): { hour: number; minute: number } {
   return m ? { hour: Math.min(23, Number(m[1])), minute: Math.min(59, Number(m[2])) } : { hour: 9, minute: 0 };
 }
 
-/** A new schedule's form: weekdays at 9 AM, a new worktree thread with the defaults from Settings. */
-export function newDraft(projectId: string, settings: Settings, now = Date.now()): ScheduleDraft {
+type ThreadChoices = Pick<ScheduleDraft, "workspace" | "model" | "permissionMode" | "effort">;
+
+/** A new thread's settings in `project`: its own defaults where set, else Settings › New threads. */
+function threadDefaults(settings: Settings, project: Pick<Project, "defaults"> | undefined): ThreadChoices {
+  const d = newThreadDefaults(settings, project);
+  return { workspace: d.workspace, model: d.defaultModel, permissionMode: d.defaultPermissionMode, effort: d.defaultEffort };
+}
+
+/**
+ * A new schedule moved to another project. Choices still at the old project's defaults take the new
+ * one's; ones the user changed stay.
+ */
+export function moveDraft(d: ScheduleDraft, settings: Settings, from: Pick<Project, "defaults"> | undefined, to: Pick<Project, "defaults"> | undefined): ThreadChoices {
+  const before = threadDefaults(settings, from);
+  const after = threadDefaults(settings, to);
+  const keep = <K extends keyof ThreadChoices>(key: K) => (d[key] === before[key] ? after[key] : d[key]);
+  return { workspace: keep("workspace"), model: keep("model"), permissionMode: keep("permissionMode"), effort: keep("effort") };
+}
+
+/** A new schedule's form: weekdays at 9 AM, a new thread with the project's defaults (see newThreadDefaults). */
+export function newDraft(projectId: string, settings: Settings, now = Date.now(), project?: Pick<Project, "defaults">): ScheduleDraft {
   // A one-off defaults to the next whole hour.
   const nextHour = new Date(now);
   nextHour.setHours(nextHour.getHours() + 1, 0, 0, 0);
@@ -97,10 +117,7 @@ export function newDraft(projectId: string, settings: Settings, now = Date.now()
     projectId,
     prompt: "",
     target: NEW_THREAD,
-    workspace: "worktree",
-    model: settings.defaultModel,
-    permissionMode: settings.defaultPermissionMode,
-    effort: settings.defaultEffort,
+    ...threadDefaults(settings, project),
     repeat: "weekdays",
     onceAt: toLocalInput(nextHour.getTime()),
     time: "09:00",
@@ -124,9 +141,9 @@ export const BRIEFINGS = [
   },
 ];
 
-export function briefingDraft(projectId: string, settings: Settings, briefing: (typeof BRIEFINGS)[number]): ScheduleDraft {
+export function briefingDraft(projectId: string, settings: Settings, briefing: (typeof BRIEFINGS)[number], project?: Pick<Project, "defaults">): ScheduleDraft {
   // A briefing only reports, so it runs in the project's folder rather than a worktree of its own each time.
-  const draft = { ...newDraft(projectId, settings), ...briefing, workspace: "local" as const, briefing: true };
+  const draft = { ...newDraft(projectId, settings, Date.now(), project), ...briefing, workspace: "local" as const, briefing: true };
   const when = draftWhen(draft);
   if (when?.kind === "cron") draft.cron = when.cron;
   return draft;

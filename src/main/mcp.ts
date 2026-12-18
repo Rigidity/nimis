@@ -179,12 +179,13 @@ const TOOLS = {
       const settings = backend.getSettings();
       const caller = mustThread(backend, self);
       const target = roleProject === undefined || roleProject === NO_PROJECT ? roleProject : mustProject(backend, roleProject).id;
+      const defaults = backend.newThreadDefaults(target);
       const roles = target === undefined ? undefined : backend.workerRoles(self, target).map(
         ({ id, name, projectId, workspace, model, effort, permissionMode }) => ({
-          roleId: id, name, projectId, workspace: target === NO_PROJECT ? "local" : workspace ?? "worktree",
-          provider: providerLabel(providerOfModel(model ?? settings.defaultModel)),
-          model: model ?? settings.defaultModel, effort: effort ?? settings.defaultEffort,
-          permissionMode: leastPermissive(permissionMode ?? settings.defaultPermissionMode, caller.permissionMode),
+          roleId: id, name, projectId, workspace: target === NO_PROJECT ? "local" : workspace ?? defaults.workspace,
+          provider: providerLabel(providerOfModel(model ?? defaults.defaultModel)),
+          model: model ?? defaults.defaultModel, effort: effort ?? defaults.defaultEffort,
+          permissionMode: leastPermissive(permissionMode ?? defaults.defaultPermissionMode, caller.permissionMode),
         }),
       );
       return {
@@ -288,13 +289,13 @@ const TOOLS = {
       workspace: z
         .enum(["worktree", "local"])
         .optional()
-        .describe('worktree creates a branch. local shares the main checkout. @no-project uses its own local folder.'),
+        .describe("worktree creates a branch. local shares the main checkout. Defaults to the project's default, else worktree. @no-project uses its own local folder."),
       provider: z
         .enum(PROVIDER_IDS as [ProviderId, ...ProviderId[]])
         .optional()
-        .describe(`The coding agent to run it with: ${PROVIDER_IDS.map((p) => `"${p}" (${providerLabel(p)})`).join(", ")}. Defaults to the provider of \`model\`, else of the user's default model.`),
-      model: z.string().optional().describe(`A model id of the provider's, like ${allModels().map((m) => m.value).slice(0, 2).join(" or ")}. Defaults to the user's default model, if it's the provider's.`),
-      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort. Defaults to the user's default."),
+        .describe(`The coding agent to run it with: ${PROVIDER_IDS.map((p) => `"${p}" (${providerLabel(p)})`).join(", ")}. Defaults to the provider of \`model\`, else of the default model.`),
+      model: z.string().optional().describe(`A model id of the provider's, like ${allModels().map((m) => m.value).slice(0, 2).join(" or ")}. Defaults to the project's or user's default model, if it's the provider's.`),
+      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort. Defaults to the project's or user's default."),
       permissionMode: z
         .enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"])
         .optional()
@@ -316,7 +317,8 @@ const TOOLS = {
           if (preset !== null && args[key] !== undefined && args[key] !== preset) throw new Error(`Conflicting role ${key}.`);
         }
       }
-      const defaults = backend.getSettings();
+      // Role presets win over the destination project's defaults, which win over the global ones.
+      const defaults = backend.newThreadDefaults(project.id);
       const permissionMode = childPermissionMode(args.permissionMode, parent.permissionMode, workerRole?.permissionMode ?? defaults.defaultPermissionMode);
       if (workerRole?.permissionMode && !permissionWithin(permissionMode, workerRole.permissionMode)) throw new Error("Permission mode exceeds the role limit.");
       const thread = await backend.createThread(
@@ -325,7 +327,7 @@ const TOOLS = {
           prompt: withSender(args.prompt, self),
           workerRole: workerRole && { id: workerRole.id, updatedAt: workerRole.updatedAt },
           ...(args.exactTitle ? { title: args.title } : { suggestedTitle: args.title }),
-          workspace: workerRole?.workspace ?? args.workspace ?? "worktree",
+          workspace: workerRole?.workspace ?? args.workspace,
           provider: args.provider,
           model: workerRole?.model ?? args.model,
           effort: workerRole?.effort ?? args.effort,

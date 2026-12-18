@@ -9,6 +9,7 @@ import { captureChoices, captureCommand, captureThreadId, type CaptureContext, t
 import { isOrdinary } from "@shared/privacy";
 import { PrivateThreads } from "./privateThreads";
 import { NO_PROJECT, generalTasks } from "@shared/types";
+import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
 import type { ChecklistItem } from "@shared/checklist";
 import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
@@ -3148,7 +3149,13 @@ export class Backend {
     return result;
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): Project {
+  /** New threads' defaults in a project: its own where set, else Settings › New threads. */
+  newThreadDefaults(projectId: string | undefined): NewThreadDefaults {
+    const project = projectId && projectId !== NO_PROJECT ? this.store.getProject(projectId) : undefined;
+    return newThreadDefaults(this.getSettings(), project);
+  }
+
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>): Project {
     if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.store.updateProject(id, patch);
     this.emit({ type: "projects-changed" });
@@ -3295,8 +3302,11 @@ export class Backend {
     const assignment = input.prompt.trim();
     if (!assignment) throw new Error("A thread needs a first message.");
     const settings = this.getSettings();
+    const forked = input.fork ? this.store.getThread(input.fork.threadId) : undefined;
+    // Explicit input wins over the project's defaults, which win over the global ones.
+    const defaults = this.newThreadDefaults(forked?.projectId ?? input.projectId);
     // A fork runs with its parent's provider: it carries on the parent's session.
-    const { provider, model } = threadModel(input, settings, input.fork ? this.store.getThread(input.fork.threadId) : undefined);
+    const { provider, model } = threadModel(input, defaults, forked);
     // A fork carries on its parent's session, whichever provider it is; a new thread needs one that's on.
     if (!input.fork && !settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to start ${agentName(provider)} threads.`);
     this.checkUsageStop(provider, fromThread);
@@ -3306,7 +3316,7 @@ export class Backend {
     const project = general ? generalTasks : fork?.project ?? this.store.getProject(input.projectId);
     if (!project) throw new Error("Unknown project.");
     if (project.assistant) throw new Error("The assistant's project holds only the assistant. Start threads in another project.");
-    const workspace = general ? "local" : fork ? "worktree" : input.workspace;
+    const workspace = general ? "local" : fork ? "worktree" : input.workspace ?? defaults.workspace;
     // Up to date before the thread's first links are found, so they land where they were found. A
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     const lookup = general ? Promise.resolve() : this.lookUpGitHubRepo(project.path);
@@ -3367,8 +3377,8 @@ export class Backend {
       sessionId: null,
       provider,
       model,
-      permissionMode: input.permissionMode ?? settings.defaultPermissionMode,
-      effort: input.effort ?? settings.defaultEffort,
+      permissionMode: input.permissionMode ?? defaults.defaultPermissionMode,
+      effort: input.effort ?? defaults.defaultEffort,
       costUsd: 0,
       error: null,
       forkedFrom: fork?.origin ?? null,

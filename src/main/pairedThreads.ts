@@ -53,7 +53,7 @@ export class PairedThreads {
         s.worktreesDir,
         s.providers,
         s.branchPrefix,
-        projects.map(p => [p.id, p.path, p.setupScript] as const).sort(([a], [b]) => a.localeCompare(b)),
+        projects.map(p => [p.id, p.path, p.setupScript, JSON.stringify(p.defaults ?? {})] as const).sort(([a], [b]) => a.localeCompare(b)),
       ),
     };
   }
@@ -102,7 +102,7 @@ export class PairedThreads {
         if (this.defaults().revision !== a.revision) throw new Error(changed);
       };
       check();
-      checkCommand(a.text, providerOfModel(b.getSettings().defaultModel), false, false);
+      checkCommand(a.text, providerOfModel(b.newThreadDefaults(id).defaultModel), false, false);
       if (id === NO_PROJECT && a.workspace !== "local") throw new Error("Choose a project for a worktree.");
       const thread = await b.createThread({ projectId: id, prompt: a.text, workspace: a.workspace, fromUser: true }, undefined, [], check);
       return { created: thread.id };

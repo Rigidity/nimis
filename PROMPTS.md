@@ -1184,10 +1184,10 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `links.items.target` — A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123.
 - `links.items.role` — Default implementing.
 - `exactTitle` — Disable automatic naming only for an exact user-specified title.
-- `workspace` — worktree creates a branch. local shares the main checkout. @no-project uses its own local folder.
-- `provider` — The coding agent to run it with: "claude" (Claude Code), "codex" (Codex). Defaults to the provider of `model`, else of the user's default model.
-- `model` — A model id of the provider's, like claude-fable-5-2 or claude-opus-5-5. Defaults to the user's default model, if it's the provider's.
-- `effort` — Reasoning effort. Defaults to the user's default.
+- `workspace` — worktree creates a branch. local shares the main checkout. Defaults to the project's default, else worktree. @no-project uses its own local folder.
+- `provider` — The coding agent to run it with: "claude" (Claude Code), "codex" (Codex). Defaults to the provider of `model`, else of the default model.
+- `model` — A model id of the provider's, like claude-fable-5-2 or claude-opus-5-5. Defaults to the project's or user's default model, if it's the provider's.
+- `effort` — Reasoning effort. Defaults to the project's or user's default.
 - `permissionMode` — From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary tool prompts; questions for the user and Claude Code's safety checks still apply). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 
 ### current_thread

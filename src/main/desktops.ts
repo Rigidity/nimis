@@ -1371,7 +1371,8 @@ export class Desktops {
       this.save();
       if (c.action === "start") {
         requireThat(c.id === c.operation && !thread && c.text.trim(), "Invalid start.");
-        const mode = leastPermissive(c.ceiling, b.getSettings().defaultPermissionMode);
+        const userDefault = () => b.newThreadDefaults(c.project).defaultPermissionMode;
+        const mode = leastPermissive(c.ceiling, userDefault());
         requireThat(mode !== "plan", "Desktop is in plan mode.");
         await b.createThread(
           {
@@ -1392,7 +1393,7 @@ export class Desktops {
           [],
           () => {
             this.check(p);
-            requireThat(permissionWithin(mode, b.getSettings().defaultPermissionMode), "Permissions changed.");
+            requireThat(permissionWithin(mode, userDefault()), "Permissions changed.");
           },
           r.thread,
         );

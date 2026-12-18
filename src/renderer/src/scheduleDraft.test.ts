@@ -1,9 +1,9 @@
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
 import type { Schedule, Settings } from "@shared/types";
-import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, draftRouteError, fromLocalInput, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
+import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, draftRouteError, fromLocalInput, moveDraft, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
 
-const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "default", defaultEffort: "medium" } as Settings;
+const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "default", defaultEffort: "medium", providers: ["claude", "codex"] } as Settings;
 const now = new Date(2026, 11, 10, 8, 30).getTime();
 
 const schedule = (when: Schedule["when"], threadId: string | null = null): Schedule => ({
@@ -144,5 +144,22 @@ describe("schedule drafts", () => {
     expect(draftNextRun({ ...d, repeat: "once", onceAt: "2026-12-10T08:00" }, now)).toEqual({ error: expect.stringMatching(/has passed/) });
     expect(draftNextRun({ ...d, repeat: "once", onceAt: "" }, now)).toEqual({ error: "Pick a date and time." });
     expect(draftNextRun({ ...d, repeat: "custom", cron: "0 9 * *" }, now)).toMatchObject({ error: expect.stringMatching(/five fields/) });
+  });
+});
+
+describe("project defaults in schedules", () => {
+  const fast = { defaults: { model: "claude-haiku-5-5", effort: "low" as const, workspace: "local" as const } };
+  const careful = { defaults: { permissionMode: "plan" as const } };
+
+  it("starts a new schedule from the project's defaults, else the global ones", () => {
+    expect(newDraft("p", settings, now)).toMatchObject({ workspace: "worktree", model: "claude-opus-5-5", permissionMode: "default", effort: "medium" });
+    expect(newDraft("p", settings, now, fast)).toMatchObject({ workspace: "local", model: "claude-haiku-5-5", permissionMode: "default", effort: "low" });
+    // A briefing still runs in the project folder.
+    expect(briefingDraft("p", settings, BRIEFINGS[0], careful)).toMatchObject({ workspace: "local", permissionMode: "plan" });
+  });
+
+  it("moves untouched choices to the new project's defaults and keeps the user's", () => {
+    const draft = { ...newDraft("p", settings, now, fast), effort: "max" as const };
+    expect(moveDraft(draft, settings, fast, careful)).toEqual({ workspace: "worktree", model: "claude-opus-5-5", permissionMode: "plan", effort: "max" });
   });
 });

@@ -130,6 +130,8 @@ import { PairedConversation, RunOn, sharedProject, type PeerView } from "./Paire
 import { DesktopSettings, LimitedThread, MacStatus, peerRoute, useDesktops, type DesktopPoll } from "./Desktops";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
+import { ProjectThreadDefaults } from "./ProjectThreadDefaults";
+import { newThreadDefaults } from "@shared/projectDefaults";
 import { useBackendState, useThreadEvents } from "./state";
 import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
@@ -2722,11 +2724,13 @@ function NewThread({
   const selected = restored && templatesLoaded ? offered.find(t => t.kind === "role" && roleKey(t) === restored.key) : undefined;
   const staleRole = !!selection && !selected;
   // Only persist explicit edits. Leave inherited defaults free to follow settings on remount.
+  // The project's own defaults, where it has them, in place of Settings › New threads.
+  const projectDefaults = newThreadDefaults(settings, project);
   const [defaults] = useState<ComposerChoices>(() => ({
-    workspace: requested ?? "worktree",
-    permissionMode: parent?.permissionMode ?? settings.defaultPermissionMode,
-    model: parent?.model ?? settings.defaultModel,
-    effort: parent?.effort ?? settings.defaultEffort,
+    workspace: requested ?? projectDefaults.workspace,
+    permissionMode: parent?.permissionMode ?? projectDefaults.defaultPermissionMode,
+    model: parent?.model ?? projectDefaults.defaultModel,
+    effort: parent?.effort ?? projectDefaults.defaultEffort,
   }));
   const [manualEdits, configure] = useState<Partial<ComposerChoices>>(() => restored?.overrides ?? {});
   const choices = draftChoices({ manual: { ...defaults, ...manualEdits }, overrides: restored?.overrides ?? {} }, selected);
@@ -2747,7 +2751,7 @@ function NewThread({
     // leaves a restored role in control and defaults other new threads to a worktree.
     if (submitting) return;
     if (requested) choose({ workspace: requested });
-    else if (!selection && !template) choose({ workspace: "worktree" });
+    else if (!selection && !template) choose({ workspace: projectDefaults.workspace });
   }, [requested, request]);
   const reply = useForkReply(parent?.id, fork?.seq);
   const open = useOpenRef();
@@ -3038,7 +3042,7 @@ function ProjectSettings({
   });
   const { patch } = useEdits(queue);
   useEffect(() => queue.flush, [queue]);
-  const set = <K extends "name" | "beads" | "setupScript">(key: K, value: Project[K]) =>
+  const set = <K extends "name" | "beads" | "setupScript" | "defaults">(key: K, value: Project[K]) =>
     queue.edit(project, key, value, async change => {
       if (change.name !== undefined && !change.name.trim()) throw new Error("Enter a project name.");
       await syncProject(project.id, change);
@@ -3083,6 +3087,8 @@ function ProjectSettings({
           />
         </SettingRow>
       </Card>
+      <Heading id="project-new-threads">New threads</Heading>
+      <ProjectThreadDefaults value={patch.defaults ?? project.defaults ?? {}} settings={settings} onChange={value => set("defaults", value)} />
       <AutosaveStatus queue={queue} />
 
       <ProjectUpdatesCard project={project} updates={updates}
