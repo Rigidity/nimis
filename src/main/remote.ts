@@ -23,7 +23,7 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { extname, resolve, sep } from "node:path";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
-import { clip } from "./assistant";
+import { clip, UNFINISHED_NOTE } from "./assistant";
 import { serveDesktop } from "./desktopLan";
 import { BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
 
@@ -882,7 +882,7 @@ export class RemoteAccess {
     this.used(GLASSES_KEY, current);
     const gone = new AbortController();
     res.once("close", () => gone.abort());
-    const answer = clip((await this.options.voice(`${question}\n\n${GLASSES_HINT}`, gone.signal)).trim(), GLASSES_REPLY_CHARS);
+    const answer = glassesReply(await this.options.voice(`${question}\n\n${GLASSES_HINT}`, gone.signal));
     if (res.destroyed || res.writableEnded) return;
     const id = `chatcmpl-${randomUUID()}`;
     const created = Math.floor(this.now() / 1000);
@@ -938,6 +938,13 @@ export class RemoteAccess {
     res.writeHead(303, { location: "/", "set-cookie": cookie.join("; "), "cache-control": "no-store" });
     res.end();
   }
+}
+
+/** `answer` cut short enough for the glasses, keeping the note that a failed turn didn't finish. */
+function glassesReply(answer: string): string {
+  const text = answer.trim();
+  if (!text.endsWith(UNFINISHED_NOTE) || text.length <= GLASSES_REPLY_CHARS) return clip(text, GLASSES_REPLY_CHARS);
+  return clip(text.slice(0, -UNFINISHED_NOTE.length), GLASSES_REPLY_CHARS - UNFINISHED_NOTE.length) + UNFINISHED_NOTE;
 }
 
 /**

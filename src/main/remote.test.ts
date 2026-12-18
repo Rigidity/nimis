@@ -416,8 +416,10 @@ describe("RemoteAccess", () => {
     const calls = env.calls as Record<string, unknown>;
     calls.startRemotePairing = () => env.remote.startPairing();
     calls.revokeRemoteDevice = () => env.remote.state();
+    calls.revokeVoiceToken = () => env.remote.revokeVoiceToken();
+    calls.revokeGlassesToken = () => env.remote.revokeGlassesToken();
     for (const [i, cookie] of cookies.entries()) {
-      for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice"]) {
+      for (const name of ["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken", "revokeGlassesToken"]) {
         const res = await call(env, name, name === "updateRemoteAccess" ? [{}] : [null], cookie);
         expect(((await res.json()) as RemoteAccessState).thisDevice, `${name} from ${devices[i].name}`).toBe(devices[i].id);
       }
@@ -888,7 +890,7 @@ describe("RemoteAccess", () => {
 
     it("answers the last user message as a chat completion, telling the assistant to be brief", async () => {
       const heard: string[] = [];
-      const env = await setup({ voice: async (text) => (heard.push(text), "Blue lantern.") });
+      const env = await setup({ voice: async (text) => (heard.push(text), "  Blue lantern.\n") });
       await env.enable();
       expect(env.remote.state().glasses).toBeNull();
       const { token, state } = env.remote.createGlassesToken();
@@ -1020,6 +1022,15 @@ describe("RemoteAccess", () => {
       const content: string = (await json(await ask(env, token, question("hi")))).choices[0].message.content;
       expect(content.length).toBeLessThanOrEqual(GLASSES_REPLY_CHARS);
       expect(content).toMatch(/^word( word)*…$/);
+    });
+
+    it("keeps the note that a failed turn didn't finish when cutting its reply", async () => {
+      const env = await setup({ voice: async () => `${"word ".repeat(100).trim()} (The assistant's turn didn't finish.)` });
+      await env.enable();
+      const { token } = env.remote.createGlassesToken();
+      const content = (await json(await ask(env, token, question("hi")))).choices[0].message.content;
+      expect(content.length).toBeLessThanOrEqual(GLASSES_REPLY_CHARS);
+      expect(content).toMatch(/^word( word)*… \(The assistant's turn didn't finish\.\)$/);
     });
 
     it("never cuts a character in half", async () => {

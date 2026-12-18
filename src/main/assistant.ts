@@ -224,10 +224,13 @@ export const VOICE_FOLLOW_UP_MS = 2 * 60 * 60_000;
 /** ntfy takes messages up to 4 KB; a reply sent there is cut to this many characters. */
 export const VOICE_PUSH_CHARS = 3_500;
 
+/** Follows what a turn that failed managed to say (see voiceAnswer). */
+export const UNFINISHED_NOTE = " (The assistant's turn didn't finish.)";
+
 /** What the voice shortcut says when a turn ended without a reply, or failed. */
 export function voiceAnswer(outcome: { ok: boolean; reply: string }): string {
   if (outcome.ok) return outcome.reply || "Done.";
-  return outcome.reply ? `${outcome.reply} (The assistant's turn didn't finish.)` : "The assistant's turn didn't finish. Check Nimis for what went wrong.";
+  return outcome.reply ? `${outcome.reply}${UNFINISHED_NOTE}` : "The assistant's turn didn't finish. Check Nimis for what went wrong.";
 }
 
 /** Cuts `text` to `max` characters at a word, with an ellipsis. */

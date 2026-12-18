@@ -3216,6 +3216,8 @@ function SettingsView({
   onOpenUsageHistory: () => void;
 }) {
   const defaultHome = defaultAssistantHome(projects, settings);
+  /** The assistant the voice shortcut and the glasses ask. */
+  const assistantRecipient = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome)?.title;
   const [selectedHome, selectHome] = useState<string>();
   const { patch, pending, errors } = useEdits(preferences);
   const draft = { ...settings, ...patch };
@@ -3655,10 +3657,12 @@ function SettingsView({
             <Heading id="section-read-aloud">Read aloud and hands-free · This device</Heading>
             {draft.readAloud ? <Card className="gap-0 py-0"><ReadAloudDeviceSettings /></Card>
               : <p className="text-sm text-muted-foreground">Read aloud is disabled for all devices in Advanced below.</p>}
-            {threads.some(t => t.assistant) && (() => {
-              const recipient = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome)?.title;
-              return <><VoiceShortcutCard recipient={recipient} /><GlassesCard recipient={recipient} /></>;
-            })()}
+            {threads.some(t => t.assistant) && (
+              <>
+                <VoiceShortcutCard recipient={assistantRecipient} />
+                <GlassesCard recipient={assistantRecipient} />
+              </>
+            )}
             <Heading>Advanced · All devices</Heading>
           <Card className="gap-0 py-0">
             <SettingRow

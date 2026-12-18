@@ -292,10 +292,11 @@ const copy = (text: string) =>
     (err: unknown) => showError(err),
   );
 
-/** The address a phone reaches Nimis at, then `path`. */
-function phoneAddress(state: RemoteAccessState, path: string): string {
+/** The address a phone reaches Nimis at, then `path`, and whether it's known or a placeholder. */
+function phoneAddress(state: RemoteAccessState, path: string): { address: string; known: boolean } {
   // A phone can't reach the Mac's loopback address: then it's tailscale serve's, which nimis doesn't know.
-  return `${state.bind === "tailnet" && state.url ? state.url : "https://<your Mac's tailscale serve address>"}${path}`;
+  const known = state.bind === "tailnet" && !!state.url;
+  return { address: `${known ? state.url : "https://<your Mac's tailscale serve address>"}${path}`, known };
 }
 
 /**
@@ -419,7 +420,7 @@ export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
               <span className="text-foreground">Dictate Text</span>.
             </li>
             <li>
-              <span className="text-foreground">Get Contents of URL</span>: <code className="font-mono text-xs break-all">{phoneAddress(state, "/voice")}</code>, method POST, a header <code className="font-mono text-xs">Authorization</code> of <code className="font-mono text-xs">Bearer</code> and the token, and a JSON request body with a <code className="font-mono text-xs">text</code> field set to the Dictated Text.
+              <span className="text-foreground">Get Contents of URL</span>: <code className="font-mono text-xs break-all">{phoneAddress(state, "/voice").address}</code>, method POST, a header <code className="font-mono text-xs">Authorization</code> of <code className="font-mono text-xs">Bearer</code> and the token, and a JSON request body with a <code className="font-mono text-xs">text</code> field set to the Dictated Text.
             </li>
             <li>
               <span className="text-foreground">Speak Text</span>, with the Contents of URL.
@@ -451,20 +452,21 @@ export function GlassesCard({ recipient }: { recipient?: string }) {
       warning="Remote access is off, so the glasses can't reach Nimis. Turn it on in Settings → Remote access."
       tokenLabel="Glasses token"
       setup={(state) => {
-        const address = phoneAddress(state, "/even");
+        const { address, known } = phoneAddress(state, "/even");
         return (
           <>
             <p className="mb-1.5 flex items-center gap-1.5 font-medium">
               <Glasses className="size-4" /> In the Even app, open Even AI's settings, choose Custom agent under Agent configuration, and enter:
             </p>
             <ol className="ml-5 list-decimal space-y-1 text-muted-foreground">
-              <li className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span>
-                  <span className="text-foreground">URL</span>: <code className="font-mono text-xs break-all">{address}</code>
-                </span>
-                <Button size="xs" variant="ghost" onClick={() => void copy(address)} aria-label="Copy the glasses URL">
-                  <Copy /> Copy
-                </Button>
+              <li>
+                <span className="text-foreground">URL</span>: <code className="font-mono text-xs break-all">{address}</code>
+                {/* A placeholder would only be pasted by mistake. */}
+                {known && (
+                  <Button size="xs" variant="ghost" className="ml-1 align-middle" onClick={() => void copy(address)} aria-label="Copy the glasses URL">
+                    <Copy /> Copy
+                  </Button>
+                )}
               </li>
               <li>
                 <span className="text-foreground">Token</span>: the token above.
