@@ -95,7 +95,6 @@ const WHOLE_CHARS = 4000;
 
 const threadIdArg = z.string().describe("The thread's id, from list_threads or current_thread.");
 const optionalThreadIdArg = z.string().optional().describe("The thread's id. Defaults to the calling thread.");
-const userRequestedArg = z.boolean().optional().describe("When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed.");
 const userAsked = (what: string) => z.boolean().optional().describe(`When the user asked for this. ${what}`);
 const linkArg = z.string().describe('The link: its ref as get_thread shows it ("owner/repo#12", "ABC-123"), or anything link takes (a URL, "#12").');
 const role = z.enum(["implementing", "reviewing"]);
@@ -403,7 +402,7 @@ const TOOLS = {
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
       allow: z.boolean().describe("true runs the call; false denies it (or dismisses a question)."),
       message: z.string().optional().describe("When denying: why, or what to do instead. The other thread's agent reads it."),
-      userRequested: z.boolean().optional().describe("When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed, and allows what the user's own ask rules or hooks reserve for them."),
+      userRequested: userAsked("Adds needs-input to your watch of the thread, or watches it, as needed, and allows what the user's own ask rules or hooks reserve for them."),
     },
     destructive: true,
     run: ({ backend, self }, args) => {

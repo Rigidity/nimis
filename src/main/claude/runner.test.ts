@@ -288,6 +288,17 @@ describe("ClaudeRunner", () => {
       await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_6", decisionReasonType });
       expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, "rule");
     }
+    // A rule ask hides any safety check it stood in for, so a call that could have been one stays the user's.
+    for (const [tool, input] of [["Bash", { command: "rm -rf ~" }], ["Bash", { command: "cd x && git clean -fdx" }], ["PowerShell", { command: "Remove-Item -Recurse C:\\" }],
+      ["Bash", { command: "echo x >> ~/.zshrc" }], ["Monitor", { command: "find . -delete" }], ["Write", { file_path: "/repo/.claude/settings.json" }],
+      ["Edit", { file_path: "/repo/.git/hooks/pre-commit" }], ["NotebookEdit", {}]] as const) {
+      await canUseTool(tool, input, { signal, toolUseID: "toolu_10", decisionReasonType: "rule" });
+      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_10", undefined, signal, undefined, null, true);
+    }
+    for (const [tool, input] of [["Bash", { command: "gh pr merge 3 --delete-branch" }], ["Write", { file_path: "/repo/.github/workflows/ci.yml" }], ["WebFetch", { url: "https://example.com/rm" }]] as const) {
+      await canUseTool(tool, input, { signal, toolUseID: "toolu_11", matchedAskRule: "x" });
+      expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_11", undefined, signal, undefined, null, "rule");
+    }
     // Leaving the sandbox, the user's own block on reads outside the folder, and an organization's limit or ask rule.
     for (const options of [{ decisionReasonType: "sandboxOverride" }, { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" }, { decisionReasonType: "other", decisionReasonCode: "org_ask_ceiling" },
       { decisionReasonType: "rule", askRuleSource: "policySettings" }, { decisionReasonType: "rule", matchedAskRule: { source: "policySettings", toolName: "Bash" } },

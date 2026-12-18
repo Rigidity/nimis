@@ -99,9 +99,10 @@ interface AskDetails {
  * organization's managed settings or ceiling, and calls that need them in person. A hook that asks
  * alongside another ask can't be seen: the SDK doesn't pass on hook_asked. AskUserQuestion always needs
  * user interaction, since its card is where it's answered; answering it is what a watching thread's
- * answer_question is for, so that alone doesn't make it the user's.
+ * answer_question is for, so that alone doesn't make it the user's. A rule's ask also hides any safety check
+ * it took the place of, so a removal or a write to a protected path stays true (mayHideCheck).
  */
-export function forUserOnly(toolName: string, options: AskDetails): UserOnly {
+export function forUserOnly(toolName: string, options: AskDetails, input: Record<string, unknown> = {}): UserOnly {
   if (options.decisionReasonType === "sandboxOverride") return true;
   // A safety check (or a compound command's nested one) stays the user's even when one of their ask rules
   // matched the call too; without a rule, safetyCheckOf reports it instead.
@@ -113,8 +114,30 @@ export function forUserOnly(toolName: string, options: AskDetails): UserOnly {
   if (options.decisionReasonCode === "outside_reads_blocked" || options.decisionReasonCode === "org_ask_ceiling") return true;
   if (options.askRuleSource === "policySettings" || ruleSource(options.matchedAskRule) === "policySettings") return true;
   if (!!options.requiresUserInteraction && toolName !== "AskUserQuestion") return true;
-  if (options.decisionReasonType === "rule" || options.decisionReasonType === "hook") return "rule";
-  if (rule) return "rule";
+  if (!rule && options.decisionReasonType !== "rule" && options.decisionReasonType !== "hook") return false;
+  // An ask rule names only the first rule that matched and hides any safety check its ask took the place
+  // of, so a call that could have tripped one stays the user's.
+  return mayHideCheck(toolName, input) ? true : "rule";
+}
+
+const SHELLS = new Set(["Bash", "PowerShell", "Monitor"]);
+const WRITERS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+// Paths Claude Code guards with safety checks: its own and git's configuration, editor and MCP settings,
+// and shell startup files.
+const PROTECTED = /(^|[\\/\s"'=~])(\.claude|\.git|\.vscode|\.idea|\.mcp\.json|\.(bash|zsh)(rc|env|_profile)|\.profile|\.gitconfig|\.gitmodules|\.ssh)([\\/\s"']|$)/i;
+// Removal commands, any of which might be a wide removal Claude Code would otherwise have flagged.
+const REMOVAL = /(^|[\s;&|(`$])(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd)(\s|$)|\s-delete\b|\bgit\s+clean\b|\bfind\b[^\n]*-exec\s+rm\b/i;
+
+/** Whether an ask-rule call could also be one of Claude Code's safety checks, which the rule's ask hides. */
+export function mayHideCheck(toolName: string, input: Record<string, unknown>): boolean {
+  if (SHELLS.has(toolName)) {
+    const command = typeof input.command === "string" ? input.command : "";
+    return REMOVAL.test(command) || PROTECTED.test(command);
+  }
+  if (WRITERS.has(toolName)) {
+    const path = input.file_path ?? input.notebook_path;
+    return typeof path !== "string" || PROTECTED.test(path);
+  }
   return false;
 }
 
@@ -212,7 +235,7 @@ export class ClaudeRunner implements AgentRunner {
           const { decisionReasonType, planFloorAskOnly, serverPolicyAskOnly }: AskDetails = options;
           const linked = hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name);
           // A linked account's policy floors and classifier are the user's alone, even beside an ask rule.
-          const userOnly = (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly || decisionReasonType === "classifier")) || forUserOnly(toolName, options);
+          const userOnly = (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly || decisionReasonType === "classifier")) || forUserOnly(toolName, options, input);
           if (linked &&
               decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
             return Promise.resolve(toPermissionResult({ allow: true, input }));
