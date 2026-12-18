@@ -31,6 +31,8 @@ function browserRevision(saved: string) {
   return "0" + saved.slice(grant.length);
 }
 
+const USER_HINT = " If it's the user's and they asked you to pause, resume or delete it, pass userRequested.";
+
 /** General tasks have independent folders and never share repository authority. */
 export function sameRepository(callerId: string, destinationId: string): boolean {
   return destinationId !== NO_PROJECT && callerId === destinationId;
@@ -176,9 +178,9 @@ export class Scheduler {
     return s;
   }
 
-  private managed(id: string, owner: string, expected: number) {
+  private managed(id: string, owner: string, expected: number, hint = "") {
     const d = this.store.scheduleDelegation(id);
-    if (!d || d.owner !== owner || d.edited) throw new Error("This thread cannot manage that schedule. If it's the user's and they asked you to pause, resume or delete it, pass userRequested.");
+    if (!d || d.owner !== owner || d.edited) throw new Error(`This thread cannot manage that schedule.${hint}`);
     const s = this.must(id);
     if (s.route) this.host.checkParticipants(this.owner(owner, s.projectId));
     else this.authorize(owner, d.ceiling, s);
@@ -224,14 +226,14 @@ export class Scheduler {
 
   /** `userRequested` (checked by the caller) extends this to the user's own schedules. */
   pauseFor(owner: string, id: string, expected: number, paused: boolean, userRequested = false) {
-    const s = userRequested ? this.userSchedule(id, owner, expected, !paused) : this.managed(id, owner, expected).s;
+    const s = userRequested ? this.userSchedule(id, owner, expected, !paused) : this.managed(id, owner, expected, USER_HINT).s;
     if (!paused) this.unique(s, id, owner);
     return this.setPaused(id, paused);
   }
 
   deleteFor(owner: string, id: string, expected: number, userRequested = false) {
     if (userRequested) this.userSchedule(id, owner, expected);
-    else this.managed(id, owner, expected);
+    else this.managed(id, owner, expected, USER_HINT);
     this.delete(id);
   }
 

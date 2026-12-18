@@ -3332,7 +3332,8 @@ export class Backend {
       if (this.store.listQueue(id).length) throw new Error(`No alarm. Worker ${id} has queued messages, even if its queue is paused. Check them first.`);
       // A failed or stopped worker is often exactly why the user wants waking.
       if (this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id)) ended.push(`Worker ${id} was stopped.`);
-      else if (worker.status === "error" || !this.store.lastTurnSucceeded(id)) ended.push(`Worker ${id} failed.`);
+      else if (worker.status === "error") ended.push(`Worker ${id} failed.`);
+      else if (!this.store.lastTurnSucceeded(id)) ended.push(`Worker ${id} didn't finish successfully.`);
     }
     // Main owns deduplication across backend restarts. On acceptance start ntfy immediately,
     // independently of the Mac's window, speech preparation and first playback result.
@@ -4714,8 +4715,9 @@ export class Backend {
     if (target.settledAt !== null && !settledTarget) throw unavailable("it's settled.");
     if (this.hasPendingApproval(self)) throw unavailable("your thread has an approval waiting.");
     if (!allowTargetApproval && this.hasPendingApproval(threadId)) throw unavailable("it has an approval or question waiting.");
-    if (!this.runners.has(self) || this.quitting
-      || this.deleting.has(self) || this.deleting.has(threadId)
+    if (this.quitting) throw unavailable("Nimis is quitting.");
+    if (!this.runners.has(self)) throw unavailable("your thread's session isn't running.");
+    if (this.deleting.has(self) || this.deleting.has(threadId)
       || this.changingPermissions.has(self) || this.changingPermissions.has(threadId)
       || this.pendingStops.has(self) || this.handoffs.has(self) || this.handoffs.has(threadId)) {
       throw unavailable("one of the threads is changing state (stopping, switching sessions or permissions, or being deleted). Check get_thread and retry.");
