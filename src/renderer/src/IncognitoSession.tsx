@@ -89,14 +89,14 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
         </div>
         <Button variant="outline" onClick={() => window.close()}>{sending ? "Stop and close" : "Close and discard"}</Button>
       </header>
-      <section className="min-h-0 flex-1 overflow-y-auto p-5 select-text">
+      <section tabIndex={0} aria-label="Incognito conversation details and history" className="min-h-0 flex-1 overflow-y-auto p-5 select-text">
         {info === undefined ? (
           <p role="status">Preparing a temporary session…</p>
         ) : !info ? (
           <p role="alert">Incognito couldn’t start. No message was sent. Choose a default model from the bundled list and check its API key. If a previous session couldn’t finish cleaning up, restart Nimis.</p>
         ) : (
           <>
-            <div id="disclosure" className="rounded-xl border bg-muted/40 p-4">
+            <div className="rounded-xl border bg-muted/40 p-4">
               <PrivacyDisclosure privacy="incognito" provider={info.provider} />
               {info.assistants.length > 0 && (
                 <div className="mt-3 space-y-1 text-sm">
@@ -111,7 +111,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
                       ))}
                     </select>
                   </label>
-                  <p>Your provider receives the selected instructions on the first send and may retain them. Assistant memory and history stay off.</p>
+                  <p id="instruction-disclosure">Your provider receives the selected instructions on the first send and may retain them. Assistant memory and history stay off.</p>
                 </div>
               )}
             </div>
@@ -137,7 +137,7 @@ export function IncognitoSession({ api, info }: { api: IncognitoApi; info: Incog
           </div>}
           <div className="flex items-end gap-2 rounded-xl border bg-background p-2 focus-within:ring-2 focus-within:ring-ring">
             <textarea ref={composer} rows={3} className="min-w-0 flex-1 resize-none p-1 text-sm outline-none"
-              aria-label="Incognito message" aria-describedby={messages.length ? undefined : "disclosure"} placeholder="Write a message or paste an image" autoComplete="off" spellCheck={false}
+              aria-label="Incognito message" aria-describedby={messages.length ? undefined : info.assistants.length ? "disclosure instruction-disclosure" : "disclosure"} placeholder="Write a message or paste an image" autoComplete="off" spellCheck={false}
               value={draft} disabled={status !== "ready"} onChange={e => setDraft(e.target.value)} onPaste={paste}
               onKeyDown={e => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

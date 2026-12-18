@@ -60,6 +60,7 @@ export function PrivateDialog({ entry = "list", close, refreshUsage }: { entry?:
   const bottom = useRef<HTMLDivElement>(null);
   const current = view?.current;
   const assistant = current?.assistant;
+  const disclosure = current?.messages.length ? undefined : "private-disclosure";
   const target = assistant && { assistantId: assistant.assistantId, version: assistant.version };
   const editing = memory !== undefined;
   useEffect(() => {
@@ -73,7 +74,7 @@ export function PrivateDialog({ entry = "list", close, refreshUsage }: { entry?:
     );
     return () => { active = false; };
   }, []);
-  useEffect(() => { if (current) bottom.current?.scrollIntoView(); }, [current]);
+  useEffect(() => { if (current?.messages.length) bottom.current?.scrollIntoView(); }, [current]);
 
   async function request(input: PrivateRequest) {
     if (busy) return;
@@ -136,25 +137,25 @@ export function PrivateDialog({ entry = "list", close, refreshUsage }: { entry?:
           {assistant && current && target && !confirm && <div className="space-y-2 text-sm">
             {editing ? <>
               <label htmlFor="private-memory">Manual memory · sent to Claude with every message</label>
-              <textarea id="private-memory" rows={4} maxLength={16000} autoComplete="off" spellCheck={false}
+              <textarea id="private-memory" aria-describedby={disclosure} rows={4} maxLength={16000} autoComplete="off" spellCheck={false}
                 className="w-full rounded-md border p-2" disabled={busy} value={memory} onChange={e => setMemory(e.target.value)} />
               <p>Saving stays local. Clearing memory leaves previous replies intact. Closing discards unsaved changes.</p>
               <Button disabled={busy} variant="outline" onClick={() => setMemory(undefined)}>Cancel</Button>
               <Button disabled={busy} onClick={() => request({ action: "saveMemory", id: current.id, ...target, text: memory })}>Save memory</Button>
             </> : <Button size="sm" variant="outline" disabled={busy || uncertain} onClick={() => setMemory(assistant.text)}>Edit private memory</Button>}
           </div>}
-          <div key={current?.id ?? "list"} className="min-h-32 space-y-3 overflow-y-auto">
-            {assistant && !current?.messages.length && <PrivacyDisclosure privacy="private" />}
+          <div key={current?.id ?? "list"} className="min-h-32 space-y-3 overflow-y-auto" tabIndex={0} role="region"
+            aria-label={disclosure ? "Private conversation details" : "Private history"}>
+            {disclosure && <div className="rounded-lg border bg-muted/40 p-3"><PrivacyDisclosure privacy="private" /></div>}
             {current ? current.messages.map((m, i) => (
               <div key={i} className="rounded-lg bg-muted/50 p-3 text-sm">
                 <strong>{m.role === "user" ? "You" : "Claude"}</strong>
                 <p className="mt-1 whitespace-pre-wrap wrap-anywhere">{m.text}</p>
               </div>
             )) : <>
-              <div className="rounded-lg border bg-muted/40 p-3"><PrivacyDisclosure privacy="private" /></div>
               {page !== "thread" && (view.model || name) && <div className="space-y-2 text-sm">
                 <label htmlFor="private-assistant-name">New private assistant</label>
-                <input id="private-assistant-name" className="w-full rounded-md border p-2" maxLength={100} autoComplete="off" spellCheck={false}
+                <input id="private-assistant-name" aria-describedby={disclosure} className="w-full rounded-md border p-2" maxLength={100} autoComplete="off" spellCheck={false}
                   disabled={busy || !!text} placeholder="Assistant name" value={name} onChange={e => setName(e.target.value)} />
                 <Button variant="outline" disabled={busy || !view.model || !!text || !name.trim()} onClick={() => request({ action: "createAssistant", model: view.model!, name })}>Create private assistant</Button>
                 <p>Creation is local and free. Uses {view.model ?? "a supported Claude model"}. Each message sends this assistant’s history and manual memory to Claude.</p>
@@ -174,7 +175,7 @@ export function PrivateDialog({ entry = "list", close, refreshUsage }: { entry?:
           </div>
           {page !== "assistant" && (view.model || text) && <div className="space-y-2">
             <label className="block text-sm font-medium" htmlFor="private-text">{current ? "Reply" : "New private thread"}</label>
-            <textarea id="private-text" className="w-full resize-none rounded-md border bg-background p-3 text-sm" rows={3}
+            <textarea id="private-text" aria-describedby={disclosure} className="w-full resize-none rounded-md border bg-background p-3 text-sm" rows={3}
               autoComplete="off" spellCheck={false} value={text} disabled={busy || !!confirm || editing || !!name} onChange={e => { setText(e.target.value); if (!e.target.value) setUncertain(false); }} />
             {text && <p className="text-xs">Closing discards your draft. Clear it before switching or deleting threads.</p>}
           </div>}
@@ -182,7 +183,7 @@ export function PrivateDialog({ entry = "list", close, refreshUsage }: { entry?:
             <p>A reply may already be saved. Copy and clear the draft to check a thread, or confirm another possible charge.</p>
             <Button variant="outline" disabled={busy} onClick={() => setUncertain(false)}>Allow a new send that may cost extra</Button>
           </div>}
-          {view.model ? page !== "assistant" && <div className="flex items-center justify-between gap-3">
+          {view.model ? page !== "assistant" && <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">Claude · {view.model}<br />Each send includes history{assistant && " and private memory"}. Plan limits or API charges apply.</p>
             <Button disabled={busy || !text.trim() || !!confirm || editing || uncertain || error === missingThread} onClick={() => request({ action: "send", ...target, id: current?.id ?? null, model: view.model!, messageCount: current?.messages.length ?? 0, text })}>
               {!current && <Plus />}{busy ? "Working…" : current ? "Send" : "Start private thread"}

@@ -33,6 +33,58 @@ async function until(check, name) {
   assert.fail(name);
 }
 
+// Exercise Chromium's keyboard traversal before the first synthetic send.
+async function checkDisclosure(win, id, field, stops) {
+  const wc = win.webContents;
+  const evaluate = code => wc.executeJavaScript(code);
+  await until(() => evaluate(`!!document.querySelector("${field}") && !document.querySelector("${field}").disabled`), field);
+  const copy = await evaluate(`(() => {
+    const note = document.getElementById("${id}");
+    const region = note.closest("section, [role=region]");
+    const panel = note.closest("[role=dialog]") || document.documentElement;
+    if (!region.clientHeight || region.scrollTop || region.scrollWidth > region.clientWidth + 1 ||
+        panel.scrollWidth > panel.clientWidth + 1) throw Error("Disclosure layout: ${field}");
+    document.querySelector("${field}").focus();
+    return document.querySelector("${field}").getAttribute("aria-describedby")
+      .split(" ").map(key => document.getElementById(key).innerText).join(" ");
+  })()`);
+  assert.match(copy, /Other threads and paired devices/);
+  assert.match(copy, /provider may retain/);
+  assert.match(copy, /read and change local files/);
+  const press = (keyCode, modifiers = []) => {
+    for (const type of ["keyDown", "keyUp"]) wc.sendInputEvent({ type, keyCode, modifiers });
+  };
+  const region = `document.getElementById("${id}").closest("section, [role=region]")`;
+  for (const selector of stops.slice(0, -1).reverse()) {
+    press("Tab", ["shift"]);
+    await until(() => evaluate(`document.activeElement.matches("${selector}")`), "Shift+Tab to " + selector);
+  }
+  press("Tab", ["shift"]);
+  await until(() => evaluate(`document.activeElement === ${region}`), "Shift+Tab to disclosure");
+  if (await evaluate(`${region}.scrollHeight > ${region}.clientHeight + 1`)) {
+    await evaluate(`${region}.scrollTop = 0`);
+    // Page through the whole notice in both directions. Allow Chromium
+    // to animate each page before checking the focused scroll container.
+    for (const key of ["PageDown", "PageUp"]) {
+      const edge = key === "PageDown" ? "r.scrollHeight - r.clientHeight" : "0";
+      for (let page = 0; page < 10; page++) {
+        press(key);
+        await delay(400);
+        assert(await evaluate(`document.activeElement === ${region}`), "Lost focus on " + field);
+        if (await evaluate(`(r => Math.abs(r.scrollTop - (${edge})) <= 1)(${region})`)) break;
+        if (page === 9) assert.fail(key + " did not reach disclosure edge for " + field);
+      }
+    }
+    console.log("Disclosure keyboard scrolling verified", field);
+  }
+  for (const selector of stops) {
+    press("Tab");
+    await until(() => evaluate(`document.activeElement.matches("${selector}")`), "Tab to " + selector);
+  }
+  console.log("Disclosure layout and keyboard verified", field);
+  return copy;
+}
+
 async function run() {
   const [, host] = await once(app, "browser-window-created");
   await once(host.webContents, "did-finish-load");
@@ -46,7 +98,10 @@ async function run() {
   const restart = process.argv.includes("--fixture-restart");
   await noHistory();
   await until(() => !sessions().length, "startup sweep");
-  await checkPrivate(main, until, restart);
+  app.focus({ steal: true });
+  host.focus();
+  await until(() => host.isFocused(), "main window focus");
+  await checkPrivate(main, until, restart, field => checkDisclosure(host, "private-disclosure", field, [field]));
   // An ordinary close and an abrupt exit must both reset the selected profile.
   const cases = restart ? [["codex", "plain"]] : [["claude", "private"], ["claude", "selected"], ["claude", "plain"], ["codex", "selected"]];
   for (const [provider, mode] of cases) {
@@ -71,11 +126,21 @@ async function run() {
     assert(await evaluate('typeof window.nimis === "undefined" && typeof window.incognito.send === "function"'));
     assert.equal(await evaluate("localStorage.length"), 0);
     assert.equal(await evaluate('document.querySelectorAll("article").length'), 0);
-    const disclosure = await evaluate('document.querySelector("#disclosure").innerText');
+    if (mode === "private") {
+      const [width, height] = win.getMinimumSize();
+      win.setSize(width, height);
+      await wait(`innerWidth <= ${width} && innerHeight <= ${height}`);
+      assert(await evaluate('document.querySelector("section").scrollHeight > document.querySelector("section").clientHeight + 1'));
+    }
+    win.focus();
+    await until(() => win.isFocused(), "Incognito focus");
+    const disclosure = await checkDisclosure(win, "disclosure", "textarea", ["select", "textarea"]);
+    assert(disclosure.includes("You can’t reopen it"));
     assert(disclosure.includes(provider === "claude" ? "Anthropic API key" : "OpenAI API key"));
     assert(disclosure.includes("Incognito"));
     assert(disclosure.includes("selected instructions"));
     assert(!disclosure.includes("Hidden profile"));
+    assert(!await evaluate('document.querySelector("section").innerText.includes("Hidden profile")'));
     const options = await evaluate('Array.from(document.querySelectorAll("select option"), o => [o.value, o.text])');
     assert.deepEqual(options.map(([id]) => id).sort(), ["", "default-home", "selected-home"]);
     const labels = Object.fromEntries(options);
