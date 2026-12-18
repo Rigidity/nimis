@@ -55,8 +55,8 @@ const replacement = { ...revision, input };
 // Both provider adapters can strip unexpected fields before invoking the tool.
 // Validate the original envelope so a misplaced destination cannot be lost.
 const legacy = { confirm: z.unknown().optional() };
-const createRequest = z.strictObject({ ...creation, ...legacy });
-const updateRequest = z.strictObject({ ...replacement, ...legacy });
+export const createRequest = z.strictObject({ ...creation, ...legacy });
+export const updateRequest = z.strictObject({ ...replacement, ...legacy });
 export function invalidScheduleRequest(name: string, args: unknown) {
   if (name === "create_schedule") return !createRequest.safeParse(args).success;
   if (name === "update_schedule") return !updateRequest.safeParse(args).success;

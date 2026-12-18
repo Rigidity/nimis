@@ -8,7 +8,7 @@ import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks }
 
 import { settingsProposal } from "./assistantPreferences";
 import { beadTools } from "./beads";
-import { scheduleTools } from "./scheduleTools";
+import { createRequest, scheduleTools, updateRequest } from "./scheduleTools";
 import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
@@ -759,9 +759,9 @@ async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<s
     if (scheduleDefinitions.has(d)) {
       if (caller.call.signal?.aborted) throw new Error("Schedule call cancelled.");
       // Never drop a misplaced destination and silently create a regular schedule.
-      const { confirm: _legacy, ...request } = args;
-      args = (d === schedules.create_schedule || d === schedules.update_schedule
-        ? z.strictObject(d.shape) : z.object(d.shape)).parse(request);
+      const schema = d === schedules.create_schedule ? createRequest
+        : d === schedules.update_schedule ? updateRequest : z.object(d.shape);
+      args = schema.parse(args);
     }
     // Covers provider dispatch and cached calls, including tools that read events
     // or mutate state directly without first resolving a Thread.

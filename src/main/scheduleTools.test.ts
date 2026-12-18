@@ -377,3 +377,16 @@ it.each(["resume", "stop"])("waits for a separate creator to recover before over
   expect(third.runnersCreated()).toBe(0);
   third.backend.shutdown();
 });
+
+it("keeps a recurring role destination reserved while its worker starts", async () => {
+  const t = await followUpFixture();
+  const s = await t.schedule();
+  const running = t.due(s.nextRunAt);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ launching: true, nextRunAt: null });
+  const retry = t.call("create_schedule", { requestId: "second", input: t.input });
+  await expect(retry).rejects.toThrow(/already sends/);
+  await running;
+  expect(t.backend.listSchedules()).toMatchObject([{ id: s.id, lastError: null, lastThreadId: expect.any(String) }]);
+  expect(t.store.getSchedule(s.id)!.nextRunAt).toBeGreaterThan(s.nextRunAt);
+  t.backend.shutdown();
+});

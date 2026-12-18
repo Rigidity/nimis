@@ -1409,6 +1409,7 @@ export class Backend {
         followUpInput: request => this.followUpInput(request),
         checkParticipants: (creator, assistant, target) => {
           if (!this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");
+          if (target) this.checkWatchedWorkspace(target);
           for (const [name, t] of [["creator", creator], ["assistant", assistant], ["watched thread", target]] as const) {
             if (!t) continue;
             if (!this.localProposalCaller(t) || !available(t) || this.changingPermissions.has(t.id)) {
@@ -2513,6 +2514,12 @@ export class Backend {
     return "User saved assistant settings. Their edits may differ from the proposal.";
   }
 
+  private checkWatchedWorkspace(target: Thread) {
+    const allocating = target.workspace === "worktree" && target.status === "creating" && !target.worktreePath;
+    if (target.workspace === "worktree" && !allocating && !target.worktreePath) throw new Error("Watched worktree unavailable.");
+    return allocating;
+  }
+
   private followUpInput(request: RequestedFollowUp) {
     const { primaryId, projectId, threadId, delivery, roleId, condition, briefing, workspace, name, prompt, when } = request;
     const owner = this.store.getThread(primaryId);
@@ -2552,8 +2559,7 @@ export class Backend {
       const input = this.followUpInput({ ...change, primaryId });
       const { role, workspace: destination, accessRevision } = this.scheduler.validateFollowUp(input);
       if (role) checkCommand(rolePrompt(role, prompt), owner.provider, false, false);
-      const allocating = target?.workspace === "worktree" && target.status === "creating" && !target.worktreePath;
-      if (target?.workspace === "worktree" && !allocating && !target.worktreePath) throw new Error(unavailable);
+      const allocating = target && this.checkWatchedWorkspace(target);
       const worktreeRoot = role && destination === "worktree" ? join(settings.worktreesDir, slugify(project.name)) : undefined;
       // The scheduler creates missing parents. Pin the nearest existing folder
       // so replacing it or redirecting a symlink cannot retarget the review.

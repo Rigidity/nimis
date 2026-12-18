@@ -2578,3 +2578,18 @@ it("waits for the requesting assistant itself before each recurring delivery", a
     expect(backend.pendingApprovals()).toEqual([]);
   }
 });
+
+it.each(["server", "direct"] as const)("%s rejects removed watched worktrees before committing usage", async path => {
+  const t = await fixture();
+  const threadId = "watched";
+  t.store.insertThread({ ...t.store.getThread(t.ordinary)!, id: threadId, workspace: "worktree", worktreePath: null, status: "idle" });
+  const args = { requestId: "watch", input: { name: "Watch", prompt: "Report", when: { kind: "idle" }, threadId,
+    primaryId: t.assistant, delivery: "thread", condition: "ready", projectId: t.project.id, workspace: "local" } };
+  const mcp = t.session(t.ordinary);
+  const create = () => path === "direct" ? mcp.call("create_schedule", args) : mcp.server().tools.find(tool => tool.name === "create_schedule")!.run(args);
+  expect((await create()).isError).toBe(true);
+  expect(t.backend.listSchedules()).toEqual([]);
+  t.store.updateThread(threadId, { status: "creating" });
+  expect((await create()).isError).toBeFalsy();
+  expect(t.backend.listSchedules()).toMatchObject([{ threadId }]);
+});

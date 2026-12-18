@@ -156,7 +156,7 @@ export class Scheduler {
     // Hidden user routes must not be discoverable by probing for matching prompts.
     if (this.list().some(s => {
       if (s.id === except || s.projectId !== input.projectId || s.threadId !== input.threadId ||
-          s.prompt !== input.prompt || (!s.paused && s.nextRunAt === null)) return false;
+          s.prompt !== input.prompt || (!s.paused && !s.launching && s.nextRunAt === null)) return false;
       if (!input.route) return !s.route;
       return s.creatorId === creator && !this.store.scheduleDelegation(s.id)?.edited &&
         s.route?.primaryId === input.route.primaryId && s.route.delivery === input.route.delivery && s.route.roleId === input.route.roleId;
