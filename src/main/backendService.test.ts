@@ -465,8 +465,9 @@ it("isolates local desktop sends from paired settings, approvals, voice and aler
       t.publish({ type: "thread-attention", threadId: id, reason: "finished" });
       t.publish({ type: "thread-partial", threadId: id, text: marker });
       expect((await request("privateThreads", send)).status).toBe(403);
-      for (const method of ["reviewAssistantSettings", "approveAssistantSettings", "cancelAssistantSettings"]) {
-        expect((await request(method, id)).status).toBe(403);
+      // A private thread's id is never a pending proposal a paired device can act on.
+      for (const method of ["reviewAssistantSettings", "approveAssistantSettings", "cancelAssistantSettings", "approveWorkerRole"]) {
+        expect(await (await request(method, id)).json()).toEqual({ error: "This proposal is no longer pending." });
       }
       expect((await request("getAssistantPreferences", assistantId)).ok).toBe(false);
       expect((await request("spokenBrief", id, 2)).ok).toBe(false);

@@ -104,6 +104,7 @@ const remote = new RemoteAccess({
   serveApp: (req, res) => vite.middlewares(req, res),
   onChange: (state) => emit({ type: "remote-access-updated", state }),
   voice: (text, signal, from) => backend.askAssistant(text, { signal, from }),
+  proposal: (id) => backend.remoteProposal(id),
 });
 const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));

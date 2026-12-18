@@ -78,10 +78,12 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
 
 /**
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
- * decided. Paired devices can manage remote access and relaunch Nimis. Integration settings,
- * reply memory inspection, assistant settings proposals, worker role approval and placement of the native browser view stay on the originating Mac.
+ * decided. Paired devices can manage remote access and relaunch Nimis, and review, edit, apply or
+ * cancel assistant settings and worker role proposals ("proposal": scoped to the proposal's thread).
+ * Integration settings, reply memory inspection, browser profile switches (a proposal can still be
+ * cancelled) and placement of the native browser view stay on the originating Mac.
  */
-export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image" | "reorder" } = {
+export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image" | "reorder" | "proposal" } = {
   capture: true,
   listProjects: true,
   addProject: true,
@@ -192,10 +194,10 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   deleteSchedule: true,
   runScheduleNow: true,
   listTemplates: true,
-  reviewAssistantSettings: false,
-  cancelAssistantSettings: false,
-  approveAssistantSettings: false,
-  approveWorkerRole: false,
+  reviewAssistantSettings: "proposal",
+  cancelAssistantSettings: "proposal",
+  approveAssistantSettings: "proposal",
+  approveWorkerRole: "proposal",
   createTemplate: true,
   updateTemplate: true,
   deleteTemplate: true,
@@ -284,6 +286,11 @@ export interface RemoteAccessOptions {
    * The glasses ask through it too, with `from` "glasses".
    */
   voice?: (text: string, signal: AbortSignal, from?: "glasses") => Promise<string>;
+  /**
+   * A pending assistant settings or worker role proposal's thread, and whether it switches a browser
+   * profile (see Backend.remoteProposal). Without it, paired devices can't act on proposals.
+   */
+  proposal?: (id: string) => { threadId: string; browserProfile: boolean } | undefined;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
   tailnetAddresses?: () => string[];
   /** How often to look again for a missing Tailscale address (tests shorten it). */
@@ -765,6 +772,13 @@ export class RemoteAccess {
             (scope === "reorder" && args.some(a => Array.isArray(a) ? a.some(hidden) : hidden(a))) ||
             (scope === "queued" && typeof first === "string" &&
               hidden(store.getQueued(first)?.threadId))) throw new Error("Unavailable.");
+        if (scope === "proposal") {
+          const proposal = typeof first === "string" ? this.options.proposal?.(first) : undefined;
+          if (!proposal) throw new Error(this.options.proposal ? "This proposal is no longer pending." : "Unavailable.");
+          if (hidden(proposal.threadId)) throw new Error("Unavailable.");
+          // Switching browser profiles can expose saved logins. Cancelling it from here is fine.
+          if (proposal.browserProfile && name !== "cancelAssistantSettings") throw new Error("Review browser profile changes in Nimis on the Mac. You can cancel this proposal here.");
+        }
         return fn(...args);
       }, MAX_CALL_BODY);
     }

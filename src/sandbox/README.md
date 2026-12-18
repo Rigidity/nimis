@@ -44,7 +44,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `mcp` | Calls nimis's own MCP tools through the same code a real session's `nimis` server runs: links octo/demo#21 as "reviewing" (`mcp__nimis__link`), then lists the threads (`mcp__nimis__list_threads`). Each call needs approval in "Ask before tools" mode. |
 | `relaunch` | Calls nimis's `relaunch_nimis` tool, which pretends to build (see below), then asks you to approve relaunching in any permission mode; approving only logs. Add `main` to relaunch into main, `worktree` to build the thread's worktree, or `broken` for a build that fails. |
 | `track <task>` | In the assistant: starts a worktree thread in the first project with `<task>` as its prompt, watching it, as the assistant does with delegated work. In "Ask before tools" mode each call needs approval. |
-| `proposerole` or `replacerole <global role id>` | Opens a shared worker role proposal for local review, editing and approval or cancellation. |
+| `proposerole` or `replacerole <global role id>` | Opens a shared worker role proposal for review, editing and approval or cancellation on the Mac or a paired device. |
 | `addchecklist <task>` | In the assistant: puts `<task>` on its checklist (`edit_checklist`), as the assistant does with a commitment no thread represents yet. |
 | `checklist` | In the assistant: lists its checklist (`list_checklist`). |
 | `turncontext` | Replies with what Nimis sent ahead of the message (notices, the assistant's memory and preferences) and its size. |
