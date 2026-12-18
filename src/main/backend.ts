@@ -7434,7 +7434,8 @@ export class Backend {
   getStorage(scope: StorageScope, refresh = false): StorageReport {
     const all = "all" in scope;
     const projects = this.store.listProjects();
-    if ("threadId" in scope) this.mustThread(scope.threadId);
+    // Storage is reported from the shared list, so a private thread is unknown here as it was before.
+    if ("threadId" in scope && (this.isLocalOnly(scope.threadId) || !this.store.hasThread(scope.threadId))) throw new Error("Unknown thread.");
     if ("projectId" in scope && scope.projectId !== NO_PROJECT && !projects.some((p) => p.id === scope.projectId)) throw new Error("No such project.");
     const threads = this.store.listThreads().filter((t) => all || ("threadId" in scope ? t.id === scope.threadId : t.projectId === scope.projectId));
     const settings = this.getSettings();

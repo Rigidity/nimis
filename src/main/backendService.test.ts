@@ -583,6 +583,8 @@ describe("private desktop trace exclusion", () => {
     await expect(h.createThread({ projectId: NO_PROJECT, prompt: "hi", workspace: "local", privacy: "private" })).rejects.toThrow(/Wait for performance recording/);
     guard.step("finished");
     expect(await shown()).toContain(id);
+    // A window that loaded meanwhile gets them too.
+    expect(u.events.some(e => e.type === "thread-updated" && e.thread.id === id)).toBe(true);
     u.publish({ type: "thread-partial", threadId: id, text: "shown" });
     expect(JSON.stringify(u.events)).toContain(id);
     await expect(h.recordPerfTrace(1)).rejects.toThrow(/restart Nimis/);

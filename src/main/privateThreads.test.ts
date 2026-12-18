@@ -119,12 +119,31 @@ describe("private threads", () => {
     expect(retitle.mock.calls.map(([id]) => id)).not.toContain(hidden.id);
 
     const order = () => backend.listThreads(project.id, true).map(x => x.id);
-    backend.reorderThreads(project.id, [second.id, ordinary.id, hidden.id]);
-    expect(order()).toEqual([second.id, ordinary.id, hidden.id]);
+    // The newest thread goes on top, private or not.
+    expect(order()).toEqual([second.id, hidden.id, ordinary.id]);
+    const later = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", fromUser: true });
+    expect(order()).toEqual([later.id, second.id, hidden.id, ordinary.id]);
+    backend.reorderThreads(project.id, [second.id, ordinary.id, hidden.id, later.id]);
+    expect(order()).toEqual([second.id, ordinary.id, hidden.id, later.id]);
+    // Ordinary positions stay whole and gapless, so shared lists reveal nothing about private ones.
+    expect(backend.listThreads(project.id).map(x => x.position)).toEqual([1, 2]);
     // A list without them (all a paired device can send) leaves them where they are.
-    backend.reorderThreads(project.id, [ordinary.id]);
-    expect(store.getThread(second.id)?.position).toBe(1);
-    expect(store.getThread(hidden.id)?.position).toBe(3);
+    const kept = [second.id, hidden.id].map(id => store.getThread(id)?.position);
+    backend.reorderThreads(project.id, [later.id, ordinary.id]);
+    expect([second.id, hidden.id].map(id => store.getThread(id)?.position)).toEqual(kept);
+    expect(backend.listThreads(project.id).map(x => x.position)).toEqual([1, 2]);
+    expect(() => backend.getStorage({ threadId: hidden.id })).toThrow("Unknown thread.");
+    await backend.shutdown();
+  });
+
+  it("wake from snooze on their own", async () => {
+    const t = await makeProject();
+    const { backend, project } = t;
+    const hidden = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => t.results(hidden.id).length === 1, "turn");
+    backend.snoozeThread(hidden.id, 0.001);
+    expect(t.store.snoozedThreads().map(x => x.id)).toContain(hidden.id);
+    await waitFor(() => t.thread(hidden.id)?.snoozedUntil === null, "the snooze to end");
     await backend.shutdown();
   });
 

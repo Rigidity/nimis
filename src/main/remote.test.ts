@@ -17,7 +17,7 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((r) => r.stop()));
 });
 
-async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal, from?: "glasses") => Promise<string>;
+async function setup(options: { approvalThread?: (id: string) => string | undefined; tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal, from?: "glasses") => Promise<string>;
   proposal?: (id: string) => { threadId: string; browserProfile: boolean } | undefined } = {}) {
   const store = new Store(join(tempDir(), "nimis.db"));
   let now = 1_000_000;
@@ -1356,6 +1356,22 @@ it("refuses every paired call that names a private thread, its queue or its imag
     expect((await call(env, name, args, cookie)).ok, name).toBe(false);
     expect(table[name], name).not.toHaveBeenCalled();
   }
+});
+
+it("finds an approval's thread itself, not from the window's current list", async () => {
+  const env = await setup({ approvalThread: id => (id === "a-hidden" ? "hidden" : undefined) });
+  await env.enable();
+  const cookie = await paired(env);
+  env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+  env.store.insertThread({ projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
+    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium",
+    costUsd: 0, error: null, createdAt: 0, updatedAt: 0, id: "hidden", privacy: "private" });
+  // The window's list leaves it out while a recording runs.
+  env.calls.pendingApprovals.mockReturnValue([]);
+  expect((await call(env, "resolveApproval", ["a-hidden", true], cookie)).ok).toBe(false);
+  expect((await call(env, "answerQuestion", ["a-hidden", {}], cookie)).ok).toBe(false);
+  expect(env.calls.resolveApproval).not.toHaveBeenCalled();
+  expect(env.calls.answerQuestion).not.toHaveBeenCalled();
 });
 
 it("doesn't tell a paired device that a project holds private threads", async () => {

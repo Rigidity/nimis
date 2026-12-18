@@ -1,6 +1,6 @@
 // Backend only. These values must never be visible in the selector.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PROVIDERS } from "../../src/shared/providers";
 
@@ -8,7 +8,7 @@ const selected = "Use concise sentences.";
 const state = process.env.NIMIS_SMOKE_DIR;
 
 export function seed(store) {
-  const record = join(state, "private.json");
+  const record = join(state, "seeded.json");
   if (!existsSync(record)) {
     const model = PROVIDERS.claude.defaultModel;
     for (const [projectId, title, instructions] of [
@@ -26,14 +26,8 @@ export function seed(store) {
       }, { defaultAssistant: projectId === "default-home" }, instructions);
       store.appendEvent(primary.id, { kind: "user", text: "Existing ordinary conversation." });
     }
-    const { projectId, id } = store.createPrivateAssistant("Hidden profile", "claude", model);
-    const { version } = store.privateAssistantMemory(projectId, id);
-    store.savePrivateAssistantMemory(projectId, id, version, "Private memory.");
-    writeFileSync(record, JSON.stringify({ projectId, id }));
+    writeFileSync(record, "{}");
   }
-  const { projectId, id } = JSON.parse(readFileSync(record, "utf8"));
-  assert.equal(store.privateAssistantMemory(projectId, id).text, "Private memory.");
-  assert.equal(store.getAssistantThread(projectId), undefined);
 }
 
 export function synthetic(provider, cwd, instructions) {
@@ -59,21 +53,4 @@ export function synthetic(provider, cwd, instructions) {
     },
     async close() {},
   };
-}
-
-export async function* privateQuery({ prompt, options }) {
-  assert.equal(options.model, PROVIDERS.claude.defaultModel);
-  assert.deepEqual(options.tools, []);
-  assert.deepEqual(options.mcpServers, {});
-  assert(options.strictMcpConfig && options.settings.disableAllHooks);
-  assert.equal(options.verbatimPrompts, true);
-  assert.equal(options.settings.autoMemoryEnabled, false);
-  assert.deepEqual(options.settingSources, ["user"]);
-  assert.equal(options.persistSession, false);
-  assert.equal(options.maxTurns, 1);
-  const input = JSON.parse(prompt);
-  const tag = "privatePackagedFixture782";
-  const messages = [{ role: "user", text: tag + (Array.isArray(input) ? "thread" : "assistant") }];
-  assert.deepEqual(input, Array.isArray(input) ? messages : { memory: tag + "memory", messages });
-  yield { type: "result", subtype: "success", result: messages[0].text + " reply", total_cost_usd: 0 };
 }

@@ -1492,9 +1492,27 @@ export class Store {
 
   /** Puts these threads of one project in this order. Its threads not listed keep their place after them. */
   reorderThreads(projectId: string, ids: string[]): void {
-    // Private threads move only when listed, which only this Mac's window does.
-    const listed = ids.map(() => "?").join(", ");
-    this.reorder("threads", `project_id = ? AND (privacy = 'ordinary' OR id IN (${listed || "NULL"}))`, [projectId, ...ids], ids);
+    this.reorder("threads", "project_id = ? AND privacy = 'ordinary'", [projectId], ids);
+    // Only this Mac's window lists private threads. Each goes between its listed neighbours at a
+    // fraction, so ordinary threads keep whole, gapless positions that reveal nothing.
+    const isPrivate = this.db.prepare("SELECT 1 FROM threads WHERE id = ? AND project_id = ? AND privacy = 'private'");
+    const positionOf = this.db.prepare("SELECT position FROM threads WHERE id = ? AND project_id = ? AND privacy = 'ordinary'");
+    const set = this.db.prepare("UPDATE threads SET position = ? WHERE id = ?");
+    let before = 0;
+    let run: string[] = [];
+    const place = (after: number) => run.forEach((id, i) => set.run(before + ((i + 1) * (after - before)) / (run.length + 1), id));
+    for (const id of ids) {
+      if (isPrivate.get(id, projectId)) {
+        run.push(id);
+        continue;
+      }
+      const row = positionOf.get(id, projectId);
+      if (!row) continue;
+      place(Number(row.position));
+      before = Number(row.position);
+      run = [];
+    }
+    place(before + 1);
   }
 
   private reorder(table: "projects" | "threads" | "queued_messages", where: string, params: string[], ids: string[]): void {
@@ -1641,7 +1659,7 @@ export class Store {
       const continuity = JSON.stringify({ seq: this.lastEventSequence(id), summary: seed, pending: true });
       const moved = this.db.prepare(`UPDATE threads SET project_id = ?, assistant = 0, cwd = ?, workspace = 'local', worktree_path = NULL,
         branch = NULL, session_id = NULL, rotation_checkpoint = NULL, assistant_continuity = ?,
-        position = (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ? AND privacy = 'private')
+        position = (SELECT COALESCE(MIN(position), 1) - 0.5 FROM threads WHERE project_id = ?)
         WHERE id = ? AND privacy = 'private'`).run(NO_PROJECT, cwd, continuity, NO_PROJECT, id);
       if (moved.changes !== 1) throw new Error("Private thread changed while moving.");
       if (legacy.home !== null && this.db.prepare(`DELETE FROM projects WHERE id = ? AND private_home = 1
@@ -1751,7 +1769,9 @@ export class Store {
     if (this.isPrivateHome(t.projectId) && !(local && t.assistant)) throw new Error("Project unavailable.");
     this.ensureDestination(t.projectId);
     // Do not reveal hidden activity in visible positions. Legacy migration fixtures lack privacy.
-    const scope = local ? " AND privacy = 'private'" : this.localIds.size ? " AND privacy = 'ordinary'" : "";
+    // A private thread goes on top of the whole project at a fraction, so ordinary positions stay whole and gapless.
+    const scope = local ? "" : this.localIds.size ? " AND privacy = 'ordinary'" : "";
+    const above = local ? "0.5" : "1";
     // Named only for a fork, or a thread another thread's agent started, so tests that play an older
     // schema forward can still add threads.
     const fork = t.forkedFrom ? { column: ", forked_from", value: ", ?", params: [JSON.stringify(t.forkedFrom)] } : { column: "", value: "", params: [] };
@@ -1763,12 +1783,13 @@ export class Store {
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
            permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${local ? ", privacy" : ""}, position, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${local ? ", 'private'" : ""},
-           (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ?${scope}), ?, ?)`,
+           (SELECT COALESCE(MIN(position), 1) - ${above} FROM threads WHERE project_id = ?${scope}), ?, ?)`,
       )
       .run(
         t.id, t.projectId, t.title, t.titleSource, t.titledAtTurn, t.status, t.workspace, t.cwd, t.worktreePath, t.branch, t.sessionId, t.model,
         t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, ...provider.params, t.projectId, t.createdAt, t.updatedAt,
       );
+    if (!local && this.localIds.size) this.belowTop(t.id);
     if (local) {
       this.localIds.add(t.id);
       if (t.assistant) this.privateHomes.add(t.projectId);
@@ -1917,8 +1938,26 @@ export class Store {
   /** Puts the thread above its project's other threads. */
   moveThreadToTop(id: string): void {
     this.db
-      .prepare("UPDATE threads SET position = (SELECT COALESCE(MIN(position), 1) - 1 FROM threads t WHERE t.project_id = threads.project_id AND t.privacy = threads.privacy) WHERE id = ?")
+      .prepare(`UPDATE threads SET position = CASE WHEN privacy = 'ordinary'
+        THEN (SELECT COALESCE(MIN(position), 1) - 1 FROM threads t WHERE t.project_id = threads.project_id AND t.privacy = 'ordinary')
+        ELSE (SELECT COALESCE(MIN(position), 1) - 0.5 FROM threads t WHERE t.project_id = threads.project_id) END WHERE id = ?`)
       .run(id);
+    if (this.localIds.size && this.db.prepare("SELECT 1 FROM threads WHERE id = ? AND privacy = 'ordinary'").get(id)) this.belowTop(id);
+  }
+
+  /**
+   * An ordinary thread that just went on top of its project is placed from ordinary threads alone, so
+   * private ones above it move in between, in their order, to leave it on top.
+   */
+  private belowTop(id: string): void {
+    const top = this.db.prepare("SELECT project_id, position FROM threads WHERE id = ?").get(id);
+    if (!top) return;
+    const position = Number(top.position);
+    // Ordinary threads below it start at position + 1, so every private thread above that goes in between.
+    const rows = this.db.prepare(`SELECT id FROM threads WHERE project_id = ? AND privacy = 'private' AND position < ?
+      ORDER BY position, created_at`).all(String(top.project_id), position + 1);
+    const set = this.db.prepare("UPDATE threads SET position = ? WHERE id = ?");
+    rows.forEach((row, i) => set.run(position + (i + 1) / (rows.length + 1), String(row.id)));
   }
 
   snoozedRefs(): Set<string> {
@@ -1930,7 +1969,7 @@ export class Store {
   /** The snoozed threads and when each comes back, without loading the threads themselves. */
   snoozedThreads(): { id: string; snoozedUntil: number }[] {
     return this.db
-      .prepare("SELECT id, snoozed_until FROM threads WHERE privacy = 'ordinary' AND snoozed_until IS NOT NULL")
+      .prepare("SELECT id, snoozed_until FROM threads WHERE snoozed_until IS NOT NULL")
       .all()
       .map((r) => ({ id: (r as Row).id as string, snoozedUntil: (r as Row).snoozed_until as number }));
   }

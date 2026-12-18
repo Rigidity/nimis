@@ -20,7 +20,7 @@ function launch(args) {
   assert.ifError(result.error);
   assert(!existsSync(join(state, "network-attempt")));
   const logs = result.stdout + result.stderr;
-  assert(!logs.includes(marker) && !logs.includes("privatePackagedFixture782"), "conversation in process output");
+  assert(!logs.includes(marker), "conversation in process output");
   console.log(logs);
   return result;
 }

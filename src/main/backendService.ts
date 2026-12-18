@@ -207,14 +207,24 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     onChange: (state) => emit({ type: "remote-access-updated", state }),
     voice: (text, signal, from) => running.askAssistant(text, { signal, from }),
     proposal: (id) => running.remoteProposal(id),
+    approvalThread: (id) => running.pendingApprovals(true).find(a => a.id === id)?.threadId,
   });
   // Private threads stay in this Mac's window, so a performance trace must never capture them. Any
   // private thread, even one deleted since, keeps recording off until Nimis restarts (see
   // privateTrace.ts). RPCs to main arrive in order, so this lands before any recording request.
   // While a recording runs (or one this backend's predecessor started never finished), the window
   // gets no private threads.
+  const allowPrivate = async () => {
+    await main.privateTrace("private");
+    if (privateShown) return;
+    privateShown = true;
+    // A window that loaded while they were withheld gets them now.
+    for (const thread of running.listThreads(undefined, true)) {
+      if (store.isLocalOnly(thread.id)) for (const send of windows) send({ type: "thread-updated", thread });
+    }
+  };
   const showPrivate = async () => {
-    if (!privateShown && store.hasLocalThreads()) privateShown = await main.privateTrace("private").then(() => true, () => false);
+    if (!privateShown && store.hasLocalThreads()) await allowPrivate().catch(() => {});
     return privateShown;
   };
   void showPrivate();
@@ -224,10 +234,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       pickDirectory: () => main.pickDirectory(),
       openPath: (path) => main.openPath(path),
       mainPerf: () => main.perf(),
-      privateTrace: async step => {
-        await main.privateTrace(step);
-        if (step === "private") privateShown = true;
-      },
+      privateTrace: step => step === "private" ? allowPrivate() : main.privateTrace(step),
       showPrivate,
       traceBlocked: incognito?.active,
       recordTrace: (seconds) => main.recordTrace(seconds),

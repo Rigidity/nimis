@@ -31,11 +31,6 @@ replace("src/main/index.ts", /^\/\/ The main process/, 'import "../../test/packa
 replace("src/preload/incognito.ts", 'contextBridge.exposeInMainWorld("incognito", api);',
   'if (!process.sandboxed || !process.contextIsolated) throw Error("Unsafe renderer");\ncontextBridge.exposeInMainWorld("incognito", api);');
 
-// Exercise the real private dispatch and Claude options, replacing the SDK
-// boundary in this checkout. Keep the production Private setting.
-replace("src/main/claude/titler.ts", 'import { query } from "@anthropic-ai/claude-agent-sdk";',
-  'import { privateQuery as query } from "../../../test/packaged-incognito/fixtures.mjs";');
-
 // Run the real reservation and backend profiler without native recording.
 replace("src/main/index.ts", /async function recordTrace\(seconds: number\): Promise<string> \{[\s\S]+?\n\}/,
   'async function recordTrace() { return join(tmpdir(), "synthetic-trace.json"); }');

@@ -55,13 +55,18 @@ describe("local-only conversations", () => {
     store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
     const first = store.insertThread(row);
     const hidden = store.insertThread({ ...row, id: "hidden", privacy: "private" });
-    expect(hidden.position).toBe(first.position);
+    // A private thread sits at a fraction, so ordinary positions stay whole and gapless.
+    expect(hidden.position).toBe(first.position - 0.5);
     const second = store.insertThread({ ...row, id: "second" });
     expect(second.position).toBe(first.position - 1);
+    const at = (id: string) => store.getThread(id)!.position;
+    expect(at(second.id) < at(hidden.id) && at(hidden.id) < at(first.id)).toBe(true);
     store.moveThreadToTop(hidden.id);
     store.moveThreadToTop(hidden.id);
+    expect(at(hidden.id)).toBeLessThan(at(second.id));
     store.moveThreadToTop(first.id);
-    expect(store.getThread(first.id)?.position).toBe(second.position - 1);
+    expect(at(first.id)).toBe(second.position - 1);
+    expect(at(first.id) < at(hidden.id) && at(hidden.id) < at(second.id)).toBe(true);
     store["db"].close();
   });
 
