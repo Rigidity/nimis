@@ -9,6 +9,7 @@ function setUp(options: { providers?: ProviderId[]; answer?: UsageReader } = {})
   let now = 1_000_000;
   const reported: Partial<Record<ProviderId, number>> = {};
   const applied: { provider: ProviderId; report: PlanUsageReport }[] = [];
+  const outcomes: string[] = [];
   const read = vi.fn<UsageReader>(options.answer ?? (async () => report(0.5)));
   const refresher = new UsageRefresher({
     read,
@@ -19,9 +20,10 @@ function setUp(options: { providers?: ProviderId[]; answer?: UsageReader } = {})
       reported[provider] = now;
     },
     now: () => now,
+    outcome: (_, outcome) => outcomes.push(outcome),
   });
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-  return { refresher, read, applied, reported, settle, advance: (ms: number) => (now += ms), now: () => now };
+  return { refresher, read, applied, outcomes, reported, settle, advance: (ms: number) => (now += ms), now: () => now };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -76,11 +78,11 @@ describe("UsageRefresher", () => {
       reportedAt: () => undefined,
       apply: () => { throw new Error("nothing should be applied"); },
       now: t.now,
-      failed: (_, error) => failures.push(error),
+      outcome: (_, outcome, error) => failures.push([outcome, error]),
     });
     refresher.tick();
     await t.settle();
-    expect(failures).toHaveLength(1);
+    expect(failures).toEqual([["failed", new Error("offline")]]);
     // After one failure the next periodic read waits twice as long.
     t.advance(USAGE_POLL_MS);
     refresher.tick();
@@ -98,14 +100,28 @@ describe("UsageRefresher", () => {
     expect(t.read).toHaveBeenCalledTimes(3);
   });
 
-  it("caps the back-off at an hour, and treats a login without plan usage the same way", async () => {
+  it("backs off for a login without plan usage too, up to an hour, saying it's unavailable", async () => {
     const t = setUp({ answer: async () => null });
+    t.refresher.tick();
+    await t.settle();
+    expect(t.outcomes).toEqual(["unavailable"]);
+    t.advance(USAGE_POLL_MS);
+    t.refresher.tick();
+    expect(t.read).toHaveBeenCalledTimes(1);
+    t.advance(USAGE_POLL_MS);
+    t.refresher.tick();
+    await t.settle();
+    expect(t.read).toHaveBeenCalledTimes(2);
     for (let i = 0; i < 10; i++) {
+      t.advance(60 * 60_000);
       t.refresher.tick();
       await t.settle();
-      t.advance(60 * 60_000);
     }
-    expect(t.read).toHaveBeenCalledTimes(10);
+    expect(t.read).toHaveBeenCalledTimes(12);
+    // Never more often than hourly, however many failures.
+    t.advance(60 * 60_000 - 1);
+    t.refresher.tick();
+    expect(t.read).toHaveBeenCalledTimes(12);
     expect(t.applied).toEqual([]);
   });
 
@@ -122,7 +138,7 @@ describe("UsageRefresher", () => {
 
   it("only reads enabled providers", async () => {
     const t = setUp({ providers: ["codex"] });
-    await t.refresher.refresh(["claude", "codex"]);
+    await t.refresher.refresh();
     expect(t.read.mock.calls.map(([p]) => p)).toEqual(["codex"]);
   });
 

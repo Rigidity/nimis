@@ -71,6 +71,13 @@ const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", defi
  * Each provider's plan usage at a glance, in the top right corner (see ProviderMeter). A provider
  * none of whose sessions has reported usage (as an API key session never does) has none.
  */
+/** How usage keeps up to date, by whether Nimis can read it between turns (PlanUsage.unread). */
+const UNREAD_NOTES = {
+  read: "Nimis checks every few minutes and as threads run.",
+  unavailable: "This login doesn't share usage between turns, so it updates as threads run.",
+  failed: "Nimis couldn't check it just now, so it updates as threads run until a check works.",
+};
+
 export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: ProviderUsage; stopPercent: number | null; onOpenHistory: (provider: ProviderId) => void }) {
   const reporting = PROVIDER_IDS.filter((p) => usage[p]);
   return reporting.map((provider) => (
@@ -168,7 +175,7 @@ function ProviderMeter({
         </div>
       )}
       <div className="mt-3 border-t pt-2.5 text-[11px] text-muted-foreground">
-        The tick in each bar is where usage would be at an even pace. Latest update from {providerLabel(provider)} {timeAgoPhrase(usage.at)}. Nimis checks every few minutes and as threads run.
+        The tick in each bar is where usage would be at an even pace. Latest update from {providerLabel(provider)} {timeAgoPhrase(usage.at)}. {UNREAD_NOTES[usage.unread ?? "read"]}
       </div>
       <button
         type="button"

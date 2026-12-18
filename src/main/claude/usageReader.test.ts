@@ -24,12 +24,12 @@ const answer = {
 };
 
 describe("claudeUsageReport", () => {
-  it("turns percentages into shares, keeping only windows nimis knows", () => {
+  it("turns whole-point percentages into shares, keeping only windows nimis knows", () => {
     expect(claudeUsageReport(answer)).toEqual({
       complete: false,
       windows: [
-        { id: "seven_day", utilization: 0.005, resetsAt: Date.parse("2026-12-25T08:00:00Z"), status: "allowed" },
-        // A blocked account can read just under 100 precisely: the rounded figure says it's reached.
+        // Whole points, as sessions report them, not the precise 0.5.
+        { id: "seven_day", utilization: 0.01, resetsAt: Date.parse("2026-12-25T08:00:00Z"), status: "allowed" },
         { id: "seven_day_sonnet", utilization: 1, resetsAt: null, status: "rejected" },
       ],
     });

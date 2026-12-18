@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PlanUsage } from "@shared/types";
 import { claudeRecord, rateLimitWindows } from "./claude/events";
-import { applyPlanUsage, calibrate, estimateShares, taint, turnCost as neutralTurnCost, withoutReadings } from "./usage";
+import { applyPlanUsage, calibrate, claudeReadAgainst, estimateShares, taint, turnCost as neutralTurnCost, withoutReadings } from "./usage";
 
 /** Folds a Claude Code rate_limit_info into usage, as a live session's report is. */
 function applyRateLimitInfo(previous: PlanUsage | null, info: unknown, at: number): PlanUsage | null {
@@ -226,5 +226,23 @@ describe("calibrate and estimateShares", () => {
     let c = calibrate({}, report(0), 0, false);
     for (const u of [0.04, 0.08, 0.4, 0.44]) c = calibrate(c, report(u), 0.1, false);
     expect(estimateShares(c, 0.1).five_hour).toBeCloseTo(0.04);
+  });
+});
+
+describe("claudeReadAgainst", () => {
+  const w = (id: string, utilization: number, resetsAt: number | null, status = "allowed") => ({ id, utilization, resetsAt, status });
+  const usage = (windows: ReturnType<typeof w>[]): PlanUsage => ({ windows, at: 0 });
+
+  it("adds only the 5-hour and weekly windows besides those sessions report", () => {
+    const read = { windows: [w("five_hour", 0.1, 5), w("seven_day", 0.2, 9), w("seven_day_sonnet", 0.95, 9), w("seven_day_opus", 0.3, 9)], complete: false };
+    expect(claudeReadAgainst(null, read).windows.map((x) => x.id)).toEqual(["five_hour", "seven_day"]);
+    expect(claudeReadAgainst(usage([w("seven_day_opus", 0.2, 9)]), read).windows.map((x) => x.id)).toEqual(["five_hour", "seven_day", "seven_day_opus"]);
+  });
+
+  it("keeps a limit a session found reached until it resets", () => {
+    const reached = usage([w("seven_day", 1, 9_000_000, "rejected")]);
+    expect(claudeReadAgainst(reached, { windows: [w("seven_day", 0.99, 9_000_000)], complete: false }).windows[0].status).toBe("rejected");
+    // A new period (another reset time) is allowed again.
+    expect(claudeReadAgainst(reached, { windows: [w("seven_day", 0.01, 99_000_000)], complete: false }).windows[0].status).toBe("allowed");
   });
 });

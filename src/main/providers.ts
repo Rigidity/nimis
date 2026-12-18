@@ -10,7 +10,7 @@ import { CodexRunner, readCodexTranscript } from "./codex/runner";
 import { CodexTitler } from "./codex/titler";
 import { readCodexUsage } from "./codex/usageReader";
 import type { Transcript } from "./resume";
-import type { AgentRunner, RunnerHooks } from "./runner";
+import type { AgentRunner, PlanUsageReport, RunnerHooks } from "./runner";
 import type { TitleContext, TitleReply, Titler } from "./titler";
 
 export function createRunner(thread: Thread, hooks: RunnerHooks): AgentRunner {
@@ -47,7 +47,7 @@ export class ProviderTitler implements Titler {
 }
 
 /** Reads a provider's plan usage without a turn (see UsageRefresher). */
-export function readPlanUsage(provider: ProviderId, signal: AbortSignal): Promise<import("./usageRefresh").PlanUsageReport | null> {
+export function readPlanUsage(provider: ProviderId, signal: AbortSignal): Promise<PlanUsageReport | null> {
   switch (provider) {
     case "claude":
       return readClaudeUsage(signal);

@@ -1239,6 +1239,11 @@ export interface PlanUsage {
   windows: UsageWindow[];
   /** When Claude Code reported it. */
   at: number;
+  /**
+   * Why Nimis can't read this usage between turns, while it can't: the login doesn't offer it
+   * ("unavailable"), or the last read failed. Set only on usage handed out, never stored.
+   */
+  unread?: "unavailable" | "failed";
 }
 
 /**

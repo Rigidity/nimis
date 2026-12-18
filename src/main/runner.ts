@@ -32,6 +32,9 @@ export type AgentRecord = Extract<ThreadEvent, { kind: "session" | "reply" | "to
  * carry their data, which the backend saves to files first); the rest only steer what the backend
  * does and shows while the session runs.
  */
+/** A report of plan usage, as a session's plan-usage event carries it. */
+export type PlanUsageReport = Omit<Extract<AgentEvent, { type: "plan-usage" }>, "type">;
+
 export type AgentEvent =
   /** A deferred interrupt belongs to a later provider turn already on the wire. */
   | { type: "record"; event: AgentRecord; deferInterrupt?: true }

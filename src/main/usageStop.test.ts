@@ -199,7 +199,7 @@ describe("reading usage between turns", () => {
   beforeEach(resetFakeUsage);
 
   /** A backend whose usage reads answer with `answers` in turn (a throw for an Error), on a clock tests move. */
-  async function reading(answers: (number | Error)[]) {
+  async function reading(answers: (number | Error | null | Promise<never>)[]) {
     let offset = 0;
     const reads: string[] = [];
     const t = await makeProject({
@@ -211,6 +211,8 @@ describe("reading usage between turns", () => {
           const next = answers.shift();
           if (next === undefined) throw new Error("no more answers");
           if (next instanceof Error) throw next;
+          if (next === null) return null;
+          if (next instanceof Promise) return next;
           return { windows: [{ id: "seven_day", utilization: next, resetsAt: Date.now() + 86_400_000, status: "allowed" }], complete: false };
         },
       },
@@ -244,7 +246,9 @@ describe("reading usage between turns", () => {
     t.later(10 * 60_000);
     await t.backend.freshUsage();
     expect(t.reads).toHaveLength(2);
-    expect(t.backend.getUsage().claude).toEqual(good);
+    const { unread, ...kept } = t.backend.getUsage().claude!;
+    expect(kept).toEqual(good);
+    expect(unread).toBe("failed");
   });
 
   it("reads nothing for a provider that is turned off", async () => {
@@ -252,5 +256,47 @@ describe("reading usage between turns", () => {
     await t.backend.updateSettings({ providers: ["codex"] });
     await t.backend.freshUsage();
     expect(t.reads).toEqual(["codex"]);
+  });
+
+  it("lifts the stop when a read shows usage back under the threshold", async () => {
+    const t = await reading([0.95, 0.1]);
+    await t.backend.updateSettings({ usageStopPercent: 90 });
+    await t.backend.freshUsage();
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "new", workspace: "local" })).rejects.toThrow(STOPPED);
+    t.later(3 * 60_000);
+    await t.backend.freshUsage();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "new", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+  });
+
+  it("says when usage can't be read between turns, and stops saying so once a read works", async () => {
+    const t = await reading([0.3, null, new Error("offline"), 0.4]);
+    await t.backend.freshUsage();
+    expect(t.backend.getUsage().claude?.unread).toBeUndefined();
+    t.later(3 * 60_000);
+    expect((await t.backend.freshUsage()).claude).toMatchObject({ unread: "unavailable", windows: [{ utilization: 0.3 }] });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    t.later(10 * 60_000);
+    const usage = JSON.parse(String((await nimisMcp(t.backend, thread.id).call("get_usage", {})).content[0].text));
+    expect(usage.plans["Claude Code"].betweenTurns).toMatch(/last read between turns failed/);
+    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage: expect.objectContaining({ unread: "failed" }) });
+    // Never stored: a restart starts without it.
+    expect(t.store.getValue<{ unread?: string }>("planUsage")?.unread).toBeUndefined();
+    t.later(20 * 60_000);
+    expect((await t.backend.freshUsage()).claude).toMatchObject({ windows: expect.arrayContaining([expect.objectContaining({ id: "seven_day", utilization: 0.4 })]) });
+    expect(t.backend.getUsage().claude?.unread).toBeUndefined();
+  });
+
+  it("applies nothing from a read still going when Nimis quits", async () => {
+    let answer!: (value: never) => void;
+    const t = await reading([new Promise<never>((resolve) => (answer = resolve))]);
+    void t.backend.getUsage();
+    await waitFor(() => t.reads.length === 1, "the read");
+    await t.backend.shutdown();
+    answer({ windows: [{ id: "seven_day", utilization: 0.5, resetsAt: null, status: "allowed" }], complete: false } as never);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(t.backend.getUsage().claude).toBeUndefined();
+    expect(t.events.some((e) => e.type === "usage-updated")).toBe(false);
   });
 });

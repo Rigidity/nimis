@@ -1,8 +1,7 @@
 import type { ProviderId } from "@shared/providers";
-import type { AgentEvent } from "./runner";
+import type { PlanUsageReport } from "./runner";
 
-/** A report of plan usage, as a session's plan-usage event carries it. */
-export type PlanUsageReport = Omit<Extract<AgentEvent, { type: "plan-usage" }>, "type">;
+export type { PlanUsageReport };
 
 /** Reads a provider's plan usage now, without a turn. Null when it has none (an API key). */
 export type UsageReader = (provider: ProviderId, signal: AbortSignal) => Promise<PlanUsageReport | null>;
@@ -11,12 +10,12 @@ export type UsageReader = (provider: ProviderId, signal: AbortSignal) => Promise
 export const USAGE_POLL_MS = 5 * 60_000;
 /** Usage older than this is read again when the window shows it or an agent asks for it. */
 export const USAGE_STALE_MS = 2 * 60_000;
-/** Reads of one provider on demand are at least this far apart (doubling after each failure). */
+/** Reads of one provider on demand are at least this far apart; after failures the gap doubles with each one. */
 const MIN_GAP_MS = 60_000;
 /** The longest wait after failures, or for a login that has no plan usage to read. */
 const MAX_BACKOFF_MS = 60 * 60_000;
-/** A read that takes longer than this is given up and counts as a failure. */
-const READ_TIMEOUT_MS = 30_000;
+/** A read that takes longer than this is given up and counts as a failure. get_usage waits for it. */
+const READ_TIMEOUT_MS = 15_000;
 /** How often the timer checks what's due. Short, so a Mac waking from sleep reads within a minute. */
 const TICK_MS = 60_000;
 
@@ -26,11 +25,11 @@ export interface UsageRefreshHooks {
   providers(): ProviderId[];
   /** When the provider's usage was last reported, from any source; undefined if never. */
   reportedAt(provider: ProviderId): number | undefined;
-  /** Records a report read at `startedAt` (unless something newer came meanwhile). */
+  /** Records a report read between turns. */
   apply(provider: ProviderId, report: PlanUsageReport): void;
   now(): number;
-  /** Failed reads, for the log. */
-  failed?(provider: ProviderId, error: unknown): void;
+  /** How each read went: "unavailable" when the login has no plan usage to read, with the error when it failed. */
+  outcome(provider: ProviderId, outcome: "read" | "unavailable" | "failed", error?: unknown): void;
 }
 
 interface ProviderState {
@@ -56,7 +55,7 @@ export class UsageRefresher {
 
   start(): void {
     if (this.timer || this.pollMs <= 0) return;
-    this.timer = setInterval(() => this.tick(), Math.min(TICK_MS, this.pollMs));
+    this.timer = setInterval(() => this.tick(), TICK_MS);
     this.timer.unref?.();
     this.tick();
   }
@@ -77,16 +76,15 @@ export class UsageRefresher {
   }
 
   /**
-   * Reads each given provider whose usage is older than `maxAgeMs`, unless one was read too recently
+   * Reads each provider whose usage is older than USAGE_STALE_MS, unless one was read too recently
    * (see MIN_GAP_MS). Resolves once those reads have finished, whether or not they succeeded.
    */
-  async refresh(providers: ProviderId[] = this.hooks.providers(), maxAgeMs = USAGE_STALE_MS): Promise<void> {
-    const enabled = new Set(this.hooks.providers());
+  async refresh(): Promise<void> {
     const now = this.hooks.now();
-    await Promise.all(providers.filter((p) => enabled.has(p)).map((provider) => {
+    await Promise.all(this.hooks.providers().map((provider) => {
       const state = this.state(provider);
       if (state.running) return state.running;
-      if ((this.hooks.reportedAt(provider) ?? -Infinity) > now - maxAgeMs) return;
+      if ((this.hooks.reportedAt(provider) ?? -Infinity) > now - USAGE_STALE_MS) return;
       if (now < state.attemptAt + this.backoff(state, MIN_GAP_MS)) return;
       return this.read(provider);
     }));
@@ -115,15 +113,18 @@ export class UsageRefresher {
         if (this.abort.signal.aborted) return;
         if (!report?.windows.length) {
           state.failures++;
+          this.hooks.outcome(provider, "unavailable");
           return;
         }
         state.failures = 0;
-        // A session that reported while this read was going is newer than it.
+        this.hooks.outcome(provider, "read");
+        // A session that reported while this read was going is newer than it. (Codex reports carry
+        // their own read time, which applyPlanUsage also checks; Claude's don't.)
         if ((this.hooks.reportedAt(provider) ?? -Infinity) > startedAt) return;
         this.hooks.apply(provider, report);
       } catch (error) {
         state.failures++;
-        if (!this.abort.signal.aborted) this.hooks.failed?.(provider, error);
+        if (!this.abort.signal.aborted) this.hooks.outcome(provider, "failed", error);
       } finally {
         state.running = null;
       }

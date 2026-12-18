@@ -1,4 +1,4 @@
-import type { AgentEvent } from "./runner";
+import type { PlanUsageReport } from "./runner";
 import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow, usageWindowParts, windowHasReset } from "@shared/types";
 
 /** A window whose reset time moved by more than this has started a new period. */
@@ -34,7 +34,7 @@ export function withoutReadings(usage: PlanUsage): PlanUsage {
  * replacing what was known; otherwise each window it has replaces the one of the same id. Returns
  * null for a report with no windows. Each window keeps its recent readings (see withReadings).
  */
-export function applyPlanUsage(previous: PlanUsage | null, report: Omit<Extract<AgentEvent, { type: "plan-usage" }>, "type">, at: number): PlanUsage | null {
+export function applyPlanUsage(previous: PlanUsage | null, report: PlanUsageReport, at: number): PlanUsage | null {
   if (!report.windows.length) return null;
   if (report.codex) {
     const { readAt } = report.codex;
@@ -74,6 +74,26 @@ export function applyPlanUsage(previous: PlanUsage | null, report: Omit<Extract<
 }
 
 const previousWindow = (usage: PlanUsage | null, id: string) => usage?.windows.find((w) => w.id === id);
+
+/** The windows a Claude usage read between turns may add, besides those sessions already report. */
+const READ_WINDOWS = new Set(["five_hour", "seven_day"]);
+
+/**
+ * A Claude usage read between turns, made to agree with what sessions report. It updates only the
+ * 5-hour and weekly windows and those sessions have reported: a session's report replaces every
+ * window, so one it leaves out would come and go with each read and turn, and a model's weekly limit
+ * among them would stop and restart work each time. A window a session found reached stays so until
+ * it resets, as the read's whole points can be just under the limit.
+ */
+export function claudeReadAgainst(previous: PlanUsage | null, report: PlanUsageReport): PlanUsageReport {
+  const windows = report.windows.flatMap((w) => {
+    const before = previousWindow(previous, w.id);
+    if (!before && !READ_WINDOWS.has(w.id)) return [];
+    const reached = before?.status === "rejected" && w.status !== "rejected" && Math.abs((before.resetsAt ?? 0) - (w.resetsAt ?? 0)) <= RESET_TOLERANCE_MS;
+    return [reached ? { ...w, status: before.status } : w];
+  });
+  return { ...report, windows };
+}
 
 /**
  * What one turn cost at API list prices. Recent CLIs report it directly; otherwise it's the rise
