@@ -458,6 +458,7 @@ function ScheduleEditor({
           </p>
         </div>
       </SettingRow>
+      {current?.creatorId && <p className="px-4.5 pb-3 text-xs text-muted-foreground">Saving here puts future edits under your control. The creating thread can no longer manage this schedule.</p>}
       <div className="flex justify-end gap-2 border-t px-4.5 py-3">
         <Button variant="ghost" size="sm" onClick={onDone}>
           Cancel

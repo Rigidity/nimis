@@ -4196,6 +4196,10 @@ export class Backend {
       const assignment = this.assignments.get(thread.id);
       if (assignment) assignment.branch ??= branch;
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
+      // A failed binding leaves the schedule unable to dispatch. It must not
+      // abort the independent worktree setup being watched.
+      try { this.scheduler.bindWorktree(thread.id, worktreePath); }
+      catch { console.warn("[nimis] Could not bind a scheduled follow-up to the new worktree."); }
       this.changes.schedule(thread.id);
       this.detectLinks(thread.id, (ctx) => linksInBranch(branch, this.store.jiraProjects(), ctx));
       return { worktreePath, branch };

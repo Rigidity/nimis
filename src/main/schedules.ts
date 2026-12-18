@@ -19,6 +19,9 @@ export function scheduleDirectory(path: string) {
   throw new Error("Follow-up directory unavailable.");
 }
 
+const ALLOCATING = "|allocating";
+const directoryKey = (path: string) => scheduleDirectory(path).join(":");
+
 // Legacy schedules also captured a managed grant revision. Ignore only a
 // canonical nonnegative revision, keeping the exact browser revision and profile.
 function browserRevision(saved: string) {
@@ -228,6 +231,19 @@ export class Scheduler {
       ? { ...s, launching: true, lastError: null } : s);
   }
 
+  /** Only the allocator may replace this placeholder. If interrupted before
+   * binding, later checks reject the unexpected directory instead of adopting it. */
+  bindWorktree(threadId: string, path: string) {
+    let bound = false;
+    for (const s of this.store.listSchedules()) {
+      if (!s.creatorId || s.threadId !== threadId || !s.route?.accessRevision?.endsWith(ALLOCATING)) continue;
+      const accessRevision = s.route.accessRevision.slice(0, -ALLOCATING.length) + "|" + directoryKey(path);
+      this.store.saveSchedule({ ...s, route: { ...s.route, accessRevision }, updatedAt: Math.max(this.host.now(), s.updatedAt + 1) });
+      bound = true;
+    }
+    if (bound) this.changed();
+  }
+
   hasActiveDelegation(threadId: string): boolean {
     if (this.store.hasActiveDelegatedSchedule(threadId)) return true;
     // An in-flight claim has no due time until worker creation completes.
@@ -289,12 +305,15 @@ export class Scheduler {
     if (delegation) {
       const creator = this.owner(delegation.owner, input.projectId);
       this.host.checkParticipants(creator, owner, target);
-      // Keep the exact repository across edits, retries and worker setup. The
-      // same project ID and path can point at a replacement checkout.
+      // Bind the assistant, repository and watched conversation independently.
+      // Any of their paths can point at a replacement directory after restart.
+      accessRevision += ":" + directoryKey(owner.cwd);
       if (input.projectId !== NO_PROJECT) {
         const project = this.store.getProject(input.projectId)!; // verified by owner()
-        accessRevision += ":" + scheduleDirectory(project.path).join(":");
+        accessRevision += ":" + directoryKey(project.path);
       }
+      if (target) accessRevision += target.workspace === "worktree" && !target.worktreePath
+        ? ALLOCATING : "|" + directoryKey(target.cwd);
       if (target?.id === creator.id) throw new Error("Choose another thread to watch.");
       if (previous && (previous.projectId !== input.projectId || previous.route?.primaryId !== primaryId ||
           previous.route.assistantId !== assistantId)) throw new Error("Create a new follow-up to change assistant or project.");
@@ -310,9 +329,12 @@ export class Scheduler {
       if (previous.threadId === input.threadId && previous.route.targetMode !== targetMode) {
         throw new Error("Thread permissions changed. Restore the original mode or create a new schedule.");
       }
+      // An explicit change of watched thread may replace only its own binding.
+      const scope = (revision?: string) => delegation && previous.threadId !== input.threadId ? revision?.split("|", 1)[0] : revision;
       if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId ||
-          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode || browserRevision(previous.route.accessRevision) !== accessRevision)) {
-        throw new Error("Assistant access changed. Check the browser profile and project folder, then create a new schedule.");
+          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode ||
+          scope(browserRevision(previous.route.accessRevision)) !== scope(accessRevision))) {
+        throw new Error("Assistant access changed. Check the browser profile and folders, then create a new schedule.");
       }
     }
     return { owner, target, role, route: { ...(role && { roleId: role.id }), assistantId, primaryId, delivery, condition, accessRevision, targetMode, provider: owner.provider } };
@@ -464,19 +486,14 @@ export class Scheduler {
     let recipient: Thread;
     let prompt = s.prompt;
     let binding;
+    const defer = () => this.store.saveSchedule({ ...s, nextRunAt: nextRun({ kind: "idle" }, now) });
     try {
       // Startup checks due schedules before interrupted turns resume. A pending
       // recovery is transient. Revalidate the complete binding on the next check.
-      if (s.creatorId && this.host.recovering(s.creatorId)) {
-        this.store.saveSchedule({ ...s, nextRunAt: nextRun({ kind: "idle" }, now) });
-        return;
-      }
+      if (s.creatorId && this.host.recovering(s.creatorId)) return defer();
       binding = s.route && this.assistantRoute(s, s);
       const target = binding ? binding.target : this.idleTarget(s);
-      if (!this.ready(binding?.owner, target, s)) {
-        this.store.saveSchedule({ ...s, nextRunAt: nextRun({ kind: "idle" }, now) });
-        return;
-      }
+      if (!this.ready(binding?.owner, target, s)) return defer();
       if (binding && binding.route.delivery !== "thread") {
         recipient = binding.owner;
         const context = target ? `thread ${target.id}` : `project ${s.projectId}`;

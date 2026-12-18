@@ -421,3 +421,29 @@ it.each(["missing", "replaced", "during setup"])("keeps worker dispatch bound to
   expect(t.backend.listThreads().every(item => item.id === t.primary.id || item.id === t.owner)).toBe(true);
   t.backend.shutdown();
 });
+
+it.each(["creating", "allocated"])("pins a watched worktree across restart (%s)", async stage => {
+  const t = await followUpFixture();
+  const { backend, projectId, primary } = t;
+  const watched = await backend.createThread({ projectId, prompt: "first", workspace: "worktree", permissionMode: "default" });
+  const ready = () => waitFor(() => backend.getThread(watched.id)?.status === "idle", "watched worktree");
+  if (stage === "allocated") await ready();
+  else expect(backend.getThread(watched.id)?.worktreePath).toBeNull();
+  const input = { name: "Watch", projectId, threadId: watched.id, prompt: "Deliver once", primaryId: primary.id,
+    when: { kind: "idle" }, workspace: "local", condition: "ready", delivery: "thread" };
+  const saved = await t.call("create_schedule", { requestId: "worktree", input });
+  await ready();
+  const cwd = backend.getThread(watched.id)!.worktreePath!;
+  expect(cwd).toBeTruthy();
+  const current = t.store.getSchedule(saved.id)!;
+  const edited = await t.call("update_schedule", { ...revision(current), input });
+  backend.shutdown();
+  renameSync(cwd, cwd + "-moved");
+  mkdirSync(cwd);
+  const restarted = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => edited.nextRunAt } });
+  expect(restarted.store.getSchedule(saved.id)).toMatchObject({ paused: true, lastThreadId: null, nextRunAt: null });
+  expect(restarted.backend.getQueue(watched.id).items).toEqual([]);
+  expect(JSON.stringify(restarted.backend.getEvents(watched.id))).not.toContain("Deliver once");
+  expect(() => restarted.backend.setSchedulePaused(saved.id, false)).toThrow(/changed/);
+  restarted.backend.shutdown();
+});
