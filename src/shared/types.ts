@@ -1787,6 +1787,8 @@ export interface RemoteAccessState {
   devices: RemoteDevice[];
   /** The voice shortcut's token, when one has been made (see NimisApi.createVoiceToken). */
   voice: { createdAt: number; lastUsedAt: number | null } | null;
+  /** Even G2 glasses' token, when one has been made (see NimisApi.createGlassesToken). */
+  glasses: { createdAt: number; lastUsedAt: number | null } | null;
   /** The id of the paired device that asked, when a paired device asked (never in events, which every device gets). */
   thisDevice?: string;
 }
@@ -2187,6 +2189,13 @@ export interface NimisApi {
   createVoiceToken(): Promise<{ token: string; state: RemoteAccessState }>;
   /** Turns the voice shortcut's token off. */
   revokeVoiceToken(): Promise<RemoteAccessState>;
+  /**
+   * Makes the token Even G2 glasses' Custom agent asks the assistant with, over remote access (the
+   * chat completions endpoint under /even), replacing any earlier one. It's returned this once.
+   */
+  createGlassesToken(): Promise<{ token: string; state: RemoteAccessState }>;
+  /** Turns the glasses' token off. */
+  revokeGlassesToken(): Promise<RemoteAccessState>;
 
   /** The main process's and the machine's numbers since the last call, for the performance monitor. */
   perfStats(): Promise<MainPerfStats>;

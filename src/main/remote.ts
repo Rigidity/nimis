@@ -7,6 +7,9 @@ import { localEvent } from "@shared/privacy";
 // - Nothing but the pairing page answers without a paired device's cookie, not even the page's files.
 // - The voice shortcut (Siri's, on a phone) sends dictation to the assistant at POST /voice with a
 //   token of its own (Authorization: Bearer), made in Settings, that can do nothing else.
+// - Even Realities G2 glasses ("Hey Even", Even AI's Custom agent) ask the same assistant through an
+//   OpenAI-style chat completions endpoint under /even, with another token of their own that also can
+//   do nothing else.
 // - A device pairs with a one-time code shown on the Mac (single use, short-lived, burned after a few
 //   wrong tries) and gets a random token, of which only a hash is stored. Revoking a device, or turning
 //   remote access off, cuts it off at once, open event streams included.
@@ -20,6 +23,7 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { extname, resolve, sep } from "node:path";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
+import { clip } from "./assistant";
 import { serveDesktop } from "./desktopLan";
 import { BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
 
@@ -31,6 +35,19 @@ const VOICE_KEY = "remoteVoice";
 /** Dictation is a few sentences; a voice request is refused past this. */
 const MAX_VOICE_BODY = 16 * 1024;
 const REFUSED_VOICE_TOKEN = "Nimis didn't accept this shortcut's token. Make a new one in Nimis: Settings, Voice, Voice shortcut.";
+const GLASSES_KEY = "remoteGlasses";
+/** Even sends only the current question, but other OpenAI-style clients may send some history. */
+const MAX_GLASSES_BODY = 64 * 1024;
+const REFUSED_GLASSES_TOKEN = "Nimis didn't accept this token. Make a new one in Nimis: Settings, Voice, Even G2 glasses.";
+/**
+ * The glasses' Custom agent posts to exactly the URL it's given, which may be the base or the full
+ * chat completions address, and OpenAI-style clients check `<base>/models`. Nothing else is served.
+ */
+const GLASSES_PATH = /^\/even(?:\/v1)?(?:\/(models|chat\/completions))?\/?$/;
+/** The glasses stop rendering a reply somewhere past 400 characters. */
+export const GLASSES_REPLY_CHARS = 400;
+/** Added to what was asked, so the assistant answers in a form the glasses' small display shows whole. */
+export const GLASSES_HINT = "(Asked through my Even G2 glasses: reply in plain text, under 300 characters.)";
 /** How long a pairing code works, and how many wrong codes use it up. */
 export const PAIRING_MS = 10 * 60_000;
 export const PAIRING_TRIES = 5;
@@ -188,6 +205,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   revokeRemoteDevice: true,
   createVoiceToken: true,
   revokeVoiceToken: true,
+  createGlassesToken: true,
+  revokeGlassesToken: true,
   listDiskWorktrees: true,
   measureWorktree: true,
   getStorage: true,
@@ -212,7 +231,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
 };
 
 /** The calls that answer with remote access's state. */
-const REMOTE_ACCESS_CALLS = new Set<string>(["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken"] satisfies ApiCall[]);
+const REMOTE_ACCESS_CALLS = new Set<string>(["getRemoteAccess", "updateRemoteAccess", "startRemotePairing", "revokeRemoteDevice", "revokeVoiceToken", "revokeGlassesToken"] satisfies ApiCall[]);
 
 export function remoteCallAllowed(name: string): boolean {
   return Object.hasOwn(REMOTE_CALLS, name) && REMOTE_CALLS[name as ApiCall] !== false;
@@ -231,8 +250,9 @@ interface StoredDevice extends RemoteDevice {
   tokenHash: string;
 }
 
+/** A voice shortcut's or the glasses' token. */
 interface StoredVoice {
-  /** SHA-256 of the token, hex. The token itself is only in the user's shortcut. */
+  /** SHA-256 of the token, hex. The token itself is only in the user's shortcut or glasses app. */
   tokenHash: string;
   createdAt: number;
   lastUsedAt: number | null;
@@ -257,6 +277,7 @@ export interface RemoteAccessOptions {
   /**
    * Gives the assistant what was said to the voice shortcut and answers with what to say back (see
    * Backend.askAssistant). `signal` aborts when the shortcut stops waiting. Without it, the shortcut is refused.
+   * The glasses ask through it too.
    */
   voice?: (text: string, signal: AbortSignal) => Promise<string>;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
@@ -380,7 +401,8 @@ export class RemoteAccess {
 
   state(): RemoteAccessState {
     const { enabled, bind, port } = this.config();
-    const voice = this.voiceToken();
+    const voice = this.token(VOICE_KEY);
+    const glasses = this.token(GLASSES_KEY);
     const pairing = this.pairing && this.pairing.expiresAt > this.now() ? { code: formatCode(this.pairing.code), expiresAt: this.pairing.expiresAt } : null;
     return {
       enabled,
@@ -391,24 +413,62 @@ export class RemoteAccess {
       pairing,
       devices: this.devices().map(({ tokenHash: _hash, ...device }) => device),
       voice: voice && { createdAt: voice.createdAt, lastUsedAt: voice.lastUsedAt },
+      glasses: glasses && { createdAt: glasses.createdAt, lastUsedAt: glasses.lastUsedAt },
     };
   }
 
   /** Makes the voice shortcut's token, replacing any earlier one. The token is only in this answer. */
   createVoiceToken(): { token: string; state: RemoteAccessState } {
-    const token = randomBytes(32).toString("base64url");
-    this.options.store.setSetting(VOICE_KEY, { tokenHash: sha256(token), createdAt: this.now(), lastUsedAt: null } satisfies StoredVoice);
-    return { token, state: this.changed() };
+    return this.createToken(VOICE_KEY);
   }
 
   revokeVoiceToken(): RemoteAccessState {
-    if (!this.voiceToken()) return this.state();
-    this.options.store.setSetting(VOICE_KEY, null);
+    return this.revokeToken(VOICE_KEY);
+  }
+
+  /** Makes the glasses' token, replacing any earlier one. The token is only in this answer. */
+  createGlassesToken(): { token: string; state: RemoteAccessState } {
+    return this.createToken(GLASSES_KEY);
+  }
+
+  revokeGlassesToken(): RemoteAccessState {
+    return this.revokeToken(GLASSES_KEY);
+  }
+
+  private createToken(key: string): { token: string; state: RemoteAccessState } {
+    const token = randomBytes(32).toString("base64url");
+    this.options.store.setSetting(key, { tokenHash: sha256(token), createdAt: this.now(), lastUsedAt: null } satisfies StoredVoice);
+    return { token, state: this.changed() };
+  }
+
+  private revokeToken(key: string): RemoteAccessState {
+    if (!this.token(key)) return this.state();
+    this.options.store.setSetting(key, null);
     return this.changed();
   }
 
-  private voiceToken(): StoredVoice | null {
-    return this.options.store.getValue<StoredVoice>(VOICE_KEY);
+  private token(key: string): StoredVoice | null {
+    return this.options.store.getValue<StoredVoice>(key);
+  }
+
+  /** The stored token `req`'s bearer token matches, if any. */
+  private bearer(req: IncomingMessage, key: string): StoredVoice | null {
+    const stored = this.token(key);
+    const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    return stored && bearer && sameText(sha256(bearer), stored.tokenHash) ? stored : null;
+  }
+
+  /** `stored`, if it's still the token: it may have been turned off or replaced while a body came in. */
+  private stillValid(key: string, stored: StoredVoice): StoredVoice | null {
+    const current = this.token(key);
+    return current && current.tokenHash === stored.tokenHash ? current : null;
+  }
+
+  private used(key: string, current: StoredVoice): void {
+    const now = this.now();
+    if (now - (current.lastUsedAt ?? 0) < SEEN_EVERY_MS) return;
+    this.options.store.setSetting(key, { ...current, lastUsedAt: now } satisfies StoredVoice);
+    this.changed();
   }
 
   async update(patch: RemoteAccessPatch): Promise<RemoteAccessState> {
@@ -619,6 +679,8 @@ export class RemoteAccess {
     if (path.startsWith("/peer/v1/") && this.options.peer) return serveDesktop(req,res,this.options.peer);
     if (path === "/pair") return this.pairPage(req, res);
     if (path === "/voice") return this.voice(req, res);
+    const glasses = GLASSES_PATH.exec(path);
+    if (glasses) return this.glasses(req, res, glasses[1] === "models");
 
     const device = this.authenticate(req);
     if (!device) {
@@ -730,9 +792,8 @@ export class RemoteAccess {
 
   private async handleVoice(req: IncomingMessage, res: ServerResponse, say: (status: number, text: string) => void): Promise<void> {
     if (req.method !== "POST") return say(405, "Send what was said with POST.");
-    const stored = this.voiceToken();
-    const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
-    if (!stored || !bearer || !sameText(sha256(bearer), stored.tokenHash)) return say(401, REFUSED_VOICE_TOKEN);
+    const stored = this.bearer(req, VOICE_KEY);
+    if (!stored) return say(401, REFUSED_VOICE_TOKEN);
     if (!this.options.voice) return say(503, "This Nimis can't take voice messages.");
     // This shortcut serves only the ordinary default. Never silently retarget a
     // request from a client that supplies a destination we cannot honor.
@@ -752,18 +813,70 @@ export class RemoteAccess {
       res.shouldKeepAlive = false;
       return say(err instanceof BodyTooLarge ? 413 : 400, err instanceof BodyTooLarge ? "That was too long to send." : "Nimis couldn't read what the shortcut sent.");
     }
-    // The token may have been turned off or replaced while the body came in.
-    const current = this.voiceToken();
-    if (!current || current.tokenHash !== stored.tokenHash) return say(401, REFUSED_VOICE_TOKEN);
+    const current = this.stillValid(VOICE_KEY, stored);
+    if (!current) return say(401, REFUSED_VOICE_TOKEN);
     if (!text.trim()) return say(400, "Nothing was said.");
-    const now = this.now();
-    if (now - (current.lastUsedAt ?? 0) >= SEEN_EVERY_MS) {
-      this.options.store.setSetting(VOICE_KEY, { ...current, lastUsedAt: now } satisfies StoredVoice);
-      this.changed();
-    }
+    this.used(VOICE_KEY, current);
     const gone = new AbortController();
     res.once("close", () => gone.abort());
     say(200, await this.options.voice(text, gone.signal));
+  }
+
+  /**
+   * Even G2 glasses' Custom agent: an OpenAI-style chat completions endpoint with the glasses' token as
+   * a bearer token. The last user message goes to the assistant (as the voice shortcut's does); the
+   * model, any system message and earlier history are ignored. The reply comes back as
+   * `choices[0].message.content`, cut short enough for the glasses to show, or as one server-sent
+   * event when the client asks to stream.
+   */
+  private async glasses(req: IncomingMessage, res: ServerResponse, models: boolean): Promise<void> {
+    const fail = (status: number, message: string) => {
+      if (res.destroyed || res.writableEnded) return;
+      sendJson(res, status, { error: { message, type: status >= 500 ? "server_error" : "invalid_request_error" } });
+    };
+    try {
+      await this.handleGlasses(req, res, models, fail);
+    } catch {
+      // Shown on the glasses. Backend errors can include local paths.
+      if (res.headersSent) return void res.destroy();
+      fail(500, "Nimis couldn't answer.");
+    }
+  }
+
+  private async handleGlasses(req: IncomingMessage, res: ServerResponse, models: boolean, fail: (status: number, message: string) => void): Promise<void> {
+    const stored = this.bearer(req, GLASSES_KEY);
+    if (!stored) return fail(401, REFUSED_GLASSES_TOKEN);
+    if (models) {
+      if (req.method !== "GET") return fail(405, "Use GET.");
+      return sendJson(res, 200, { object: "list", data: [{ id: "nimis", object: "model", created: 0, owned_by: "nimis" }] });
+    }
+    if (req.method !== "POST") return fail(405, "Send the question with POST.");
+    if (!this.options.voice) return fail(503, "This Nimis can't take questions from glasses.");
+    let request: unknown;
+    try {
+      request = JSON.parse(await readBody(req, MAX_GLASSES_BODY));
+    } catch (err) {
+      res.shouldKeepAlive = false;
+      return fail(err instanceof BodyTooLarge ? 413 : 400, err instanceof BodyTooLarge ? "That was too long to send." : "Send a JSON chat completions request.");
+    }
+    const question = lastUserText(request);
+    const current = this.stillValid(GLASSES_KEY, stored);
+    if (!current) return fail(401, REFUSED_GLASSES_TOKEN);
+    if (!question) return fail(400, "Nothing was asked.");
+    this.used(GLASSES_KEY, current);
+    const gone = new AbortController();
+    res.once("close", () => gone.abort());
+    const answer = clip((await this.options.voice(`${question}\n\n${GLASSES_HINT}`, gone.signal)).trim(), GLASSES_REPLY_CHARS);
+    if (res.destroyed || res.writableEnded) return;
+    const id = `chatcmpl-${randomUUID()}`;
+    const created = Math.floor(this.now() / 1000);
+    if ((request as { stream?: unknown }).stream === true) {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" });
+      const chunk = (delta: object, finish: string | null) =>
+        `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: "nimis", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      return void res.end(chunk({ role: "assistant", content: answer }, null) + chunk({}, "stop") + "data: [DONE]\n\n");
+    }
+    sendJson(res, 200, { id, object: "chat.completion", created, model: "nimis", choices: [{ index: 0, message: { role: "assistant", content: answer }, finish_reason: "stop" }] });
   }
 
   private async pairPage(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -809,6 +922,24 @@ export class RemoteAccess {
     res.writeHead(303, { location: "/", "set-cookie": cookie.join("; "), "cache-control": "no-store" });
     res.end();
   }
+}
+
+/**
+ * The text of the last user message in a chat completions request: a string, or the text parts of a
+ * list of parts. "" when there's none.
+ */
+export function lastUserText(request: unknown): string {
+  const messages = request && typeof request === "object" && "messages" in request ? request.messages : null;
+  if (!Array.isArray(messages)) return "";
+  const last = messages.findLast((m: unknown) => !!m && typeof m === "object" && (m as { role?: unknown }).role === "user") as { content?: unknown } | undefined;
+  const content = last?.content;
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part: unknown) => (part && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : ""))
+    .filter(Boolean)
+    .join("\n")
+    .trim();
 }
 
 /** The pairing page: a plain form, no script. `error` is one of the fixed messages above, never user input. */
