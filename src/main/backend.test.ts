@@ -5576,6 +5576,14 @@ describe("link status and auto-settle", () => {
     await waitFor(() => t.notes().length === 1, "posting re-review");
     expect(t.notes()[0]).toMatch(/^From Nimis: Re-review to post .*acme\/app#5: base -> next.*Post new findings on the PR.*Never approve, merge, push/s);
     await waitFor(() => t.statusOf(t.id) === "idle", "re-review");
+    // Turned off again, the next re-review only reports.
+    await t.backend.updateSettings({ postReReviews: false });
+    t.push(5, "last");
+    await t.refresh();
+    await waitFor(() => t.notes().length === 2, "read-only re-review");
+    expect(t.notes()[1]).toMatch(/^From Nimis: Read-only re-review .*acme\/app#5: next -> last/s);
+    expect(t.notes()[1]).not.toContain("Post new findings");
+    await waitFor(() => t.statusOf(t.id) === "idle", "second re-review");
     t.backend.shutdown();
   });
 

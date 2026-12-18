@@ -30,11 +30,10 @@ export function parseNotice(text: string): Notice | null {
     if (note !== handoffInNote(watching) && note !== handoffInNote(watching, true)) return null;
     return { heading: "New session", rows: ["Normal mode"] };
   }
-  if (body.startsWith("Read-only re-review") || body.startsWith("Re-review to post")) {
+  const posting = body.startsWith("Re-review to post");
+  if (posting || body.startsWith("Read-only re-review")) {
     const pushes = body.split("\n\n")[0].split("\n").slice(1);
-    const posting = body.startsWith("Re-review to post");
-    if (!pushes.length || (posting ? note !== reviewPushMessage(pushes, true)
-      : note !== reviewPushMessage(pushes) && !historicalReviewPushMessages(pushes).includes(note))) return null;
+    if (!pushes.length || (note !== reviewPushMessage(pushes, posting) && (posting || !historicalReviewPushMessages(pushes).includes(note)))) return null;
     const rows: string[] = [];
     for (const push of pushes) {
       const match = /^- ([\w.-]+\/[\w.-]+)#(\d+): ([\da-f]+) -> ([\da-f]+)$/.exec(push);

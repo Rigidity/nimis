@@ -5389,9 +5389,10 @@ export class Backend {
           (toolName === RELAUNCH_TOOL && !safetyCheck) ||
           (!agentId && !safetyCheck && !userOnly && !reason && !signal.aborted && this.confirmsSharedChange(threadId, toolName, input)) ||
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan") ||
-          // The user chose not to be asked before Nimis's own tools in these modes. Their own rules still ask.
-          (toolName.startsWith(`mcp__${NIMIS_SERVER}__`) && !safetyCheck && !userOnly && !this.getSettings().askNimisTools
-            && ["default", "acceptEdits"].includes(this.store.getThread(threadId)?.permissionMode ?? "plan"))
+          // The user chose not to be asked before Nimis's own tools in these modes, sub-agents' calls included.
+          // Their own rules still ask, and so do schedule changes, which commit future usage.
+          (toolName.startsWith(`mcp__${NIMIS_SERVER}__`) && !safetyCheck && !userOnly && !signal.aborted && !isScheduleMutation(toolName)
+            && !this.getSettings().askNimisTools && ["default", "acceptEdits"].includes(this.store.getThread(threadId)?.permissionMode ?? "plan"))
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
         linked: this.integrations.server(threadId, () => this.runners.get(threadId) === created),

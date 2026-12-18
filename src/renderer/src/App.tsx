@@ -3436,11 +3436,11 @@ function SettingsView({
               <SettingRow
                 id="ask-nimis-tools"
                 title="Ask before Nimis tool calls"
-                description="In Default and Accept Edits, every thread asks before using Nimis’s own tools, such as messaging threads or changing schedules."
+                description="In Default and Accept Edits, every thread asks before using Nimis’s own tools, such as messaging or starting threads."
                 details={
                   <p>
-                    Off, those calls run without a prompt in every thread. Your own <code>permissions.ask</code> rules and hooks still ask, as do changes only you can
-                    authorize. Plan mode is unaffected.
+                    Off, those calls run without a prompt in every thread, sub-agents included. Your own <code>permissions.ask</code> rules and hooks still ask, as do
+                    schedule changes and changes only you can authorize. Plan mode is unaffected.
                   </p>
                 }
                 compact
@@ -3613,7 +3613,7 @@ function SettingsView({
               id="post-re-reviews"
               title="Let re-reviews post on the PR"
               description="Automatic re-reviews post their findings as PR comments or a review, as well as reporting in the thread."
-              details="They can comment or request changes with your gh login, never approve, merge or push. Off, they only report in the thread."
+              details="They post with your gh login and are told to only comment or request changes, never approve, merge or push. Off, they only report in the thread."
               compact
             >
               <Checkbox id="post-re-reviews" checked={draft.postReReviews} onCheckedChange={(v) => set("postReReviews", v === true)} />
