@@ -183,19 +183,21 @@ it("keeps schedules when the user asks to settle their owner or destination", as
   const target = await t.thread();
   const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId: target } });
   const own = t.backend.createSchedule({ ...t.input, name: "mine", threadId: target });
+  const paused = t.backend.setSchedulePaused(t.backend.createSchedule({ ...t.input, name: "later", threadId: target }).id, true);
   await expect(t.call("settle_thread", { threadId: target })).rejects.toThrow(/Pending work/);
   t.backend.sendUserMessage(t.owner, "slow");
   const settled = await t.tools.call("settle_thread", { threadId: target, userRequested: true });
   expect(settled.content[0].text.split("\n")).toEqual(["Settled.", "Left as is:",
     `- Schedule "morning" (${s.id}) is kept. Its runs are skipped while this thread is settled.`,
-    `- Schedule "mine" (${own.id}) is kept. It reopens this thread when it next runs.`]);
+    `- Schedule "mine" (${own.id}) is kept. It reopens this thread when it next runs.`,
+    `- Schedule "later" (${paused.id}) is kept. It's paused.`]);
   await t.backend.interruptThread(t.owner);
   await waitFor(() => t.backend.getThread(t.owner)?.status === "idle", "the stopped turn");
   const other = await t.thread();
   t.backend.sendUserMessage(other, "slow");
   const owner = await nimisMcp(t.backend, other).call("settle_thread", { threadId: t.owner, userRequested: true });
   expect(owner.content[0].text).toBe(`Settled.\nLeft as is:\n- Schedule "morning" (${s.id}) is kept. Its runs are skipped while its owner is settled.`);
-  expect(t.backend.listSchedules().map(item => item.id).sort()).toEqual([s.id, own.id].sort());
+  expect(t.backend.listSchedules().map(item => item.id).sort()).toEqual([s.id, own.id, paused.id].sort());
 });
 
 it("reserves provider approvals for every schedule mutation to the user and revalidates replacement arguments", async () => {

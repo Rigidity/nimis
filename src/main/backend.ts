@@ -6582,11 +6582,7 @@ export class Backend {
   async settleAtUserRequest(threadId: string, fromThread: string): Promise<{ cleared: string[]; left: string[] }> {
     const thread = this.mustThread(threadId);
     const id = thread.id;
-    const direct = this.pending.get(fromThread)?.some(({ uuid }) => {
-      const message = this.store.userMessage(fromThread, uuid);
-      return message?.fromUser || message?.directEdit;
-    });
-    if (!direct) throw new Error("userRequested needs the user's own message in your current turn. Otherwise leave this thread for the user to settle in Nimis.");
+    if (!this.userMessagesInTurn(fromThread).length) throw new Error("userRequested needs the user's own message in your current turn. Otherwise leave this thread for the user to settle in Nimis.");
     if (thread.settledAt !== null || thread.assistant || isSettingUp(thread.status) || this.deleting.has(id)) {
       await this.settleThread(id, fromThread);
       return { cleared: [], left: [] };
@@ -6594,14 +6590,12 @@ export class Backend {
     if (isBusy(thread.status) || this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id)) {
       throw new Error("It's working. If the user wants it stopped, interrupt it (interrupt_thread or stop_task) first.");
     }
-    const involves = (s: Schedule) => s.threadId === id || s.creatorId === id || s.route?.primaryId === id;
-    const schedules = this.listSchedules().filter(involves);
+    const schedules = this.listSchedules().filter(s => s.threadId === id || s.creatorId === id);
     if (schedules.some(s => s.launching)) throw new Error("A schedule is starting work for it. Try again once that run has started.");
 
     const cleared: string[] = [];
     const left: string[] = [];
     const count = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
-    if (this.resumes.has(id)) cleared.push("Its pending resume after restart was cancelled.");
     // What suspendWatches drops: held and batched updates, and update rows in its queued watch notes.
     let dropped = this.heldNews.filter(row => row.watcher === id).length
       + [...(this.watchNews.get(id)?.threads.values() ?? [])].reduce((n, items) => n + items.length, 0);
@@ -6617,7 +6611,9 @@ export class Backend {
       else if (route.parent === id) cleared.push(`${this.store.getThread(worker)?.title || worker}'s follow-up on PR ${route.ref} for it was cancelled.`);
     }
     for (const link of thread.links) {
-      if (OPEN_STATES.has(link.state)) left.push(`${link.kind === "github-pr" ? "PR" : link.kind === "jira" ? "Ticket" : "Issue"} ${link.ref} is still open.`);
+      if (DONE_STATES.has(link.state)) continue;
+      const kind = link.kind === "github-pr" ? "PR" : link.kind === "jira" ? "Ticket" : "Issue";
+      left.push(OPEN_STATES.has(link.state) ? `${kind} ${link.ref} is still open.` : `${kind} ${link.ref} (${link.state ?? "state unknown"}) is left as is.`);
     }
     for (const { threadId: child } of this.store.watching(id, true)) {
       const t = this.store.getThread(child);
@@ -6626,7 +6622,8 @@ export class Backend {
     for (const s of schedules) {
       if (s.nextRunAt === null && !s.paused) continue;
       // Readiness checks pause these when their target or owner is settled; timed runs are skipped or, undelegated, reopen it.
-      const effect = s.route || s.when.kind === "idle" ? "It pauses at its next check until resumed."
+      const effect = s.paused ? "It's paused."
+        : s.route || s.when.kind === "idle" ? "It pauses at its next check until resumed."
         : s.creatorId === id ? "Its runs are skipped while its owner is settled."
         : s.creatorId ? "Its runs are skipped while this thread is settled."
         : "It reopens this thread when it next runs.";
@@ -6635,7 +6632,7 @@ export class Backend {
     const settling = this.settleThread(id, fromThread, true);
     // Settling pauses what's left of its queue before its first await.
     const queued = this.store.listQueue(id).length;
-    if (queued) left.unshift(`${count(queued, "queued message")} kept, paused. They're sent only if it's unsettled.`);
+    if (queued) left.unshift(`${count(queued, "queued message")} kept, paused. Resuming its queue sends them and unsettles it.`);
     await settling;
     return { cleared, left };
   }

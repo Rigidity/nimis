@@ -936,12 +936,27 @@ describe("delegated PR follow-up", () => {
     expect(t.thread(t.parent)?.settledAt).not.toBeNull();
     expect(t.store.getValue<unknown[]>("snoozedNews") ?? []).toEqual([]);
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
 
-    // The worker's own open PRs are reported, never closed.
-    const worker = await asked(t.worker, true);
-    expect(worker.error, worker.text).toBe(false);
-    expect(worker.text).toContain("- PR acme/app#1 is still open.");
-    expect(worker.text).toContain("- PR acme/app#2 is still open.");
+  it("settles a PR follow-up worker when the user asks, cancelling its follow-up and leaving its PRs open", async () => {
+    const t = await assigned();
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    const caller = await t.start();
+    t.backend.sendUserMessage(caller, "slow");
+    await waitFor(() => t.statusOf(caller) === "running", "the user's turn");
+    expect((await t.call("settle_thread", { threadId: t.worker }, caller)).text).toMatch(/Pending work/);
+    const report = await t.call("settle_thread", { threadId: t.worker, userRequested: true }, caller);
+    expect(report.error, report.text).toBe(false);
+    expect(report.text.split("\n")).toEqual([
+      "Settled.",
+      "Cleared:",
+      `- Its follow-up on PR ${ref} was cancelled.`,
+      "Left as is:",
+      "- PR acme/app#1 is still open.",
+      "- PR acme/app#2 is still open.",
+    ]);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     expect(t.thread(t.worker)?.links.map(l => l.state)).toEqual(["open", "open"]);
     t.backend.shutdown();
   });

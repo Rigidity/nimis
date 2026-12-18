@@ -525,7 +525,7 @@ describe("steering threads", () => {
     expect(report.split("\n")).toEqual([
       "Settled.",
       "Left as is:",
-      `- ${queued} queued message${queued === 1 ? "" : "s"} kept, paused. They're sent only if it's unsettled.`,
+      `- ${queued} queued message${queued === 1 ? "" : "s"} kept, paused. Resuming its queue sends them and unsettles it.`,
       "- PR acme/app#22 is still open.",
       "- Issue acme/app#21 is still open.",
     ]);
