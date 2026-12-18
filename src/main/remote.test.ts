@@ -844,6 +844,21 @@ describe("RemoteAccess", () => {
       }
     });
 
+    it("keeps token storage failures out of speech and stops before dispatch", async () => {
+      const heard = vi.fn(async () => "ok");
+      const env = await setup({ voice: heard });
+      await env.enable();
+      const { token } = env.remote.createVoiceToken();
+      vi.spyOn(env.store, "setSetting").mockImplementationOnce(() => {
+        throw new Error("Cannot write /synthetic/nimis.db");
+      });
+      const res = await voice(env, token, "hi", "text/plain");
+      expect(res.status).toBe(500);
+      expect(res.headers.get("content-type")).toMatch(/^text\/plain/);
+      expect(await res.text()).toBe("Nimis couldn't answer your voice message.");
+      expect(heard).not.toHaveBeenCalled();
+    });
+
     it("explains invalid shortcut input without sending it", async () => {
       const heard = vi.fn(async () => "ok");
       const env = await setup({ voice: heard });
