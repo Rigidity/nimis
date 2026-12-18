@@ -770,6 +770,9 @@ describe("delegated PR follow-up", () => {
 
   it("rejects stale delegation after the worker receives a hold", async () => {
     const t = await assigned();
+    // At the test pace the lead's "slow" turn lasts about 160ms, which a busy machine can spend before
+    // the worker is idle; at full pace (about 8 seconds) it is still running for the stale check.
+    t.runners[t.runnerThreads.findIndex(r => r.id === t.parent)]["timeScale"] = 1;
     t.backend.sendMessage(t.parent, "slow");
     await t.backend.sendUserMessage(t.worker, "pause conflict resolution");
     await waitFor(() => t.idle(t.worker), "worker idle");

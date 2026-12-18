@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PrStatus, ThreadLink } from "@shared/types";
-import { doneVerb, githubState, listTail, jiraSites, linkedUrl, linkGroups, linksLine, linkTooltip, prStatus, prStatusLines, reReviewRules, rowLinks, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
+import { doneVerb, githubState, groupCount, groupLabel, isDone, listTail, jiraSites, linkedUrl, linkGroups, linksLine, linkTooltip, prStatus, prStatusLines, reReviewRules, rowLinks, shortRef, textWithItems, threadLinkFor, urlItem, writtenText } from "./linkView";
 
 const link = (fields: Partial<ThreadLink>): ThreadLink => ({
   id: "l",
@@ -104,13 +104,32 @@ describe("linkGroups and linksLine", () => {
     const pr = link({ id: "p" });
     const ticket = link({ id: "j", kind: "jira", ref: "CLD-1" });
     expect(linkGroups([issue, ticket, pr, issue2])).toEqual([
-      { kind: "github-pr", lead: pr, count: 1 },
-      { kind: "github-issue", lead: issue, count: 2 },
-      { kind: "jira", lead: ticket, count: 1 },
+      { kind: "github-pr", lead: pr, count: 1, done: 0, links: [pr] },
+      { kind: "github-issue", lead: issue, count: 2, done: 0, links: [issue, issue2] },
+      { kind: "jira", lead: ticket, count: 1, done: 0, links: [ticket] },
     ]);
     expect(linkGroups([])).toEqual([]);
     expect(linksLine([issue, pr, link({ ref: "CLD-1", kind: "jira" })], "acme/app")).toBe("Linked: #3, #12, CLD-1");
     expect(linksLine([], "acme/app")).toBeNull();
+  });
+
+  it("counts done PRs and issues as a fraction only when some are still open", () => {
+    const merged = link({ id: "m", ref: "acme/app#1", state: "merged" });
+    const closed = link({ id: "c", ref: "acme/app#2", state: "closed" });
+    const open = link({ id: "o", ref: "acme/app#3", state: "open" });
+    const ticket = link({ id: "j", kind: "jira", ref: "CLD-1", state: "Done" });
+    expect(isDone(merged) && isDone(closed) && !isDone(open) && !isDone(ticket)).toBe(true);
+    const [mixed] = linkGroups([merged, open, closed]);
+    expect(mixed).toMatchObject({ lead: open, count: 3, done: 2 });
+    expect(groupCount(mixed)).toBe("2/3");
+    expect(groupLabel(mixed)).toBe("3 PRs, 2 merged or closed");
+    const [allDone] = linkGroups([merged, closed]);
+    expect(allDone).toMatchObject({ lead: merged, done: 2 });
+    expect(groupCount(allDone)).toBe("2");
+    expect(groupLabel(allDone)).toBe("2 PRs");
+    const issues = linkGroups([link({ id: "a", kind: "github-issue", state: "closed" }), link({ id: "b", kind: "github-issue", state: "open" })])[0];
+    expect(groupLabel(issues)).toBe("2 issues, 1 closed");
+    expect(groupCount({ count: 2, done: 0 })).toBe("2");
   });
 
   it("leaves what the thread only reviews off its sidebar row", () => {

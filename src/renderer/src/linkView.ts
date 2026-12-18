@@ -86,23 +86,52 @@ export function threadLinkFor(ref: string, links: ThreadLink[]): ThreadLink | un
 /** The most links a sidebar row shows as pills; with more, or when they don't fit, it counts them by kind (see linkGroups). */
 export const MAX_ROW_PILLS = 3;
 
-/** A thread's links of one kind, for a sidebar row: the first one (whose state its icon shows) and how many. */
+/**
+ * A thread's links of one kind, for a sidebar row: the one whose state its icon shows, how many, how
+ * many of those are done (merged or closed), and the links themselves, for the list it opens.
+ */
 export interface LinkGroup {
   kind: LinkKind;
   lead: ThreadLink;
   count: number;
+  done: number;
+  links: ThreadLink[];
 }
 
 /** Where each kind comes in a row's counts; a Record, so a new kind can't be left out. */
 const GROUP_RANK: Record<LinkKind, number> = { "github-pr": 0, "github-issue": 1, jira: 2 };
 
-/** A thread's links counted by kind, PRs first, so issues and tickets aren't counted as PRs. */
+/** Whether an issue or PR is finished with: merged or closed. Jira states are each site's own, so tickets never are. */
+export function isDone(link: Pick<ThreadLink, "kind" | "state">): boolean {
+  const state = githubState(link);
+  return state === "merged" || state === "closed";
+}
+
+/**
+ * A thread's links counted by kind, PRs first, so issues and tickets aren't counted as PRs. When only
+ * some of a kind are done, the lead is the first that isn't, so its icon shows what's still open.
+ */
 export function linkGroups(links: ThreadLink[]): LinkGroup[] {
   const kinds = (Object.keys(GROUP_RANK) as LinkKind[]).sort((a, b) => GROUP_RANK[a] - GROUP_RANK[b]);
   return kinds.flatMap((kind) => {
     const of = links.filter((l) => l.kind === kind);
-    return of.length ? [{ kind, lead: of[0], count: of.length }] : [];
+    if (!of.length) return [];
+    const done = of.filter(isDone).length;
+    return [{ kind, lead: of.find((l) => !isDone(l)) ?? of[0], count: of.length, done, links: of }];
   });
+}
+
+/** A group's count on a sidebar row: "1/2" when only some are done, else just how many. */
+export function groupCount(group: Pick<LinkGroup, "count" | "done">): string {
+  return group.done > 0 && group.done < group.count ? `${group.done}/${group.count}` : String(group.count);
+}
+
+/** A group's count in words: "2 PRs", or "2 PRs, 1 merged or closed" when only some are done. */
+export function groupLabel(group: Pick<LinkGroup, "kind" | "count" | "done">): string {
+  const noun = KIND_NOUN[group.kind];
+  const total = `${group.count} ${group.count === 1 ? noun : `${noun}s`}`;
+  if (!(group.done > 0 && group.done < group.count)) return total;
+  return `${total}, ${group.done} ${group.kind === "github-pr" ? "merged or closed" : "closed"}`;
 }
 
 /** A GitHub issue or PR, or Jira ticket, URL found in text. */
