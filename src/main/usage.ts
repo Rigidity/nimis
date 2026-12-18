@@ -1,4 +1,4 @@
-import type { AgentEvent } from "./runner";
+import type { PlanUsageReport } from "./runner";
 import { type PlanUsage, USAGE_READINGS_MS, type UsageWindow, usageWindowParts, windowHasReset } from "@shared/types";
 
 /** A window whose reset time moved by more than this has started a new period. */
@@ -34,7 +34,7 @@ export function withoutReadings(usage: PlanUsage): PlanUsage {
  * replacing what was known; otherwise each window it has replaces the one of the same id. Returns
  * null for a report with no windows. Each window keeps its recent readings (see withReadings).
  */
-export function applyPlanUsage(previous: PlanUsage | null, report: Omit<Extract<AgentEvent, { type: "plan-usage" }>, "type">, at: number): PlanUsage | null {
+export function applyPlanUsage(previous: PlanUsage | null, report: PlanUsageReport, at: number): PlanUsage | null {
   if (!report.windows.length) return null;
   if (report.codex) {
     const { readAt } = report.codex;
@@ -74,6 +74,44 @@ export function applyPlanUsage(previous: PlanUsage | null, report: Omit<Extract<
 }
 
 const previousWindow = (usage: PlanUsage | null, id: string) => usage?.windows.find((w) => w.id === id);
+
+/** The windows a Claude usage read between turns may add, besides those sessions already report. */
+const READ_WINDOWS = new Set(["five_hour", "seven_day"]);
+
+/** The oldest copy of usage Claude Code answers with when it can't reach the usage endpoint. */
+const CLAUDE_COPY_MAX_AGE_MS = 3_600_000;
+
+/** Whether two reports of a window give the same reset time, so are of the same period. */
+const sameReset = (a: UsageWindow, b: UsageWindow) => a.resetsAt !== null && b.resetsAt !== null && Math.abs(a.resetsAt - b.resetsAt) <= RESET_TOLERANCE_MS;
+
+/**
+ * A Claude usage read between turns (at `now`), made to agree with what sessions report:
+ * - It updates only the 5-hour and weekly windows and those sessions have reported. A session's
+ *   report replaces every window, so one it leaves out would come and go with each read and turn,
+ *   and a model's weekly limit among them would stop and restart work each time.
+ * - A window lower than known in the same period, or past its reset, is left out: usage doesn't
+ *   normally fall within a period, so it's an old copy (Claude Code answers from one, up to an hour
+ *   old, when it can't reach the usage endpoint) and must not lift a usage stop. Once the window's
+ *   last known reading is older than any such copy, a lower one is taken: usage really fell (a plan
+ *   upgrade, say).
+ *   A copy no lower than what's known can't be told from a fresh reading.
+ * - A window a session found reached stays so until it resets or really falls, as the read's whole
+ *   points can be just under the limit.
+ */
+export function claudeReadAgainst(previous: PlanUsage | null, report: PlanUsageReport, now: number): PlanUsageReport {
+  const windows = report.windows.flatMap((w) => {
+    const before = previousWindow(previous, w.id);
+    if (!before && !READ_WINDOWS.has(w.id)) return [];
+    if (windowHasReset(w, now)) return [];
+    // Each window by itself: another window taken on every read mustn't keep this one's drop out for good.
+    const takenAt = before?.readings?.at(-1)?.at ?? previous?.at ?? -Infinity;
+    const recent = takenAt > now - CLAUDE_COPY_MAX_AGE_MS;
+    if (recent && before && sameReset(before, w) && w.utilization < before.utilization) return [];
+    const reached = before?.status === "rejected" && sameReset(before, w) && w.utilization >= before.utilization;
+    return [reached ? { ...w, status: "rejected" } : w];
+  });
+  return { ...report, windows };
+}
 
 /**
  * What one turn cost at API list prices. Recent CLIs report it directly; otherwise it's the rise

@@ -27,6 +27,9 @@ export function needsCurrentTurn(name: string, input: unknown): boolean {
 /** The thread events a session produces, which the backend stores as they come. */
 export type AgentRecord = Extract<ThreadEvent, { kind: "session" | "reply" | "tool-results" | "compacted" | "task" | "turn-end" }>;
 
+/** A report of plan usage, as a session's plan-usage event carries it. */
+export type PlanUsageReport = Omit<Extract<AgentEvent, { type: "plan-usage" }>, "type">;
+
 /**
  * Something a session did. `record`s are stored in the thread's timeline (tool results' images still
  * carry their data, which the backend saves to files first); the rest only steer what the backend

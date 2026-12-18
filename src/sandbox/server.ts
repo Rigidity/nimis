@@ -32,6 +32,7 @@ import { createHandlers } from "../main/api";
 import { Backend, DEFAULT_SETTINGS } from "../main/backend";
 import { Store } from "../main/db";
 import { git } from "../main/git";
+import { readPlanUsage } from "../main/providers";
 import { eventData, openEventStream, sendJson, serveCall } from "../main/httpApi";
 import { RemoteAccess, type CallTable } from "../main/remote";
 import { FakeGitHub } from "./fakeGitHub";
@@ -126,7 +127,7 @@ const backend = new Backend(
   args.fake ? (thread, hooks) => new FakeRunner(thread, hooks, { plan: !args["api-key"], github, browseUrl: `${url}/browser-demo/` }) : undefined,
   args.fake ? new FakeTitler({ headlines: true }) : undefined,
   github,
-  { browser, localPrivateThreads, desktopLoopback: args["desktop-loopback"], imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : {}) },
+  { browser, localPrivateThreads, desktopLoopback: args["desktop-loopback"], imagesDir: join(dir, "images"), dataDir: dir, runDir: join(dir, "relaunch"), relauncher, desktopUpdates: relauncher, ...(args.fake ? { githubPollIntervalMs: 10_000, assistantUpdatesPollMs: 10_000, readTranscript: readFakeTranscript, findAgent: () => "fake agent", fetch: logNotification } : { usageReader: readPlanUsage }) },
 );
 
 // Keep sandbox worktrees inside the sandbox folder unless the user changed the setting.

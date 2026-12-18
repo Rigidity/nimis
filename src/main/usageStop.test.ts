@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { describeUsageStop, type PlanUsage, usageStopFor } from "@shared/types";
+import { describeUsageStop, type PlanUsage, USAGE_REFRESH_NOTES, usageStopFor } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { Backend } from "./backend";
 import { nimisMcp } from "./mcp";
 
 const STOPPED = /Nimis stopped Claude Code's threads: Claude Code's weekly limit is at \d+%, and Settings say to stop at \d+%/;
@@ -192,5 +193,215 @@ describe("stopping all work at a weekly usage threshold", () => {
     for (const bad of [0, 101, 50.5, "90"]) await expect(t.backend.updateSettings({ usageStopPercent: bad as number })).rejects.toThrow(/whole percentage/);
     expect((await t.backend.updateSettings({ usageStopPercent: 95 })).usageStopPercent).toBe(95);
     expect((await t.backend.updateSettings({ usageStopPercent: null })).usageStopPercent).toBeNull();
+  });
+});
+
+describe("reading usage between turns", () => {
+  beforeEach(resetFakeUsage);
+
+  type Answer = number | { utilization: number; resetsAt?: number; id?: string; status?: string }[] | Error | null | Promise<never>;
+  /** Every read's weekly window resets a day after the first read (the same period throughout). */
+  const RESETS = Date.now() + 86_400_000;
+
+  /**
+   * A backend whose usage reads answer with `answers` in turn: a weekly utilization, a list of
+   * windows, a throw for an Error, no plan usage for null. On a clock tests move.
+   */
+  async function reading(answers: Answer[], provider: "claude" | "codex" = "claude") {
+    let offset = 0;
+    const reads: string[] = [];
+    const t = await makeProject({
+      backend: {
+        now: () => Date.now() + offset,
+        usagePollMs: 0,
+        usageReader: async (p) => {
+          reads.push(p);
+          // Only the provider under test has answers; another one turned on has no plan usage.
+          if (p !== provider) return null;
+          const next = answers.shift();
+          if (next === undefined) throw new Error("no more answers");
+          if (next instanceof Error) throw next;
+          if (next === null) return null;
+          if (next instanceof Promise) return next;
+          const windows = typeof next === "number" ? [{ utilization: next }] : next;
+          return { windows: windows.map((w) => ({ id: w.id ?? "seven_day", utilization: w.utilization, resetsAt: w.resetsAt ?? RESETS, status: w.status ?? "allowed" })), complete: false, ...(p === "codex" && { codex: { readAt: Date.now() + offset } }) };
+        },
+      },
+    });
+    await t.backend.updateSettings({ providers: [provider] });
+    return { ...t, reads, later: (ms: number) => (offset += ms) };
+  }
+
+  it("stops work when usage read without a turn crosses the threshold, as an agent's get_usage asks", async () => {
+    const t = await reading([0.95]);
+    await t.backend.updateSettings({ usageStopPercent: 90 });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    // The turn's own report is fresh, so nothing is read yet.
+    await t.backend.freshUsage();
+    expect(t.reads).toEqual([]);
+    // Usage spent on another Mac: the next look after the data went stale reads it.
+    t.later(3 * 60_000);
+    const usage = JSON.parse(String((await nimisMcp(t.backend, thread.id).call("get_usage", {})).content[0].text));
+    expect(t.reads).toEqual(["claude"]);
+    expect(usage.plans["Claude Code"]).toMatchObject({ limits: expect.arrayContaining([expect.objectContaining({ limit: "Weekly", used: "95%" })]), ageMinutes: 0 });
+    expect(t.events).toContainEqual(expect.objectContaining({ type: "usage-updated", provider: "claude" }));
+    expect(() => t.backend.sendMessage(thread.id, "go on")).toThrow(STOPPED);
+  });
+
+  it("keeps the last good usage when a read fails", async () => {
+    const t = await reading([0.3, new Error("offline")]);
+    t.backend.getUsage();
+    await waitFor(() => t.backend.getUsage().claude?.windows[0].utilization === 0.3, "the first read");
+    const good = t.backend.getUsage().claude;
+    t.later(10 * 60_000);
+    await t.backend.freshUsage();
+    expect(t.reads).toHaveLength(2);
+    const { notRefreshed, ...kept } = t.backend.getUsage().claude!;
+    expect(kept).toEqual(good);
+    expect(notRefreshed).toBe("failed");
+  });
+
+  it("reads nothing for a provider that is turned off", async () => {
+    const t = await reading([0.3]);
+    await t.backend.updateSettings({ providers: ["codex"] });
+    await t.backend.freshUsage();
+    expect(t.reads).toEqual(["codex"]);
+  });
+
+  it("keeps a stop through an old, lower copy of usage, and lifts it once a read shows a new period", async () => {
+    const t = await reading([0.95, 0.4, [{ utilization: 0.1, resetsAt: RESETS + 7 * 86_400_000 }]]);
+    await t.backend.updateSettings({ usageStopPercent: 90 });
+    await t.backend.freshUsage();
+    const stoppedAt = t.backend.getUsage().claude!.at;
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "new", workspace: "local" })).rejects.toThrow(STOPPED);
+    // Usage doesn't fall within a period: a lower read is a stale copy, and doesn't make usage look fresh.
+    t.later(3 * 60_000);
+    await t.backend.freshUsage();
+    expect(t.reads).toHaveLength(2);
+    expect(t.backend.getUsage().claude).toMatchObject({ at: stoppedAt, windows: [{ utilization: 0.95 }], notRefreshed: "failed" });
+    await expect(t.backend.createThread({ projectId: t.project.id, prompt: "new", workspace: "local" })).rejects.toThrow(STOPPED);
+    t.later(3 * 60_000);
+    await t.backend.freshUsage();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "new", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+  });
+
+  it("adds no window sessions don't report besides the 5-hour and weekly ones, and keeps a reached limit", async () => {
+    const t = await reading([[{ utilization: 0.2 }, { id: "five_hour", utilization: 0.1 }, { id: "seven_day_sonnet", utilization: 1, status: "rejected" }]]);
+    await t.backend.updateSettings({ usageStopPercent: 95 });
+    await t.backend.freshUsage();
+    expect(t.backend.getUsage().claude!.windows.map((w) => w.id).sort()).toEqual(["five_hour", "seven_day"]);
+    // A session's report found the weekly limit reached.
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    const reported = t.backend.getUsage().claude!;
+    t.store.setSetting("planUsage", { ...reported, windows: [{ id: "seven_day", utilization: 1, resetsAt: RESETS, status: "rejected" }] });
+    const restarted = new Backend(t.store, () => {}, undefined, undefined, undefined, { usagePollMs: 0, githubPollIntervalMs: 0, sweepIntervalMs: 0, usageReader: async () => ({ windows: [{ id: "seven_day", utilization: 0.99, resetsAt: RESETS, status: "allowed" }], complete: false }), now: () => Date.now() + 3 * 60_000 });
+    const read = await restarted.freshUsage();
+    expect(read.claude!.windows).toEqual([expect.objectContaining({ id: "seven_day", status: "rejected" })]);
+    await restarted.shutdown();
+  });
+
+  it("adds a Codex history point for a read only when usage moved", async () => {
+    const t = await reading([0.3, 0.3, 0.4], "codex");
+    const points = () => t.backend.getCodexHistory(0).snapshots.length;
+    await t.backend.freshUsage();
+    expect(points()).toBe(1);
+    t.later(3 * 60_000);
+    await t.backend.freshUsage();
+    expect(t.reads).toHaveLength(2);
+    expect(points()).toBe(1);
+    t.later(3 * 60_000);
+    await t.backend.freshUsage();
+    expect(points()).toBe(2);
+  });
+
+  it("counts a Codex read with nothing to record as failed, keeping the last good usage", async () => {
+    const t = await reading([0.3, [{ utilization: 0.9, resetsAt: Date.now() - 60_000 }]], "codex");
+    await t.backend.freshUsage();
+    t.later(3 * 60_000);
+    const sent = t.events.length;
+    expect((await t.backend.freshUsage()).codex).toMatchObject({ notRefreshed: "failed", windows: [{ utilization: 0.3 }] });
+    expect(t.events.slice(sent).filter((e) => e.type === "usage-updated")).toHaveLength(1);
+  });
+
+  it("says when usage can't be read between turns, and stops saying so once a read works", async () => {
+    const t = await reading([0.3, null, new Error("offline"), 0.4]);
+    await t.backend.freshUsage();
+    expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
+    t.later(3 * 60_000);
+    expect((await t.backend.freshUsage()).claude).toMatchObject({ notRefreshed: "unavailable", windows: [{ utilization: 0.3 }] });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    // The turn's own report still says reads between turns don't work.
+    expect(t.events.filter((e) => e.type === "usage-updated").at(-1)).toMatchObject({ usage: { notRefreshed: "unavailable" } });
+    const unavailable = JSON.parse(String((await nimisMcp(t.backend, thread.id).call("get_usage", {})).content[0].text));
+    expect(unavailable.plans["Claude Code"].betweenTurns).toBe(USAGE_REFRESH_NOTES.unavailable);
+    t.later(10 * 60_000);
+    const usage = JSON.parse(String((await nimisMcp(t.backend, thread.id).call("get_usage", {})).content[0].text));
+    expect(usage.plans["Claude Code"]).toMatchObject({ betweenTurns: expect.stringMatching(/couldn.t check it between turns/), ageMinutes: 10 });
+    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage: expect.objectContaining({ notRefreshed: "unavailable" }) });
+    expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage: expect.objectContaining({ notRefreshed: "failed" }) });
+    // Never stored: a restart starts without it.
+    expect(t.store.getValue<{ notRefreshed?: string }>("planUsage")?.notRefreshed).toBeUndefined();
+    t.later(20 * 60_000);
+    const recovering = t.events.length;
+    expect((await t.backend.freshUsage()).claude).toMatchObject({ windows: expect.arrayContaining([expect.objectContaining({ id: "seven_day", utilization: 0.4 })]) });
+    expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
+    // One update for the recovery, and it no longer says reads are failing.
+    const updates = t.events.slice(recovering).filter((e) => e.type === "usage-updated");
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({ type: "usage-updated", provider: "claude", usage: { windows: expect.any(Array) } });
+    expect((updates[0] as { usage: { notRefreshed?: string } }).usage.notRefreshed).toBeUndefined();
+  });
+
+  it("says usage isn't read while its provider is turned off, and reads it afresh once it's back on", async () => {
+    const t = await reading([0.3, new Error("offline"), 0.5]);
+    await t.backend.freshUsage();
+    t.later(3 * 60_000);
+    expect((await t.backend.freshUsage()).claude?.notRefreshed).toBe("failed");
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    await t.backend.updateSettings({ providers: ["codex"] });
+    expect(t.backend.getUsage().claude?.notRefreshed).toBe("off");
+    expect(t.events.filter((e) => e.type === "usage-updated" && e.provider === "claude").at(-1)).toMatchObject({ usage: { notRefreshed: "off" } });
+    const usage = JSON.parse(String((await nimisMcp(t.backend, (await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", model: "gpt-6-luna" })).id).call("get_usage", {})).content[0].text));
+    expect(usage.plans["Claude Code"].betweenTurns).toBe(USAGE_REFRESH_NOTES.off);
+    // Back on: the failure is forgotten and it's read straight away, without the backoff.
+    const before = t.reads.length;
+    const sent = t.events.length;
+    await t.backend.updateSettings({ providers: ["claude"] });
+    expect(t.reads.length).toBe(before + 1);
+    // The update sent as it's turned on no longer says the last read failed.
+    const turnedOn = t.events.slice(sent).find((e) => e.type === "usage-updated" && e.provider === "claude");
+    expect(turnedOn && "usage" in turnedOn && turnedOn.usage.notRefreshed).toBeUndefined();
+    await waitFor(() => t.events.some((e) => e.type === "usage-updated" && e.provider === "claude" && e.usage.windows[0].utilization === 0.5), "the read");
+    expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
+  });
+
+  it("applies nothing from a read still going when Nimis quits", async () => {
+    let answer!: (value: never) => void;
+    const t = await reading([new Promise<never>((resolve) => (answer = resolve))]);
+    void t.backend.getUsage();
+    await waitFor(() => t.reads.length === 1, "the read");
+    await t.backend.shutdown();
+    answer({ windows: [{ id: "seven_day", utilization: 0.5, resetsAt: null, status: "allowed" }], complete: false } as never);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(t.backend.getUsage().claude).toBeUndefined();
+    expect(t.events.some((e) => e.type === "usage-updated")).toBe(false);
+  });
+
+  it("reads usage on its own once started, with no turn and no one asking", async () => {
+    const reads: string[] = [];
+    await makeProject({ backend: { usageReader: async (p) => (reads.push(p), null) } });
+    await waitFor(() => reads.includes("claude"), "a read");
+  });
+
+  it("says nothing about turned-off providers without a reader, which never reads anything", async () => {
+    const t = await makeProject();
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    await waitFor(() => t.statusOf(thread.id) === "idle", "the turn");
+    await t.backend.updateSettings({ providers: ["codex"] });
+    expect(t.backend.getUsage().claude?.notRefreshed).toBeUndefined();
   });
 });

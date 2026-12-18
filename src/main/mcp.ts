@@ -13,7 +13,7 @@ import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, usageWindowLabel } from "@shared/types";
+import { formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
@@ -657,11 +657,11 @@ const TOOLS = {
       "Last reported provider limits, resets, weekly stop threshold and thread cost. API keys show cost only.",
     shape: {},
     readOnly: true,
-    run: ({ backend, self }) => {
-      const all = backend.getUsage();
-      const stopAt = backend.getSettings().usageStopPercent;
-      const now = Date.now();
+    run: async ({ backend, self }) => {
       const thread = mustThread(backend, self);
+      const all = await backend.freshUsage();
+      const stopAt = backend.getSettings().usageStopPercent;
+      const now = backend.now();
       const plan = (usage: PlanUsage | undefined) => ({
         limits: usage
           ? usageAt(usage, now).windows.map((w) => ({
@@ -671,7 +671,8 @@ const TOOLS = {
               ...(w.status === "rejected" ? { reached: true } : {}),
             }))
           : "None reported yet (an API key login has none).",
-        ...(usage ? { reportedAt: new Date(usage.at).toISOString() } : {}),
+        ...(usage ? { reportedAt: new Date(usage.at).toISOString(), ageMinutes: Math.max(0, Math.round((now - usage.at) / 60_000)) } : {}),
+        ...(usage?.notRefreshed ? { betweenTurns: USAGE_REFRESH_NOTES[usage.notRefreshed] } : {}),
       });
       // The calling thread's provider first, then any other that has reported usage.
       const providers = [thread.provider, ...(Object.keys(all) as (keyof typeof all)[]).filter((p) => p !== thread.provider)];
