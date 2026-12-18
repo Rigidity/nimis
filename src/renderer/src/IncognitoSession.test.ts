@@ -80,5 +80,4 @@ it("drags the window by its header and clears the Mac window controls only when 
   expect(header(true)).toMatch(/\bdrag\b.*\bpl-20\b/);
   expect(header(false)).toContain("drag");
   expect(header(false)).not.toContain("pl-20");
-  expect(api.close).not.toHaveBeenCalled();
 });

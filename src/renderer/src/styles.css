@@ -181,7 +181,11 @@
   }
 }
 
-/* Window dragging (Electron). `drag` areas move the window; controls inside them opt out. */
+/* Window dragging (Electron). `drag` areas move the window; controls inside them opt out.
+   Incognito's view covers the page, and only its own header drags then. */
+[data-incognito] * {
+  -webkit-app-region: no-drag !important;
+}
 @utility drag {
   -webkit-app-region: drag;
 }

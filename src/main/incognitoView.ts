@@ -87,15 +87,15 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
       view.setBounds({ x: 0, y: 0, width, height });
     };
     let closed = false;
-    function close() {
+    /** `hostClosed` when the main window is going away with it: then leave the window alone. */
+    function close(hostClosed = false) {
       if (closed) return;
       closed = true;
       host.off("resize", fit);
-      host.off("closed", close);
-      const hadFocus = !wc.isDestroyed() && wc.isFocused();
-      if (!host.isDestroyed()) {
+      host.off("closed", hostGone);
+      if (!hostClosed && !host.isDestroyed()) {
         host.contentView.removeChildView(view);
-        if (hadFocus) host.webContents.focus();
+        if (host.isFocused()) host.webContents.focus();
       }
       if (!wc.isDestroyed()) wc.close();
       if (current?.view === view) current = undefined;
@@ -113,16 +113,19 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
       cleanup = pending;
       changed();
     }
-    current = { view, host, close };
+    const hostGone = () => close(true);
+    current = { view, host, close: () => close() };
     owner = target;
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
     wc.on("will-navigate", event => event.preventDefault());
-    wc.once("render-process-gone", close);
-    wc.once("destroyed", close);
+    wc.once("render-process-gone", () => close());
+    wc.once("destroyed", () => close());
     // Without its preload the page can't talk to Nimis, or close itself.
     wc.once("preload-error", () => {
       close();
-      refuse(host);
+      if (!host.isDestroyed()) {
+        void dialog.showMessageBox(host, { message: "Incognito didn’t open", detail: "It couldn’t connect to Nimis. No message was sent." });
+      }
     });
     // Command-W closes Incognito, as it closed its own window, rather than the main window.
     wc.on("before-input-event", (event, input) => {
@@ -131,15 +134,19 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
       event.preventDefault();
       close();
     });
-    // Reload must never reattach a new document to a live conversation.
-    wc.once("did-finish-load", () => wc.once("did-start-loading", close));
+    wc.once("did-finish-load", () => {
+      // The page gets a new renderer when it loads, so give it the focus the window has.
+      if (host.isFocused()) wc.focus();
+      // Reload must never reattach a new document to a live conversation.
+      wc.once("did-start-loading", () => close());
+    });
     host.on("resize", fit);
-    host.once("closed", close);
+    host.once("closed", hostGone);
     fit();
     host.contentView.addChildView(view);
     wc.focus();
     changed();
-    void wc.loadFile(join(import.meta.dirname, "../renderer/incognito.html")).catch(close);
+    void wc.loadFile(join(import.meta.dirname, "../renderer/incognito.html")).catch(() => close());
   }
 
   const traceBlocked = () => !!(current || cleanup || cleanupFailed || tracing);

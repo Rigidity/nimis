@@ -112,12 +112,17 @@ async function run() {
       host.webContents.sendInputEvent({ type, keyCode: "N", modifiers: ["meta", "shift"] });
     }
     const [, wc] = await created;
-    await once(wc, "did-finish-load");
+    await Promise.race([
+      once(wc, "did-finish-load"),
+      once(wc, "destroyed").then(() => assert.fail("Incognito closed before its page loaded")),
+    ]);
     assert.equal(BrowserWindow.getAllWindows().length, 1, "Incognito opens inside the main window");
     const view = host.contentView.children.at(-1);
     assert.equal(view.webContents, wc, "Incognito is the top view of the main window");
     assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: host.getContentSize()[0], height: host.getContentSize()[1] });
     assert(wc.getURL().endsWith("/incognito.html"));
+    // The page behind takes no input and doesn't drag the window while Incognito covers it.
+    await until(() => main('document.body.inert && document.documentElement.hasAttribute("data-incognito")'), "main page inert");
     assert(!wc.session.isPersistent());
     assert.notEqual(wc.session, host.webContents.session);
     const evaluate = code => wc.executeJavaScript(code);
@@ -126,6 +131,7 @@ async function run() {
     assert(await evaluate('typeof window.nimis === "undefined" && typeof window.incognito.send === "function"'));
     assert.equal(await evaluate("localStorage.length"), 0);
     assert.equal(await evaluate('document.querySelectorAll("article").length'), 0);
+    const size = host.getSize();
     if (mode === "unlisted") {
       // The smallest main window, with text enlarged, must still scroll the notice.
       const [width, height] = host.getMinimumSize();
@@ -154,9 +160,10 @@ async function run() {
       assert(!existsSync(join(state, "provider-started")));
       assert.equal(sessions().length, 0);
       const closed = once(wc, "destroyed");
-      await evaluate('document.querySelector("header button").click()');
+      await evaluate('setTimeout(() => document.querySelector("header button").click())');
       await closed;
       assert(!host.contentView.children.includes(view));
+      host.setSize(...size);
       console.log("Unlisted home refused before provider startup");
       continue;
     }
@@ -201,9 +208,10 @@ async function run() {
       return;
     }
     const closed = once(wc, "destroyed");
-    await evaluate('document.querySelector("header button").click()');
+    await evaluate('setTimeout(() => document.querySelector("header button").click())');
     await closed;
     assert(!host.contentView.children.includes(view));
+    assert(!await main('document.body.inert || document.documentElement.hasAttribute("data-incognito")'));
     await until(() => host.webContents.isFocused(), "main window focus after close");
     await until(() => !existsSync(dir), "normal close");
     await noHistory();

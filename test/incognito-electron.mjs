@@ -42,7 +42,8 @@ async function capture(wc, name) {
 
 async function close(wc) {
   const closed = once(wc, "destroyed");
-  await wc.executeJavaScript("document.querySelector('header button').click()");
+  // Click after the script returns, so destroying the page can't strand its reply.
+  await wc.executeJavaScript("setTimeout(() => document.querySelector('header button').click())");
   await closed;
 }
 

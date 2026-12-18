@@ -2927,7 +2927,7 @@ function NewThread({
               )}
               {openIncognito && (
                 <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5 px-2.5 text-xs" disabled={submitting}
-                  title="A temporary conversation in its own window, deleted when you close it (Shift-Command-N)"
+                  title="A temporary conversation over this window, deleted when you close it (Shift-Command-N)"
                   onClick={() => openIncognito().catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)))}>
                   Incognito…
                 </Button>

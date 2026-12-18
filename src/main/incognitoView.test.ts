@@ -37,15 +37,18 @@ function mainWindow() {
   const children: unknown[] = [];
   const webContents = Object.assign(new EventEmitter(), { session: {}, focus: vi.fn() });
   return Object.assign(new EventEmitter(), {
-    webContents, children, size: [1400, 900],
+    webContents, children, size: [1400, 900], focused: true,
     isDestroyed: () => false,
+    isFocused() { return this.focused; },
     getContentSize() { return this.size; },
     contentView: {
       addChildView(view: unknown) {
         if (children.includes(view)) children.splice(children.indexOf(view), 1);
         children.push(view);
       },
-      removeChildView(view: unknown) { children.splice(children.indexOf(view), 1); },
+      removeChildView(view: unknown) {
+        if (children.includes(view)) children.splice(children.indexOf(view), 1);
+      },
     },
   });
 }
@@ -192,10 +195,11 @@ it("keeps recording disabled after a failed close even when no window remains", 
 it("covers the main window until it closes, and follows its size and stacking", async () => {
   create.mockClear();
   showMessageBox.mockClear();
-  fromPartition.mockImplementation(() => Object.assign(new EventEmitter(), {
+  const profile = Object.assign(new EventEmitter(), {
     isPersistent: () => false, clearData: vi.fn().mockResolvedValue(undefined),
     setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(),
-  }));
+  });
+  fromPartition.mockImplementation(() => profile);
   const changed = vi.fn();
   const local = installIncognito(() => false, changed);
   const win = mainWindow();
@@ -206,6 +210,7 @@ it("covers the main window until it closes, and follows its size and stacking", 
     local.request(win as unknown as BrowserWindow, backend);
     return create.mock.calls.at(-1)! as [{ webPreferences: { session: unknown } }, EventEmitter & {
       mainFrame: object; focused: boolean; isDestroyed(): boolean; emit(name: string, ...args: unknown[]): boolean;
+      setWindowOpenHandler: ReturnType<typeof vi.fn>;
     }, { setBounds: ReturnType<typeof vi.fn> }];
   };
 
@@ -216,6 +221,23 @@ it("covers the main window until it closes, and follows its size and stacking", 
   expect(wc.focused).toBe(true);
   expect(local.showing()).toBe(true);
   expect(changed).toHaveBeenCalledTimes(1);
+  // Its own session refuses permissions and downloads; the page can't open windows or navigate.
+  expect(fromPartition).toHaveBeenLastCalledWith(expect.stringMatching(/^incognito-ui-/), { cache: false });
+  expect(profile.setPermissionCheckHandler.mock.calls[0][0]()).toBe(false);
+  const answer = vi.fn();
+  profile.setPermissionRequestHandler.mock.calls[0][0]({}, "media", answer);
+  expect(answer).toHaveBeenCalledWith(false);
+  const download = { preventDefault: vi.fn() };
+  profile.emit("will-download", download);
+  expect(download.preventDefault).toHaveBeenCalled();
+  expect(wc.setWindowOpenHandler.mock.calls[0][0]()).toEqual({ action: "deny" });
+  const navigation = { preventDefault: vi.fn() };
+  wc.emit("will-navigate", navigation);
+  expect(navigation.preventDefault).toHaveBeenCalled();
+  // The loaded page gets the window's focus.
+  wc.focused = false;
+  wc.emit("did-finish-load");
+  expect(wc.focused).toBe(true);
   win.size = [1000, 700];
   win.emit("resize");
   expect(view.setBounds).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 1000, height: 700 });
@@ -253,18 +275,22 @@ it("covers the main window until it closes, and follows its size and stacking", 
   expect(shortcut.isDestroyed()).toBe(true);
   expect(win.children).toEqual([page]);
 
-  // Closing the main window ends the session with it.
-  const [, second] = open();
+  // Closing the main window ends the session with it, without touching the closing window.
+  const [, second, secondView] = open();
+  const focuses = win.webContents.focus.mock.calls.length;
   win.emit("closed");
   expect(second.isDestroyed()).toBe(true);
   expect(local.showing()).toBe(false);
+  expect(win.children).toEqual([page, secondView]);
+  expect(win.webContents.focus).toHaveBeenCalledTimes(focuses);
+  win.contentView.removeChildView(secondView);
 
   // A page that can't reach Nimis is dismissed instead of left stuck over the window.
   const [, third] = open();
   third.emit("preload-error");
   expect(third.isDestroyed()).toBe(true);
   expect(win.children).toEqual([page]);
-  expect(showMessageBox).toHaveBeenCalledOnce();
+  expect(showMessageBox).toHaveBeenCalledExactlyOnceWith(win, expect.objectContaining({ detail: expect.stringContaining("couldn’t connect") }));
   await new Promise(resolve => setImmediate(resolve));
   expect(local.rendererPid()).toBeUndefined();
 });

@@ -84,6 +84,15 @@ contextBridge.exposeInMainWorld("onQuickCapture", (open: () => void) => {
 
 // Desktop window only, like the shortcut it stands for. No remote bridge.
 contextBridge.exposeInMainWorld("openIncognito", () => ipcRenderer.invoke("nimis:open-incognito"));
+// While Incognito covers the window, the page behind it takes no input, and none of it drags the window.
+ipcRenderer.on("nimis:incognito-showing", (_e, showing: unknown) => {
+  // The preload builds without the DOM types; the page's document is there all the same.
+  const { document } = globalThis as unknown as {
+    document: { documentElement: { toggleAttribute(name: string, on: boolean): void }; body: { inert: boolean } | null };
+  };
+  document.documentElement.toggleAttribute("data-incognito", showing === true);
+  if (document.body) document.body.inert = showing === true;
+});
 
 // Mac desktop only. These actions have no remote bridge.
 if (process.platform === "darwin") {

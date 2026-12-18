@@ -66,7 +66,7 @@ const browser = new ElectronBrowserHost(
 );
 // Only use the bundled local renderer. A dev server can leave stale files in out/.
 const privateTrace = new PrivateTraceGuard();
-const incognito = INCOGNITO_ENABLED && !process.env.ELECTRON_RENDERER_URL ? installIncognito(() => privateTrace.recording, () => sendWindowState()) : undefined;
+const incognito = INCOGNITO_ENABLED && !process.env.ELECTRON_RENDERER_URL ? installIncognito(() => privateTrace.recording, incognitoChanged) : undefined;
 const runRoot = defaultRunRoot();
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
 const LOCK_WAIT_MS = 5_000;
@@ -205,6 +205,13 @@ function tellBackend(name: string, ...args: unknown[]): void {
   });
 }
 
+function incognitoChanged(): void {
+  sendWindowState();
+  if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send("nimis:incognito-showing", !!incognito?.showing());
+  }
+}
+
 function sendWindowState(): void {
   // Incognito covers the whole window, so the threads behind it are out of sight.
   tellBackend("windowState", { open: !!mainWindow, focused: !!mainWindow?.isFocused() && !incognito?.showing() });
@@ -293,6 +300,7 @@ function createWindow(): void {
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
   incognito?.listen(mainWindow, incognitoBackend);
+  mainWindow.webContents.on("dom-ready", () => { if (incognito?.showing()) incognitoChanged(); });
   mainWindow.webContents.on("did-start-loading", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("render-process-gone", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));
