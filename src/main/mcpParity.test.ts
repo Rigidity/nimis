@@ -797,6 +797,7 @@ for (const path of ["server", "direct"] as const) {
       await backend.approveAssistantSettings(id, value);
       const result = await pending;
       expect(result.isError).toBeFalsy();
+      expect(result.content).toEqual([{ type: "text", text: "User saved assistant settings. Their edits may differ from the proposal." }]);
       expect(JSON.stringify(result)).not.toContain(note.text);
       expect(read()).toMatchObject({ automaticSaving: value === "on", entries: original.entries });
       expect(backend.getAssistantMemory(t.home).automaticSaving).toBe(true);
@@ -825,7 +826,7 @@ for (const path of ["server", "direct"] as const) {
       const [{ id }] = backend.pendingApprovals();
       backend.reviewAssistantSettings(id);
       await invalidate();
-      const before = store.getThread(primary)?.privacy === "private" ? undefined : read();
+      const before = store.getAssistantThread(home) ? read() : undefined;
       expect(() => backend.approveAssistantSettings(id, "off")).toThrow(/Cancel and request a new proposal|settings unavailable/);
       if (before) expect(read()).toEqual(before);
       backend.cancelAssistantSettings(id);
