@@ -190,3 +190,21 @@ it("discloses browser access and revocation for the edited profile", () => {
   expect(off).not.toContain("Approve browser access");
   expect(profileMarkup(browser, "home")).toMatch(/disabled[^>]*>Approve browser access/);
 });
+
+it("distinguishes automatic saving from history, visibility, recall and filesystem access", () => {
+  const preview = { action: "automaticSaving", home: "target-home", primaryId: "exact-thread", name: "Work", before: "off", draft: "off" } as const;
+  const save = vi.fn();
+  const cancel = vi.fn();
+  const editor = (draft: string) => SettingsEditor({ preview, draft, save, cancel, setDraft: () => {}, busy: false });
+  for (const value of ["on", "off"]) {
+    const html = renderToStaticMarkup(createElement(Dialog, {}, editor(value)));
+    for (const text of ["target-home", "exact-thread", "Work", "recall", "Private or Incognito", "filesystem access",
+      value === "on" ? "spend usage" : "only on request"]) expect(html).toContain(text);
+    if (value === "off") expect(html).toMatch(/disabled[^>]*>Disable automatic saving/);
+  }
+  clickControl(editor("off"), "Cancel proposal");
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(save).not.toHaveBeenCalled();
+  clickControl(editor("on"), "Enable automatic saving");
+  expect(save).toHaveBeenCalledExactlyOnceWith("on");
+});

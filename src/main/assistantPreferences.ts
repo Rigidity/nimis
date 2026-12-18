@@ -19,6 +19,7 @@ export const profileValue = z.string().trim().min(1).max(100).regex(/^[^\r\n]+$/
 
 const settingsChange = z.discriminatedUnion("action", [
   ...changeSchema.options,
+  z.strictObject({ action: z.literal("automaticSaving"), enabled: z.boolean().describe("Save edits to existing memory notes automatically and request note updates before manual session changes.") }),
   z.strictObject({
     action: z.literal("create"),
     name: profileValue,
