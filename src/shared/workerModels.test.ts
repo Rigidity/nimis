@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PlanUsage, ProviderUsage } from "./types";
-import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, type WorkerConditions, type WorkerModels } from "./workerModels";
+import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, windowCountsFor, withAllowedModel, withChoice, withEffortRange, type WorkerConditions, type WorkerModels } from "./workerModels";
 
 const now = 1_000_000;
 const rules: WorkerModels = {
@@ -150,6 +150,67 @@ describe("chooseWorkerModel", () => {
       why: expect.stringMatching(/stopped at its usage limit/),
     });
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.1) }, stopped))).toMatchObject({ ok: false });
+  });
+});
+
+describe("limits that apply to a model", () => {
+  const windows = (...w: [string, number, ("allowed" | "rejected")?][]): PlanUsage => ({
+    windows: w.map(([id, utilization, status = "allowed"]) => ({ id, utilization, resetsAt: now + 1000, status })),
+    at: now,
+  });
+
+  it("counts a model's own limit only for that model", () => {
+    expect(["five_hour", "seven_day", "overage"].every((id) => windowCountsFor(id, "claude-opus-5-5"))).toBe(true);
+    expect(windowCountsFor("seven_day_opus", "claude-opus-5-5")).toBe(true);
+    expect(windowCountsFor("seven_day_opus", "claude-sonnet-5-5")).toBe(false);
+    expect(windowCountsFor("seven_day_sonnet", "claude-opus-5-5")).toBe(false);
+    expect(windowCountsFor("seven_day:spark", "gpt-6.3-codex-spark")).toBe(true);
+    expect(windowCountsFor("seven_day:spark", "gpt-6-luna")).toBe(false);
+  });
+
+  it("neither refuses nor downgrades a worker for another model's limit", () => {
+    // Weekly Sonnet used up: Opus still runs, and the Sonnet simple choice doesn't.
+    const sonnetOut = at({ claude: windows(["five_hour", 0.2], ["seven_day_sonnet", 1, "rejected"]) });
+    expect(chooseWorkerModel(rules, { complexity: "complex" }, sonnetOut)).toMatchObject({ ok: true, model: "claude-opus-5-5", fellBack: false });
+    expect(chooseWorkerModel(rules, { complexity: "simple" }, sonnetOut)).toMatchObject({ ok: false, why: expect.stringMatching(/weekly sonnet limit is at 100%, used up/) });
+    // Weekly Sonnet past the budget doesn't push Opus onto Sonnet.
+    expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["seven_day_sonnet", 0.8]) }))).toMatchObject({
+      ok: true,
+      model: "claude-opus-5-5",
+      why: expect.stringMatching(/5-hour limit is at 20%, under/),
+    });
+    // Weekly Opus past the budget or used up sends Opus work to Sonnet.
+    for (const opus of [0.8, 1]) {
+      expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["seven_day_opus", opus]) }))).toMatchObject({
+        ok: true,
+        model: "claude-sonnet-5-5",
+        fellBack: true,
+        why: expect.stringMatching(/weekly opus limit/),
+      });
+    }
+  });
+});
+
+describe("editing the rules in Settings", () => {
+  it("keeps the choices within the allowed models and efforts", () => {
+    // A new choice is allowed, and widens the efforts.
+    const opus = withChoice(rules, "simple", { model: "claude-fable-5-2", effort: "max" });
+    expect(opus).toMatchObject({ allowedModels: [...rules.allowedModels, "claude-fable-5-2"], maxEffort: "max" });
+    expect(checkWorkerModels(opus)).toEqual(opus);
+    // With any model allowed, a choice keeps it so.
+    expect(withChoice({ ...rules, allowedModels: [] }, "simple", { model: "claude-fable-5-2", effort: "low" }).allowedModels).toEqual([]);
+    // Narrowing the efforts moves the choices into them, and keeps the ends in order.
+    const narrowed = withEffortRange(rules, "maxEffort", "medium");
+    expect(narrowed).toMatchObject({ maxEffort: "medium", complex: { effort: "medium" }, simple: { effort: "medium" } });
+    expect(withEffortRange(rules, "minEffort", "xhigh")).toMatchObject({ minEffort: "xhigh", maxEffort: "xhigh", simple: { effort: "xhigh" } });
+    expect(checkWorkerModels(narrowed)).toEqual(narrowed);
+    // The first allowed model brings the choices' models with it; they can't be unticked.
+    const any = { ...rules, allowedModels: [] };
+    const first = withAllowedModel(any, "gpt-6-luna", true);
+    expect(first.allowedModels).toEqual(["claude-sonnet-5-5", "claude-opus-5-5", "gpt-6-luna"]);
+    expect(checkWorkerModels(first)).toEqual(first);
+    expect(withAllowedModel(first, "claude-opus-5-5", false).allowedModels).toEqual(first.allowedModels);
+    expect(withAllowedModel(first, "gpt-6-luna", false).allowedModels).toEqual(["claude-sonnet-5-5", "claude-opus-5-5"]);
   });
 });
 

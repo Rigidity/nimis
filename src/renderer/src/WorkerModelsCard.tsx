@@ -1,9 +1,10 @@
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import { modelOptions, type ProviderId } from "@shared/providers";
+import { modelLabel, modelOptions, type ProviderId } from "@shared/providers";
 import { EFFORT_LEVELS, type EffortLevel, type ProviderUsage, usageStopFor } from "@shared/types";
-import { chooseWorkerModel, providerUnavailable, type TaskComplexity, WORKER_BUDGET_PERCENTS, type WorkerChoice, type WorkerModels } from "@shared/workerModels";
+import { Button } from "@/components/ui/button";
+import { choiceModels, chooseWorkerModel, providerUnavailable, type TaskComplexity, withAllowedModel, withChoice, withEffortRange, WORKER_BUDGET_PERCENTS, type WorkerChoice, type WorkerModels } from "@shared/workerModels";
 import { useCodexModels } from "./codexModels";
 import { EffortSelect, ModelSelect, SettingRow } from "./FormParts";
 import { OptionSelect, withCurrent } from "./OptionSelect";
@@ -28,7 +29,10 @@ export function WorkerModelsCard({
 }) {
   const codexModels = useCodexModels();
   const set = (patch: Partial<WorkerModels>) => onChange({ ...rules, ...patch });
-  const models = modelOptions(null, providers, codexModels);
+  // Allowed models of providers that are off stay listed, so none restricts out of sight.
+  const models = [...modelOptions(null, providers, codexModels)];
+  for (const m of rules.allowedModels) if (!models.some((o) => o.value === m)) models.push({ value: m, label: modelLabel(m, codexModels) });
+  const locked = rules.allowedModels.length ? choiceModels(rules) : [];
   const budgets = withCurrent(WORKER_BUDGET_PERCENTS, rules.budgetPercent);
   const now = Date.now();
   // Installed or not is the backend's to check when a worker starts; this shows what's known here.
@@ -37,12 +41,12 @@ export function WorkerModelsCard({
 
   const choiceRow = (complexity: TaskComplexity, title: string, description: string) => {
     const choice: WorkerChoice = rules[complexity];
-    const change = (patch: Partial<WorkerChoice>) => set({ [complexity]: { ...choice, ...patch } });
+    const change = (patch: Partial<WorkerChoice>) => onChange(withChoice(rules, complexity, { ...choice, ...patch }));
     return (
       <SettingRow title={title} description={description}>
         <div className="flex gap-2">
           <ModelSelect label={`${title} model`} value={choice.model} onChange={(model) => change({ model })} providers={providers} />
-          <EffortSelect value={choice.effort} onChange={(effort) => change({ effort })} />
+          <EffortSelect label={`${title} effort`} value={choice.effort} onChange={(effort) => change({ effort })} />
         </div>
       </SettingRow>
     );
@@ -57,11 +61,11 @@ export function WorkerModelsCard({
         details={
           <>
             <p>
-              Applies to threads the assistant or another thread starts, not ones you start. A thread may ask for another allowed model or effort when you tell it to; anything outside these limits is
+              Applies to threads the assistant or another thread starts directly, not ones you start, schedules or desktop delegation. A thread may ask for another allowed model or effort when you tell it to; anything outside these limits is
               refused.
             </p>
             <p>
-              Past the budget, or before a provider has reported its usage (an API key never does), workers get the simple-task choice. No worker starts on a provider whose limit is used up, that is
+              Past the budget, or before a provider has reported its usage (an API key never does), workers get the simple-task choice. A model-specific limit, such as weekly Opus, only counts for that model. No worker starts on a model whose limit is used up, or on a provider that is
               stopped at its usage limit, turned off or not installed. A worker's permissions never change with its model.
             </p>
           </>
@@ -74,7 +78,11 @@ export function WorkerModelsCard({
         <>
           {choiceRow("simple", "Simple tasks", "Also the fallback when the budget runs low.")}
           {choiceRow("complex", "Complex tasks", "Work that needs the stronger model.")}
-          <SettingRow title="Allowed models" description="Workers may only use these. None ticked allows any." stacked>
+          <SettingRow
+            title="Allowed models"
+            description={rules.allowedModels.length ? "Workers may only use these. The simple and complex models stay allowed." : "Any model. Tick some to allow only those."}
+            stacked
+          >
             <div className="grid grid-cols-2 gap-x-4 gap-y-2 max-md:grid-cols-1">
               {models.map((m) => {
                 const id = `worker-model-${m.value}`;
@@ -84,11 +92,8 @@ export function WorkerModelsCard({
                     <Checkbox
                       id={id}
                       checked={checked}
-                      onCheckedChange={(v) =>
-                        set({
-                          allowedModels: v === true ? [...rules.allowedModels, m.value] : rules.allowedModels.filter((x) => x !== m.value),
-                        })
-                      }
+                      disabled={locked.includes(m.value)}
+                      onCheckedChange={(v) => onChange(withAllowedModel(rules, m.value, v === true))}
                     />
                     <Label htmlFor={id} className="font-normal">
                       {m.label}
@@ -97,14 +102,19 @@ export function WorkerModelsCard({
                 );
               })}
             </div>
+            {rules.allowedModels.length > 0 && (
+              <Button variant="outline" size="sm" className="self-start" onClick={() => set({ allowedModels: [] })}>
+                Allow any model
+              </Button>
+            )}
           </SettingRow>
-          <SettingRow title="Allowed efforts" description="From the lowest to the highest a worker may run at.">
+          <SettingRow title="Allowed efforts" description="From the lowest to the highest a worker may run at. The simple and complex efforts move to fit.">
             <div className="flex gap-2">
-              <OptionSelect label="Lowest effort" options={EFFORT_LEVELS} value={rules.minEffort} onChange={(minEffort: EffortLevel) => set({ minEffort })} />
-              <OptionSelect label="Highest effort" options={EFFORT_LEVELS} value={rules.maxEffort} onChange={(maxEffort: EffortLevel) => set({ maxEffort })} />
+              <OptionSelect label="Lowest effort" options={EFFORT_LEVELS} value={rules.minEffort} onChange={(e: EffortLevel) => onChange(withEffortRange(rules, "minEffort", e))} />
+              <OptionSelect label="Highest effort" options={EFFORT_LEVELS} value={rules.maxEffort} onChange={(e: EffortLevel) => onChange(withEffortRange(rules, "maxEffort", e))} />
             </div>
           </SettingRow>
-          <SettingRow id="worker-budget" title="Budget" description="Once any of a provider's limits reaches this, its workers get the simple-task choice.">
+          <SettingRow id="worker-budget" title="Budget" description="Once a limit that applies to a worker's model reaches this, it gets the simple-task choice.">
             <OptionSelect
               id="worker-budget"
               label="Worker budget"

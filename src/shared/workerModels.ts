@@ -5,7 +5,7 @@
 // and Settings shows what it would choose now with the same function.
 
 import { modelLabel, PROVIDERS, providerOfModel, type ProviderId } from "./providers";
-import { EFFORT_LEVELS, effortLabel, type EffortLevel, formatPercent, providerLabel, type ProviderUsage, tightestWindow, usageAt, usageWindowLabel } from "./types";
+import { EFFORT_LEVELS, effortLabel, type EffortLevel, formatPercent, providerLabel, type ProviderUsage, tightestWindow, usageAt, usageWindowLabel, usageWindowParts } from "./types";
 
 export type TaskComplexity = "simple" | "complex";
 
@@ -48,12 +48,48 @@ export const WORKER_BUDGET_PERCENTS = [50, 60, 70, 80, 90];
 const effortRank = (e: EffortLevel) => EFFORT_LEVELS.findIndex((l) => l.value === e);
 const isEffort = (v: unknown): v is EffortLevel => EFFORT_LEVELS.some((l) => l.value === v);
 
-export function effortAllowed(rules: Pick<WorkerModels, "minEffort" | "maxEffort">, effort: EffortLevel): boolean {
+function effortAllowed(rules: Pick<WorkerModels, "minEffort" | "maxEffort">, effort: EffortLevel): boolean {
   return effortRank(effort) >= effortRank(rules.minEffort) && effortRank(effort) <= effortRank(rules.maxEffort);
 }
 
-export function modelAllowed(rules: Pick<WorkerModels, "allowedModels">, model: string): boolean {
+function modelAllowed(rules: Pick<WorkerModels, "allowedModels">, model: string): boolean {
   return rules.allowedModels.length === 0 || rules.allowedModels.includes(model);
+}
+
+// Edits from Settings that keep the rules valid, so each one saves: the simple and complex choices
+// always stay within the allowed models and efforts.
+
+const byRank = (a: EffortLevel, b: EffortLevel) => effortRank(a) - effortRank(b);
+const clampEffort = (e: EffortLevel, min: EffortLevel, max: EffortLevel) => (byRank(e, min) < 0 ? min : byRank(e, max) > 0 ? max : e);
+
+/** `rules` with a task's choice changed, allowing its model and widening the efforts to include it. */
+export function withChoice(rules: WorkerModels, complexity: TaskComplexity, choice: WorkerChoice): WorkerModels {
+  return {
+    ...rules,
+    [complexity]: choice,
+    allowedModels: rules.allowedModels.length && !rules.allowedModels.includes(choice.model) ? [...rules.allowedModels, choice.model] : rules.allowedModels,
+    minEffort: byRank(choice.effort, rules.minEffort) < 0 ? choice.effort : rules.minEffort,
+    maxEffort: byRank(choice.effort, rules.maxEffort) > 0 ? choice.effort : rules.maxEffort,
+  };
+}
+
+/** `rules` with one end of the allowed efforts moved, moving the other end and the choices' efforts to fit. */
+export function withEffortRange(rules: WorkerModels, end: "minEffort" | "maxEffort", effort: EffortLevel): WorkerModels {
+  const minEffort = end === "minEffort" ? effort : byRank(effort, rules.minEffort) < 0 ? effort : rules.minEffort;
+  const maxEffort = end === "maxEffort" ? effort : byRank(effort, rules.maxEffort) > 0 ? effort : rules.maxEffort;
+  const fit = (c: WorkerChoice) => ({ ...c, effort: clampEffort(c.effort, minEffort, maxEffort) });
+  return { ...rules, minEffort, maxEffort, simple: fit(rules.simple), complex: fit(rules.complex) };
+}
+
+/** The models the choices use, which stay allowed while any are listed. */
+export function choiceModels(rules: WorkerModels): string[] {
+  return [...new Set([rules.simple.model, rules.complex.model])];
+}
+
+/** `rules` with `model` allowed or not. Allowing the first also allows the choices' models; an empty list allows any. */
+export function withAllowedModel(rules: WorkerModels, model: string, allowed: boolean): WorkerModels {
+  if (!allowed) return { ...rules, allowedModels: choiceModels(rules).includes(model) ? rules.allowedModels : rules.allowedModels.filter((m) => m !== model) };
+  return { ...rules, allowedModels: [...new Set([...choiceModels(rules), ...rules.allowedModels, model])] };
 }
 
 /**
@@ -142,19 +178,33 @@ export type WorkerDecision =
   | { ok: false; why: string };
 
 /**
- * Where a provider stands against the budget: "unknown" with no usage reported (an API key, or no
- * turn yet); else its tightest limit, whether that's at the budget, and whether a limit is used up.
+ * Whether a plan limit counts against `model`: the provider's general limits do, and a model's own
+ * limit ("seven_day_opus", or a Codex bucket like "seven_day:spark") only for that model.
+ */
+export function windowCountsFor(windowId: string, model: string): boolean {
+  const { duration, limitId } = usageWindowParts(windowId);
+  if (limitId) return model.includes(limitId);
+  const family = /^seven_day_(opus|sonnet|haiku)$/.exec(duration)?.[1];
+  return !family || model.includes(family);
+}
+
+/**
+ * Where a model stands against the budget: "unknown" with no usage reported for its provider (an
+ * API key, or no turn yet); else the tightest limit that counts for it, whether that's at the
+ * budget, and whether a limit of it is used up.
  */
 type Budget = { kind: "unknown" } | { kind: "known"; over: boolean; exhausted: boolean; text: string };
 
-function budgetState(rules: WorkerModels, provider: ProviderId, c: WorkerConditions): Budget {
-  const usage = c.usage[provider] && usageAt(c.usage[provider], c.now);
-  const tight = tightestWindow(usage);
-  if (!usage || !tight) return { kind: "unknown" };
+function budgetState(rules: WorkerModels, model: string, c: WorkerConditions): Budget {
+  const provider = providerOfModel(model);
+  const reported = c.usage[provider] && usageAt(c.usage[provider], c.now);
+  const windows = reported ? reported.windows.filter((w) => windowCountsFor(w.id, model)) : [];
+  const tight = reported ? tightestWindow({ ...reported, windows }) : null;
+  if (!tight) return { kind: "unknown" };
   return {
     kind: "known",
     over: tight.utilization * 100 >= rules.budgetPercent - 1e-9,
-    exhausted: usage.windows.some((w) => w.utilization >= 1 - 1e-9 || w.status === "rejected"),
+    exhausted: windows.some((w) => w.utilization >= 1 - 1e-9 || w.status === "rejected"),
     text: `${providerLabel(provider)}'s ${usageWindowLabel(tight.id).toLowerCase()} limit is at ${formatPercent(tight.utilization)}`,
   };
 }
@@ -194,7 +244,7 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
   const effort = request.effort ?? base.effort;
   const provider = providerOfModel(model);
   const picked = request.model || request.effort ? "as asked" : `for a ${request.complexity} task`;
-  const budget = budgetState(rules, provider, c);
+  const budget = budgetState(rules, model, c);
   const status = budget.kind === "known" ? ` (${budget.text}, ${budget.over ? "at or past" : "under"} the ${rules.budgetPercent}% worker budget)` : "";
   const isSimple = model === rules.simple.model && effort === rules.simple.effort;
 
@@ -218,7 +268,7 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
 
   const fallback = rules.simple;
   const fallbackProvider = providerOfModel(fallback.model);
-  const fallbackStop = cantRun(fallbackProvider, fallbackProvider === provider ? budget : budgetState(rules, fallbackProvider, c), c);
+  const fallbackStop = cantRun(fallbackProvider, budgetState(rules, fallback.model, c), c);
   if (fallbackStop)
     return {
       ok: false,

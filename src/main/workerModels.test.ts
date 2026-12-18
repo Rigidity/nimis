@@ -204,6 +204,33 @@ describe("worker model rules in create_thread", () => {
     expect(await t.start({ roleId: role(null, null) })).toMatchObject({ error: expect.stringMatching(/pass complexity/) });
   });
 
+  it("replaces project defaults and a role's preset with the fallback past the budget, and works without a project", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ workerModels: RULES });
+    // The rules' choice wins over the destination project's defaults.
+    t.backend.updateProject(t.project.id, { defaults: { model: "claude-haiku-5-5", effort: "medium", workspace: "local" } });
+    expect(await t.start({ complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
+    const opusRole = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Opus", text: "Go.", workspace: "local", permissionMode: null, model: "claude-opus-5-5", effort: null }).id;
+    await t.backend.updateSettings({ workerModels: { ...RULES, budgetPercent: 40 } });
+    expect(await t.start({ roleId: opusRole, complexity: "complex", reason: "x" })).toMatchObject({
+      model: "claude-sonnet-5-5",
+      effort: "low",
+      modelChoice: { decision: expect.stringMatching(/the fallback, in place of Opus 5.5/) },
+    });
+    // A worker without a project follows the same rules.
+    expect(await t.start({ project: "@no-project", complexity: "simple", reason: "x" })).toMatchObject({ project: "@no-project", model: "claude-sonnet-5-5", effort: "low" });
+    expect(await t.start({ project: "@no-project", complexity: "simple", reason: "x", model: "claude-haiku-5-5" })).toMatchObject({ error: expect.stringMatching(/isn't one of the models/) });
+  });
+
+  it("loads missing or broken stored rules as the defaults, keeping them on if they were", async () => {
+    const t = await setUp();
+    expect(t.backend.getSettings().workerModels).toEqual(DEFAULT_WORKER_MODELS);
+    t.store.setSetting("workerModels", { ...RULES, budgetPercent: "x" });
+    expect(t.backend.getSettings().workerModels).toEqual({ ...DEFAULT_WORKER_MODELS, enabled: true });
+    t.store.setSetting("workerModels", RULES);
+    expect(t.backend.getSettings().workerModels).toEqual(RULES);
+  });
+
   it("shows the rules and today's choices in get_usage", async () => {
     const t = await setUp();
     expect(JSON.parse((await t.tools.call("get_usage", {})).content[0].text).workerModels).toBeUndefined();

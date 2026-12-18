@@ -2149,6 +2149,7 @@ export class Backend {
    */
   workerModel(request: WorkerRequest): WorkerDecision {
     const settings = this.getSettings();
+    const status = this.providerStatus();
     return chooseWorkerModel(settings.workerModels, request, {
       usage: this.usage,
       now: this.now(),
@@ -2156,7 +2157,7 @@ export class Backend {
         providerUnavailable(provider, {
           providers: settings.providers,
           stopped: (p) => this.stopped(p) !== null,
-          installed: (p) => this.providerStatus().some((s) => s.provider === p && s.installed),
+          installed: (p) => status.some((s) => s.provider === p && s.installed),
         }),
     });
   }
