@@ -2097,6 +2097,7 @@ for (const path of ["server", "direct"] as const) {
       return path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
     };
     for (const extra of [{ route: {} }, { grants: [] }, { permissionMode: "bypassPermissions" }, { when: { kind: "cron", cron: "?" } },
+      { name: "hidden\nline" }, { when: { kind: "cron", cron: "0 9\n* * *" } },
       { projectId: owner.projectId }, { threadId: t.assistant }, { condition: "attention" }, { delivery: "thread" },
       { delivery: "worker" }, { roleId: worker.id }, { delivery: "worker", roleId: "missing" }]) {
       expect((await propose(extra)).isError).toBe(true);
@@ -2152,6 +2153,30 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.pendingApprovals()).toEqual([]);
   });
 }
+
+it("rejects follow-ups when the owner or watched provider is disabled", async () => {
+  const t = await fixture();
+  const { backend, project, ordinary, assistant } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const owner = await backend.createAssistant({ provider: "codex", permissionMode: "default", profile: { name: "Other", instructions: "" } });
+  const target = await backend.createThread({ projectId: project.id, prompt: "Hello", workspace: "local", provider: "codex", permissionMode: "default" });
+  const propose = (primaryId: string, threadId: string | null) => t.session(ordinary).call("propose_assistant_settings", {
+    primaryId, change: { action: "followUp", projectId: project.id, threadId, condition: "ready", delivery: "assistant",
+      prompt: "Review", name: "Later", when: { kind: "cron", cron: "@daily" }, workspace: "local" },
+  });
+  const pending = propose(assistant, target.id);
+  const [request] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(request.id);
+  await backend.updateSettings({ providers: ["claude"] });
+  expect(() => backend.reviewAssistantSettings(request.id)).toThrow(/changed/);
+  backend.cancelAssistantSettings(request.id);
+  expect((await pending).isError).toBe(true);
+  for (const [primaryId, threadId] of [[owner.id, null], [assistant, target.id]] as const) {
+    const denied = propose(primaryId, threadId);
+    expect(backend.pendingApprovals()).toEqual([]);
+    expect((await denied).isError).toBe(true);
+  }
+});
 
 it("rejects stale follow-up scope without disclosing a hidden destination", async () => {
   const t = await fixture();

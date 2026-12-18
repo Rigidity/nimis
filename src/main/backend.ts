@@ -2501,7 +2501,9 @@ export class Backend {
       const { home, target: owner } = this.settingsTarget(self, primaryId);
       const project = projectId === NO_PROJECT ? generalTasks : this.store.getProject(projectId);
       const target = threadId === null ? undefined : this.store.getThread(threadId);
-      if (!project || project.assistant || (threadId !== null && (!target || target.assistant || !this.availableForSettings(target)))) {
+      const { providers } = this.getSettings();
+      if (!project || project.assistant || !providers.includes(owner.provider) ||
+          (threadId !== null && (!target || target.assistant || !providers.includes(target.provider) || !this.availableForSettings(target)))) {
         throw new Error(unavailable);
       }
       const browser = this.getAssistantBrowserProfile(home, primaryId);
