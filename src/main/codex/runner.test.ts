@@ -74,7 +74,7 @@ function setup(
   const exits: (Error | null)[] = [];
   const tools = [tool("get_thread", { readOnly: true }), tool("send_message")];
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "Use nimis's tools.", tools }), call: async () => ({ content: [] }) };
-  const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; agentId?: string; userOnly?: boolean }[] = [];
+  const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; agentId?: string; userOnly?: boolean | "rule" }[] = [];
   const hooks: RunnerHooks = {
     elicit: options.elicit,
     onEvent: (e) => events.push(e),
@@ -1069,7 +1069,7 @@ describe("CodexRunner", () => {
     const call = { threadId: "codex-thread", turnId: "active", namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions: [{ question: "Why?", options: [] }] } };
     expect((await server.request("item/tool/call", { ...call, turnId: "old" }).answer).result).toMatchObject({ success: false });
     const pending = server.request("item/tool/call", call);
-    expect(approvals).toMatchObject([{ name: "AskUserQuestion", userOnly: true }]);
+    expect(approvals).toMatchObject([{ name: "AskUserQuestion", userOnly: false }]);
     server.notify("serverRequest/resolved", { requestId: pending.id });
     expect((await pending.answer).result).toMatchObject({ success: false });
     await runner.stop();
@@ -1610,7 +1610,7 @@ describe("a Codex thread in the backend", () => {
     return { ...t, id, steer, caller };
   }
 
-  it.each(["native", "legacy", "dynamic"])("requires a person for blocking %s questions in Default", async route => {
+  it.each(["native", "legacy", "dynamic"])("lets a watcher answer blocking %s questions in Default", async route => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "active" } }));
     const t = await steeringPeers(server);
@@ -1629,13 +1629,11 @@ describe("a Codex thread in the backend", () => {
       ? server.request("item/tool/requestUserInput", { ...context, itemId: "q", ...(route === "native" && { isBlocking: true }), questions: [{ id: "reason", question: "Why?", options: null }] })
       : server.request("item/tool/call", { ...context, namespace: "nimis_input", tool: "ask", callId: "q", arguments: { questions } });
     const [request] = t.backend.pendingApprovals();
-    const answers = { "Why?": "human reply" };
-    for (const watcher of watchers)
-      expect(() => t.backend.answerForThread(watcher, t.id, request.id, { allow: true, answers })).toThrow(/Only the user/);
-    expect(t.backend.pendingApprovals()).toEqual([request]);
-    t.backend.answerQuestion(request.id, answers);
+    // Like Claude Code's AskUserQuestion, a blocking question is a watching thread's to answer too.
+    t.backend.answerForThread(watchers[1], t.id, request.id, { allow: true, answers: { "Why?": "assistant reply" } });
+    expect(t.backend.pendingApprovals()).toEqual([]);
     if (route !== "dynamic") {
-      expect((await answer).result).toEqual({ answers: { reason: { answers: ["human reply"] } } });
+      expect((await answer).result).toEqual({ answers: { reason: { answers: [`Answer from watching thread ${watchers[1]}: assistant reply`] } } });
       server.notify("turn/completed", { ...context, turn: { id: "active", status: "completed" } });
       const tools = buildItems(t.backend.getEvents(t.id)).flatMap(row => row.kind === "tools" ? row.tools : []);
       expect(toolCallState(tools.find(tool => tool.id === "q")!, false, false)).toBe("output-available");

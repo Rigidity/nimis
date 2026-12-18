@@ -833,16 +833,27 @@ answer === "approve"
 const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `Denied by the thread watching this one (${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
 ~~~~
 
+### User-only approval refusal
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+return reason.onRequest
+  ? `Only the user can allow this: ${reason.why}. If the user asked you to allow it, pass userRequested; otherwise deny it, or leave it for the user, who can allow it in Nimis or from a paired phone.`
+  : `Only the user can allow this: ${reason.why}. Deny it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
+~~~~
+
 ### User-only approval reasons
 
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-if (userOnly) return "the user's own rules or settings ask them about it, it goes beyond the thread's sandbox, or it needs them in person";
-if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
-if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
-if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
-if (request.toolName === RELAUNCH_TOOL) return "relaunching Nimis stops every thread and runs other code";
+if (safetyCheck === "wide-removal") return { why: "it removes the filesystem root, the home folder or another top-level path", onRequest: false };
+if (safetyCheck) return { why: "it's one of Claude Code's safety checks, which the user decides", onRequest: false };
+if (userOnly === "rule") return { why: "the user's own ask rules or hooks ask them about it", onRequest: true };
+if (userOnly) return { why: "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person", onRequest: false };
+if (isScheduleMutation(request.toolName)) return { why: "changing a schedule can commit future usage or remove planned work", onRequest: true };
+if (request.toolName === RELAUNCH_TOOL) return { why: "relaunching Nimis stops every thread and runs other code", onRequest: true };
 ~~~~
 
 ### User denial
@@ -1098,13 +1109,13 @@ Register or return a local git repository when requested.
 
 ### answer_approval
 
-Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Other user-only requests can only be denied. Deny to dismiss questions.
+Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks, a schedule change or a relaunch only when the user asked (userRequested). Claude Code safety checks, sandbox changes, organization limits and in-person requests can only be denied. Deny to dismiss questions.
 
 - `threadId` — The id of the thread whose approval it is.
 - `approvalId` — The approval's id, from the news about it or get_thread's waitingFor.
 - `allow` — true runs the call; false denies it (or dismisses a question).
 - `message` — When denying: why, or what to do instead. The other thread's agent reads it.
-- `userRequested` — When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed.
+- `userRequested` — When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed, and allows what the user's own ask rules or hooks, a schedule change or a relaunch reserve for them.
 
 ### answer_question
 

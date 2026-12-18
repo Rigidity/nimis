@@ -280,16 +280,17 @@ describe("ClaudeRunner", () => {
     expect(requestApproval).toHaveBeenCalledWith("Bash", { command: "ls" }, "toolu_1", "asks", signal, "task_1", null, false);
     await canUseTool("Bash", { command: "rm -rf x" }, { signal, toolUseID: "toolu_3", decisionReason: "dangerous rm", decisionReasonType: "safetyCheck" });
     expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "rm -rf x" }, "toolu_3", "dangerous rm", signal, undefined, "check", false);
-    // One that matched an ask rule the user set is theirs to allow.
+    // One that matched an ask rule the user set is theirs to allow, or a watcher's on their request.
     await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_5", matchedAskRule: "Bash(git push:*)" });
-    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_5", undefined, signal, undefined, null, true);
+    expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_5", undefined, signal, undefined, null, "rule");
     // The usual shape of an ask rule, and the user's own hook asking.
     for (const decisionReasonType of ["rule", "hook"]) {
       await canUseTool("Bash", { command: "git push" }, { signal, toolUseID: "toolu_6", decisionReasonType });
-      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, true);
+      expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "git push" }, "toolu_6", undefined, signal, undefined, null, "rule");
     }
-    // Leaving the sandbox, the user's own block on reads outside the folder, and an organization's limit.
-    for (const options of [{ decisionReasonType: "sandboxOverride" }, { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" }, { decisionReasonType: "other", decisionReasonCode: "org_ask_ceiling" }]) {
+    // Leaving the sandbox, the user's own block on reads outside the folder, and an organization's limit or ask rule.
+    for (const options of [{ decisionReasonType: "sandboxOverride" }, { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" }, { decisionReasonType: "other", decisionReasonCode: "org_ask_ceiling" },
+      { decisionReasonType: "rule", askRuleSource: "policySettings" }, { decisionReasonType: "rule", matchedAskRule: { source: "policySettings", toolName: "Bash" } }]) {
       await canUseTool("Bash", { command: "cat ~/.ssh/config" }, { signal, toolUseID: "toolu_9", ...options });
       expect(requestApproval).toHaveBeenLastCalledWith("Bash", { command: "cat ~/.ssh/config" }, "toolu_9", undefined, signal, undefined, null, true);
     }
@@ -386,9 +387,9 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
     checkTraffic();
     expect(sent).toEqual(["Bearer test-a", "Bearer test-b"]);
     expect(requestApproval).not.toHaveBeenCalled();
-    for (const details of [{ decisionReasonType: "rule" }, { decisionReasonType: "classifier" }, { planFloorAskOnly: true }, { serverPolicyAskOnly: true }]) {
+    for (const details of [{ decisionReasonType: "rule" }, { decisionReasonType: "classifier" }, { planFloorAskOnly: true }, { serverPolicyAskOnly: true }, { decisionReasonType: "rule", planFloorAskOnly: true }]) {
       expect(await ask("mcp__linked_mcp__call_tool", {}, details)).toMatchObject({ behavior: "deny" });
-      expect((requestApproval.mock.calls.at(-1) as unknown[])[7]).toBe(true);
+      expect((requestApproval.mock.calls.at(-1) as unknown[])[7]).toBe(details.decisionReasonType === "rule" && !("planFloorAskOnly" in details) ? "rule" : true);
     }
   } finally {
     vi.unstubAllGlobals();

@@ -717,14 +717,15 @@ export class CodexRunner implements AgentRunner {
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
     // In Auto and Plan, Codex only asks to go beyond its sandbox (out of the worktree, or writing in a
-    // read-only plan), and widening the sandbox is always asked: only the user may allow those.
+    // read-only plan), and widening the sandbox is always asked: only the user may allow those. A question
+    // is no sandbox change: like Claude Code's AskUserQuestion, a watching thread may answer it.
     const external = (typeof p.threadId === "string" && p.threadId !== this.threadId) ||
       (name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId));
     // A queued follow-up can change the assignment before this decision.
     // Never forward its input using the previous assignment's authority.
     const reviewer = this.held && this.deferredTraffic.length ? undefined : this.events.reviewerId(p.threadId);
-    const userOnly = (name === QUESTION_TOOL && p.isBlocking !== false) || name === "RequestPermissions" ||
-      this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan"));
+    const userOnly = name !== QUESTION_TOOL && (name === "RequestPermissions" ||
+      this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan")));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
         external ? reviewer ?? "external" : undefined, null, userOnly)

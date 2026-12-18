@@ -17,7 +17,7 @@ import { spawn } from "node:child_process";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
-import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer } from "../runner";
+import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
 import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
@@ -92,19 +92,28 @@ interface AskDetails {
 }
 
 /**
- * Whether only the user should answer this ask (see RunnerHooks.requestApproval's userOnly): one of
- * their own ask rules or PreToolUse hooks asked for it, it asks to leave the sandbox, their settings or
- * their organization's say to ask them, or it needs them in person. A hook that asks alongside another
- * ask can't be seen: the SDK doesn't pass on hook_asked. AskUserQuestion
- * always needs user interaction, since its card is where it's answered; answering it is what a
- * watching thread's answer_question is for, so that alone doesn't make it the user's.
+ * Whether only the user should answer this ask (see RunnerHooks.requestApproval's userOnly), and why.
+ * "rule" when one of the user's own ask rules or PreToolUse hooks asked for it: a watching thread may
+ * allow those when the user asked it to (answer_approval's userRequested). true for the rest, which only
+ * the user may allow: leaving the sandbox, their blockReadsOutsideWorkingDirectories setting, their
+ * organization's managed settings or ceiling, and calls that need them in person. A hook that asks
+ * alongside another ask can't be seen: the SDK doesn't pass on hook_asked. AskUserQuestion always needs
+ * user interaction, since its card is where it's answered; answering it is what a watching thread's
+ * answer_question is for, so that alone doesn't make it the user's.
  */
-export function forUserOnly(toolName: string, options: AskDetails): boolean {
-  if (options.decisionReasonType === "rule" || options.decisionReasonType === "hook" || options.decisionReasonType === "sandboxOverride") return true;
+export function forUserOnly(toolName: string, options: AskDetails): UserOnly {
+  if (options.decisionReasonType === "sandboxOverride") return true;
   // The user's own blockReadsOutsideWorkingDirectories, and an organization's managed settings, ask the user in person.
   if (options.decisionReasonCode === "outside_reads_blocked" || options.decisionReasonCode === "org_ask_ceiling") return true;
-  if (options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return true;
-  return !!options.requiresUserInteraction && toolName !== "AskUserQuestion";
+  if (options.askRuleSource === "policySettings" || ruleSource(options.matchedAskRule) === "policySettings") return true;
+  if (!!options.requiresUserInteraction && toolName !== "AskUserQuestion") return true;
+  if (options.decisionReasonType === "rule" || options.decisionReasonType === "hook") return "rule";
+  if (options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return "rule";
+  return false;
+}
+
+function ruleSource(rule: unknown): unknown {
+  return typeof rule === "object" && rule !== null ? (rule as { source?: unknown }).source : undefined;
 }
 
 /**
@@ -196,7 +205,8 @@ export class ClaudeRunner implements AgentRunner {
           const { signal, decisionReason, toolUseID, agentID } = options;
           const { decisionReasonType, planFloorAskOnly, serverPolicyAskOnly }: AskDetails = options;
           const linked = hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name);
-          const userOnly = forUserOnly(toolName, options) || (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly || decisionReasonType === "classifier"));
+          // A linked account's policy floors and classifier are the user's alone, even beside an ask rule.
+          const userOnly = (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly || decisionReasonType === "classifier")) || forUserOnly(toolName, options);
           if (linked &&
               decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
             return Promise.resolve(toPermissionResult({ allow: true, input }));

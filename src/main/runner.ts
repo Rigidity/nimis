@@ -64,6 +64,12 @@ export type ApprovalDecision = { allow: true; input: Record<string, unknown> } |
  * path, which nimis never approves without the user.
  */
 export type SafetyCheck = "check" | "wide-removal";
+/**
+ * Whether only the user may allow an approval: false when a watching thread may too, "rule" when one
+ * of the user's own ask rules or hooks asked (a watching thread may allow it when the user asked it to),
+ * and true when only the user may, whoever asks.
+ */
+export type UserOnly = boolean | "rule";
 
 /** A tool's result, shaped as MCP shapes one: text and images, flagged when the call failed. */
 export interface AgentToolResult {
@@ -129,10 +135,11 @@ export interface RunnerHooks {
      */
     safetyCheck?: SafetyCheck | null,
     /**
-     * Set when only the user should answer: the call matched one of their own ask rules or hooks, or the agent
-     * says it needs them in person. A thread watching this one can deny it, but not allow it.
+     * Set when only the user should answer (see UserOnly): "rule" when the call matched one of their own ask
+     * rules or hooks, true when it leaves the sandbox, meets an organization's limit or needs them in person.
+     * A thread watching this one can deny either, and allow a "rule" one only when the user asked it to.
      */
-    userOnly?: boolean,
+    userOnly?: UserOnly,
   ): Promise<ApprovalDecision>;
   /** The session ended, either because it was stopped or because it failed. */
   onExit(error: Error | null): void;
