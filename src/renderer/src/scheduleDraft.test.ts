@@ -36,6 +36,8 @@ describe("schedule drafts", () => {
     const owner = { id: "primary", provider: "claude", permissionMode: "auto" } as const;
     const target = { id: "worker", permissionMode: "plan" } as const;
     expect(draftRouteError(draft, current, owner, target)).toBeNull();
+    expect(draftRouteError(draft, current, undefined, target)).toMatch(/Choose an available assistant/);
+    expect(draftRouteError(draft, { ...current, creatorId: "creator" }, undefined, target)).toMatch(/Restore the original assistant/);
     expect(draftRouteError(draft, current, { ...owner, provider: "codex" }, target)).toMatch(/access changed/);
     expect(draftRouteError(draft, current, { ...owner, permissionMode: "plan" }, target)).toMatch(/access changed/);
     expect(draftRouteError(draft, current, owner, { ...target, permissionMode: "auto" })).toMatch(/Thread permissions changed/);

@@ -1,4 +1,4 @@
-import { invalidScheduleRequest } from "../scheduleTools";
+import { scheduleRequestSchema } from "../scheduleTools";
 // Runs a thread's Claude Code session through the Claude Agent SDK.
 
 import {
@@ -172,7 +172,7 @@ export class ClaudeRunner implements AgentRunner {
               if (input.hook_event_name !== "PreToolUse") return {};
               const name = input.tool_name.replace(/^mcp__nimis__/, "");
               // Check before the SDK can strip unsupported top-level fields.
-              const invalidSchedule = invalidScheduleRequest(name, input.tool_input);
+              const invalidSchedule = scheduleRequestSchema(name)?.safeParse(input.tool_input).success === false;
               const invalid = name === "propose_assistant_settings" && !settingsProposal.safeParse(input.tool_input).success;
               if (!invalidSchedule && !invalid && (input.agent_id === undefined || !needsCurrentTurn(name, input.tool_input))) return {};
               return {

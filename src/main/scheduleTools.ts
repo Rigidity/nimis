@@ -57,10 +57,9 @@ const replacement = { ...revision, input };
 const legacy = { confirm: z.unknown().optional() };
 export const createRequest = z.strictObject({ ...creation, ...legacy });
 export const updateRequest = z.strictObject({ ...replacement, ...legacy });
-export function invalidScheduleRequest(name: string, args: unknown) {
-  if (name === "create_schedule") return !createRequest.safeParse(args).success;
-  if (name === "update_schedule") return !updateRequest.safeParse(args).success;
-  return false;
+export function scheduleRequestSchema(name: string) {
+  if (name === "create_schedule") return createRequest;
+  if (name === "update_schedule") return updateRequest;
 }
 
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;

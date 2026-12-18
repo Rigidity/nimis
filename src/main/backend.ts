@@ -1410,11 +1410,11 @@ export class Backend {
         checkParticipants: (creator, assistant, target) => {
           if (!this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");
           for (const [name, t] of [["creator", creator], ["assistant", assistant], ["watched thread", target]] as const) {
-            if (!t) continue;
-            if (!available(t) || (t !== creator && (!this.localProposalCaller(t) || this.changingPermissions.has(t.id)))) {
+            if (!t || (name === "assistant" && t.id === creator.id)) continue;
+            if (!available(t) || (name !== "creator" && (!this.localProposalCaller(t) || this.changingPermissions.has(t.id)))) {
               throw new Error(`Follow-up ${name} unavailable.`);
             }
-            if (stopped(t.id) || (t === creator && !this.inTurn(t.id) && !finished(t))) {
+            if (stopped(t.id) || (name === "creator" && !this.inTurn(t.id) && !finished(t))) {
               throw new Error(`Continue the ${name} manually before resuming this follow-up.`);
             }
           }
