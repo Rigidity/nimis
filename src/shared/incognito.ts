@@ -1,7 +1,7 @@
 import type { ProviderId } from "./providers";
 import type { InlineUpload } from "./types";
 
-// Packaged desktop only. Independent of persistent Private conversations.
+// Built desktop renderer only. Independent of persistent Private conversations.
 export const INCOGNITO_ENABLED = true;
 
 export interface IncognitoInfo {

@@ -181,7 +181,7 @@ describe("the backend service", () => {
   });
 });
 
-it("enables Incognito only on the packaged desktop", () => {
+it("enables Incognito with a built desktop renderer and excludes the development server", () => {
   expect(start().service.incognito).toBeDefined();
   expect(start(undefined, "http://127.0.0.1:5173").service.incognito).toBeUndefined();
 });
@@ -497,7 +497,7 @@ describe("private desktop trace exclusion", () => {
   });
 
   it("reserves before profiling with Incognito alone without enabling private reads", async () => {
-    const t = start(() => {});
+    const t = start();
     const steps = vi.spyOn(t.main, "privateTrace");
     vi.spyOn(perf, "startCpuProfile").mockResolvedValue(async () => ({}));
     await expect(t.service.handlers.privateThreads({ action: "list" })).rejects.toThrow(/unavailable/);
