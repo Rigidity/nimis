@@ -40,7 +40,7 @@ export function foldLegacyPrivateThreads(store: Store, folder: (id: string) => s
     return 0;
   }
   let folded = 0;
-  for (const { id } of legacy) {
+  for (const id of legacy) {
     try {
       const recent = recentMessages(store.listEvents(id).reverse()).text;
       store.foldLegacyPrivate(id, folder(id), legacyPrivateSeed(recent, store.legacyPrivateMemory(id)));

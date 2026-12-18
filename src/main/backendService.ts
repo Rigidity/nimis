@@ -207,7 +207,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     onChange: (state) => emit({ type: "remote-access-updated", state }),
     voice: (text, signal, from) => running.askAssistant(text, { signal, from }),
     proposal: (id) => running.remoteProposal(id),
-    approvalThread: (id) => running.pendingApprovals(true).find(a => a.id === id)?.threadId,
+    approvalThread: (id) => running.approvalThread(id),
   });
   // Private threads stay in this Mac's window, so a performance trace must never capture them. Any
   // private thread, even one deleted since, keeps recording off until Nimis restarts (see
@@ -218,10 +218,8 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     await main.privateTrace("private");
     if (privateShown) return;
     privateShown = true;
-    // A window that loaded while they were withheld gets them now.
-    for (const thread of running.listThreads(undefined, true)) {
-      if (store.isLocalOnly(thread.id)) for (const send of windows) send({ type: "thread-updated", thread });
-    }
+    // A window that loaded while they were withheld loads again, approvals and tasks included.
+    for (const send of windows) send({ type: "resync" });
   };
   const showPrivate = async () => {
     if (!privateShown && store.hasLocalThreads()) await allowPrivate().catch(() => {});

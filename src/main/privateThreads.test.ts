@@ -162,6 +162,22 @@ describe("private threads", () => {
     await backend.shutdown();
   });
 
+  it("keep their tasks and changes out of the backend's shared lists and linked Macs' view", async () => {
+    const t = await makeProject();
+    const { backend, store, project } = t;
+    const tasks = await backend.createThread({ projectId: project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
+    const files = await backend.createThread({ projectId: project.id, prompt: "localfiles", workspace: "worktree", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
+    await waitFor(() => tasks.id in backend.liveTasks(true), "the private task");
+    await waitFor(() => files.id in backend.changeTotals(true), "the private changes");
+    expect(Object.keys(backend.liveTasks())).not.toContain(tasks.id);
+    expect(Object.keys(backend.changeTotals())).not.toContain(files.id);
+    for (const control of [true, false]) {
+      const view = JSON.stringify(new PairedThreads(backend, store, control).directory());
+      for (const id of [tasks.id, files.id]) expect(view).not.toContain(id);
+    }
+    await backend.shutdown();
+  });
+
   it("wake from snooze on their own", async () => {
     const t = await makeProject();
     const { backend, project } = t;

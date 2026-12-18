@@ -7583,6 +7583,11 @@ export class Backend {
     return [...this.approvals.values()].map((a) => a.request).filter((r) => includePrivate || !this.isLocalOnly(r.threadId));
   }
 
+  /** The thread an approval waits in, private ones included (for RemoteAccess's check). */
+  approvalThread(id: string): string | undefined {
+    return this.approvals.get(id)?.request.threadId;
+  }
+
   private requestApproval(
     threadId: string,
     toolName: string,

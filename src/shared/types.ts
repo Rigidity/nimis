@@ -1841,7 +1841,8 @@ export type BackendEvent =
   /**
    * Not from the backend: the HTTP bridge (httpBridge.ts) gives this to its own listeners when its event
    * stream comes back after a drop (a phone waking up), since events sent meanwhile are lost. Anything
-   * kept current from events loads again.
+   * kept current from events loads again. The desktop backend sends it to this Mac's windows when
+   * private threads it withheld during a performance recording can be shown.
    */
   | { type: "resync" };
 

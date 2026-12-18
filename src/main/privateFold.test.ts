@@ -48,7 +48,7 @@ describe("folding the former private window into private threads", () => {
     const copy = join(tempDir(), "copy.db");
     copyFileSync(join(dir, "nimis.db.before-private-fold"), copy);
     const backup = new Store(copy);
-    expect(backup.legacyPrivateThreads().map(r => r.id).sort()).toEqual([chat.id, empty.id, assistant.id].sort());
+    expect(backup.legacyPrivateThreads().sort()).toEqual([chat.id, empty.id, assistant.id].sort());
     expect(backup.legacyPrivateMemory(assistant.id)).toBe("Call me Sam.\nKeep it short.");
     backup["db"].close();
     expect({ thread: store.getThread(current.id), events: JSON.stringify(store.listEvents(current.id)), continuity: store.continuity(current.id) }).toEqual(before.current);
@@ -152,7 +152,7 @@ describe("folding the former private window into private threads", () => {
     }
     expect(store.isPrivateHome(assistant.projectId)).toBe(true);
     expect(JSON.stringify(store.listEvents(assistant.id))).toBe(before.assistant);
-    expect(store.legacyPrivateThreads().map(r => r.id).sort()).toEqual([empty.id, assistant.id].sort());
+    expect(store.legacyPrivateThreads().sort()).toEqual([empty.id, assistant.id].sort());
     expect(store.legacyPrivateMemory(assistant.id)).toBe("Call me Sam.\nKeep it short.");
     // Rows still waiting stay out of the window's list: a hidden home, or a chat with no folder to run in.
     const shown = store.listThreads(undefined, true).map(x => x.id);
@@ -204,7 +204,7 @@ describe("folding the former private window into private threads", () => {
     const { ordinary } = seed(dir);
     const store = new Store(join(dir, "nimis.db"));
     expect(() => store.foldLegacyPrivate(ordinary.id, join(dir, "x"), "seed")).toThrow(/Not a former/);
-    expect(() => store.foldLegacyPrivate(store.legacyPrivateThreads()[0].id, "", "seed")).toThrow(/folder/);
+    expect(() => store.foldLegacyPrivate(store.legacyPrivateThreads()[0], "", "seed")).toThrow(/folder/);
     expect(store.legacyPrivateThreads()).toHaveLength(3);
     store["db"].close();
   });

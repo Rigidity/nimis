@@ -607,16 +607,21 @@ describe("private desktop trace exclusion", () => {
     // As a private thread resumed at startup would: waiting on an approval while the recording runs.
     const asking = await backend.createThread({ projectId: NO_PROJECT, prompt: "question", workspace: "local", privacy: "private", fromUser: true });
     await waitFor(() => backend.pendingApprovals(true).some(a => a.threadId === asking.id), "the private question");
+    await backend.updateSettings({ worktreesDir: join(u.dir, "worktrees") });
+    const project = await backend.addProject(makeRepo(join(u.dir, "repo")));
+    const editing = await backend.createThread({ projectId: project.id, prompt: "localfiles", workspace: "worktree", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
+    await waitFor(() => editing.id in backend.changeTotals(true), "private changes");
+    const ids = [asking.id, editing.id];
     const lists = async () => JSON.stringify(await Promise.all([h.pendingApprovals(), h.liveTasks(), h.titlingThreads(), h.compactingThreads(), h.changeTotals()]));
-    expect(await lists()).not.toContain(asking.id);
+    for (const hidden of ids) expect(await lists()).not.toContain(hidden);
     u.publish({ type: "thread-partial", threadId: id, text: "withheld" });
     expect(JSON.stringify(u.events)).not.toContain(id);
     await expect(h.createThread({ projectId: NO_PROJECT, prompt: "hi", workspace: "local", privacy: "private" })).rejects.toThrow(/Wait for performance recording/);
     guard.step("finished");
     expect(await shown()).toContain(id);
-    expect(await lists()).toContain(asking.id);
+    for (const shown of ids) expect(await lists()).toContain(shown);
     // A window that loaded meanwhile gets them too.
-    expect(u.events.some(e => e.type === "thread-updated" && e.thread.id === id)).toBe(true);
+    expect(u.events.some(e => e.type === "resync")).toBe(true);
     u.publish({ type: "thread-partial", threadId: id, text: "shown" });
     expect(JSON.stringify(u.events)).toContain(id);
     await expect(h.recordPerfTrace(1)).rejects.toThrow(/restart Nimis/);

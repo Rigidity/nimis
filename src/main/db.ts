@@ -1648,11 +1648,9 @@ export class Store {
   // with no folder in No project; its assistants were private primaries in hidden homes.
 
   /** What the window left, oldest first. A folded thread no longer matches, so folding repeats safely. */
-  legacyPrivateThreads(): { id: string; home: string | null }[] {
+  legacyPrivateThreads(): string[] {
     if (!this.localIds.size) return [];
-    return this.db.prepare(`SELECT id, CASE WHEN assistant = 1 THEN project_id END AS home
-      FROM threads WHERE ${LEGACY_PRIVATE} ORDER BY created_at, id`).all()
-      .map(row => ({ id: String(row.id), home: row.home === null ? null : String(row.home) }));
+    return this.db.prepare(`SELECT id FROM threads WHERE ${LEGACY_PRIVATE} ORDER BY created_at, id`).all().map(row => String(row.id));
   }
 
   /** A former private assistant's manual memory; empty without one. Kept until the thread is deleted. */
