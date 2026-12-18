@@ -1,15 +1,9 @@
 import { useEffect, useState } from "react";
-import type { AssistantBrowserProfile, AssistantBrowserSettings } from "@shared/assistantBrowser";
+import { browserProfileOptions, type AssistantBrowserProfile, type AssistantBrowserSettings } from "@shared/assistantBrowser";
 import { Button } from "@/components/ui/button";
 import { errorText } from "./errors";
 import { SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
-
-const options: { value: AssistantBrowserProfile; label: string }[] = [
-  { value: "home", label: "Main profile" },
-  { value: "alternate", label: "Second profile" },
-  { value: "off", label: "Off" },
-];
 
 // The parent keys this row by both identities. A reply for an old selection
 // can only update that unmounted row.
@@ -54,7 +48,7 @@ export function AssistantBrowserProfileRow({ assistantId, primaryId }: { assista
         <p role="alert" className="text-xs text-destructive">{error}</p>
         <Button size="sm" variant="outline" onClick={() => { setError(""); setSettings(undefined); setReload(n => n + 1); }}>Reload</Button>
       </div> : settings ? (
-        <OptionSelect id="assistant-browser" label="Embedded browser profile" options={options}
+        <OptionSelect id="assistant-browser" label="Embedded browser profile" options={browserProfileOptions}
           value={settings.profile} onChange={save} disabled={saving} />
       ) : <span className="text-sm text-muted-foreground">Loading…</span>}
     </SettingRow>

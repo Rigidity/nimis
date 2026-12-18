@@ -145,7 +145,7 @@ const TOOLS = {
   ...beads,
   ...schedules,
   propose_assistant_settings: def({
-    description: "Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort or permissionMode. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the local user can review, edit and apply. Never include secrets. No grants, privacy or automation changes.",
+    description: "Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the local user can review, edit and apply. Never include secrets. No grants, privacy or automation changes.",
     shape: settingsProposal.shape,
     run: ({ backend, self, call }, { primaryId, change }) =>
       backend.proposeAssistantSettings(self, primaryId, change, call.signal),

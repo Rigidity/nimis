@@ -171,3 +171,17 @@ it("only submits the locally edited profile value on approval", () => {
   clickControl(render(), "Approve and save");
   expect(save).toHaveBeenCalledExactlyOnceWith("claude-sonnet-5-5");
 });
+
+import { browserProfileOptions } from "@shared/assistantBrowser";
+
+it("discloses browser access and revocation for the edited profile", () => {
+  const browser = { field: "browserProfile", browserProfile: "home", options: browserProfileOptions } as const;
+  const html = profileMarkup(browser, "alternate");
+  for (const text of ["Main profile", "Second profile", "Unsaved work", "saved logins", "signed-in accounts",
+    "scheduled work", "next message", "Workers do not inherit", "Approve browser access"]) expect(html).toContain(text);
+  expect(html).not.toContain("browser profile and privacy stay unchanged");
+  const off = profileMarkup(browser, "off");
+  expect(off).toContain("Turn off browser");
+  expect(off).not.toContain("Approve browser access");
+  expect(profileMarkup(browser, "home")).toMatch(/disabled[^>]*>Approve browser access/);
+});

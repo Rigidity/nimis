@@ -167,7 +167,7 @@ import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type Awaitable, type BrowserHost } from "./browser";
-import type { AssistantBrowserProfile } from "@shared/assistantBrowser";
+import { browserProfileOptions, type AssistantBrowserProfile } from "@shared/assistantBrowser";
 import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
@@ -2551,12 +2551,14 @@ export class Backend {
     if (runner && (this.changingSettings.model.has(runner) || this.changingSettings.effort.has(runner))) {
       throw new Error("Assistant settings unavailable.");
     }
-    const options = field === "model" ? modelOptions(null,
+    const browser = field === "browserProfile" ? this.getAssistantBrowserProfile(t.assistantId!, t.id) : undefined;
+    const options = browser ? browserProfileOptions : field === "model" ? modelOptions(null,
       this.providerStatus().filter(p => p.installed && settings.providers.includes(p.provider)).map(p => p.provider),
       this.discoveredCodexModels())
       : field === "permissionMode" ? permissionModes(provider) : field === "effort" ? EFFORT_LEVELS : [];
     return {
       provider, model, effort, permissionMode, name, options, bypassAsks: settings.bypassAsks,
+      browserProfile: browser?.profile, browserRevision: browser?.revision,
       hasSession: this.hasAssistantSession(t),
       automaticSaving: field === "model" && automaticNoteUpdates(this.store, t),
     };
@@ -2602,6 +2604,8 @@ export class Backend {
       const preview = review(value);
       if (value === preview[field]) throw new Error("Choose a different value.");
       switch (field) {
+        case "browserProfile":
+          return this.setAssistantBrowserProfile(home, primaryId, state.browserRevision!, value as AssistantBrowserProfile).then(() => {});
         case "name": return this.renameThread(primaryId, value);
         case "effort": return this.setEffort(primaryId, value as EffortLevel);
         case "permissionMode": return this.setPermissionMode(primaryId, value as PermissionMode);

@@ -5,3 +5,9 @@ export interface AssistantBrowserSettings {
   revision: number;
   profile: AssistantBrowserProfile;
 }
+
+export const browserProfileOptions: { value: AssistantBrowserProfile; label: string }[] = [
+  { value: "home", label: "Main profile" },
+  { value: "alternate", label: "Second profile" },
+  { value: "off", label: "Off" },
+];
