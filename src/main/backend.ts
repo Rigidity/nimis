@@ -85,7 +85,7 @@ import {
   replyText,
 } from "@shared/types";
 import { forkPoints } from "@shared/forks";
-import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
+import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type QueuedOrigin, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./schedules";
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
@@ -1751,10 +1751,11 @@ export class Backend {
     if (codex && plan && unanswered && plan.resend.length) {
       // Display-only watch updates lack the live routing metadata needed to revalidate delivery.
       const wanted = new Set(plan.resend.map(m => m.uuid));
-      const originals = new Map<string, { seq: number; direct: boolean; report: boolean }>();
+      const originals = new Map<string, { seq: number; direct: boolean; report: boolean; origin?: QueuedOrigin }>();
       for (const { seq, event } of events) {
         if (event.kind !== "user" || !event.uuid || !wanted.has(event.uuid)) continue;
-        originals.set(event.uuid, { seq, direct: !!(event.fromUser || event.directEdit), report: !!event.watchUpdates?.length });
+        const origin = { ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: event.fromNimis }) };
+        originals.set(event.uuid, { seq, direct: !!(event.fromUser || event.directEdit), report: !!event.watchUpdates?.length, ...(Object.keys(origin).length && { origin }) });
       }
       const restored = plan.resend.map(m => ({ ...m, ...originals.get(m.uuid)! }));
       const inputs = restored.filter(m => !m.report);
@@ -4518,7 +4519,8 @@ export class Backend {
       // it so that a withdrawal reaches the session before a turn on that news.
       const ahead = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId));
       const id = randomUUID();
-      this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(how.scheduled && { scheduled: how.scheduled }) });
+      const origin = { ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }) };
+      this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(Object.keys(origin).length && { origin }) });
       if (ahead) this.putNewsLast(threadId);
       if (how.watch) this.recordWatchNote(id, trimmed, how.watch);
       else if (fromThread && !attachments.length) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction, agentMessage: !!delegatedBy });
@@ -4557,7 +4559,7 @@ export class Backend {
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
     { delegatedBy, source, welcome, fromUser, note, watch, scheduled, steer = false }: { delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean; scheduled?: ScheduledInput } = {}): string {
     const uuid = randomUUID();
-    this.appendEvent(threadId, { kind: "user", text, uuid, ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(scheduled && { scheduled }), ...withAttachments(attachments) });
+    this.appendEvent(threadId, { kind: "user", text, uuid, ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
     this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined));
     return uuid;
   }
@@ -4788,6 +4790,7 @@ export class Backend {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
       const item = queue.items[index];
+      this.store.setQueuedOrigin(messageId, null);
       if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
       else if (!this.queueAuthors.has(messageId)) {
         // The user's own message stays theirs, attachments included, edited as they asked.
@@ -5019,7 +5022,7 @@ export class Backend {
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const author = this.queuedAuthor(id);
     const reports = this.queuedWatches.get(id)?.reports;
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.directEdit && { directEdit: true as const }), ...(item.scheduled && !item.directEdit && { scheduled: item.scheduled }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : undefined;

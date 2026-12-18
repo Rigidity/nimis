@@ -863,13 +863,7 @@ const ItemList = memo(function ItemList({
             <div className="h-px flex-1 bg-border" />
           </div>
         );
-      case "handoff":
-        return (
-          <NoticeCard key={item.key} seq={item.key} heading="Handed off to a fresh session">
-            <NoticeRows rows={[`Context passed ${item.percent}% of its window. The conversation continues with notes and recent messages.`]} />
-          </NoticeCard>
-        );
-      case "continued":
+      case "event":
         return (
           <NoticeCard key={item.key} seq={item.key} heading={item.heading}>
             {item.rows.length > 0 && <NoticeRows rows={item.rows} />}

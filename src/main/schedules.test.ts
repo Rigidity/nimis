@@ -4,6 +4,7 @@ import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
+import { Store } from "./db";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -1053,8 +1054,8 @@ describe("schedules", () => {
     t.setClock(s.nextRunAt!);
     await t.backend.runDueSchedules();
     expect(t.queued(thread.id)).toEqual(["check again"]);
-    // The stored queue entry keeps where it came from.
-    expect(t.store.listQueue(thread.id)[0].scheduled).toEqual({ id: s.id, name: "Nightly check" });
+    // The stored queue entry keeps where it came from, as a restarted Nimis would read it.
+    expect(new Store(t.store.file).listQueue(thread.id)[0].origin).toEqual({ scheduled: { id: s.id, name: "Nightly check" } });
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
     await waitFor(() => t.results(thread.id).length === 2, "the scheduled turn");
     const users = () => t.backend.getEvents(thread.id).flatMap(({ event }) => event.kind === "user" ? [event] : []);

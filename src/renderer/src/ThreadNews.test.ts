@@ -27,3 +27,14 @@ it.each([
   expect(html).toContain("Search fix");
   expect(html).toContain(`href="https://github.com/acme/app/pull/431"`);
 });
+
+it("shows every urgent item of a batch and counts the routine rest under +N more", () => {
+  const updates = [
+    ...["Failed", "Conflicts", "Needs follow-up"].map((status, i) => ({ id: "u" + i, title: "Urgent " + i, status, body: "", warning: true })),
+    ...Array.from({ length: 5 }, (_, i) => ({ id: "r" + i, title: "Routine " + i, status: "Finished", body: "r" + i, routine: true })),
+  ];
+  const html = renderToStaticMarkup(createElement(ThreadNews, { seq: "1", text: "Original message", updates }));
+  expect(html).toContain("8 thread updates");
+  for (const title of ["Urgent 0", "Urgent 1", "Urgent 2", "Routine 0", "Routine 1", "Routine 2"]) expect(html).toContain(title);
+  expect(html).toContain("+2 more");
+});

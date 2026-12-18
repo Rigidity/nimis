@@ -13,8 +13,8 @@ export interface InputOrigin {
   text: string;
   fromUser?: true;
   directEdit?: true;
-  delegatedBy?: string;
   scheduled?: ScheduledInput;
+  fromNimis?: true;
 }
 
 export type InputCard =
@@ -22,7 +22,7 @@ export type InputCard =
   /** A message with words of its own: `body` is them, `sender` the thread that sent it, if one did. */
   | { kind: "message"; heading: string; sender?: string; body: string };
 
-/** How Backend.steerDesktopWorker prefixes the paired desktop lead's steering. */
+/** How Backend.steerDesktopWorker prefixes the paired desktop lead's steering (pinned in mcpQueue.test.ts). */
 export const PEER_PREFIX = "From the lead on the paired desktop (agent input): ";
 
 /** How a message that started a turn shows: null for the user's own, which stay bubbles. */
@@ -34,11 +34,13 @@ export function describeInput(input: InputOrigin): InputCard | null {
     const { name } = input.scheduled;
     return { kind: "message", heading: name ? `Schedule · ${name}` : "Scheduled message", sender: sent?.senderId, body };
   }
-  if (input.delegatedBy === "peer" && input.text.startsWith(PEER_PREFIX)) {
+  if (input.text.startsWith(PEER_PREFIX)) {
     return { kind: "message", heading: "Message from the paired desktop lead", body: input.text.slice(PEER_PREFIX.length) };
   }
   if (sent) return { kind: "message", heading: "Message from another thread", sender: sent.senderId, body };
-  const notice = parseNotice(input.text) ?? nimisNote(input.text);
+  // Only what Nimis is known to have written is summarized loosely. Older history has no such mark,
+  // and parseNotice takes only an exact note, so an edited one stays the bubble it was.
+  const notice = parseNotice(input.text) ?? (input.fromNimis ? nimisNote(input.text) : null);
   return notice && { kind: "notice", ...notice };
 }
 
@@ -68,9 +70,9 @@ function nimisNote(text: string): Notice | null {
     return { heading: `${lines.length} ${lines.length === 1 ? "update" : "updates"}`, rows: lines.map(line => line.slice(2)) };
   }
   const body = text.slice(NIMIS_NOTE.length).trim();
-  const conflict = /^PR (\S+) now conflicts with its base branch\. Attempt (\d+)\/3\./.exec(body);
+  const conflict = /^PR (\S+) now conflicts with its base branch\. Attempt (\d+)\/(\d+)\./.exec(body);
   if (conflict) {
-    return { heading: "Merge conflict", rows: [`${prUrl(conflict[1])} now conflicts with its base branch · attempt ${conflict[2]} of 3`], warning: true };
+    return { heading: "Merge conflict", rows: [`${prUrl(conflict[1])} now conflicts with its base branch · attempt ${conflict[2]} of ${conflict[3]}`], warning: true };
   }
   const followUp = /^(\S+#\d+) at ([\da-f]+) — (.+?)\.\n/.exec(body);
   if (followUp) return { heading: "PR follow-up", rows: [`${prUrl(followUp[1])} · ${followUp[3]}`], warning: true };

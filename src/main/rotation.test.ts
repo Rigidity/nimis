@@ -388,7 +388,7 @@ describe("automatic assistant handoff", () => {
     expect(t.eventKinds(t.id)).not.toContain("new-session");
     // Not a reset: the one event that says it happened, after the turn that went past the threshold.
     expect(t.eventKinds(t.id).slice(-2)).toEqual(["turn-end", "handoff"]);
-    expect(buildItems(t.backend.getEvents(t.id)).at(-1)).toMatchObject({ kind: "handoff", percent: 75 });
+    expect(buildItems(t.backend.getEvents(t.id)).at(-1)).toMatchObject({ kind: "event", heading: "Handed off to a fresh session", rows: [expect.stringContaining("75%")] });
     expect(t.sent).toEqual(["Reply briefly"]);
     t.backend.shutdown();
     const u = await setup(t.dir);
@@ -571,11 +571,11 @@ describe("automatic assistant handoff", () => {
     await waitFor(() => !!t.store.continuity(t.id)?.pending, "handoff after the report");
     // The turn the session took by itself shows what started it, and the handoff after it.
     const items = buildItems(t.backend.getEvents(t.id));
-    const own = items.findIndex(item => item.kind === "continued");
+    const own = items.findIndex(item => item.kind === "event" && item.heading !== "Handed off to a fresh session");
     expect(items[own]).toMatchObject({ heading: "Background task ended", rows: [expect.stringMatching(/^Finished · /)] });
     expect(items.slice(0, own).filter(item => item.kind === "result")).toHaveLength(1);
     expect(items.slice(own).map(item => item.kind)).toContain("result");
-    expect(items.at(-1)).toMatchObject({ kind: "handoff" });
+    expect(items.at(-1)).toMatchObject({ kind: "event", heading: "Handed off to a fresh session" });
     t.backend.shutdown();
   });
 

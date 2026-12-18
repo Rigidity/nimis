@@ -51,13 +51,12 @@ export type Item =
   | { kind: "worktree-removed"; key: string; path: string; branch: string | null; branchKept: boolean }
   /** The assistant started a new session here, on this provider and model. */
   | { kind: "new-session"; key: string; toolsRefreshed?: boolean; provider: ProviderId; model: string | null }
-  /** Nimis moved the assistant to a fresh session because its context passed `percent` of its window. */
-  | { kind: "handoff"; key: string; percent: number }
   /**
-   * A turn began with no message of its own before it: the session carried on by itself, to report
-   * background work that ended or to answer a message sent during the turn before.
+   * Something that isn't a message but changes what the agent works from: an automatic handoff to a
+   * fresh session, or a turn that began with no message of its own before it (the session carried on
+   * by itself, to report background work that ended or to answer a message sent during the turn before).
    */
-  | { kind: "continued"; key: string; heading: string; rows: string[] }
+  | { kind: "event"; key: string; heading: string; rows: string[] }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
   /**
@@ -157,20 +156,17 @@ export type Timeline = {
   byTask: Map<string, Subagent>;
 };
 
-type Between = { codexTurnId?: string; ended: { name: string; status?: TaskEvent["status"] }[]; left: InputOrigin[] };
+type Between = { ended: { name: string; status?: TaskEvent["status"] }[]; left: InputOrigin[] };
 
 const ENDED_LABEL: Record<string, string> = { completed: "Finished", failed: "Failed", stopped: "Stopped" };
 
 /** The card for a turn that began with no message of its own before it (see Item "continued"). */
 function continued(key: string, { ended, left }: Between): Item {
-  if (left.length) {
-    return { kind: "continued", key: `${key}.continued`, heading: left.length === 1 ? "Continued with an earlier message" : `Continued with ${left.length} earlier messages`, rows: left.map(inputSummary) };
-  }
-  if (ended.length) {
-    return { kind: "continued", key: `${key}.continued`, heading: ended.length === 1 ? "Background task ended" : `${ended.length} background tasks ended`,
-      rows: ended.map(task => `${ENDED_LABEL[task.status ?? ""] ?? "Ended"} · ${task.name}`) };
-  }
-  return { kind: "continued", key: `${key}.continued`, heading: "Continued on its own", rows: [] };
+  const tasks = ended.map(task => `${ENDED_LABEL[task.status ?? ""] ?? "Ended"} · ${task.name}`);
+  const heading = left.length
+    ? left.length === 1 ? "Continued with an earlier message" : `Continued with ${left.length} earlier messages`
+    : ended.length ? ended.length === 1 ? "Background task ended" : `${ended.length} background tasks ended` : "Continued on its own";
+  return { kind: "event", key: `${key}.continued`, heading, rows: [...left.map(inputSummary), ...tasks] };
 }
 
 export function buildItems(events: StoredEvent[]): Item[] {
@@ -240,6 +236,12 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
   let between: Between | null = null;
   /** Messages sent to the session that no turn has answered yet, oldest first. */
   const awaiting: { uuid: string; input: InputOrigin }[] = [];
+  const settle = (uuids: string[]) => {
+    const done = new Set(uuids);
+    const left = awaiting.filter(m => !done.has(m.uuid));
+    awaiting.length = 0;
+    awaiting.push(...left);
+  };
   /** What each of the thread's own background tasks was doing, by task id. */
   const taskNames = new Map<string, string>();
   // Live clients may have loaded the original bubbles before recovery finished.
@@ -251,7 +253,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     const key = String(seq);
     switch (event.kind) {
       case "user": {
-        const origin = { ...(event.fromUser && { fromUser: true as const }), ...(event.directEdit && { directEdit: true as const }), ...(event.delegatedBy && { delegatedBy: event.delegatedBy }), ...(event.scheduled && { scheduled: event.scheduled }) };
+        const origin = { ...(event.fromUser && { fromUser: true as const }), ...(event.directEdit && { directEdit: true as const }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }) };
         items.push({ kind: "user", key, text: event.text, ...origin, ...(restored.has(seq) && { restored: true as const }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
         if (event.uuid) awaiting.push({ uuid: event.uuid, input: { text: event.text, ...origin } });
         between = null;
@@ -261,6 +263,8 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         stopped = true;
         break;
       case "resumed":
+        // The hidden message the resume sends stands for these; its answer answers them.
+        settle(event.covers);
         between = null;
         items.push({
           kind: "resumed",
@@ -280,10 +284,12 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         items.push({ kind: "worktree-removed", key, path: event.path, branch: event.branch, branchKept: event.branchKept });
         break;
       case "new-session":
+        // The old conversation, and whatever it hadn't answered, is gone.
+        awaiting.length = 0;
         items.push({ kind: "new-session", key, provider: event.provider, model: event.model });
         break;
       case "handoff":
-        items.push({ kind: "handoff", key, percent: event.percent });
+        items.push({ kind: "event", key, heading: "Handed off to a fresh session", rows: [`Context passed ${event.percent}% of the window. The conversation carries on from notes and recent messages.`] });
         break;
       case "usage":
         usage = event.usage;
@@ -310,6 +316,8 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         break;
       }
       case "error": {
+        // A turn cut off without a result gave these up (see unansweredMessages).
+        settle(event.closes ?? []);
         if (event.during === "setup") {
           const setup = items.findLast((i) => i.kind === "setup");
           if (setup?.kind === "setup") setup.failed = true;
@@ -330,8 +338,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
       case "reply": {
         // A sub-agent's traffic goes to its own chat, so it doesn't interleave with the thread's.
         const parent = event.agent ?? null;
-        // Codex can report the rest of a turn after its end; only a different turn is a new one.
-        if (!parent && between && event.blocks.length && !(event.codexTurnId && event.codexTurnId === between.codexTurnId)) {
+        if (!parent && between && event.blocks.length) {
           items.push(continued(key, between));
           between = null;
           awaiting.length = 0;
@@ -479,11 +486,8 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         usage = null;
         shares = {};
         // Messages the provider says this turn didn't answer are left for the next.
-        const answered = new Set(event.answers ?? awaiting.map(m => m.uuid));
-        const left = awaiting.filter(m => !answered.has(m.uuid));
-        awaiting.length = 0;
-        awaiting.push(...left);
-        between = { codexTurnId: event.codexTurnId, ended: [], left: left.map(m => m.input) };
+        settle(event.answers ?? awaiting.map(m => m.uuid));
+        between = { ended: [], left: awaiting.map(m => m.input) };
         break;
       }
       case "user-answer":

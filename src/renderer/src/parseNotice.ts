@@ -8,8 +8,8 @@ export interface Notice {
   warning?: boolean;
 }
 
-// History has no provenance flag. Rebuild the complete message from the variable
-// fields so even edits in the middle of the instructions stay in a user bubble.
+// Older history has no provenance flag (see ThreadEvent "user" fromNimis). Rebuild the complete
+// message from the variable fields so even edits in the middle of the instructions stay in a user bubble.
 export function parseNotice(text: string): Notice | null {
   if (!isNimisNote(text)) return null;
   const note = NIMIS_NOTE + text.slice(NIMIS_NOTE.length);

@@ -10,6 +10,7 @@ import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { HISTORY_RULE, toolHistory } from "./rotation";
+import { describeInput } from "../renderer/src/turnTrigger";
 
 async function fixture(prompt = "slow", sender?: "assistant" | "worker", reuse = false, general = false) {
   // Hold the turns open deterministically. Only the approval test needs a scripted response.
@@ -175,6 +176,8 @@ it("attributes paired corrections without granting direct input", async () => {
   expect(t.dispatch.mock.calls[0][0].origin).toContain("Steering from the paired desktop lead");
   expect(t.dispatch.mock.calls[0][0].text).toBe("From the lead on the paired desktop (agent input): Check the layout");
   expect(t.backend.getEvents(t.threadId).at(-1)?.event).not.toHaveProperty("fromUser");
+  const event = t.backend.getEvents(t.threadId).at(-1)!.event as { text: string };
+  expect(describeInput(event)).toEqual({ kind: "message", heading: "Message from the paired desktop lead", body: "Check the layout" });
 });
 
 it("preserves literal notice text on a normal message without treating it as a correction", async () => {
