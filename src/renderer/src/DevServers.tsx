@@ -13,10 +13,14 @@ export function localPortsReachable(http: boolean, hostname: string): boolean {
   return !http || ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
 }
 
+/** How many chips the header shows; the rest are summed up, so a thread with many listeners doesn't crowd it. */
+export const SHOWN_PORTS = 2;
+
 export function DevServerChips({ ports, onOpen }: { ports: number[] | undefined; onOpen: (url: string) => void }) {
   if (!ports?.length) return null;
   const reachable = localPortsReachable(viaHttp(), location.hostname);
-  return ports.map((port) =>
+  const rest = ports.slice(SHOWN_PORTS);
+  const chips = ports.slice(0, SHOWN_PORTS).map((port) =>
     reachable ? (
       <button
         key={port}
@@ -33,5 +37,11 @@ export function DevServerChips({ ports, onOpen }: { ports: number[] | undefined;
         localhost:{port} <span className="font-sans">(on the Mac)</span>
       </span>
     ),
+  );
+  return (
+    <>
+      {chips}
+      {rest.length > 0 && <span title={`Also listening: ${rest.map((port) => `localhost:${port}`).join(", ")}. Type one in the browser’s address bar to open it.`}>+{rest.length}</span>}
+    </>
   );
 }

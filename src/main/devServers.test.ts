@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Thread } from "@shared/types";
 import { FakeProcesses, processRow } from "../test/fakeProcesses";
 import { makeProject, waitFor } from "../test/helpers";
-import { DevServerWatch, parseLsof } from "./devServers";
+import { DevServerWatch, lsofPorts, parseLsof } from "./devServers";
 import type { RunnerHooks } from "./runner";
 import { SessionProcesses } from "./sessionProcesses";
 
@@ -34,10 +34,11 @@ describe("SessionProcesses.threadProcesses", () => {
       processRow(300, 1, 300, T0, "unrelated"),
     ]);
     const processes = new SessionProcesses({ load: () => [], save: () => {} }, system);
-    expect(processes.tracking).toBe(false);
+    expect(await processes.threadProcesses()).toEqual(new Map());
+    // Nothing recorded: the process table isn't even read.
+    expect(system.listCalls).toBe(0);
     await processes.track({ pid: 100, once: () => {} }, "a", "claude");
     await processes.track({ pid: 200, once: () => {} }, "b", "codex");
-    expect(processes.tracking).toBe(true);
     const found = await processes.threadProcesses();
     expect(found.get("a")?.sort()).toEqual([101, 102]);
     expect(found.has("b")).toBe(false);
@@ -46,7 +47,7 @@ describe("SessionProcesses.threadProcesses", () => {
 
 describe("DevServerWatch", () => {
   it("reports threads whose ports change, and clears them when the process or session stops", async () => {
-    const source = { tracking: true, threads: new Map([["a", [101, 102]], ["b", [201]]]), async threadProcesses() { return this.threads; } };
+    const source = { threads: new Map([["a", [101, 102]], ["b", [201]]]), async threadProcesses() { return this.threads; } };
     let listening = new Map([[102, [5173, 3000]], [201, [6006]]]);
     const asked: number[][] = [];
     const changed: string[] = [];
@@ -64,8 +65,8 @@ describe("DevServerWatch", () => {
     await watch.poll();
     expect(watch.get("a")).toBeUndefined();
     expect(changed).toEqual(["a", "b", "a"]);
-    // Every session ends: no process table or lsof needed to clear b.
-    source.tracking = false;
+    // Every session ends: no lsof needed to clear b.
+    source.threads = new Map();
     await watch.poll();
     expect(watch.get("b")).toBeUndefined();
     expect(changed).toEqual(["a", "b", "a", "b"]);
@@ -74,7 +75,7 @@ describe("DevServerWatch", () => {
 
   it("keeps the last ports when a look fails", async () => {
     let fail = false;
-    const source = { tracking: true, threadProcesses: async () => new Map([["a", [101]]]) };
+    const source = { threadProcesses: async () => new Map([["a", [101]]]) };
     const changed: string[] = [];
     const watch = new DevServerWatch(source, async () => {
       if (fail) throw new Error("lsof failed");
@@ -91,6 +92,42 @@ describe("DevServerWatch", () => {
     }
     expect(watch.get("a")).toEqual([5173]);
     expect(changed).toEqual(["a"]);
+  });
+});
+
+describe("DevServerWatch stopping", () => {
+  it("reports nothing from a look still in progress when it stops, and survives a report that throws", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const source = { threadProcesses: async () => (await gate, new Map([["a", [101]]])) };
+    const changed: string[] = [];
+    const watch = new DevServerWatch(source, async () => new Map([[101, [5173]]]), (id) => changed.push(id));
+    const look = watch.poll();
+    watch.stop();
+    release();
+    await look;
+    expect(changed).toEqual([]);
+
+    const warn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (m: string) => void warnings.push(m);
+    try {
+      const throwing = new DevServerWatch({ threadProcesses: async () => new Map([["a", [101]], ["b", [102]]]) }, async () => new Map([[101, [1]], [102, [2]]]), (id) => {
+        changed.push(id);
+        if (id === "a") throw new Error("store closed");
+      });
+      await throwing.poll();
+    } finally {
+      console.warn = warn;
+    }
+    expect(changed).toEqual(["a", "b"]);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("doesn't poll by itself with an interval of 0", () => {
+    const watch = new DevServerWatch({ threadProcesses: async () => { throw new Error("polled"); } }, async () => new Map(), () => {}, 0);
+    watch.start();
+    expect((watch as unknown as { timer: unknown }).timer).toBeNull();
   });
 });
 
@@ -140,7 +177,6 @@ describe("lsofPorts", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     try {
       const port = (server.address() as { port: number }).port;
-      const { lsofPorts } = await import("./devServers");
       const found = await lsofPorts([process.pid, 1]);
       expect(found.get(process.pid)).toContain(port);
     } finally {

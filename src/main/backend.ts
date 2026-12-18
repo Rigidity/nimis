@@ -535,7 +535,7 @@ export interface BackendOptions {
   processSystem?: ProcessSystem;
   /** Which processes listen on what TCP ports, for the threads' dev servers; tests pass a fake. */
   listPorts?: PortLister;
-  /** Overrides DEV_SERVER_POLL_MS, how often the threads' listening ports are looked at. */
+  /** Overrides DEV_SERVER_POLL_MS, how often the threads' listening ports are looked at; 0 never looks (tests). */
   devServerPollMs?: number;
   wake?: (request: WakeRequest, accepted: () => void) => Promise<WakeResult>;
   /** How notifications reach ntfy; tests and the sandbox catch them instead. */
@@ -1227,10 +1227,8 @@ export class Backend {
       load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
       save: (records) => store.setSetting(SESSION_PROCESSES_KEY, records),
     }, options.processSystem);
-    // A fake process table's pids aren't real processes, so lsof isn't asked about them.
-    const listPorts = options.listPorts ?? (options.processSystem ? undefined : lsofPorts);
-    this.devServers = new DevServerWatch(this.processes, listPorts ?? (async () => new Map()), (id) => this.emitThread(id), options.devServerPollMs);
-    if (listPorts) this.devServers.start();
+    this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs);
+    this.devServers.start();
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
     this.leftovers = this.processes.sweep().catch((err) => {
       console.warn(`[nimis] Couldn't stop the sessions an earlier Nimis left running: ${errorMessage(err)}`);

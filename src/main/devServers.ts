@@ -15,14 +15,13 @@ export const DEV_SERVER_POLL_MS = 3_000;
 /** Which of the given processes listen on TCP, and on what ports. Tests pass a fake. */
 export type PortLister = (pids: number[]) => Promise<Map<number, number[]>>;
 
-/** What the watch needs of SessionProcesses. */
+/** What the watch needs of SessionProcesses: what each thread's sessions run (nothing, without a look, while none runs). */
 export interface ThreadProcessSource {
-  readonly tracking: boolean;
   threadProcesses(): Promise<Map<string, number[]>>;
 }
 
 /** Addresses a browser on this machine reaches as localhost. A port bound only to a LAN address isn't. */
-const LOCAL_HOSTS = new Set(["*", "localhost", "127.0.0.1", "0.0.0.0", "[::1]", "[::]"]);
+const LOCAL_HOSTS = new Set(["*", "127.0.0.1", "0.0.0.0", "[::1]", "[::]"]);
 
 /**
  * Parses `lsof -F pn` output: a `p<pid>` line, then an `n<host>:<port>` line for each socket of
@@ -66,6 +65,7 @@ export class DevServerWatch {
   private timer: ReturnType<typeof setInterval> | null = null;
   private polling: Promise<void> | null = null;
   private warned = false;
+  private stopped = false;
 
   constructor(
     private source: ThreadProcessSource,
@@ -79,13 +79,16 @@ export class DevServerWatch {
     return this.ports.get(threadId);
   }
 
+  /** Looks every `intervalMs`; with 0, only when poll is called. */
   start(): void {
-    if (this.timer || process.platform === "win32") return;
+    if (this.timer || !this.intervalMs) return;
     this.timer = setInterval(() => void this.poll(), this.intervalMs);
     this.timer.unref?.();
   }
 
+  /** Stops looking; a look in progress reports nothing more. */
   stop(): void {
+    this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
@@ -97,26 +100,32 @@ export class DevServerWatch {
 
   private async pollOnce(): Promise<void> {
     let next = new Map<string, number[]>();
-    if (this.source.tracking) {
-      try {
-        const byThread = await this.source.threadProcesses();
-        const listening = await this.listPorts([...new Set([...byThread.values()].flat())]);
-        for (const [threadId, pids] of byThread) {
-          const ports = [...new Set(pids.flatMap((pid) => listening.get(pid) ?? []))].sort((a, b) => a - b);
-          if (ports.length) next.set(threadId, ports);
-        }
-        this.warned = false;
-      } catch (err) {
-        // Keep what was found last rather than flicker; say so once until a look works again.
-        if (!this.warned) console.warn(`[nimis] Couldn't look for the threads' dev servers: ${err instanceof Error ? err.message : String(err)}`);
-        this.warned = true;
-        next = this.ports;
+    try {
+      const byThread = await this.source.threadProcesses();
+      const listening = byThread.size ? await this.listPorts([...new Set([...byThread.values()].flat())]) : new Map<number, number[]>();
+      for (const [threadId, pids] of byThread) {
+        const ports = [...new Set(pids.flatMap((pid) => listening.get(pid) ?? []))].sort((a, b) => a - b);
+        if (ports.length) next.set(threadId, ports);
       }
+      this.warned = false;
+    } catch (err) {
+      // Keep what was found last rather than flicker; say so once until a look works again.
+      if (!this.warned) console.warn(`[nimis] Couldn't look for the threads' dev servers: ${errorText(err)}`);
+      this.warned = true;
+      next = this.ports;
     }
+    if (this.stopped) return;
     const before = this.ports;
     this.ports = next;
     for (const threadId of new Set([...before.keys(), ...next.keys()])) {
-      if (String(before.get(threadId)) !== String(next.get(threadId))) this.changed(threadId);
+      if (String(before.get(threadId)) === String(next.get(threadId))) continue;
+      try {
+        this.changed(threadId);
+      } catch (err) {
+        console.warn(`[nimis] Couldn't report thread ${threadId}'s dev servers: ${errorText(err)}`);
+      }
     }
   }
 }
+
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));

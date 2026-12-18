@@ -404,15 +404,10 @@ export class SessionProcesses {
     return result;
   }
 
-  /** Whether any of this start's sessions (or what one left running) is recorded, so there may be something to look at. */
-  get tracking(): boolean {
-    return this.live.size > 0;
-  }
-
   /**
    * What each thread's sessions run now, by thread: everything processesOf finds for its records,
    * except the agent processes themselves (Claude Code, Codex's app server), which are nimis's, not
-   * the thread's commands.
+   * the thread's commands. Without a look at the process table while no session is recorded.
    */
   async threadProcesses(): Promise<Map<string, number[]>> {
     const byThread = new Map<string, number[]>();
