@@ -2163,6 +2163,33 @@ for (const path of ["server", "direct"] as const) {
   });
 }
 
+it("delivers a locally edited idle follow-up to the watched thread once", async () => {
+  let now = Date.now();
+  const t = await fixture(() => now, true);
+  const { backend, project, ordinary } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const owner = await backend.createAssistant({ provider: "codex", permissionMode: "default", profile: { name: "Owner", instructions: "" } });
+  const target = await t.start(project.id);
+  feedSdk(backend, target, { type: "result", subtype: "success", is_error: false });
+  const draft = { name: "When ready", prompt: "Original", when: { kind: "idle" } };
+  const pending = t.session(ordinary).call("propose_assistant_settings", { primaryId: owner.id, change: {
+    ...draft, action: "followUp", delivery: "thread", threadId: target, projectId: project.id, workspace: "local", condition: "ready",
+  } });
+  const [card] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(card.id);
+  await backend.approveAssistantSettings(card.id, JSON.stringify({ ...draft, prompt: "Edited locally" }));
+  expect((await pending).isError).toBeFalsy();
+  const [saved] = backend.listSchedules();
+  expect(saved).toMatchObject({ threadId: target, route: { primaryId: owner.id, provider: "codex",
+    delivery: "thread", targetMode: "default", condition: "ready" } });
+  now = saved.nextRunAt!;
+  await backend.runDueSchedules();
+  now += 60000;
+  await backend.runDueSchedules();
+  expect(backend.listSchedules()[0]).toMatchObject({ lastThreadId: target, nextRunAt: null, lastError: null });
+  expect(backend.getEvents(target).filter(e => e.event.kind === "user" && e.event.text.includes("Edited locally"))).toHaveLength(1);
+});
+
 it.each(["file", "directory", "redirect"])("rejects worktree root replacement by %s during review", async replacement => {
   const t = await fixture();
   const { backend, project } = t;
