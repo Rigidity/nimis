@@ -3119,10 +3119,10 @@ const SETTINGS_SECTIONS = [
   { id: "general", label: "General", icon: SlidersHorizontal, description: "Startup, worktrees, apps, storage and maintenance." },
   { id: "threads", label: "Threads", icon: MessagesSquare, description: "Defaults, appearance, naming, cleanup and templates." },
   { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
-  { id: "voice", label: "Voice", icon: Mic, description: "Voice input, read aloud, hands-free conversations and Siri." },
+  { id: "voice", label: "Voice", icon: Mic, description: "Dictation, read aloud, Siri and Even G2 glasses." },
   { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
   { id: "github", label: "Integrations", icon: GitPullRequest, description: "GitHub, PR automation and Jira." },
-  { id: "usage", label: "Usage", icon: Gauge, description: "Plan limits, and where usage went." },
+  { id: "usage", label: "Usage", icon: Gauge, description: "Weekly limits and usage history." },
   { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use Nimis from your phone or another computer. Changes apply at once." },
 ] as const;
 
@@ -3175,7 +3175,7 @@ function AttentionCard({ rules, change }: { rules: typeof defaultAttentionRules;
     </div>
     {(["normal", "focus"] as const).map(mode => (["routine", "decision"] as const).map(kind => {
       const label = (mode === "normal" ? "Normal" : "Focus") + (kind === "routine" ? " · Routine updates" : " · Decisions");
-      return <SettingRow key={label} title={label} compact>
+      return <SettingRow key={label} title={label}>
         <OptionSelect label={label} options={deliveries.map(value => ({ value, label: labels[value] }))} value={rules[mode][kind]}
           onChange={value => change({ ...rules, [mode]: { ...rules[mode], [kind]: value } })} />
       </SettingRow>;
@@ -3271,10 +3271,10 @@ function SettingsView({
           <>
             <Heading>Workspace and startup</Heading>
             <Card className="gap-0 py-0">
-              <SettingRow id="branch-prefix" title="Branch prefix" description="Starts the name of the branch each worktree gets.">
+              <SettingRow id="branch-prefix" title="Branch prefix" description="Added to the start of each new worktree branch name.">
                 <Input id="branch-prefix" className="font-mono text-xs" value={draft.branchPrefix} onChange={(e) => set("branchPrefix", e.target.value)} />
               </SettingRow>
-              <SettingRow id="worktrees-dir" title="Worktrees folder" description="Where worktrees go, in a subfolder per project.">
+              <SettingRow id="worktrees-dir" title="Worktrees folder" description="Nimis creates a subfolder for each project.">
                 <Input id="worktrees-dir" className="font-mono text-xs" value={draft.worktreesDir} onChange={(e) => set("worktreesDir", e.target.value)} />
               </SettingRow>
               <OpenAppSetting target="editor" draft={draft} set={set} />
@@ -3282,12 +3282,9 @@ function SettingsView({
               <SettingRow
                 id="resume-on-launch"
                 title="Resume interrupted threads"
-                description="Threads that were working when Nimis quit carry on when it starts."
+                description="Continue active threads when Nimis reopens. Resumed turns use your plan or API credit."
                 details={
-                  <>
-                    <p>Also threads waiting on background tasks the quit ended. They carry on without waiting for a message.</p>
-                    <p>Turns they finish use your plan or API credit as usual.</p>
-                  </>
+                  <p>This includes threads waiting on background tasks that stopped when Nimis quit. They resume without a new message.</p>
                 }
                 compact
               >
@@ -3314,8 +3311,9 @@ function SettingsView({
       case "threads":
         return (
           <>
-            <Heading id="section-new-threads">New threads</Heading>
+            <Heading id="section-new-threads">Providers</Heading>
             <ProvidersCard draft={draft} set={set} />
+            <Heading>New threads</Heading>
             <Card className="gap-0 py-0">
               <SettingRow title="Model">
                 <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} providers={draft.providers} />
@@ -3367,7 +3365,7 @@ function SettingsView({
                 <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
               </SettingRow>
             </Card>
-            <Heading>Appearance and naming</Heading>
+            <Heading>Messages and attachments</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 id="load-remote-images"
@@ -3388,11 +3386,14 @@ function SettingsView({
               <SettingRow
                 id="resize-images"
                 title="Resize large attached images"
-                description={`Scale down an image too big to send as an image (over ${fileSize(MAX_IMAGE_BYTES)}) until it fits. Off, it’s attached at full resolution as a file, which the agent reads from its path.`}
+                description={`Shrink images over ${fileSize(MAX_IMAGE_BYTES)} to send them inline. When off, the agent reads the original file from disk.`}
                 compact
               >
                 <Checkbox id="resize-images" checked={draft.resizeImages} onCheckedChange={(v) => set("resizeImages", v === true)} />
               </SettingRow>
+            </Card>
+            <Heading>Thread names</Heading>
+            <Card className="gap-0 py-0">
               <SettingRow
                 id="auto-title"
                 title="Name threads automatically"
@@ -3401,6 +3402,13 @@ function SettingsView({
                 compact
               >
                 <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
+              </SettingRow>
+              <SettingRow
+                title="Name length"
+                description="Generated names aim for this length and can use extra words to finish a phrase."
+                details="Branch names for new worktrees are shorter still. Applies the next time a thread is named."
+              >
+                <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
               </SettingRow>
             </Card>
             <Heading>Cleanup and build limits</Heading>
@@ -3454,16 +3462,6 @@ function SettingsView({
             </Card>
             <Heading id="section-templates">Templates, snippets and worker roles</Heading>
             <TemplatesSettings syncTemplate={syncTemplate} templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />
-            <Heading>Advanced</Heading>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                title="Name length"
-                description="Generated names aim for this length and can use extra words to finish a phrase."
-                details="Branch names for new worktrees are shorter still. Applies the next time a thread is named."
-              >
-                <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
-              </SettingRow>
-            </Card>
           </>
         );
       case "github":
@@ -3472,7 +3470,7 @@ function SettingsView({
             <SettingRow
               id="auto-link"
               title="Link issues and PRs automatically"
-              description="The PRs a thread opens or changes, and the work another thread's agent asks it to do."
+              description="Link threads to GitHub issues, PRs and Jira tickets as they work."
               details="Covers PRs opened from the thread's branch or with gh or GitHub's tools, PRs it edits or merges, issues it makes a branch for, Jira tickets in its branch name or read with Atlassian's tools, and the first issue, PR or ticket URL in a prompt another thread's agent sends. Mentions and reads link nothing. Links you add, change or remove yourself are left alone."
               compact
             >
@@ -3516,7 +3514,7 @@ function SettingsView({
             <SettingRow
               id="jira-site"
               title="Jira site"
-              description="Where tickets open, and what recognizes keys like ABC-123."
+              description="Used to recognize ticket keys like ABC-123 and open them in Jira."
               details="Filled in from the first Atlassian link Nimis sees."
             >
               <Input
@@ -3541,7 +3539,10 @@ function SettingsView({
               <SettingRow id="alert-preview" title="Show alert previews" description="Include details in desktop and phone alerts, including catch-ups. Turn off for shared screens. Read aloud has separate controls." compact>
                 <Checkbox id="alert-preview" checked={draft.alertPreview} onCheckedChange={v => set("alertPreview", v === true)} />
               </SettingRow>
-              <SettingRow id="alert-sound" title="Play a sound" description="Not for the thread you're looking at." compact>
+            </Card>
+            <Heading>Desktop alerts</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow id="alert-sound" title="Play a sound" description="Only for threads you aren’t viewing." compact>
                 <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
               </SettingRow>
               <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux." compact>
@@ -3549,7 +3550,7 @@ function SettingsView({
               </SettingRow>
               <SettingRow
                 id="alert-notify"
-                title="Show a notification"
+                title="Show desktop notifications"
                 description="While you're in another app. Some immediate approvals offer actions when previews are on."
                 details="Questions, assistant settings proposals and catch-ups offer only Open. Other approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Opening the thread clears the notification."
                 compact
@@ -3559,6 +3560,7 @@ function SettingsView({
             </Card>
             <Card className="gap-0 py-0">
               <SettingRow
+                compact
                 id="wake-alarms"
                 title="Allow wake-up alarms"
                 description="Ask the assistant or a thread to “wake me when all three builds pass.” Alternating tones and a short spoken reason repeat until you choose Stop alarm."
@@ -3568,6 +3570,7 @@ function SettingsView({
               </SettingRow>
               <AlarmTest />
             </Card>
+            <Heading>Phone notifications</Heading>
             <PhoneNotificationsCard
               topic={destination.ntfyTopic}
               token={destination.ntfyToken}
@@ -3591,7 +3594,7 @@ function SettingsView({
               description={
                 onPlan
                   ? "Stops that provider's threads and starts none of its work until the limit resets. Only the main weekly limit counts for Codex. Other providers' threads carry on. If usage is already past it, work stops immediately."
-                  : "Needs a subscription plan, once a thread has reported usage. An API key reports none."
+                  : "Available after a thread reports subscription usage. API keys don’t report plan limits."
               }
               details={
                 onPlan &&
@@ -3618,62 +3621,92 @@ function SettingsView({
         return (
           <>
             <Heading>Voice input · All devices</Heading>
-          <Card className="gap-0 py-0">
-            <SettingRow
-              id="voice-model"
-              title="Model"
-              description={
-                <>
-                  The microphone in the composer ({voiceShortcutLabel()}, or hold it to talk) puts what you say in the draft.
-                  {draft.voiceModel !== "off" && speech.status === "unavailable" && (
-                    <SettingWarning>
-                      whisper.cpp isn't installed. Install it with <code>brew install whisper-cpp</code>.
-                    </SettingWarning>
-                  )}
-                </>
-              }
-              details={
-                <>
-                  <p>
-                    OpenAI's Whisper transcribes it on this computer, run by whisper.cpp (<code>brew install whisper-cpp</code>). The model is downloaded from Hugging
-                    Face the first time you use it, and your recordings never leave the computer.
-                  </p>
-                  <p>Turbo is Whisper Large v3 Turbo, its most accurate model for the size.</p>
-                </>
-              }
-            >
-              <OptionSelect id="voice-model" label="Voice input" options={VOICE_MODELS} value={draft.voiceModel} onChange={(v) => set("voiceModel", v)} />
-            </SettingRow>
-            {draft.voiceModel !== "off" && (
+            <Card className="gap-0 py-0">
               <SettingRow
-                id="voice-vocabulary"
-                title="Words to listen for"
-                description="Names and terms to spell your way, separated by commas."
-                details="People, products, libraries. The thread's and project's names are added on their own."
+                id="voice-model"
+                title="Transcription model"
+                description={
+                  <>
+                    Press {voiceShortcutLabel()} or hold the microphone to dictate a draft.
+                    {draft.voiceModel !== "off" && speech.status === "unavailable" && (
+                      <SettingWarning>
+                        whisper.cpp isn't installed. Install it with <code>brew install whisper-cpp</code>.
+                      </SettingWarning>
+                    )}
+                  </>
+                }
+                details={
+                  <>
+                    <p>
+                      OpenAI's Whisper transcribes it on this computer, run by whisper.cpp (<code>brew install whisper-cpp</code>). The model is downloaded from Hugging
+                      Face the first time you use it, and your recordings never leave the computer.
+                    </p>
+                    <p>Turbo is Whisper Large v3 Turbo, its most accurate model for the size.</p>
+                  </>
+                }
               >
-                <Input
-                  id="voice-vocabulary"
-                  placeholder="Nimis, Tailwind, shadcn, SQLite"
-                  value={draft.voiceVocabulary}
-                  onChange={(e) => set("voiceVocabulary", e.target.value)}
-                />
+                <OptionSelect id="voice-model" label="Voice input" options={VOICE_MODELS} value={draft.voiceModel} onChange={(v) => set("voiceModel", v)} />
               </SettingRow>
+              {draft.voiceModel !== "off" && (
+                <SettingRow
+                  id="voice-vocabulary"
+                  title="Words to listen for"
+                  description="Names and terms to spell your way, separated by commas."
+                  details="People, products, libraries. The thread's and project's names are added on their own."
+                >
+                  <Input
+                    id="voice-vocabulary"
+                    placeholder="Nimis, Tailwind, shadcn, SQLite"
+                    value={draft.voiceVocabulary}
+                    onChange={(e) => set("voiceVocabulary", e.target.value)}
+                  />
+                </SettingRow>
+              )}
+            </Card>
+            <Heading id="section-read-aloud">Read aloud · All devices</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="read-aloud"
+                title="Enable read aloud"
+                description={
+                  <>
+                    Turn on playback for final replies and choose a voice on each device.
+                    {draft.readAloud && readAloud.status === "failed" && <SettingWarning>The voice model didn't load: {readAloud.error}</SettingWarning>}
+                  </>
+                }
+                details={
+                  <>
+                    <p>
+                      Kokoro, a small open speech model, speaks replies on this computer, and the device you're on plays them, so a phone keeps playing with its screen
+                      locked. The first time you read a reply or turn on automatic reading, Nimis downloads the model (350 MB) from GitHub. It keeps the model
+                      ready while a connected device has automatic reading on. Otherwise the model unloads after 10 minutes of inactivity.
+                    </p>
+                    <p>Code blocks and tables are named rather than read out, links read as their text, and file paths as the file's name.</p>
+                  </>
+                }
+                compact
+              >
+                <Checkbox id="read-aloud" checked={draft.readAloud} onCheckedChange={(v) => set("readAloud", v === true)} />
+              </SettingRow>
+            </Card>
+            {draft.readAloud && (
+              <>
+                <Heading>Playback and hands-free · This device</Heading>
+                <Card className="gap-0 py-0"><ReadAloudDeviceSettings /></Card>
+              </>
             )}
-          </Card>
-            <Heading id="section-read-aloud">Read aloud and hands-free · This device</Heading>
-            {draft.readAloud ? <Card className="gap-0 py-0"><ReadAloudDeviceSettings /></Card>
-              : <p className="text-sm text-muted-foreground">Read aloud is disabled for all devices in Advanced below.</p>}
             {threads.some(t => t.assistant) && (
               <>
+                <Heading>Assistant connections · All devices</Heading>
                 <VoiceShortcutCard recipient={assistantRecipient} />
                 <GlassesCard recipient={assistantRecipient}>
                   <SettingRow
                     id="glasses-phone-replies"
-                    title="Also send replies as phone notifications"
+                    title="Copy glasses replies to your phone"
                     description={glassesPhoneBlocked
-                      ?? (draft.glassesPhoneReplies && glassesPhoneHeld ? "None are sent now: the assistant's alert rules hold decisions in this attention mode."
-                        : "So Siri can read them on your AirPods: turn on Announce Notifications for ntfy on your iPhone.")}
-                    details="For all devices. Replies the glasses get in time go to your ntfy topic too, titled “Nimis”, when the assistant's alert rules send decisions immediately. Slower replies go to the phone once, as before."
+                      ?? (draft.glassesPhoneReplies && glassesPhoneHeld ? "Copies paused. In Settings → Assistant, set Decisions to Immediate for this attention mode."
+                        : "Send an ntfy notification for replies shown on the glasses. Late replies follow your usual notification rules either way.")}
+                    details="Copies use the title “Nimis” and require immediate delivery for decisions. To hear them on AirPods, enable Announce Notifications for ntfy on your iPhone."
                     compact
                   >
                     <Checkbox id="glasses-phone-replies" checked={draft.glassesPhoneReplies && !glassesPhoneBlocked} disabled={!!glassesPhoneBlocked}
@@ -3682,32 +3715,6 @@ function SettingsView({
                 </GlassesCard>
               </>
             )}
-            <Heading>Advanced · All devices</Heading>
-          <Card className="gap-0 py-0">
-            <SettingRow
-              id="read-aloud"
-              title="Read aloud"
-              description={
-                <>
-                  Offer to read the reply that ends each turn, on every device.
-                  {draft.readAloud && readAloud.status === "failed" && <SettingWarning>The voice model didn't load: {readAloud.error}</SettingWarning>}
-                </>
-              }
-              details={
-                <>
-                  <p>
-                    Kokoro, a small open speech model, speaks replies on this computer, and the device you're on plays them, so a phone keeps playing with its screen
-                    locked. The first time you read a reply or turn on automatic reading, Nimis downloads the model (350 MB) from GitHub. It keeps the model
-                    ready while a connected device has automatic reading on. Otherwise the model unloads after 10 minutes of inactivity.
-                  </p>
-                  <p>Code blocks and tables are named rather than read out, links read as their text, and file paths as the file's name.</p>
-                </>
-              }
-              compact
-            >
-              <Checkbox id="read-aloud" checked={draft.readAloud} onCheckedChange={(v) => set("readAloud", v === true)} />
-            </SettingRow>
-          </Card>
           </>
         );
       case "remote-access":
@@ -3755,22 +3762,20 @@ function SettingsView({
                 onQuiet={until => set("assistantUpdatesQuietUntil", until)}
               />
             )}
+            <Heading>All assistants</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 id="model-headlines"
                 title="Write headlines with the utility model"
-                description="Applies to all assistants. The utility model writes a one-line headline for each reply, replacing the initial automatic headline."
+                description="Replace each automatic headline with a one-line summary. Uses one model call per reply."
                 details={<p>One small call per reply, which counts toward the utility model’s usage. The rule’s headline shows until the model’s is ready, and stays if the call fails.</p>}
                 compact
               >
                 <Checkbox id="model-headlines" checked={draft.modelHeadlines} onCheckedChange={(v) => set("modelHeadlines", v === true)} />
               </SettingRow>
-            </Card>
-            <Heading>Advanced</Heading>
-            <Card className="gap-0 py-0">
               <SettingRow
                 title="Automatic handoff"
-                description="Applies to all assistants. When an assistant’s context fills this far, Nimis moves it to a fresh session between turns. Worker threads stay as they are."
+                description="Start a fresh session between turns at this context limit. Worker threads keep their sessions."
                 details={<p>The fresh session picks up from the assistant’s notes, watches and checklist and the latest messages, quoted as they were. Earlier instructions provide context and restrictions. They cannot authorize a merge. It goes after any of the assistant’s turns, once that turn and its background work are done; messages and news waiting for it go to the fresh session. Compaction stays as the fallback if context fills during a long turn. For Claude the percentage is of the 200k tokens Claude Code compacts at, whatever the model’s window. New session clears temporary defaults. Holds and review requirements still apply.</p>}
               >
                 <OptionSelect
@@ -3824,12 +3829,12 @@ function SettingsView({
             </ul>
           </nav>
         )}
-        <div className="flex min-w-0 flex-1 flex-col gap-4 md:pt-11">
+        <div className="flex min-w-0 flex-1 flex-col gap-4">
           {current ? (
             <>
               <header>
-                <h2 className={cn("font-semibold", narrow ? "text-xl tracking-tight" : "text-base")}>{current.label}</h2>
-                <p className="mt-0.5 text-xs text-muted-foreground">{current.description} Shared across devices unless marked otherwise.</p>
+                <h2 className="text-xl font-semibold tracking-tight">{current.label}</h2>
+                <p className="mt-0.5 text-xs text-muted-foreground">{current.id === "remote-access" && "Changes apply at once. "}Shared across devices unless marked otherwise.</p>
               </header>
               {content}
             </>
@@ -3955,6 +3960,7 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
             description={
               <>
                 {PROVIDER_NOTES[provider].description}
+                {on && draft.providers.length === 1 && " Enable another provider before turning this one off."}
                 {found && !found.installed && <SettingWarning>{PROVIDER_NOTES[provider].missing}</SettingWarning>}
               </>
             }

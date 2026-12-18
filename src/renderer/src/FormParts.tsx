@@ -80,7 +80,7 @@ export function SettingRow({
         </div>
         {description && <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>}
       </div>
-      <div className={stacked ? "w-full" : compact ? "w-70 shrink-0 max-md:w-auto" : "w-70 shrink-0 max-md:w-full"}>{children}</div>
+      <div className={stacked ? "w-full" : compact ? "shrink-0" : "w-70 shrink-0 max-md:w-full"}>{children}</div>
     </div>
   );
 }

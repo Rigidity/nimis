@@ -243,8 +243,8 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
     <Card className="gap-0 py-0">
       <SettingRow
         id="ntfy-topic"
-        title="Phone notifications"
-        description="The assistant and other threads can send to this ntfy topic. Subscribe in the ntfy app."
+        title="ntfy topic"
+        description="Enter a topic to send alerts and test delivery. Subscribe to the same topic in the ntfy app."
         details={
           <>
             <p>Any active thread with permission to send notifications can use this topic, even without an assistant. Messages can include details about your work.</p>
@@ -259,6 +259,7 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
         <Input id="ntfy-token" type="password" className="font-mono text-xs" value={token} onChange={(e) => onToken(e.target.value)} />
       </SettingRow>
       <SettingRow
+        compact
         id="quiet-hours"
         title="Phone quiet hours"
         description="Save routine updates for one recap. Immediate decisions and approved wake alarms still come through."
@@ -362,7 +363,7 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
         description={stored ? `Made ${timeAgoPhrase(stored.createdAt)}, ${stored.lastUsedAt ? `last used ${timeAgoPhrase(stored.lastUsedAt)}` : "not used yet"}.` : intro}
         details={details}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex items-center justify-end gap-2">
           {stored && (
             <Button size="sm" variant="ghost" onClick={() => void turnOff()} disabled={busy}>
               Turn off
