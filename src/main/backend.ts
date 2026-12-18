@@ -2638,15 +2638,21 @@ export class Backend {
     const { owner, version, automaticSaving } = read();
     const current = this.store.captureProposalScope([self, primaryId, home]);
     const before = automaticSaving ? "on" : "off";
-    const review = (): AssistantSettingsPreview => {
+    const checkTarget = () => {
       const live = this.settingsTarget(self, primaryId);
-      if (!current() || live.home !== home || live.name !== name || read().version !== version) {
+      if (!current() || live.home !== home || live.name !== name) {
+        throw new Error("Assistant settings changed. Cancel and request a new proposal.");
+      }
+    };
+    const review = (): AssistantSettingsPreview => {
+      checkTarget();
+      if (read().version !== version) {
         throw new Error("Assistant memory changed. Cancel and request a new proposal.");
       }
       return { home, primaryId, name, action: "automaticSaving", before, draft: enabled ? "on" : "off" };
     };
     const apply = (value: string) => {
-      review();
+      checkTarget();
       if (value !== "on" && value !== "off") throw new Error("Choose On or Off.");
       if (value === before) throw new Error("Choose a different value.");
       this.changeAssistantMemory(version, { action: "automaticSaving", enabled: value === "on", expectedOwner: owner }, home);

@@ -786,12 +786,12 @@ for (const path of ["server", "direct"] as const) {
     backend.cancelAssistantSettings(card.id);
     expect((await cancelled).isError).toBe(true);
     expect(read()).toEqual(original);
-    for (const value of ["off", "on"]) {
-      const pending = request(false);
+    for (const [suggested, value] of [["off", "off"], ["on", "on"], ["on", "off"], ["off", "on"]]) {
+      const pending = request(suggested === "on");
       const [{ id }] = backend.pendingApprovals();
       const preview = backend.reviewAssistantSettings(id);
       expect(preview).toEqual({ action: "automaticSaving", home, primaryId: primary, name: "Second",
-        before: value === "on" ? "off" : "on", draft: "off" });
+        before: value === "on" ? "off" : "on", draft: suggested });
       expect(() => backend.approveAssistantSettings(id, "invalid")).toThrow(/On or Off/);
       expect(() => backend.approveAssistantSettings(id, value === "on" ? "off" : "on")).toThrow(/different/);
       await backend.approveAssistantSettings(id, value);
