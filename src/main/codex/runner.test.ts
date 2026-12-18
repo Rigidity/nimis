@@ -924,7 +924,7 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it.each(["propose_assistant_settings", "snooze_thread", "unsnooze_thread"])("cancels an outstanding %s confirmation on a different main turn", async name => {
+  it.each(["propose_assistant_settings"])("cancels an outstanding %s confirmation on a different main turn", async name => {
     const { runner, server, tools } = setup({ thread: { permissionMode: "bypassPermissions" } });
     let signal: AbortSignal | undefined;
     tools.push(tool(name, { run: async (_, call) => {

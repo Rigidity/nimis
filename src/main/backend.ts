@@ -994,9 +994,6 @@ export class Backend {
   /** The sweep in progress, if any; sweeps never overlap. */
   private sweeping: Promise<void> | null = null;
   private sweepTimer: ReturnType<typeof setTimeout> | null = null;
-  // Invalidate outstanding approvals even if the UI snoozes then wakes the
-  // thread while a card is open, restoring the original timestamp.
-  private snoozeRequests = new Set<{ threadId: string; until: number | null; cancel: AbortController }>();
   /** Fires when the next snoozed thread is due back (see scheduleWake). */
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -2903,10 +2900,7 @@ export class Backend {
       this.closeBrowserQuietly(t.id);
     }
     this.store.deleteProject(id);
-    for (const t of threads) {
-      this.cancelSnoozeRequests(t.id);
-      this.images?.removeThread(t.id);
-    }
+    for (const t of threads) this.images?.removeThread(t.id);
     this.emit({ type: "projects-changed" });
     this.emit({ type: "assignments-changed" });
     // Its schedules went with it.
@@ -4901,8 +4895,6 @@ export class Backend {
       case "mcp__nimis__propose_assistant_settings":
       case "mcp__nimis__propose_worker_role":
       case "mcp__nimis__quiet_updates":
-      case "mcp__nimis__snooze_thread":
-      case "mcp__nimis__unsnooze_thread":
       case "mcp__nimis__prioritize_slot":
         return true;
       case "mcp__nimis__release_slot": {
@@ -6484,21 +6476,11 @@ export class Backend {
 
   // Snoozing
 
-  private cancelSnoozeRequests(id: string) {
-    for (const request of this.snoozeRequests) {
-      if (request.threadId === id) request.cancel.abort(new Error("Thread or snooze changed. Check its current state."));
-    }
-  }
-
-  /** Snooze changes the user's sidebar. Only the user can approve the exact target and deadline. */
-  async changeSnooze(self: string, threadId: string, timing: { minutes?: number; until?: number } | null, signal?: AbortSignal) {
-    const check = () => {
-      const sender = this.activeCaller(self, true);
-      if (sender.snoozedUntil !== null || !this.pending.has(self)) throw new Error("Request this from an awake thread during its turn.");
-      return this.controlTarget(self, threadId, true);
-    };
-    signal?.throwIfAborted();
-    const target = check();
+  /** Snooze or wake one thread as requested. Ownership, permission limits and an active turn still apply. */
+  changeSnooze(self: string, threadId: string, timing: { minutes?: number; until?: number } | null) {
+    const sender = this.activeCaller(self, true);
+    if (sender.snoozedUntil !== null || !this.pending.has(self)) throw new Error("Request this from an awake thread during its turn.");
+    const target = this.controlTarget(self, threadId, true);
     const now = this.now();
     let until: number | null = null;
     if (timing !== null) {
@@ -6511,53 +6493,17 @@ export class Backend {
         throw new Error("Choose a future wake time within 365 days.");
       }
     }
-    const describe = (at: number | null) => at === null ? { snoozedUntil: null } : {
-      snoozedUntil: new Date(at).toISOString(), local: new Date(at).toString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    };
-    if (target.snoozedUntil === until) return { threadId, changed: false, ...describe(until) };
-
-    const turn = this.pending.get(self);
-    const request = { threadId, until, cancel: new AbortController() };
-    const confirmation = signal ? AbortSignal.any([signal, request.cancel.signal]) : request.cancel.signal;
-    const wakeWarning = "Held updates and automatic work may resume and spend usage.";
-    const earlier = until !== null && target.snoozedUntil !== null && until < target.snoozedUntil;
-    const reason = until === null
-      ? `Only the user can wake “${target.title}”. ${wakeWarning}`
-      : `Only the user can snooze “${target.title}” until ${new Date(until).toString()}. Work continues. Approvals remain unanswered.`
-        + (earlier ? ` This wakes the thread earlier. ${wakeWarning}` : "");
-    const links = (t: Thread) => t.links.map(({ ref, kind, role }) => ({ ref, kind, role }));
-    const approvals = () => this.pendingApprovals().filter(a => a.threadId === threadId).map(a => a.id);
-    const pending = approvals();
-    const seq = this.store.lastEventSequence(threadId);
-    const senderRevision = this.queueRevisions.get(self);
-    const revision = this.queueRevisions.get(threadId);
-    this.snoozeRequests.add(request);
-    try {
-      this.scheduleWake();
-      await this.confirmSharedChange(self, until === null ? "unsnooze_thread" : "snooze_thread", {
-        threadId, title: target.title, project: this.destinationName(target.projectId),
-        pendingApprovals: pending.length, links: links(target), previous: describe(target.snoozedUntil), ...describe(until),
-      }, confirmation, reason);
-      confirmation.throwIfAborted();
-      const current = check();
-      if (turn !== this.pending.get(self)
-        || senderRevision !== this.queueRevisions.get(self) || current.title !== target.title
-        || revision !== this.queueRevisions.get(threadId) || current.snoozedUntil !== target.snoozedUntil
-        || JSON.stringify(approvals()) !== JSON.stringify(pending)
-        || JSON.stringify(links(current)) !== JSON.stringify(links(target))
-        || Array.from(this.store.userMessagesBetween(threadId, seq, this.store.lastEventSequence(threadId) + 1)).length) {
-        throw new Error("Thread changed. Recheck its state and the user's instructions.");
-      }
-      if (until !== null && (until <= this.now() || until > this.now() + MAX_SNOOZE_MINUTES * 60_000)) {
-        throw new Error("Wake time is no longer in range. Check the time and ask again.");
-      }
-      this.snoozeRequests.delete(request);
+    const changed = target.snoozedUntil !== until;
+    const note = !changed || target.snoozedUntil === null ? undefined
+      : until === null ? "Held updates and paid automatic work may resume."
+      : until < target.snoozedUntil ? "Held updates and paid automatic work may resume sooner." : undefined;
+    if (changed) {
       if (until === null) this.unsnoozeThread(threadId);
       else this.snoozeUntil(threadId, until);
-      return { threadId, changed: true, ...describe(this.mustThread(threadId).snoozedUntil) };
-    } finally {
-      if (this.snoozeRequests.delete(request)) this.scheduleWake();
     }
+    return { threadId, changed, ...(note && { note }), ...(until === null ? { snoozedUntil: null } : {
+      snoozedUntil: new Date(until).toISOString(), local: new Date(until).toString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }) };
   }
 
   /**
@@ -6600,9 +6546,6 @@ export class Backend {
   /** Brings back every snoozed thread whose time is up, then waits for the next one. */
   wakeSnoozed(): void {
     const now = this.now();
-    for (const request of this.snoozeRequests) {
-      if (request.until !== null && request.until <= now) request.cancel.abort(new Error("The requested snooze expired before approval."));
-    }
     for (const { id, snoozedUntil } of this.store.snoozedThreads()) {
       const thread = snoozedUntil <= now && !this.deleting.has(id) ? this.store.getThread(id) : undefined;
       if (thread) this.wake(thread, true);
@@ -6700,7 +6643,6 @@ export class Backend {
     this.wakeTimer = null;
     if (this.quitting || this.options.snoozeTimer === false) return;
     let next = Infinity;
-    for (const { until, cancel } of this.snoozeRequests) if (until !== null && !cancel.signal.aborted) next = Math.min(next, until);
     for (const { id, snoozedUntil } of this.store.snoozedThreads()) if (snoozedUntil < next && !this.deleting.has(id)) next = snoozedUntil;
     if (next === Infinity) return;
     this.wakeTimer = setTimeout(() => this.wakeSnoozed(), Math.min(Math.max(0, next - this.now()), MAX_TIMER_MS));
@@ -6890,7 +6832,6 @@ export class Backend {
         if (this.generalFolder(threadId) === thread.cwd) rmdirSync(thread.cwd);
       } catch { /* Keep nonempty, missing or changed folders. */ }
     }
-    this.cancelSnoozeRequests(threadId);
     this.cleanupTried.delete(threadId);
     this.clearSettlement(threadId);
     this.queuesAwaitingReport.delete(threadId);
@@ -9595,8 +9536,6 @@ export class Backend {
     if (patch.status === "idle" || patch.snoozedUntil === null || patch.sessionId !== undefined || patch.model !== undefined) {
       this.pokeRotation(id);
     }
-    // Cancelling a self-snooze card can publish a newer running status synchronously.
-    if (patch.snoozedUntil !== undefined || patch.settledAt !== undefined) this.cancelSnoozeRequests(id);
     if (stopped && !isBusy(thread.status) && !isSettingUp(thread.status)) {
       this.checkAttention(id);
       // Whatever ended the work: its turn, a report turn Nimis gave up waiting for, or Stop.

@@ -1505,10 +1505,10 @@ Get page text and element refs for click and type.
 
 ### snooze_thread
 
-Main agent of an awake thread outside plan mode. Requires direct approval. Snooze one active thread using minutes or until, never both. Work continues, approvals wait and the assistant stays pinned. Direct user messages can wake early. Verify unique PR implementers via list_threads and get_thread. Clarify extra PRs, ambiguity or uncertain local times. Report the returned wake time.
+Main agent of an awake thread outside plan mode. Snooze one active thread using minutes or until, never both. Work continues, approvals wait and the assistant stays pinned. An earlier deadline can resume held paid work sooner. Direct user messages can wake early. Verify unique PR implementers via list_threads and get_thread. Clarify extra PRs, ambiguity or uncertain local times. Report the returned wake time and any note.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
-- `minutes` — Whole minutes from the request, including time spent awaiting approval.
+- `minutes` — Whole minutes from when the snooze is applied.
 - `until` — Exact future Unix milliseconds within 365 days. Use for calendar times in the user's timezone.
 
 ### stop_task
@@ -1540,7 +1540,7 @@ Reopen a settled thread without messaging it.
 
 ### unsnooze_thread
 
-Wake one thread now. Requires an awake main agent outside plan mode and direct approval. Verify PR scope as for snooze_thread. Updates and paid work may resume.
+Wake one thread now. Requires an awake main agent outside plan mode. Verify PR scope as for snooze_thread. Held updates and paid automatic work may resume. Report any note.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 
