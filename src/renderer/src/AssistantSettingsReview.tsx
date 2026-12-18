@@ -67,6 +67,29 @@ export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }:
   save: (text: string) => void;
   cancel: () => void;
 }) {
+  if (preview.action === "automaticSaving") return <>
+    <DialogHeader>
+      <DialogTitle className="break-words">Automatic memory saving · {preview.name}</DialogTitle>
+      <DialogDescription className="break-all">Home {preview.home}<br />Primary thread {preview.primaryId}</DialogDescription>
+    </DialogHeader>
+    <p className="text-sm">Current · {preview.before === "on" ? "On" : "Off"}</p>
+    <OptionSelect label="Automatic memory saving" value={draft} onChange={setDraft} disabled={busy}
+      options={[{ value: "on", label: "On" }, { value: "off", label: "Off" }]} />
+    <div className="space-y-2 text-sm" aria-live="polite">
+      {draft === preview.before && <p>Already set to {draft === "on" ? "On" : "Off"}. Cancel to keep this setting.</p>}
+      <p>{draft === "on"
+        ? "Edits to existing notes save as you type in Memory. During future work, this assistant may write and commit notes without a separate request. Before a manual session change, Nimis asks this assistant to update its notes. This can write files and spend usage."
+        : "Save edits manually in Memory. Nimis skips the automatic notes update before manual session changes and asks this assistant to write notes only on request."}</p>
+      <p>Applies to future saves and messages. Reopen Memory to refresh an open editor. Work already running and filesystem access are unaffected.</p>
+      <p>Existing notes, recall, history and visibility stay unchanged. This ordinary assistant does not become Private or Incognito.</p>
+    </div>
+    <DialogFooter>
+      <Button variant="outline" disabled={busy} onClick={cancel}>Cancel proposal</Button>
+      <Button disabled={busy || draft === preview.before} onClick={() => save(draft)}>
+        {draft === "on" ? "Enable automatic saving" : "Disable automatic saving"}
+      </Button>
+    </DialogFooter>
+  </>;
   const instructions = preview.action === "instructions";
   const deleting = preview.action === "delete";
   const text = instructions ? draft : draft.trim();

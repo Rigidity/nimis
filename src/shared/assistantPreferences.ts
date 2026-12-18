@@ -52,7 +52,7 @@ export type AssistantSettingsPreview = AssistantCreationPreview | AssistantProfi
   home: string;
   primaryId: string;
   name: string;
-  action: "instructions" | PreferenceChange["action"];
+  action: "instructions" | "automaticSaving" | PreferenceChange["action"];
   index?: number;
   before: string;
   draft: string;

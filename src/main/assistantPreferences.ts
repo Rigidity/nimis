@@ -19,6 +19,7 @@ export const profileValue = z.string().trim().min(1).max(100).regex(/^[^\r\n]+$/
 
 const settingsChange = z.discriminatedUnion("action", [
   ...changeSchema.options,
+  z.strictObject({ action: z.literal("automaticSaving"), enabled: z.boolean().describe("Save edits to existing memory notes automatically and request note updates before manual session changes.") }),
   z.strictObject({
     action: z.literal("create"),
     name: profileValue,
@@ -32,6 +33,8 @@ const settingsChange = z.discriminatedUnion("action", [
   }),
   z.strictObject({ action: z.literal("instructions"), text: z.string().max(MAX_INSTRUCTIONS) }),
 ]);
+
+export type SettingsChange = z.infer<typeof settingsChange>;
 
 export const settingsProposal = z.strictObject({
   primaryId: z.string().min(1).nullable().describe("Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread."),

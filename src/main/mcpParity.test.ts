@@ -763,6 +763,106 @@ for (const path of ["server", "direct"] as const) {
     expect(store.getThread(t.assistant)?.title).not.toBe("Local edit");
   });
 
+  it.each(["ordinary", "assistant"] as const)(`${path} reviews local memory saving for %s without sharing notes`, async role => {
+    const t = await fixture();
+    const { backend, store } = t;
+    const caller = t[role];
+    const mcp = t.session(caller);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const target = await backend.createAssistant({ profile: { name: "Second", instructions: "" } });
+    const { id: primary, projectId: home } = target;
+    const request = (enabled: unknown, primaryId: string | null = primary, extra = {}) => {
+      const args = { primaryId, change: { action: "automaticSaving", enabled, ...extra } };
+      return path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    };
+    const read = () => backend.getAssistantMemory(home);
+    const change = (enabled: boolean) => backend.changeAssistantMemory(read().version, { action: "automaticSaving", enabled }, home);
+    const note = { category: "Holds" as const, text: "hidden fixture text", when: "", why: "", projectId: null, threadId: null };
+    const original = backend.changeAssistantMemory(read().version, { action: "save", id: null, note }, home);
+    for (const result of [await request("false"), await request(false, null), await request(false, home),
+      await request(true, primary, { privacy: "private" }), await request(false, primary, { grants: [] })]) {
+      expect(result.isError).toBe(true);
+    }
+    expect(backend.pendingApprovals()).toEqual([]);
+    const unreadable = vi.spyOn(backend, "getAssistantMemory").mockImplementationOnce(() => { throw new Error(note.text); });
+    const failure = await request(false);
+    unreadable.mockRestore();
+    expect(failure.isError).toBe(true);
+    expect(JSON.stringify(failure)).not.toContain(note.text);
+    const failedSave = request(false);
+    const [retry] = backend.pendingApprovals();
+    const reviewFailure = vi.spyOn(backend, "getAssistantMemory").mockImplementationOnce(() => { throw new Error(note.text); });
+    const recovery = /^Assistant memory changed or is unavailable\. Cancel and request a new proposal\.$/;
+    expect(() => backend.reviewAssistantSettings(retry.id)).toThrow(recovery);
+    reviewFailure.mockRestore();
+    backend.reviewAssistantSettings(retry.id);
+    const writeFailure = vi.spyOn(backend, "changeAssistantMemory").mockImplementationOnce(() => { throw new Error(note.text); });
+    expect(() => backend.approveAssistantSettings(retry.id, "off")).toThrow(recovery);
+    writeFailure.mockRestore();
+    expect(read()).toEqual(original);
+    backend.cancelAssistantSettings(retry.id);
+    expect(JSON.stringify(await failedSave)).not.toContain(note.text);
+    const cancelled = request(false);
+    const [card] = backend.pendingApprovals();
+    expect(card.input).toEqual({});
+    expect(() => backend.approveAssistantSettings(card.id, "off")).toThrow(/pending/);
+    expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
+    const watcher = await t.start(t.project.id);
+    if (role === "ordinary") backend.watchThread(watcher, caller, ["needs-input"]);
+    expect(() => backend.answerForThread(watcher, caller, card.id, { allow: true })).toThrow(/Only the user|private/);
+    backend.reviewAssistantSettings(card.id);
+    backend.cancelAssistantSettings(card.id);
+    expect((await cancelled).isError).toBe(true);
+    expect(read()).toEqual(original);
+    for (const [suggested, value] of [["off", "off"], ["on", "on"], ["on", "off"], ["off", "on"]]) {
+      const pending = request(suggested === "on");
+      const [{ id }] = backend.pendingApprovals();
+      const preview = backend.reviewAssistantSettings(id);
+      expect(preview).toEqual({ action: "automaticSaving", home, primaryId: primary, name: "Second",
+        before: value === "on" ? "off" : "on", draft: suggested });
+      expect(() => backend.approveAssistantSettings(id, "invalid")).toThrow(/On or Off/);
+      expect(() => backend.approveAssistantSettings(id, value === "on" ? "off" : "on")).toThrow(/different/);
+      await backend.approveAssistantSettings(id, value);
+      const result = await pending;
+      expect(result.isError).toBeFalsy();
+      expect(result.content).toEqual([{ type: "text", text: "User saved assistant settings. Their edits may differ from the proposal." }]);
+      expect(JSON.stringify(result)).not.toContain(note.text);
+      expect(read()).toMatchObject({ automaticSaving: value === "on", entries: original.entries });
+      expect(backend.getAssistantMemory(t.home).automaticSaving).toBe(true);
+      expect(() => backend.approveAssistantSettings(id, value)).toThrow(/pending/);
+    }
+    const stale = request(false);
+    const [prior] = backend.pendingApprovals();
+    change(false);
+    expect(() => backend.reviewAssistantSettings(prior.id)).toThrow(/Cancel and request a new proposal/);
+    backend.cancelAssistantSettings(prior.id);
+    expect((await stale).isError).toBe(true);
+    change(true);
+    const live = store.getThread.bind(store);
+    for (const privacy of ["private", "incognito"] as const) {
+      const restricted = vi.spyOn(store, "getThread").mockImplementation(id => id === caller ? { ...live(id)!, privacy } : live(id));
+      try { expect((await request(false)).isError).toBe(true); }
+      finally { restricted.mockRestore(); }
+    }
+    for (const invalidate of [
+      () => { change(false); change(true); },
+      () => backend.startNewSession(primary),
+      () => backend.setPermissionMode(caller, "auto"),
+      () => { store.deleteThread(primary); store.insertThread({ ...target, privacy: "private" }); },
+    ]) {
+      const pending = request(false);
+      const [{ id }] = backend.pendingApprovals();
+      backend.reviewAssistantSettings(id);
+      await invalidate();
+      const before = store.getAssistantThread(home) ? read() : undefined;
+      expect(() => backend.approveAssistantSettings(id, "off")).toThrow(/Cancel and request a new proposal|settings unavailable/);
+      if (before) expect(read()).toEqual(before);
+      backend.cancelAssistantSettings(id);
+      expect((await pending).isError).toBe(true);
+    }
+    expect((await request(false)).isError).toBe(true);
+  });
+
   it(`${path} discloses a full preference list only to the local reviewer`, async () => {
     const t = await fixture();
     for (let i = 0; i < MAX_PREFERENCES; i++) {

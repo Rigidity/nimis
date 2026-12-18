@@ -150,7 +150,7 @@ import { PhoneDigest, checkHours } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
-import { changePreference, preferenceContext, profileValue, readPreferences } from "./assistantPreferences";
+import { changePreference, preferenceContext, profileValue, readPreferences, type SettingsChange } from "./assistantPreferences";
 import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantProfileChange, type AssistantProfilePreview, type AssistantSettingsPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
@@ -2474,14 +2474,15 @@ export class Backend {
   }
 
   async proposeAssistantSettings(self: string, primaryId: string | null,
-    change: PreferenceChange | { action: "instructions"; text: string } | AssistantCreation | AssistantProfileChange,
+    change: SettingsChange,
     signal = new AbortController().signal) {
     signal.throwIfAborted();
     if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Assistant settings unavailable.");
     let proposal: AssistantProposal;
     if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
     else if (change.action !== "create" && typeof primaryId === "string") {
-      proposal = change.action === "profile" ? this.profileProposal(self, primaryId, change) : this.editProposal(self, primaryId, change);
+      proposal = change.action === "automaticSaving" ? this.savingProposal(self, primaryId, change.enabled)
+        : change.action === "profile" ? this.profileProposal(self, primaryId, change) : this.editProposal(self, primaryId, change);
     } else throw new Error("Assistant settings unavailable.");
     const decision = await this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
       "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, proposal);
@@ -2621,6 +2622,44 @@ export class Backend {
       }
     };
     return { review, apply, reviewed: false, profile: true };
+  }
+
+  private savingProposal(self: string, primaryId: string, enabled: boolean): AssistantProposal {
+    const { home, name } = this.settingsTarget(self, primaryId);
+    // The initial read happens before the local decision. Never forward a
+    // parser error containing persisted data to the proposing conversation.
+    const read = (message: string) => {
+      try { return this.getAssistantMemory(home); }
+      catch { throw new Error(message); }
+    };
+    const { owner, version, automaticSaving } = read("Assistant memory unavailable.");
+    const current = this.store.captureProposalScope([self, primaryId, home]);
+    const before = automaticSaving ? "on" : "off";
+    const retry = "Assistant memory changed or is unavailable. Cancel and request a new proposal.";
+    const checkTarget = () => {
+      const live = this.settingsTarget(self, primaryId);
+      if (!current() || live.home !== home || live.name !== name) {
+        throw new Error("Assistant settings changed. Cancel and request a new proposal.");
+      }
+    };
+    const review = (): AssistantSettingsPreview => {
+      checkTarget();
+      if (read(retry).version !== version) {
+        throw new Error(retry);
+      }
+      return { home, primaryId, name, action: "automaticSaving", before, draft: enabled ? "on" : "off" };
+    };
+    const apply = (value: string) => {
+      checkTarget();
+      if (value !== "on" && value !== "off") throw new Error("Choose On or Off.");
+      if (value === before) throw new Error("Choose a different value.");
+      try {
+        this.changeAssistantMemory(version, { action: "automaticSaving", enabled: value === "on", expectedOwner: owner }, home);
+      } catch {
+        throw new Error(retry);
+      }
+    };
+    return { review, apply, reviewed: false };
   }
 
   private editProposal(self: string, primaryId: string, change: PreferenceChange | { action: "instructions"; text: string }): AssistantProposal {
