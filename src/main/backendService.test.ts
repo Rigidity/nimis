@@ -21,7 +21,7 @@ import { type BackendService, type MainHost, startBackend } from "./backendServi
 import type { NotificationSpec } from "./notifications";
 
 /** The backend service as the backend process runs it, with a main process that records what it's asked. */
-function start(wrap: (backend: Backend) => void = () => {}) {
+function start(wrap: (backend: Backend) => void = () => {}, rendererUrl: string | null = null) {
   const dir = tempDir();
   let db!: Store;
   let publish!: (event: BackendEvent) => void;
@@ -44,7 +44,7 @@ function start(wrap: (backend: Backend) => void = () => {}) {
     browser,
   };
   const service: BackendService = startBackend(
-    { userData: dir, appPath: dir, runRoot: join(dir, "run"), mainPid: 4242, rendererUrl: null, rendererDir: dir, launchedFor: null },
+    { userData: dir, appPath: dir, runRoot: join(dir, "run"), mainPid: 4242, rendererUrl, rendererDir: dir, launchedFor: null },
     main,
     (store, emit, options) => {
       db = store;
@@ -187,15 +187,16 @@ vi.mock("@shared/incognito", async importOriginal => {
   return { ...actual, get INCOGNITO_ENABLED() { return gate.enabled || actual.INCOGNITO_ENABLED; } };
 });
 
-it("keeps the desktop capability unavailable by default", () => {
+it("offers Private on the packaged desktop while keeping Incognito disabled", async () => {
   const { service } = start();
   expect(service.incognito).toBeUndefined();
+  await expect(service.handlers.privateThreads({ action: "list" })).resolves.toMatchObject({ threads: [], assistants: [] });
 });
 
-function startWithIncognito(wrap: (backend: Backend) => void) {
+function startWithIncognito(wrap: (backend: Backend) => void, rendererUrl: string | null = null) {
   gate.enabled = true;
   try {
-    return start(wrap);
+    return start(wrap, rendererUrl);
   } finally {
     gate.enabled = false;
   }
@@ -407,19 +408,15 @@ it("pins an ordinary primary and passes only its instructions at the first send"
   }
 });
 
-const privateGate = vi.hoisted(() => ({ enabled: false }));
-vi.mock("@shared/privateThreads", async original => {
-  const shared = await original<typeof import("@shared/privateThreads")>();
-  return { ...shared, get DESKTOP_PRIVATE_THREADS() { return privateGate.enabled || shared.DESKTOP_PRIVATE_THREADS; } };
-});
-
-it("keeps default desktop builds closed to private requests", () => {
-  expect(() => start().service.handlers.privateThreads({ action: "list" })).toThrow(/unavailable/);
+const developmentUrl = "http://127.0.0.1:5173";
+it("keeps private requests unavailable with a development renderer", () => {
+  const { service } = start(undefined, developmentUrl);
+  expect(() => service.handlers.privateThreads({ action: "list" })).toThrow(/unavailable/);
 });
 
 it("isolates local desktop sends from paired settings, approvals, voice and alerts through reconnect", async () => {
   const marker = randomUUID();
-  const t = startWithPrivate();
+  const t = start();
   const h = t.service.handlers;
   t.service.windowState({ open: true, focused: false });
   const model = PROVIDERS.claude.defaultModel;
@@ -480,18 +477,13 @@ it("isolates local desktop sends from paired settings, approvals, voice and aler
   }
 });
 
-function startWithPrivate(wrap?: (backend: Backend) => void) {
-  privateGate.enabled = true;
-  try { return start(wrap); } finally { privateGate.enabled = false; }
-}
-
 describe("private desktop trace exclusion", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("reserves before backend profiling and holds through cleanup, even across backend replacement", async () => {
-    const t = startWithPrivate();
+    const t = start();
     const h = t.service.handlers;
-    const next = startWithPrivate();
+    const next = start();
     next.main.privateTrace = t.main.privateTrace;
     let finish!: () => void;
     const cleanup = vi.fn(() => new Promise<object>(resolve => { finish = () => resolve({}); }));
@@ -512,7 +504,7 @@ describe("private desktop trace exclusion", () => {
   });
 
   it("reserves before profiling with Incognito alone without enabling private reads", async () => {
-    const t = startWithIncognito(() => {});
+    const t = startWithIncognito(() => {}, developmentUrl);
     const steps = vi.spyOn(t.main, "privateTrace");
     vi.spyOn(perf, "startCpuProfile").mockResolvedValue(async () => ({}));
     await expect(t.service.handlers.privateThreads({ action: "list" })).rejects.toThrow(/unavailable/);
@@ -521,7 +513,7 @@ describe("private desktop trace exclusion", () => {
   });
 
   it.each(["start", "main", "cleanup"])("fails closed on %s failure", async phase => {
-    const t = startWithPrivate();
+    const t = start();
     const h = t.service.handlers;
     const error = new Error("Interrupted");
     const profile = vi.spyOn(perf, "startCpuProfile").mockResolvedValue(async () => {
@@ -541,7 +533,7 @@ describe("private desktop trace exclusion", () => {
     const complete = vi.fn(() => new Promise<{ text: string; costUsd: number }>(resolve => {
       finish = () => resolve({ text: "done", costUsd: 0 });
     }));
-    const t = startWithPrivate(backend => { backend["titler"].complete = complete; });
+    const t = start(backend => { backend["titler"].complete = complete; });
     const h = t.service.handlers;
     const model = PROVIDERS.claude.defaultModel;
     await h.updateSettings({ providers: ["claude"], defaultModel: model });
