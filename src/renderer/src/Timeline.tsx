@@ -1,7 +1,7 @@
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
@@ -55,6 +55,8 @@ import {
   turnSpend,
 } from "./timelineItems";
 import { ToolImages } from "./ToolImages";
+import { DaySeparator, Timestamp } from "./Timestamp";
+import { sameDay } from "./time";
 import { QuestionForm, QuestionList } from "./Question";
 import { forkAnchors as anchorsFor, type ForkRef, forksByReply } from "./forkView";
 import { ReadAloudButton, useAutoRead } from "./ReadAloud";
@@ -183,7 +185,7 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
         summary={questions ? questions[0]!.question : toolSummary(item.input)}
         state={state}
         icon={toolIcon(item.name)}
-        badge={item.auto === "approved" && <AutoAnsweredBadge auto="approved" />}
+        badge={<><HoverTime at={item.at} />{item.auto === "approved" && <AutoAnsweredBadge auto="approved" />}</>}
         // An auto-rejected call is denied; its badge says so, and by what.
         status={(item.auto === "rejected" && <AutoAnsweredBadge auto="rejected" />) || (questions && questionStatus(state))}
       />
@@ -235,14 +237,14 @@ function AutoAnsweredBadge({ auto }: { auto: "approved" | "rejected" }) {
   );
 }
 
-function SetupCard({ lines, failed, active }: { lines: { stream: string; text: string }[]; failed: boolean; active: boolean }) {
+function SetupCard({ at, lines, failed, active }: { at?: number; lines: { stream: string; text: string }[]; failed: boolean; active: boolean }) {
   const [open, setOpen] = useState<boolean | null>(null);
   const lastInfo = lines.findLast((l) => l.stream === "info")?.text ?? "";
   const state: ToolState = active ? "input-available" : failed ? "output-error" : "output-available";
   const title = active ? "Setting up worktree" : failed ? "Worktree setup failed" : "Worktree ready";
   return (
     <Tool open={open ?? (active || failed)} onOpenChange={setOpen}>
-      <ToolHeader title={title} summary={lastInfo} state={state} icon={FolderGit2} />
+      <ToolHeader title={title} summary={lastInfo} state={state} icon={FolderGit2} badge={<HoverTime at={at} />} />
       <ToolContent className="p-3">
         <pre className="max-h-80 overflow-auto rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">
           {lines.map((l, i) => (
@@ -622,11 +624,13 @@ export const Timeline = memo(function Timeline({
  * started from it, which open them. `seq` is set when a fork can start from it, `reply` when it can
  * be read aloud.
  */
-function ReplyActions({ seq, reply, ctx }: { seq: number | undefined; reply: TurnReply | undefined; ctx: Ctx }) {
+function ReplyActions({ at, seq, reply, ctx }: { at: number | undefined; seq: number | undefined; reply: TurnReply | undefined; ctx: Ctx }) {
   const forks = seq === undefined ? [] : (ctx.forksAt.get(seq) ?? []);
   const { onFork, onOpenThread } = ctx;
+  if (at === undefined && seq === undefined && !reply) return null;
   return (
-    <div data-unringed className="-mt-1 -ml-2 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+    <div data-unringed className="-mt-1 flex min-h-4 flex-wrap items-center gap-1 text-xs text-muted-foreground">
+      <Timestamp at={at} className="mr-1" />
       {reply && <ReadAloudButton threadId={ctx.threadId} title={ctx.title} reply={reply} />}
       {forks.map((f) => (
         <Button key={f.id} variant="ghost" size="xs" className="max-w-60 text-muted-foreground" title="Open this fork" onClick={() => onOpenThread(f.id)}>
@@ -738,6 +742,7 @@ function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: 
         {run.length} tool calls
         {running > 0 && <span className="text-info">{running} running</span>}
         <span className="h-px flex-1 bg-border" />
+        <Timestamp at={run[0].at} />
       </button>
     );
     return open ? [toggle, ...run.map(renderCall)] : [toggle];
@@ -769,17 +774,25 @@ const ItemList = memo(function ItemList({
   lastSetupKey?: string;
 }) {
   const codexModels = useCodexModels();
-  return items.slice(from).map((item, i) => {
-    const index = from + i;
+  // A day separator starts the list and each new day.
+  let lastAt: number | undefined;
+  return items.slice(from).flatMap((item, i) => {
+    const row = renderItem(item, from + i);
+    const newDay = item.at !== undefined && (lastAt === undefined || !sameDay(lastAt, item.at));
+    if (item.at !== undefined) lastAt = item.at;
+    return newDay ? [<DaySeparator key={`day-${item.key}`} at={item.at!} />, row] : [row];
+  });
+
+  function renderItem(item: Item, index: number) {
     switch (item.kind) {
       case "user": {
         // Watch reports are never returned to the queue, so a restored message is never one.
         const updates = !item.attachments && !item.restored && (item.watchUpdates ?? parseThreadNews(item.text));
-        if (updates) return <ThreadNews key={item.key} seq={item.key} updates={updates} text={item.text} />;
+        if (updates) return <ThreadNews key={item.key} seq={item.key} at={item.at} updates={updates} text={item.text} />;
         const card = !item.attachments && describeInput(item);
         const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue after restart</div>;
         if (card && card.kind === "notice") return (
-          <NoticeCard key={item.key} seq={item.key} text={item.text} heading={card.heading} warning={card.warning}>
+          <NoticeCard key={item.key} seq={item.key} at={item.at} text={item.text} heading={card.heading} warning={card.warning}>
             {card.sender && <div className="flex min-w-0 items-center gap-1.5 pb-1 text-muted-foreground">Set up by <ThreadChip threadId={card.sender} className="text-xs" /></div>}
             <NoticeRows rows={card.rows} />
             {restored}
@@ -787,7 +800,7 @@ const ItemList = memo(function ItemList({
         );
         if (card) return (
           // In full, as it's what the agent was asked: a delegated worker's assignment, say.
-          <NoticeCard key={item.key} seq={item.key} heading={card.heading}>
+          <NoticeCard key={item.key} seq={item.key} at={item.at} heading={card.heading}>
             {card.sender && <div className="flex min-w-0 items-center gap-1.5 pb-1 text-muted-foreground">From <ThreadChip threadId={card.sender} className="text-xs" /></div>}
             <div className="pb-0.5 text-sm whitespace-pre-wrap text-foreground/85"><TextWithLinks text={card.body.trim()} /></div>
             {restored}
@@ -807,6 +820,7 @@ const ItemList = memo(function ItemList({
             )}
             {item.restored && <span className="text-xs text-muted-foreground">Returned to the queue after restart</span>}
             {sent && <SenderLine senderId={sent.senderId} />}
+            <Timestamp at={item.at} queuedAt={item.queuedAt} className="-mt-1 self-end" />
           </Message>
         );
       }
@@ -834,18 +848,18 @@ const ItemList = memo(function ItemList({
                 {ctx.onDraftReply && <span className="text-xs text-muted-foreground">Adds to your draft. Review and send in the composer.</span>}
               </div>
             ))}
-            {(forkSeq !== undefined || reply) && <ReplyActions seq={forkSeq} reply={reply} ctx={ctx} />}
+            <ReplyActions at={item.at} seq={forkSeq} reply={reply} ctx={ctx} />
           </Message>
         );
       }
       case "tools":
         return <ToolRow key={item.key} tools={item.tools} live={liveAfter !== null && index > liveAfter} ctx={ctx} />;
       case "setup":
-        return <SetupCard key={item.key} lines={item.lines} failed={item.failed} active={settingUp && item.key === lastSetupKey} />;
+        return <SetupCard key={item.key} at={item.at} lines={item.lines} failed={item.failed} active={settingUp && item.key === lastSetupKey} />;
       case "linked":
-        return <LinkedRow key={item.key} link={item.link} />;
+        return <TimedRow key={item.key} at={item.at}><LinkedRow link={item.link} /></TimedRow>;
       case "auto-settled":
-        return <AutoSettledRow key={item.key} links={item.links} />;
+        return <TimedRow key={item.key} at={item.at}><AutoSettledRow links={item.links} /></TimedRow>;
       case "worktree-removed":
         return (
           <div key={item.key} className="flex min-w-0 items-start gap-1.5 px-1 text-xs text-muted-foreground">
@@ -854,6 +868,7 @@ const ItemList = memo(function ItemList({
               Removed the worktree <code className="break-all">{item.path}</code> to free disk space.
               {item.branch && (item.branchKept ? ` Its branch ${item.branch} was kept: it has commits that aren't merged.` : ` Its branch ${item.branch} was deleted.`)}
             </span>
+            <Timestamp at={item.at} className="ml-auto pl-2" />
           </div>
         );
       case "new-session":
@@ -864,18 +879,19 @@ const ItemList = memo(function ItemList({
               <RotateCcw className="size-3.25" />
               {item.toolsRefreshed ? "New session for updated tools · Limited history" : "New session"} · {providerLabel(item.provider)}
               {item.model ? ` · ${modelLabel(item.model, codexModels)}` : ""}
+              <Timestamp at={item.at} />
             </span>
             <div className="h-px flex-1 bg-border" />
           </div>
         );
       case "event":
         return (
-          <NoticeCard key={item.key} seq={item.key} heading={item.heading}>
+          <NoticeCard key={item.key} seq={item.key} at={item.at} heading={item.heading}>
             {item.rows.length > 0 && <NoticeRows rows={item.rows} />}
           </NoticeCard>
         );
       case "error":
-        return <ErrorRow key={item.key} text={item.text} />;
+        return <ErrorRow key={item.key} at={item.at} text={item.text} />;
       case "resumed": {
         const lost = item.lostTasks?.map((t) => t.description).join(" · ");
         return (
@@ -885,6 +901,7 @@ const ItemList = memo(function ItemList({
               <span className="flex items-center gap-1.5">
                 <RotateCcw className="size-3 shrink-0" />
                 {resumedLabel(item)}
+                <Timestamp at={item.at} />
               </span>
               <Separator className="flex-1" />
             </div>
@@ -904,6 +921,7 @@ const ItemList = memo(function ItemList({
             <span className="flex items-center gap-1.5 tabular-nums">
               <FoldVertical className="size-3 shrink-0" />
               {compactedLabel(item)}
+              <Timestamp at={item.at} />
             </span>
             <Separator className="flex-1" />
           </div>
@@ -918,6 +936,7 @@ const ItemList = memo(function ItemList({
               {item.stopped && <CircleStop className="size-3" />}
               {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"}
               {spend && ` · ${spend.text}`}
+              <Timestamp at={item.at} className="text-inherit" />
             </span>
             {item.ok && ctx.assistantId &&
               <ReplyMemoryButton key={ctx.threadId} assistantId={ctx.assistantId} threadId={ctx.threadId} seq={Number(item.key)} />}
@@ -930,18 +949,34 @@ const ItemList = memo(function ItemList({
         return unhandled;
       }
     }
-  });
+  }
 });
 
 function NoticeRows({ rows }: { rows: string[] }) {
   return <ul>{rows.map((row, i) => <li key={i} className="py-0.5"><TextWithLinks text={row} /></li>)}</ul>;
 }
 
-function ErrorRow({ text }: { text: string }) {
+function ErrorRow({ text, at }: { text: string; at?: number }) {
   return (
     <div className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">
       <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
-      <span>{text}</span>
+      <span className="min-w-0 flex-1">{text}</span>
+      <Timestamp at={at} className="mt-0.5" />
+    </div>
+  );
+}
+
+/** A tool call's time in its header, shown on hover and while it's open (a tap opens it on a phone). */
+function HoverTime({ at }: { at: number | undefined }) {
+  return <Timestamp at={at} className="hidden group-hover/tool:inline group-focus-within/tool:inline group-data-[state=open]/tool:inline" />;
+}
+
+/** A one-line row with its time at the end. */
+function TimedRow({ at, children }: { at: number | undefined; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <div className="min-w-0 flex-1">{children}</div>
+      <Timestamp at={at} />
     </div>
   );
 }
@@ -981,7 +1016,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
     <div className="not-first:border-t">
       {/* The whole row opens it, apart from its own buttons (Background, Stop). */}
       <div
-        className={cn("cursor-pointer hover:bg-accent/50", ctx.openAgent === agent.toolUseId && "bg-accent/50")}
+        className={cn("group/agent cursor-pointer hover:bg-accent/50", ctx.openAgent === agent.toolUseId && "bg-accent/50")}
         onClick={(e) => {
           if (!(e.target as Element).closest("button")) open();
         }}
@@ -1002,6 +1037,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
         </button>
         <div className="flex min-h-7 items-center gap-2 pr-3 pb-1.5 pl-9.5 text-xs text-muted-foreground">
           <span className={cn("min-w-0 flex-1 truncate", status === "running" ? "font-mono" : "", status === "failed" && "text-destructive")}>{activity}</span>
+          <Timestamp at={agent.startedAt} className="hidden group-hover/agent:inline" />
           <SubagentStats agent={agent} status={status} className="shrink-0" />
           {!ctx.remote && <SubagentControls threadId={ctx.threadId} agent={agent} status={status} onError={ctx.onError} />}
         </div>
@@ -1023,7 +1059,10 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
       <ConversationContent className="gap-3.5 px-5 pt-5 pb-8">
         {agent.prompt && (
           <div className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">Prompt from {agent.codex ? "Codex" : "Claude"}</span>
+            <span className="flex items-center gap-2 text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase">
+              Prompt from {agent.codex ? "Codex" : "Claude"}
+              <Timestamp at={agent.startedAt} className="normal-case tracking-normal" />
+            </span>
             <Message from="user" className="max-w-[92%] justify-start">
               <MessageContent className="whitespace-pre-wrap break-words">{agent.prompt}</MessageContent>
             </Message>

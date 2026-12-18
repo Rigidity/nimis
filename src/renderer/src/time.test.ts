@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clockTime, timeAgo, timeAgoPhrase, timeUntil } from "./time";
+import { clockTime, dayLabel, sameDay, timeAgo, timeAgoPhrase, timeOfDay, timeUntil } from "./time";
 
 const now = new Date(2026, 11, 10, 12, 0).getTime();
 const minute = 60_000;
@@ -57,5 +57,23 @@ describe("clockTime", () => {
     expect(clockTime(fri)).toBe(`${new Date(fri).toLocaleDateString(undefined, { weekday: "short" })} ${time(fri)}`);
     const later = now + 8 * day;
     expect(clockTime(later)).toBe(`${new Date(later).toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time(later)}`);
+  });
+});
+
+describe("chat row times", () => {
+  it("labels days relative to today, with the year only when it isn't this one", () => {
+    expect(dayLabel(now - hour)).toBe("Today");
+    expect(dayLabel(now - day)).toBe("Yesterday");
+    const lastWeek = now - 6 * day;
+    expect(dayLabel(lastWeek)).toBe(new Date(lastWeek).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }));
+    const lastYear = new Date(2025, 11, 10, 12, 0).getTime();
+    expect(dayLabel(lastYear)).toContain("2025");
+  });
+
+  it("tells local days apart at midnight", () => {
+    const midnight = new Date(2026, 11, 11).getTime();
+    expect(sameDay(midnight - 1, midnight)).toBe(false);
+    expect(sameDay(midnight, midnight + day - 1)).toBe(true);
+    expect(timeOfDay(now)).toBe(new Date(now).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
   });
 });

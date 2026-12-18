@@ -67,3 +67,35 @@ export function useNow(active: boolean, intervalMs = 1000): number {
   }, [active, intervalMs]);
   return now;
 }
+
+/** A clock time, as a chat row shows when it happened: "3:42 PM". */
+export function timeOfDay(ms: number): string {
+  return new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+/** The full date and time, for a hover title: "Friday, December 18, 2026 at 3:42:10 PM". */
+export function fullDateTime(ms: number): string {
+  return new Date(ms).toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" });
+}
+
+function startOfDay(ms: number): number {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+/** Whether two moments fall on the same local day. */
+export function sameDay(a: number, b: number): boolean {
+  return startOfDay(a) === startOfDay(b);
+}
+
+/**
+ * A day separator's label: "Today", "Yesterday", "Wednesday, December 16", and the year too when it
+ * isn't this one. `now` is for tests.
+ */
+export function dayLabel(ms: number, now = Date.now()): string {
+  const days = Math.round((startOfDay(now) - startOfDay(ms)) / 86_400_000);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  const thisYear = new Date(ms).getFullYear() === new Date(now).getFullYear();
+  return new Date(ms).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", ...(!thisYear && { year: "numeric" }) });
+}

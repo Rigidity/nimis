@@ -3,6 +3,7 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { claudeContent } from "./claude/runner";
 import { codexInput } from "./codex/events";
+import { sentNote } from "./agentTime";
 
 /** A local thread whose first turn is running. */
 async function busyThread(prompt = "slow one") {
@@ -31,9 +32,31 @@ describe("message queue", () => {
     t.backend.updateQueuedMessage(id, { editor: "w", text: "final request" });
     await waitFor(() => send.mock.calls.length > 0, "the edited turn");
     const [[input]] = send.mock.calls;
-    expect(claudeContent(input)).toBe("final request");
-    expect(codexInput(input)).toEqual([{ type: "text", text: "final request", text_elements: [] }]);
+    // Direct input: no origin, only when it was sent.
+    expect(input.origin).toBeUndefined();
+    const sent = expect.stringMatching(/^From Nimis: Sent \w{3}, \w{3} \d+, \d+:\d\d [AP]M .+\.$/);
+    expect(claudeContent(input)).toEqual([{ type: "text", text: sent }, { type: "text", text: "final request" }]);
+    expect(codexInput(input)).toEqual([{ type: "text", text: sent, text_elements: [] }, { type: "text", text: "final request", text_elements: [] }]);
   });
+
+  it("tells the agent and the timeline when a message that waited in the queue was sent", async () => {
+    const t = await busyThread();
+    const send = vi.spyOn(t.runners[0], "send");
+    const queuedAt = Date.now();
+    t.backend.sendUserMessage(t.id, "while you work");
+    // Delivered five minutes later, once the turn ends.
+    vi.useFakeTimers({ toFake: ["Date"], now: queuedAt + 5 * 60_000 });
+    try {
+      await waitFor(() => send.mock.calls.length > 0, "the queued turn", 20_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    const [[input]] = send.mock.calls;
+    expect(input.sent).toBe(`From Nimis: ${sentNote(queuedAt, queuedAt + 5 * 60_000)}`);
+    expect(input.sent).toContain(", delivered ");
+    const stored = t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user");
+    expect(stored?.event).toMatchObject({ text: "while you work", queuedAt });
+  }, 30_000);
 
   it.each([undefined, "worker"])("continues edited work without changing its origin (sender %s)", async sender => {
     const t = await busyThread();

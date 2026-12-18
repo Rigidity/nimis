@@ -918,7 +918,8 @@ function watchDetails(backend: Backend, threadId: string) {
  * errors, shortened, but for the last of them when it's the agent's and the caller wants detail.
  */
 export function recentMessages(events: StoredEvent[], compact = false) {
-  const messages = events.flatMap(({ event: e, threadId, seq }) => {
+  const messages = events.flatMap(({ event: e, threadId, seq, at: storedAt }) => {
+    const at = e.kind === "user" ? e.queuedAt ?? storedAt : storedAt;
     const [from, text] =
       e.kind === "user" && !e.requeued
         ? ([inputOrigin(e), e.text] as const)
@@ -927,11 +928,11 @@ export function recentMessages(events: StoredEvent[], compact = false) {
           : e.kind === "reply"
             ? (["assistant", replyText(e)] as const)
             : [null, ""];
-    return from && text.trim() ? [{ from, text, threadId, seq }] : [];
+    return from && text.trim() ? [{ from, text, threadId, seq, at }] : [];
   });
-  return messages.map(({ from, text, threadId, seq }, i) => {
-    if (compact || i !== messages.length - 1 || from !== "assistant") return { from, text: truncate(text, RECENT_CHARS) };
-    return { from, ...replyPage(text, threadId, seq) };
+  return messages.map(({ from, text, threadId, seq, at }, i) => {
+    if (compact || i !== messages.length - 1 || from !== "assistant") return { from, at, text: truncate(text, RECENT_CHARS) };
+    return { from, at, ...replyPage(text, threadId, seq) };
   });
 }
 

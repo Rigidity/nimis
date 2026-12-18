@@ -623,6 +623,17 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 ## Inline messages
 
+### Sent time
+
+[`src/main/agentTime.ts`](src/main/agentTime.ts)
+
+~~~~ts
+export function sentNote(sentAt: number, deliveredAt: number): string {
+  if (deliveredAt - sentAt < DELIVERY_DELAY_NOTED_MS) return `Sent ${agentTime(sentAt)}.`;
+  return `Sent ${agentTime(sentAt)}, delivered ${agentTime(deliveredAt)}.`;
+}
+~~~~
+
 ### Former goal worker (upgrade only)
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -1041,9 +1052,9 @@ export function omittedAssignments(entries: StoredEvent[]): string {
     const { event } = entry;
     if (!who || (event.kind !== "user" && event.kind !== "user-answer")) return [];
     const text = event.kind === "user" ? event.text : answerHistory(event);
-    const line = quote(who, text);
+    const line = quote(`${who} · ${agentTime(sentAt(entry))}`, text);
     if (line.length <= HISTORY_CHARS / 24) return [line];
-    return [`[${who}, event ${entry.seq}]
+    return [`[${who} · ${agentTime(sentAt(entry))}, event ${entry.seq}]
 > ${text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
   });
   return [...lines, "Older history omitted. Earlier requests may be superseded. Recover missing corrections before acting on them. get_events gives incomplete excerpts and omits answers. Use current instructions or ask the coordinator for missing context."].join("\n");

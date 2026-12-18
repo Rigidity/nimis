@@ -344,10 +344,11 @@ describe("CodexRunner", () => {
         if (version === 3) expect(extra).toMatchObject({ description: "Revised" });
         expect(inputs[0].text).toContain("first");
         // Earlier requests continue as assignments, framed as in other handoffs.
-        expect(inputs[0].text).toContain(`[${assistant ? "user" : "message"}]\n> first\n`);
+        expect(inputs[0].text).toMatch(new RegExp(`\\[${assistant ? "user" : "message"} · [^\\]]+\\]\\n> first\\n`));
         expect(inputs[0].text).toContain(HISTORY_RULE);
       } else if (change === "prompt") expect(inputs[0].text).toContain("instructions Nimis gives you have changed");
-      else expect(inputs).toHaveLength(1);
+      // Nothing but when the message was sent goes ahead of it.
+      else expect(inputs.slice(0, -1).map(i => i.text)).toEqual([expect.stringMatching(/^From Nimis: Sent .+\.$/)]);
       expect(t.store.codexTools(id)?.end).toBeUndefined();
     }
     expect(t.backend.getEvents(id).filter(({ event }) => event.kind === "session" && event.toolsRefreshed)).toHaveLength(5);
@@ -459,7 +460,7 @@ describe("CodexRunner", () => {
     expect(server.count("thread/resume")).toBe(1);
     const input = JSON.stringify(server.last("turn/start")!.input);
     expect(input).toContain("earlier");
-    expect(input).toContain("[delegated by coordinator]");
+    expect(input).toContain("[delegated by coordinator · ");
     expect(input).toContain("original assignment");
     expect(input).toContain("withdrawal");
     expect(input).toContain("recent");

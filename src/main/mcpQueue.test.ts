@@ -102,7 +102,7 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
   expect(origin).toBe(`From Nimis: Assignment from thread ${t.senderId}.`);
   expect(text).toBe(withSenderNote(prompt, t.senderId));
   for (const content of [claudeContent(input), codexInput(input)]) {
-    expect(content).toMatchObject([{ type: "text", text: origin }, { type: "text", text }]);
+    expect(content).toMatchObject([{ type: "text", text: origin }, { type: "text", text: input.sent }, { type: "text", text }]);
   }
   expect(t.backend.getEvents(id).find(({ event }) => event.kind === "user")?.event).not.toHaveProperty("fromUser");
 
@@ -123,7 +123,9 @@ it.each(["local", "worktree"] as const)("delivers a PR assignment separately fro
   const { recent, earlier } = t.backend["handoffHistory"](id, t.store.lastEventSequence(id));
   const refreshed = toolHistory(recent, earlier, false);
   expect(refreshed).toContain(HISTORY_RULE);
-  expect(refreshed).toMatch(new RegExp(`\\[delegated by ${t.senderId}\\]\\n> Open a PR.*\\[user\\]\\n> publish it.*\\[delegated by ${t.senderId}\\]\\n> hold publication`, "s"));
+  // Each quoted message is labelled with who sent it and when.
+  const sent = " · [^\\]]+";
+  expect(refreshed).toMatch(new RegExp(`\\[delegated by ${t.senderId}${sent}\\]\\n> Open a PR.*\\[user${sent}\\]\\n> publish it.*\\[delegated by ${t.senderId}${sent}\\]\\n> hold publication`, "s"));
 
   t.backend["appendEvent"](id, { kind: "user-answer", uuid: "answer", choices: [{ question: "Ship?", answer: "wait for review" }] });
   t.backend["appendEvent"](id, { kind: "user", directEdit: true, text: "skip deployment" });

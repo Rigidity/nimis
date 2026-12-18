@@ -334,9 +334,10 @@ type ContentBlock = Exclude<MessageContent, string>[number];
 
 /** A message as Claude Code is sent it: its text alone, or its images as image blocks, then its text. */
 export function claudeContent(input: AgentInput): MessageContent {
-  if (!input.images.length && !input.preferences && !input.origin) return input.text;
+  if (!input.images.length && !input.preferences && !input.origin && !input.sent) return input.text;
   const blocks: ContentBlock[] = input.images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mediaType as ImageMediaType, data: image.data } }));
   if (input.origin) blocks.push({ type: "text", text: input.origin });
+  if (input.sent) blocks.push({ type: "text", text: input.sent });
   if (input.preferences) blocks.push({ type: "text", text: input.preferences });
   if (input.text) blocks.push({ type: "text", text: input.text });
   return blocks;

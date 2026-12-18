@@ -22,6 +22,8 @@ import type { ProviderId } from "@shared/providers";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
 
 export type ToolItem = {
+  /** When the call was made (see stampTimes). */
+  at?: number;
   commandState?: "running" | "stopped" | "ended";
   key: string;
   id: string;
@@ -37,10 +39,13 @@ export type ToolItem = {
   answeredBy?: string;
 };
 
-/** A rendered row. Tool results are folded into the call they answer, and adjacent calls are grouped. */
-export type Item =
-  /** `attachments` are what the user attached to it. */
-  | ({ kind: "user"; key: string; text: string; restored?: true; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
+/**
+ * A rendered row. Tool results are folded into the call they answer, and adjacent calls are grouped.
+ * `at` is when the event it starts from happened, which buildTimeline sets on every row.
+ */
+export type Item = { at?: number } & (
+  /** `attachments` are what the user attached to it. `queuedAt`: it waited in the queue from then. */
+  | ({ kind: "user"; key: string; text: string; queuedAt?: number; restored?: true; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
   | { kind: "assistant-text"; key: string; text: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
@@ -84,7 +89,7 @@ export type Item =
       turns: number;
       usage: PlanUsage | null;
       shares: Record<string, number>;
-    };
+    });
 
 /**
  * What a turn's summary says it spent. On a plan: the turn's estimated share of the limit closest
@@ -256,7 +261,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     switch (event.kind) {
       case "user": {
         const origin = { ...(event.fromUser && { fromUser: true as const }), ...(event.directEdit && { directEdit: true as const }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }) };
-        items.push({ kind: "user", key, text: event.text, ...origin, ...(restored.has(seq) && { restored: true as const }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
+        items.push({ kind: "user", key, text: event.text, ...origin, ...(event.queuedAt !== undefined && { queuedAt: event.queuedAt }), ...(restored.has(seq) && { restored: true as const }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
         if (event.uuid) awaiting.push({ uuid: event.uuid, input: { text: event.text, ...origin } });
         between = null;
         break;
@@ -503,6 +508,9 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
       }
     }
   }
+  const times = new Map(events.map(({ seq, at }) => [seq, at]));
+  stampTimes(items, times);
+  for (const agent of agents.values()) stampTimes(agent.items, times);
   // A snapshot can precede the corresponding tool start during turn handoff.
   for (const command of commands) {
     const tool = command.toolId && tools.get(command.toolId);
@@ -524,6 +532,15 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     if (agent.ended === "completed" && lastText?.kind === "assistant-text") agent.report = lastText.text;
   }
   return { items, agents, toolOwner, byTask, commands };
+}
+
+/** Sets each row's (and tool call's) `at` from the event its key starts with: "12", "12.3", "12.t0". */
+function stampTimes(items: Item[], times: ReadonlyMap<number, number>): void {
+  const at = (key: string) => times.get(Number.parseInt(key, 10));
+  for (const item of items) {
+    item.at ??= at(item.key);
+    if (item.kind === "tools") for (const tool of item.tools) tool.at ??= at(tool.key);
+  }
 }
 
 /**

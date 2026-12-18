@@ -1,3 +1,4 @@
+import { Timestamp } from "./Timestamp";
 import type { WatchDisplay } from "@shared/watchUpdate";
 import { githubLink, parseGitHubRef } from "@shared/links";
 import { Bell, ChevronRight } from "lucide-react";
@@ -60,13 +61,13 @@ function UpdateRow({ update }: { update: UpdateRowData }) {
   );
 }
 
-export function ThreadNews({ seq, updates, text }: {
-  seq: string; updates: (ThreadUpdate | WatchDisplay)[]; text: string;
+export function ThreadNews({ seq, at, updates, text }: {
+  seq: string; at?: number; updates: (ThreadUpdate | WatchDisplay)[]; text: string;
 }) {
   const workers = updates.filter((update): update is ThreadUpdate => !("github" in update));
   if (workers.length !== updates.length) {
     return (
-      <NoticeCard seq={seq} text={text} heading={`${updates.length} ${updates.length === 1 ? "update" : "updates"}`}
+      <NoticeCard seq={seq} at={at} text={text} heading={`${updates.length} ${updates.length === 1 ? "update" : "updates"}`}
         warning={updates.some(update => update.warning || ("request" in update && !!update.request))}>
         <ul>{updates.map((update, i) => "github" in update
           ? <li key={i} className="py-0.5"><TextWithLinks text={update.github} /></li>
@@ -77,7 +78,7 @@ export function ThreadNews({ seq, updates, text }: {
   const { urgent, visible, rest } = groupThreadUpdates(workers);
   const subject = workers.every(u => u.goal) ? "goal " : workers.some(u => u.goal) ? "" : "thread ";
   return (
-    <NoticeCard seq={seq} text={text} warning={!!urgent.length}
+    <NoticeCard seq={seq} at={at} text={text} warning={!!urgent.length}
       heading={`${updates.length} ${subject}${updates.length === 1 ? "update" : "updates"}`}
       more={rest.length} overflow={rest.length > 0 && <ul>{rest.map((update, i) => <UpdateRow key={i} update={update} />)}</ul>}>
       <ul>{visible.map((update, i) => <UpdateRow key={i} update={update} />)}</ul>
@@ -90,8 +91,10 @@ export function ThreadNews({ seq, updates, text }: {
  * from Nimis, messages from schedules and other threads, handoffs and turns the session took itself.
  * `text` is the message as the agent got it, under Details; cards with none have no Details.
  */
-export function NoticeCard({ seq, text, heading, warning, more, overflow, children }: {
+export function NoticeCard({ seq, at, text, heading, warning, more, overflow, children }: {
   seq: string;
+  /** When it happened, shown in its header. */
+  at?: number;
   text?: string;
   heading: string;
   warning?: boolean;
@@ -107,11 +110,12 @@ export function NoticeCard({ seq, text, heading, warning, more, overflow, childr
         {details ? (
           <CollapsibleTrigger className="group flex min-h-9 w-full items-center gap-2 rounded-sm font-medium text-foreground/75 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
             {title}
-            <span className="ml-auto group-data-[state=open]:hidden">{more ? `+${more} more` : "Details"}</span>
-            <span className="ml-auto group-data-[state=closed]:hidden">Hide details</span>
+            <Timestamp at={at} className="ml-auto" />
+            <span className={cn("group-data-[state=open]:hidden", at === undefined && "ml-auto")}>{more ? `+${more} more` : "Details"}</span>
+            <span className={cn("group-data-[state=closed]:hidden", at === undefined && "ml-auto")}>Hide details</span>
             <ChevronRight className="size-4 group-data-[state=open]:rotate-90" />
           </CollapsibleTrigger>
-        ) : <div className="flex min-h-9 items-center gap-2 font-medium text-foreground/75">{title}</div>}
+        ) : <div className="flex min-h-9 items-center gap-2 font-medium text-foreground/75">{title}<Timestamp at={at} className="ml-auto" /></div>}
         {children}
         {details && (
           <CollapsibleContent>

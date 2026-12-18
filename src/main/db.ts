@@ -2698,12 +2698,12 @@ export class Store {
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
-    const row = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
+  userMessage(threadId: string, uuid: string): { seq: number; at: number; queuedAt?: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
+    const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
+    return { seq: row.seq as number, at: row.at as number, ...(event.queuedAt !== undefined && { queuedAt: event.queuedAt }), text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
