@@ -66,6 +66,7 @@ function setup(
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
     gitDirs?: (cwd: string) => Promise<string[]>;
     instructions?: RunnerHooks["sessionInstructions"];
+    elicit?: RunnerHooks["elicit"];
   } = {},
 ) {
   const server = new FakeCodexServer();
@@ -75,6 +76,7 @@ function setup(
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "Use nimis's tools.", tools }), call: async () => ({ content: [] }) };
   const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; agentId?: string; userOnly?: boolean }[] = [];
   const hooks: RunnerHooks = {
+    elicit: options.elicit,
     onEvent: (e) => events.push(e),
     onExit: (e) => exits.push(e),
     requestApproval: (name, input, toolUseId, _reason, signal, _agentId, _safetyCheck, userOnly) => {
@@ -90,6 +92,80 @@ function setup(
   const records = () => events.flatMap((e) => (e.type === "record" ? [e.event] : []));
   return { server, runner, events, records, exits, approvals, tools };
 }
+
+describe("provider MCP elicitation", () => {
+  const method = "mcpServer/elicitation/request";
+  const request = {
+    threadId: "codex-thread", turnId: "live", serverName: "example", environmentId: "local",
+    mode: "form", message: "Server-only question", _meta: { ignored: "hidden-meta" },
+    requestedSchema: { type: "object", properties: { location: { type: "string" }, count: { type: "integer" } }, required: ["location"] },
+  };
+  const yes = { action: "accept" as const, values: { location: "desktop-only", count: "2" } };
+  const cancel = { action: "cancel", content: null, _meta: null };
+
+  it.each([null, "parent"])("only sends explicit live replies to the requesting server for parent %s", async parentId => {
+    const elicit = vi.fn<NonNullable<RunnerHooks["elicit"]>>(async () => yes);
+    const { server, runner, events, approvals } = setup({ thread: { parentId, permissionMode: "bypassPermissions" }, elicit });
+    runner.send({ text: "go", images: [] }, "m");
+    await tick();
+    server.notify("turn/started", { threadId: request.threadId, turn: { id: request.turnId } });
+    expect(elicit).not.toHaveBeenCalled();
+    for (const change of [{ threadId: "other" }, { turnId: "old" }, { turnId: null }]) {
+      expect((await server.request(method, { ...request, ...change }).answer).result).toEqual(cancel);
+    }
+    expect(elicit).not.toHaveBeenCalled();
+    expect((await server.request(method, request).answer).result).toEqual({
+      action: "accept", content: { location: "desktop-only", count: 2 }, _meta: null,
+    });
+    expect(elicit.mock.calls[0][0]).toMatchObject({ server: "example", environment: "local", message: request.message });
+    expect(JSON.stringify(elicit.mock.calls)).not.toContain("hidden-meta");
+    elicit.mockResolvedValueOnce({ action: "accept", values: {} });
+    const confirmation = { ...request, requestedSchema: { type: "object", properties: {} } };
+    expect((await server.request(method, confirmation).answer).result).toEqual({ action: "accept", content: {}, _meta: null });
+    for (const action of ["decline", "cancel"] as const) {
+      elicit.mockResolvedValueOnce({ action });
+      expect((await server.request(method, request).answer).result).toEqual({ ...cancel, action });
+    }
+    expect((await server.request(method, { ...request, mode: "url", url: "https://example.invalid/hidden-meta" }).answer).result).toEqual(cancel);
+    expect(elicit.mock.calls.at(-1)?.[0].unsupported).toContain("External");
+    expect((await server.request(method, { ...request, message: "Enter a backup code" }).answer).result).toEqual(cancel);
+    expect(elicit.mock.calls.at(-1)?.[0].fields).toEqual([]);
+    elicit.mockResolvedValueOnce({ action: "accept", values: { location: "x".repeat(32) } });
+    expect((await server.request(method, request).answer).result).toEqual(cancel);
+    expect(JSON.stringify(elicit.mock.calls)).not.toContain("hidden-meta");
+    expect(approvals).toEqual([]);
+    expect(JSON.stringify(events)).not.toMatch(/desktop-only|Server-only|hidden-meta/);
+    await runner.stop();
+  });
+
+  it.each(["resolved", "interrupt", "completed", "timeout", "next"])("cancels and drops late answers on %s", async reason => {
+    let reply!: (value: typeof yes) => void;
+    const elicit = vi.fn<NonNullable<RunnerHooks["elicit"]>>(() => new Promise(resolve => { reply = resolve; }));
+    const { runner, server, events } = setup({ elicit });
+    runner.send({ text: "go", images: [] }, "m");
+    await tick();
+    const threadId = request.threadId;
+    server.notify("turn/started", { threadId, turn: { id: request.turnId } });
+    try {
+      if (reason === "timeout") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const q = server.request(method, request);
+      await Promise.resolve();
+      if (reason === "resolved") server.notify("serverRequest/resolved", { threadId, requestId: q.id });
+      if (reason === "completed") server.notify("turn/completed", { threadId, turn: { id: request.turnId, status: "completed" } });
+      if (reason === "next") server.notify("turn/started", { threadId, turn: { id: "another" } });
+      if (reason === "interrupt") await runner.interrupt();
+      if (reason === "timeout") await vi.advanceTimersByTimeAsync(300_001);
+      expect((await q.answer).result).toEqual(cancel);
+      expect(elicit.mock.calls[0][1].aborted).toBe(true);
+      reply(yes);
+      await Promise.resolve();
+      expect(JSON.stringify(events)).not.toContain("desktop-only");
+    } finally {
+      vi.useRealTimers();
+      await runner.stop();
+    }
+  });
+});
 
 describe("Codex forks", () => {
   const forkedFrom = { threadId: "source", seq: 4, sessionId: "parent", messageUuid: "msg", codexTurnId: "selected", cwds: ["/old"], commit: "abcdef1234" };
@@ -1067,7 +1143,8 @@ describe("CodexRunner", () => {
   });
 
   it("interrupts a turn stopped while it was starting, once Codex says which it is", async () => {
-    const { server, runner } = setup();
+    const elicit = vi.fn<NonNullable<RunnerHooks["elicit"]>>(async () => ({ action: "decline" }));
+    const { server, runner } = setup({ elicit });
     let respond!: () => void;
     server.handle("turn/start", () => new Promise((resolve) => (respond = () => resolve({ turn: { id: "turn-z" } }))));
     runner.send({ text: "hi", images: [] }, "m1");
@@ -1078,6 +1155,12 @@ describe("CodexRunner", () => {
     respond();
     await tick();
     expect(server.last("turn/interrupt")).toEqual({ threadId: "codex-thread", turnId: "turn-z" });
+    const stopped = server.request("mcpServer/elicitation/request", {
+      threadId: "codex-thread", turnId: "turn-z", serverName: "example", mode: "form", message: "Continue?",
+      requestedSchema: { type: "object", properties: {} },
+    });
+    expect((await stopped.answer).result).toEqual({ action: "cancel", content: null, _meta: null });
+    expect(elicit).not.toHaveBeenCalled();
     await runner.stop();
   });
 

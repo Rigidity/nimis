@@ -3,6 +3,7 @@
 // parent port, and to the window over a MessagePort of its own, which the main process hands over
 // but which carries the window's calls and events straight here, past the main process's thread.
 
+import { DesktopForms } from "./desktopForms";
 import type { BackendEvent, InlineUpload } from "@shared/types";
 import { Rpc, type RpcChannel } from "@shared/rpc";
 import type { BrowserHost } from "./browser";
@@ -29,11 +30,13 @@ const started = () => {
   return service;
 };
 
+const forms = new DesktopForms();
 const wakeClient = new WakeClient();
 const main = new Rpc(toMain, {
   start(config: BackendConfig) {
     if (service) return;
     service = startBackend(config, {
+      elicit: forms.ask,
       wake: (request, accepted) => wakeClient.ring(main, request, accepted),
       approveCalendar: (home, primary, endpoint, account, service) => main.call<boolean>("approveCalendar", home, primary, endpoint, account, service),
       pickDirectory: () => main.call<string | null>("pickDirectory"),
@@ -66,10 +69,14 @@ const main = new Rpc(toMain, {
 /** Answers a window's calls over its port, and sends it every event until it goes. */
 function connectWindow(port: Electron.MessagePortMain): void {
   let receive: (message: unknown) => void = () => {};
-  const window = new Rpc({ send: (m) => port.postMessage(m), listen: (r) => (receive = r) }, started().handlers);
+  const desktop = forms.attach((id, prompt) => window.emit("serverForm", id, prompt));
+  const window = new Rpc({ send: (m) => port.postMessage(m), listen: (r) => (receive = r) }, {
+    ...started().handlers, answerServerForm: desktop.answer,
+  });
   port.on("message", (e) => receive(e.data));
   const stop = started().addWindow((event: BackendEvent) => window.emit("event", event));
   port.on("close", () => {
+    desktop.close();
     stop();
     window.close("The window has gone.");
   });

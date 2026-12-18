@@ -1,6 +1,8 @@
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
 
+import { answers, parseForm } from "@shared/elicitation";
+import { isOrdinary } from "@shared/privacy";
 import { BackgroundTerminals } from "./terminals";
 import { createHash } from "node:crypto";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -138,6 +140,8 @@ export class CodexRunner implements AgentRunner {
   private exitedPromise: Promise<void>;
   private resolveExited!: () => void;
   private approvals = new Map<string, AbortController>();
+  private forms = new Set<AbortController>();
+  private interruptedFormTurn: string | null = null;
   private turnBoundCalls = new Set<AbortController>();
   /** Stop was pressed while a turn was starting: it's interrupted once Codex says which turn it is. */
   private interruptPending = false;
@@ -390,6 +394,7 @@ export class CodexRunner implements AgentRunner {
     this.turnId = turnId;
     if (!this.interruptPending || !this.threadId || !this.conn) return;
     this.interruptPending = false;
+    this.interruptedFormTurn = turnId;
     void this.conn.request("turn/interrupt", { threadId: this.threadId, turnId }).catch(() => {});
   }
 
@@ -401,6 +406,8 @@ export class CodexRunner implements AgentRunner {
 
   async interrupt(): Promise<void> {
     this.interrupts++;
+    this.interruptedFormTurn = this.turnId;
+    for (const form of this.forms) form.abort();
     if (this.held) {
       // The turn is over, waiting on steers Codex hasn't answered: it ends now, closing them.
       for (const uuid of this.steering.keys()) this.events.steered(uuid);
@@ -660,9 +667,43 @@ export class CodexRunner implements AgentRunner {
       case "item/tool/call":
         return this.callTool(requestId, p);
       case "mcpServer/elicitation/request":
-        return Promise.resolve({ action: "decline", content: null, _meta: null });
+        return this.elicit(requestId, p);
       default:
         return Promise.reject(new CodexRpcError(`Nimis doesn't handle ${method}.`, -32601));
+    }
+  }
+
+  private async elicit(requestId: string, p: Json): Promise<Json> {
+    const cancel = { action: "cancel", content: null, _meta: null };
+    const form = parseForm(p);
+    if (!form) return { ...cancel, action: "decline" };
+    const current = () => this.liveTurn && this.threadId === p.threadId && this.turnId === p.turnId &&
+      this.interruptedFormTurn !== p.turnId && isOrdinary(this.thread);
+    if (!this.hooks.elicit || !current() || this.approvals.has(requestId)) return cancel;
+    const controller = new AbortController();
+    this.approvals.set(requestId, controller);
+    this.turnBoundCalls.add(controller);
+    this.forms.add(controller);
+    const deadline = Date.now() + 300_000;
+    const timer = setTimeout(() => controller.abort(), 300_000);
+    const { signal } = controller;
+    try {
+      const reply = await Promise.race([
+        new Promise<undefined>(resolve => signal.addEventListener("abort", () => resolve(undefined), { once: true })),
+        this.hooks.elicit(form, signal),
+      ]);
+      if (!current() || signal.aborted || !reply || Date.now() >= deadline || this.approvals.get(requestId) !== controller) return cancel;
+      if (reply.action === "decline") return { ...cancel, action: "decline" };
+      const content = reply.action === "accept" && answers(form, reply.values);
+      return content ? { action: "accept", content, _meta: null } : cancel;
+    } catch {
+      return cancel;
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      this.forms.delete(controller);
+      this.turnBoundCalls.delete(controller);
+      if (this.approvals.get(requestId) === controller) this.approvals.delete(requestId);
     }
   }
 
