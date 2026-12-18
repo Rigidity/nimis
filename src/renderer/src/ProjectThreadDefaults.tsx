@@ -1,8 +1,8 @@
 import { Card } from "@/components/ui/card";
 import { modelOptions, modelLabel, providerOfModel } from "@shared/providers";
 import { EFFORT_LEVELS, effortLabel, permissionModeLabel, permissionModes, type ProjectDefaults, type Settings, WORKSPACES } from "@shared/types";
-import { useCodexModels } from "./codexModels";
-import { SettingRow } from "./FormParts";
+import { modelPickerOpen, useCodexModels } from "./codexModels";
+import { SettingRow, SettingWarning } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
 
 /** Radix Select items can't have an empty value. */
@@ -18,11 +18,14 @@ export function ProjectThreadDefaults({ value, settings, onChange }: { value: Pr
     onChange(next);
   };
   const withGlobal = (current: string, options: { value: string; label: string }[]) => [{ value: GLOBAL, label: `Use global default (${current})` }, ...options];
-  const model = value.model ?? settings.defaultModel;
+  // A model whose provider is off falls back to the global one (see newThreadDefaults).
+  const off = !!value.model && !settings.providers.includes(providerOfModel(value.model));
+  const model = value.model && !off ? value.model : settings.defaultModel;
   return (
     <Card className="gap-0 py-0">
-      <SettingRow id="project-model" title="Model" description="New threads in this project. Overrides Settings › New threads.">
-        <OptionSelect id="project-model" label="Model" value={value.model ?? GLOBAL} onChange={v => set("model", v)}
+      <SettingRow id="project-model" title="Model"
+        description={off ? <SettingWarning>Its provider is turned off, so new threads use the global default.</SettingWarning> : "New threads in this project. Overrides Settings › New threads."}>
+        <OptionSelect id="project-model" label="Model" onOpenChange={settings.providers.includes("codex") ? modelPickerOpen : undefined} value={value.model ?? GLOBAL} onChange={v => set("model", v)}
           options={withGlobal(modelLabel(settings.defaultModel, codexModels), modelOptions(value.model ?? null, settings.providers, codexModels))} />
       </SettingRow>
       <SettingRow id="project-permissions" title="Permissions">

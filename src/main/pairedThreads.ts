@@ -2,6 +2,7 @@ import { completedAssistant } from "@shared/attention";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { checkCommand, generalTasks, isBusy, NO_PROJECT, providerOfModel } from "@shared/types";
+import { newThreadDefaults } from "@shared/projectDefaults";
 import type { DesktopDirectory, DesktopRequest, DesktopResponse } from "@shared/desktop";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -42,10 +43,15 @@ export class PairedThreads {
 
   private defaults(projects = this.b.listProjects()) {
     const s = this.b.getSettings();
+    const own = projects.filter(p => p.defaults).sort((a, b) => a.id.localeCompare(b.id)).map(p => {
+      const d = newThreadDefaults(s, p);
+      return [p.id, { model: d.defaultModel, mode: d.defaultPermissionMode, effort: d.defaultEffort, workspace: d.workspace }] as const;
+    });
     return {
       model: s.defaultModel,
       mode: s.defaultPermissionMode,
       effort: s.defaultEffort,
+      ...(own.length > 0 && { projects: Object.fromEntries(own) }),
       revision: revision(
         s.defaultModel,
         s.defaultPermissionMode,
@@ -53,7 +59,8 @@ export class PairedThreads {
         s.worktreesDir,
         s.providers,
         s.branchPrefix,
-        projects.map(p => [p.id, p.path, p.setupScript, JSON.stringify(p.defaults ?? {})] as const).sort(([a], [b]) => a.localeCompare(b)),
+        own,
+        projects.map(p => [p.id, p.path, p.setupScript] as const).sort(([a], [b]) => a.localeCompare(b)),
       ),
     };
   }

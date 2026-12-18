@@ -494,6 +494,18 @@ describe("steering threads", () => {
     expect(await started(user.id)).toMatchObject({ workspace: "local", model: "claude-sonnet-5-5", effort: "high", permissionMode: "plan" });
     const mine = await t.backend.createThread({ projectId: t.project.id, prompt: "mine", workspace: "local", model: "claude-opus-5-5", effort: "max", permissionMode: "auto" });
     expect(await started(mine.id)).toMatchObject({ model: "claude-opus-5-5", effort: "max", permissionMode: "auto" });
+    // An explicit or role workspace wins over the project's "local". The worktree needn't finish setting up.
+    sh(t.repo, "remote", "remove", "origin");
+    expect(t.thread((await t.json("create_thread", { watch: [], prompt: "isolated", workspace: "worktree" })).id)!.workspace).toBe("worktree");
+    const isolated = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Isolated", text: "Fix it.", workspace: "worktree", permissionMode: null, model: null, effort: null });
+    expect(t.thread((await t.json("create_thread", { watch: [], prompt: "role worktree", roleId: isolated.id })).id)!.workspace).toBe("worktree");
+    expect((await t.backend.createThread({ projectId: t.project.id, prompt: "mine", workspace: "worktree" })).workspace).toBe("worktree");
+    // A project model whose provider is turned off falls back to the global model.
+    t.backend.updateProject(t.project.id, { defaults: { model: "gpt-6.3-astra", workspace: "local" } });
+    await t.backend.updateSettings({ providers: ["claude"] });
+    const off = await t.backend.createThread({ projectId: t.project.id, prompt: "provider off" });
+    expect(await started(off.id)).toMatchObject({ model: "claude-opus-5-5" });
+    expect(t.thread(off.id)!.provider).toBe("claude");
     // Clearing them restores the global defaults.
     t.backend.updateProject(t.project.id, { defaults: {} });
     expect(t.backend.listProjects().find(p => p.id === t.project.id)!.defaults).toBeUndefined();
