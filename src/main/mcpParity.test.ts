@@ -2080,11 +2080,17 @@ for (const path of ["direct", "server"] as const) {
 it("settles a saved browser change even if the previous page cannot close", async () => {
   const t = await fixture();
   const { backend, ordinary, assistant, home } = t;
-  vi.spyOn(backend, "closeBrowser").mockRejectedValueOnce(new Error("fixture"));
-  const pending = t.session(ordinary).call("propose_assistant_settings", profile(assistant, "browserProfile", "alternate"));
+  const controller = new AbortController();
+  const close = Promise.withResolvers<void>();
+  vi.spyOn(backend, "closeBrowser").mockReturnValueOnce(close.promise);
+  const pending = t.session(ordinary).call("propose_assistant_settings", profile(assistant, "browserProfile", "alternate"), { signal: controller.signal });
   const [card] = backend.pendingApprovals();
   backend.reviewAssistantSettings(card.id);
-  await expect(backend.approveAssistantSettings(card.id, "alternate")).rejects.toThrow(/profile saved.*could not be closed/);
+  const saving = backend.approveAssistantSettings(card.id, "alternate");
+  expect(backend.pendingApprovals()).toEqual([]);
+  controller.abort();
+  close.reject(new Error("fixture"));
+  await expect(saving).rejects.toThrow(/profile saved.*could not be closed/);
   expect((await pending).isError).toBeFalsy();
   expect(backend.getAssistantBrowserProfile(home, assistant)).toEqual({ profile: "alternate", revision: 1 });
   expect(() => backend.cancelAssistantSettings(card.id)).toThrow(/pending/);

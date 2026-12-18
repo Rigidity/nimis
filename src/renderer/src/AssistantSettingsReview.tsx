@@ -159,7 +159,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
         {field === "browserProfile" ? <>
           <p className="font-medium">After approval · {browserLabel(value)}</p>
           <p>Changing this setting immediately revokes access to the previous profile and closes its page.
-            Unsaved work may be lost. Each profile keeps its own saved logins.</p>
+            Unsaved work may be lost. Each profile keeps its own saved logins. Refreshing browser tools on a later message can stop development servers in this session.</p>
           {value === "off" ? <p>The embedded browser will be off for this assistant.</p> :
             <p>This assistant can use signed-in accounts in the selected profile, including during future scheduled work.
               Access starts on the next message after the current turn, approvals and background tasks finish.</p>}

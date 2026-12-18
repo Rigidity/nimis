@@ -640,11 +640,9 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 }
 
 
-class BrowserProfileSavedError extends Error {}
-
 interface AssistantProposal {
   review: () => AssistantSettingsPreview;
-  apply: (text: string, creationName?: string) => void | Promise<void>;
+  apply: (text: string, creationName?: string) => void | Promise<void> | { cleanup: Promise<void> };
   applying?: boolean;
   profile?: boolean;
   reviewed: boolean;
@@ -2607,7 +2605,7 @@ export class Backend {
       if (value === preview[field]) throw new Error("Choose a different value.");
       switch (field) {
         case "browserProfile":
-          return this.setAssistantBrowserProfile(home, primaryId, state.browserRevision!, value as AssistantBrowserProfile).then(() => {});
+          return this.commitBrowserProfile(home, primaryId, state.browserRevision!, value as AssistantBrowserProfile);
         case "name": return this.renameThread(primaryId, value);
         case "effort": return this.setEffort(primaryId, value as EffortLevel);
         case "permissionMode": return this.setPermissionMode(primaryId, value as PermissionMode);
@@ -2680,15 +2678,13 @@ export class Backend {
     const proposal = this.approvals.get(id)?.assistantProposal;
     if (!proposal?.reviewed || proposal.applying) throw new Error("No reviewed proposal pending.");
     const saving = proposal.apply(text, creationName);
-    if (saving) {
+    if (saving && !("cleanup" in saving)) {
       proposal.applying = true;
-      return saving.then(() => this.settleApproval(id, true, undefined, true), error => {
-        // A cleanup failure must not leave a committed change open for cancellation.
-        if (error instanceof BrowserProfileSavedError) this.settleApproval(id, true, undefined, true);
-        throw error;
-      }).finally(() => { proposal.applying = false; });
+      return saving.then(() => this.settleApproval(id, true, undefined, true)).finally(() => { proposal.applying = false; });
     }
+    // Cleanup can still warn the local user, but the setting is already committed.
     this.settleApproval(id, true, undefined, true);
+    return saving?.cleanup;
   }
 
   private checkRoleProposal(self: string, draft: TemplateInput, replaceId?: string, original?: TemplateInput) {
@@ -7499,19 +7495,28 @@ export class Backend {
   }
 
   async setAssistantBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: AssistantBrowserProfile) {
+    const { next, cleanup } = this.commitBrowserProfile(assistantId, primaryId, revision, profile);
+    await cleanup;
+    return next;
+  }
+
+  private commitBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: AssistantBrowserProfile) {
     const next = saveAssistantBrowser(this.store, assistantId, primaryId, revision, profile);
-    if (next.revision === revision) return next;
+    if (next.revision === revision) return { next, cleanup: Promise.resolve() };
     // Cached calls lose access synchronously. Refresh the provider catalog on the
     // next safe turn without interrupting a running conversation.
     const runner = this.runners.get(primaryId);
     if (runner) this.deferredCatalogs.add(runner);
     this.emitThread(primaryId);
+    return { next, cleanup: this.closePreviousProfile(primaryId) };
+  }
+
+  private async closePreviousProfile(primaryId: string) {
     try {
       await this.closeBrowser(primaryId);
     } catch {
-      throw new BrowserProfileSavedError("Browser profile saved. The previous page could not be closed. Check the embedded browser.");
+      throw new Error("Browser profile saved. The previous page could not be closed. Check the embedded browser.");
     }
-    return next;
   }
 
   private browserAccess(threadId: string) {

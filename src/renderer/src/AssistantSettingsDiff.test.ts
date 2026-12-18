@@ -183,6 +183,7 @@ it("discloses browser access and revocation for the edited profile", () => {
   const off = profileMarkup(browser, "off");
   for (const selection of [off, html]) {
     expect(selection).toContain("pause when due");
+    expect(selection).toContain("development servers");
     expect(selection).toContain("Recreate them");
   }
   expect(off).toContain("Turn off browser");
