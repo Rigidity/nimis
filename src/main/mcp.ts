@@ -153,7 +153,7 @@ const TOOLS = {
       backend.proposeAssistantSettings(self, primaryId, change, call.signal),
   }),
   propose_worker_role: def({
-    description: "Propose a shared role for future workers. Only the user can edit and apply it. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
+    description: "Propose a shared role for future workers. Only the user can edit and apply or cancel it, in Nimis on the Mac or from a paired phone, which gets a notification. The call waits with no timeout until they decide or the turn ends. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
     shape: {
       role: z.strictObject({
         replaceRoleId: z.string().min(1).optional().describe("Replace a role from current_thread in the same scope. Omit to create."),

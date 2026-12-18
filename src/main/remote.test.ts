@@ -126,7 +126,6 @@ describe("RemoteAccess", () => {
     }
   });
 
-
   it("binds capture to the live cookie and ignores client-supplied pairing arguments", async () => {
     const env = await setup();
     await env.enable();
