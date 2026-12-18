@@ -1636,7 +1636,9 @@ it.each(["ordinary", "assistant"] as const)("snoozes across projects for %s and 
   await both(threadId, false);
   const project = await t.backend.addProject(makeClone(t.dir).clone);
   const other = await t.start(project.id);
-  await both(other, true);
+  expect(!!(await session.call("snooze_thread", { threadId: other, minutes: 1 })).isError).toBe(false);
+  expect(t.thread(other)?.snoozedUntil).toEqual(expect.any(Number));
+  expect(!!(await peer.call("unsnooze_thread", { threadId: other })).isError).toBe(false);
   expect(t.thread(other)?.snoozedUntil).toBeNull();
   t.backend.editChecklist(other, ["Docs"], []);
   const before = t.events.length;
@@ -1667,6 +1669,29 @@ for (const path of ["server", "direct"] as const)
       expect(t.thread(threadId)?.snoozedUntil).toBeNull();
       expect(t.backend.pendingApprovals()).toHaveLength(0);
     }
+    // After an explicit user stop, no snooze or wake until the next turn.
+    const interrupted = (t.backend as unknown as { interrupted: Set<string> }).interrupted;
+    interrupted.add(self);
+    expect(JSON.stringify((await call("snooze_thread", { threadId, minutes: 10 })).content)).toMatch(/unavailable/);
+    t.backend.snoozeThread(threadId, 5);
+    expect(JSON.stringify((await call("unsnooze_thread", { threadId })).content)).toMatch(/unavailable/);
+    expect(t.thread(threadId)?.snoozedUntil).not.toBeNull();
+    interrupted.delete(self);
+    t.backend.unsnoozeThread(threadId);
+    // A delegated worker snoozes and wakes a sibling the same way.
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "Help", workspace: "local", permissionMode: "default" }, self);
+    await waitFor(() => t.sessions.has(worker.id), "worker");
+    const delegated = t.session(worker.id);
+    const workerCall = async (name: "snooze_thread" | "unsnooze_thread", args: Record<string, unknown>) => {
+      const tool = delegated.server().tools.find(tool => tool.name === name)!;
+      return path === "direct" ? delegated.call(name, args) : tool.run(z.object(tool.shape).parse(args));
+    };
+    t.store.updateThread(worker.id, { permissionMode: "auto" });
+    expect((await workerCall("snooze_thread", { threadId, minutes: 10 })).isError).toBeFalsy();
+    expect(t.thread(threadId)?.snoozedUntil).toEqual(expect.any(Number));
+    expect((await workerCall("unsnooze_thread", { threadId })).isError).toBeFalsy();
+    expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
     t.store.updateThread(self, { permissionMode: "plan" });
     expect((await call("snooze_thread", { threadId, minutes: 10 })).isError).toBe(true);
     t.backend.snoozeThread(threadId, 5);

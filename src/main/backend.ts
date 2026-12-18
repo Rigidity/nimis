@@ -6494,9 +6494,8 @@ export class Backend {
       }
     }
     const changed = target.snoozedUntil !== until;
-    const note = !changed || target.snoozedUntil === null ? undefined
-      : until === null ? "Held updates and paid automatic work may resume."
-      : until < target.snoozedUntil ? "Held updates and paid automatic work may resume sooner." : undefined;
+    const note = changed && target.snoozedUntil !== null && (until === null || until < target.snoozedUntil)
+      ? `Held updates and paid automatic work may resume${until === null ? "" : " sooner"}.` : undefined;
     if (changed) {
       if (until === null) this.unsnoozeThread(threadId);
       else this.snoozeUntil(threadId, until);
