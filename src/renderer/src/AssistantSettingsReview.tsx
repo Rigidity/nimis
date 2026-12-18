@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { viaHttp } from "./httpBridge";
-import { showError } from "./errors";
+import { errorText, showError } from "./errors";
 
 export function AssistantSettingsReview({ id }: { id: string }) {
   const [local, setLocal] = useState(!viaHttp());
@@ -32,7 +32,12 @@ export function AssistantSettingsReview({ id }: { id: string }) {
     try {
       await window.nimis.approveAssistantSettings(id, text, creationName);
     } catch (err) {
-      showError(err);
+      if (preview?.action === "profile" && preview.field === "permissionMode") {
+        // The provider can apply a stricter mode before rejecting the request.
+        setPreview(undefined);
+        setDraft(undefined);
+        showError(new Error(errorText(err) + " Check the current permissions. Cancel this proposal and request a new one to try again."));
+      } else showError(err);
       setBusy(false);
     }
   };
