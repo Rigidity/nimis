@@ -525,7 +525,7 @@ describe("steering threads", () => {
     expect(report.split("\n")).toEqual([
       "Settled.",
       "Left as is:",
-      `- ${queued} queued message${queued === 1 ? "" : "s"} kept, paused. Resuming its queue sends them and unsettles it.`,
+      `- ${queued} queued message${queued === 1 ? "" : "s"} kept, paused. The user can resume its queue in Nimis, which sends them and unsettles it. Automatic cleanup of settled threads deletes them with the thread.`,
       "- PR acme/app#22 is still open.",
       "- Issue acme/app#21 is still open.",
     ]);

@@ -6632,7 +6632,7 @@ export class Backend {
     const settling = this.settleThread(id, fromThread, true);
     // Settling pauses what's left of its queue before its first await.
     const queued = this.store.listQueue(id).length;
-    if (queued) left.unshift(`${count(queued, "queued message")} kept, paused. Resuming its queue sends them and unsettles it.`);
+    if (queued) left.unshift(`${count(queued, "queued message")} kept, paused. The user can resume its queue in Nimis, which sends them and unsettles it. Automatic cleanup of settled threads deletes them with the thread.`);
     await settling;
     return { cleared, left };
   }

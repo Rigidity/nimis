@@ -1588,6 +1588,10 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("settle_thread", { threadId: peer, userRequested: true })).toBe("Settled.\nLeft as is:\n- PR acme/app#77 is still open.");
     expect(t.thread(peer)?.links.map(l => l.state)).toEqual(["open"]);
     await invoke("unsettle_thread", { threadId: peer });
+    // A turn the user interrupted no longer carries their request.
+    await backend.interruptThread(self);
+    await invoke("settle_thread", { threadId: peer, userRequested: true }, /user's own message/);
+    expect(t.thread(peer)?.settledAt).toBeNull();
     expect([...exercised].sort(), "Add backend parity cases for every new MCP tool").toEqual([...NIMIS_TOOL_NAMES].sort());
   });
 }
