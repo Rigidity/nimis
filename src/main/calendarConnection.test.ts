@@ -86,6 +86,9 @@ it("refuses redirects, wrong accounts and transport errors without returning dia
 it("connects through the API only after the user confirms it in Nimis", async () => {
   const t = await setup();
   await expect(t.api.connectAssistantCalendar(t.home, t.id, t.get().revision, crypto.randomUUID(), input)).rejects.toThrow();
+  for (const confirmed of [false, "true", 1, null]) {
+    await expect(t.api.connectAssistantCalendar(t.home, t.id, t.get().revision, crypto.randomUUID(), { ...input, confirmed } as unknown as typeof input)).rejects.toThrow();
+  }
   expect(t.http).not.toHaveBeenCalled();
   const { available } = await t.api.connectAssistantCalendar(t.home, t.id, t.get().revision, crypto.randomUUID(), { ...input, confirmed: true }) as { available: unknown[] };
   expect(available).toMatchObject([{ service: "calendar", accountId: input.accountId, serverId: input.server }]);

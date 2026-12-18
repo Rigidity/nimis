@@ -67,6 +67,8 @@ export function CalendarSettings({ view, disabled, editor }: {
   const [custom, setCustom] = useState(false);
   // A connection waiting for the user's confirmation; its token stays only in memory until then.
   const [review, setReview] = useState<CalendarConnection>();
+  // Cleared only once the user confirms, so cancelling the review keeps what they typed.
+  const form = useRef<HTMLFormElement>(null);
   return (
     <SettingRow stacked title="Managed MCP accounts"
       description="All ordinary local sessions and delegated workers can use every tool the connected server allows. The assistant home helps select an account. Provider permissions still apply.">
@@ -87,12 +89,11 @@ export function CalendarSettings({ view, disabled, editor }: {
             <p className="text-xs text-muted-foreground">{custom
               ? "The account ID is a local label. Use only when the server binds this token to one account. Nimis checks tool discovery and cannot verify the label."
               : "The calendar server must confirm the exact accountId and service calendar through account_info."}</p>
-            <form method="post" className="mt-3 space-y-2" autoComplete="off" onSubmit={event => {
+            <form ref={form} method="post" className="mt-3 space-y-2" autoComplete="off" onSubmit={event => {
               event.preventDefault();
-              const form = event.currentTarget;
-              const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value;
-              const input = { tokenScoped: custom, server: value("server").trim(), accountId: value("account").trim(), token: form.querySelector<HTMLInputElement>('input[type="password"]')!.value };
-              form.reset();
+              const fields = event.currentTarget;
+              const value = (name: string) => (fields.elements.namedItem(name) as HTMLInputElement).value;
+              const input = { tokenScoped: custom, server: value("server").trim(), accountId: value("account").trim(), token: fields.querySelector<HTMLInputElement>('input[type="password"]')!.value };
               setReview(input);
             }}>
               <label className="block">Server hostname (optional port, up to 100 characters)<Input name="server" maxLength={100} pattern="[a-zA-Z0-9.\-]+(:[0-9]{1,5})?" placeholder="calendar.example.org" required spellCheck={false} /></label>
@@ -121,7 +122,11 @@ export function CalendarSettings({ view, disabled, editor }: {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { if (review) void editor.current?.connect({ ...review, confirmed: true }); setReview(undefined); }}>Connect</AlertDialogAction>
+            <AlertDialogAction disabled={busy} onClick={() => {
+              if (review) void editor.current?.connect({ ...review, confirmed: true });
+              form.current?.reset();
+              setReview(undefined);
+            }}>Connect</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

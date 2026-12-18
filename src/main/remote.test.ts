@@ -214,15 +214,20 @@ describe("RemoteAccess", () => {
       env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
       await waitFor(() => stream.text().includes(marker), "ordinary update");
       expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
-      // A private assistant's integrations stay out of reach, by its home or its thread.
+      // A private assistant's integrations stay out of reach, by its home or its thread: refused before reaching Nimis.
+      const refused = async (name: string, args: unknown[], label?: string) => {
+        const res = await call(env, name, args, cookie);
+        expect(res.status, label).toBe(500);
+        expect(await res.json(), label).toEqual({ error: "Unavailable." });
+      };
       for (const [home, primary] of [["hidden-home", thread.id], ["hidden-home", "ordinary"], ["ordinary-home", "hidden-assistant"]]) {
-        expect((await call(env, "getAssistantIntegrationAccess", [home, primary], cookie)).ok).toBe(false);
-        expect((await call(env, "getAssistantBrowserProfile", [home, primary], cookie)).ok).toBe(false);
-        expect((await call(env, "setAssistantBrowserProfile", [home, primary, 0, "alternate"], cookie)).ok).toBe(false);
-        expect((await call(env, "connectAssistantCalendar", [home, primary, 0, crypto.randomUUID(), {}], cookie)).ok).toBe(false);
-        expect((await call(env, "disconnectAssistantCalendar", [home, primary, 0, "choice"], cookie)).ok).toBe(false);
+        await refused("getAssistantIntegrationAccess", [home, primary], `${home} ${primary}`);
+        await refused("getAssistantBrowserProfile", [home, primary], `${home} ${primary}`);
+        await refused("setAssistantBrowserProfile", [home, primary, 0, "alternate"], `${home} ${primary}`);
+        await refused("connectAssistantCalendar", [home, primary, 0, crypto.randomUUID(), {}], `${home} ${primary}`);
+        await refused("disconnectAssistantCalendar", [home, primary, 0, "choice"], `${home} ${primary}`);
       }
-      expect((await call(env, "cancelAssistantCalendarConnection", ["hidden-assistant", crypto.randomUUID()], cookie)).ok).toBe(false);
+      await refused("cancelAssistantCalendarConnection", ["hidden-assistant", crypto.randomUUID()]);
       for (const name of ["connectAssistantCalendar", "disconnectAssistantCalendar", "cancelAssistantCalendarConnection"] as const) expect(env.calls[name]).not.toHaveBeenCalled();
       expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
       expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();

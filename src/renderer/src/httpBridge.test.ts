@@ -165,8 +165,8 @@ it("opens capture once per fixed link, with no payload, on launch and in a reuse
   }
 });
 
-it("keeps calendar credentials and account changes off the paired HTTP transport", async () => {
-  const send = vi.fn();
+it("sends calendar connections, cancellations and disconnections to the paired Mac", async () => {
+  const send = vi.fn(async () => new Response("null", { status: 200, headers: { "content-type": "application/json" } }));
   vi.stubGlobal("window", {});
   vi.stubGlobal("EventSource", FakeStream);
   vi.stubGlobal("fetch", send);
@@ -174,11 +174,13 @@ it("keeps calendar credentials and account changes off the paired HTTP transport
     installHttpBridge();
     const api = window.nimis;
     const attempt = crypto.randomUUID();
-    const input = { server: "calendar.invalid", accountId: "work", token: "fixture-private" };
-    await expect(api.connectAssistantCalendar("home", "primary", 0, attempt, input)).rejects.toThrow("Use the desktop app.");
-    await expect(api.cancelAssistantCalendarConnection("primary", attempt)).rejects.toThrow("Use the desktop app.");
-    await expect(api.disconnectAssistantCalendar("home", "primary", 1, "choice")).rejects.toThrow("Use the desktop app.");
-    expect(send).not.toHaveBeenCalled();
+    const input = { server: "calendar.invalid", accountId: "work", token: "fixture-private", confirmed: true as const };
+    await api.connectAssistantCalendar("home", "primary", 0, attempt, input);
+    await api.cancelAssistantCalendarConnection("primary", attempt);
+    await api.disconnectAssistantCalendar("home", "primary", 1, "choice");
+    const calls = send.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url]) => url)).toEqual(["/api/call/connectAssistantCalendar", "/api/call/cancelAssistantCalendarConnection", "/api/call/disconnectAssistantCalendar"]);
+    expect(JSON.parse(String(calls[0][1].body))).toEqual(["home", "primary", 0, attempt, input]);
   } finally {
     vi.unstubAllGlobals();
   }

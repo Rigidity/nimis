@@ -32,9 +32,8 @@ export function AssistantBrowserProfileRow({ assistantId, primaryId }: { assista
   }, [assistantId, primaryId, reload]);
 
   function choose(profile: AssistantBrowserProfile) {
-    if (!settings || saving || settings.profile === profile) return;
     if (profile === "off") void save(profile);
-    else setPending(profile);
+    else if (settings?.profile !== profile) setPending(profile);
   }
 
   async function save(profile: AssistantBrowserProfile) {
@@ -65,7 +64,7 @@ export function AssistantBrowserProfileRow({ assistantId, primaryId }: { assista
           <AlertDialogHeader>
             <AlertDialogTitle>Switch to the {browserProfileOptions.find(o => o.value === pending)?.label.toLowerCase()}?</AlertDialogTitle>
             <AlertDialogDescription>
-              The assistant can use that profile’s saved logins from its next message. The current page closes. Other threads and workers are unaffected.
+              The assistant loses the current profile at once and can use this one’s saved logins on its next message after its turn, approvals and background tasks finish. The current page closes. Other threads and workers are unaffected.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
