@@ -89,13 +89,14 @@ export function previewStatus(kind: PreviewKind, result: TextPreview | Blob | Er
 
 const SCROLL = "max-h-[65dvh] min-w-0 overflow-auto rounded-md";
 
-const LONG_LINE = /[^\n]{1000}/;
+/** Whether any line is long enough to slow highlighting: one pass, where a regex would retry from every character. */
+const hasLongLine = (text: string) => text.split("\n").some((line) => line.length >= 1000);
 
 export function TextBody({ kind, name, text, renderMarkdown }: { kind: PreviewKind; name: string; text: string; renderMarkdown?: (text: string) => ReactNode }) {
   if (kind === "csv" || kind === "tsv") return <TableBody text={text} delimiter={kind === "csv" ? "," : "\t"} />;
   if (kind === "markdown" && renderMarkdown) return <div tabIndex={0} className={cn(SCROLL, "border p-3 text-sm")}>{renderMarkdown(text)}</div>;
   // Shiki highlights on the main thread, which a minified file's long lines would hold up for a second or more.
-  if (kind === "code" && !LONG_LINE.test(text)) return <CodeBlock tabIndex={0} code={text} language={codeLanguage(name)} unbounded className={SCROLL} />;
+  if (kind === "code" && !hasLongLine(text)) return <CodeBlock tabIndex={0} code={text} language={codeLanguage(name)} unbounded className={SCROLL} />;
   return <pre tabIndex={0} className={cn(SCROLL, "bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere")}>{text}</pre>;
 }
 

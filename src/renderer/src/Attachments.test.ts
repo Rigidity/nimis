@@ -52,8 +52,12 @@ it("downloads the whole file instead on a paired device", async () => {
   await vi.waitFor(() => expect(link.click).toHaveBeenCalled());
   expect(link.download).toBe("song.mp3");
   expect(nimis.openAttachment).not.toHaveBeenCalled();
-  // Text keeps its language from the saved path.
+  // Text carries its saved path, which the code language goes by (see FilePreview's path).
   expect(attachmentPreview(file("notes.txt"), "t", true)!.path).toBe("/data/t/notes.txt");
+  // A file too big to send from here previews its start but offers no download.
+  const big = attachmentPreview(file("huge.log", MAX_REMOTE_DOWNLOAD_BYTES + 1), "t", true)!;
+  expect(big.kind).toBe("text");
+  expect(big.open).toBeUndefined();
 });
 
 it("keeps unknown types and staged uploads as they were", () => {

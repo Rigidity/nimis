@@ -109,7 +109,8 @@ export function attachmentPreview(a: AttachmentInput, threadId: string, canOpen:
     // Sanitizing the saved name can strip the extension, so the saved path says what it is.
     const kind = previewKind(a.path);
     if (!kind) return;
-    const open = canOpen ? () => void openAttachment(threadId, a.path, a.name, a.size).catch(showError) : undefined;
+    // From afar, nothing over MAX_REMOTE_DOWNLOAD_BYTES downloads, so it isn't offered.
+    const open = canOpen && !(viaHttp() && a.size > MAX_REMOTE_DOWNLOAD_BYTES) ? () => void openAttachment(threadId, a.path, a.name, a.size).catch(showError) : undefined;
     const media = previewMediaType(a.path);
     if (!media) return { kind, open, path: a.path, renderMarkdown: renderPreviewMarkdown, read: () => window.nimis.previewAttachment(threadId, a.path) };
     // Players read the whole file as base64 in one reply (see MAX_REMOTE_DOWNLOAD_BYTES). A bigger one
