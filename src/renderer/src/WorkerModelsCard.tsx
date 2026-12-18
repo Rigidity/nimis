@@ -4,7 +4,7 @@ import { Label } from "@/components/ui/label";
 import { modelLabel, modelOptions, type ProviderId } from "@shared/providers";
 import { EFFORT_LEVELS, type EffortLevel, type ProviderUsage, usageStopFor } from "@shared/types";
 import { Button } from "@/components/ui/button";
-import { choiceModels, chooseWorkerModel, providerUnavailable, type TaskComplexity, withAllowedModel, withChoice, withEffortRange, WORKER_BUDGET_PERCENTS, type WorkerChoice, type WorkerModels } from "@shared/workerModels";
+import { choiceModels, chooseWorkerModel, providerUnavailable, type TaskComplexity, turnedOn, withAllowedModel, withChoice, withEffortRange, WORKER_BUDGET_PERCENTS, type WorkerChoice, type WorkerModels } from "@shared/workerModels";
 import { useCodexModels } from "./codexModels";
 import { EffortSelect, ModelSelect, SettingRow } from "./FormParts";
 import { OptionSelect, withCurrent } from "./OptionSelect";
@@ -72,7 +72,7 @@ export function WorkerModelsCard({
         }
         compact
       >
-        <Checkbox id="worker-models" checked={rules.enabled} onCheckedChange={(v) => set({ enabled: v === true })} />
+        <Checkbox id="worker-models" checked={rules.enabled} onCheckedChange={(v) => onChange(v === true ? turnedOn(rules, providers) : { ...rules, enabled: false })} />
       </SettingRow>
       {rules.enabled && (
         <>

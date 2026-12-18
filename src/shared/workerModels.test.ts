@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { PROVIDERS } from "./providers";
 import type { PlanUsage, ProviderUsage } from "./types";
-import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, windowCountsFor, withAllowedModel, withChoice, withEffortRange, type WorkerConditions, type WorkerModels } from "./workerModels";
+import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, turnedOn, windowCountsFor, withAllowedModel, withChoice, withEffortRange, type WorkerConditions, type WorkerModels } from "./workerModels";
 
 const now = 1_000_000;
 const rules: WorkerModels = {
@@ -160,12 +161,12 @@ describe("limits that apply to a model", () => {
   });
 
   it("counts a model's own limit only for that model", () => {
-    expect(["five_hour", "seven_day", "overage"].every((id) => windowCountsFor(id, "claude-opus-5-5"))).toBe(true);
+    expect(["five_hour", "seven_day"].every((id) => windowCountsFor(id, "claude-opus-5-5"))).toBe(true);
+    // Extra usage is spent once the plan is, and Codex's extra buckets don't name their models.
+    expect(["overage", "seven_day_overage_included", "seven_day:spark"].some((id) => windowCountsFor(id, "claude-opus-5-5") || windowCountsFor(id, "gpt-6.3-astra"))).toBe(false);
     expect(windowCountsFor("seven_day_opus", "claude-opus-5-5")).toBe(true);
     expect(windowCountsFor("seven_day_opus", "claude-sonnet-5-5")).toBe(false);
     expect(windowCountsFor("seven_day_sonnet", "claude-opus-5-5")).toBe(false);
-    expect(windowCountsFor("seven_day:spark", "gpt-6.3-codex-spark")).toBe(true);
-    expect(windowCountsFor("seven_day:spark", "gpt-6-luna")).toBe(false);
   });
 
   it("neither refuses nor downgrades a worker for another model's limit", () => {
@@ -179,6 +180,8 @@ describe("limits that apply to a model", () => {
       model: "claude-opus-5-5",
       why: expect.stringMatching(/5-hour limit is at 20%, under/),
     });
+    // Extra usage used up or refused doesn't stop work the plan still covers.
+    expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["overage", 1, "rejected"]) }))).toMatchObject({ ok: true, model: "claude-opus-5-5" });
     // Weekly Opus past the budget or used up sends Opus work to Sonnet.
     for (const opus of [0.8, 1]) {
       expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["seven_day_opus", opus]) }))).toMatchObject({
@@ -192,6 +195,14 @@ describe("limits that apply to a model", () => {
 });
 
 describe("editing the rules in Settings", () => {
+  it("turns on with choices of a provider that's on", () => {
+    expect(turnedOn(DEFAULT_WORKER_MODELS, ["claude"])).toEqual({ ...DEFAULT_WORKER_MODELS, enabled: true });
+    const codex = turnedOn(DEFAULT_WORKER_MODELS, ["codex"]);
+    expect(codex).toMatchObject({ enabled: true, simple: { model: PROVIDERS.codex.utilityModel }, complex: { model: PROVIDERS.codex.defaultModel } });
+    expect(checkWorkerModels(codex)).toEqual(codex);
+    expect(turnedOn({ ...rules, allowedModels: ["claude-sonnet-5-5", "claude-opus-5-5"] }, ["codex"]).allowedModels).toEqual(["claude-sonnet-5-5", "claude-opus-5-5", PROVIDERS.codex.utilityModel, PROVIDERS.codex.defaultModel]);
+  });
+
   it("keeps the choices within the allowed models and efforts", () => {
     // A new choice is allowed, and widens the efforts.
     const opus = withChoice(rules, "simple", { model: "claude-fable-5-2", effort: "max" });

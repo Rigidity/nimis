@@ -4,7 +4,7 @@
 // plan limits past which workers get the simple choice. The backend decides by chooseWorkerModel,
 // and Settings shows what it would choose now with the same function.
 
-import { modelLabel, PROVIDERS, providerOfModel, type ProviderId } from "./providers";
+import { enabledModel, modelLabel, PROVIDERS, providerOfModel, type ProviderId } from "./providers";
 import { EFFORT_LEVELS, effortLabel, type EffortLevel, formatPercent, providerLabel, type ProviderUsage, tightestWindow, usageAt, usageWindowLabel, usageWindowParts } from "./types";
 
 export type TaskComplexity = "simple" | "complex";
@@ -79,6 +79,19 @@ export function withEffortRange(rules: WorkerModels, end: "minEffort" | "maxEffo
   const maxEffort = end === "maxEffort" ? effort : byRank(effort, rules.maxEffort) > 0 ? effort : rules.maxEffort;
   const fit = (c: WorkerChoice) => ({ ...c, effort: clampEffort(c.effort, minEffort, maxEffort) });
   return { ...rules, minEffort, maxEffort, simple: fit(rules.simple), complex: fit(rules.complex) };
+}
+
+/** `rules` turned on, with any choice whose provider is off moved to a model of one that's on. */
+export function turnedOn(rules: WorkerModels, providers: readonly ProviderId[]): WorkerModels {
+  let next = { ...rules, enabled: true };
+  for (const [complexity, kind] of [
+    ["simple", "utilityModel"],
+    ["complex", "defaultModel"],
+  ] as const) {
+    const model = enabledModel(next[complexity].model, providers, kind);
+    if (model !== next[complexity].model) next = withChoice(next, complexity, { ...next[complexity], model });
+  }
+  return next;
 }
 
 /** The models the choices use, which stay allowed while any are listed. */
@@ -178,12 +191,14 @@ export type WorkerDecision =
   | { ok: false; why: string };
 
 /**
- * Whether a plan limit counts against `model`: the provider's general limits do, and a model's own
- * limit ("seven_day_opus", or a Codex bucket like "seven_day:spark") only for that model.
+ * Whether a plan limit counts against `model`: the provider's general limits do, and a Claude
+ * model's own weekly limit ("seven_day_opus") only for that model. Extra usage ("overage") is spent
+ * only once the plan is, so it doesn't; nor, as with the usage stop, do Codex's extra buckets
+ * ("seven_day:spark"), whose ids don't name the models they cover.
  */
 export function windowCountsFor(windowId: string, model: string): boolean {
   const { duration, limitId } = usageWindowParts(windowId);
-  if (limitId) return model.includes(limitId);
+  if (limitId || duration.includes("overage")) return false;
   const family = /^seven_day_(opus|sonnet|haiku)$/.exec(duration)?.[1];
   return !family || model.includes(family);
 }
