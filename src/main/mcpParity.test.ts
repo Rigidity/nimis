@@ -15,13 +15,13 @@ import { feedSdk } from "../test/sdkEvents";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
-async function fixture(now?: () => number, snoozeTimer = false, installedProviders = false) {
+async function fixture(now?: () => number, installedProviders = false) {
   const agents = new Map<string, FakeRunner>();
   const sessions = new Map<string, RunnerHooks>();
   const wake = vi.fn(async () => "started" as const);
   const fetch = vi.fn(async () => new Response("ok"));
   const t = await makeProject({
-    backend: { fetch, wake, now, snoozeTimer, scheduleTimer: false, findAgent: installedProviders ? id => "/fake/" + id : undefined },
+    backend: { fetch, wake, now, snoozeTimer: false, scheduleTimer: false, findAgent: installedProviders ? id => "/fake/" + id : undefined },
     runner(thread, hooks) {
       sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks);
@@ -142,15 +142,19 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
     expect(await call).toMatchObject({ allow: false });
   }
   const args = { threadId: await t.start(t.project.id), minutes: 5 };
-  await deferred(ask("snooze_thread", args));
-  const change = hooks.nimis.call("snooze_thread", args);
-  const cards = t.backend.pendingApprovals();
-  expect(cards).toHaveLength(1);
-  expect(cards[0].input).toMatchObject({ threadId: args.threadId, snoozedUntil: expect.any(String) });
-  t.backend.resolveApproval(cards[0].id, false);
-  expect((await change).isError).toBe(true);
-  expect(t.thread(args.threadId)?.snoozedUntil).toBeNull();
-  await deferred(ask("unsnooze_thread", args));
+  // A requested snooze or wake needs no Nimis card, so the provider's own prompt stays in place.
+  await prompted(ask("snooze_thread", args));
+  await prompted(ask("unsnooze_thread", args));
+  const change = await hooks.nimis.call("snooze_thread", args);
+  expect(change.isError, JSON.stringify(change.content)).toBeFalsy();
+  expect(t.backend.pendingApprovals()).toHaveLength(0);
+  expect(t.thread(args.threadId)?.snoozedUntil).toEqual(expect.any(Number));
+  // The backend applies a requested change in the call itself, with nothing left to approve.
+  t.backend.unsnoozeThread(args.threadId);
+  t.backend.changeSnooze(self, args.threadId, { minutes: 5 });
+  expect(t.thread(args.threadId)?.snoozedUntil).toEqual(expect.any(Number));
+  expect(t.backend.pendingApprovals()).toHaveLength(0);
+  t.backend.unsnoozeThread(args.threadId);
   await deferred(ask("quiet_updates", { minutes: 5 }));
   await deferred(ask("propose_assistant_settings"));
   await prompted(ask("propose_assistant_settings", {}, true));
@@ -174,6 +178,17 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   t.store.updateThread(self, { permissionMode: "acceptEdits" });
   await deferred(ask("quiet_updates", { minutes: 5 }));
   await prompted(hooks.requestApproval("mcp__nimis__quiet_updates", { minutes: 5 }, "call", undefined, signal, "helper"));
+  await prompted(ask("snooze_thread", args));
+  await prompted(ask("unsnooze_thread", args));
+  // Like any ordinary tool prompt, a watching coordinator may answer it from the user's instructions.
+  if (role === "ordinary") {
+    t.backend.watchThread(t.assistant, self, ["needs-input"]);
+    const asked = ask("snooze_thread", args);
+    const [card] = t.backend.pendingApprovals();
+    t.backend.answerForThread(t.assistant, self, card.id, { allow: true });
+    expect(await asked).toMatchObject({ allow: true });
+    t.backend.unwatchThread(t.assistant, self);
+  }
   t.store.updateThread(self, { permissionMode: "plan" });
   await prompted(ask("snooze_thread", args));
 });
@@ -309,7 +324,7 @@ it("invalidates even transient defaults, caller changes, cancellation and folder
   }
 });
 
-const profileFixture = () => fixture(undefined, false, true);
+const profileFixture = () => fixture(undefined, true);
 
 const profile = (primaryId: string, field: string, value: string) => ({
   primaryId, change: { action: "profile", field, value },
@@ -1257,14 +1272,16 @@ for (const path of ["server", "direct"] as const) {
     backend.deleteTemplate(savedRole.id);
     const until = Date.now() + 60_000;
     const snooze = { threadId, until };
-    await decide(invoke("snooze_thread", snooze, /approve/), false);
-    expect(t.thread(threadId)?.snoozedUntil).toBeNull();
-    const receipt = JSON.parse(await decide(invoke("snooze_thread", snooze), true));
+    // The request is the decision: no second Nimis card for either role or call path.
+    const receipt = JSON.parse(await invoke("snooze_thread", snooze));
+    expect(backend.pendingApprovals()).toEqual([]);
     expect(receipt).toMatchObject({ threadId, changed: true, snoozedUntil: new Date(until).toISOString() });
+    expect(receipt).not.toHaveProperty("note");
     expect(t.thread(threadId)?.snoozedUntil).toBe(until);
-    await decide(invoke("unsnooze_thread", target, /approve/), false);
-    expect(t.thread(threadId)?.snoozedUntil).toBe(until);
-    expect(JSON.parse(await decide(invoke("unsnooze_thread", target), true))).toEqual({ threadId, changed: true, snoozedUntil: null });
+    const sooner = JSON.parse(await invoke("snooze_thread", { threadId, until: until - 30_000 }));
+    expect(sooner).toMatchObject({ changed: true, note: "Held updates and paid automatic work may resume sooner." });
+    expect(JSON.parse(await invoke("unsnooze_thread", target))).toEqual({ threadId, changed: true, note: "Held updates and paid automatic work may resume.", snoozedUntil: null });
+    expect(backend.pendingApprovals()).toEqual([]);
     expect(t.thread(threadId)?.snoozedUntil).toBeNull();
     expect(JSON.parse(await invoke("unsnooze_thread", target)).changed).toBe(false);
 
@@ -1465,7 +1482,7 @@ for (const path of ["server", "direct"] as const) {
   });
 }
 
-it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, cancellation and stale approvals", async role => {
+it.each(["ordinary", "assistant"] as const)("applies requested %s snooze timing and wake without a second prompt", async role => {
   let now = Date.now();
   const t = await fixture(() => now);
   const { backend } = t;
@@ -1474,7 +1491,12 @@ it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, canc
   const threadId = await t.start(t.project.id);
   const target = { threadId };
   const snooze = (timing: Record<string, unknown>) => tools.call("snooze_thread", { threadId, ...timing });
-  const approve = () => backend.resolveApproval(backend.pendingApprovals()[0].id, true);
+  const applied = async (call: ReturnType<typeof snooze>) => {
+    const result = await call;
+    expect(result.isError, result.content[0].text).toBeFalsy();
+    expect(backend.pendingApprovals().filter(a => a.threadId === self)).toEqual([]);
+    return JSON.parse(result.content[0].text);
+  };
   const year = 525_600 * 60_000;
   for (const timing of [{}, { minutes: 0 }, { minutes: -1 }, { minutes: 0.5 }, { minutes: 525_601 },
     { minutes: 1, until: now + 1 }, { until: now }, { until: now + year + 1 }, { until: Infinity }, { until: "tomorrow" }]) {
@@ -1482,84 +1504,56 @@ it.each(["ordinary", "assistant"] as const)("checks %s snooze timing, wake, canc
   }
   const tool = tools.server().tools.find(t => t.name === "snooze_thread")!;
   expect((await tool.run({ threadId, minutes: "1" })).isError).toBe(true);
-  expect(backend.pendingApprovals()).toHaveLength(0);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
 
-  const first = snooze({ minutes: 1 });
-  const deadline = now + 60_000;
-  expect(backend.pendingApprovals()[0].input).toMatchObject({ threadId, snoozedUntil: new Date(deadline).toISOString() });
-  now += 5000;
-  approve();
-  expect((await first).isError).toBeFalsy();
-  expect(t.thread(threadId)).toMatchObject({ snoozedUntil: deadline, status: "running" });
-  const later = snooze({ until: now + year });
-  approve();
-  expect((await later).isError).toBeFalsy();
+  // Only a wake or an earlier deadline can resume held work, so only those carry a note.
+  const first = await applied(snooze({ minutes: 1 }));
+  expect(first).toMatchObject({ threadId, changed: true, snoozedUntil: new Date(now + 60_000).toISOString() });
+  expect(first).not.toHaveProperty("note");
+  expect(t.thread(threadId)).toMatchObject({ snoozedUntil: now + 60_000, status: "running" });
+  const unchanged = await applied(snooze({ minutes: 1 }));
+  expect(unchanged).toMatchObject({ changed: false });
+  expect(unchanged).not.toHaveProperty("note");
+  const later = await applied(snooze({ until: now + year }));
+  expect(later).toMatchObject({ changed: true });
+  expect(later).not.toHaveProperty("note");
   expect(t.thread(threadId)?.snoozedUntil).toBe(now + year);
-  const shorter = snooze({ minutes: 1 });
-  expect(backend.pendingApprovals()[0].reason).toMatch(/earlier.*spend usage/);
-  backend.resolveApproval(backend.pendingApprovals()[0].id, false);
-  expect((await shorter).isError).toBe(true);
-  expect(t.thread(threadId)?.snoozedUntil).toBe(now + year);
-  const staleWake = tools.call("unsnooze_thread", target);
-  expect(backend.pendingApprovals()[0].reason).toContain("spend usage");
-  backend.snoozeThread(threadId, 1);
-  expect(backend.pendingApprovals()).toHaveLength(0);
-  expect((await staleWake).isError).toBe(true);
+  // An earlier deadline is an ordinary requested change that discloses possible spend.
+  expect(await applied(snooze({ minutes: 1 }))).toMatchObject({ changed: true, note: "Held updates and paid automatic work may resume sooner." });
+  expect(t.thread(threadId)?.snoozedUntil).toBe(now + 60_000);
   now += 59_999;
   backend.wakeSnoozed();
   expect(t.thread(threadId)?.snoozedUntil).toBe(now + 1);
   now++;
   backend.wakeSnoozed();
   expect(t.thread(threadId)).toMatchObject({ snoozedUntil: null, attentionAt: now, status: "running" });
+  expect(await applied(tools.call("unsnooze_thread", target))).toEqual({ threadId, changed: false, snoozedUntil: null });
 
-  const expired = snooze({ until: now + 1 });
-  now++;
-  approve();
-  expect((await expired).isError).toBe(true);
-  const timedOut = snooze({ minutes: 1 });
-  now += 60_000;
-  backend.wakeSnoozed();
-  expect(backend.pendingApprovals()).toHaveLength(0);
-  expect((await timedOut).content[0].text).toContain("expired");
-  const stale = snooze({ minutes: 1 });
-  backend.snoozeThread(threadId, 5);
-  backend.unsnoozeThread(threadId);
-  expect(backend.pendingApprovals()).toHaveLength(0);
-  expect((await stale).isError).toBe(true);
-  const userChange = snooze({ minutes: 1 });
-  backend.sendUserMessage(self, "keep it visible");
-  approve();
-  expect((await userChange).isError).toBe(true);
-  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
   const abort = new AbortController();
-  const cancelled = tools.call("snooze_thread", { threadId, minutes: 1 }, { signal: abort.signal });
   abort.abort();
-  expect((await cancelled).isError).toBe(true);
-  expect(backend.pendingApprovals()).toHaveLength(0);
+  expect((await tools.call("snooze_thread", { threadId, minutes: 1 }, { signal: abort.signal })).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
 
-  const escalation = snooze({ minutes: 2 });
+  // The caller's permission limit still bounds the target.
   t.store.updateThread(threadId, { permissionMode: "bypassPermissions" });
-  approve();
-  expect((await escalation).isError).toBe(true);
+  expect((await snooze({ minutes: 2 })).isError).toBe(true);
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+  backend.snoozeThread(threadId, 5);
   expect((await tools.call("unsnooze_thread", target)).isError).toBe(true);
-  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+  expect(t.thread(threadId)?.snoozedUntil).not.toBeNull();
+  backend.unsnoozeThread(threadId);
   t.store.updateThread(threadId, { permissionMode: "default" });
-  const changed = snooze({ minutes: 1 });
+
+  // Waiting approvals stay with the user, and a wake can resume held work.
   const pending = t.sessions.get(threadId)!.requestApproval("Bash", {}, "test", undefined, new AbortController().signal);
-  approve();
-  expect((await changed).isError).toBe(true);
-  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
   const [unanswered] = backend.pendingApprovals();
-  for (const action of ["snooze_thread", "unsnooze_thread"] as const) {
-    const call = tools.call(action, action === "snooze_thread" ? { threadId, minutes: 5 } : target);
-    const card = backend.pendingApprovals().find(a => a.threadId === self)!;
-    expect(card.input.pendingApprovals).toBe(1);
-    backend.resolveApproval(card.id, true);
-    expect((await call).isError).toBeFalsy();
-    expect(t.thread(threadId)?.snoozedUntil).toBe(action === "snooze_thread" ? now + 300_000 : null);
-    expect(backend.pendingApprovals()).toEqual([unanswered]);
-    expect(t.statusOf(threadId)).toBe("awaiting-approval");
-  }
+  await applied(snooze({ minutes: 5 }));
+  expect(t.thread(threadId)?.snoozedUntil).toBe(now + 300_000);
+  expect(backend.pendingApprovals()).toEqual([unanswered]);
+  expect(t.statusOf(threadId)).toBe("awaiting-approval");
+  await applied(tools.call("unsnooze_thread", target));
+  expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+  expect(backend.pendingApprovals()).toEqual([unanswered]);
   backend.resolveApproval(unanswered.id, false);
   await pending;
   if (role === "ordinary") expect((await snooze({ threadId: t.assistant, minutes: 1 })).isError).toBe(true);
@@ -1599,45 +1593,29 @@ it.each(["ordinary", "assistant"] as const)("tells a %s watcher which approvals 
   expect(backend.pendingApprovals().filter(a => a.threadId === worker)).toEqual([]);
 });
 
-it.each(["ordinary", "assistant"] as const)("respects %s caller state, denial reasons and scope changes", async role => {
+it.each(["ordinary", "assistant"] as const)("respects %s caller state and target scope for requested snoozes", async role => {
   const t = await fixture();
   const { backend } = t;
   const self = t[role];
   const tools = t.session(self);
   const threadId = await t.start(t.project.id);
   const snooze = () => tools.call("snooze_thread", { threadId, minutes: 10 });
-  const denied = snooze();
-  backend.resolveApproval(backend.pendingApprovals()[0].id, false, "Wrong timezone, stop the batch");
-  expect((await denied).content[0].text).toContain("Wrong timezone, stop the batch");
-  if (role === "ordinary") {
-    backend.watchThread(t.assistant, self, ["needs-input"]);
-    const veto = snooze();
-    backend.answerForThread(t.assistant, self, backend.pendingApprovals()[0].id, { allow: false, message: "Not now" });
-    expect((await veto).content[0].text).toContain("Denied by the thread watching");
-  }
+  const wake = () => tools.call("unsnooze_thread", { threadId });
+  // No Nimis card for a watcher to answer, and linked PRs need no extra step.
+  if (role === "ordinary") backend.watchThread(t.assistant, self, ["needs-input"]);
   await backend.addLink(threadId, "https://github.com/acme/app/pull/17", "implementing");
-  const stale = snooze();
-  const [card] = backend.pendingApprovals();
-  expect(card.input.links).toMatchObject([{ ref: "acme/app#17", role: "implementing" }]);
-  await backend.addLink(threadId, "https://github.com/acme/app/pull/18", "implementing");
-  backend.resolveApproval(card.id, true);
-  expect((await stale).isError).toBe(true);
+  expect((await snooze()).isError).toBeFalsy();
+  expect(backend.pendingApprovals()).toHaveLength(0);
+  expect((await wake()).isError).toBeFalsy();
   expect(t.thread(threadId)?.snoozedUntil).toBeNull();
 
   const blocked = async () => {
     expect((await snooze()).isError).toBe(true);
-    expect((await tools.call("unsnooze_thread", { threadId })).isError).toBe(true);
+    expect((await wake()).isError).toBe(true);
     expect(backend.pendingApprovals()).toHaveLength(0);
   };
-  const superseded = tools.call("snooze_thread", { threadId: self, minutes: 10 });
-  backend.snoozeThread(self, 1);
-  expect((await superseded).isError).toBe(true);
-  expect(t.events.findLast(e => e.type === "thread-updated" && e.thread.id === self))
-    .toMatchObject({ thread: { status: "running", snoozedUntil: t.thread(self)?.snoozedUntil } });
-  backend.unsnoozeThread(self);
-  const own = tools.call("snooze_thread", { threadId: self, minutes: 10 });
-  backend.resolveApproval(backend.pendingApprovals()[0].id, true);
-  expect((await own).isError).toBeFalsy();
+  expect((await tools.call("snooze_thread", { threadId: self, minutes: 10 })).isError).toBeFalsy();
+  // A snoozed caller is not awake.
   await blocked();
   expect(t.thread(self)?.snoozedUntil).not.toBeNull();
   backend.unsnoozeThread(self);
@@ -1645,76 +1623,86 @@ it.each(["ordinary", "assistant"] as const)("respects %s caller state, denial re
   expect(t.statusOf(self)).toBe("idle");
   feedSdk(backend, self, { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content: [{ type: "text", text: "Background result" }] } });
   expect(t.statusOf(self)).toBe("running");
+  // Background output is not a turn the request belongs to.
   await blocked();
 });
 
-it("expires a lone confirmation on the wake timer without applying it", async () => {
-  const t = await fixture(() => Date.now(), true);
-  vi.useFakeTimers();
-  try {
-    const pending = t.session(t.assistant).call("snooze_thread", { threadId: t.ordinary, minutes: 1 });
-    await vi.advanceTimersByTimeAsync(59_999);
-    expect(t.backend.pendingApprovals()).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(t.backend.pendingApprovals()).toHaveLength(0);
-    expect((await pending).content[0].text).toContain("expired");
-    expect(t.thread(t.ordinary)?.snoozedUntil).toBeNull();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it.each(["ordinary", "assistant"] as const)("dismisses %s confirmations when the target is deleted", async role => {
+it.each(["ordinary", "assistant"] as const)("snoozes across projects for %s and rejects deleted or removed targets", async role => {
   const t = await fixture();
-  for (const action of ["snooze_thread", "unsnooze_thread"] as const) {
-    const threadId = await t.start(t.project.id);
-    feedSdk(t.backend, threadId, { type: "result", subtype: "success", is_error: false });
-    if (action === "unsnooze_thread") t.backend.snoozeThread(threadId, 5);
-    const pending = t.session(t[role]).call(action, action === "snooze_thread" ? { threadId, minutes: 1 } : { threadId });
-    expect(t.backend.pendingApprovals()).toHaveLength(1);
-    await t.backend.deleteThread(threadId, false);
-    expect(t.backend.pendingApprovals()).toHaveLength(0);
-    expect((await pending).isError).toBe(true);
-  }
-});
-
-it.each(["ordinary", "assistant"] as const)("dismisses %s confirmations on cross-project removal", async role => {
-  const t = await fixture();
+  const session = t.session(t[role]);
+  const peer = t.session(t[role === "ordinary" ? "assistant" : "ordinary"]);
+  const both = async (threadId: string, ok: boolean) => {
+    expect(!!(await session.call("snooze_thread", { threadId, minutes: 1 })).isError).toBe(!ok);
+    expect(!!(await peer.call("unsnooze_thread", { threadId })).isError).toBe(!ok);
+  };
+  const threadId = await t.start(t.project.id);
+  feedSdk(t.backend, threadId, { type: "result", subtype: "success", is_error: false });
+  await t.backend.deleteThread(threadId, false);
+  await both(threadId, false);
   const project = await t.backend.addProject(makeClone(t.dir).clone);
-  const threadId = await t.start(project.id);
-  t.backend.snoozeThread(threadId, 5);
-  const snooze = t.session(t[role]).call("snooze_thread", { threadId, minutes: 10 });
-  const wake = t.session(t[role === "ordinary" ? "assistant" : "ordinary"]).call("unsnooze_thread", { threadId });
-  expect(t.backend.pendingApprovals()).toHaveLength(2);
-  t.backend.editChecklist(threadId, ["Docs"], []);
+  const other = await t.start(project.id);
+  expect(!!(await session.call("snooze_thread", { threadId: other, minutes: 1 })).isError).toBe(false);
+  expect(t.thread(other)?.snoozedUntil).toEqual(expect.any(Number));
+  expect(!!(await peer.call("unsnooze_thread", { threadId: other })).isError).toBe(false);
+  expect(t.thread(other)?.snoozedUntil).toBeNull();
+  t.backend.editChecklist(other, ["Docs"], []);
   const before = t.events.length;
   await t.backend.removeProject(project.id);
-  expect(t.store.listChecklist(threadId)).toEqual([]);
+  expect(t.store.listChecklist(other)).toEqual([]);
   expect(t.events.slice(before)).toContainEqual({ type: "assignments-changed" });
-  expect(t.backend.pendingApprovals()).toHaveLength(0);
-  expect((await snooze).isError).toBe(true);
-  expect((await wake).isError).toBe(true);
+  await both(other, false);
 });
 
-it.each(["ordinary", "assistant"] as const)("requires a direct decision even for %s in bypass mode", async role => {
-  const t = await fixture();
-  const self = t[role];
-  const threadId = await t.start(t.project.id);
-  t.store.updateThread(self, { permissionMode: "bypassPermissions" });
-  await t.backend.updateSettings({ bypassAsks: "approve" });
-  for (const action of ["snooze_thread", "unsnooze_thread"] as const) {
-    for (const allow of [false, true]) {
-      const before = t.thread(threadId)?.snoozedUntil;
-      const call = t.session(self).call(action, action === "snooze_thread" ? { threadId, minutes: 10 } : { threadId });
-      const [card] = t.backend.pendingApprovals();
-      expect(card.reason).toContain("Only the user");
-      expect(t.thread(threadId)?.snoozedUntil).toBe(before);
-      t.backend.resolveApproval(card.id, allow);
-      expect(!!(await call).isError).toBe(!allow);
-      expect(t.thread(threadId)?.snoozedUntil).toEqual(allow ? (action === "snooze_thread" ? expect.any(Number) : null) : before);
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path} applies requested snoozes in every allowed mode for %s`, async role => {
+    const t = await fixture();
+    const self = t[role];
+    const threadId = await t.start(t.project.id);
+    const session = t.session(self);
+    const call = async (name: "snooze_thread" | "unsnooze_thread", args: Record<string, unknown>) => {
+      const tool = session.server().tools.find(tool => tool.name === name)!;
+      return path === "direct" ? session.call(name, args) : tool.run(z.object(tool.shape).parse(args));
+    };
+    for (const mode of ["default", "acceptEdits", "auto", "bypassPermissions"] as const) {
+      t.store.updateThread(self, { permissionMode: mode });
+      t.store.updateThread(threadId, { permissionMode: "default" });
+      const snoozed = await call("snooze_thread", { threadId, minutes: 10 });
+      expect(snoozed.isError, JSON.stringify(snoozed.content)).toBeFalsy();
+      expect(t.thread(threadId)?.snoozedUntil).toEqual(expect.any(Number));
+      const woken = await call("unsnooze_thread", { threadId });
+      expect(woken.isError, JSON.stringify(woken.content)).toBeFalsy();
+      expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+      expect(t.backend.pendingApprovals()).toHaveLength(0);
     }
-  }
-});
+    // After an explicit user stop, no snooze or wake until the next turn.
+    const interrupted = (t.backend as unknown as { interrupted: Set<string> }).interrupted;
+    interrupted.add(self);
+    expect(JSON.stringify((await call("snooze_thread", { threadId, minutes: 10 })).content)).toMatch(/unavailable/);
+    t.backend.snoozeThread(threadId, 5);
+    expect(JSON.stringify((await call("unsnooze_thread", { threadId })).content)).toMatch(/unavailable/);
+    expect(t.thread(threadId)?.snoozedUntil).not.toBeNull();
+    interrupted.delete(self);
+    t.backend.unsnoozeThread(threadId);
+    // A delegated worker snoozes and wakes a sibling the same way.
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "Help", workspace: "local", permissionMode: "default" }, self);
+    await waitFor(() => t.sessions.has(worker.id), "worker");
+    const delegated = t.session(worker.id);
+    const workerCall = async (name: "snooze_thread" | "unsnooze_thread", args: Record<string, unknown>) => {
+      const tool = delegated.server().tools.find(tool => tool.name === name)!;
+      return path === "direct" ? delegated.call(name, args) : tool.run(z.object(tool.shape).parse(args));
+    };
+    t.store.updateThread(worker.id, { permissionMode: "auto" });
+    expect((await workerCall("snooze_thread", { threadId, minutes: 10 })).isError).toBeFalsy();
+    expect(t.thread(threadId)?.snoozedUntil).toEqual(expect.any(Number));
+    expect((await workerCall("unsnooze_thread", { threadId })).isError).toBeFalsy();
+    expect(t.thread(threadId)?.snoozedUntil).toBeNull();
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
+    t.store.updateThread(self, { permissionMode: "plan" });
+    expect((await call("snooze_thread", { threadId, minutes: 10 })).isError).toBe(true);
+    t.backend.snoozeThread(threadId, 5);
+    expect((await call("unsnooze_thread", { threadId })).isError).toBe(true);
+    expect(t.thread(threadId)?.snoozedUntil).not.toBeNull();
+  });
 
 for (const dispatch of ["direct", "server"])
   for (const role of ["ordinary", "assistant"] as const) {
