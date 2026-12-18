@@ -2140,9 +2140,14 @@ for (const path of ["server", "direct"] as const) {
     await backend.runDueSchedules();
     expect(backend.getEvents(owner.id).some(e => e.event.kind === "user" && e.event.text.includes("Local edit"))).toBe(true);
     expect(backend.listSchedules()[0].nextRunAt).toBeGreaterThan(now);
+    // Older assistant rows can lack a model. Preview the same configured fallback as createThread.
+    store.updateThread(owner.id, { model: null });
+    await backend.updateSettings({ defaultModel: PROVIDERS.claude.utilityModel });
     const fresh = propose({ delivery: "worker", roleId: worker.id, when: { kind: "once", at: now + 60000 } });
     const [once] = backend.pendingApprovals();
-    expect(backend.reviewAssistantSettings(once.id)).toMatchObject({ role: { id: worker.id, text: worker.text } });
+    expect(backend.reviewAssistantSettings(once.id)).toMatchObject({
+      input: { model: PROVIDERS.claude.utilityModel }, role: { id: worker.id, text: worker.text },
+    });
     now += 70000;
     expect(() => save(once.id, { when: { kind: "once", at: now - 10000 } })).toThrow();
     expect(backend.listSchedules()).toHaveLength(1);

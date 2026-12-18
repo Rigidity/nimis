@@ -2501,7 +2501,8 @@ export class Backend {
       const { home, target: owner } = this.settingsTarget(self, primaryId);
       const project = projectId === NO_PROJECT ? generalTasks : this.store.getProject(projectId);
       const target = threadId === null ? undefined : this.store.getThread(threadId);
-      const { providers } = this.getSettings();
+      const settings = this.getSettings();
+      const { providers } = settings;
       if (!project || project.assistant || !providers.includes(owner.provider) ||
           (threadId !== null && (!target || target.assistant || !providers.includes(target.provider) || !this.availableForSettings(target)))) {
         throw new Error(unavailable);
@@ -2509,7 +2510,9 @@ export class Backend {
       const browser = this.getAssistantBrowserProfile(home, primaryId);
       const input = {
         name, prompt, when, projectId, threadId, briefing, workspace: projectId === NO_PROJECT ? "local" as const : workspace,
-        permissionMode: owner.permissionMode, effort: owner.effort, model: owner.model ?? PROVIDERS[owner.provider].defaultModel,
+        permissionMode: owner.permissionMode, effort: owner.effort,
+        model: delivery === "worker" ? threadModel({ provider: owner.provider, model: owner.model ?? undefined }, settings).model
+          : owner.model ?? PROVIDERS[owner.provider].defaultModel,
         route: { assistantId: home, primaryId, provider: owner.provider, delivery, condition, roleId, targetMode: target?.permissionMode ?? null },
       };
       const role = this.scheduler.validateFollowUp(input);
