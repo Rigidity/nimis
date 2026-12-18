@@ -183,6 +183,7 @@ describe("the backend service", () => {
 
 it("enables Incognito with a built desktop renderer and excludes the development server", () => {
   expect(start().service.incognito).toBeDefined();
+  expect(start(undefined, "").service.incognito).toBeDefined();
   expect(start(undefined, "http://127.0.0.1:5173").service.incognito).toBeUndefined();
 });
 
