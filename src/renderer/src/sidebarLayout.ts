@@ -86,7 +86,7 @@ export function peerStatus(state: DesktopState, remote: boolean, limited?: { vie
     return /^offline/i.test(state.error ?? "") ? state.error : "Offline · " + (state.error || "Threads return after reconnecting.");
   }
   if (off) return "Not sharing threads with this Mac.";
-  if (!remote && state.directory) return;
+  if (state.directory) return;
   if (!state.features.includes("decisions/1")) return "Threads unavailable. Update both Macs.";
   if (!remote && fullExpected(state)) return state.error || "Connecting…";
   if (limited && !limited.view) return "Threads unavailable. Check the connection and compatible versions.";

@@ -14,7 +14,7 @@ import { fullExpected, needsLimitedView, peerStatus, remoteClient } from "./side
 
 /**
  * A basic-sharing Mac's thread list. No `view` means fetching it failed; `stale` disables answering;
- * `at` is when its last fetch finished.
+ * `at` is when its last fetch was requested.
  */
 export type LimitedView = { view?: Omit<DesktopView, "work">; stale: boolean; at?: number };
 type LimitedEntry = LimitedView & { key: string };
@@ -106,14 +106,15 @@ export function useDesktops(sidebar: { folded: string[]; open?: string; thread?:
       for (const p of limitedTargets(state, wanted.folded, wanted.open, busy.current, fetchedAt.current, Date.now())) {
         const id = p.trustId!;
         busy.current.add(id);
+        // A list answers for when it was requested, so a thread opened meanwhile waits for the next one.
+        const started = Date.now();
         void window.nimis
           .desktop({ op: "view", device: p.device!, trustId: id })
           .then((r) => r.view, () => undefined)
           .then((view) => {
             busy.current.delete(id);
-            const at = Date.now();
-            fetchedAt.current.set(id, at);
-            if (!done) setViews((old) => mergeLimited(old, p, view, at));
+            fetchedAt.current.set(id, started);
+            if (!done) setViews((old) => mergeLimited(old, p, view, started));
           });
       }
     };
@@ -542,7 +543,7 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
       {s.device && !s.group && <p>Legacy pairing · {s.sharing}. When both Macs update, all limits automatically change to full mutual access. Remove this pairing first to prevent that.</p>}
       {s.device && !s.group && !s.online && <p>If the other Mac removed this pairing while disconnected or during an update, remove it here too. Use a fresh code to link again.</p>}
       {s.peers?.map(p => <DeviceRow key={p.trustId} state={p} showLocal={p.device === localPanel} busy={busy} run={run} />)}
-      {s.device && s.group && <p className="text-muted-foreground">Offline threads stay hidden until reconnection. Disconnected Macs may still work together until removal reaches them. If another Mac was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
+      {s.device && s.group && <p className="text-muted-foreground">An offline Mac's threads return when it reconnects. Disconnected Macs may still work together until removal reaches them. If another Mac was removed while offline, check its changes here. You may need to repeat a removal or approve a link again.</p>}
       <label>
         <input
           type="checkbox"

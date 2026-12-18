@@ -71,6 +71,8 @@ it("gives every linked Mac a section, and limited ones never borrow this Mac's r
   // A full directory with nothing to list gets no section.
   const empty = { ...linked, directory: { projects: [{ id: "home", name: "Home", assistant: true }], threads: [] } } as unknown as DesktopState;
   expect(machines([empty]).map(m => m.id)).toEqual(["local"]);
+  // Offline, its cached directory doesn't count: the section stays with its status line.
+  expect(machines([{ ...empty, online: false }]).map(m => m.id)).toEqual(["local", "t"]);
 });
 
 it("explains why a linked Mac's threads are limited or missing", () => {

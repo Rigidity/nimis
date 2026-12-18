@@ -77,6 +77,11 @@ it("lists a basic-sharing Mac's open threads and those awaiting an answer, and a
   expect(page(true)).toMatch(/<fieldset disabled/);
   expect(page(true)).toContain("Reconnecting…");
   expect(page(false, { ...base, peerSharing: "view" })).toMatch(/<fieldset disabled/);
+  // An assistant home's name never labels the page.
+  const home = renderToStaticMarkup(createElement(LimitedThread, {
+    state: base, view: { ...view, projects: [{ id: "p", name: "Private home", assistant: true } as Project] }, stale: false, remote: false, thread,
+  }));
+  expect(home).not.toContain("Private home");
 });
 
 it("keeps desktop work assignments, their lead, worker and cancel controls", () => {
@@ -407,6 +412,7 @@ it("shows a linked Mac's status, basic rows or loading in its sidebar section, a
   expect(kind(failing, undefined, "project", true, false, opened)).toBe("unavailable");
   // A phone loads every Mac's basic list.
   expect(kind(full, undefined, "remote", false, true, opened)).toBe("loading");
+  expect(kind(full, { view, stale: false, at: 20 }, "remote", false, true, opened)).toBe("limited");
 });
 
 it("fetches unfolded and open Macs, refreshes folded ones slowly, and never fetches one twice at once", () => {

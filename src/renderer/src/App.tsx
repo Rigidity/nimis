@@ -1321,7 +1321,7 @@ export function App() {
   const limited = view.kind === "peer" ? pair.limited[view.trustId] : undefined;
   const peerKey = view.kind === "peer" ? [view.trustId, view.id, view.create].join("/") : "";
   const openedAt = useMemo(() => Date.now(), [peerKey]);
-  const route = view.kind !== "peer" ? undefined : !pair.state ? { kind: "loading" as const }
+  const route = view.kind !== "peer" ? undefined : !pair.state ? { kind: pair.error ? "unavailable" as const : "loading" as const }
     : peerRoute(peer, limited, view.id, !!view.create, remoteApp, openedAt);
   const [livePeer, setLivePeer] = useState<Pick<Thread, "id" | "status" | "attentionAt">>();
   const connected = peers.filter(p => p.online && p.directory);
