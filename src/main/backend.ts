@@ -38,6 +38,7 @@ import {
   checkCompactArguments,
   checkCommand,
   isCompactCommand,
+  isSlashCommand,
   PERMISSION_MODES,
   permissionModeLabel,
   permissionModes,
@@ -1791,11 +1792,11 @@ export class Backend {
     if (codex && plan && unanswered && plan.resend.length) {
       // Display-only watch updates lack the live routing metadata needed to revalidate delivery.
       const wanted = new Set(plan.resend.map(m => m.uuid));
-      const originals = new Map<string, { seq: number; firstSentAt: number; direct: boolean; report: boolean; origin?: QueuedOrigin }>();
-      for (const { seq, at, event } of events) {
+      const originals = new Map<string, { seq: number; direct: boolean; report: boolean; origin?: QueuedOrigin }>();
+      for (const { seq, event } of events) {
         if (event.kind !== "user" || !event.uuid || !wanted.has(event.uuid)) continue;
         const origin = { ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: event.fromNimis }) };
-        originals.set(event.uuid, { seq, firstSentAt: eventSentAt({ at, event }), direct: !!(event.fromUser || event.directEdit), report: !!event.watchUpdates?.length, ...(Object.keys(origin).length && { origin }) });
+        originals.set(event.uuid, { seq, direct: !!(event.fromUser || event.directEdit), report: !!event.watchUpdates?.length, ...(Object.keys(origin).length && { origin }) });
       }
       const restored = plan.resend.map(m => ({ ...m, ...originals.get(m.uuid)! }));
       const inputs = restored.filter(m => !m.report);
@@ -5127,7 +5128,7 @@ export class Backend {
     // Keep the queue id as the message uuid for recovery and askAssistant.
     const author = this.queuedAuthor(id);
     const reports = this.queuedWatches.get(id)?.reports;
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), queuedAt: item.origin?.sentAt ?? item.createdAt, ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), sentAt: item.origin?.sentAt ?? item.createdAt, ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : undefined;
@@ -5459,7 +5460,7 @@ export class Backend {
       // @endprompt
       // When it was sent, so the agent can tell when something was asked. A resent message keeps its
       // first time. Slash commands stay plain text, and a recovery nudge has no message of its own.
-      if (stored && !text.startsWith("/")) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}`;
+      if (stored && !isSlashCommand(text)) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}`;
       input.preferences = (withdrawal + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);
@@ -9883,6 +9884,8 @@ export class Backend {
     const text = frameWatchNote(reports.map(item => item.line));
     if (append) {
       this.store.updateQueuedMessage(last.id, text, last.attachments);
+      // Sent as of its latest report, which is the news the agent reads it for.
+      this.store.setQueuedOrigin(last.id, { ...this.store.getQueued(last.id)?.origin, sentAt: Date.now() });
       this.recordWatchNote(last.id, text, reports);
       this.emitQueue(watcherId);
       return;

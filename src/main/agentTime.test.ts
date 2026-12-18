@@ -15,6 +15,6 @@ it("says when a message was sent, and when it was delivered only after a wait", 
 
 it("dates a message from when it was queued", () => {
   expect(eventSentAt({ at, event: { kind: "user", text: "now" } })).toBe(at);
-  expect(eventSentAt({ at, event: { kind: "user", text: "queued", queuedAt: at - 5 } })).toBe(at - 5);
+  expect(eventSentAt({ at, event: { kind: "user", text: "queued", sentAt: at - 5 } })).toBe(at - 5);
   expect(eventSentAt({ at, event: { kind: "reply", blocks: [] } })).toBe(at);
 });

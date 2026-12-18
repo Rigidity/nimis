@@ -2514,21 +2514,23 @@ export class Store {
   /** After the queue pause is durable, close the interrupted batch and put its
    * unresolved inputs first together. Preserve restrictions on direct input
    * without granting fresh consent or promoting automated reports to edits. */
-  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; firstSentAt: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
+  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
     this.db.exec("BEGIN");
     try {
       const first = Number(this.db.prepare("SELECT COALESCE(MIN(position), 1) AS pos FROM queued_messages WHERE thread_id = ?").get(threadId)!.pos);
       const insert = this.db.prepare(`INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at, from_user, direct_edit)
         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`);
       // Keep the timeline intact but never quote these inputs ahead of queue delivery.
-      const mark = this.db.prepare("UPDATE events SET json = json_set(json, '$.requeued', json('true')) WHERE thread_id = ? AND seq = ?");
+      const mark = this.db.prepare("UPDATE events SET json = json_set(json, '$.requeued', json('true')) WHERE thread_id = ? AND seq = ? RETURNING at, json");
       messages.forEach((m, i) => {
-        mark.run(threadId, m.seq);
+        const row = mark.get(threadId, m.seq) as Row | undefined;
         if (m.report) return;
         const id = randomUUID();
         insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.direct ? 1 : 0);
         // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
-        this.setQueuedOrigin(id, { ...(!m.direct && m.origin), sentAt: m.firstSentAt });
+        const sentAt = row && eventSentAt({ at: row.at as number, event: JSON.parse(row.json as string) as ThreadEvent });
+        const origin = { ...(!m.direct && m.origin), ...(sentAt !== undefined && { sentAt }) };
+        if (Object.keys(origin).length) this.setQueuedOrigin(id, origin);
       });
       const restoredSeqs = messages.filter(m => !m.report).map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs });

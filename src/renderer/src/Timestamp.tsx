@@ -1,7 +1,6 @@
 import { cn } from "@/lib/utils";
 import { Separator } from "@/components/ui/separator";
-import { DELIVERY_DELAY_NOTED_MS } from "@shared/types";
-import { dayLabel, fullDateTime, sameDay, timeOnDay, timeOfDay, useMinuteTick } from "./time";
+import { dayLabel, fullDateTime, sentLabel, timeOfDay, useMinuteTick } from "./time";
 
 /**
  * When a chat row happened, compactly ("3:42 PM"), with the full date and time on hover. Day
@@ -10,11 +9,11 @@ import { dayLabel, fullDateTime, sameDay, timeOnDay, timeOfDay, useMinuteTick } 
  */
 export function Timestamp({ at, sentAt, className }: { at: number | undefined; sentAt?: number; className?: string }) {
   if (at === undefined) return null;
-  const waited = sentAt !== undefined && at - sentAt >= DELIVERY_DELAY_NOTED_MS;
-  const title = waited ? `Sent ${fullDateTime(sentAt)}\nDelivered ${fullDateTime(at)}` : fullDateTime(at);
+  const sent = sentLabel(at, sentAt);
+  const title = sent ? `Sent ${fullDateTime(sentAt!)}\nDelivered ${fullDateTime(at)}` : fullDateTime(at);
   return (
     <time dateTime={new Date(at).toISOString()} title={title} className={cn("shrink-0 text-[11px] font-normal whitespace-nowrap text-muted-foreground tabular-nums", className)}>
-      {waited && `Sent ${sameDay(sentAt, at) ? timeOfDay(sentAt) : timeOnDay(sentAt)} · delivered `}
+      {sent && `${sent} · delivered `}
       {timeOfDay(at)}
     </time>
   );

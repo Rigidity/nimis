@@ -80,7 +80,7 @@ it("uses the same recorded origin in excerpts and thread previews", async () => 
 
 it("gives each event's send time as agents read it", async () => {
   const { store, id, call } = await fixture();
-  const queued = store.appendEvent(id, { kind: "user", text: "waited", queuedAt: 5 });
+  const queued = store.appendEvent(id, { kind: "user", text: "waited", sentAt: 5 });
   const reply = store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "done" }] });
   const items = (await call("get_events")).items;
   expect(items.find((e: { seq: number }) => e.seq === queued.seq).at).toBe(agentTime(5));

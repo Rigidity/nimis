@@ -671,7 +671,6 @@ describe("turns that begin with no message of their own", () => {
   });
 });
 
-
 describe("row times", () => {
   it("stamps every row, tool call and sub-agent row with when its event happened", () => {
     const events: StoredEvent[] = [
@@ -690,8 +689,8 @@ describe("row times", () => {
   });
 
   it("keeps when a queued message was queued", () => {
-    const [item] = buildItems([{ seq: 1, threadId: "t", at: 90_000, event: { kind: "user", text: "later", uuid: "u", queuedAt: 10_000 } }]);
-    expect(item).toMatchObject({ kind: "user", at: 90_000, queuedAt: 10_000 });
+    const [item] = buildItems([{ seq: 1, threadId: "t", at: 90_000, event: { kind: "user", text: "later", uuid: "u", sentAt: 10_000 } }]);
+    expect(item).toMatchObject({ kind: "user", at: 90_000, sentAt: 10_000 });
   });
 });
 

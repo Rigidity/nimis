@@ -45,8 +45,8 @@ export type ToolItem = {
  * `at` is when the event it starts from happened, which buildTimeline sets on every row.
  */
 export type Item = { at?: number } & (
-  /** `attachments` are what the user attached to it. `queuedAt`: when it was queued, for one delivered from the queue. */
-  | ({ kind: "user"; key: string; text: string; queuedAt?: number; restored?: true; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
+  /** `attachments` are what the user attached to it. `sentAt`: when it was first sent, for one delivered later from the queue. */
+  | ({ kind: "user"; key: string; text: string; sentAt?: number; restored?: true; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
   | { kind: "assistant-text"; key: string; text: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
@@ -262,7 +262,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     switch (event.kind) {
       case "user": {
         const origin = { ...(event.fromUser && { fromUser: true as const }), ...(event.directEdit && { directEdit: true as const }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }) };
-        items.push({ kind: "user", key, text: event.text, ...origin, ...(event.queuedAt !== undefined && { queuedAt: event.queuedAt }), ...(restored.has(seq) && { restored: true as const }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
+        items.push({ kind: "user", key, text: event.text, ...origin, ...(event.sentAt !== undefined && { sentAt: event.sentAt }), ...(restored.has(seq) && { restored: true as const }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
         if (event.uuid) awaiting.push({ uuid: event.uuid, input: { text: event.text, ...origin } });
         between = null;
         break;

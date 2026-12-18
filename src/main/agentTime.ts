@@ -13,7 +13,7 @@ export function agentTime(ms: number): string {
  * it was recorded. Used for the note sent with it, handoff history and the MCP reads alike.
  */
 export function eventSentAt({ at, event }: Pick<StoredEvent, "at" | "event">): number {
-  return event.kind === "user" ? event.queuedAt ?? at : at;
+  return event.kind === "user" ? event.sentAt ?? at : at;
 }
 
 /**

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DELIVERY_DELAY_NOTED_MS } from "@shared/types";
 
 /** How long ago `ms` was, compactly: "now", "5m", "3h", "2d", or a date after a week. */
 export function timeAgo(ms: number): string {
@@ -101,4 +102,13 @@ export function dayLabel(ms: number, now = Date.now()): string {
   if (days === 1) return "Yesterday";
   const thisYear = new Date(ms).getFullYear() === new Date(now).getFullYear();
   return new Date(ms).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", ...(!thisYear && { year: "numeric" }) });
+}
+
+/**
+ * When a message that waited a minute or more before delivery at `at` was sent: "Sent 4:54 PM", or
+ * "Sent Dec 16, 4:54 PM" from another day. Nothing for one delivered as it was sent.
+ */
+export function sentLabel(at: number, sentAt: number | undefined): string | undefined {
+  if (sentAt === undefined || at - sentAt < DELIVERY_DELAY_NOTED_MS) return undefined;
+  return `Sent ${sameDay(sentAt, at) ? timeOfDay(sentAt) : timeOnDay(sentAt)}`;
 }

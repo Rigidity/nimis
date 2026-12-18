@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clockTime, dayLabel, sameDay, timeAgo, timeAgoPhrase, timeOfDay, timeUntil } from "./time";
+import { clockTime, dayLabel, sameDay, sentLabel, timeAgo, timeAgoPhrase, timeOfDay, timeUntil } from "./time";
 
 const now = new Date(2026, 11, 10, 12, 0).getTime();
 const minute = 60_000;
@@ -75,5 +75,14 @@ describe("chat row times", () => {
     expect(sameDay(midnight - 1, midnight)).toBe(false);
     expect(sameDay(midnight, midnight + day - 1)).toBe(true);
     expect(timeOfDay(now)).toBe(new Date(now).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }));
+  });
+
+  it("says when a message that waited a minute or more was sent", () => {
+    expect(sentLabel(now, undefined)).toBeUndefined();
+    expect(sentLabel(now, now - minute + 1)).toBeUndefined();
+    expect(sentLabel(now, now - minute)).toBe(`Sent ${timeOfDay(now - minute)}`);
+    // From another day, with the date.
+    const midnight = new Date(2026, 11, 10).getTime();
+    expect(sentLabel(midnight + minute, midnight - minute)).toBe(`Sent ${new Date(midnight - minute).toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${timeOfDay(midnight - minute)}`);
   });
 });

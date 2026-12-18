@@ -788,11 +788,11 @@ const ItemList = memo(function ItemList({
       case "user": {
         // Watch reports are never returned to the queue, so a restored message is never one.
         const updates = !item.attachments && !item.restored && (item.watchUpdates ?? parseThreadNews(item.text));
-        if (updates) return <ThreadNews key={item.key} seq={item.key} at={item.at} sentAt={item.queuedAt} updates={updates} text={item.text} />;
+        if (updates) return <ThreadNews key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} updates={updates} text={item.text} />;
         const card = !item.attachments && describeInput(item);
         const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue after restart</div>;
         if (card && card.kind === "notice") return (
-          <NoticeCard key={item.key} seq={item.key} at={item.at} sentAt={item.queuedAt} text={item.text} heading={card.heading} warning={card.warning}>
+          <NoticeCard key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} text={item.text} heading={card.heading} warning={card.warning}>
             {card.sender && <div className="flex min-w-0 items-center gap-1.5 pb-1 text-muted-foreground">Set up by <ThreadChip threadId={card.sender} className="text-xs" /></div>}
             <NoticeRows rows={card.rows} />
             {restored}
@@ -800,7 +800,7 @@ const ItemList = memo(function ItemList({
         );
         if (card) return (
           // In full, as it's what the agent was asked: a delegated worker's assignment, say.
-          <NoticeCard key={item.key} seq={item.key} at={item.at} sentAt={item.queuedAt} heading={card.heading}>
+          <NoticeCard key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} heading={card.heading}>
             {card.sender && <div className="flex min-w-0 items-center gap-1.5 pb-1 text-muted-foreground">From <ThreadChip threadId={card.sender} className="text-xs" /></div>}
             <div className="pb-0.5 text-sm whitespace-pre-wrap text-foreground/85"><TextWithLinks text={card.body.trim()} /></div>
             {restored}
@@ -820,7 +820,7 @@ const ItemList = memo(function ItemList({
             )}
             {item.restored && <span className="text-xs text-muted-foreground">Returned to the queue after restart</span>}
             {sent && <SenderLine senderId={sent.senderId} />}
-            <Timestamp at={item.at} sentAt={item.queuedAt} className="-mt-1 self-end" />
+            <Timestamp at={item.at} sentAt={item.sentAt} className="-mt-1 self-end" />
           </Message>
         );
       }

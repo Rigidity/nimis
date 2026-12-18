@@ -29,7 +29,7 @@ describe("message queue", () => {
     const t = await busyThread();
     const send = vi.spyOn(t.runners[0], "send");
     t.backend.sendUserMessage(t.id, "draft");
-    const [{ id }] = t.items();
+    const [{ id, createdAt }] = t.items();
     t.backend.updateQueuedMessage(id, { editor: "w", text: "first edit" });
     t.backend.updateQueuedMessage(id, { editor: "w", text: "final request" });
     await waitFor(() => send.mock.calls.length > 0, "the edited turn");
@@ -41,23 +41,25 @@ describe("message queue", () => {
     expect(codexInput(input)).toEqual([{ type: "text", text: sent, text_elements: [] }, { type: "text", text: "final request", text_elements: [] }]);
     // Delivered within a minute: sent when it was queued, with no delivery time.
     expect(input.sent).not.toContain("delivered");
-    expect(t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user")?.event).toMatchObject({ queuedAt: expect.any(Number) });
+    // An edit keeps when the message was first sent.
+    expect(t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user")?.event).toMatchObject({ sentAt: createdAt });
   });
 
   it("tells the agent and the timeline when a message that waited in the queue was sent", async () => {
     const t = await busyThread();
     const send = vi.spyOn(t.runners[0], "send");
     t.backend.sendUserMessage(t.id, "while you work");
-    const queuedAt = t.items()[0].createdAt;
+    const sentAt = t.items()[0].createdAt;
     // Delivered five minutes later, once the turn ends.
-    vi.useFakeTimers({ toFake: ["Date"], now: queuedAt + 5 * 60_000, shouldAdvanceTime: true });
+    vi.useFakeTimers({ toFake: ["Date"], now: sentAt + 5 * 60_000, shouldAdvanceTime: true });
     await waitFor(() => send.mock.calls.length > 0, "the queued turn", 20_000);
     vi.useRealTimers();
     const [[input]] = send.mock.calls;
-    // Sent when it was queued; delivered about five minutes later (the clock runs on from there).
-    expect(input.sent?.startsWith(`From Nimis: Sent ${agentTime(queuedAt)}, delivered `)).toBe(true);
-    const stored = t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user");
-    expect(stored?.event).toMatchObject({ text: "while you work", queuedAt });
+    // Sent when it was queued; delivered about five minutes later, when it was recorded.
+    const stored = t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user")!;
+    expect(stored.event).toMatchObject({ text: "while you work", sentAt });
+    expect(stored.at - sentAt).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(input.sent).toBe(`From Nimis: Sent ${agentTime(sentAt)}, delivered ${agentTime(stored.at)}.`);
   }, 30_000);
 
   it("leaves the send time off slash commands so they still run", async () => {
@@ -68,6 +70,14 @@ describe("message queue", () => {
     const [[input]] = send.mock.calls;
     expect(input.sent).toBeUndefined();
     expect(claudeContent(input)).toBe("/review");
+  });
+
+  it("still dates a message that starts with a path", async () => {
+    const t = await busyThread();
+    const send = vi.spyOn(t.runners[0], "send");
+    t.backend.sendUserMessage(t.id, "/Users/me/app.ts throws on line 4");
+    await waitFor(() => send.mock.calls.length > 0, "the queued message");
+    expect(send.mock.calls[0][0].sent).toMatch(/^From Nimis: Sent /);
   });
 
   it.each([undefined, "worker"])("continues edited work without changing its origin (sender %s)", async sender => {

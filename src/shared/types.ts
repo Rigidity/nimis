@@ -659,7 +659,7 @@ export type ThreadEvent =
    * `fromNimis`: Nimis wrote it (an update, a note about a PR, a new session's first message), so the
    * timeline may summarize it. Unset on history from before it was recorded.
    */
-  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; queuedAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true }
+  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -2297,6 +2297,11 @@ export const COMPACT_COMMAND = "/compact";
 /** Whether a message is Claude Code's /compact command, with or without instructions for the summary after it. */
 export function isCompactCommand(text: string | null | undefined): boolean {
   return !!text && /^\/compact(\s|$)/.test(text.trim());
+}
+
+/** Whether a message reads as a slash command ("/review", "/plugin:cmd args"), not a path like "/Users/me/app.ts". */
+export function isSlashCommand(text: string): boolean {
+  return /^\/[\w:-]+(\s|$)/.test(text);
 }
 
 /** Validate a recognized compact command before sending or saving an edit. */

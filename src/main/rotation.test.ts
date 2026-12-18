@@ -1411,13 +1411,13 @@ it("inspects both confirmed inputs and distinguishes a later partial scan", asyn
 });
 
 it("dates a quoted message from when it was queued, not when it was delivered", () => {
-  const waited: StoredEvent = { threadId: "a", seq: 1, at: 600_000, event: { kind: "user", text: "later", fromUser: true, queuedAt: 0 } };
+  const waited: StoredEvent = { threadId: "a", seq: 1, at: 600_000, event: { kind: "user", text: "later", fromUser: true, sentAt: 0 } };
   expect(recentMessages([waited]).text).toBe(`${L("user")}\n> later`);
   expect(userMessagesSince([waited]).text).toBe(`${L("user")}\n> later`);
 });
 
 it("dates get_thread's messages and shortened history from when they were sent", () => {
-  const waited: StoredEvent = { threadId: "a", seq: 7, at: 600_000, event: { kind: "user", text: "x".repeat(5000), fromUser: true, queuedAt: 0 } };
+  const waited: StoredEvent = { threadId: "a", seq: 7, at: 600_000, event: { kind: "user", text: "x".repeat(5000), fromUser: true, sentAt: 0 } };
   expect(threadMessages([waited])[0]).toMatchObject({ from: "user", at: agentTime(0) });
   expect(omittedAssignments([waited]).split("\n")[0]).toBe(`[user, event 7 · ${agentTime(0)}]`);
 });
