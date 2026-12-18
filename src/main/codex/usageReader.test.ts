@@ -22,7 +22,7 @@ describe("readCodexUsage", () => {
     const abort = new AbortController();
     const reading = readCodexUsage(abort.signal, () => server);
     abort.abort();
-    await expect(reading).rejects.toThrow("cancelled");
+    await expect(reading).rejects.toThrow("aborted");
     expect(server.closed).toBe(true);
   });
 });

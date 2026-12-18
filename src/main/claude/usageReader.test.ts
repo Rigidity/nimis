@@ -35,10 +35,14 @@ describe("claudeUsageReport", () => {
     });
   });
 
-  it("has nothing for an API key or an answer without windows", () => {
+  it("has nothing for an API key", () => {
     expect(claudeUsageReport({ rate_limits_available: false, rate_limits: null })).toBeNull();
-    expect(claudeUsageReport({ rate_limits_available: true, rate_limits: { five_hour: null } })).toBeNull();
     expect(claudeUsageReport(null)).toBeNull();
+  });
+
+  it("fails when a plan login's answer has no limits, as when the usage endpoint couldn't be reached", () => {
+    expect(() => claudeUsageReport({ rate_limits_available: true, rate_limits: null })).toThrow("couldn't get plan usage");
+    expect(() => claudeUsageReport({ rate_limits_available: true, rate_limits: { five_hour: null } })).toThrow("no usage limit");
   });
 });
 
@@ -65,7 +69,7 @@ describe("readClaudeUsage", () => {
     const abort = new AbortController();
     const reading = readClaudeUsage(abort.signal);
     abort.abort();
-    await expect(reading).rejects.toThrow("cancelled");
+    await expect(reading).rejects.toThrow("aborted");
     expect(sdk.close).toHaveBeenCalled();
   });
 });

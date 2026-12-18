@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderId } from "@shared/providers";
-import { type PlanUsageReport, USAGE_POLL_MS, USAGE_STALE_MS, type UsageReader, UsageRefresher } from "./usageRefresh";
+import type { PlanUsageReport } from "./runner";
+import { USAGE_POLL_MS, USAGE_STALE_MS, type UsageReader, UsageRefresher } from "./usageRefresh";
 
 const report = (utilization: number): PlanUsageReport => ({ windows: [{ id: "seven_day", utilization, resetsAt: null, status: "allowed" }], complete: false });
 
@@ -172,5 +173,45 @@ describe("UsageRefresher", () => {
     release();
     await reading;
     expect(t.applied).toEqual([]);
+  });
+
+  it("gives up a read that takes too long, counting it as failed", async () => {
+    vi.useFakeTimers();
+    const outcomes: unknown[] = [];
+    let now = 0;
+    let reads = 0;
+    const refresher = new UsageRefresher({
+      read: (_, signal) => {
+        reads++;
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      },
+      providers: () => ["claude"],
+      reportedAt: () => undefined,
+      apply: () => {},
+      now: () => now,
+      outcome: (_, outcome, error) => outcomes.push([outcome, (error as Error)?.message]),
+    }, USAGE_POLL_MS, 5_000);
+    const reading = refresher.refresh();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await reading;
+    expect(outcomes).toEqual([["failed", "Reading usage took over 5s."]]);
+    // Counted: the next read on demand waits two minutes, not one.
+    now = 60_000;
+    await refresher.refresh();
+    expect(reads).toBe(1);
+    now = 120_000;
+    void refresher.refresh();
+    expect(reads).toBe(2);
+    refresher.stop();
+  });
+
+  it("reports nothing for a read that fails after it was stopped", async () => {
+    let fail!: () => void;
+    const t = setUp({ answer: () => new Promise((_, reject) => (fail = () => reject(new Error("closed")))) });
+    const reading = t.refresher.refresh();
+    t.refresher.stop();
+    fail();
+    await reading;
+    expect(t.outcomes).toEqual([]);
   });
 });

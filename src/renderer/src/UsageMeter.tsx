@@ -67,17 +67,18 @@ function Bar({ window, pace, className }: { window: UsageWindow; pace: Pace | nu
 
 const PACE_TEXT: Record<Pace["state"], string> = { reserve: "text-success", deficit: "text-warning", even: "text-muted-foreground" };
 
-/**
- * Each provider's plan usage at a glance, in the top right corner (see ProviderMeter). A provider
- * none of whose sessions has reported usage (as an API key session never does) has none.
- */
 /** How usage keeps up to date, by whether Nimis can read it between turns (PlanUsage.unread). */
 const UNREAD_NOTES = {
   read: "Nimis checks every few minutes and as threads run.",
   unavailable: "This login doesn't share usage between turns, so it updates as threads run.",
   failed: "Nimis couldn't check it just now, so it updates as threads run until a check works.",
+  off: "Nimis doesn't check it while the provider is turned off in Settings.",
 };
 
+/**
+ * Each provider's plan usage at a glance, in the top right corner (see ProviderMeter). A provider
+ * none of whose sessions has reported usage (as an API key session never does) has none.
+ */
 export function UsageMeter({ usage, stopPercent, onOpenHistory }: { usage: ProviderUsage; stopPercent: number | null; onOpenHistory: (provider: ProviderId) => void }) {
   const reporting = PROVIDER_IDS.filter((p) => usage[p]);
   return reporting.map((provider) => (

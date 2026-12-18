@@ -78,18 +78,27 @@ const previousWindow = (usage: PlanUsage | null, id: string) => usage?.windows.f
 /** The windows a Claude usage read between turns may add, besides those sessions already report. */
 const READ_WINDOWS = new Set(["five_hour", "seven_day"]);
 
+/** Whether two reports of a window give the same reset time, so are of the same period. */
+const sameReset = (a: UsageWindow, b: UsageWindow) => a.resetsAt !== null && b.resetsAt !== null && Math.abs(a.resetsAt - b.resetsAt) <= RESET_TOLERANCE_MS;
+
 /**
- * A Claude usage read between turns, made to agree with what sessions report. It updates only the
- * 5-hour and weekly windows and those sessions have reported: a session's report replaces every
- * window, so one it leaves out would come and go with each read and turn, and a model's weekly limit
- * among them would stop and restart work each time. A window a session found reached stays so until
- * it resets, as the read's whole points can be just under the limit.
+ * A Claude usage read between turns (at `now`), made to agree with what sessions report:
+ * - It updates only the 5-hour and weekly windows and those sessions have reported. A session's
+ *   report replaces every window, so one it leaves out would come and go with each read and turn,
+ *   and a model's weekly limit among them would stop and restart work each time.
+ * - A window lower than known in the same period, or past its reset, is left out: usage doesn't
+ *   fall within a period, so it's an old copy (Claude Code answers from one, up to an hour old, when
+ *   it can't reach the usage endpoint) and must not lift a usage stop.
+ * - A window a session found reached stays so until it resets, as the read's whole points can be
+ *   just under the limit.
  */
-export function claudeReadAgainst(previous: PlanUsage | null, report: PlanUsageReport): PlanUsageReport {
+export function claudeReadAgainst(previous: PlanUsage | null, report: PlanUsageReport, now: number): PlanUsageReport {
   const windows = report.windows.flatMap((w) => {
     const before = previousWindow(previous, w.id);
     if (!before && !READ_WINDOWS.has(w.id)) return [];
-    const reached = before?.status === "rejected" && w.status !== "rejected" && Math.abs((before.resetsAt ?? 0) - (w.resetsAt ?? 0)) <= RESET_TOLERANCE_MS;
+    if (windowHasReset(w, now)) return [];
+    if (before && sameReset(before, w) && w.utilization < before.utilization) return [];
+    const reached = before?.status === "rejected" && w.status !== "rejected" && sameReset(before, w);
     return [reached ? { ...w, status: before.status } : w];
   });
   return { ...report, windows };

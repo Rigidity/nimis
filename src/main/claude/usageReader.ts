@@ -13,12 +13,14 @@ type Reading = { utilization?: unknown; resets_at?: unknown } | null | undefined
  * there is a percentage; nimis keeps a share from 0 to 1. The whole-point figure is used, not
  * `utilization_precise`: sessions' reports are whole points, and a reading that alternated between
  * the two would look like usage falling, which starts a new period (see samePeriod in usage.ts).
- * Null when the login has no plan limits (an API key) or the answer has no window nimis knows.
+ * Null when the login has no plan limits (an API key). Throws when it has them but the answer
+ * lists none nimis knows: Claude Code answers so when it couldn't reach the usage endpoint.
  */
 export function claudeUsageReport(answer: unknown): PlanUsageReport | null {
   if (typeof answer !== "object" || answer === null) return null;
   const { rate_limits_available: available, rate_limits: limits } = answer as { rate_limits_available?: unknown; rate_limits?: Record<string, Reading> | null };
-  if (available !== true || typeof limits !== "object" || limits === null) return null;
+  if (available !== true) return null;
+  if (typeof limits !== "object" || limits === null) throw new Error("Claude Code couldn't get plan usage.");
   const windows: UsageWindow[] = [];
   for (const id of WINDOWS) {
     const reading = limits[id];
@@ -28,8 +30,9 @@ export function claudeUsageReport(answer: unknown): PlanUsageReport | null {
     const resets = typeof reading.resets_at === "string" ? Date.parse(reading.resets_at) : NaN;
     windows.push({ id, utilization: Math.min(Math.max(utilization / 100, 0), 1), resetsAt: Number.isFinite(resets) ? resets : null, status: utilization >= 100 ? "rejected" : "allowed" });
   }
+  if (!windows.length) throw new Error("Claude Code's answer had no usage limit Nimis knows.");
   // Only the windows it lists: one it leaves out is unknown, not gone.
-  return windows.length ? { windows, complete: false } : null;
+  return { windows, complete: false };
 }
 
 /**
@@ -58,7 +61,7 @@ export async function readClaudeUsage(signal: AbortSignal): Promise<PlanUsageRep
     },
   });
   let cancel!: () => void;
-  const cancelled = new Promise<never>((_, reject) => (cancel = () => reject(new Error("Reading Claude usage was cancelled."))));
+  const cancelled = new Promise<never>((_, reject) => (cancel = () => reject(signal.reason)));
   cancelled.catch(() => {});
   signal.addEventListener("abort", cancel, { once: true });
   try {

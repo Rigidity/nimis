@@ -1,8 +1,6 @@
 import type { ProviderId } from "@shared/providers";
 import type { PlanUsageReport } from "./runner";
 
-export type { PlanUsageReport };
-
 /** Reads a provider's plan usage now, without a turn. Null when it has none (an API key). */
 export type UsageReader = (provider: ProviderId, signal: AbortSignal) => Promise<PlanUsageReport | null>;
 
@@ -15,7 +13,7 @@ const MIN_GAP_MS = 60_000;
 /** The longest wait after failures, or for a login that has no plan usage to read. */
 const MAX_BACKOFF_MS = 60 * 60_000;
 /** A read that takes longer than this is given up and counts as a failure. get_usage waits for it. */
-const READ_TIMEOUT_MS = 15_000;
+export const READ_TIMEOUT_MS = 15_000;
 /** How often the timer checks what's due. Short, so a Mac waking from sleep reads within a minute. */
 const TICK_MS = 60_000;
 
@@ -51,7 +49,7 @@ export class UsageRefresher {
   private timer: ReturnType<typeof setInterval> | null = null;
   private abort = new AbortController();
 
-  constructor(private hooks: UsageRefreshHooks, private pollMs = USAGE_POLL_MS) {}
+  constructor(private hooks: UsageRefreshHooks, private pollMs = USAGE_POLL_MS, private readTimeoutMs = READ_TIMEOUT_MS) {}
 
   start(): void {
     if (this.timer || this.pollMs <= 0) return;
@@ -106,7 +104,10 @@ export class UsageRefresher {
     if (this.abort.signal.aborted) return Promise.resolve();
     const startedAt = this.hooks.now();
     state.attemptAt = startedAt;
-    const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(READ_TIMEOUT_MS)]);
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(new Error(`Reading usage took over ${this.readTimeoutMs / 1000}s.`)), this.readTimeoutMs);
+    timer.unref?.();
+    const signal = AbortSignal.any([this.abort.signal, timeout.signal]);
     state.running = (async () => {
       try {
         const report = await this.hooks.read(provider, signal);
@@ -126,6 +127,7 @@ export class UsageRefresher {
         state.failures++;
         if (!this.abort.signal.aborted) this.hooks.outcome(provider, "failed", error);
       } finally {
+        clearTimeout(timer);
         state.running = null;
       }
     })();

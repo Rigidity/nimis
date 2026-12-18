@@ -114,6 +114,13 @@ export function isScheduleMutation(name: string): boolean {
   return Object.entries(schedules).some(([key, tool]) => name === `mcp__nimis__${key}` && !tool.readOnly);
 }
 
+/** What get_usage says about a provider whose usage Nimis can't read between turns (PlanUsage.unread). */
+const BETWEEN_TURNS = {
+  unavailable: "This login doesn't share usage between turns; it updates only as threads run.",
+  failed: "The last read between turns failed; usage updates as threads run until one succeeds.",
+  off: "Not read while the provider is turned off in Settings.",
+};
+
 const TOOLS = {
   desktop_work: def({
     description:
@@ -661,7 +668,7 @@ const TOOLS = {
       const thread = mustThread(backend, self);
       const all = await backend.freshUsage();
       const stopAt = backend.getSettings().usageStopPercent;
-      const now = Date.now();
+      const now = backend.now();
       const plan = (usage: PlanUsage | undefined) => ({
         limits: usage
           ? usageAt(usage, now).windows.map((w) => ({
@@ -672,7 +679,7 @@ const TOOLS = {
             }))
           : "None reported yet (an API key login has none).",
         ...(usage ? { reportedAt: new Date(usage.at).toISOString(), ageMinutes: Math.max(0, Math.round((now - usage.at) / 60_000)) } : {}),
-        ...(usage?.unread ? { betweenTurns: usage.unread === "unavailable" ? "This login doesn't share usage between turns; it updates only as threads run." : "The last read between turns failed; usage updates as threads run until one succeeds." } : {}),
+        ...(usage?.unread ? { betweenTurns: BETWEEN_TURNS[usage.unread] } : {}),
       });
       // The calling thread's provider first, then any other that has reported usage.
       const providers = [thread.provider, ...(Object.keys(all) as (keyof typeof all)[]).filter((p) => p !== thread.provider)];

@@ -19,7 +19,7 @@ export async function readCodexUsage(signal: AbortSignal, transport: TransportFa
     const response = await conn.request<Json>("account/rateLimits/read");
     return isObj(response) ? initialLimitReport(response, readAt) : null;
   } catch (error) {
-    throw signal.aborted ? new Error("Reading Codex usage was cancelled.") : error;
+    throw signal.aborted ? signal.reason : error;
   } finally {
     signal.removeEventListener("abort", abort);
     await conn.close().catch(() => {});

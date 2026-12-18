@@ -1194,7 +1194,7 @@ export function App() {
   const editLengths = useCallback(() => setEditingLengths(true), []);
   const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
-  // refreshUsage only reads the backend's usage, so the first one serves for good.
+  // refreshUsage is a new function each render but always does the same, so the first one is enough.
   useEffect(() => recheckUsageOnFocus(refreshUsage), []);
   useReadAloudCleanup(threads, attentionSettings);
   const sidebar = useSidebarWidth();

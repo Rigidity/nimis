@@ -232,17 +232,28 @@ describe("calibrate and estimateShares", () => {
 describe("claudeReadAgainst", () => {
   const w = (id: string, utilization: number, resetsAt: number | null, status = "allowed") => ({ id, utilization, resetsAt, status });
   const usage = (windows: ReturnType<typeof w>[]): PlanUsage => ({ windows, at: 0 });
+  const now = 1_000;
 
   it("adds only the 5-hour and weekly windows besides those sessions report", () => {
-    const read = { windows: [w("five_hour", 0.1, 5), w("seven_day", 0.2, 9), w("seven_day_sonnet", 0.95, 9), w("seven_day_opus", 0.3, 9)], complete: false };
-    expect(claudeReadAgainst(null, read).windows.map((x) => x.id)).toEqual(["five_hour", "seven_day"]);
-    expect(claudeReadAgainst(usage([w("seven_day_opus", 0.2, 9)]), read).windows.map((x) => x.id)).toEqual(["five_hour", "seven_day", "seven_day_opus"]);
+    const read = { windows: [w("five_hour", 0.1, 5_000), w("seven_day", 0.2, 9_000), w("seven_day_sonnet", 0.95, 9_000), w("seven_day_opus", 0.3, 9_000)], complete: false };
+    expect(claudeReadAgainst(null, read, now).windows.map((x) => x.id)).toEqual(["five_hour", "seven_day"]);
+    expect(claudeReadAgainst(usage([w("seven_day_opus", 0.2, 9_000)]), read, now).windows.map((x) => x.id)).toEqual(["five_hour", "seven_day", "seven_day_opus"]);
   });
 
   it("keeps a limit a session found reached until it resets", () => {
     const reached = usage([w("seven_day", 1, 9_000_000, "rejected")]);
-    expect(claudeReadAgainst(reached, { windows: [w("seven_day", 0.99, 9_000_000)], complete: false }).windows[0].status).toBe("rejected");
+    expect(claudeReadAgainst(reached, { windows: [w("seven_day", 1, 9_000_000)], complete: false }, now).windows[0].status).toBe("rejected");
     // A new period (another reset time) is allowed again.
-    expect(claudeReadAgainst(reached, { windows: [w("seven_day", 0.01, 99_000_000)], complete: false }).windows[0].status).toBe("allowed");
+    expect(claudeReadAgainst(reached, { windows: [w("seven_day", 0.01, 99_000_000)], complete: false }, now).windows[0].status).toBe("allowed");
+    // Without reset times there's no telling it's the same period.
+    expect(claudeReadAgainst(usage([w("seven_day", 1, null, "rejected")]), { windows: [w("seven_day", 1, null)], complete: false }, now).windows[0].status).toBe("allowed");
+  });
+
+  it("leaves out an old copy: lower than known in the same period, or past its reset", () => {
+    const known = usage([w("seven_day", 0.95, 9_000_000), w("five_hour", 0.2, 5_000_000)]);
+    const read = { windows: [w("seven_day", 0.4, 9_000_000), w("five_hour", 0.5, 500)], complete: false };
+    expect(claudeReadAgainst(known, read, now).windows).toEqual([]);
+    // In a new period usage can be lower.
+    expect(claudeReadAgainst(known, { windows: [w("seven_day", 0.1, 99_000_000)], complete: false }, now).windows).toHaveLength(1);
   });
 });

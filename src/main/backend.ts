@@ -1519,7 +1519,7 @@ export class Backend {
         providers: () => enabledProviders(this.getSettings().providers),
         reportedAt: (provider) => this.usage[provider]?.at,
         apply: (provider, report) => {
-          this.recordPlanUsage(provider, provider === "claude" ? claudeReadAgainst(this.usage.claude ?? null, report) : report, true);
+          this.recordPlanUsage(provider, provider === "claude" ? claudeReadAgainst(this.usage.claude ?? null, report, this.now()) : report, true);
         },
         now: () => this.now(),
         outcome: (provider, outcome, error) => {
@@ -1547,7 +1547,8 @@ export class Backend {
     return this.options.ownTurnWaitMs ?? OWN_TURN_WAIT_MS;
   }
 
-  private now(): number {
+  /** The backend's clock (BackendOptions.now). */
+  now(): number {
     return this.options.now?.() ?? Date.now();
   }
 
@@ -2037,7 +2038,8 @@ export class Backend {
   /** A provider's usage as handed out: saying so while it can't be read between turns. */
   private shownUsage(provider: ProviderId): PlanUsage | undefined {
     const usage = this.usage[provider];
-    const unread = this.usageUnread[provider];
+    const off = this.usageRefresher && !enabledProviders(this.getSettings().providers).includes(provider);
+    const unread = off ? "off" : this.usageUnread[provider];
     return usage && unread ? { ...usage, unread } : usage;
   }
 
@@ -2410,6 +2412,13 @@ export class Backend {
     if (patch.attentionMode && current.attentionMode !== patch.attentionMode) this.attention.end(current.attentionMode, collect?.());
     if (jiraSite) this.fillJiraUrls(jiraSite);
     if (stopAt !== undefined) this.updateUsageStop();
+    // Turning a provider off or on changes whether its usage is read between turns (PlanUsage.unread).
+    if (patch.providers !== undefined && this.usageRefresher) {
+      for (const provider of PROVIDER_IDS) {
+        const usage = this.shownUsage(provider);
+        if (usage) this.emit({ type: "usage-updated", provider, usage });
+      }
+    }
     if (patch.readAloud === false) this.briefCall?.abort.abort();
     if (slots !== undefined) this.slots.limitChanged();
     if (patch.modelHeadlines === false) this.cancelAllHeadlines();
@@ -3187,7 +3196,7 @@ export class Backend {
       if (this.usage.claude) this.turnCutOff("claude");
     }, report => {
       // Only provider-wide quota data. No thread identifier, usage history row or live event.
-      const usage = applyPlanUsage(this.usage.claude ?? null, report, Date.now());
+      const usage = applyPlanUsage(this.usage.claude ?? null, report, this.now());
       if (!usage) return;
       this.usage.claude = usage;
       this.store.setSetting(usageKey("claude"), usage);
