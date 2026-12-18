@@ -231,7 +231,7 @@ export function ReadAloudDeviceSettings() {
   const sampling = useIsReading(SAMPLE.threadId, SAMPLE.seq);
   return (
     <>
-      <SettingRow id="read-aloud-voice" title="Voice" description="On this device. Each device you use Nimis on picks its own.">
+      <SettingRow id="read-aloud-voice" title="Voice">
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
             <OptionSelect<ReadAloudVoice>
@@ -255,7 +255,7 @@ export function ReadAloudDeviceSettings() {
       </SettingRow>
       <SettingRow
         id="brief-first"
-        title="Brief first in hands-free"
+        title="Summarize long hands-free replies"
         description="Send longer hands-free replies to the utility model for a short spoken summary. This uses your model allowance. Say “more” or tap Hear more for the full reply."
         compact
       >
@@ -264,7 +264,7 @@ export function ReadAloudDeviceSettings() {
       <SettingRow
         id="read-aloud-auto"
         title="Read new replies aloud"
-        description="On this device: each reply that ends a turn in the open thread is read as it arrives."
+        description="Automatically play the final reply of each turn in the open thread."
         details="A phone keeps playing with its screen locked, but a page in the background can't hear about new replies, so keep Nimis open on the thread to have them read."
         compact
       >
