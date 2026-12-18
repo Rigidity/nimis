@@ -132,12 +132,8 @@ export class FakeGitHub implements GitHub {
   /** Set to make createPr fail with it, as gh does when GitHub refuses a PR. */
   createFailsWith: Error | null = null;
 
-  /** The open PR from `branch` in the fake's own repository, newest first. */
-  /** Every owner branchPr was asked to match, oldest first. */
-  readonly branchPrOwners: (string | null)[] = [];
-
-  async branchPr(_cwd: string, branch: string, owner: string | null, signal: AbortSignal): Promise<BranchPr | null> {
-    this.branchPrOwners.push(owner);
+  /** The open PR from `branch` in the fake's own repository, newest first; it has no forks, so `owner` doesn't matter. */
+  async branchPr(_cwd: string, branch: string, _owner: string | null, signal: AbortSignal): Promise<BranchPr | null> {
     await Promise.resolve();
     signal.throwIfAborted();
     if (this.failWith) throw this.failWith;

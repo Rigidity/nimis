@@ -614,7 +614,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > Commit message: an imperative summary line of at most 72 characters; then, only when it helps, a blank line and a short body wrapped at 72.\
 > PR title: a short imperative summary in sentence case, without a final period.\
 > PR body: concise Markdown for a reviewer, saying what changed and why. When \<pr_template\> is given, fill in its sections and keep its headings. Mention testing only as the thread shows it.\
-> Don't invent details. Don't add attribution, sign-offs, "Co-Authored-By" or "Generated with" lines. Name an issue only when \<implementing\> lists it, as "Closes \#N" in the body.\
+> Don't invent details. Don't add attribution, sign-offs, "Co-Authored-By" or "Generated with" lines. Name an issue only when \<implementing\> lists it as a GitHub issue, closing it in the body with "Closes" and the reference exactly as listed (owner/repo\#N for another repository).\
 > Return only:\
 > \<commit\>\
 > message\

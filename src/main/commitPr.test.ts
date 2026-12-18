@@ -157,7 +157,10 @@ describe("Commit & PR safeguards", () => {
     expect((await t.backend.draftCommitPr(t.id)).files).toEqual([" M README.md", "?? g.txt"]);
     await t.backend.commitAndPr(t.id, { commitMessage: "Add g", title: "Add g", body: "", draft: false });
     sh(t.cwd, "commit", "-q", "--allow-empty", "-m", "Committed by the agent");
-    expect(await t.backend.draftCommitPr(t.id, false)).toMatchObject({ uncommitted: 0, unpushed: 1, files: [], pr: { number: 1 } });
+    // Nothing to write for a push alone, so the model isn't asked.
+    const calls = t.titler.commitPrRequests.length;
+    expect(await t.backend.draftCommitPr(t.id)).toMatchObject({ uncommitted: 0, unpushed: 1, files: [], pr: { number: 1 }, note: null });
+    expect(t.titler.commitPrRequests).toHaveLength(calls);
     const result = await t.backend.commitAndPr(t.id, { commitMessage: "", title: "", body: "", draft: false });
     expect(result).toEqual({ commit: null, pr: { url: "https://github.com/octo/demo/pull/1", number: 1, created: false } });
     expect(t.remoteHead(`refs/heads/${t.branch}`)).toBe(sh(t.cwd, "rev-parse", "HEAD"));
@@ -188,13 +191,33 @@ describe("Commit & PR safeguards", () => {
     expect(t.thread(t.id)!.links).toContainEqual(expect.objectContaining({ ref: "octo/demo#7", role: "implementing" }));
   });
 
+  it("links a PR gh printed no URL for, and a branch's PR opened elsewhere when pushing to it", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "k.txt"), "k\n");
+    t.github.createPr = async (_cwd, pr) => {
+      t.github.put("octo/demo", { kind: "github-pr", number: 8, title: pr.title, state: "open", head: pr.head });
+      return "Warning: 1 uncommitted change";
+    };
+    expect((await t.backend.commitAndPr(t.id, { commitMessage: "Add k", title: "Add k", body: "", draft: false })).pr).toMatchObject({ number: 8, created: true });
+    expect(t.thread(t.id)!.links).toContainEqual(expect.objectContaining({ ref: "octo/demo#8", role: "implementing" }));
+
+    const other = await setup();
+    other.github.put("octo/demo", { kind: "github-pr", number: 5, title: "Opened on GitHub", state: "open", head: other.branch });
+    writeFileSync(join(other.cwd, "l.txt"), "l\n");
+    expect((await other.backend.commitAndPr(other.id, { commitMessage: "Add l", title: "", body: "", draft: false })).pr).toMatchObject({ number: 5, created: false });
+    expect(other.thread(other.id)!.links).toContainEqual(expect.objectContaining({ ref: "octo/demo#5", role: "implementing" }));
+  });
+
   it("refuses a branch tracking another name, and knows a GitHub remote's owner", async () => {
     const t = await setup();
     writeFileSync(join(t.cwd, "j.txt"), "j\n");
     sh(t.cwd, "push", "-q", "origin", "HEAD:refs/heads/elsewhere");
     sh(t.cwd, "branch", "-q", "--set-upstream-to=origin/elsewhere");
-    await expect(t.backend.commitAndPr(t.id, { commitMessage: "Add j", title: "Add j", body: "", draft: false })).rejects.toThrow(/tracks origin\/elsewhere, a branch of another name/);
+    await expect(t.backend.commitAndPr(t.id, { commitMessage: "Add j", title: "Add j", body: "", draft: false })).rejects.toThrow(/tracks origin\/elsewhere, not origin\/test\/add-a-greeting/);
     expect(sh(t.cwd, "status", "--porcelain")).toBe("?? j.txt");
+    // Tracking the default branch is fine: it's where the branch started.
+    sh(t.cwd, "branch", "-q", "--set-upstream-to=origin/main");
+    expect(await branchState(t.cwd)).toMatchObject({ uncommitted: 1 });
     sh(t.cwd, "branch", "-q", "--unset-upstream");
     // Only read: tests can't reach github.com (GIT_ALLOW_PROTOCOL=file).
     sh(t.clone, "remote", "set-url", "origin", "https://github.com/alice/demo.git");

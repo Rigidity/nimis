@@ -7895,7 +7895,8 @@ export class Backend {
     const draft = { branch: state.branch, base: state.base, uncommitted: state.uncommitted, files: state.files, unpushed: state.unpushed, pr };
     const fallback = { commitMessage: thread.title, title: thread.title, body: "" };
     const utility = this.utilityModel();
-    if (!write) return { ...draft, ...fallback, note: null };
+    // A push to an open PR has nothing to write.
+    if (!write || (pr && !state.uncommitted)) return { ...draft, ...fallback, note: null };
     if (!this.titler.complete) return { ...draft, ...fallback, note: "The utility model isn't available, so these start from the thread's title." };
     if (this.stopped(utility.provider)) return { ...draft, ...fallback, note: "The utility model's provider is stopped at its usage limit, so these start from the thread's title." };
     const project = this.store.getProject(thread.projectId);
@@ -7954,17 +7955,23 @@ export class Backend {
         if (commit && err instanceof CommitPrError) throw new CommitPrError(`Committed ${commit.slice(0, 7)}, but pushing ${state.branch} failed.`, err.output);
         throw err;
       }
-      if (existing) return { commit, pr: { url: existing.url, number: existing.number, created: false } };
+      if (existing) {
+        // Its PR may not be linked yet (one opened on GitHub, or before the thread was): it is now.
+        const link = createdPr(existing.url);
+        if (link) this.saveLinks(threadId, [{ ...link, title: existing.title }], "auto");
+        return { commit, pr: { url: existing.url, number: existing.number, created: false } };
+      }
       const pushed = `${commit ? `Committed ${commit.slice(0, 7)} and pushed` : "Pushed"} ${state.branch}`;
       const head = state.owner ? `${state.owner}:${state.branch}` : state.branch;
+      // gh can fail, or print no URL, after GitHub opened the PR (a timeout, say): then it's there to link.
+      const opened = () => this.github.branchPr!(cwd, state.branch, state.owner, new AbortController().signal).then((pr) => pr?.url ?? "", () => "");
       let output: string;
       try {
         output = await this.github.createPr!(cwd, { head, base: state.base, title, body: request.body.trim(), draft: request.draft }, new AbortController().signal);
+        if (!createdPr(output)) output = `${output}\n${await opened()}`;
       } catch (err) {
-        // gh can fail after GitHub opened the PR (a timeout, say): then it's there to link.
-        const opened = await this.github.branchPr!(cwd, state.branch, state.owner, new AbortController().signal).catch(() => null);
-        if (!opened) throw new CommitPrError(`${pushed}, but opening its PR failed.`, errorMessage(err));
-        output = opened.url;
+        output = await opened();
+        if (!output) throw new CommitPrError(`${pushed}, but opening its PR failed.`, errorMessage(err));
       }
       const link = createdPr(output);
       const number = Number(/\/pull\/(\d+)/.exec(link?.url ?? "")?.[1]);
