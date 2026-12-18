@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import { windowThread } from "./threadWindows";
 import { completedAssistant, hiddenPreview, includesApproval, recapPreview, replacedResult } from "@shared/attention";
 import { useEffect, useRef, useState } from "react";
 import { needsAttention, type BackendEvent, type Settings, type StoredEvent, type Thread } from "@shared/types";
@@ -103,6 +104,8 @@ export function useAttentionAlerts(openThread: Thread | undefined, settings: Set
         if (!alert) return;
         // Asked now rather than from state: the focus may have changed since the last render.
         if (e.threadId === openThreadId && document.hasFocus()) return;
+        // One chime for every window: the main window's, unless the thread is in front in a window of its own.
+        if (windowThread || e.threadId === window.threadWindows?.current().focused) return;
         if (settings?.alertSound ?? true) playChime();
       }),
     [],

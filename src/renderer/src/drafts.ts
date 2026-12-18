@@ -119,6 +119,20 @@ export class DraftStore {
     return persisted;
   }
 
+  /**
+   * Another window (a thread's own; see threadWindows.ts) saved a draft to storage: forget this
+   * window's copy, so its composer shows that one and doesn't later save its older text over it.
+   * `storageKey` is the item's, or null when storage was cleared.
+   */
+  changedElsewhere(storageKey: string | null): void {
+    if (storageKey !== null && !storageKey.startsWith(DRAFT_PREFIX)) return;
+    const keys = storageKey === null ? new Set([...this.memory.keys(), ...this.listeners.keys()]) : [storageKey.slice(DRAFT_PREFIX.length)];
+    for (const key of keys) {
+      this.memory.delete(key);
+      for (const listener of this.listeners.get(key) ?? []) listener();
+    }
+  }
+
   /** Drops the drafts of threads and projects that no longer exist. */
   prune(threadIds: ReadonlySet<string>, projectIds: ReadonlySet<string>): void {
     this.discard((key) => {
@@ -155,6 +169,10 @@ export class DraftStore {
 
 /** The app's drafts. Storage is looked up when used, so importing this works where there's none (tests). */
 export const drafts = new DraftStore(() => globalThis.localStorage);
+// Only other windows' writes arrive as storage events.
+globalThis.window?.addEventListener("storage", (e) => {
+  if (e.storageArea === globalThis.localStorage) drafts.changedElsewhere(e.key);
+});
 
 /**
  * Like `useState` for a composer's text: the saved draft under `key`, saving every change. It follows

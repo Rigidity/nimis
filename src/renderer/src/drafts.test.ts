@@ -194,3 +194,23 @@ describe("DraftStore", () => {
     expect(store.get(threadDraftKey("t1"))).toBe("");
   });
 });
+
+it("follows a draft another window saved instead of keeping its own older copy", () => {
+  const storage = memoryStorage();
+  const store = new DraftStore(() => storage);
+  const key = threadDraftKey("t1");
+  store.set(key, "typed here");
+  let heard = 0;
+  store.subscribe(key, () => heard++);
+  // The thread's own window saves to the shared storage, which this window hears as a storage event.
+  storage.setItem(DRAFT_PREFIX + key, "typed in its window");
+  store.changedElsewhere(DRAFT_PREFIX + key);
+  expect(store.get(key)).toBe("typed in its window");
+  expect(heard).toBe(1);
+  store.changedElsewhere("nimis.threadOrder");
+  expect(heard).toBe(1);
+  storage.removeItem(DRAFT_PREFIX + key);
+  store.changedElsewhere(null);
+  expect(store.get(key)).toBe("");
+  expect(heard).toBe(2);
+});

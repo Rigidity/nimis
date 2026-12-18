@@ -232,6 +232,32 @@ contextBridge.exposeInMainWorld("onQuickCapture", (open: () => void) => {
   return () => { openCapture = undefined; };
 });
 
+// Desktop only: threads in windows of their own (see openThreadWindow in src/main/index.ts).
+type ThreadWindows = { open: string[]; focused: string | null };
+let threadWindows: ThreadWindows = { open: [], focused: null };
+const threadWindowListeners = new Set<(state: ThreadWindows) => void>();
+const setThreadWindows = (state: ThreadWindows | null) => {
+  if (!state) return;
+  threadWindows = state;
+  for (const listener of threadWindowListeners) listener(state);
+};
+ipcRenderer.on("nimis:thread-windows", (_e, state: ThreadWindows) => setThreadWindows(state));
+void ipcRenderer.invoke("nimis:thread-windows").then(setThreadWindows, () => {});
+contextBridge.exposeInMainWorld("threadWindows", {
+  open: (threadId: string) => ipcRenderer.invoke("nimis:open-thread-window", threadId),
+  current: () => threadWindows,
+  subscribe(listener: (state: ThreadWindows) => void) {
+    threadWindowListeners.add(listener);
+    return () => { threadWindowListeners.delete(listener); };
+  },
+  showInMain: (view: unknown) => ipcRenderer.send("nimis:show-in-main", view),
+  onShowView(listener: (view: unknown) => void) {
+    const handler = (_e: unknown, view: unknown) => listener(view);
+    ipcRenderer.on("nimis:show-view", handler);
+    return () => { ipcRenderer.off("nimis:show-view", handler); };
+  },
+});
+
 // Mac desktop only. These actions have no remote bridge.
 if (process.platform === "darwin") {
   contextBridge.exposeInMainWorld("viewLocalLink", (url: string) => ipcRenderer.invoke("nimis:view-local-link", url));

@@ -55,12 +55,15 @@ if (installedMac) {
 app.setName("Nimis");
 
 let mainWindow: BrowserWindow | null = null;
+/** Threads open in windows of their own (see openThreadWindow), by thread. */
+const threadWindows = new Map<string, BrowserWindow>();
 let quitting = false;
 /** The backend has stopped its sessions and timers for the quit, so the app may exit. */
 let backendStopped = false;
-// Threads' browser pages live in the main window, so they're shown and hidden by the renderer.
+// Threads' browser pages live in the window showing the thread: its own window while it has one,
+// else the main window. That window's renderer shows and hides them.
 const browser = new ElectronBrowserHost(
-  () => mainWindow,
+  (threadId) => threadWindows.get(threadId) ?? mainWindow,
   (threadId, state) => tellBackend("browserUpdated", threadId, state),
 );
 // Only use the bundled local renderer. A dev server can leave stale files in out/.
@@ -206,6 +209,7 @@ function startBackend(): void {
     startBackend();
     if (hasStarted) tellBackend("started");
     mainWindow?.webContents.reload();
+    for (const win of threadWindows.values()) win.webContents.reload();
   });
 }
 
@@ -218,7 +222,8 @@ function tellBackend(name: string, ...args: unknown[]): void {
 }
 
 function sendWindowState(): void {
-  tellBackend("windowState", { open: !!mainWindow, focused: !!mainWindow?.isFocused() });
+  const focused = !!mainWindow?.isFocused() || [...threadWindows.values()].some((win) => win.isFocused());
+  tellBackend("windowState", { open: !!mainWindow, focused });
 }
 
 function showNotification(id: string, spec: NotificationSpec): void {
@@ -244,7 +249,7 @@ function showNotification(id: string, spec: NotificationSpec): void {
 
 // Like the alarm test, this capability stays out of backend RPC and HTTP.
 ipcMain.handle("nimis:view-local-link", (event, url: unknown) => {
-  const win = mainWindow;
+  const win = appWindow(event.sender);
   if (!win || quitting || !localLinkSender(process.platform, win.webContents, event)) {
     throw new Error("Local links require the Mac desktop window.");
   }
@@ -310,8 +315,11 @@ function createWindow(): void {
     sendWindowState();
     // Closed before its page loaded: the app got that far, and the threads shouldn't wait for another window.
     if (!process.env[LAUNCH_ENV.watched]) started();
-    // The pages were in the window; a new window starts without them.
+    // Threads' own windows go with it, so there's never one without the main window to go back to.
+    for (const win of threadWindows.values()) win.close();
+    // The pages were in the windows; a new window starts without them.
     browser.closeAll();
+    sendThreadWindows();
   });
   mainWindow.on("focus", () => {
     // flashFrame keeps flashing until it's turned off.
@@ -320,17 +328,121 @@ function createWindow(): void {
   });
   mainWindow.on("blur", sendWindowState);
 
-  mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+  guardAppPage(mainWindow);
+  loadApp(mainWindow);
+}
 
-  // Open external links in the browser, never inside the app window.
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+/** The app's page stays put, and opens external links in the browser, never inside the app's windows. */
+function guardAppPage(win: BrowserWindow): void {
+  win.webContents.on("will-navigate", (event) => event.preventDefault());
+  win.webContents.setWindowOpenHandler(({ url }) => {
     if (externalLinkAllowed(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
-
-  if (process.env.ELECTRON_RENDERER_URL) void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
-  else void mainWindow.loadFile(join(import.meta.dirname, "../renderer/index.html"));
 }
+
+/** Loads the app's page; `thread` pins it to one thread (see openThreadWindow). */
+function loadApp(win: BrowserWindow, thread?: string): void {
+  const query: Record<string, string> = thread === undefined ? {} : { thread };
+  if (process.env.ELECTRON_RENDERER_URL) {
+    const url = new URL(process.env.ELECTRON_RENDERER_URL);
+    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+    void win.loadURL(url.toString());
+  } else void win.loadFile(join(import.meta.dirname, "../renderer/index.html"), { query });
+}
+
+/** The app window, main or a thread's own, whose page `sender` is. */
+function appWindow(sender: Electron.WebContents): BrowserWindow | undefined {
+  if (mainWindow && sender === mainWindow.webContents) return mainWindow;
+  for (const win of threadWindows.values()) if (sender === win.webContents) return win;
+}
+
+/** Thread ids are UUIDs; anything else isn't a local thread (a paired desktop's, say). */
+const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Shows a thread in a window of its own, beside the main window: the same page, pinned to the thread,
+ * with its own port to the backend. One per thread; asking again brings it forward. The thread's
+ * browser page moves into it while it's open (see ElectronBrowserHost.rehome), and it closes with the
+ * main window.
+ */
+function openThreadWindow(threadId: string): void {
+  const existing = threadWindows.get(threadId);
+  if (existing) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return;
+  }
+  const win = new BrowserWindow({
+    width: 1000,
+    height: 860,
+    // Wider than the phone layout (narrow.ts), which has no room for the title bar's buttons.
+    minWidth: 800,
+    minHeight: 480,
+    title: "Nimis",
+    titleBarStyle: "hiddenInset",
+    backgroundColor: "#0f1115",
+    icon: iconFile(),
+    webPreferences: {
+      preload: join(import.meta.dirname, "../preload/index.cjs"),
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  threadWindows.set(threadId, win);
+  browser.rehome(threadId);
+  // Before the window goes, while the browser page can still be taken out of it.
+  const release = () => {
+    if (threadWindows.get(threadId) !== win) return;
+    threadWindows.delete(threadId);
+    browser.rehome(threadId);
+    sendThreadWindows();
+    sendWindowState();
+  };
+  win.on("close", release);
+  win.on("closed", release);
+  win.on("focus", () => {
+    sendThreadWindows();
+    sendWindowState();
+  });
+  win.on("blur", () => {
+    sendThreadWindows();
+    sendWindowState();
+  });
+  guardAppPage(win);
+  loadApp(win, threadId);
+  sendThreadWindows();
+}
+
+/** Which threads have windows of their own, and which of those has the focus, for every app page. */
+function threadWindowsState(): { open: string[]; focused: string | null } {
+  let focused: string | null = null;
+  for (const [id, win] of threadWindows) if (!win.isDestroyed() && win.isFocused()) focused = id;
+  return { open: [...threadWindows.keys()], focused };
+}
+
+function sendThreadWindows(): void {
+  const state = threadWindowsState();
+  for (const win of [mainWindow, ...threadWindows.values()]) {
+    if (win && !win.isDestroyed()) win.webContents.send("nimis:thread-windows", state);
+  }
+}
+
+ipcMain.handle("nimis:thread-windows", (event) => (appWindow(event.sender) ? threadWindowsState() : null));
+ipcMain.handle("nimis:open-thread-window", (event, threadId: unknown) => {
+  if (!appWindow(event.sender) || event.senderFrame !== event.sender.mainFrame || quitting || !mainWindow) return;
+  if (typeof threadId !== "string" || !THREAD_ID.test(threadId)) throw new Error("That thread can't open in its own window.");
+  openThreadWindow(threadId);
+});
+// A thread's window shows just its thread: anything else it opens goes to the main window.
+ipcMain.on("nimis:show-in-main", (event, view: unknown) => {
+  const from = appWindow(event.sender);
+  if (!from || from === mainWindow || !mainWindow || quitting) return;
+  if (!view || typeof view !== "object" || typeof (view as { kind?: unknown }).kind !== "string") return;
+  showWindow();
+  mainWindow.webContents.send("nimis:show-view", view);
+});
 
 /** Brings the window forward, or opens a new one if it was closed. */
 function showWindow(): void {
@@ -343,8 +455,8 @@ function showWindow(): void {
 // Each page the window loads asks for a port to the backend (see the preload script).
 ipcMain.on("nimis:connect", (e) => {
   const sender = e.sender;
-  // Only the app's own page: the browser pages have no preload, but they're never given one either way.
-  if (sender !== mainWindow?.webContents) return;
+  // Only the app's own pages: the browser pages have no preload, but they're never given one either way.
+  if (!appWindow(sender)) return;
   void backendReady.then(() => {
     if (sender.isDestroyed() || !backendProcess) return;
     const { port1, port2 } = new MessageChannelMain();

@@ -12,7 +12,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Pin, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, AppWindow, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Pin, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -112,6 +112,7 @@ import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { QueuePanel } from "./QueuePanel";
+import { openElsewhere, openThreadWindow, useThreadWindows, windowThread } from "./threadWindows";
 import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
@@ -488,6 +489,12 @@ function SidebarThreadRow(props: {
         </ContextMenuTrigger>
         {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
         <ContextMenuContent className="w-56" onCloseAutoFocus={(e) => e.preventDefault()}>
+          {/* A paired desktop's threads aren't this Mac's to open in a window. */}
+          {!host && window.threadWindows && (
+            <ContextMenuItem onSelect={() => void openThreadWindow(thread.id).catch(showError)}>
+              <AppWindow /> Open in new window
+            </ContextMenuItem>
+          )}
           {readOnly ? <ContextMenuItem onSelect={() => props.actions.open(thread.id)}>Open thread</ContextMenuItem> : props.menu}
         </ContextMenuContent>
       </ContextMenu>
@@ -1212,8 +1219,15 @@ export function App() {
       // The view still works for this window when storage is full.
     }
   }
-  const [view, setView] = useState<View>({ kind: "empty" });
-  const narrow = useNarrow();
+  const [view, setLocalView] = useState<View>(() => (windowThread ? { kind: "thread", threadId: windowThread } : { kind: "empty" }));
+  // A thread's own window keeps to its thread, and shows anything else in the main window.
+  const setView = useCallback((next: View) => {
+    if (windowThread && (next.kind !== "thread" || next.threadId !== windowThread)) window.threadWindows?.showInMain(next);
+    else setLocalView(next);
+  }, []);
+  useEffect(() => window.threadWindows?.onShowView((next) => setLocalView(next as View)), []);
+  const threadWindows = useThreadWindows();
+  const narrow = useNarrow() && !windowThread;
   /** The sidebar thread whose name is being edited. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const layout = useLayout();
@@ -1264,6 +1278,8 @@ export function App() {
 
   // Leave views whose thread or project was deleted.
   useEffect(() => {
+    // A thread's own window closes when its thread is deleted (below).
+    if (windowThread) return;
     if (view.kind === "thread" && !threads.some((t) => t.id === view.threadId)) setView({ kind: "empty" });
     if ((view.kind === "new-thread" || view.kind === "project-beads" || view.kind === "project-settings") && !projects.some((p) => p.id === view.projectId))
       setView({ kind: "empty" });
@@ -1282,7 +1298,9 @@ export function App() {
   useEffect(
     () =>
       window.nimis.onEvent((e) => {
-        if (e.type !== "open-thread") return;
+        if (windowThread && e.type === "thread-deleted" && e.threadId === windowThread) window.close();
+        // The main window shows those.
+        if (e.type !== "open-thread" || windowThread) return;
         const [prefix, trustId, id] = e.threadId.split("/");
         if (prefix === "paired") setView({ kind: "peer", trustId, id });
         else setView({ kind: "thread", threadId: e.threadId });
@@ -1290,7 +1308,13 @@ export function App() {
     [],
   );
 
-  const currentThread = view.kind === "thread" ? threads.find((t) => t.id === view.threadId) : undefined;
+  const viewedThread = view.kind === "thread" ? threads.find((t) => t.id === view.threadId) : undefined;
+  /** The thread has a window of its own, so this one only says so. */
+  const threadElsewhere = !!viewedThread && openElsewhere(threadWindows, viewedThread.id);
+  const currentThread = threadElsewhere ? undefined : viewedThread;
+  useEffect(() => {
+    if (windowThread) document.title = viewedThread?.title || "Nimis";
+  }, [viewedThread?.title]);
   const focused = useWindowFocused();
   useAttentionAlerts(currentThread, settings, focused,
     view.kind === "peer" && !view.create ? "paired/" + view.trustId + "/" + view.id : undefined);
@@ -1425,7 +1449,7 @@ export function App() {
   const openApps = useMemo<OpenApps | null>(() => (settings ? { editor: settings.editor, terminal: settings.terminal } : null), [settings?.editor, settings?.terminal]);
 
   // On a phone, the sidebar fills the screen until something is opened, which then fills it in turn.
-  const showMain = !narrow || view.kind !== "empty";
+  const showMain = !narrow || view.kind !== "empty" || !!windowThread;
   // There, the back button (and, where it's safe, a swipe right) goes back to the sidebar, or from a
   // section of Settings to the list of them.
   const main = useRef<HTMLElement>(null);
@@ -1449,7 +1473,7 @@ export function App() {
       {editingLengths && settings && <LengthsDialog settings={settings} syncSettings={syncSettings} close={() => setEditingLengths(false)} />}
       <Profiler id="sidebar" onRender={onProfilerRender}>
       <aside
-        className={cn("relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none", narrow && "w-full border-r-0", narrow && showMain && "hidden")}
+        className={cn("relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none", narrow && "w-full border-r-0", narrow && showMain && "hidden", windowThread && "hidden")}
         style={narrow ? undefined : { width: sidebar.width }}
       >
         {!narrow && <SidebarResizeHandle sidebar={sidebar} />}
@@ -1605,6 +1629,7 @@ export function App() {
             <Button variant="outline" onClick={() => newThread(NO_PROJECT)}><Plus /> New thread without a project</Button>
           </div>
         )}
+        {threadElsewhere && viewedThread && <ThreadInOwnWindow thread={viewedThread} />}
         {view.kind === "thread" && currentThread && (
           <ThreadView
             key={view.threadId}
@@ -1727,7 +1752,7 @@ export function App() {
       */}
       {!narrow && (
         <div className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background pr-[calc(0.75rem+env(safe-area-inset-right))]">
-          <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar" style={{ width: sidebar.width }} />
+          {!windowThread && <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar" style={{ width: sidebar.width }} />}
           {topStrip}
         </div>
       )}
@@ -1762,6 +1787,18 @@ export function App() {
       </EditLengths.Provider>
     </div>
     </PrivateThreads>
+  );
+}
+
+/** In the main window, in place of a thread that has a window of its own. */
+function ThreadInOwnWindow({ thread }: { thread: Thread }) {
+  return (
+    <div className="m-auto flex flex-col items-center gap-1.5 p-6 text-center">
+      <AppWindow className="mb-1 size-8 text-muted-foreground" />
+      <h1 className="text-lg font-semibold tracking-tight">{thread.title}</h1>
+      <p className="mb-3 max-w-85 text-muted-foreground">This thread is open in its own window.</p>
+      <Button onClick={() => void openThreadWindow(thread.id).catch(showError)}>Show its window</Button>
+    </div>
   );
 }
 
@@ -2602,6 +2639,12 @@ function ThreadMenu({
               <AlarmClockOff /> Unsnooze
             </DropdownMenuItem>
           ))}
+        {/* Not from the thread's own window, which it's already in. */}
+        {window.threadWindows && !windowThread && (
+          <DropdownMenuItem onSelect={() => void openThreadWindow(thread.id).catch(showError)}>
+            <AppWindow /> Open in new window
+          </DropdownMenuItem>
+        )}
         <OpenInMenuItems threadId={thread.id} apps={settings} menu="dropdown" folder={thread.cwd} />
         <DropdownMenuItem onSelect={away(onStorage)}>
           <HardDrive /> Storage…

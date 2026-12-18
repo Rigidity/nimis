@@ -9,6 +9,9 @@ vi.mock("electron", () => ({
   session: { fromPartition, defaultSession: shared },
   WebContentsView: class {
     webContents = new EventEmitter();
+    setVisible = vi.fn();
+    setBounds = vi.fn();
+    setBackgroundColor = vi.fn();
     constructor(options: unknown) { createView(options, this.webContents); }
   },
 }));
@@ -134,4 +137,50 @@ it("does not reuse a live view after teardown fails and allows a cleanup retry",
   await host.closeTemporary("one");
   expect(wc.isDestroyed()).toBe(true);
   expect(fromPartition.mock.results[0].value.clearData).toHaveBeenCalledOnce();
+});
+
+function fakeWindow() {
+  const children = new Set<unknown>();
+  const contentView = { addChildView: vi.fn((v: unknown) => children.add(v)), removeChildView: vi.fn((v: unknown) => children.delete(v)) };
+  return { children, contentView, isDestroyed: () => false, webContents: { getZoomFactor: () => 1, focus: vi.fn() } };
+}
+
+it("keeps a thread's page in its own window while it has one, and shows one page per window", () => {
+  createView.mockImplementation((_, wc) => Object.assign(wc, {
+    setWindowOpenHandler: vi.fn(), loadURL: vi.fn().mockResolvedValue(undefined), isDestroyed: () => false, close: vi.fn(),
+    getURL: () => "", getTitle: () => "", isLoading: () => false, getZoomFactor: () => 1, setZoomFactor: vi.fn(),
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    debugger: { isAttached: () => false, attach: vi.fn(), sendCommand: vi.fn().mockResolvedValue(undefined), on: vi.fn() },
+  }));
+  const main = fakeWindow();
+  const own = fakeWindow();
+  const owners = new Map<string, ReturnType<typeof fakeWindow>>();
+  const host = new ElectronBrowserHost((id) => (owners.get(id) ?? main) as never, vi.fn());
+  host.open("a", "persist:nimis-browser-p");
+  host.open("b", "persist:nimis-browser-p");
+  const [a, b] = [...main.children] as { setVisible: ReturnType<typeof vi.fn> }[];
+  expect(main.children.size).toBe(2);
+
+  // "a" gets a window of its own: its page moves there, hidden until that window's panel places it.
+  owners.set("a", own);
+  host.rehome("a");
+  expect(main.children).toEqual(new Set([b]));
+  expect(own.children).toEqual(new Set([a]));
+  expect(a.setVisible).toHaveBeenLastCalledWith(false);
+
+  // Each window shows its own thread's page; placing one doesn't hide the other window's.
+  const rect = { x: 0, y: 0, width: 400, height: 300 };
+  host.place("a", rect);
+  host.place("b", rect);
+  expect(a.setVisible).toHaveBeenLastCalledWith(true);
+  expect(b.setVisible).toHaveBeenLastCalledWith(true);
+
+  // Its window closes: the page goes back to the main window, kept for the thread.
+  owners.delete("a");
+  host.rehome("a");
+  expect(own.children.size).toBe(0);
+  expect(main.children).toEqual(new Set([a, b]));
+  expect(host.state("a")).not.toBeNull();
+  host.close("a");
+  expect(main.children).toEqual(new Set([b]));
 });

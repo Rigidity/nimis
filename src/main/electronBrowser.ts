@@ -1,5 +1,5 @@
 // The Electron app's BrowserHost: one WebContentsView per thread, drawn over the panel's placeholder
-// in the main window. The agent's tools read the page through a helper in an isolated world
+// in the window showing the thread: its own window while it has one, else the main window. The agent's tools read the page through a helper in an isolated world
 // (browserPage.ts) and act on it with real input events through the DevTools protocol
 // (webContents.debugger), so what it does looks to the page like a user, and the user sees it happen.
 //
@@ -49,6 +49,8 @@ interface TemporaryPage {
 interface Page {
   partition: string;
   view: WebContentsView;
+  /** The window the view is in. */
+  win: BrowserWindow;
   console: string[];
   /** The last main-frame load failure, cleared when the next load starts. */
   error: string | null;
@@ -77,7 +79,8 @@ export class ElectronBrowserHost implements BrowserHost {
   private securedPartitions = new Set<string>();
 
   constructor(
-    private window: () => BrowserWindow | null,
+    /** The window a thread's page belongs in, or null without one. */
+    private window: (threadId: string) => BrowserWindow | null,
     private listener: BrowserListener,
   ) {}
 
@@ -172,7 +175,7 @@ export class ElectronBrowserHost implements BrowserHost {
     assertBrowserPartition(partition, this.pages.get(threadId)?.partition);
     const existing = this.state(threadId);
     if (existing) return existing;
-    const win = this.window();
+    const win = this.window(threadId);
     if (!win) throw new Error("The Nimis window isn't open.");
     this.secure(partition);
     const view = this.createView({ partition });
@@ -180,7 +183,7 @@ export class ElectronBrowserHost implements BrowserHost {
     view.setVisible(false);
     view.setBounds({ x: 0, y: 0, ...DEFAULT_SIZE });
     win.contentView.addChildView(view);
-    const page: Page = { partition, view, console: [], error: null, viewport: "desktop", rect: null, zoom: 1 };
+    const page: Page = { partition, view, win, console: [], error: null, viewport: "desktop", rect: null, zoom: 1 };
     this.pages.set(threadId, page);
     this.wire(threadId, page);
     void view.webContents.loadURL("about:blank").catch(() => {});
@@ -193,13 +196,27 @@ export class ElectronBrowserHost implements BrowserHost {
     const page = this.pages.get(threadId);
     if (!page) return;
     this.pages.delete(threadId);
-    const win = this.window();
-    if (win && !win.isDestroyed()) win.contentView.removeChildView(page.view);
+    if (!page.win.isDestroyed()) page.win.contentView.removeChildView(page.view);
     if (!page.view.webContents.isDestroyed()) page.view.webContents.close();
     this.listener(threadId, null);
   }
 
-  /** Closes every page; the window they were in has closed. */
+  /**
+   * Moves a thread's page to the window it now belongs in (its own window opened or closed), hidden
+   * until that window's panel places it.
+   */
+  rehome(threadId: string): void {
+    const page = this.pages.get(threadId);
+    const win = this.window(threadId);
+    if (!page || !win || win === page.win || page.view.webContents.isDestroyed()) return;
+    if (!page.win.isDestroyed()) page.win.contentView.removeChildView(page.view);
+    page.view.setVisible(false);
+    page.rect = null;
+    page.win = win;
+    win.contentView.addChildView(page.view);
+  }
+
+  /** Closes every page; the main window, which the other windows close with, has closed. */
   closeAll(): void {
     this.closeTemporaryPages();
     for (const id of [...this.pages.keys()]) this.close(id);
@@ -360,16 +377,16 @@ export class ElectronBrowserHost implements BrowserHost {
   place(threadId: string, rect: BrowserRect | null, expectedPartition?: string): void {
     const page = this.pages.get(threadId);
     if (page) assertBrowserPartition(page.partition, expectedPartition);
-    const win = this.window();
-    if (!page || !win || page.view.webContents.isDestroyed()) return;
+    if (!page || page.win.isDestroyed() || page.view.webContents.isDestroyed()) return;
+    const win = page.win;
     if (!rect) {
       const hadFocus = page.view.webContents.isFocused();
       page.view.setVisible(false);
       if (hadFocus) win.webContents.focus();
       return;
     }
-    // Only one page shows at a time: the one in the thread on screen.
-    for (const [id, other] of this.pages) if (id !== threadId) other.view.setVisible(false);
+    // Only one page shows at a time in a window: the one in the thread on screen.
+    for (const [id, other] of this.pages) if (id !== threadId && other.win === win) other.view.setVisible(false);
     page.rect = rect;
     this.layOut(page, win);
     page.view.setVisible(true);
@@ -378,10 +395,9 @@ export class ElectronBrowserHost implements BrowserHost {
   setViewport(threadId: string, viewport: BrowserViewport, expectedPartition?: string): void {
     const page = this.pages.get(threadId);
     if (page) assertBrowserPartition(page.partition, expectedPartition);
-    const win = this.window();
     if (!page || page.view.webContents.isDestroyed() || page.viewport === viewport) return;
     page.viewport = viewport;
-    if (win && !win.isDestroyed()) this.layOut(page, win);
+    if (!page.win.isDestroyed()) this.layOut(page, page.win);
     this.listener(threadId, this.state(threadId));
   }
 
