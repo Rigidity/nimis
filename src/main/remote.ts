@@ -745,6 +745,7 @@ export class RemoteAccess {
     // The token may have been turned off or replaced while the body came in.
     const current = this.voiceToken();
     if (!current || current.tokenHash !== stored.tokenHash) return say(401, REFUSED_VOICE_TOKEN);
+    if (!text.trim()) return say(400, "Nothing was said.");
     const now = this.now();
     if (now - (current.lastUsedAt ?? 0) >= SEEN_EVERY_MS) {
       this.options.store.setSetting(VOICE_KEY, { ...current, lastUsedAt: now } satisfies StoredVoice);
@@ -754,8 +755,9 @@ export class RemoteAccess {
     res.once("close", () => gone.abort());
     try {
       say(200, await this.options.voice(text, gone.signal));
-    } catch (err) {
-      say(500, err instanceof Error ? err.message : String(err));
+    } catch {
+      // The shortcut reads this aloud. Backend errors can include local paths.
+      say(500, "Nimis couldn't answer your voice message.");
     }
   }
 
