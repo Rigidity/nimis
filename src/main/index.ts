@@ -429,7 +429,6 @@ function sendThreadWindows(): void {
   }
 }
 
-ipcMain.handle("nimis:thread-windows", (event) => (appWindow(event.sender) ? threadWindowsState() : null));
 ipcMain.handle("nimis:open-thread-window", (event, threadId: unknown) => {
   if (!appWindow(event.sender) || event.senderFrame !== event.sender.mainFrame || quitting || !mainWindow) return;
   if (typeof threadId !== "string" || !THREAD_ID.test(threadId)) throw new Error("That thread can't open in its own window.");
@@ -457,6 +456,7 @@ ipcMain.on("nimis:connect", (e) => {
   const sender = e.sender;
   // Only the app's own pages: the browser pages have no preload, but they're never given one either way.
   if (!appWindow(sender)) return;
+  sender.send("nimis:thread-windows", threadWindowsState());
   void backendReady.then(() => {
     if (sender.isDestroyed() || !backendProcess) return;
     const { port1, port2 } = new MessageChannelMain();

@@ -236,13 +236,12 @@ contextBridge.exposeInMainWorld("onQuickCapture", (open: () => void) => {
 type ThreadWindows = { open: string[]; focused: string | null };
 let threadWindows: ThreadWindows = { open: [], focused: null };
 const threadWindowListeners = new Set<(state: ThreadWindows) => void>();
-const setThreadWindows = (state: ThreadWindows | null) => {
-  if (!state) return;
+// The main process sends it when the page connects (below), and whenever it changes.
+const setThreadWindows = (state: ThreadWindows) => {
   threadWindows = state;
   for (const listener of threadWindowListeners) listener(state);
 };
 ipcRenderer.on("nimis:thread-windows", (_e, state: ThreadWindows) => setThreadWindows(state));
-void ipcRenderer.invoke("nimis:thread-windows").then(setThreadWindows, () => {});
 contextBridge.exposeInMainWorld("threadWindows", {
   open: (threadId: string) => ipcRenderer.invoke("nimis:open-thread-window", threadId),
   current: () => threadWindows,
