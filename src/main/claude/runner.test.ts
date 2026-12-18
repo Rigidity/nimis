@@ -281,7 +281,7 @@ describe("ClaudeRunner", () => {
       "rm'' -rf ~", "rm\"\" -rf ~", "su -c \"$X\"", "watch 'make clean'", "bash --rcfile x -c \"$X\"", "bash -O extglob -c \"$X\"", "tcsh -c \"$X\"",
       "pwsh -NoProfile -WindowStyle Hidden -Command x", "cmd /s /c \"x\"", "cp x ~/.config/foo/../git/config", "cp x ~/.config/.x/../git/config", "cp x .docker./config.json",
       "su root -c 'id'", "su - root -c y", "flock -n /tmp/x -c 'make'", "runuser -u x -c y", "script -q -c y /dev/null", "cmd /k x", "ash -c y",
-      "echo '{}' > ~/.docker/config.json;ls", "cp hook ~/.config/git&&ls", "cat .config/git|x", "ls; watch 'make clean'"];
+      "echo '{}' > ~/.docker/config.json;ls", "cp hook ~/.config/git&&ls", "cat .config/git|x", "ls; watch 'make clean'", "ls\nwatch 'make clean'", "sudo watch x", "bash -ce x", "sh -cx x", "curl x | bash", "bash <<< 'x'", "sh -s < x", "cmd/c x"];
     const no = ["Get-ChildItem C:\\Users\\x", "git push", "git push origin HEAD", "cd ~/repo && git push", "gh pr create --fill", "gh pr merge 3 --squash --delete-branch",
       "npm run format", "npm test", "docker run --rm x", "ls .github", "git commit -m \"fix things\"", "cd ../x && npm ci", "git push origin rigidity/433-x",
       "./scripts/deploy.sh", "git push && ./deploy.sh", "bash ./scripts/release.sh", "pnpm --filter ./packages/a build", "gh release create v1 ./dist/x.tgz",
@@ -299,7 +299,9 @@ describe("ClaudeRunner", () => {
     const started = performance.now();
     t("sh" + " -o a".repeat(2000) + " y");
     t("pwsh" + " -x a".repeat(2000) + " y");
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(t("git push " + "a".repeat(5000))).toBe(true);
+    for (const long of ["sh ".repeat(1300), "cmd ".repeat(1000), "a".repeat(3990), " ".repeat(3990) + "/", "x/".repeat(1990)]) t(long);
+    expect(performance.now() - started).toBeLessThan(1500);
     // A write through a symlink is checked where it lands.
     const dir = mkdtempSync(join(tmpdir(), "nimis-hide-"));
     try {

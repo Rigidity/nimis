@@ -146,12 +146,14 @@ const REMOVAL = /(^|[\s;&|(`$\\/])(?:(['"])(rm|rmdir|unlink|shred|srm|trash|remo
 const INDIRECT = [
   /(^|[\s;&|(`$\\/])(eval|source|xargs|invoke-expression|iex)(\s|$)/i,
   // watch runs its argument as a command, but only where it is the command, not npm run watch.
-  /(^|[;&|(`]|\$\()\s*watch\s/i,
+  /(^|[;&|(`\n{]|\$\()\s*((sudo|env|nohup|time|exec|command|nice|then|do)\s+)*watch\s/i,
   // Shells and runners given a command string, whatever options come first: sh -o x -c, su root -c,
   // flock -n f -c, pwsh -NoProfile -Command, cmd /s /c.
-  /(^|[\s;&|(`$\\/])((ba|z|da|k|fi|t?c|a)?sh|su|runuser|script|flock)(\s[^;&|\n]*?)?\s-\w*c\b/i,
+  /(^|[\s;&|(`$\\/])((ba|z|da|k|fi|t?c|a)?sh|su|runuser|script|flock)(\s[^;&|\n]*?)?\s-\w*c\w*\b/i,
+  // A script piped or fed to a shell.
+  /(\||<<<?|<)\s*((sudo|env)\s+)*((ba|z|da|k|fi|t?c|a)?sh|pwsh|powershell)\b|\b((ba|z|da|k|fi|t?c|a)?sh)\s*(<|-s\b)/i,
   /(^|[\s;&|(`$\\/])(pwsh|powershell)(\.exe)?(\s[^;&|\n]*?)?\s-(c|e)\w*\b/i,
-  /\bcmd(\.exe)?\s[^;&|\n]*?\/[ckr]\b/i,
+  /\bcmd(\.exe)?(\s[^;&|\n]*?)?\s?\/[ckr]\b/i,
   // Quote-split words such as r''m.
   /\w['"]{2}\w/,
 ];
@@ -169,8 +171,8 @@ function touchesProtected(text: string): boolean {
   if (/\/\/[.?]\//.test(folded)) return true;
   // Nested paths, also with ./ and ../ segments and trailing dots and spaces taken out. (Short names such
   // as CONFIG~1 are caught per segment below.)
-  let tidy = folded.replace(/(^|\/)\.(?=\/)/g, "$1").replace(/\/+/g, "/").replace(/([^/.])[. ]+(?=\/)/g, "$1");
-  for (let last = ""; last !== tidy;) [last, tidy] = [tidy, tidy.replace(/(?!\.\.\/)[^/\s]+\/\.\.\//, "")];
+  let tidy = folded.replace(/(^|\/)\.(?=\/)/g, "$1").replace(/\/+/g, "/").replace(/\.+(?=\/)/g, (dots, at: number, all: string) => at > 0 && !"/.".includes(all[at - 1]) ? "" : dots);
+  for (let last = ""; last !== tidy;) [last, tidy] = [tidy, tidy.replace(/(^|[/\s])(?!\.\.\/)[^/\s]+\/\.\.\//, "$1")];
   if (NESTED.some(nested => nested.test(folded) || nested.test(tidy))) return true;
   return folded.split(/[/\s"'=<>;&|(),`:]+/).some(raw => {
     // Trailing dots and spaces are dropped by Windows, so .claude. is .claude.
@@ -194,15 +196,20 @@ function landsAt(path: string, depth = 0): string | null {
   }
 }
 
+// Longer commands and paths stay the user's, which also bounds the time these checks take.
+const LONGEST = 4000;
+const LONGEST_PATH = 1024;
+
 /** Whether an ask-rule call could also be one of Claude Code's safety checks, which the rule's ask hides. */
 export function mayHideCheck(toolName: string, input: Record<string, unknown>): boolean {
   if (SHELLS.has(toolName)) {
     const command = typeof input.command === "string" ? input.command : "";
+    if (command.length > LONGEST) return true;
     return REMOVAL.test(command) || INDIRECT.some(pattern => pattern.test(command)) || touchesProtected(command);
   }
   if (WRITERS.has(toolName)) {
     const path = input.file_path ?? input.notebook_path;
-    if (typeof path !== "string" || touchesProtected(path)) return true;
+    if (typeof path !== "string" || path.length > LONGEST_PATH || touchesProtected(path)) return true;
     const real = isAbsolute(path) ? landsAt(path) : null;
     return real === null || touchesProtected(real);
   }
