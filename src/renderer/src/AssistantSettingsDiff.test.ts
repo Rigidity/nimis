@@ -181,6 +181,10 @@ it("discloses browser access and revocation for the edited profile", () => {
     "scheduled work", "next message", "Workers do not inherit", "Approve browser access"]) expect(html).toContain(text);
   expect(html).not.toContain("browser profile and privacy stay unchanged");
   const off = profileMarkup(browser, "off");
+  for (const selection of [off, html]) {
+    expect(selection).toContain("pause when due");
+    expect(selection).toContain("Recreate them");
+  }
   expect(off).toContain("Turn off browser");
   expect(off).not.toContain("Approve browser access");
   expect(profileMarkup(browser, "home")).toMatch(/disabled[^>]*>Approve browser access/);

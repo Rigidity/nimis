@@ -736,6 +736,11 @@ for (const path of ["server", "direct"] as const) {
     }
     expect(store.getThread(primary)).toMatchObject({ provider: "codex", effort: "high", title: "Local edit", permissionMode: "acceptEdits" });
     expect(t.sessions.has(primary)).toBe(false);
+    const browser = request("browserProfile", "off");
+    const [change] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(change.id);
+    await backend.approveAssistantSettings(change.id, "alternate");
+    expect((await browser).isError).toBeFalsy();
     expect(service.settingsAccess(home, primary)).toEqual(original);
     expect(traffic).toEqual([]);
     expect((await linked()).isError).toBeFalsy();
@@ -2071,3 +2076,16 @@ for (const path of ["direct", "server"] as const) {
     expect(settings()).toEqual({ revision: 4, profile: "alternate" });
   });
 }
+
+it("settles a saved browser change even if the previous page cannot close", async () => {
+  const t = await fixture();
+  const { backend, ordinary, assistant, home } = t;
+  vi.spyOn(backend, "closeBrowser").mockRejectedValueOnce(new Error("fixture"));
+  const pending = t.session(ordinary).call("propose_assistant_settings", profile(assistant, "browserProfile", "alternate"));
+  const [card] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(card.id);
+  await expect(backend.approveAssistantSettings(card.id, "alternate")).rejects.toThrow(/profile saved.*could not be closed/);
+  expect((await pending).isError).toBeFalsy();
+  expect(backend.getAssistantBrowserProfile(home, assistant)).toEqual({ profile: "alternate", revision: 1 });
+  expect(() => backend.cancelAssistantSettings(card.id)).toThrow(/pending/);
+});

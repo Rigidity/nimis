@@ -640,6 +640,8 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 }
 
 
+class BrowserProfileSavedError extends Error {}
+
 interface AssistantProposal {
   review: () => AssistantSettingsPreview;
   apply: (text: string, creationName?: string) => void | Promise<void>;
@@ -2680,7 +2682,11 @@ export class Backend {
     const saving = proposal.apply(text, creationName);
     if (saving) {
       proposal.applying = true;
-      return saving.then(() => this.settleApproval(id, true, undefined, true)).finally(() => { proposal.applying = false; });
+      return saving.then(() => this.settleApproval(id, true, undefined, true), error => {
+        // A cleanup failure must not leave a committed change open for cancellation.
+        if (error instanceof BrowserProfileSavedError) this.settleApproval(id, true, undefined, true);
+        throw error;
+      }).finally(() => { proposal.applying = false; });
     }
     this.settleApproval(id, true, undefined, true);
   }
@@ -7500,7 +7506,11 @@ export class Backend {
     const runner = this.runners.get(primaryId);
     if (runner) this.deferredCatalogs.add(runner);
     this.emitThread(primaryId);
-    await this.closeBrowser(primaryId);
+    try {
+      await this.closeBrowser(primaryId);
+    } catch {
+      throw new BrowserProfileSavedError("Browser profile saved. The previous page could not be closed. Check the embedded browser.");
+    }
     return next;
   }
 

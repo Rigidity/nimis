@@ -161,8 +161,10 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
           <p>Changing this setting immediately revokes access to the previous profile and closes its page.
             Unsaved work may be lost. Each profile keeps its own saved logins.</p>
           {value === "off" ? <p>The embedded browser will be off for this assistant.</p> :
-            <p>This assistant can use signed-in accounts in the selected profile, including during scheduled work.
+            <p>This assistant can use signed-in accounts in the selected profile, including during future scheduled work.
               Access starts on the next message after the current turn, approvals and background tasks finish.</p>}
+          <p>Existing schedules routed through this assistant, including worker roles, will pause when due.
+            Recreate them to use the new setting, even if you switch back.</p>
           <p>Workers do not inherit this profile. Other browsers, provider tools and linked accounts stay unchanged.</p>
         </> : field === "name" ? <p>The assistant’s display name changes immediately. Its folder and session stay the same.</p> :
           <>
