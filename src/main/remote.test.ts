@@ -9,7 +9,8 @@ import { call, events, freePort, pair } from "../test/pairedClient";
 import { makeBackend, tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
-import { DEVICE_COOKIE, GLASSES_HINT, GLASSES_REPLY_CHARS, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
+import { GLASSES_REPLY_CHARS } from "./assistant";
+import { DEVICE_COOKIE, GLASSES_HINT, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
 
 const running: RemoteAccess[] = [];
 afterEach(async () => {

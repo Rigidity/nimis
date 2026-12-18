@@ -373,7 +373,6 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
           </Button>
         </div>
       </SettingRow>
-      {children}
       {!state.enabled && stored && <p className="border-t px-4.5 py-3 text-xs text-warning">{warning}</p>}
       {token && (
         <div className="flex flex-col gap-3 border-t px-4.5 py-3.5 text-sm">
@@ -390,6 +389,7 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
           </div>
         </div>
       )}
+      {children}
     </Card>
   );
 }

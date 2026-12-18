@@ -3541,15 +3541,16 @@ export class Backend {
 
   /**
    * Sends a reply the glasses got in time to the phone as well, when Settings.glassesPhoneReplies is on,
-   * so iOS can announce it on AirPods (the glasses have no speaker). Gated like a late voice reply (the
-   * assistant's rules must allow decision alerts; quiet hours don't hold it, since the user just asked),
-   * and skipped with previews off, whose placeholder would be all Siri reads. In the background: the
+   * so iOS can announce it on AirPods (the glasses have no speaker). Sent like a late voice reply (as a
+   * decision: quiet hours don't hold it, since the user just asked), but only when the assistant's
+   * rules deliver decisions at once: a copy held for a catch-up would come after the glasses showed it.
+   * Skipped with previews off, whose placeholder would be all Siri reads. In the background: the
    * glasses' answer never waits on ntfy, and a failure is only logged.
    */
   private mirrorGlassesReply(assistant: Thread, reply: string): void {
     const settings = this.getSettings();
-    if (!settings.glassesPhoneReplies || !settings.ntfyTopic || !settings.alertPreview || !reply) return;
-    if (!allowsAlert(rulesFor(settings, assistant)[settings.attentionMode].decision)) return;
+    if (!settings.glassesPhoneReplies || !settings.ntfyTopic || !settings.alertPreview) return;
+    if (rulesFor(settings, assistant)[settings.attentionMode].decision !== "immediate") return;
     void this.phoneUpdate(assistant.id, { title: GLASSES_PUSH_TITLE, message: reply }, false).catch((err: unknown) =>
       console.warn(`[nimis] Couldn't send the glasses' reply to the phone: ${errorMessage(err)}`),
     );

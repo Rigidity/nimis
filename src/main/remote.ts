@@ -23,9 +23,7 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { extname, resolve, sep } from "node:path";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
-import { GLASSES_REPLY_CHARS, glassesReply } from "./assistant";
-
-export { GLASSES_REPLY_CHARS };
+import { glassesReply } from "./assistant";
 import { serveDesktop } from "./desktopLan";
 import { BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
 
