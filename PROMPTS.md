@@ -1240,6 +1240,26 @@ Call a tool on that connection. Supply the arguments the task needs as a JSON ob
 
 Edit project Beads by full ID. Claim starts work and links atomically. id waits for dependsOn. Closing never ships code.
 
+### change_settings
+
+Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle (the default or a thread's), conflict resolution (the default or a PR's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.
+
+- `attentionMode` — Attention mode: focus holds routine updates for a digest.
+- `quietHours` — Phone quiet hours. Omitted fields keep their values.
+- `quietHours.start` — HH:MM, Mac local time.
+- `quietHours.end` — HH:MM, Mac local time.
+- `wakeAlarms` — Allow wake_user alarms.
+- `autoSettleMerged` — The default: settle a thread once every PR it implements is merged or closed.
+- `resolveConflicts` — The default: resolve merge conflicts on implemented PRs automatically.
+- `providers` — Turn providers on or off. At least one stays on. Running threads keep their provider.
+- `projectId` — The project for beads, by id or name from list_projects.
+- `beads` — The project's Beads access for agents.
+- `threadId` — The thread for autoSettle or pr.
+- `autoSettle` — This thread's auto-settle, overriding the default.
+- `pr` — A PR the thread implements, as owner/repo#number, for prConflicts.
+- `prConflicts` — Resolve this PR's merge conflicts automatically.
+- `userRequested` — When the user asked for this. Required to change anything.
+
 ### clear_console
 
 Discard all buffered page logs, including unread messages. Returns no logs.

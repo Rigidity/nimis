@@ -182,6 +182,7 @@ describe("nimis MCP server", () => {
       "wake_user",
       "list_checklist", "edit_checklist",
       "notify_user", "quiet_updates",
+      "change_settings",
       "answer_question",
       "interrupt_thread",
       "complete_worker", "search_code", "read_code", "git_log",

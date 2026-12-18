@@ -1059,6 +1059,20 @@ for (const path of ["server", "direct"] as const) {
     expect(JSON.parse(await invoke("desktop_work")).jobs).toEqual([]);
     await invoke("manage_desktop_work", {action:"start",request:crypto.randomUUID(),device:crypto.randomUUID()}, /pair the desktops/);
     await invoke("get_usage");
+    // Settings: shown to either role, changed only on the user's request, never the usage stop or relaunch policy.
+    const shown = JSON.parse(await invoke("change_settings"));
+    expect(shown).toMatchObject({ wakeAlarms: backend.getSettings().wakeAlarms, attentionMode: "normal" });
+    await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms }, /userRequested/);
+    expect(backend.getSettings().wakeAlarms).toBe(shown.wakeAlarms);
+    if (path === "direct") {
+      await invoke("change_settings", { usageStopPercent: 50, userRequested: true }, /usageStopPercent/);
+      await invoke("change_settings", { relaunchPolicy: "assistant", userRequested: true }, /relaunchPolicy/);
+    }
+    expect(JSON.parse(await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms, attentionMode: "focus", userRequested: true })))
+      .toMatchObject({ wakeAlarms: !shown.wakeAlarms, attentionMode: "focus" });
+    expect(JSON.parse(await invoke("change_settings", { threadId, autoSettle: false, projectId: project, beads: "read", userRequested: true })))
+      .toMatchObject({ beads: "read", thread: { threadId, autoSettle: false } });
+    await invoke("change_settings", { wakeAlarms: shown.wakeAlarms, attentionMode: "normal", threadId, autoSettle: true, projectId: project, beads: "off", userRequested: true });
     await invoke("get_thread", target);
     await invoke("get_events", target);
     await invoke("search_thread", { threadId, query: "hello" });

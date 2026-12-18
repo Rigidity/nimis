@@ -158,6 +158,7 @@ import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNt
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, profileValue, readPreferences, type SettingsChange } from "./assistantPreferences";
+import type { SettingsToolChange } from "./settingsTool";
 import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantProfileChange, type AssistantProfilePreview, type AssistantSettingsPreview, type FollowUpPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
@@ -6891,6 +6892,49 @@ export class Backend {
    * the setting stores no choice, so the thread follows the setting again. Only PRs seen being merged or
    * closed from now on settle it.
    */
+  /**
+   * The settings change_settings shows and, on the user's request, changes for `self`: attention mode,
+   * phone quiet hours, wake alarms, auto-settle (the default and a thread's), conflict resolution (the
+   * default and a PR's), a project's Beads access and which providers are on. Never the usage stop or
+   * the relaunch policy.
+   */
+  async changeSettingsFor(self: string, change: SettingsToolChange, userRequested = false) {
+    const { attentionMode, quietHours, wakeAlarms, autoSettleMerged, resolveConflicts, providers, projectId, beads, threadId, autoSettle, pr, prConflicts } = change;
+    // projectId, threadId and pr only choose what to show or change.
+    const changing = [attentionMode, quietHours, wakeAlarms, autoSettleMerged, resolveConflicts, providers, beads, autoSettle, prConflicts].some(v => v !== undefined);
+    this.activeCaller(self, changing);
+    if (changing && !userRequested) throw new Error("Change settings only when the user asked you to, with userRequested.");
+    if (beads !== undefined && projectId === undefined) throw new Error("Give projectId for beads.");
+    if (threadId === undefined && (autoSettle !== undefined || pr !== undefined)) throw new Error("Give threadId for a thread's auto-settle or a PR's conflict resolution.");
+    if (prConflicts !== undefined && pr === undefined) throw new Error("Give pr for prConflicts.");
+    const target = threadId === undefined ? undefined
+      : autoSettle !== undefined || prConflicts !== undefined ? this.controlTarget(self, threadId, true, { anyPermission: true, settledTarget: true }) : this.mustThread(threadId);
+    const link = pr === undefined ? undefined : target?.links.find(l => l.kind === "github-pr" && l.ref.toLowerCase() === pr.toLowerCase());
+    if (pr !== undefined && !link) throw new Error("Choose a PR linked to that thread, by owner/repo#number.");
+    const current = this.getSettings();
+    const patch: Partial<Settings> = {
+      ...(attentionMode !== undefined && { attentionMode }),
+      ...(quietHours !== undefined && { phoneQuietHours: { ...current.phoneQuietHours, ...quietHours } }),
+      ...(wakeAlarms !== undefined && { wakeAlarms }),
+      ...(autoSettleMerged !== undefined && { autoSettleMerged }),
+      ...(resolveConflicts !== undefined && { resolveConflicts }),
+      ...(providers !== undefined && { providers: PROVIDER_IDS.filter(id => providers[id] ?? current.providers.includes(id)) }),
+    };
+    if (Object.keys(patch).length) await this.updateSettings(patch);
+    if (projectId !== undefined && beads !== undefined) this.updateProject(projectId, { beads });
+    if (target && autoSettle !== undefined) this.setAutoSettle(target.id, autoSettle);
+    if (target && link && prConflicts !== undefined) await this.setConflictResolution(target.id, link.id, prConflicts);
+    const settings = this.getSettings();
+    const thread = target && this.mustThread(target.id);
+    return {
+      attentionMode: settings.attentionMode, quietHours: settings.phoneQuietHours, wakeAlarms: settings.wakeAlarms,
+      autoSettleMerged: settings.autoSettleMerged, resolveConflicts: settings.resolveConflicts, providers: settings.providers,
+      ...(projectId !== undefined && { beads: this.store.getProject(projectId)?.beads ?? "off" }),
+      ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings),
+        ...(link && { pr: link.ref, prConflicts: !thread.links.find(l => l.id === link.id)?.conflictResolution?.paused }) } }),
+    };
+  }
+
   setAutoSettle(threadId: string, on: boolean): void {
     const thread = this.mustThread(threadId);
     if (typeof on !== "boolean") throw new Error("Auto-settle must be on or off.");
