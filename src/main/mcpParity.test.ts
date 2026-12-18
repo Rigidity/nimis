@@ -2035,7 +2035,7 @@ for (const path of ["direct", "server"] as const) {
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const request = (value: string, id = assistant) => {
       const args = profile(id, "browserProfile", value);
-      return path === "direct" ? mcp.call(tool.name, args) : tool.run(args);
+      return path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
     };
     const settings = () => backend.getAssistantBrowserProfile(home, assistant);
     expect((await request("shared")).isError).toBe(true);
