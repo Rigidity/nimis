@@ -67,7 +67,7 @@ export function CalendarSettings({ view, disabled, editor }: {
   const [custom, setCustom] = useState(false);
   // A connection waiting for the user's confirmation; its token stays only in memory until then.
   const [review, setReview] = useState<CalendarConnection>();
-  // Cleared only once the user confirms, so cancelling the review keeps what they typed.
+  // The token is cleared once the user confirms; the server and account stay for a retry.
   const form = useRef<HTMLFormElement>(null);
   return (
     <SettingRow stacked title="Managed MCP accounts"
@@ -124,7 +124,8 @@ export function CalendarSettings({ view, disabled, editor }: {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction disabled={busy} onClick={() => {
               if (review) void editor.current?.connect({ ...review, confirmed: true });
-              form.current?.reset();
+              const token = form.current?.querySelector<HTMLInputElement>('input[type="password"]');
+              if (token) token.value = "";
               setReview(undefined);
             }}>Connect</AlertDialogAction>
           </AlertDialogFooter>

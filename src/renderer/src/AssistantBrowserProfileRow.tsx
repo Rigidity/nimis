@@ -64,7 +64,10 @@ export function AssistantBrowserProfileRow({ assistantId, primaryId }: { assista
           <AlertDialogHeader>
             <AlertDialogTitle>Switch to the {browserProfileOptions.find(o => o.value === pending)?.label.toLowerCase()}?</AlertDialogTitle>
             <AlertDialogDescription>
-              The assistant loses the current profile at once and can use this one’s saved logins on its next message after its turn, approvals and background tasks finish. The current page closes. Other threads and workers are unaffected.
+              {settings?.profile === "off"
+                ? "The assistant can use this profile’s saved logins on its next message after its turn, approvals and background tasks finish."
+                : "The assistant loses the current profile at once and can use this one’s saved logins on its next message after its turn, approvals and background tasks finish. The current page closes."}
+              {" "}Other threads and workers are unaffected.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
