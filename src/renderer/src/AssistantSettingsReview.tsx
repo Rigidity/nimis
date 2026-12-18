@@ -6,26 +6,19 @@ import { providerLabel, providerOfModel } from "@shared/providers";
 import { effortLabel, permissionModeLabel, permissionWithin, type PermissionMode } from "@shared/types";
 import { Input } from "@/components/ui/input";
 import { AssistantSettingsDiff } from "./AssistantSettingsDiff";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { MAX_INSTRUCTIONS, MAX_PREFERENCE_LENGTH, type AssistantCreationPreview, type AssistantProfilePreview, type AssistantSettingsPreview } from "@shared/assistantPreferences";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { viaHttp } from "./httpBridge";
 import { errorText, showError } from "./errors";
 
 export function AssistantSettingsReview({ id }: { id: string }) {
-  const [local, setLocal] = useState(!viaHttp());
   const [preview, setPreview] = useState<AssistantSettingsPreview>();
   const [followUp, setFollowUp] = useState<FollowUpDraft>();
   const [draft, setDraft] = useState<string>();
   const [name, setName] = useState<string>();
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (viaHttp()) window.nimis.getRemoteAccess().then(state => setLocal(!state.thisDevice)).catch(showError);
-  }, []);
-  if (!local) return <p>Review assistant settings on the originating Mac.</p>;
-
   const cancel = () => window.nimis.cancelAssistantSettings(id).catch(showError);
   const review = async () => {
     setPreview(await window.nimis.reviewAssistantSettings(id));

@@ -6,7 +6,7 @@ import { modelPickerOpen, useCodexModels } from "./codexModels";
 
 import { toast } from "sonner";
 import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react";
-import { createContext, type FormEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { createContext, type FormEvent, type ReactNode, useContext, useRef, useState } from "react";
 import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { duplicateRole, ROLE_CONTEXT, roleSummary, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
@@ -21,7 +21,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
-import { viaHttp } from "./httpBridge";
 import { showError } from "./errors";
 import { OptionSelect } from "./OptionSelect";
 
@@ -314,10 +313,6 @@ type RoleReviewProps = { id: string; proposal: NonNullable<ApprovalRequest["role
 export function RoleReview({ id, proposal }: RoleReviewProps) {
   const providers = useContext(RoleReviewProviders);
   const [editor, setEditor] = useState<{ projects: Project[]; previous?: PromptTemplate }>();
-  const [local, setLocal] = useState<boolean | undefined>(() => viaHttp() ? undefined : true);
-  useEffect(() => {
-    if (viaHttp()) window.nimis.getRemoteAccess().then(state => setLocal(!state.thisDevice)).catch(() => setLocal(false));
-  }, []);
   const cancel = () => window.nimis.resolveApproval(id, false).catch(showError);
   const review = async () => {
     const api = window.nimis;
@@ -334,8 +329,7 @@ export function RoleReview({ id, proposal }: RoleReviewProps) {
     <div className="flex flex-wrap items-center gap-2 p-3 text-sm">
       <span className="min-w-0 flex-1 break-words">{proposal.replace ? "Replace" : "Create"} shared worker role · {proposal.draft.name}</span>
       <Button size="sm" variant="outline" onClick={cancel}>Cancel</Button>
-      {local === false ? <span>Review this role on the originating Mac.</span>
-        : <Button size="sm" disabled={!local || !providers} onClick={() => review().catch(showError)}>Review and edit</Button>}
+      <Button size="sm" disabled={!providers} onClick={() => review().catch(showError)}>Review and edit</Button>
       {editor && providers && <TemplateEditor providers={providers} id={null} initial={proposal.draft} missing={false} projects={editor.projects}
         review={{ id, previous: editor.previous, cancel }} onClose={() => setEditor(undefined)} />}
     </div>

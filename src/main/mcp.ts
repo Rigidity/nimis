@@ -147,13 +147,13 @@ const TOOLS = {
   ...beads,
   ...schedules,
   propose_assistant_settings: def({
-    description: "Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the local user can review, edit and apply. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for local review. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.",
+    description: "Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the user can review, edit, apply or cancel, in Nimis on the Mac or from a paired phone, which gets a notification. Browser profile switches are reviewed on the Mac. The call waits with no timeout until they decide or the turn ends. Only one proposal waits at a time. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for the user's review. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.",
     shape: settingsProposal.shape,
     run: ({ backend, self, call }, { primaryId, change }) =>
       backend.proposeAssistantSettings(self, primaryId, change, call.signal),
   }),
   propose_worker_role: def({
-    description: "Propose a shared role for future workers. Only the user can edit and apply it. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
+    description: "Propose a shared role for future workers. Only the user can edit and apply or cancel it, in Nimis on the Mac or from a paired phone, which gets a notification. The call waits with no timeout until they decide or the turn ends. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
     shape: {
       role: z.strictObject({
         replaceRoleId: z.string().min(1).optional().describe("Replace a role from current_thread in the same scope. Omit to create."),
@@ -397,7 +397,7 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user on the originating Mac can approve or cancel assistant settings proposals. Other user-only requests can only be denied. Deny to dismiss questions.',
+      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Other user-only requests can only be denied. Deny to dismiss questions.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),

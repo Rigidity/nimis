@@ -667,6 +667,14 @@ const prompt = first?.kind === "user" && first.uuid ? {
 throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.`);
 ~~~~
 
+### Another assistant settings proposal pending
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the Mac or from a paired phone, then stop. Don't retry until they've decided.");
+~~~~
+
 ### Assignment origin
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -1090,7 +1098,7 @@ Register or return a local git repository when requested.
 
 ### answer_approval
 
-Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user on the originating Mac can approve or cancel assistant settings proposals. Other user-only requests can only be denied. Deny to dismiss questions.
+Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Other user-only requests can only be denied. Deny to dismiss questions.
 
 - `threadId` — The id of the thread whose approval it is.
 - `approvalId` — The approval's id, from the news about it or get_thread's waitingFor.
@@ -1375,7 +1383,7 @@ Move a waiting request first with direct user approval unless the user asked (us
 
 ### propose_assistant_settings
 
-Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the local user can review, edit and apply. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for local review. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.
+Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the user can review, edit, apply or cancel, in Nimis on the Mac or from a paired phone, which gets a notification. Browser profile switches are reviewed on the Mac. The call waits with no timeout until they decide or the turn ends. Only one proposal waits at a time. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for the user's review. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.
 
 - `primaryId` — Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread.
 - `change.oneOf.3.enabled` — Save edits to existing memory notes automatically and request note updates before manual session changes.
@@ -1390,7 +1398,7 @@ Propose one ordinary assistant change. For create use primaryId null, a name and
 
 ### propose_worker_role
 
-Propose a shared role for future workers. Only the user can edit and apply it. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.
+Propose a shared role for future workers. Only the user can edit and apply or cancel it, in Nimis on the Mac or from a paired phone, which gets a notification. The call waits with no timeout until they decide or the turn ends. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.
 
 - `role.replaceRoleId` — Replace a role from current_thread in the same scope. Omit to create.
 - `role.projectId` — Repository ID from list_projects or null for all projects.

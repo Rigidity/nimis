@@ -85,10 +85,10 @@ function isWhole(request: ApprovalRequest, subject: string): boolean {
  */
 export function describeApproval(request: ApprovalRequest): { subtitle: string; body: string; whole: boolean } {
   if (request.assistantProposal) {
-    return { subtitle: "Review assistant settings", body: "Open Nimis on this Mac to edit, approve or cancel.", whole: false };
+    return { subtitle: "Review assistant settings", body: "Open Nimis on this Mac or a paired phone to edit, approve or cancel.", whole: false };
   }
   if (request.roleProposal) {
-    return { subtitle: "Review a shared worker role", body: "Open Nimis on this Mac to edit, approve or cancel.", whole: false };
+    return { subtitle: "Review a shared worker role", body: "Open Nimis on this Mac or a paired phone to edit, approve or cancel.", whole: false };
   }
   const who = request.agentId ? "A sub-agent" : "Claude";
   // A question is answered in nimis, where its options are, so its notification only says what it asks.

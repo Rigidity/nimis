@@ -647,6 +647,8 @@ interface AssistantProposal {
   apply: (text: string, creationName?: string) => void | Promise<void> | { cleanup: Promise<void> };
   applying?: boolean;
   profile?: boolean;
+  /** A browser profile switch, which paired devices can cancel but not review or apply. */
+  browserProfile?: boolean;
   reviewed: boolean;
 }
 
@@ -2503,7 +2505,9 @@ export class Backend {
     change: SettingsChange,
     signal = new AbortController().signal) {
     signal.throwIfAborted();
-    if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Assistant settings unavailable.");
+    // @prompt Another assistant settings proposal pending
+    if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the Mac or from a paired phone, then stop. Don't retry until they've decided.");
+    // @endprompt
     let proposal: AssistantProposal;
     if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
     else if (change.action !== "create" && typeof primaryId === "string") {
@@ -2512,11 +2516,34 @@ export class Backend {
       else if (change.action === "profile") proposal = this.profileProposal(self, primaryId, change);
       else proposal = this.editProposal(self, primaryId, change);
     } else throw new Error("Assistant settings unavailable.");
-    const decision = await this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
+    const decision = this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
       "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, proposal);
-    if (!decision.allow) throw new Error("Assistant settings not approved.");
+    this.announceProposal(self, "Assistant settings proposal", !proposal.browserProfile);
+    if (!(await decision).allow) throw new Error("Assistant settings not approved.");
     if (proposal.profile) return "User approved a profile change. Their edits may differ.";
     return "User saved assistant settings. Their edits may differ from the proposal.";
+  }
+
+  /**
+   * Tells the user's phone (ntfy) that a proposal waits for them, as a decision under their attention
+   * rules, so they can review it from a paired phone while away from the Mac. In the background.
+   */
+  private announceProposal(threadId: string, what: string, phone = true): void {
+    if (!this.getSettings().ntfyTopic) return;
+    const title = this.store.getThread(threadId)?.title || "Nimis";
+    const where = phone ? "on your Mac or paired phone" : "on your Mac";
+    void this.phoneUpdate(threadId, { title, message: `${what} waiting. Review it in Nimis ${where}.` }, false)
+      .catch((err: unknown) => console.warn(`[nimis] Couldn't tell the phone about a proposal: ${errorMessage(err)}`));
+  }
+
+  /**
+   * What remote access needs to scope a paired device's call on this pending proposal: its thread, and
+   * whether it's a browser profile switch, which stays on the Mac. Undefined once it's gone.
+   */
+  remoteProposal(id: string): { threadId: string; browserProfile: boolean } | undefined {
+    const pending = this.approvals.get(id);
+    if (!pending?.assistantProposal && !pending?.request.roleProposal) return undefined;
+    return { threadId: pending.request.threadId, browserProfile: !!pending.assistantProposal?.browserProfile };
   }
 
   private checkFollowUpWorkspace(owner: Thread, target?: Thread | null) {
@@ -2752,7 +2779,7 @@ export class Backend {
         }
       }
     };
-    return { review, apply, reviewed: false, profile: true };
+    return { review, apply, reviewed: false, profile: true, ...(field === "browserProfile" && { browserProfile: true }) };
   }
 
   private savingProposal(self: string, primaryId: string, enabled: boolean): AssistantProposal {
@@ -2879,12 +2906,13 @@ export class Backend {
     signal.throwIfAborted();
     const current = this.checkRoleProposal(self, input, replaceId);
     if (current && current.projectId !== input.projectId) throw new Error("Worker role unavailable.");
-    // Only the local editor can explicitly clear a saved permission limit.
+    // Only the user's editor can explicitly clear a saved permission limit.
     const draft = this.roleDraft({ ...input, permissionMode: input.permissionMode ?? current?.permissionMode ?? null });
     const replace = current && { id: current.id, updatedAt: current.updatedAt };
-    const decision = await this.requestApproval(self, "review_worker_role", {}, randomUUID(),
+    const decision = this.requestApproval(self, "review_worker_role", {}, randomUUID(),
       "Only the user can apply a shared worker role.", signal, undefined, null, true, { draft, replace });
-    if (!decision.allow) throw new Error("Worker role not approved.");
+    this.announceProposal(self, "Worker role proposal");
+    if (!(await decision).allow) throw new Error("Worker role not approved.");
     return "User saved a shared worker role. Their edits may differ from the proposal.";
   }
 
@@ -7486,7 +7514,7 @@ export class Backend {
 
   resolveApproval(id: string, allow: boolean, message?: string): void {
     const pending = this.approvals.get(id);
-    if (pending?.assistantProposal) throw new Error("Review or cancel assistant settings on the originating Mac.");
+    if (pending?.assistantProposal) throw new Error("Review or cancel assistant settings from its proposal.");
     if (allow && pending?.request.roleProposal) throw new Error("Review the role before applying it.");
     // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
     if (allow && pending && questionsIn(pending.request.toolName, pending.request.input)) throw new Error("Answer this question rather than allowing it.");
@@ -7544,7 +7572,7 @@ export class Backend {
 
   /** Why `fromThread` can't answer this approval or question at all, or null if it can. */
   private answerBlocked(fromThread: string, { request }: PendingApproval, ignoreWatch = false): string | null {
-    if (request.assistantProposal) return "Only the user on the originating Mac can decide this proposal.";
+    if (request.assistantProposal) return "Only the user can decide this proposal, in Nimis on the Mac or from a paired phone.";
     if (request.threadId === fromThread) return "A thread can't answer its own approvals or questions.";
     if (this.mustThread(request.threadId).assistant) return "The assistant conversation is private.";
     const watch = this.store.watching(fromThread, true).find((w) => w.threadId === request.threadId);

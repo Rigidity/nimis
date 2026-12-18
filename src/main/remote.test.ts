@@ -17,7 +17,8 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((r) => r.stop()));
 });
 
-async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal, from?: "glasses") => Promise<string> } = {}) {
+async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal, from?: "glasses") => Promise<string>;
+  proposal?: (id: string) => { threadId: string; browserProfile: boolean } | undefined } = {}) {
   const store = new Store(join(tempDir(), "nimis.db"));
   let now = 1_000_000;
   const changes: RemoteAccessState[] = [];
@@ -57,7 +58,7 @@ async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryM
     approveWorkerRole: vi.fn(),
     placeBrowser: vi.fn(() => undefined),
   };
-  const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, ...options });
+  const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, proposal: () => undefined, ...options });
   running.push(remote);
   await remote.start(calls as never);
   const port = await freePort();
@@ -88,23 +89,37 @@ async function paired(env: Env, name = "My phone"): Promise<string> {
   return res.headers.get("set-cookie")!.split(";")[0];
 }
 
-const settingsDecisions = ["reviewAssistantSettings", "cancelAssistantSettings", "approveAssistantSettings"] as const;
+const proposalCalls = ["reviewAssistantSettings", "cancelAssistantSettings", "approveAssistantSettings", "approveWorkerRole"] as const;
 
 describe("RemoteAccess", () => {
-  it("keeps assistant settings review and decisions local across paired reconnects", async () => {
-    const env = await setup();
+  it("scopes proposal review and decisions to a pending proposal on a visible thread, across paired reconnects", async () => {
+    const proposals: Record<string, { threadId: string; browserProfile: boolean }> = {
+      ordinary: { threadId: "t1", browserProfile: false },
+      browser: { threadId: "t1", browserProfile: true },
+      hidden: { threadId: "local-only", browserProfile: false },
+    };
+    const env = await setup({ proposal: id => proposals[id] });
+    vi.spyOn(env.store, "isLocalOnly").mockImplementation(id => id === "local-only");
     await env.enable();
     const cookie = await paired(env);
-    const id = "pending-proposal";
+    const args = (name: string, id: string) => name === "approveAssistantSettings" ? [id, "Edited"] : name === "approveWorkerRole" ? [id, { kind: "role" }] : [id];
     for (const phase of ["initial", "reconnected"]) {
       const stream = await events(env, cookie);
       try {
-        expect((await call(env, "approveAssistantSettings", [id, "Draft", "New assistant"], cookie)).status).toBe(403);
-        for (const name of settingsDecisions) {
-          const args = name === "approveAssistantSettings" ? [id, "Edited"] : [id];
-          expect((await call(env, name, args, cookie)).status, `${phase} ${name}`).toBe(403);
-          expect(env.calls[name]).not.toHaveBeenCalled();
+        for (const name of proposalCalls) {
+          env.calls[name].mockClear();
+          expect((await call(env, name, args(name, "ordinary"), cookie)).status, `${phase} ${name}`).toBe(200);
+          expect(env.calls[name]).toHaveBeenCalledWith(...args(name, "ordinary"));
+          for (const id of ["hidden", "missing", 42]) {
+            // A hidden thread's proposal is indistinguishable from a missing one.
+            const res = await call(env, name, args(name, id as string), cookie);
+            expect(await res.json(), `${phase} ${name} ${id}`).toEqual({ error: "This proposal is no longer pending." });
+          }
+          const browser = await call(env, name, args(name, "browser"), cookie);
+          expect(browser.status, `${phase} ${name} browser`).toBe(name === "cancelAssistantSettings" ? 200 : 500);
+          expect(env.calls[name]).toHaveBeenCalledTimes(name === "cancelAssistantSettings" ? 2 : 1);
         }
+        expect((await call(env, "reviewAssistantSettings", ["ordinary"])).status).toBe(401);
       } finally {
         stream.res.destroy();
       }
@@ -383,8 +398,6 @@ describe("RemoteAccess", () => {
       ...calendarCalls,
       "getAssistantIntegrationAccess",
       "privateThreads", "placeBrowser",
-      ...settingsDecisions,
-      "approveWorkerRole",
     ];
     for (const name of [...localOnly, "setAssistantIntegrationGrants", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
@@ -392,10 +405,6 @@ describe("RemoteAccess", () => {
     }
     expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
-    expect(env.calls.cancelAssistantSettings).not.toHaveBeenCalled();
-    expect(env.calls.reviewAssistantSettings).not.toHaveBeenCalled();
-    expect(env.calls.approveAssistantSettings).not.toHaveBeenCalled();
-    expect(env.calls.approveWorkerRole).not.toHaveBeenCalled();
     expect(env.calls.privateThreads).not.toHaveBeenCalled();
     expect(env.calls.getAssistantIntegrationAccess).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
@@ -637,7 +646,7 @@ describe("RemoteAccess", () => {
     const cookie = await paired(env);
     await env.remote.stop();
 
-    const again = new RemoteAccess({ store: env.store, serveApp: env.serveApp, onChange: () => {} });
+    const again = new RemoteAccess({ store: env.store, serveApp: env.serveApp, onChange: () => {}, proposal: () => undefined });
     running.push(again);
     await again.start(env.calls as never);
     expect(again.state().url).toBe(env.base);

@@ -1270,7 +1270,7 @@ for (const path of ["server", "direct"] as const) {
       home: t.home, primaryId: t.assistant, before: "Existing preference", draft: "Draft", index: 0,
     });
     expect(() => backend.approveAssistantSettings(settingsCard.id, " ")).toThrow(/Invalid/);
-    await suggest(/unavailable/);
+    await suggest(/Another assistant settings proposal is waiting/);
     backend.approveAssistantSettings(settingsCard.id, " User edit ");
     expect(t.events.filter(e => e.type === "assistant-settings-changed")).toEqual([{ type: "assistant-settings-changed", threadId: t.assistant }]);
     expect(await saving).toBe("User saved assistant settings. Their edits may differ from the proposal.");
