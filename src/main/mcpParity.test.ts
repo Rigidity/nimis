@@ -2196,6 +2196,7 @@ it("rejects stale follow-up scope without disclosing a hidden destination", asyn
     ...edit, action: "followUp", delivery: "worker", roleId: worker.id, threadId: target, projectId: project.id, workspace: "local", condition: "ready",
   } });
   for (const invalidate of [
+    () => store.updateProject(project.id, { beads: "write" }),
     () => backend.updateTemplate(worker.id, { ...worker, text: "Changed" }),
     () => backend.setAssistantBrowserProfile(t.home, assistant, 0, "off"),
     () => backend.setEffort(assistant, "high"),

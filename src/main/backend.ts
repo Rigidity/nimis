@@ -2519,6 +2519,7 @@ export class Backend {
       if (role) checkCommand(rolePrompt(role, prompt), owner.provider, false, false);
       const preview: FollowUpPreview = {
         action: "followUp", home, primaryId, name: owner.title, project: project.name, path: project.path,
+        beads: delivery === "assistant" ? undefined : project.beads ?? "off",
         setup: !!project.setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, input,
         watched: target && { title: target.title, model: target.model, provider: target.provider, effort: target.effort, permissionMode: target.permissionMode },
         role: role && { id: role.id, name: role.name, text: role.text, updatedAt: role.updatedAt },

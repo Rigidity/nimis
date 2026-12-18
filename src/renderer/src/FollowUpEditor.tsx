@@ -46,6 +46,7 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
         <p>Workers use the latest role instructions and the owner’s model, effort and permissions at launch.
           The destination’s browser applies. {ROLE_CONTEXT}</p>
       </>}
+      {preview.beads && <p>Recipient’s current Beads access · {preview.beads}</p>}
       <p>Delivery uses the recipient’s ordinary access and can act on signed-in accounts.
         This does not grant new permissions or make the conversation private.</p>
       <p>Runs can use linked accounts on request and spend usage unattended{repeating && " on every recurrence"}.
