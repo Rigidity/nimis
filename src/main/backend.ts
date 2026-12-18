@@ -1,4 +1,4 @@
-import { followUpEdit, type FollowUp } from "./scheduleTools";
+import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
@@ -86,7 +86,7 @@ import {
 import { forkPoints } from "@shared/forks";
 import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KEY, type StoredQueuedMessage, type Store, type ThreadWatch } from "./db";
 import type { WakeRequest, WakeResult } from "./wake";
-import { MAX_TIMER_MS, sameRepository, Scheduler } from "./schedules";
+import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./schedules";
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
@@ -1390,6 +1390,13 @@ export class Backend {
     // Run, once each, schedules that came due while nimis was closed, and wait for the rest. Usage
     // stops were worked out above, so a run that would go past the limit is refused.
     this.restorePrRoutes();
+    // A stop holds until fresh input. The previous turn's flag survives until
+    // the new turn finishes, even when the user has already sent another request.
+    const stopped = (id: string) => this.interrupted.has(id) || this.pendingStops.has(id) ||
+      this.store.stoppedSinceMessage(id) || (this.lastTurnStopped.has(id) && !this.inTurn(id));
+    // Stopping a pending resume leaves an error rather than an interrupted event across launches.
+    const finished = (t: Thread) => (t.assistant && !this.store.lastInputSequence(t.id)) || this.store.lastTurnSucceeded(t.id);
+    const available = (t: Thread) => this.activeWatcher(t) && this.getSettings().providers.includes(t.provider);
     this.scheduler = new Scheduler(
       store,
       emit,
@@ -1398,23 +1405,36 @@ export class Backend {
         getThread: (id) => this.deleting.has(id) ? undefined : this.store.getThread(id),
         createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
         workerRoles: (owner, project) => this.workerRoles(owner, project),
+        recovering: id => this.resumes.has(id),
+        followUpInput: request => this.followUpInput(request),
+        checkParticipants: (creator, assistant, target) => {
+          if (!this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");
+          for (const [name, t] of [["creator", creator], ["assistant", assistant], ["watched thread", target]] as const) {
+            if (!t || (name === "assistant" && t.id === creator.id)) continue;
+            if (!available(t) || (name !== "creator" && (!this.localProposalCaller(t) || this.changingPermissions.has(t.id)))) {
+              throw new Error(`Follow-up ${name} unavailable.`);
+            }
+            if (stopped(t.id) || (name === "creator" && !this.inTurn(t.id) && !finished(t))) {
+              throw new Error(`Continue the ${name} manually before resuming this follow-up.`);
+            }
+          }
+          if (assistant) this.checkFollowUpWorkspace(assistant, target);
+        },
         assistantRevision: (home, primary) => {
           const browser = readAssistantBrowser(this.store, home, primary);
           return `0:${browser.revision}:${browser.profile}`;
         },
         idleReady: (thread) => {
           const { id } = thread;
-          if (this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id) || this.interrupted.has(id)
-            || this.pendingStops.has(id) || this.forcing.has(id) || thread.status === "error") {
+          if (stopped(id) || this.forcing.has(id) || thread.status === "error") {
             throw new Error("Thread stopped or failed. Continue it manually before resuming this follow-up.");
           }
-          if (!this.activeWatcher(thread) || !this.getSettings().providers.includes(thread.provider)) {
+          if (!available(thread)) {
             throw new Error("Thread unavailable. Review the target before resuming.");
           }
           if (thread.status !== "idle" || thread.snoozedUntil !== null || this.activeWork(thread)
             || this.inTurn(id) || this.queuePaused.has(id) || this.handoffs.has(id) || this.changingPermissions.has(id)) return false;
-          // Stopping a pending resume leaves an error rather than an interrupted event across launches.
-          if (!(thread.assistant && !this.store.lastInputSequence(id)) && !this.store.lastTurnSucceeded(id)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
+          if (!finished(thread)) throw new Error("Last turn unfinished. Continue manually before resuming this follow-up.");
           this.checkCanSend(thread);
           this.checkUsageStop(thread.provider);
           return true;
@@ -2494,14 +2514,37 @@ export class Backend {
     return "User saved assistant settings. Their edits may differ from the proposal.";
   }
 
-  private followUpProposal(self: string, primaryId: string, change: FollowUp): AssistantProposal {
-    const { projectId, threadId, delivery, roleId, condition, briefing, workspace, name, prompt, when } = change;
-    const unavailable = "Assistant follow-up unavailable. Check the owner, project, destination and timing.";
-    const directory = (path: string) => {
-      const stat = statSync(path, { bigint: true });
-      if (!stat.isDirectory()) throw new Error(unavailable);
-      return [stat.dev, stat.ino];
+  private checkFollowUpWorkspace(owner: Thread, target?: Thread | null) {
+    try {
+      this.checkCanSend(owner);
+      if (!target) return false;
+      this.checkCanSend(target, isSettingUp(target.status));
+    } catch {
+      // Errors from checkCanSend can include a local path.
+      throw new Error("Follow-up workspace unavailable.");
+    }
+    const allocating = target.workspace === "worktree" && target.status === "creating" && !target.worktreePath;
+    if (target.workspace === "worktree" && !allocating && !target.worktreePath) throw new Error("Watched worktree unavailable.");
+    return allocating;
+  }
+
+  private followUpInput(request: RequestedFollowUp) {
+    const { primaryId, projectId, threadId, delivery, roleId, condition, briefing, workspace, name, prompt, when } = request;
+    const owner = this.store.getThread(primaryId);
+    const target = threadId === null ? undefined : this.store.getThread(threadId);
+    if (!owner?.assistant || !owner.assistantId || (threadId !== null && !target)) throw new Error("Follow-up destination unavailable.");
+    return {
+      name, prompt, when, projectId, threadId, briefing, workspace,
+      permissionMode: owner.permissionMode, effort: owner.effort,
+      model: delivery === "worker" ? threadModel({ provider: owner.provider, model: owner.model ?? undefined }, this.getSettings()).model
+        : owner.model ?? PROVIDERS[owner.provider].defaultModel,
+      route: { assistantId: owner.assistantId, primaryId, provider: owner.provider, delivery, condition, roleId, targetMode: target?.permissionMode ?? null },
     };
+  }
+
+  private followUpProposal(self: string, primaryId: string, change: FollowUp): AssistantProposal {
+    const { projectId, threadId, delivery, briefing, prompt, when } = change;
+    const unavailable = "Assistant follow-up unavailable. Check the owner, project, destination and timing.";
     const resolve = () => {
       const { home, target: owner } = this.settingsTarget(self, primaryId);
       const project = projectId === NO_PROJECT ? generalTasks : this.store.getProject(projectId);
@@ -2513,20 +2556,11 @@ export class Backend {
             !this.activeWatcher(target) || !this.availableForSettings(target)))) {
         throw new Error(unavailable);
       }
-      this.checkCanSend(owner);
-      if (target) this.checkCanSend(target, isSettingUp(target.status));
+      const allocating = this.checkFollowUpWorkspace(owner, target);
       const browser = this.getAssistantBrowserProfile(home, primaryId);
-      const input = {
-        name, prompt, when, projectId, threadId, briefing, workspace,
-        permissionMode: owner.permissionMode, effort: owner.effort,
-        model: delivery === "worker" ? threadModel({ provider: owner.provider, model: owner.model ?? undefined }, settings).model
-          : owner.model ?? PROVIDERS[owner.provider].defaultModel,
-        route: { assistantId: home, primaryId, provider: owner.provider, delivery, condition, roleId, targetMode: target?.permissionMode ?? null },
-      };
+      const input = this.followUpInput({ ...change, primaryId });
       const { role, workspace: destination, accessRevision } = this.scheduler.validateFollowUp(input);
       if (role) checkCommand(rolePrompt(role, prompt), owner.provider, false, false);
-      const allocating = target?.workspace === "worktree" && target.status === "creating" && !target.worktreePath;
-      if (target?.workspace === "worktree" && !allocating && !target.worktreePath) throw new Error(unavailable);
       const worktreeRoot = role && destination === "worktree" ? join(settings.worktreesDir, slugify(project.name)) : undefined;
       // The scheduler creates missing parents. Pin the nearest existing folder
       // so replacing it or redirecting a symlink cannot retarget the review.
@@ -2551,10 +2585,10 @@ export class Backend {
       };
       // The same path can point to a different checkout while the review is open.
       return {
-        worktreeRoot, parent: existing && [existing, directory(existing)],
-        preview, accessRevision, setupScript, ownerFolder: directory(owner.cwd),
-        projectFolder: projectId !== NO_PROJECT && (role || briefing || allocating) ? directory(project.path) : undefined,
-        watchedFolder: target && !allocating ? directory(target.cwd) : undefined,
+        worktreeRoot, parent: existing && [existing, scheduleDirectory(existing)],
+        preview, accessRevision, setupScript, ownerFolder: scheduleDirectory(owner.cwd),
+        projectFolder: projectId !== NO_PROJECT && (role || briefing || allocating) ? scheduleDirectory(project.path) : undefined,
+        watchedFolder: target && !allocating ? scheduleDirectory(target.cwd) : undefined,
       };
     };
     let initial: ReturnType<typeof resolve>;
@@ -4162,6 +4196,10 @@ export class Backend {
       const assignment = this.assignments.get(thread.id);
       if (assignment) assignment.branch ??= branch;
       this.update(thread.id, { worktreePath, branch, cwd: worktreePath, status: "setting-up" });
+      // A failed binding leaves the schedule unable to dispatch. It must not
+      // abort the independent worktree setup being watched.
+      try { this.scheduler.bindWorktree(thread.id, worktreePath); }
+      catch { console.warn("[nimis] Could not bind a scheduled follow-up to the new worktree."); }
       this.changes.schedule(thread.id);
       this.detectLinks(thread.id, (ctx) => linksInBranch(branch, this.store.jiraProjects(), ctx));
       return { worktreePath, branch };
@@ -6396,7 +6434,7 @@ export class Backend {
         const child = this.store.getThread(threadId);
         return child?.parentId === id && (this.activeWork(child) || this.attentionChecks.has(threadId));
       })
-      || this.store.hasActiveDelegatedSchedule(id) || [...this.prRoutes.values()].some(route => route.parent === id);
+      || this.scheduler.hasActiveDelegation(id) || [...this.prRoutes.values()].some(route => route.parent === id);
   }
 
   private pendingSettlementWork(thread: Thread, self = false): boolean {

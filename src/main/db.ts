@@ -853,6 +853,9 @@ export const MIGRATIONS = [
    ALTER TABLE schedules ADD COLUMN assistant_provider TEXT;
    ALTER TABLE schedules ADD COLUMN assistant_check_at INTEGER;`,
   `ALTER TABLE schedules ADD COLUMN assistant_role_id TEXT;`,
+  // Older builds know either delegated timers or assistant checks, never both
+  // authorization paths together. Keep their due columns empty for this case.
+  `ALTER TABLE schedules ADD COLUMN delegated_check_at INTEGER;`,
 ];
 
 /**
@@ -1274,15 +1277,17 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" |
 
 function toSchedule(r: Row): Schedule {
   // A damaged binding must never turn into a legacy schedule with an unchecked Run now.
-  const routed = [r.assistant_role_id, r.assistant_home, r.assistant_primary, r.assistant_delivery, r.assistant_condition,
+  const routed = [r.delegated_check_at, r.assistant_role_id, r.assistant_home, r.assistant_primary, r.assistant_delivery, r.assistant_condition,
     r.assistant_access_revision, r.assistant_target_mode, r.assistant_provider, r.assistant_check_at].some(value => value != null);
+  const checkAt = r.delegated_check_at === -1 ? null : r.delegated_check_at ?? r.assistant_check_at;
   return {
     id: r.id as string,
     projectId: r.project_id as string,
     name: r.name as string,
     prompt: r.prompt as string,
     ...(routed && { route: {
-      assistantId: r.assistant_home as string, provider: r.assistant_provider as ProviderId, primaryId: r.assistant_primary as string,
+      // A missing delegation must never promote a follow-up to user authority.
+      assistantId: r.delegated_check_at != null && !r.creator ? "" : r.assistant_home as string, provider: r.assistant_provider as ProviderId, primaryId: r.assistant_primary as string,
       ...(r.assistant_role_id != null && { roleId: r.assistant_role_id as string }),
       delivery: r.assistant_delivery as "assistant" | "thread" | "worker", condition: r.assistant_condition as "ready" | "attention",
       accessRevision: r.assistant_access_revision as string, targetMode: r.assistant_target_mode as PermissionMode | null,
@@ -1294,7 +1299,7 @@ function toSchedule(r: Row): Schedule {
     permissionMode: r.permission_mode as PermissionMode,
     effort: r.effort as EffortLevel,
     paused: r.paused === 1,
-    nextRunAt: ((routed ? r.assistant_check_at : r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
+    nextRunAt: ((routed ? checkAt : r.idle_check_at === -1 ? null : r.idle_check_at ?? r.delegated_next_run_at ?? r.next_run_at) as number | null) ?? null,
     lastRunAt: (r.last_run_at as number | null) ?? null,
     lastThreadId: (r.last_thread_id as string | null) ?? null,
     ...(r.creator != null && { creatorId: String(r.creator) }),
@@ -2580,7 +2585,7 @@ export class Store {
   hasActiveDelegatedSchedule(id: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM schedules s JOIN schedule_delegations d ON s.id = d.schedule_id
       WHERE (d.owner = ? OR s.thread_id = ?) AND NOT s.paused
-      AND COALESCE(s.delegated_next_run_at, s.next_run_at) IS NOT NULL LIMIT 1`).get(id, id);
+      AND COALESCE(NULLIF(s.delegated_check_at, -1), s.delegated_next_run_at, s.next_run_at) IS NOT NULL LIMIT 1`).get(id, id);
   }
 
   scheduleDelegation(id: string) {
@@ -2685,13 +2690,19 @@ export class Store {
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */
   listSchedules(): Schedule[] {
     return this.db
-      .prepare("SELECT schedules.*, d.owner AS creator, COALESCE(assistant_check_at, NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) AS due FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id ORDER BY due IS NULL, due, created_at DESC")
+      .prepare("SELECT schedules.*, d.owner AS creator, COALESCE(NULLIF(delegated_check_at, -1), assistant_check_at, NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) AS due FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id ORDER BY due IS NULL, due, created_at DESC")
       .all()
       .map((r) => toSchedule(r as Row));
   }
 
+  delegatedChecksFor(threadId: string): Schedule[] {
+    return this.db.prepare(`SELECT s.*, d.owner AS creator FROM schedules s
+      JOIN schedule_delegations d ON d.schedule_id = s.id
+      WHERE s.thread_id = ? AND s.delegated_check_at IS NOT NULL`).all(threadId).map(row => toSchedule(row as Row));
+  }
+
   getSchedule(id: string): Schedule | undefined {
-    const r = this.db.prepare("SELECT * FROM schedules WHERE id = ?").get(id);
+    const r = this.db.prepare("SELECT schedules.*, d.owner AS creator FROM schedules LEFT JOIN schedule_delegations d ON d.schedule_id = schedules.id WHERE schedules.id = ?").get(id);
     return r ? toSchedule(r as Row) : undefined;
   }
 
@@ -2700,13 +2711,13 @@ export class Store {
     this.ensureDestination(s.projectId);
     const delegated = this.scheduleDelegation(s.id);
     const route = s.route;
-    if (route && delegated) throw new Error("Cannot delegate an assistant schedule.");
+
     this.db
       .prepare(
         `INSERT OR REPLACE INTO schedules (id, project_id, name, prompt, run_at, cron, thread_id, workspace, model, permission_mode, effort,
            paused, idle_check_at, next_run_at, delegated_next_run_at, last_run_at, last_thread_id, last_error, skipped_at, briefing, briefed_at, created_at, updated_at,
-           assistant_home, assistant_primary, assistant_delivery, assistant_condition, assistant_access_revision, assistant_target_mode, assistant_provider, assistant_check_at, assistant_role_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           assistant_home, assistant_primary, assistant_delivery, assistant_condition, assistant_access_revision, assistant_target_mode, assistant_provider, assistant_check_at, assistant_role_id, delegated_check_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         s.id,
@@ -2723,7 +2734,7 @@ export class Store {
         s.paused ? 1 : 0,
         s.when.kind === "idle" ? (route ? -1 : s.nextRunAt ?? -1) : null,
         route || delegated || s.when.kind === "idle" ? null : s.nextRunAt,
-        delegated ? s.nextRunAt : null,
+        delegated && !route ? s.nextRunAt : null,
         s.lastRunAt,
         s.lastThreadId,
         s.lastError,
@@ -2739,8 +2750,9 @@ export class Store {
         route?.accessRevision ?? null,
         route?.targetMode ?? null,
         route?.provider ?? null,
-        route ? s.nextRunAt : null,
+        route && !delegated ? s.nextRunAt : null,
         route?.roleId ?? null,
+        route && delegated ? s.nextRunAt ?? -1 : null,
       );
   }
 

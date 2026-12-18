@@ -1070,6 +1070,9 @@ describe("the schedule timer", () => {
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
       workerRoles: () => [],
+      recovering: () => false,
+      followUpInput: () => { throw new Error("Unexpected delegated follow-up"); },
+      checkParticipants: () => { throw new Error("Unexpected delegated follow-up"); },
       assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
       idleReady: () => false,
       getThread: () => undefined,
@@ -1115,6 +1118,9 @@ describe("briefing runs", () => {
     const scheduler = new Scheduler(t.store, () => {}, {
       now: () => clock,
       workerRoles: () => [],
+      recovering: () => false,
+      followUpInput: () => { throw new Error("Unexpected delegated follow-up"); },
+      checkParticipants: () => { throw new Error("Unexpected delegated follow-up"); },
       assistantRevision: () => { throw new Error("Unexpected assistant schedule"); },
       idleReady: () => false,
       getThread: () => undefined,

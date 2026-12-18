@@ -2470,3 +2470,151 @@ it("settles a saved browser change even if the previous page cannot close", asyn
   expect(backend.getAssistantBrowserProfile(home, assistant)).toEqual({ profile: "alternate", revision: 1 });
   expect(() => backend.cancelAssistantSettings(card.id)).toThrow(/pending/);
 });
+
+for (const path of ["server", "direct"] as const) {
+  it.each(["ordinary", "assistant"] as const)(`${path} schedules requested assistant and role deliveries for %s without another prompt`, async caller => {
+    let now = Date.now();
+    const t = await fixture(() => now);
+    const { backend, project, store } = t;
+    const self = t[caller];
+    const owner = await backend.createAssistant({ permissionMode: "default", profile: { name: "Owner", instructions: "" } });
+    const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Summary", text: "Summarize changes.",
+      workspace: null, permissionMode: null, effort: null, model: null });
+    const mcp = t.session(self);
+    const invoke = async (name: NimisToolName, args: Record<string, unknown>, fails = false) => {
+      const reply = path === "direct" ? await mcp.call(name, args) : await mcp.server().tools.find(tool => tool.name === name)!.run(args);
+      if (reply.content[0].type !== "text") throw new Error("Expected scheduling result");
+      expect(!!reply.isError, reply.content[0].text).toBe(fails);
+      expect(backend.pendingApprovals()).toEqual([]);
+      if (!fails) return JSON.parse(reply.content[0].text);
+    };
+    const input = { projectId: project.id, name: "Review", prompt: "Review changes", when: { kind: "cron", cron: "@daily" },
+      primaryId: owner.id, workspace: "local", threadId: null, condition: "ready", delivery: "assistant" };
+    const hidden = store.createPrivateAssistant("Hidden", "claude", "claude-haiku-5-5");
+    for (const patch of [{ primaryId: hidden.id }, { primaryId: null }, { threadId: hidden.id }, { threadId: self },
+      { roleId: role.id }, { delivery: "worker" }, { delivery: "worker", roleId: "missing" }, { delivery: "thread" },
+      { permissionMode: "auto" }, { route: {} }, { grants: [] }, { projectId: owner.projectId }]) {
+      await invoke("create_schedule", { input: { ...input, ...patch }, requestId: "one" }, true);
+    }
+    const { primaryId, delivery, condition, ...base } = input;
+    await invoke("create_schedule", { primaryId, delivery, condition, requestId: "one",
+      input: { ...base, model: "claude-haiku-5-5", effort: "low", permissionMode: "default" } }, true);
+    expect(backend.listSchedules()).toEqual([]);
+    store.updateThread(self, { permissionMode: "plan" });
+    await invoke("create_schedule", { requestId: "one", input }, true);
+    store.updateThread(self, { permissionMode: "default" });
+    backend.updateTemplate(role.id, { permissionMode: "plan" });
+    await invoke("create_schedule", { requestId: "one", input: { ...input, delivery: "worker", roleId: role.id } }, true);
+    backend.updateTemplate(role.id, { permissionMode: null });
+    expect(backend.listSchedules()).toEqual([]);
+    const first = await invoke("create_schedule", { requestId: "one", input });
+    const revision = { id: first.id, expectedUpdatedAt: first.updatedAt };
+    await invoke("run_schedule_now", revision, true);
+    await invoke("update_schedule", { ...revision, input: { ...input, primaryId: t.assistant } }, true);
+    const worker = { ...input, delivery: "worker", roleId: role.id };
+    const saved = await invoke("update_schedule", { ...revision, input: worker });
+    await invoke("update_schedule", { ...revision, input }, true);
+    expect((await invoke("list_schedules", { projectId: project.id })).schedules).toMatchObject([
+      { managed: true, primaryId, delivery: "worker", roleId: role.id, condition },
+    ]);
+    for (const other of [owner.id, await t.start(project.id)]) {
+      expect(backend.scheduleTools.listFor(other, project.id)).toEqual([]);
+      expect(() => backend.scheduleTools.deleteFor(other, saved.id, saved.updatedAt)).toThrow(/manage/);
+    }
+    const paused = await invoke("set_schedule_paused", { id: saved.id, expectedUpdatedAt: saved.updatedAt, paused: true, legacyExtra: true });
+    expect(paused.paused).toBe(true);
+    await invoke("set_schedule_paused", { id: saved.id, expectedUpdatedAt: paused.updatedAt, paused: false });
+    backend.updateTemplate(role.id, { text: "Latest role instructions" });
+    now = saved.nextRunAt;
+    await backend.runDueSchedules();
+    const [ran] = backend.listSchedules();
+    expect(ran).toMatchObject({ creatorId: self, lastError: null, lastThreadId: expect.any(String) });
+    expect(ran.nextRunAt).toBeGreaterThan(now);
+    expect(backend.getThread(ran.lastThreadId!)?.parentId).toBe(owner.id);
+    const events = JSON.stringify(backend.getEvents(ran.lastThreadId!));
+    expect(events).toContain("Latest role instructions");
+    expect(events).toContain(self);
+    backend.updateTemplate(role.id, { text: "Second role instructions" });
+    store.updateThread(owner.id, { model: "claude-haiku-5-5", effort: "low" });
+    const [listed] = (await invoke("list_schedules", { projectId: project.id })).schedules;
+    expect(listed).not.toHaveProperty("model");
+    expect(listed).not.toHaveProperty("effort");
+    now = ran.nextRunAt!;
+    await backend.runDueSchedules();
+    const [second] = backend.listSchedules();
+    expect(second.lastThreadId).not.toBe(ran.lastThreadId);
+    expect(backend.getThread(second.lastThreadId!)).toMatchObject({ parentId: owner.id, model: "claude-haiku-5-5", effort: "low" });
+    expect(JSON.stringify(backend.getEvents(second.lastThreadId!))).toContain("Second role instructions");
+    await invoke("update_schedule", { id: second.id, expectedUpdatedAt: second.updatedAt, input });
+    now = second.nextRunAt!;
+    await backend.runDueSchedules();
+    expect(backend.listSchedules()[0]).toMatchObject({ lastThreadId: primaryId, lastError: null });
+    expect(JSON.stringify(backend.getEvents(primaryId))).toContain(self);
+    expect(backend.pendingApprovals()).toEqual([]);
+  });
+}
+
+it("holds direct follow-ups after interruption until the first fresh user request", async () => {
+  const t = await fixture();
+  const { backend, ordinary, assistant } = t;
+  const mcp = t.session(ordinary);
+  const input = { projectId: t.project.id, name: "Later", prompt: "Review changes", when: { kind: "cron", cron: "@daily" },
+    primaryId: assistant, workspace: "local", threadId: null, condition: "ready", delivery: "assistant" };
+  const request = () => mcp.call("create_schedule", { requestId: "later", input });
+  await backend.interruptThread(ordinary);
+  expect((await request()).isError).toBe(true);
+  feedSdk(backend, ordinary, { type: "result", subtype: "error_during_execution", is_error: true });
+  expect(t.store.stoppedSinceMessage(ordinary)).toBe(true);
+  expect((await request()).isError).toBe(true);
+  expect(backend.listSchedules()).toEqual([]);
+  backend.sendMessage(ordinary, "Schedule the follow-up");
+  expect((await request()).isError).toBeFalsy();
+  expect(backend.listSchedules()[0]).toMatchObject({ creatorId: ordinary, route: { primaryId: assistant } });
+});
+
+it("waits for the requesting assistant itself before each recurring delivery", async () => {
+  let now = Date.now();
+  const t = await fixture(() => now);
+  const { backend, assistant } = t;
+  const input = { projectId: t.project.id, name: "Later", prompt: "Self reminder", when: { kind: "cron", cron: "@daily" },
+    primaryId: assistant, workspace: "local", threadId: null, condition: "ready", delivery: "assistant" };
+  const reply = await t.session(assistant).call("create_schedule", { requestId: "daily", input });
+  expect(reply.isError).toBeFalsy();
+  for (const count of [1, 2]) {
+    now = backend.listSchedules()[0].nextRunAt!;
+    await backend.runDueSchedules();
+    expect(backend.getQueue(assistant).items).toEqual([]);
+    const waiting = backend.listSchedules()[0];
+    expect(waiting.nextRunAt).toBe(now + 60_000);
+    feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false });
+    now = waiting.nextRunAt!;
+    await backend.runDueSchedules();
+    expect(backend.listSchedules()[0]).toMatchObject({ lastThreadId: assistant, lastError: null });
+    const events = JSON.stringify(backend.getEvents(assistant));
+    expect(events.match(/Self reminder/g)).toHaveLength(count);
+    expect(events).not.toContain("Sent by another Nimis thread");
+    expect(backend.pendingApprovals()).toEqual([]);
+  }
+});
+
+it.each(["server", "direct"] as const)("%s rejects removed watched worktrees before committing usage", async path => {
+  const t = await fixture();
+  const threadId = "watched";
+  t.store.insertThread({ ...t.store.getThread(t.ordinary)!, id: threadId, workspace: "worktree", worktreePath: null, status: "idle" });
+  const args = { requestId: "watch", input: { name: "Watch", prompt: "Report", when: { kind: "idle" }, threadId,
+    primaryId: t.assistant, delivery: "thread", condition: "ready", projectId: t.project.id, workspace: "local" } };
+  const mcp = t.session(t.ordinary);
+  const create = () => path === "direct" ? mcp.call("create_schedule", args) : mcp.server().tools.find(tool => tool.name === "create_schedule")!.run(args);
+  expect((await create()).isError).toBe(true);
+  expect(t.backend.listSchedules()).toEqual([]);
+  const cwd = t.store.getThread(threadId)!.cwd;
+  const missing = cwd + "/missing-destination";
+  t.store.updateThread(threadId, { cwd: missing, worktreePath: missing });
+  const denied = await create();
+  expect(denied.isError).toBe(true);
+  expect(JSON.stringify(denied)).not.toContain(missing);
+  expect(t.backend.listSchedules()).toEqual([]);
+  t.store.updateThread(threadId, { status: "creating", cwd, worktreePath: null });
+  expect((await create()).isError).toBeFalsy();
+  expect(t.backend.listSchedules()).toMatchObject([{ threadId }]);
+});

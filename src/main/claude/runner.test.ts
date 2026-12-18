@@ -94,6 +94,19 @@ describe("ClaudeRunner", () => {
     const [guard] = hooks.PreToolUse;
     const matcher = new RegExp(guard.matcher);
     const parent = { hook_event_name: "PreToolUse", agent_type: "general-purpose" };
+    const task = { name: "Daily", projectId: "project", prompt: "Report", when: { kind: "cron", cron: "@daily" }, threadId: null, workspace: "local" };
+    const destination = { primaryId: "target", delivery: "assistant", condition: "ready" };
+    const input = { ...task, model: "claude-haiku-5-5", effort: "low", permissionMode: "default" };
+    for (const tool_name of ["mcp__nimis__create_schedule", "mcp__nimis__update_schedule"]) {
+      expect(matcher.test(tool_name)).toBe(true);
+      const meta = tool_name.endsWith("create_schedule") ? { requestId: "once" } : { id: "one", expectedUpdatedAt: 123 };
+      for (const agent_id of [undefined, "child"]) {
+        const check = (args: object) => guard.hooks[0]({ ...parent, agent_id, tool_name, tool_input: { ...meta, ...args } });
+        expect(await check({ input, ...destination })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+        expect(await check({ input, confirm: true })).toEqual({});
+        expect(await check({ input: { ...task, ...destination } })).toEqual({});
+      }
+    }
     const proposal = { primaryId: "target", change: { action: "instructions", text: "Draft" } };
     expect(await guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__propose_assistant_settings",
       tool_input: { ...proposal, browserProfile: "alternate" } })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });

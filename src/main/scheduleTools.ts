@@ -5,7 +5,7 @@ import type { def as define } from "./mcp";
 const once = z.strictObject({ kind: z.literal("once"), at: z.number().int().positive().max(8640000000000000).describe("Unix milliseconds.") });
 const cron = z.strictObject({ kind: z.literal("cron"), cron: z.string().trim().min(1).max(256).describe("Five fields or macro in the Mac's local timezone.") });
 const when = z.discriminatedUnion("kind", [once, cron]);
-const input = z.strictObject({
+const regular = z.strictObject({
   projectId: z.string().min(1).describe("Repository id or @no-project for general tasks"),
   name: z.string().max(200),
   prompt: z.string().trim().min(1).max(32000),
@@ -16,11 +16,10 @@ const input = z.strictObject({
   permissionMode: z.enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]).describe("Capped by the creator’s mode. Also caps the target’s mode. " + PROVIDER_PERMISSION_HELP),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
 });
-// Only the local review can turn this draft into an assistant-owned schedule.
-// Keep the regular schedule commands and their delegation checks separate.
+// Drafts and direct requests share fields. Only the backend builds a trusted route.
 export const followUpEdit = z.strictObject({
-  name: input.shape.name.regex(/^[^\r\n]*$/),
-  prompt: input.shape.prompt,
+  name: regular.shape.name.regex(/^[^\r\n]*$/),
+  prompt: regular.shape.prompt,
   when: z.discriminatedUnion("kind", [
     once,
     cron.extend({ cron: cron.shape.cron.regex(/^[^\r\n]+$/) }),
@@ -29,22 +28,40 @@ export const followUpEdit = z.strictObject({
 });
 export const followUp = followUpEdit.extend({
   action: z.literal("followUp"),
-  projectId: input.shape.projectId,
+  projectId: regular.shape.projectId,
   threadId: z.string().min(1).nullable().describe("Active ordinary thread to watch, or null. Required for idle, attention and thread delivery."),
   condition: z.enum(["ready", "attention"]),
   delivery: z.enum(["assistant", "thread", "worker"]),
   roleId: z.string().min(1).optional().describe("Shared role ID for worker delivery only."),
-  workspace: input.shape.workspace,
+  workspace: regular.shape.workspace,
   briefing: z.boolean().optional().describe("Include project changes. Requires a repository and no watched thread."),
 });
 export type FollowUp = z.infer<typeof followUp>;
 
-// Sessions with cached definitions may still send the retired confirm flag. The
-// non-strict parse drops it, and the request itself is the decision.
+const requested = followUp.omit({ action: true }).extend({
+  primaryId: z.string().min(1).describe("Exact ordinary assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling."),
+});
+export type RequestedFollowUp = z.infer<typeof requested>;
+const input = z.union([regular, requested]);
+
+// Cached sessions may still send the retired confirm flag. The request itself is the decision.
 const revision = {
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
 };
+const creation = { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") };
+const replacement = { ...revision, input };
+
+// Both provider adapters can strip unexpected fields before invoking the tool.
+// Validate the original envelope so a misplaced destination cannot be lost.
+const legacy = { confirm: z.unknown().optional() };
+export const createRequest = z.strictObject({ ...creation, ...legacy });
+export const updateRequest = z.strictObject({ ...replacement, ...legacy });
+export function scheduleRequestSchema(name: string) {
+  if (name === "create_schedule") return createRequest;
+  if (name === "update_schedule") return updateRequest;
+}
+
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const result = (s: Schedule) => ({ id: s.id, updatedAt: s.updatedAt, paused: s.paused, ...(s.skippedAt ? { skippedAt: s.skippedAt } : {}), nextRunAt: s.nextRunAt, timeZone: timeZone() });
 
@@ -64,7 +81,7 @@ export function scheduleTools(def: typeof define) {
     }),
     preview_schedule: def({
       description: "Preview Mac local time including DST. Check the user’s timezone.",
-      shape: { when },
+      shape: { when: followUpEdit.shape.when },
       readOnly: true,
       run: ({ backend }, args) => {
         const nextRunAt = backend.scheduleTools.preview(args.when);
@@ -72,16 +89,16 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     create_schedule: def({
-      description: "Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. Runs may spend usage unattended, require an unsettled creator and report skipped runs for busy targets.",
-      shape: { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") },
+      description: "Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Assistant routes wait for readiness and use the latest role instructions. Runs may spend usage and require an unsettled creator.",
+      shape: creation,
       run: ({ backend, self }, args) => {
         live(backend, self);
         return result(backend.scheduleTools.createFor(self, args.requestId, args.input));
       },
     }),
     update_schedule: def({
-      description: "Replace a managed schedule using the full requested definition. Project and pause state stay fixed.",
-      shape: { ...revision, input },
+      description: "Replace a managed schedule using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups.",
+      shape: replacement,
       destructive: true,
       run: ({ backend, self }, args) => {
         live(backend, self);
@@ -89,7 +106,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     set_schedule_paused: def({
-      description: "Pause or resume a managed schedule. Resume can spend usage and reports the first skipped recurring time. Use run_schedule_now to catch up or run an expired one-off.",
+      description: "Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.",
       shape: { ...revision, paused: z.boolean() },
       destructive: true,
       run: ({ backend, self }, args) => {
@@ -98,7 +115,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     run_schedule_now: def({
-      description: "Dispatch once even if paused. May spend usage. Next time stays fixed. Retry with the same revision. Success confirms dispatch only.",
+      description: "Dispatch a regular schedule once even if paused. Assistant follow-ups run only after readiness checks. May spend usage. Next time stays fixed. Retry with the same revision. Success confirms dispatch only.",
       shape: revision,
       destructive: true,
       run: async ({ backend, self }, args) => {

@@ -52,7 +52,7 @@ export function draftRouteError(
 ): string | null {
   const { route } = draft;
   if (!route) return null;
-  if (!owner) return "Choose an available assistant.";
+  if (!owner) return current?.creatorId ? "Restore the original assistant or create a new schedule." : "Choose an available assistant.";
   const saved = current?.route;
   if (route.provider !== owner.provider || (saved && saved.assistantId === route.assistantId &&
       (saved.primaryId !== owner.id || saved.provider !== owner.provider || current.permissionMode !== owner.permissionMode))) {

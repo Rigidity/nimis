@@ -1,3 +1,4 @@
+import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
@@ -243,4 +244,225 @@ it("applies requested cross-project schedules without a second prompt, then isol
   t.store.updateThread(t.owner, { permissionMode: "plan" });
   await t.due(s.nextRunAt);
   expect(t.backend.listSchedules()[0].lastError).toMatch(/permissions/);
+});
+
+async function followUpFixture() {
+  const t = await fixture();
+  const primary = await t.backend.createAssistant({ permissionMode: "default" });
+  const role = t.backend.createTemplate({ kind: "role", projectId: t.projectId, name: "Reports", text: "Summarize.",
+    workspace: null, permissionMode: null, effort: null, model: null });
+  const input = { projectId: t.projectId, name: "Follow up", prompt: "Daily report", when: t.input.when,
+    primaryId: primary.id, workspace: "local", threadId: null, condition: "ready", delivery: "worker", roleId: role.id };
+  const schedule = () => t.call("create_schedule", { requestId: "daily", input });
+  return { ...t, primary, role, input, schedule };
+}
+
+it("keeps delegated checks dormant on older builds and rechecks creator permissions on startup", async () => {
+  const t = await followUpFixture();
+  const s = await t.schedule();
+  const db = new DatabaseSync(join(t.dir, "nimis.db"), { readOnly: true });
+  try {
+    expect(db.prepare("SELECT next_run_at, delegated_next_run_at, idle_check_at, assistant_check_at, delegated_check_at FROM schedules").get())
+      .toEqual({ next_run_at: null, delegated_next_run_at: null, idle_check_at: null, assistant_check_at: null, delegated_check_at: s.nextRunAt });
+  } finally {
+    db.close();
+  }
+  await expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/);
+  t.store.updateThread(t.owner, { permissionMode: "plan" });
+  t.backend.shutdown();
+  const reopened = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => s.nextRunAt } });
+  expect(reopened.backend.listSchedules()[0]).toMatchObject({ paused: true, lastThreadId: null, lastError: expect.stringMatching(/permissions/) });
+  reopened.backend.shutdown();
+});
+
+it.each(["stopped", "private", "settled", "role", "deleted role", "missing delegation", "disabled", "setup"] as const)(
+  "never falls back from a delegated role after a change at dispatch (%s)", async reason => {
+    const t = await followUpFixture();
+    const { backend, store, primary, owner, role } = t;
+    const s = await t.schedule();
+    if (reason === "stopped") {
+      backend["interrupted"].add(owner);
+      await expect(t.call("delete_schedule", revision(s))).rejects.toThrow(/unavailable/);
+    }
+    if (reason === "private") store["db"].prepare("UPDATE threads SET privacy = 'private' WHERE id = ?").run(primary.id);
+    if (reason === "settled") await backend.settleThread(owner);
+    if (reason === "role") backend.updateTemplate(role.id, { permissionMode: "plan" });
+    if (reason === "deleted role") backend.deleteTemplate(role.id);
+    if (reason === "missing delegation") store["db"].prepare("DELETE FROM schedule_delegations WHERE schedule_id = ?").run(s.id);
+    if (reason === "disabled") await backend.manageAssistant(primary.id, "disable");
+    const running = t.due(s.nextRunAt);
+    if (reason === "setup") store.updateThread(owner, { permissionMode: "plan" });
+    await running;
+    expect(store.getSchedule(s.id)).toMatchObject({ paused: true, nextRunAt: null, lastThreadId: null, lastError: expect.any(String) });
+    expect(backend.listThreads().every(item => item.id === primary.id || item.id === owner)).toBe(true);
+    backend.shutdown();
+  });
+
+it("honors role and creator limits, locks local edits and never reuses a creation request", async () => {
+  const t = await followUpFixture();
+  t.backend.updateTemplate(t.role.id, { permissionMode: "plan" });
+  await expect(t.schedule()).rejects.toThrow(/role limit/);
+  t.backend.updateTemplate(t.role.id, { permissionMode: null });
+  const s = await t.schedule();
+  const paused = await t.call("set_schedule_paused", { ...revision(s), paused: true });
+  t.store.updateThread(t.owner, { permissionMode: "plan" });
+  await expect(t.call("set_schedule_paused", { ...revision(paused), paused: false })).rejects.toThrow(/permissions/);
+  t.store.updateThread(t.owner, { permissionMode: "auto" });
+  t.store.updateThread(t.primary.id, { permissionMode: "auto" });
+  await expect(t.call("update_schedule", { ...revision(paused), input: t.input })).rejects.toThrow(/permissions/);
+  t.store.updateThread(t.primary.id, { permissionMode: "default" });
+  const local = t.backend.updateSchedule(s.id, { ...t.store.getSchedule(s.id)!, name: "Local edit" });
+  expect(t.backend.scheduleTools.listFor(t.owner, t.projectId)).toEqual([]);
+  await expect(t.call("delete_schedule", revision(local))).rejects.toThrow(/manage/);
+  t.backend.deleteSchedule(s.id);
+  await expect(t.schedule()).rejects.toThrow(/already used/);
+  t.backend.shutdown();
+});
+
+it("waits for the watched thread, rechecks its mode and delivers once to the exact thread", async () => {
+  const t = await followUpFixture();
+  const threadId = await t.thread();
+  const { roleId, ...base } = t.input;
+  const input = { ...base, threadId, delivery: "thread", when: { kind: "idle" } };
+  const s = await t.call("create_schedule", { requestId: "idle", input });
+  t.store.updateThread(threadId, { status: "running" });
+  await t.due(s.nextRunAt);
+  const waiting = t.store.getSchedule(s.id)!;
+  expect(waiting.nextRunAt).toBeGreaterThan(s.nextRunAt);
+  expect(t.backend.getQueue(threadId).items).toEqual([]);
+  t.store.updateThread(threadId, { status: "idle", permissionMode: "auto" });
+  await t.due(waiting.nextRunAt!);
+  const paused = t.store.getSchedule(s.id)!;
+  expect(paused).toMatchObject({ paused: true, lastThreadId: null });
+  t.store.updateThread(threadId, { permissionMode: "default" });
+  const resumed = await t.call("set_schedule_paused", { ...revision(paused), paused: false });
+  expect(t.backend.scheduleTools.listFor(t.owner, t.projectId)).toMatchObject([{ paused: false, failed: false }]);
+  await t.due(resumed.nextRunAt);
+  await t.due(resumed.nextRunAt + 60_000);
+  expect(t.store.getSchedule(s.id)).toMatchObject({ lastThreadId: threadId, nextRunAt: null, lastError: null });
+  expect(JSON.stringify(t.backend.getEvents(threadId)).match(/Daily report/g)).toHaveLength(1);
+  t.backend.shutdown();
+});
+
+it.each(["resume", "stop"])("waits for a separate creator to recover before overdue work (%s)", async action => {
+  const t = await followUpFixture();
+  const { id } = await t.backend.createThread({ projectId: t.projectId, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+  await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
+  const reply = await nimisMcp(t.backend, id).call("create_schedule", { requestId: "daily", input: t.input });
+  expect(reply.isError).toBeFalsy();
+  const [s] = t.backend.listSchedules();
+  t.backend.shutdown();
+  let now = s.nextRunAt!;
+  const restart = () => makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => now } });
+  const second = await restart();
+  expect(second.store.getSchedule(s.id)).toMatchObject({ paused: false, nextRunAt: now + 60_000, lastThreadId: null });
+  expect(second.runnersCreated()).toBe(0);
+  now += 60_000;
+  if (action === "resume") {
+    await second.backend.resumeInterrupted();
+    await waitFor(() => second.backend.pendingApprovals().length === 1, "resumed tool");
+    second.backend.resolveApproval(second.backend.pendingApprovals()[0].id, true);
+    await waitFor(() => second.statusOf(id) === "idle", "resumed creator");
+    await second.backend.runDueSchedules();
+    const ran = second.store.getSchedule(s.id)!;
+    expect(ran).toMatchObject({ paused: false, lastThreadId: expect.any(String), lastError: null });
+    expect(ran.nextRunAt).toBeGreaterThan(now);
+    expect(second.backend.getThread(ran.lastThreadId!)?.parentId).toBe(t.primary.id);
+    second.backend.shutdown();
+    return;
+  }
+  await second.backend.interruptThread(id);
+  expect(second.backend.getEvents(id).at(-1)?.event).toMatchObject({ kind: "error", text: expect.stringMatching(/stopped before it resumed/) });
+  second.backend.shutdown();
+  const third = await restart();
+  expect(third.store.getSchedule(s.id)).toMatchObject({ paused: true, lastThreadId: null, lastError: expect.stringMatching(/creator/i) });
+  expect(third.runnersCreated()).toBe(0);
+  third.backend.shutdown();
+});
+
+it("keeps a recurring role destination reserved while its worker starts", async () => {
+  const t = await followUpFixture();
+  const threadId = await t.thread();
+  const input = { ...t.input, threadId };
+  const s = await t.call("create_schedule", { requestId: "daily", input });
+  const running = t.due(s.nextRunAt);
+  expect(t.backend.listSchedules()[0]).toMatchObject({ launching: true, nextRunAt: null });
+  const retry = t.call("create_schedule", { requestId: "second", input });
+  const listing = t.call("list_schedules", { projectId: t.projectId });
+  await Promise.all([
+    expect(retry).rejects.toThrow(/already sends/),
+    expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/),
+    expect(t.call("settle_thread", { threadId })).rejects.toThrow(/Pending work/),
+  ]);
+  expect((await listing).schedules).toMatchObject([{ launching: true, nextRunAt: null }]);
+  await running;
+  expect(t.backend.listSchedules()).toMatchObject([{ id: s.id, lastError: null, lastThreadId: expect.any(String) }]);
+  expect(t.store.getSchedule(s.id)!.nextRunAt).toBeGreaterThan(s.nextRunAt);
+  t.backend.shutdown();
+});
+
+it.each(["missing", "replaced", "during setup"])("keeps worker dispatch bound to the registered directory (%s)", async reason => {
+  const t = await followUpFixture();
+  const path = t.store.getProject(t.projectId)!.path;
+  const moved = path + "-moved";
+  renameSync(path, moved);
+  const denied = await t.tools.call("create_schedule", { requestId: "daily", input: t.input });
+  expect(denied.isError).toBe(true);
+  expect(JSON.stringify(denied)).not.toContain(path);
+  expect(t.backend.listSchedules()).toEqual([]);
+  renameSync(moved, path);
+  const s = await t.schedule();
+  const running = reason === "during setup" && t.due(s.nextRunAt);
+  renameSync(path, moved);
+  if (reason === "replaced") mkdirSync(path);
+  await (running || t.due(s.nextRunAt));
+  const paused = t.store.getSchedule(s.id)!;
+  expect(paused).toMatchObject({ paused: true, lastThreadId: null, nextRunAt: null, lastError: expect.any(String) });
+  expect(paused.lastError).not.toContain(path);
+  expect(t.backend.listThreads().every(item => item.id === t.primary.id || item.id === t.owner)).toBe(true);
+  t.backend.shutdown();
+});
+
+it.each(["creating", "allocated", "unchanged"])("pins a watched worktree across restart (%s)", async stage => {
+  const t = await followUpFixture();
+  const { backend, projectId, primary } = t;
+  const watched = await backend.createThread({ projectId, prompt: "first", workspace: "worktree", permissionMode: "default" });
+  const ready = () => waitFor(() => backend.getThread(watched.id)?.status === "idle", "watched worktree");
+  if (stage === "allocated") await ready();
+  else expect(backend.getThread(watched.id)?.worktreePath).toBeNull();
+  const input = { name: "Watch", projectId, threadId: watched.id, prompt: "Deliver once", primaryId: primary.id,
+    when: { kind: "idle" }, workspace: "local", condition: "ready", delivery: "thread" };
+  const saved = await t.call("create_schedule", { requestId: "worktree", input });
+  await ready();
+  const cwd = backend.getThread(watched.id)!.worktreePath!;
+  expect(cwd).toBeTruthy();
+  backend.shutdown();
+  if (stage !== "unchanged") {
+    renameSync(cwd, cwd + "-moved");
+    mkdirSync(cwd);
+  }
+  const restarted = await makeBackend(t.dir, { backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => saved.nextRunAt } });
+  if (stage === "unchanged") {
+    expect(restarted.store.getSchedule(saved.id)).toMatchObject({ lastThreadId: watched.id, nextRunAt: null, lastError: null });
+    expect(restarted.backend.getEvents(watched.id).filter(({ event }) => event.kind === "user" && event.text.includes("Deliver once"))).toHaveLength(1);
+    restarted.backend.shutdown();
+    return;
+  }
+  expect(restarted.store.getSchedule(saved.id)).toMatchObject({ paused: true, lastThreadId: null, nextRunAt: null });
+  expect(restarted.backend.getQueue(watched.id).items).toEqual([]);
+  expect(JSON.stringify(restarted.backend.getEvents(watched.id))).not.toContain("Deliver once");
+  expect(() => restarted.backend.setSchedulePaused(saved.id, false)).toThrow(/changed/);
+  restarted.backend.shutdown();
+});
+
+it("resumes a recurring role at its next check without offering a missed manual run", async () => {
+  const t = await followUpFixture();
+  const s = await t.schedule();
+  const paused = await t.call("set_schedule_paused", { ...revision(s), paused: true });
+  await t.due(s.nextRunAt + 1000);
+  const resumed = await t.call("set_schedule_paused", { ...revision(paused), paused: false });
+  expect(resumed.nextRunAt).toBeGreaterThan(s.nextRunAt + 1000);
+  expect(resumed).not.toHaveProperty("skippedAt");
+  expect(t.store.getSchedule(s.id)?.lastThreadId).toBeNull();
+  t.backend.shutdown();
 });

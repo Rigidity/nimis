@@ -8,7 +8,7 @@ import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks }
 
 import { settingsProposal } from "./assistantPreferences";
 import { beadTools } from "./beads";
-import { scheduleTools } from "./scheduleTools";
+import { createRequest, scheduleTools, updateRequest } from "./scheduleTools";
 import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
@@ -145,7 +145,7 @@ const TOOLS = {
   ...beads,
   ...schedules,
   propose_assistant_settings: def({
-    description: "Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the local user can review, edit and apply. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for local review. For ordinary requested schedules use create_schedule directly. No grants or visibility changes.",
+    description: "Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the local user can review, edit and apply. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for local review. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.",
     shape: settingsProposal.shape,
     run: ({ backend, self, call }, { primaryId, change }) =>
       backend.proposeAssistantSettings(self, primaryId, change, call.signal),
@@ -741,7 +741,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       // A session resumed from before a tool was removed (Codex keeps its original tool set) may still call it.
       if (!d) return errorResult(`Nimis has no tool named ${name}.`);
       // Let the strict proposal parser see the original input, including unsupported settings.
-      if (d === TOOLS.propose_assistant_settings) return runTool(d, caller(call), input);
+      if (d === TOOLS.propose_assistant_settings || scheduleDefinitions.has(d)) return runTool(d, caller(call), input);
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller(call), parsed.data);
@@ -758,7 +758,10 @@ async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<s
     }
     if (scheduleDefinitions.has(d)) {
       if (caller.call.signal?.aborted) throw new Error("Schedule call cancelled.");
-      args = z.object(d.shape).parse(args);
+      // Never drop a misplaced destination and silently create a regular schedule.
+      const schema = d === schedules.create_schedule ? createRequest
+        : d === schedules.update_schedule ? updateRequest : z.object(d.shape);
+      args = schema.parse(args);
     }
     // Covers provider dispatch and cached calls, including tools that read events
     // or mutate state directly without first resolving a Thread.

@@ -1,3 +1,4 @@
+import { scheduleRequestSchema } from "../scheduleTools";
 // Runs a thread's Claude Code session through the Claude Agent SDK.
 
 import {
@@ -166,19 +167,21 @@ export class ClaudeRunner implements AgentRunner {
         // Subagents share the MCP server. Bypass and allow rules can skip canUseTool.
         hooks: {
           PreToolUse: [{
-            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")})$`,
+            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|create_schedule|update_schedule)$`,
             hooks: [async input => {
               if (input.hook_event_name !== "PreToolUse") return {};
               const name = input.tool_name.replace(/^mcp__nimis__/, "");
               // Check before the SDK can strip unsupported top-level fields.
+              const invalidSchedule = scheduleRequestSchema(name)?.safeParse(input.tool_input).success === false;
               const invalid = name === "propose_assistant_settings" && !settingsProposal.safeParse(input.tool_input).success;
-              if (!invalid && (input.agent_id === undefined || !needsCurrentTurn(name, input.tool_input))) return {};
+              if (!invalidSchedule && !invalid && (input.agent_id === undefined || !needsCurrentTurn(name, input.tool_input))) return {};
               return {
                 hookSpecificOutput: {
                   hookEventName: "PreToolUse",
                   permissionDecision: "deny",
                   // @prompt Claude subagent delivery restriction
-                  permissionDecisionReason: invalid ? "Provide one supported assistant settings change."
+                  permissionDecisionReason: invalidSchedule ? "Invalid schedule request. Check the destination inside input."
+                    : invalid ? "Provide one supported assistant settings change."
                     : "Only the main agent can request explicit message delivery, manage desktop work, propose assistant settings or change a thread’s snooze.",
                   // @endprompt
                 },
