@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Thread, ApprovalRequest, ThreadEvent } from "@shared/types";
-import { DesktopWork, FOLDED_REFRESH_MS, LimitedRows, LimitedThread, MacStatus, PairedActions, currentLimited, limitedTargets, mergeLimited, peerRoute } from "./Desktops";
+import { DesktopSettings, DesktopWork, FOLDED_REFRESH_MS, LimitedRows, LimitedThread, MacStatus, PairedActions, currentLimited, limitedTargets, mergeLimited, peerRoute } from "./Desktops";
 import { needsLimitedView, remoteClient } from "./sidebarLayout";
 import { PendingApproval, Timeline } from "./Timeline";
 
@@ -36,19 +36,19 @@ it("fetches basic thread lists only for Macs without full sharing, or for every 
 
 it("keeps a failed refresh's last list as stale, and drops it when sharing or the Mac changes", () => {
   const other = { ...base, trustId: "u", device: "c" };
-  const first = mergeLimited(mergeLimited({}, base, view), other, undefined);
-  expect(first.t).toMatchObject({ view, stale: false });
-  expect(first.u).toMatchObject({ view: undefined, stale: true });
+  const first = mergeLimited(mergeLimited({}, base, view, 1), other, undefined, 2);
+  expect(first.t).toMatchObject({ view, stale: false, at: 1 });
+  expect(first.u).toMatchObject({ view: undefined, stale: true, at: 2 });
   // Each Mac's result lands on its own, and a Mac that wasn't fetched (a folded section) keeps its last list.
-  const failed = mergeLimited(first, base, undefined);
-  expect(failed.t).toMatchObject({ view, stale: true });
+  const failed = mergeLimited(first, base, undefined, 3);
+  expect(failed.t).toMatchObject({ view, stale: true, at: 3 });
   expect(failed.u).toBe(first.u);
-  expect(mergeLimited(failed, base, view).t).toMatchObject({ view, stale: false });
-  expect(mergeLimited(first, { ...base, peerSharing: "view" }, undefined).t).toMatchObject({ view: undefined, stale: true });
+  expect(mergeLimited(failed, base, view, 4).t).toMatchObject({ view, stale: false });
+  expect(mergeLimited(first, { ...base, peerSharing: "view" }, undefined, 4).t).toMatchObject({ view: undefined, stale: true });
 
   const state = { ...base, localName: "Desk", peers: [base] };
-  expect(currentLimited(state, first, false)).toEqual({ t: { view, stale: false } });
-  expect(currentLimited(state, first, true)).toEqual({ t: { view, stale: true } });
+  expect(currentLimited(state, first, false)).toEqual({ t: { view, stale: false, at: 1 } });
+  expect(currentLimited(state, first, true)).toEqual({ t: { view, stale: true, at: 1 } });
   for (const changed of [{ ...base, peerSharing: "view" as const }, { ...base, online: false }, { ...base, peerSharing: "off" as const }])
     expect(currentLimited({ ...state, peers: [changed] }, first, false)).toEqual({});
   expect(currentLimited({ ...state, peers: [] }, first, false)).toEqual({});
@@ -373,6 +373,7 @@ it("shows a linked Mac's status, basic rows or loading in its sidebar section, a
   expect(section({ limited: { view, stale: false }, folded: true })).not.toContain("Investigate sync");
   expect(section({ limited: { view: { ...view, threads: [] }, stale: false } })).toContain("No open threads");
   expect(section({ limited: { stale: true } })).toContain("Threads unavailable");
+  expect(section({ limited: { stale: true } })).not.toContain("Loading threads…");
   expect(section({ state: { ...base, online: false } })).toBe('<p class="px-2 pb-1 text-xs text-muted-foreground wrap-anywhere">Offline · Threads return after reconnecting.</p>');
   const directory = { projects: [], threads: [], approvals: [] } as never;
   expect(section({ state: { ...base, directory } })).toBe("");
@@ -382,22 +383,30 @@ it("shows a linked Mac's status, basic rows or loading in its sidebar section, a
 
   const kind = (...args: Parameters<typeof peerRoute>) => peerRoute(...args).kind;
   const full = { ...base, peerSharing: "control" as const, features: ["decisions/1", "threads/1"] };
-  expect(kind(undefined, undefined, "remote", false, false)).toBe("unavailable");
-  expect(peerRoute({ ...base, directory }, undefined, "remote", true, false)).toMatchObject({ kind: "full", directory });
-  expect(kind(base, undefined, "remote", false, false)).toBe("loading");
-  expect(peerRoute(base, { view, stale: true }, "remote", false, false)).toMatchObject({ kind: "limited", thread, stale: true });
-  expect(kind(base, { view, stale: false }, "missing", false, false)).toBe("unavailable");
-  // A newer list on its way may hold a thread the last one didn't, such as a just-assigned worker.
-  expect(kind(base, { view, stale: false, fetching: true }, "missing", false, false)).toBe("loading");
-  expect(kind(base, { stale: true }, "remote", false, false)).toBe("unavailable");
-  expect(kind(base, undefined, "project", true, false)).toBe("unavailable");
-  expect(kind({ ...base, online: false }, undefined, "remote", false, false)).toBe("unavailable");
-  // Full sharing that's connecting waits for its directory, unless the connection reported a problem.
-  expect(kind(full, undefined, "remote", false, false)).toBe("loading");
-  expect(kind(full, undefined, "project", true, false)).toBe("loading");
-  expect(kind({ ...full, error: "Incompatible work protocol" }, undefined, "remote", false, false)).toBe("unavailable");
+  const opened = 10;
+  expect(kind(undefined, undefined, "remote", false, false, opened)).toBe("unavailable");
+  expect(peerRoute({ ...base, directory }, undefined, "remote", true, false, opened)).toMatchObject({ kind: "full", directory });
+  expect(kind(base, undefined, "remote", false, false, opened)).toBe("loading");
+  expect(peerRoute(base, { view, stale: true, at: 5 }, "remote", false, false, opened)).toMatchObject({ kind: "limited", thread, stale: true });
+  // A thread missing from a list fetched before it was opened, such as a just-assigned worker, waits for
+  // the next list; one missing from a newer list is unavailable, without flickering on later fetches.
+  expect(kind(base, { view, stale: false, at: 5 }, "missing", false, false, opened)).toBe("loading");
+  expect(kind(base, { view, stale: false, at: 10 }, "missing", false, false, opened)).toBe("unavailable");
+  expect(kind(base, { stale: true, at: 20 }, "remote", false, false, opened)).toBe("unavailable");
+  expect(kind(base, undefined, "project", true, false, opened)).toBe("unavailable");
+  expect(kind({ ...base, online: false }, undefined, "remote", false, false, opened)).toBe("unavailable");
+  // Full sharing that's connecting waits for its directory, unless it's offline or reported a problem.
+  expect(kind(full, undefined, "remote", false, false, opened)).toBe("loading");
+  expect(kind(full, undefined, "project", true, false, opened)).toBe("loading");
+  expect(kind({ ...full, online: false }, undefined, "remote", false, false, opened)).toBe("unavailable");
+  const failing = { ...full, error: "Incompatible work protocol" };
+  // Then it falls back to the basic list.
+  expect(needsLimitedView(failing, false)).toBe(true);
+  expect(kind(failing, undefined, "remote", false, false, opened)).toBe("loading");
+  expect(kind(failing, { view, stale: false, at: 20 }, "remote", false, false, opened)).toBe("limited");
+  expect(kind(failing, undefined, "project", true, false, opened)).toBe("unavailable");
   // A phone loads every Mac's basic list.
-  expect(kind(full, undefined, "remote", false, true)).toBe("loading");
+  expect(kind(full, undefined, "remote", false, true, opened)).toBe("loading");
 });
 
 it("fetches unfolded and open Macs, refreshes folded ones slowly, and never fetches one twice at once", () => {
@@ -415,4 +424,18 @@ it("fetches unfolded and open Macs, refreshes folded ones slowly, and never fetc
   // A phone fetches the basic list of a Mac that shares full history too.
   expect(limitedTargets({ ...state, localName: undefined, peers: [{ ...fullMac, directory: undefined }] }, [], undefined, new Set(), new Map(), 0)
     .map(p => p.trustId)).toEqual(["f"]);
+});
+
+it("shows desktop work in Settings on a Remote access client too", () => {
+  const job = { id: "job1", owner: "lead", project: "p", device: "b", title: "Fix tests", status: "running", reason: "", closed: false };
+  const settings = (state: DesktopState) => renderToStaticMarkup(createElement(DesktopSettings, {
+    pair: { state, error: "", refresh() {} }, threads: [], openThread() {}, openPeer() {},
+  }));
+  const phone = settings({ ...base, peers: [base], jobs: [job] });
+  expect(phone).toContain("Manage linked devices on a Mac.");
+  expect(phone).toContain("Desktop work");
+  expect(phone).toContain("Cancel work");
+  const desk = settings({ ...base, localName: "Desk", peers: [base], jobs: [job] });
+  expect(desk).toContain("Linked devices");
+  expect(desk).toContain("Desktop work");
 });

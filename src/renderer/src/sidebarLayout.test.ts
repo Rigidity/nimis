@@ -78,6 +78,8 @@ it("explains why a linked Mac's threads are limited or missing", () => {
   expect(peerStatus(linked, false)).toBe("Latest messages and approvals only. Update both Macs for full history.");
   expect(peerStatus({ ...linked, features: threadsOn }, false)).toContain("Enable thread sharing there");
   expect(peerStatus(linked, true)).toBe("Latest messages and approvals only. Open the desktop app for full history.");
+  // A phone never gets a directory, so a Mac sharing full history isn't left "Connecting…".
+  expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn }, true)).toBe("Latest messages and approvals only. Open the desktop app for full history.");
   expect(peerStatus(linked, false, { view: {}, stale: true })).toMatch(/^Reconnecting… Latest messages/);
   expect(peerStatus(linked, false, { stale: true })).toMatch(/^Threads unavailable. Check the connection/);
   expect(peerStatus({ ...linked, features: [] }, false)).toBe("Threads unavailable. Update both Macs.");

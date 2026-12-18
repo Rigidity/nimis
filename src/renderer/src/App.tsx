@@ -127,7 +127,7 @@ import { SchedulesView } from "./Schedules";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { QuestionDrafts } from "./Question";
 import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
-import { DesktopSettings, LimitedThread, MacStatus, peerRoute, useDesktops } from "./Desktops";
+import { DesktopSettings, LimitedThread, MacStatus, peerRoute, useDesktops, type DesktopPoll } from "./Desktops";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
 import { OptionSelect, pillTrigger } from "./OptionSelect";
 import { useBackendState, useThreadEvents } from "./state";
@@ -1296,7 +1296,7 @@ export function App() {
 
   const openThreadId = view.kind === "thread" ? view.threadId : null;
   const foldedMacs = Object.keys(layout.flags).filter(k => k.startsWith("mac/") && layout.flags[k]).map(k => k.slice(4));
-  const pair = useDesktops({ folded: foldedMacs, open: view.kind === "peer" ? view.trustId : undefined });
+  const pair = useDesktops({ folded: foldedMacs, open: view.kind === "peer" ? view.trustId : undefined, thread: view.kind === "peer" ? view.id : undefined });
   const remoteApp = remoteClient(pair.state);
   const peers = pair.state?.peers ?? [];
   const peer = view.kind === "peer" ? peers.find(p => p.trustId === view.trustId) : undefined;
@@ -1319,7 +1319,10 @@ export function App() {
     return next;
   }, [bufferKey]);
   const limited = view.kind === "peer" ? pair.limited[view.trustId] : undefined;
-  const route = view.kind === "peer" ? peerRoute(peer, limited, view.id, !!view.create, remoteApp) : undefined;
+  const peerKey = view.kind === "peer" ? [view.trustId, view.id, view.create].join("/") : "";
+  const openedAt = useMemo(() => Date.now(), [peerKey]);
+  const route = view.kind !== "peer" ? undefined : !pair.state ? { kind: "loading" as const }
+    : peerRoute(peer, limited, view.id, !!view.create, remoteApp, openedAt);
   const [livePeer, setLivePeer] = useState<Pick<Thread, "id" | "status" | "attentionAt">>();
   const connected = peers.filter(p => p.online && p.directory);
   const showPeer = (id: string, create = false, trustId = peer!.trustId!) =>
@@ -1535,8 +1538,8 @@ export function App() {
         >
           {macs.map(({ id, name, host, remote }) => {
             const selected = remote ? view.kind === "peer" && view.trustId === id && !view.create ? view.id : null : openThreadId;
-            const limited = remote && !host ? pair.limited[id] : undefined;
-            const { threads: rows, approvals: pending } = sectionRows({ remote, host }, limited, { threads, approvals });
+            const basic = remote && !host ? pair.limited[id] : undefined;
+            const { threads: rows, approvals: pending } = sectionRows({ remote, host }, basic, { threads, approvals });
             const decisions = pending.length;
             const unread = rows.filter(t => t.status !== "awaiting-approval" && waitingOnUser(t, row => focused && selected === row.id, (host ? host.directory?.tasks : tasks)?.[t.id])).length;
             const folded = layout.flags["mac/" + id];
@@ -1562,7 +1565,7 @@ export function App() {
                 {folded && !!unread && <span className="ml-auto text-xs text-info">{unread} unread</span>}
                 {folded && !!decisions && <span className={cn("text-xs text-warning", !unread && "ml-auto")}>{decisions} pending</span>}
               </button>
-              {remote && <MacStatus state={remote} limited={limited} remote={remoteApp} folded={!!folded}
+              {remote && <MacStatus state={remote} limited={basic} remote={remoteApp} folded={!!folded}
                 selected={selected} open={tid => showPeer(tid, false, id)} />}
               {!folded && (!remote || host) && <MacRows key={host?.directory?.grant} mac={id} host={host} layout={layout} recentFirst={recentFirst}
                 source={host?.directory?.projects ?? projects} rows={rows} tasks={host ? host.directory?.tasks ?? {} : tasks}
@@ -3208,7 +3211,7 @@ function SettingsView({
   onOpenUsageHistory,
   desktops,
 }: {
-  desktops: Pick<ReturnType<typeof useDesktops>, "state" | "error" | "refresh">;
+  desktops: DesktopPoll;
   threads: Thread[];
   settings: Settings;
   onPlan: boolean;

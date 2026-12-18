@@ -66,7 +66,8 @@ export const remoteClient = (state?: DesktopState) => !!state && !state.localNam
  */
 export function needsLimitedView(p: DesktopState, remote: boolean) {
   if (!p.trustId || !p.device || !p.online || p.peerSharing === "off" || !p.features.includes("decisions/1")) return false;
-  return remote || (!p.directory && !fullExpected(p));
+  // A full-sharing Mac that reports a problem may never send its directory, so it keeps the basic list.
+  return remote || (!p.directory && (!fullExpected(p) || !!p.error));
 }
 
 /** A Mac sharing full history with this one, whose directory arrives once it has connected. */
