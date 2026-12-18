@@ -91,7 +91,3 @@ export function allowDictation(root: Pick<Document, "querySelector">): boolean {
 }
 
 export type DictationPhase = "idle" | "starting" | "recording" | "transcribing";
-
-export function voiceBusyMarker(phase: DictationPhase) {
-  return phase === "idle" ? undefined : "";
-}

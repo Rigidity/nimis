@@ -281,6 +281,7 @@ export interface RemoteStore {
   isLocalOnly(id: string): boolean;
   isPrivateHome(id: string): boolean;
   getQueued(id: string): { threadId: string } | undefined;
+  assertRemovable(id: string): void;
   getValue<T>(key: string): T | null;
   setSetting(key: string, value: unknown): void;
 }
@@ -793,6 +794,14 @@ export class RemoteAccess {
         }
         // The handlers serve this Mac's window, private threads included. Only it starts one.
         if (name === "createThread" && (typeof first !== "object" || first === null || !isOrdinary(first))) throw new Error("Unavailable.");
+        // The window is told why. A paired device isn't told that a project holds private threads.
+        if (name === "removeProject" && typeof first === "string") {
+          try {
+            store.assertRemovable(first);
+          } catch {
+            throw new Error("Project cannot be removed.");
+          }
+        }
         if (name === "resolveApproval" || name === "answerQuestion") {
           const pending = await this.calls.pendingApprovals?.() as { id: string; threadId: string }[] | undefined;
           if (hidden(pending?.find(a => a.id === first)?.threadId)) throw new Error("Unavailable.");

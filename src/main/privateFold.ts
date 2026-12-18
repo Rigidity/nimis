@@ -32,7 +32,13 @@ ${memory.trim() ? `Standing instructions the user saved for this conversation (q
 export function foldLegacyPrivateThreads(store: Store, folder: (id: string) => string, warn: (message: string) => void = console.warn): number {
   const legacy = store.legacyPrivateThreads();
   if (!legacy.length) return 0;
-  store.backUpLegacyPrivate();
+  try {
+    store.backUpLegacyPrivate();
+  } catch (error) {
+    // Nothing changes without a copy. Nimis still starts; the rows stay hidden until a later start folds them.
+    warn(`Nimis couldn't back up its database before moving private threads from the former private window and will try again at the next start: ${error instanceof Error ? error.message : String(error)}`);
+    return 0;
+  }
   let folded = 0;
   for (const { id } of legacy) {
     try {

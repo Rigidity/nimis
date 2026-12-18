@@ -67,6 +67,11 @@ export interface HostServices {
    */
   recordTrace?: (seconds: number) => Promise<string>;
   privateTrace?: (step: import("./privateTrace").TraceStep) => Promise<void>;
+  /**
+   * Whether the window may get private threads yet: only once main's trace guard has them, so a
+   * recording never captures one (see privateTrace.ts). Without it (the sandbox), it may.
+   */
+  showPrivate?: () => Promise<boolean>;
   /** Check before starting the backend profiler. Main also excludes window startup and cleanup. */
   traceBlocked?: () => boolean;
   /** What speaks replies for Read aloud: Kokoro, or a stand-in in the fake sandbox. */
@@ -160,6 +165,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
   backend.discoveredCodexModels = codexModels.peek;
   const transcribe = async (audio: string, context?: SpeechContext) =>
     host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context));
+  const showPrivate = async () => (await host.showPrivate?.()) ?? true;
   return {
     capture: (request, device?: string) => backend.capture(request, device, (audio, threadId) => transcribe(audio, { threadId })),
     listProjects: () => backend.listProjects(),
@@ -185,7 +191,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     // This table serves this Mac's window, so it includes private threads. RemoteAccess filters what
     // paired devices get from it (see remote.ts).
-    listThreads: (projectId?: string) => backend.listThreads(projectId, true),
+    listThreads: async (projectId?: string) => backend.listThreads(projectId, await showPrivate()),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
     createThread: async (input: CreateThreadInput) => {
       // Fails while a performance recording runs, before anything private exists.
@@ -228,8 +234,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
     regenerateOpenTitles: () => backend.regenerateOpenTitles(),
-    titlingThreads: () => backend.titlingThreads(true),
-    compactingThreads: () => backend.compactingThreads(true),
+    titlingThreads: async () => backend.titlingThreads(await showPrivate()),
+    compactingThreads: async () => backend.compactingThreads(await showPrivate()),
     settleThread: (threadId: string) => backend.settleThread(threadId),
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
     setAutoSettle: (threadId: string, on: boolean) => backend.setAutoSettle(threadId, on),
@@ -251,10 +257,10 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (id.startsWith("paired/")) backend.desktops.dismissRemote(id, stamp);
       else backend.desktops.dismiss(id, stamp, true);
     },
-    pendingApprovals: () => backend.pendingApprovals(true),
+    pendingApprovals: async () => backend.pendingApprovals(await showPrivate()),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
     answerQuestion: (id: string, answers: Record<string, string>) => backend.answerQuestion(id, answers),
-    liveTasks: () => backend.liveTasks(true),
+    liveTasks: async () => backend.liveTasks(await showPrivate()),
     stopTask: (threadId: string, taskId: string) => backend.stopTask(threadId, taskId),
     backgroundTask: (threadId: string, toolUseId: string) => backend.backgroundTask(threadId, toolUseId),
     openThreadIn: async (threadId: string, target: OpenTarget) => {
@@ -289,7 +295,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setViewed: (id, key, text, mode) => backend.setViewed(id, key, text, mode),
     getChanges: (threadId: string) => backend.getChanges(threadId),
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
-    changeTotals: () => backend.changeTotals(true),
+    changeTotals: async () => backend.changeTotals(await showPrivate()),
     draftCommitPr: (threadId: string, write?: boolean) => backend.draftCommitPr(threadId, write !== false),
     commitAndPr: (threadId: string, request: CommitPrRequest) => backend.commitAndPr(threadId, request),
 

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { localEvent } from "@shared/privacy";
+import { githubLink } from "@shared/links";
 import { NO_PROJECT, type Thread } from "@shared/types";
 import { makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
@@ -36,13 +37,19 @@ describe("private threads", () => {
     const hidden = await backend.createThread({ projectId: NO_PROJECT, prompt: "secretWord512", workspace: "local", privacy: "private", fromUser: true });
     await waitFor(() => t.results(ordinary.id).length === 1 && t.results(hidden.id).length === 1, "both turns");
     const own = nimisMcp(backend, hidden.id);
-    for (const [name, args] of [["current_thread", {}], ["list_threads", {}], ["get_thread", { threadId: ordinary.id }]] as const) {
-      expect(await own.call(name, args)).toMatchObject({ isError: true, content: [{ text: "Thread unavailable." }] });
+    const tools = own.server().tools.map(tool => tool.name as Parameters<typeof own.call>[0]);
+    expect(tools.length).toBeGreaterThan(20);
+    for (const name of tools) {
+      // Arguments are checked first, which tells the caller nothing about any thread.
+      const result = await own.call(name, { threadId: ordinary.id }) as { isError?: boolean; content: { text: string }[] };
+      expect(result.isError, name).toBe(true);
+      expect(result.content[0].text, name).not.toContain(ordinary.title);
     }
+    expect(await own.call("get_thread", { threadId: ordinary.id })).toMatchObject({ content: [{ text: "Thread unavailable." }] });
     const other = nimisMcp(backend, ordinary.id);
     expect(JSON.stringify(await other.call("list_threads", {}))).not.toContain(hidden.id);
-    for (const name of ["get_thread", "get_events", "send_message", "watch_thread", "rename_thread", "settle_thread"] as const) {
-      expect(await other.call(name, { threadId: hidden.id, text: "x", title: "x", events: ["finished"] }))
+    for (const name of ["get_thread", "get_events", "send_message", "watch_thread", "rename_thread", "settle_thread", "answer_approval", "answer_question", "interrupt_thread"] as const) {
+      expect(await other.call(name, { threadId: hidden.id, text: "x", title: "x", events: ["finished"], approvalId: "a", allow: true, answers: {} }))
         .toMatchObject({ isError: true, content: [{ text: "Thread unavailable." }] });
     }
     await backend.shutdown();
@@ -71,6 +78,8 @@ describe("private threads", () => {
     const thread: Thread = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
     await waitFor(() => t.results(thread.id).length === 1, "turn");
     await expect(backend.removeProject(project.id)).rejects.toThrow(/private threads/);
+    // It works in the project's own folder, which stays free for other projects and worktrees.
+    expect(store.protectedFolders()).not.toContain(project.path);
     store.updateThread(thread.id, { settledAt: 1 });
     await backend.updateSettings({ cleanUpSettled: true });
     await backend.sweepSettled();
@@ -78,6 +87,61 @@ describe("private threads", () => {
     await backend.deleteThread(thread.id, true);
     expect(store.getThread(thread.id)).toBeUndefined();
     await backend.removeProject(project.id);
+    await backend.shutdown();
+  });
+
+  it("have no links, aren't named in bulk, and move only when the window lists them", async () => {
+    const t = await makeProject();
+    const { backend, store, project } = t;
+    const pr = "https://github.com/acme/widgets/pull/7";
+    const ordinary = await backend.createThread({ projectId: project.id, prompt: "review", workspace: "local", fromUser: true });
+    const hidden = await backend.createThread({ projectId: project.id, prompt: "review", workspace: "local", privacy: "private", fromUser: true });
+    const second = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => [ordinary, hidden, second].every(x => t.results(x.id).length === 1), "turns");
+    const links = (id: string) => store["db"].prepare("SELECT COUNT(*) AS n FROM thread_links WHERE thread_id = ?").get(id)?.n;
+    // As if each thread's prompt, branch or tool call named the PR.
+    const found = { ...githubLink("acme/widgets", "github-pr", 7), role: "reviewing" as const };
+    const internals = backend as unknown as {
+      detectLinks(id: string, detect: () => { links: typeof found[]; jiraSite: null }): void;
+      saveLinks(id: string, links: typeof found[], source: string): unknown[];
+    };
+    for (const x of [ordinary, hidden]) internals.detectLinks(x.id, () => ({ links: [found], jiraSite: null }));
+    await waitFor(() => links(ordinary.id) === 1, "the ordinary thread's link");
+    expect(links(hidden.id)).toBe(0);
+    expect(internals.saveLinks(hidden.id, [found], "agent")).toEqual([]);
+    await expect(backend.addLink(hidden.id, pr)).rejects.toThrow(/Private threads can't have links/);
+    expect(links(hidden.id)).toBe(0);
+
+    for (const x of [ordinary, hidden]) store.updateThread(x.id, { titleSource: "auto" });
+    const retitle = vi.spyOn(backend as unknown as { retitle: (id: string) => Promise<boolean> }, "retitle");
+    await backend.regenerateOpenTitles();
+    expect(retitle.mock.calls.map(([id]) => id)).toContain(ordinary.id);
+    expect(retitle.mock.calls.map(([id]) => id)).not.toContain(hidden.id);
+
+    const order = () => backend.listThreads(project.id, true).map(x => x.id);
+    backend.reorderThreads(project.id, [second.id, ordinary.id, hidden.id]);
+    expect(order()).toEqual([second.id, ordinary.id, hidden.id]);
+    // A list without them (all a paired device can send) leaves them where they are.
+    backend.reorderThreads(project.id, [ordinary.id]);
+    expect(store.getThread(second.id)?.position).toBe(1);
+    expect(store.getThread(hidden.id)?.position).toBe(3);
+    await backend.shutdown();
+  });
+
+  it("send nothing to the phone and stay out of other threads' recaps", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+    const t = await makeProject({ backend: { fetch } });
+    const { backend, project } = t;
+    await backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test" });
+    const ordinary = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", fromUser: true });
+    const hidden = await backend.createThread({ projectId: project.id, prompt: "secretWord777", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => t.results(ordinary.id).length === 1 && t.results(hidden.id).length === 1, "both turns");
+    await backend.notifyUser(ordinary.id, { message: "visibleNote" }, true);
+    await backend.notifyUser(hidden.id, { message: "secretNote" }, true).catch(() => {});
+    await backend.updateSettings({ attentionMode: "normal" });
+    expect(JSON.stringify(fetch.mock.calls)).toContain("visibleNote");
+    const shared = JSON.stringify([fetch.mock.calls, t.events.filter(e => e.type === "thread-attention" && e.threadId !== hidden.id)]);
+    for (const value of [hidden.id, "secretWord777", "secretNote", t.thread(hidden.id)!.title]) expect(shared).not.toContain(value);
     await backend.shutdown();
   });
 });

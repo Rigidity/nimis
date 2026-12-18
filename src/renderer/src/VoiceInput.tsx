@@ -18,7 +18,6 @@ import {
   releaseDictation,
   allowDictation,
   type DictationPhase,
-  voiceBusyMarker,
   formatElapsed,
   HOLD_MS,
   insertTranscript,
@@ -277,7 +276,6 @@ export function VoiceInput({
           <PromptInputButton
             className={cn("relative rounded-full", active ? "bg-destructive/10 text-destructive hover:bg-destructive/15 hover:text-destructive" : "text-muted-foreground")}
             aria-label={active ? "Stop recording and transcribe" : phase === "transcribing" ? "Transcribing" : "Dictate"}
-            data-voice-busy={voiceBusyMarker(phase)}
             aria-pressed={active}
             disabled={phase === "transcribing" || (!active && disabled)}
             onClick={() => void (active ? stop() : start())}

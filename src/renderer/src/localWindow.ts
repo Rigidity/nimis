@@ -5,7 +5,7 @@ import { viaHttp } from "./httpBridge";
  * app, or a sandbox's own page. A paired device's page is not, and the remote API refuses it anyway.
  */
 export function localWindow(): boolean {
-  return !viaHttp() || document.querySelector<HTMLMetaElement>('meta[name="private-threads-origin"]')?.content === location.origin;
+  return !viaHttp() || document.querySelector<HTMLMetaElement>('meta[name="nimis-local-origin"]')?.content === location.origin;
 }
 
 /** Opens the temporary Incognito window, as Command-Shift-N does. Only the built desktop app has it. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allowDictation, voiceBusyMarker, claimDictation, dictating, releaseDictation, formatElapsed, insertTranscript, isSilent, isVoiceShortcut, releasesVoiceShortcut, speechProgressText } from "./voice";
+import { allowDictation, claimDictation, dictating, releaseDictation, formatElapsed, insertTranscript, isSilent, isVoiceShortcut, releasesVoiceShortcut, speechProgressText } from "./voice";
 
 const key = (over: Partial<Parameters<typeof isVoiceShortcut>[0]>) => ({
   key: " ",
@@ -108,10 +108,8 @@ describe("dialogs and voice input", () => {
     querySelector: (selector: string) => attribute && selector.includes(attribute) ? {} : null,
   }) as Pick<Document, "querySelector">;
 
-  it("keeps dictation off while an alert dialog is open and marks busy phases", () => {
+  it("keeps dictation off while an alert dialog is open", () => {
     expect(allowDictation(page("[role=alertdialog]"))).toBe(false);
     expect(allowDictation(page())).toBe(true);
-    for (const phase of ["starting", "recording", "transcribing"] as const) expect(voiceBusyMarker(phase)).toBe("");
-    expect(voiceBusyMarker("idle")).toBeUndefined();
   });
 });

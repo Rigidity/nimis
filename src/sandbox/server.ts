@@ -236,10 +236,10 @@ vite = await createViteServer({
   plugins: [
     ...rendererConfig.plugins,
     {
-      name: "nimis-private-threads",
+      name: "nimis-local-origin",
       // Only the sandbox's own page offers private threads. Paired devices get the same HTML from
       // another origin, and the remote API refuses them anyway.
-      transformIndexHtml: (html: string) => html.replace("<head>", `<head><meta name="private-threads-origin" content="${url}">`),
+      transformIndexHtml: (html: string) => html.replace("<head>", `<head><meta name="nimis-local-origin" content="${url}">`),
     },
     // The browser panel shows pages in an iframe here (the desktop app draws them natively), so the
     // sandbox's CSP lets frames load web pages. The app's own CSP is unchanged.

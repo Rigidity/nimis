@@ -2273,7 +2273,7 @@ const ThreadView = memo(function ThreadView({
             {thread.assistant && !!thread.watchedThreadIds?.length && <WatchedMenu ids={thread.watchedThreadIds} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             {beads && beads !== "off" && <Beads key={thread.id} thread={thread} />}
-            {thread.projectId !== NO_PROJECT && <LinkChips threadId={thread.id} links={thread.links} repo={repo} />}
+            {thread.projectId !== NO_PROJECT && isOrdinary(thread) && <LinkChips threadId={thread.id} links={thread.links} repo={repo} />}
           </div>
         </div>
         {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}

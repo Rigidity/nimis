@@ -20,13 +20,12 @@ import { type BackendService, type MainHost, startBackend } from "./backendServi
 import type { NotificationSpec } from "./notifications";
 
 /** The backend service as the backend process runs it, with a main process that records what it's asked. */
-function start(wrap: (backend: Backend) => void = () => {}, rendererUrl: string | null = null, dir = tempDir()) {
+function start(wrap: (backend: Backend) => void = () => {}, rendererUrl: string | null = null, dir = tempDir(), guard = new PrivateTraceGuard()) {
   let db!: Store;
   let publish!: (event: BackendEvent) => void;
   const asked: string[] = [];
   const notifications = new Map<string, NotificationSpec>();
   const browser = new FakeBrowserHost((threadId, state) => service.browserUpdated(threadId, state));
-  const guard = new PrivateTraceGuard();
   const main: MainHost = {
     privateTrace: async step => guard.step(step),
     wake: async () => "started",
@@ -477,8 +476,11 @@ it("isolates private threads from paired devices, notifications and alerts throu
       }
       expect(await diagnostics()).toEqual(before);
       expect(t.main.recordTrace).not.toHaveBeenCalled();
+      // The window's own list has the thread; the same handler's answer to a paired device doesn't.
+      expect(((await h.listThreads()) as Thread[]).map(t => t.id)).toContain(id);
       for (const method of ["getSettings", "pendingApprovals", "listThreads", "listProjects", "titlingThreads", "compactingThreads", "liveTasks", "changeTotals", "searchThreads"]) {
-        const response = await request(method, marker);
+        const response = await (method === "searchThreads" ? request(method, marker) : request(method));
+        expect(response.ok, method).toBe(true);
         const text = await response.text();
         for (const value of [marker, id]) expect(text).not.toContain(value);
       }
@@ -563,5 +565,26 @@ describe("private desktop trace exclusion", () => {
     expect(profile).not.toHaveBeenCalled();
     expect(t.main.recordTrace).not.toHaveBeenCalled();
     expect(u.main.recordTrace).not.toHaveBeenCalled();
+  });
+
+  it("withholds private threads from the window while a recording runs, even one a replaced backend never finished", async () => {
+    const t = start();
+    const { id } = await privateThread(t);
+    await t.service.shutdown();
+    services.splice(services.indexOf(t.service), 1);
+    const guard = new PrivateTraceGuard();
+    guard.step("record");
+    const u = start(undefined, null, t.dir, guard);
+    const h = u.service.handlers;
+    const shown = async () => ((await h.listThreads()) as Thread[]).map(thread => thread.id);
+    expect(await shown()).not.toContain(id);
+    u.publish({ type: "thread-partial", threadId: id, text: "withheld" });
+    expect(JSON.stringify(u.events)).not.toContain(id);
+    await expect(h.createThread({ projectId: NO_PROJECT, prompt: "hi", workspace: "local", privacy: "private" })).rejects.toThrow(/Wait for performance recording/);
+    guard.step("finished");
+    expect(await shown()).toContain(id);
+    u.publish({ type: "thread-partial", threadId: id, text: "shown" });
+    expect(JSON.stringify(u.events)).toContain(id);
+    await expect(h.recordPerfTrace(1)).rejects.toThrow(/restart Nimis/);
   });
 });

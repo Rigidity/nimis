@@ -225,6 +225,17 @@ describe("ClaudeRunner", () => {
     await runner.stop();
   });
 
+  it("keeps a private thread out of Claude Code's shared auto-memory", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const hooks = { onEvent: () => {}, requestApproval: async () => ({ allow: false as const, message: "" }), onExit: () => {}, nimis };
+    let runner = new ClaudeRunner({ ...thread, privacy: "private" }, hooks);
+    expect(session.options?.settings).toEqual({ autoMemoryEnabled: false });
+    await runner.stop();
+    runner = new ClaudeRunner(thread, hooks);
+    expect(session.options?.settings).toBeUndefined();
+    await runner.stop();
+  });
+
   it("forks a fork's first session from its parent's, cut off after the reply, and resumes its own after that", async () => {
     const nimis: NimisMcp = { server: vi.fn(() => ({ name: "nimis", instructions: "", tools: [] })), call: async () => ({ content: [] }) };
     const hooks = { onEvent: () => {}, requestApproval: async () => ({ allow: false as const, message: "" }), onExit: () => {}, nimis };

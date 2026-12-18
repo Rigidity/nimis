@@ -1309,10 +1309,7 @@ export class Backend {
     }
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
     // Before anything reads threads: the former private window's rows become ordinary private threads.
-    foldLegacyPrivateThreads(store, (id) => {
-      const root = join(dirname(resolve(store.file)), "general", id);
-      return this.generalFolder(id, !existsSync(root));
-    });
+    foldLegacyPrivateThreads(store, (id) => this.generalFolder(id, "if-missing"));
     const startupThreads = store.listThreads(undefined, true);
     const destination = store.getAssistantThread(this.getSettings().assistantUpdates.assistantId);
     for (const home of startupThreads) {
@@ -5284,7 +5281,8 @@ export class Backend {
     }
   }
 
-  private generalFolder(id: string, create = false): string {
+  /** Creating fails on an existing folder, so a new thread never shares one; "if-missing" is for retries. */
+  private generalFolder(id: string, create: boolean | "if-missing" = false): string {
     const root = join(dirname(resolve(this.store.file)), "general");
     const folder = join(root, id);
     if (dirname(folder) !== root || this.store.file === ":memory:") throw new Error("A local data directory is required.");
@@ -5295,7 +5293,7 @@ export class Backend {
     }
     if (create) mkdirSync(root, { recursive: true, mode: 0o700 });
     if (!lstatSync(root).isDirectory() || existsSync(join(root, ".git"))) throw new Error("Invalid general tasks directory.");
-    if (create) mkdirSync(folder, { mode: 0o700 });
+    if (create === true || (create === "if-missing" && !existsSync(folder))) mkdirSync(folder, { mode: 0o700 });
     if (!lstatSync(folder).isDirectory() || existsSync(join(folder, ".git"))) throw new Error("No project requires a folder outside Git repositories.");
     return folder;
   }
@@ -6351,7 +6349,8 @@ export class Backend {
   }
 
   private async runBulkTitling(): Promise<BulkTitleResult> {
-    const queue = this.store.listThreads(undefined, true).map((t) => t.id);
+    // Paired devices can ask for this, and the counts include every thread named, so private threads are left out.
+    const queue = this.store.listThreads().map((t) => t.id);
     const result: BulkTitleResult = { renamed: 0, failed: 0, error: null };
     // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped, as is the rest once work stops.
     const due = (id: string) => {
@@ -8126,7 +8125,8 @@ export class Backend {
       && request?.restartRequested === "claimed" && this.pending.get(threadId) === pending && !this.interrupted.has(threadId)
       && target.kind === "current" && !prepared.built && !prepared.warning && !prepared.migrates;
     if (!automatic) {
-      const working = this.listThreads(undefined, true).filter((t) => t.id !== threadId && isBusy(t.status)).length;
+      // The approval is shared with paired devices and watching agents, so it doesn't count private threads.
+      const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
       const resumes = settings.resumeOnLaunch;
       const effect =
         `Every thread's session stops, this one's included. ${working === 0 ? "No other thread is working" : `${working} other ${working === 1 ? "thread is" : "threads are"} working`}` +
@@ -8263,6 +8263,8 @@ export class Backend {
   async addLink(threadId: string, target: string, role?: LinkRole, source: Exclude<LinkSource, "auto"> = "user"): Promise<ThreadLink> {
     const thread = this.mustThread(threadId);
     if (thread.projectId === NO_PROJECT) throw new Error("Links require a project.");
+    // Links are shared with other threads, so private threads have none.
+    if (!isOrdinary(thread)) throw new Error("Private threads can't have links.");
     const ctx = await this.linkContext(thread.projectId);
     let found = mustLinkTarget(target, ctx);
     // A number alone can name a PR. Keep the issue fallback for refresh to correct if offline.
@@ -8524,7 +8526,7 @@ export class Backend {
    * in the timeline where it was found. Returns each link as stored, in order; empty if the thread is gone.
    */
   private saveLinks(threadId: string, found: FoundLink[], source: LinkSource): ThreadLink[] {
-    if (!this.store.hasThread(threadId)) return [];
+    if (!this.store.hasThread(threadId) || this.isLocalOnly(threadId)) return [];
     const now = Date.now();
     let changed = false;
     let done = false;
@@ -8574,7 +8576,7 @@ export class Backend {
    */
   private detectLinks(threadId: string, detect: (ctx: LinkContext) => Detection): void {
     const thread = this.store.getThread(threadId);
-    if (!thread || thread.projectId === NO_PROJECT || !this.getSettings().autoLink) return;
+    if (!thread || !isOrdinary(thread) || thread.projectId === NO_PROJECT || !this.getSettings().autoLink) return;
     const run = (ctx: LinkContext) => {
       const { links, jiraSite } = detect(ctx);
       this.learnJiraSite(jiraSite);

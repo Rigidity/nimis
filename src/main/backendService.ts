@@ -114,6 +114,8 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   const databaseFile = join(config.userData, "nimis.db");
   const store = new Store(databaseFile);
   const windows = new Set<(event: BackendEvent) => void>();
+  /** Whether main's trace guard has private threads, so this Mac's window may get them (see showPrivate). */
+  let privateShown = false;
   let windowState: WindowState = { open: false, focused: false };
   const inBackground = () => !windowState.open || !windowState.focused;
   // Assigned below; events raised while the backend starts find it missing (and notifications off).
@@ -121,9 +123,10 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   let remote: RemoteAccess | undefined;
 
   function emit(event: BackendEvent): void {
-    // This Mac's windows show private threads. Paired devices, notifications and the Dock don't.
-    for (const send of windows) send(event);
-    if (localEvent(event, store)) return;
+    // This Mac's windows show private threads, once the trace guard allows. Paired devices, notifications and the Dock don't.
+    const local = localEvent(event, store);
+    if (!local || privateShown) for (const send of windows) send(event);
+    if (local) return;
     remote?.broadcast(event);
     if (event.type === "thread-attention" || event.type === "paired-attention") requestAttention();
     notifier.handle(event);
@@ -208,14 +211,24 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   // Private threads stay in this Mac's window, so a performance trace must never capture them. Any
   // private thread, even one deleted since, keeps recording off until Nimis restarts (see
   // privateTrace.ts). RPCs to main arrive in order, so this lands before any recording request.
-  if (store.hasLocalThreads()) void main.privateTrace("private").catch(() => {});
+  // While a recording runs (or one this backend's predecessor started never finished), the window
+  // gets no private threads.
+  const showPrivate = async () => {
+    if (!privateShown && store.hasLocalThreads()) privateShown = await main.privateTrace("private").then(() => true, () => false);
+    return privateShown;
+  };
+  void showPrivate();
   const handlers = withNotifications(
     createHandlers(backend, {
       approveCalendar: main.approveCalendar,
       pickDirectory: () => main.pickDirectory(),
       openPath: (path) => main.openPath(path),
       mainPerf: () => main.perf(),
-      privateTrace: step => main.privateTrace(step),
+      privateTrace: async step => {
+        await main.privateTrace(step);
+        if (step === "private") privateShown = true;
+      },
+      showPrivate,
       traceBlocked: incognito?.active,
       recordTrace: (seconds) => main.recordTrace(seconds),
       launch,

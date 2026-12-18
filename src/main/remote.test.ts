@@ -1327,9 +1327,50 @@ it("keeps the window's private threads out of a paired device's lists, starts an
     }
     for (const input of [null, "x", 1]) expect((await call(env, "createThread", [input], cookie)).ok).toBe(false);
     expect((await call(env, "createThread", [{ projectId: "p", prompt: "x", workspace: "local", privacy: "ordinary" }], cookie)).ok).toBe(true);
+    expect((await call(env, "createThread", [{ projectId: "p", prompt: "x", workspace: "local" }], cookie)).ok).toBe(true);
+    expect((await call(env, "resolveApproval", ["a-shown", true], cookie)).ok).toBe(true);
     stream.res.destroy();
   }
-  expect(env.calls.resolveApproval).not.toHaveBeenCalled();
+  expect(env.calls.resolveApproval.mock.calls).toEqual([["a-shown", true], ["a-shown", true]]);
   expect(env.calls.answerQuestion).toHaveBeenCalledTimes(2);
-  expect(env.calls.createThread).toHaveBeenCalledTimes(2);
+  expect(env.calls.createThread).toHaveBeenCalledTimes(4);
+});
+
+it("refuses every paired call that names a private thread, its queue or its images", async () => {
+  const env = await setup();
+  await env.enable();
+  const cookie = await paired(env);
+  env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+  const row = { projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
+    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium",
+    costUsd: 0, error: null, createdAt: 0, updatedAt: 0 } as const;
+  const hidden = env.store.insertThread({ ...row, id: "hidden", privacy: "private" });
+  env.store.enqueue({ id: "q-hidden", threadId: hidden.id, text: "x", attachments: [], createdAt: 0 });
+  const table = env.calls as unknown as Record<string, ReturnType<typeof vi.fn>>;
+  const scoped = Object.entries(REMOTE_CALLS).filter(([, scope]) => typeof scope === "string") as [string, string][];
+  expect(scoped.length).toBeGreaterThan(20);
+  for (const [name, scope] of scoped) {
+    table[name] ??= vi.fn();
+    table[name].mockClear();
+    const args = scope === "queued" ? ["q-hidden"] : scope === "image" ? ["/tmp/x.png", hidden.id] : scope === "reorder" ? ["p", [hidden.id]] : [hidden.id];
+    expect((await call(env, name, args, cookie)).ok, name).toBe(false);
+    expect(table[name], name).not.toHaveBeenCalled();
+  }
+});
+
+it("doesn't tell a paired device that a project holds private threads", async () => {
+  const env = await setup();
+  await env.enable();
+  const cookie = await paired(env);
+  env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
+  env.store.insertThread({ projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
+    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium",
+    costUsd: 0, error: null, createdAt: 0, updatedAt: 0, id: "hidden", privacy: "private" });
+  const removeProject = vi.fn();
+  (env.calls as unknown as Record<string, unknown>).removeProject = removeProject;
+  const response = await call(env, "removeProject", ["p"], cookie);
+  expect(response.ok).toBe(false);
+  expect(JSON.stringify(await response.json())).not.toContain("private");
+  expect(removeProject).not.toHaveBeenCalled();
+  expect(() => env.store.assertRemovable("p")).toThrow("Delete this project's private threads before removing it.");
 });

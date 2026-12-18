@@ -1347,6 +1347,9 @@ function storedEvent(threadId: string, row: Row): StoredEvent {
 }
 
 const privateMemoryKey = (id: string) => `privateAssistantMemory:${id}`;
+/** A row the former private window left (see privateFold.ts): a chat with no folder, or an assistant in a hidden home. */
+const LEGACY_PRIVATE = `privacy = 'private' AND ((assistant = 0 AND project_id = '${NO_PROJECT}' AND cwd = '')
+  OR (assistant = 1 AND project_id IN (SELECT id FROM projects WHERE private_home = 1)))`;
 
 export class Store {
   private db: DatabaseSync;
@@ -1368,8 +1371,10 @@ export class Store {
   /** Cleanup must protect hidden checkouts without listing their owners. */
   protectedFolders(): string[] {
     if (!this.localIds.size && !this.privateHomes.size) return [];
+    // A private thread working in its project's own folder doesn't protect the project.
     return this.db.prepare(`SELECT path FROM projects WHERE private_home = 1
-      UNION SELECT coalesce(worktree_path, cwd) FROM threads WHERE privacy IS NOT 'ordinary' AND coalesce(worktree_path, cwd) != ''`).all().map(row => String(row.path));
+      UNION SELECT coalesce(worktree_path, cwd) FROM threads WHERE privacy IS NOT 'ordinary' AND coalesce(worktree_path, cwd) != ''
+        AND (worktree_path IS NOT NULL OR cwd NOT IN (SELECT path FROM projects))`).all().map(row => String(row.path));
   }
 
   isPrivateHome(id: string): boolean {
@@ -1487,7 +1492,9 @@ export class Store {
 
   /** Puts these threads of one project in this order. Its threads not listed keep their place after them. */
   reorderThreads(projectId: string, ids: string[]): void {
-    this.reorder("threads", "project_id = ? AND privacy = 'ordinary'", [projectId], ids);
+    // Private threads move only when listed, which only this Mac's window does.
+    const listed = ids.map(() => "?").join(", ");
+    this.reorder("threads", `project_id = ? AND (privacy = 'ordinary' OR id IN (${listed || "NULL"}))`, [projectId, ...ids], ids);
   }
 
   private reorder(table: "projects" | "threads" | "queued_messages", where: string, params: string[], ids: string[]): void {
@@ -1549,16 +1556,15 @@ export class Store {
     return this.db.prepare("SELECT DISTINCT cwd FROM threads WHERE cwd != '' AND privacy = 'ordinary'").all().map((row) => row.cwd as string);
   }
 
-  /** Only folderless text assistants created by this device. Never ordinary or project sessions. */
   /**
    * Shared discovery leaves private threads out, so assistants, paired devices and automations never
    * enumerate them. Only this Mac's window and the thread lifecycle (recovery, cleanup, worktree
-   * names) pass `includePrivate`. Legacy rows still inside a private assistant home stay out either way.
+   * names) pass `includePrivate`. Rows the former private window left stay out until they're folded.
    */
   listThreads(projectId?: string, includePrivate = false): Thread[] {
     // Historical databases without the privacy migration have no local IDs.
     const ordinary = !this.localIds.size ? "1" : includePrivate
-      ? "(privacy = 'ordinary' OR project_id NOT IN (SELECT id FROM projects WHERE private_home = 1))"
+      ? `(privacy = 'ordinary' OR NOT (${LEGACY_PRIVATE}))`
       : "privacy = 'ordinary'";
     const rows = projectId
       ? this.db.prepare(`SELECT * FROM threads WHERE ${ordinary} AND project_id = ? ORDER BY position, created_at`).all(projectId)
@@ -1603,11 +1609,8 @@ export class Store {
   /** What the window left, oldest first. A folded thread no longer matches, so folding repeats safely. */
   legacyPrivateThreads(): { id: string; home: string | null }[] {
     if (!this.localIds.size) return [];
-    return this.db.prepare(`SELECT t.id, CASE WHEN t.assistant = 1 THEN t.project_id END AS home
-      FROM threads t JOIN projects p ON p.id = t.project_id
-      WHERE t.privacy = 'private' AND ((t.assistant = 0 AND t.project_id = ? AND t.cwd = '')
-        OR (t.assistant = 1 AND p.private_home = 1))
-      ORDER BY t.created_at, t.id`).all(NO_PROJECT)
+    return this.db.prepare(`SELECT id, CASE WHEN assistant = 1 THEN project_id END AS home
+      FROM threads WHERE ${LEGACY_PRIVATE} ORDER BY created_at, id`).all()
       .map(row => ({ id: String(row.id), home: row.home === null ? null : String(row.home) }));
   }
 
@@ -1629,33 +1632,29 @@ export class Store {
    */
   foldLegacyPrivate(id: string, cwd: string, seed: string): void {
     if (!cwd) throw new Error("A private thread needs a folder.");
-    let home: string | null = null;
+    let removedHome: string | null = null;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const legacy = this.legacyPrivateThreads().find(t => t.id === id);
       if (!legacy) throw new Error("Not a former private window thread.");
-      home = legacy.home;
-      const count = () => Number(this.db.prepare("SELECT COUNT(*) AS n FROM events WHERE thread_id = ?").get(id)?.n);
-      const events = count();
       this.ensureDestination(NO_PROJECT);
       const continuity = JSON.stringify({ seq: this.lastEventSequence(id), summary: seed, pending: true });
-      this.db.prepare(`UPDATE threads SET project_id = ?, assistant = 0, cwd = ?, workspace = 'local', worktree_path = NULL,
+      const moved = this.db.prepare(`UPDATE threads SET project_id = ?, assistant = 0, cwd = ?, workspace = 'local', worktree_path = NULL,
         branch = NULL, session_id = NULL, rotation_checkpoint = NULL, assistant_continuity = ?,
         position = (SELECT COALESCE(MIN(position), 1) - 1 FROM threads WHERE project_id = ? AND privacy = 'private')
         WHERE id = ? AND privacy = 'private'`).run(NO_PROJECT, cwd, continuity, NO_PROJECT, id);
-      const folded = this.db.prepare(`SELECT 1 FROM threads WHERE id = ? AND privacy = 'private' AND assistant = 0
-        AND project_id = ? AND cwd = ?`).get(id, NO_PROJECT, cwd);
-      if (!folded || count() !== events) throw new Error("Private thread changed while moving.");
+      if (moved.changes !== 1) throw new Error("Private thread changed while moving.");
       if (legacy.home !== null && this.db.prepare(`DELETE FROM projects WHERE id = ? AND private_home = 1
           AND NOT EXISTS (SELECT 1 FROM threads WHERE project_id = ?)`).run(legacy.home, legacy.home).changes) {
         this.forgetUpdateDestination(legacy.home);
+        removedHome = legacy.home;
       }
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
-    if (home !== null && this.db.prepare("SELECT 1 FROM projects WHERE id = ?").get(home) === undefined) this.privateHomes.delete(home);
+    if (removedHome !== null) this.privateHomes.delete(removedHome);
   }
 
   /** Publish the home, preset and primary together, including when restoring a deleted primary. */
@@ -1788,15 +1787,6 @@ export class Store {
       const switched = this.db.prepare(`UPDATE threads SET session_id = NULL, rotation_checkpoint = NULL, assistant_continuity = ?
         WHERE id = ? AND assistant = 1 AND session_id = ? AND (SELECT MAX(seq) FROM events WHERE thread_id = ?) = ?`)
         .run(JSON.stringify({ seq, summary: seed, pending: true }), id, sessionId, id, seq).changes === 1;
-      // Rotation can reuse the last compaction sequence. Invalidate editors even
-      // then, including editors of an empty note, in the same transaction.
-      if (switched && this.isLocalOnly(id)) {
-        this.db.prepare(`INSERT INTO settings(key, value)
-          SELECT ?, json_object('assistantId', project_id, 'revision', ?, 'text', '')
-          FROM threads WHERE id = ? AND privacy = 'private'
-          ON CONFLICT(key) DO UPDATE SET value = json_set(value, '$.revision', ?)`)
-          .run(privateMemoryKey(id), randomUUID(), id, randomUUID());
-      }
       this.db.exec("COMMIT");
       if (switched) this.invalidateProposals(id);
       return switched;
@@ -1840,7 +1830,6 @@ export class Store {
         if (!home) throw new Error("Assistant unavailable.");
         this.setAssistantInstructions(home, instructions);
       }
-      if (this.isLocalOnly(id)) this.db.prepare("DELETE FROM settings WHERE key = ?").run(privateMemoryKey(id));
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
