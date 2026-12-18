@@ -66,6 +66,9 @@ export async function* privateQuery({ prompt, options }) {
   assert.deepEqual(options.tools, []);
   assert.deepEqual(options.mcpServers, {});
   assert(options.strictMcpConfig && options.settings.disableAllHooks);
+  assert.equal(options.verbatimPrompts, true);
+  assert.equal(options.settings.autoMemoryEnabled, false);
+  assert.deepEqual(options.settingSources, ["user"]);
   assert.equal(options.persistSession, false);
   assert.equal(options.maxTurns, 1);
   const input = JSON.parse(prompt);
