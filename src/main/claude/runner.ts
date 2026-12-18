@@ -134,13 +134,15 @@ const PROTECTED_NAMES = new Set([".gitconfig", ".gitmodules", ".bashrc", ".bash_
   "maven-wrapper.properties", ".devcontainer.json", "pyrightconfig.json",
   ".git", ".vscode", ".idea", ".claude", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science", ".ssh"]);
 const PROTECTED_NESTED = [".config/git", ".docker/config.json", ".docker/contexts", ".docker/cli-plugins"];
+// Each as a whole path, so .config/github-copilot isn't .config/git.
+const NESTED = PROTECTED_NESTED.map(nested => new RegExp(`${nested.replace(/\./g, "\\.")}(?=$|[/\\s"'])`));
 // Protected names without their dot, for spotting 8.3 short names such as CLAUDE~1 or .GIT~1.
 const SHORT_STEMS = [...PROTECTED_NAMES, ".config", ".docker"].map(name => name.replace(/^\./, "").replace(/[^a-z0-9_-]/g, ""));
 // Removal commands, any of which might be a wide removal Claude Code would otherwise have flagged, and
 // commands whose inner command Claude Code checks but a rule's ask may stand in for.
 // A quote counts only around the whole word ('rm' -rf), not at the start of quoted text ("Unlink it").
-const REMOVAL = /(^|[\s;&|(`$\\/])(?:(['"])(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd)\2|(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd))(?=[\s;&|)]|$)|\s-delete\b|\bgit\s+clean\b/i;
-const INDIRECT = /(^|[\s;&|(`$\\/])(eval|source|xargs|invoke-expression|iex)(\s|$)|(^|[\s;&|(`$\\/])(ba|z|da|k|fi)?sh(\s+([-+]o\s+\S+|-\S+))*\s+-\w*c\b|(pwsh|powershell)(\.exe)?(\s+-\S+)*\s+-(c|e)\w*\b|\bcmd(\.exe)?\s+\/c\b|\w['"]{2}\w/i;
+const REMOVAL = /(^|[\s;&|(`$\\/])(?:(['"])(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd)\2|(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd))(?=[\s;&|)'"]|$)|\s-delete\b|\bgit\s+clean\b/i;
+const INDIRECT = /(^|[\s;&|(`$\\/])(eval|source|xargs|watch|invoke-expression|iex)(\s|$)|(^|[\s;&|(`$\\/])((ba|z|da|k|fi|t?c|a)?sh|su|runuser|script|flock\s+\S+)(\s+([-+]o\s+\S+|-\S+(\s+[^-\s]\S*)?))*\s+-\w*c\b|(pwsh|powershell)(\.exe)?(\s+-\S+(\s+[^-\s]\S*)?)*\s+-(c|e)\w*\b|\bcmd(\.exe)?(\s+\/\w+)*\s+\/[ckr]\b|\w['"]{2}\w/i;
 
 // Folded the way Claude Code compares paths: case, compatibility forms, dotless i, long s and invisible
 // characters that some filesystems ignore.
@@ -153,10 +155,11 @@ function touchesProtected(text: string): boolean {
   const folded = fold(text);
   // Device and UNC prefixes reach a path in disguise.
   if (/\/\/[.?]\//.test(folded)) return true;
-  // Nested paths, with ./ segments and trailing dots and spaces taken out and short names spelled out.
-  const tidy = folded.replace(/(^|\/)\.(?=\/)/g, "$1").replace(/\/+/g, "/").replace(/([^/.])[. ]+(?=\/)/g, "$1")
-    .replace(/(^|[/\s])\.?(conf|dock)\w{0,2}~\d+/g, (_, start: string, stem: string) => `${start}.${stem === "conf" ? "config" : "docker"}`);
-  if (PROTECTED_NESTED.some(nested => folded.includes(nested) || tidy.includes(nested))) return true;
+  // Nested paths, also with ./ and ../ segments and trailing dots and spaces taken out. (Short names such
+  // as CONFIG~1 are caught per segment below.)
+  let tidy = folded.replace(/(^|\/)\.(?=\/)/g, "$1").replace(/\/+/g, "/").replace(/([^/.])[. ]+(?=\/)/g, "$1");
+  for (let last = ""; last !== tidy;) [last, tidy] = [tidy, tidy.replace(/(?!\.\.\/)[^/\s]+\/\.\.\//, "")];
+  if (NESTED.some(nested => nested.test(folded) || nested.test(tidy))) return true;
   return folded.split(/[/\s"'=<>;&|(),`:]+/).some(raw => {
     // Trailing dots and spaces are dropped by Windows, so .claude. is .claude.
     const part = raw.replace(/^~(?=\.)/, "").replace(/[. ]+$/, "");
@@ -173,7 +176,7 @@ function landsAt(path: string, depth = 0): string | null {
   for (let at = path; ; at = dirname(at)) {
     try { return join(realpathSync(at), relative(at, path)); } catch { /* not there yet, or a dangling link */ }
     try {
-      if (lstatSync(at).isSymbolicLink()) return landsAt(join(resolve(dirname(at), readlinkSync(at)), relative(at, path)), depth + 1);
+      if (lstatSync(at).isSymbolicLink()) return landsAt(join(resolve(realpathSync(dirname(at)), readlinkSync(at)), relative(at, path)), depth + 1);
     } catch { /* not there */ }
     if (dirname(at) === at) return null;
   }

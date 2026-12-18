@@ -277,13 +277,15 @@ describe("ClaudeRunner", () => {
       "echo x >.bashrc", "cat a > .claude/x", "r''m -rf ~", "eval \"$X\"", "bash -c \"$X\"", "bash -e -c \"$X\"", "bash --norc -c \"$X\"",
       "pwsh -NoProfile -Command $x", "powershell -EncodedCommand abc", "git clean -fdx", "Remove-Item -Recurse C:\\", "cat x > CLAUDE~1/settings.json",
       "echo x > .claude./settings.json", "bash -o pipefail -c \"$X\"", "pwsh -Comm $x", "pwsh -enco abc", "cmd /c %X%", "fish -c \"$X\"",
-      "echo x > CONFIG~1/git/config", "cp x .config/./git/config", "cp x .config./git/config", "cp x ~/.docker/config.json"];
+      "echo x > CONFIG~1/git/config", "cp x .config/./git/config", "cp x .config./git/config", "cp x ~/.docker/config.json",
+      "rm'' -rf ~", "rm\"\" -rf ~", "su -c \"$X\"", "watch 'make clean'", "bash --rcfile x -c \"$X\"", "bash -O extglob -c \"$X\"", "tcsh -c \"$X\"",
+      "pwsh -NoProfile -WindowStyle Hidden -Command x", "cmd /s /c \"x\"", "cp x ~/.config/foo/../git/config", "cp x ~/.config/.x/../git/config", "cp x .docker./config.json"];
     const no = ["Get-ChildItem C:\\Users\\x", "git push", "git push origin HEAD", "cd ~/repo && git push", "gh pr create --fill", "gh pr merge 3 --squash --delete-branch",
       "npm run format", "npm test", "docker run --rm x", "ls .github", "git commit -m \"fix things\"", "cd ../x && npm ci", "git push origin rigidity/433-x",
       "./scripts/deploy.sh", "git push && ./deploy.sh", "bash ./scripts/release.sh", "pnpm --filter ./packages/a build", "gh release create v1 ./dist/x.tgz",
       "npm publish .", "docker build -t x .", "git reset --hard HEAD~1", "git push origin HEAD~1:main", "git diff origin/main...HEAD && git push",
       "git commit -m \"Fix crash...\" && git push", "git commit -m \"Unlink the old thread\" && git push",
-      "gh pr create --title \"Trash old drafts\"", "git commit -m 'rd fix'", "git log --oneline -3", "curl https://example.com/a.json"];
+      "gh pr create --title \"Trash old drafts\"", "git commit -m 'rd fix'", "cp a ~/.config/github-copilot/x", "npm run cmd-check", "git commit -m \"Use pwsh for builds\"", "git log --oneline -3", "curl https://example.com/a.json"];
     const wy = ["/Users/x/.zprofile", "/r/.husky/pre-commit", "/r/.envrc", "~/.claude.json", "/r/.CLAUD~1/x", "/r/.claude./x", "/r/.claude /x", "C:\\r\\.git\\config",
       "/h/.config/git/config", "/r/.pnp.cjs", "//./C:/r/x", "/r/.git\u200d/config", "/r/.gıt/config", "/r/.ｇit/config", "relative/a.ts"];
     const wn = ["/r/src/a.ts", "/r/.github/workflows/ci.yml", "/r/docs/x.md", "/r/../r/a.ts", "/r/a.test.ts", "/r/HEAD~1.txt"];
@@ -305,6 +307,16 @@ describe("ClaudeRunner", () => {
       writeFileSync(join(dir, ".git", "config"), "");
       symlinkSync(join(dir, ".git", "config"), join(dir, "config-link"));
       expect(w(join(dir, "config-link"))).toBe(true);
+      // A relative dangling link, one inside a linked folder, and a link loop.
+      symlinkSync("./.git/hooks/post-commit", join(dir, "rel-hook"));
+      expect(w(join(dir, "rel-hook"))).toBe(true);
+      mkdirSync(join(dir, ".claude", "d"), { recursive: true });
+      symlinkSync(join(dir, ".claude", "d"), join(dir, "sub"));
+      symlinkSync("../settings.json", join(dir, ".claude", "d", "l"));
+      expect(w(join(dir, "sub", "l"))).toBe(true);
+      symlinkSync(join(dir, "loop-b"), join(dir, "loop-a"));
+      symlinkSync(join(dir, "loop-a"), join(dir, "loop-b"));
+      expect(w(join(dir, "loop-a"))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
