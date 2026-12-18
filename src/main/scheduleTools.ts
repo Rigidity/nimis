@@ -49,6 +49,7 @@ const revision = {
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
 };
+const userRequested = z.boolean().optional().describe("Only in a turn carrying the user's own message that asked for this. Also covers the user's own schedules visible in list_schedules.");
 const creation = { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion.") };
 const replacement = { ...revision, input };
 
@@ -107,11 +108,12 @@ export function scheduleTools(def: typeof define) {
     }),
     set_schedule_paused: def({
       description: "Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.",
-      shape: { ...revision, paused: z.boolean() },
+      shape: { ...revision, paused: z.boolean(), userRequested },
       destructive: true,
       run: ({ backend, self }, args) => {
         live(backend, self);
-        return result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused));
+        if (args.userRequested) backend.requireUserRequest(self);
+        return result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused, args.userRequested));
       },
     }),
     run_schedule_now: def({
@@ -126,11 +128,12 @@ export function scheduleTools(def: typeof define) {
     }),
     delete_schedule: def({
       description: "Permanently delete the requested managed schedule. Already dispatched work continues.",
-      shape: revision,
+      shape: { ...revision, userRequested },
       destructive: true,
       run: ({ backend, self }, args) => {
         live(backend, self);
-        backend.scheduleTools.deleteFor(self, args.id, args.expectedUpdatedAt);
+        if (args.userRequested) backend.requireUserRequest(self);
+        backend.scheduleTools.deleteFor(self, args.id, args.expectedUpdatedAt, args.userRequested);
         return { deleted: args.id };
       },
     }),

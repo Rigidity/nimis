@@ -2377,10 +2377,13 @@ export class Backend {
 
   /** Changes to global settings or another holder's slot need the user's own decision,
    * even if the provider skips ordinary tool approvals. */
-  async confirmSharedChange(id: string, action: string, input: Record<string, unknown>, signal = new AbortController().signal, reason = "Only the user can authorize this shared change.") {
+  async confirmSharedChange(id: string, action: string, input: Record<string, unknown>, signal = new AbortController().signal,
+    reason = "Only the user can authorize this shared change.", userRequested = false) {
     this.activeCaller(id, true);
     signal.throwIfAborted();
     if (!this.inTurn(id)) throw new Error("Request this change during a turn.");
+    // The user's own message in this turn already decided it.
+    if (userRequested) return this.requireUserRequest(id);
     const decision = await this.requestApproval(id, action, input, randomUUID(), reason, signal, undefined, null, true);
     signal.throwIfAborted();
     this.activeCaller(id, true);
@@ -2388,11 +2391,11 @@ export class Backend {
     if (!this.inTurn(id)) throw new Error("The turn ended before the change could be applied.");
   }
 
-  async quietUpdates(fromThread: string, minutes: number, signal?: AbortSignal): Promise<string> {
+  async quietUpdates(fromThread: string, minutes: number, signal?: AbortSignal, userRequested = false): Promise<string> {
     const reason = minutes === 0
       ? "Only the user can resume GitHub updates across all projects. Held updates can arrive together at the next delivery."
       : "Only the user can hold GitHub updates across all projects. This also affects updates enabled during the quiet period.";
-    await this.confirmSharedChange(fromThread, "quiet_updates", { minutes }, signal, reason);
+    await this.confirmSharedChange(fromThread, "quiet_updates", { minutes }, signal, reason, userRequested);
     const until = (await this.updateSettings({ assistantUpdatesQuietUntil: minutes > 0 ? this.now() + minutes * 60_000 : null })).assistantUpdatesQuietUntil;
     if (!updatesActive(this.getSettings().assistantUpdates) || !this.store.getAssistantThread(this.getSettings().assistantUpdates.assistantId)) {
       return until === null ? "Quiet period cleared. GitHub updates are inactive."
@@ -3318,13 +3321,16 @@ export class Backend {
     const { wakeAlarms, ntfyTopic, ntfyToken } = this.getSettings();
     if (!wakeAlarms) throw new Error("Wake-up alarms are off. The user can enable them in Settings → Notifications.");
     if (!this.options.wake) throw new Error("Wake-up alarms require the Mac desktop app.");
+    const ended: string[] = [];
     for (const id of workers) {
       const worker = this.getThread(id);
-      if (!worker || worker.status !== "idle" || this.lastTurnStopped.has(id) || this.resumes.has(id) ||
-          this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length ||
-          !this.store.lastTurnSucceeded(id)) {
-        throw new Error(`No alarm. Check the result of worker ${id} first. It must have finished without interruption and have no outstanding work.`);
+      if (!worker || (worker.status !== "idle" && worker.status !== "error") || this.resumes.has(id) ||
+          this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id) || this.store.listQueue(id).length) {
+        throw new Error(`No alarm. Worker ${id} is still running, waiting or has queued work. Wait until it finishes, fails or is stopped.`);
       }
+      // A failed or stopped worker is often exactly why the user wants waking.
+      if (this.lastTurnStopped.has(id) || this.store.stoppedSinceMessage(id)) ended.push(`Worker ${id} was stopped.`);
+      else if (worker.status === "error" || !this.store.lastTurnSucceeded(id)) ended.push(`Worker ${id} failed.`);
     }
     // Main owns deduplication across backend restarts. On acceptance start ntfy immediately,
     // independently of the Mac's window, speech preparation and first playback result.
@@ -3337,7 +3343,7 @@ export class Backend {
     });
     const phone = (await backup) ?? (ntfyTopic || alarm === "duplicate" ? "skipped" : "not configured");
     if (alarm === "alarm unavailable") throw new Error(`Mac alarm unavailable. Phone backup: ${phone}.`);
-    return { alarm, phone };
+    return { alarm, phone, ...(ended.length && { note: `${ended.join(" ")} Tell the user.` }) };
   }
 
   /**
@@ -4689,29 +4695,42 @@ export class Backend {
     return this.sendAgentMessage(threadId, text, self, true);
   }
 
-  private controlTarget(self: string, threadId: string, allowTargetApproval = false): Thread {
+  /**
+   * The thread `self`'s agent may control, or an error giving the reason it can't. `anyPermission`
+   * skips the permission ceiling for actions that grant the target nothing (snoozing), and
+   * `settledTarget` accepts a settled target for actions that take it back (resuming its queue).
+   */
+  private controlTarget(self: string, threadId: string, allowTargetApproval = false,
+    { anyPermission = false, settledTarget = false } = {}): Thread {
     const caller = this.mustThread(self);
     const target = this.mustThread(threadId);
-    if (!this.runners.has(self) || caller.permissionMode === "plan" || !permissionWithin(target.permissionMode, caller.permissionMode)
-      || (target.assistant && self !== threadId)
-      || caller.settledAt !== null || target.settledAt !== null || this.quitting
-      || this.deleting.has(self) || this.deleting.has(threadId) || this.hasPendingApproval(self) || (!allowTargetApproval && this.hasPendingApproval(threadId))
+    const unavailable = (why: string) => new Error(`Thread unavailable for agent control: ${why}`);
+    if (caller.permissionMode === "plan") throw unavailable("your thread is in plan mode. The user can switch it out of plan mode.");
+    if (target.assistant && self !== threadId) throw unavailable("the assistant conversation is private.");
+    if (!anyPermission && !permissionWithin(target.permissionMode, caller.permissionMode)) throw unavailable("it has higher permissions than your thread.");
+    if (caller.settledAt !== null) throw unavailable("your thread is settled.");
+    if (target.settledAt !== null && !settledTarget) throw unavailable("it's settled.");
+    if (this.hasPendingApproval(self)) throw unavailable("your thread has an approval waiting.");
+    if (!allowTargetApproval && this.hasPendingApproval(threadId)) throw unavailable("it has an approval or question waiting.");
+    if (!this.runners.has(self) || this.quitting
+      || this.deleting.has(self) || this.deleting.has(threadId)
       || this.changingPermissions.has(self) || this.changingPermissions.has(threadId)
       || this.pendingStops.has(self) || this.handoffs.has(self) || this.handoffs.has(threadId)) {
-      throw new Error("Thread unavailable for agent control.");
+      throw unavailable("one of the threads is changing state (stopping, switching sessions or permissions, or being deleted). Check get_thread and retry.");
     }
     if (this.pendingStops.has(threadId)) throw new Error("Wait for the stop to finish, then refresh with get_queue.");
     return target;
   }
 
-  private agentQueue(self: string, threadId: string, revision: string) {
-    const target = this.controlTarget(self, threadId);
+  private agentQueue(self: string, threadId: string, revision: string, userRequested = false) {
+    if (userRequested) this.requireUserRequest(self);
+    const target = this.controlTarget(self, threadId, false, { settledTarget: userRequested });
     const queue = this.getQueue(threadId);
     if (self === threadId || !revision || revision !== this.queueRevisions.get(threadId)) {
       throw new Error("Queue changed. Refresh with get_queue before retrying.");
     }
-    if (queue.paused !== null && this.queuePausedBy.get(threadId) !== self) {
-      throw new Error("You did not create this pause or control was revoked. Leave it for the user.");
+    if (queue.paused !== null && this.queuePausedBy.get(threadId) !== self && !userRequested) {
+      throw new Error("You did not create this pause or control was revoked. Pass userRequested if the user asked you to, or leave it for the user.");
     }
     if (queue.items.some((m) => m.editor !== null || m.sending)) throw new Error("Queue in use.");
     return { target, queue };
@@ -4726,21 +4745,24 @@ export class Backend {
     return this.queuedAuthor(item.id)?.sender === self && item.attachments.length === 0;
   }
 
-  resumeAgentQueue(self: string, threadId: string, revision: string) {
-    const { target, queue } = this.agentQueue(self, threadId, revision);
+  resumeAgentQueue(self: string, threadId: string, revision: string, userRequested = false) {
+    const { target, queue } = this.agentQueue(self, threadId, revision, userRequested);
     if (!queue.paused || target.status !== "idle" || target.snoozedUntil !== null) {
       throw new Error("Resume requires a paused queue and an idle, unsnoozed thread.");
     }
-    if (!queue.items.length || queue.items.some((m) => !this.ownsQueuedMessage(self, m))) {
-      throw new Error("You can resume only a queue of your own untouched messages.");
+    if (!queue.items.length) throw new Error("The queue is empty. Nothing to resume.");
+    if (!userRequested && queue.items.some((m) => !this.ownsQueuedMessage(self, m))) {
+      throw new Error("You can resume only a queue of your own untouched messages, unless the user asked you to: then pass userRequested.");
     }
     this.resumeQueue(threadId);
     return { paused: this.queuePaused.has(threadId), revision: this.queueRevisions.get(threadId) ?? null };
   }
 
   changeAgentQueue(self: string, { threadId, messageId, revision }: { threadId: string; messageId: string; revision: string },
-    change: { kind: "edit"; text: string } | { kind: "remove" } | { kind: "move"; neighborId: string }) {
-    const { target, queue } = this.agentQueue(self, threadId, revision);
+    change: { kind: "edit"; text: string } | { kind: "remove"; userRequested?: boolean } | { kind: "move"; neighborId: string }) {
+    // Only removal takes a user request: the user's queued text is never edited for them.
+    const anyMessage = change.kind === "remove" && !!change.userRequested;
+    const { target, queue } = this.agentQueue(self, threadId, revision, anyMessage);
     const ownedIndex = (id: string) => {
       const index = queue.items.findIndex((m) => m.id === id);
       if (index < 0 || !this.ownsQueuedMessage(self, queue.items[index])) {
@@ -4748,7 +4770,8 @@ export class Backend {
       }
       return index;
     };
-    const index = ownedIndex(messageId);
+    const index = anyMessage ? queue.items.findIndex((m) => m.id === messageId) : ownedIndex(messageId);
+    if (index < 0) throw new Error("No queued message with that id. Refresh with get_queue.");
     // Synchronous check and mutation. Unlike the UI, never release an editor or trigger a drain.
     if (change.kind === "edit") {
       const text = change.text.trim();
@@ -5921,6 +5944,7 @@ export class Backend {
   }
 
   async stopOwnBackgroundTask(self: string, threadId: string, taskId: string, toolUseId: string, signal?: AbortSignal): Promise<void> {
+    if (threadId !== self) throw new Error("stop_task stops only your own thread's background tasks. To stop another thread's work, use interrupt_thread.");
     const thread = this.controlTarget(self, threadId);
     const task = this.tasks.get(threadId)?.get(taskId);
     if (threadId !== self || !task || !task.backgrounded
@@ -6522,7 +6546,7 @@ export class Backend {
     const pending = this.pending.get(owner);
     if (!review || review.owner !== owner || review.token !== token || pending?.length !== 1 || pending[0].uuid !== review.turn
       || !this.finishedAssignment(owner, id)) {
-      throw new Error("No current review of this completed assignment. Leave the worker active.");
+      throw new Error("No current review of this completed assignment. Get a fresh completionToken from get_thread in this turn, or leave the worker active. If the user wants it dropped, settle it with settle_thread instead.");
     }
     review.confirmedAfter = this.store.listMessageEvents(owner, 1)[0].seq;
   }
@@ -6745,7 +6769,8 @@ export class Backend {
   changeSnooze(self: string, threadId: string, timing: { minutes?: number; until?: number } | null) {
     const sender = this.activeCaller(self, true);
     if (sender.snoozedUntil !== null || !this.pending.has(self)) throw new Error("Request this from an awake thread during its turn.");
-    const target = this.controlTarget(self, threadId, true);
+    // Snoozing grants the target nothing, so its permissions don't matter when the user asked in this turn.
+    const target = this.controlTarget(self, threadId, true, { anyPermission: this.userMessagesInTurn(self).length > 0 });
     const now = this.now();
     let until: number | null = null;
     if (timing !== null) {
@@ -7462,10 +7487,17 @@ export class Backend {
    * call that asks this, which names `threadId` so that decision can see whose it is. It can deny, but
    * not allow, what only the user should (see userOnlyReason).
    */
-  answerForThread(fromThread: string, threadId: string, approvalId: string, decision: { allow: boolean; message?: string; answers?: QuestionAnswers }): ApprovalRequest {
+  answerForThread(fromThread: string, threadId: string, approvalId: string, decision: { allow: boolean; message?: string; answers?: QuestionAnswers },
+    userRequested = false): ApprovalRequest {
     const pending = this.approvals.get(approvalId);
     if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
     const { request } = pending;
+    if (userRequested) {
+      this.requireUserRequest(fromThread);
+      // Set up the needs-input watch answering requires, with its usual checks. An existing watch keeps its own events and options.
+      const watched = this.store.watching(fromThread).some((w) => w.threadId === threadId);
+      if (!watched && !this.answerBlocked(fromThread, pending, true)) this.watchThread(fromThread, threadId, ["needs-input"]);
+    }
     const blocked = this.answerBlocked(fromThread, pending);
     if (blocked) throw new Error(blocked);
     const questions = questionsIn(request.toolName, request.input);
@@ -7494,19 +7526,23 @@ export class Backend {
   }
 
   /** Why `fromThread` can't answer this approval or question at all, or null if it can. */
-  private answerBlocked(fromThread: string, { request }: PendingApproval): string | null {
+  private answerBlocked(fromThread: string, { request }: PendingApproval, ignoreWatch = false): string | null {
     if (request.assistantProposal) return "Only the user on the originating Mac can decide this proposal.";
     if (request.threadId === fromThread) return "A thread can't answer its own approvals or questions.";
     if (this.mustThread(request.threadId).assistant) return "The assistant conversation is private.";
     const watch = this.store.watching(fromThread, true).find((w) => w.threadId === request.threadId);
     if (this.mustThread(fromThread).settledAt !== null) return "Your thread is settled, which pauses its watches; it can answer approvals and questions again once reopened.";
-    if (!watch?.events.includes("needs-input")) return 'Only a thread watching that thread for "needs-input" can answer its approvals and questions (watch_thread).';
+    if (!watch?.events.includes("needs-input") && !ignoreWatch) {
+      return watch
+        ? 'Only a thread watching that thread for "needs-input" can answer its approvals and questions. Add needs-input to your watch with watch_thread, keeping its other events and options.'
+        : 'Only a thread watching that thread for "needs-input" can answer its approvals and questions. If the user asked you to answer it, pass userRequested to watch it for needs-input and answer; otherwise watch it first (watch_thread).';
+    }
     return null;
   }
 
   private userOnlyBlocked(pending: PendingApproval): string | null {
     const why = this.userOnlyReason(pending);
-    return why && `Only the user can allow this: ${why}. Deny it, or leave it for the user.`;
+    return why && `Only the user can allow this: ${why}. Deny it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
   }
 
   /**
@@ -9359,8 +9395,11 @@ export class Backend {
 
   activeCaller(id: string, write = false) {
     const thread = this.mustThread(id);
+    if (write && thread.permissionMode === "plan") {
+      throw new Error("Thread unavailable for this action: your thread is in plan mode. The user can switch it out of plan mode.");
+    }
     if (this.quitting || this.deleting.has(id) || thread.settledAt !== null || this.interrupted.has(id)
-      || (write && (thread.permissionMode === "plan" || this.changingPermissions.has(id)))) {
+      || (write && this.changingPermissions.has(id))) {
       throw new Error("Thread unavailable for this action.");
     }
     return thread;
@@ -9384,6 +9423,11 @@ export class Backend {
   private invalidateDelivery(id: string): void {
     const limits = this.deliveryLimits.get(id);
     if (limits) limits.superseded = true;
+  }
+
+  /** For overrides an agent claims with userRequested: its current turn must carry the user's own message. */
+  requireUserRequest(threadId: string): void {
+    if (!this.userMessagesInTurn(threadId).length) throw new Error("userRequested needs the user's own message in your current turn.");
   }
 
   private userMessagesInTurn(threadId: string) {

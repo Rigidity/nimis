@@ -95,6 +95,7 @@ const WHOLE_CHARS = 4000;
 
 const threadIdArg = z.string().describe("The thread's id, from list_threads or current_thread.");
 const optionalThreadIdArg = z.string().optional().describe("The thread's id. Defaults to the calling thread.");
+const userRequestedArg = z.boolean().optional().describe("Only in a turn carrying the user's own message that asked for this. Watches the thread for needs-input if you don't watch it yet.");
 const linkArg = z.string().describe('The link: its ref as get_thread shows it ("owner/repo#12", "ABC-123"), or anything link takes (a URL, "#12").');
 const role = z.enum(["implementing", "reviewing"]);
 const projectArg = z.string().describe("The project's id or name, from list_projects.");
@@ -400,22 +401,23 @@ const TOOLS = {
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
       allow: z.boolean().describe("true runs the call; false denies it (or dismisses a question)."),
       message: z.string().optional().describe("When denying: why, or what to do instead. The other thread's agent reads it."),
+      userRequested: userRequestedArg,
     },
     destructive: true,
     run: ({ backend, self }, args) => {
-      const request = backend.answerForThread(self, args.threadId, args.approvalId, { allow: args.allow, message: args.message });
+      const request = backend.answerForThread(self, args.threadId, args.approvalId, { allow: args.allow, message: args.message }, args.userRequested);
       return questionsIn(request.toolName, request.input) ? "Dismissed its questions." : args.allow ? `Allowed its ${toolLabel(request.toolName)} call.` : `Denied its ${toolLabel(request.toolName)} call.`;
     },
   }),
 
   wake_user: def({
     description:
-      "Ring this Mac now until acknowledged, with optional ntfy backup. Requires an explicit wake request and verified condition. Check current_thread.wakeAlarms and warn about sleep, mute and approvals. For batches only the coordinator rings once after watching and checking all results via get_thread. Workers need separate explicit wake requests. Report failures. Retry only with the same ID.",
+      "Ring this Mac now until acknowledged, with optional ntfy backup. Requires an explicit wake request and verified condition. Check current_thread.wakeAlarms and warn about sleep, mute and approvals. For batches only the coordinator rings once after watching and checking all results via get_thread. Workers need separate explicit wake requests. Failed or stopped workers can ring; running or queued ones can't. Report failures. Retry only with the same ID.",
     shape: {
       requestId: z.string().trim().min(1).max(160).describe("Unique per wake request. Reuse across retries and threads."),
       message: z.string().trim().min(1).max(400).describe("What the user asked to wake for and what happened. No secrets."),
       spokenReason: z.enum(WAKE_REASONS).optional().describe("Only this fixed phrase is spoken. Omit for a generic alarm."),
-      workerThreadIds: z.array(z.string().trim().min(1)).min(1).optional().describe("Include all delegated worker IDs. Verify idle, success and external checks."),
+      workerThreadIds: z.array(z.string().trim().min(1)).min(1).optional().describe("Include all delegated worker IDs. Verify idle and external checks. Report any failed or stopped worker the result notes."),
     },
     run: ({ backend, self, call }, { requestId, message, workerThreadIds, spokenReason }) => {
       if (call.signal?.aborted) throw new Error("Wake request cancelled.");
@@ -456,11 +458,12 @@ const TOOLS = {
   }),
   quiet_updates: def({
     description:
-      "Hold GitHub updates with direct user approval. Deliver together on expiry or resume.",
+      "Hold GitHub updates with direct user approval, or without it when the user asked in this turn. Deliver together on expiry or resume.",
     shape: {
       minutes: z.number().int().min(0).max(MAX_QUIET_MS / 60_000).describe("How long to hold them, in minutes; 0 to resume."),
+      userRequested: z.boolean().optional().describe("Only in a turn carrying the user's own message that asked for this. Skips the approval."),
     },
-    run: ({ backend, self, call }, { minutes }) => backend.quietUpdates(self, minutes, call.signal),
+    run: ({ backend, self, call }, { minutes, userRequested }) => backend.quietUpdates(self, minutes, call.signal, userRequested),
   }),
   answer_question: def({
     description:
@@ -469,9 +472,10 @@ const TOOLS = {
       threadId: z.string().describe("The id of the thread that asked."),
       approvalId: z.string().describe("The question's id, from the news about it or get_thread's waitingFor."),
       answers: z.record(z.string(), z.string()).describe("Each question's full text, mapped to its answer."),
+      userRequested: userRequestedArg,
     },
     run: ({ backend, self }, args) => {
-      backend.answerForThread(self, args.threadId, args.approvalId, { allow: true, answers: args.answers });
+      backend.answerForThread(self, args.threadId, args.approvalId, { allow: true, answers: args.answers }, args.userRequested);
       return "Answered.";
     },
   }),

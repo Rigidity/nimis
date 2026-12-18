@@ -1178,7 +1178,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("remove_queued", { threadId, ...foreign }, /own untouched/);
     expect(t.store.getQueued(foreign.messageId)?.text).toBe("foreign");
     await invoke("resume_queue", { threadId, revision: foreign.revision }, /paused queue/);
-    await invoke("stop_task", { threadId, taskId: "a", toolUseId: "b", confirm: true }, /stoppable/);
+    await invoke("stop_task", { threadId, taskId: "a", toolUseId: "b", confirm: true }, /only your own thread's.*interrupt_thread/);
 
     const stop = vi.spyOn(t.agents.get(self)!, "stopTask").mockResolvedValue();
     const task = { threadId: self, taskId: "task", toolUseId: "call", confirm: true };
@@ -1592,6 +1592,9 @@ for (const path of ["server", "direct"] as const) {
     await backend.interruptThread(self);
     await invoke("settle_thread", { threadId: peer, userRequested: true }, /user's own message/);
     expect(t.thread(peer)?.settledAt).toBeNull();
+    // Nor does it claim the other user-requested overrides.
+    await invoke("resume_queue", { threadId: peer, revision: "any", userRequested: true }, /user's own message/);
+    await invoke("remove_queued", { threadId: peer, revision: "any", messageId: "any", userRequested: true }, /user's own message/);
     expect([...exercised].sort(), "Add backend parity cases for every new MCP tool").toEqual([...NIMIS_TOOL_NAMES].sort());
   });
 }

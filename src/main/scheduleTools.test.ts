@@ -505,3 +505,29 @@ it("resumes a recurring role at its next check without offering a missed manual 
   expect(t.store.getSchedule(s.id)?.lastThreadId).toBeNull();
   t.backend.shutdown();
 });
+
+it("pauses, resumes and deletes the user's own schedules only when the user asked, never editing them", async () => {
+  const t = await fixture();
+  const mine = t.backend.createSchedule({ ...t.input, name: "mine" });
+  const other = await t.thread();
+  const theirs = await nimisMcp(t.backend, other).call("create_schedule", { ...t.create, requestId: "theirs", input: { ...t.input, prompt: "theirs" } });
+  const delegated = JSON.parse(theirs.content[0].text);
+  const listed = async () => (await t.call("list_schedules", { projectId: t.projectId })).schedules;
+  const user = async () => (await listed()).find((s: { id: string }) => s.id === mine.id);
+  expect(await user()).toMatchObject({ managed: false });
+  await expect(t.call("set_schedule_paused", { ...revision(mine), paused: true })).rejects.toThrow(/cannot manage.*userRequested/);
+  await expect(t.call("set_schedule_paused", { ...revision(mine), paused: true, userRequested: true })).rejects.toThrow(/user's own message/);
+  await expect(t.call("delete_schedule", { ...revision(mine), userRequested: true })).rejects.toThrow(/user's own message/);
+
+  t.backend.sendUserMessage(t.owner, "slow");
+  await waitFor(() => t.backend.getThread(t.owner)?.status === "running", "the user's turn");
+  const paused = await t.call("set_schedule_paused", { ...revision(mine), paused: true, userRequested: true });
+  expect(paused).toMatchObject({ paused: true, nextRunAt: null });
+  const resumed = await t.call("set_schedule_paused", { ...revision(paused), paused: false, userRequested: true });
+  expect(resumed.paused).toBe(false);
+  // Editing it stays with the user, as does another thread's schedule.
+  await expect(t.call("update_schedule", { ...revision(resumed), input: { ...t.input, prompt: "changed" } })).rejects.toThrow(/cannot manage/);
+  await expect(t.call("set_schedule_paused", { id: delegated.id, expectedUpdatedAt: delegated.updatedAt, paused: true, userRequested: true })).rejects.toThrow(/cannot manage/);
+  expect(await t.call("delete_schedule", { ...revision(resumed), userRequested: true })).toEqual({ deleted: mine.id });
+  expect(t.backend.listSchedules().map((s) => s.id)).toEqual([delegated.id]);
+});

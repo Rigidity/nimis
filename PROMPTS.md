@@ -1094,6 +1094,7 @@ Answer a watched needs-input request using the user’s instructions. Check get_
 - `approvalId` — The approval's id, from the news about it or get_thread's waitingFor.
 - `allow` — true runs the call; false denies it (or dismisses a question).
 - `message` — When denying: why, or what to do instead. The other thread's agent reads it.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Watches the thread for needs-input if you don't watch it yet.
 
 ### answer_question
 
@@ -1102,6 +1103,7 @@ Answer all questions from a needs-input watch using the user’s instructions. C
 - `threadId` — The id of the thread that asked.
 - `approvalId` — The question's id, from the news about it or get_thread's waitingFor.
 - `answers` — Each question's full text, mapped to its answer.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Watches the thread for needs-input if you don't watch it yet.
 
 ### call_tool
 
@@ -1187,6 +1189,7 @@ Current thread ID, project, status, branch, links, watches and wake settings. Pa
 Permanently delete the requested managed schedule. Already dispatched work continues.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Also covers the user's own schedules visible in list_schedules.
 
 ### desktop_work
 
@@ -1359,9 +1362,10 @@ Preview Mac local time including DST. Check the user’s timezone.
 
 ### prioritize_slot
 
-Move a waiting request first with direct user approval.
+Move a waiting request first with direct user approval unless the user asked in this turn.
 
 - `slotId` — The slot's id, from request_slot or list_slots.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Skips the approval.
 
 ### propose_assistant_settings
 
@@ -1388,9 +1392,10 @@ Propose a shared role for future workers. Only the user can edit and apply it. S
 
 ### quiet_updates
 
-Hold GitHub updates with direct user approval. Deliver together on expiry or resume.
+Hold GitHub updates with direct user approval, or without it when the user asked in this turn. Deliver together on expiry or resume.
 
 - `minutes` — How long to hold them, in minutes; 0 to resume.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Skips the approval.
 
 ### read_code
 
@@ -1414,15 +1419,17 @@ Relaunch Nimis. Stops all sessions and resumes this turn on the selected build. 
 
 ### release_slot
 
-Release or cancel a slot. Other owners require direct user approval.
+Release or cancel a slot. Other owners require direct user approval unless the user asked in this turn.
 
 - `slotId` — The slot's id, from request_slot or list_slots.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Skips the approval.
 
 ### remove_queued
 
 Withdraw one message you queued with send_message. Never sends or resumes work.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Removes any queued message, including the user's, from another thread's queue.
 
 ### rename_thread
 
@@ -1443,6 +1450,7 @@ Wait for one slot before heavy commands, including builds and tests. Run when gr
 Resume your interrupt_thread pause only when idle and all messages are yours. Refresh get_queue first. After restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Resumes any paused queue of another idle thread, whoever paused it or queued its messages. Reopens a settled thread.
 
 ### run_schedule_now
 
@@ -1497,6 +1505,7 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
+- `userRequested` — Only in a turn carrying the user's own message that asked for this. Also covers the user's own schedules visible in list_schedules.
 
 ### set_viewport
 
@@ -1529,7 +1538,7 @@ Main agent of an awake thread outside plan mode. Snooze one active thread using 
 
 ### stop_task
 
-Request a stop for your own top-level background command or Claude agent. Confirm task and originating tool IDs. The turn continues.
+Request a stop for your own top-level background command or Claude agent. Confirm task and originating tool IDs. The turn continues. Use interrupt_thread for other threads.
 
 ### type
 
@@ -1594,12 +1603,12 @@ Wait for text, selector or elapsed time.
 
 ### wake_user
 
-Ring this Mac now until acknowledged, with optional ntfy backup. Requires an explicit wake request and verified condition. Check current_thread.wakeAlarms and warn about sleep, mute and approvals. For batches only the coordinator rings once after watching and checking all results via get_thread. Workers need separate explicit wake requests. Report failures. Retry only with the same ID.
+Ring this Mac now until acknowledged, with optional ntfy backup. Requires an explicit wake request and verified condition. Check current_thread.wakeAlarms and warn about sleep, mute and approvals. For batches only the coordinator rings once after watching and checking all results via get_thread. Workers need separate explicit wake requests. Failed or stopped workers can ring; running or queued ones can't. Report failures. Retry only with the same ID.
 
 - `requestId` — Unique per wake request. Reuse across retries and threads.
 - `message` — What the user asked to wake for and what happened. No secrets.
 - `spokenReason` — Only this fixed phrase is spoken. Omit for a generic alarm.
-- `workerThreadIds` — Include all delegated worker IDs. Verify idle, success and external checks.
+- `workerThreadIds` — Include all delegated worker IDs. Verify idle and external checks. Report any failed or stopped worker the result notes.
 
 ### watch_thread
 

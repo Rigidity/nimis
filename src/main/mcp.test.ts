@@ -67,18 +67,28 @@ describe("nimis MCP server", () => {
     const batch = { ...input, workerThreadIds: [first.id, worker.id] };
     await waitFor(() => t.statusOf(worker.id) === "running", "second worker running");
     expect((await tools.call("wake_user", batch)).isError).toBe(true);
+    expect((await tools.call("wake_user", batch)).content[0].text).toMatch(new RegExp(`Worker ${worker.id} is still running`));
+    expect(wake).not.toHaveBeenCalled();
+    t.backend.sendMessage(worker.id, "queued behind the slow turn");
     await t.backend.interruptThread(worker.id);
     await waitFor(() => t.statusOf(worker.id) === "idle", "second worker interrupted");
-    expect((await tools.call("wake_user", batch)).isError).toBe(true);
-    expect(wake).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
+    // Queued work still refuses the alarm; a stopped worker rings, noted for the user.
+    expect(t.store.listQueue(worker.id)).toHaveLength(1);
+    expect((await tools.call("wake_user", batch)).content[0].text).toMatch(/still running, waiting or has queued work/);
+    t.backend.removeQueuedMessage(t.store.listQueue(worker.id)[0].id);
+    expect(JSON.parse((await tools.call("wake_user", { ...batch, requestId: "stopped" })).content[0].text))
+      .toMatchObject({ alarm: "started", note: `Worker ${worker.id} was stopped. Tell the user.` });
+    const failing = await t.backend.createThread({ projectId: t.project.id, prompt: "fail", workspace: "local" });
+    await waitFor(() => t.statusOf(failing.id) === "error", "failing worker done");
+    expect(JSON.parse((await tools.call("wake_user", { ...input, requestId: "failed", workerThreadIds: [failing.id] })).content[0].text))
+      .toMatchObject({ note: `Worker ${failing.id} failed. Tell the user.` });
+    expect(wake).toHaveBeenCalledTimes(2);
+    wake.mockClear();
+    fetch.mockClear();
     t.backend.shutdown();
     const restarted = await makeBackend(t.dir, { backend: { wake, fetch, now: () => new Date(2026, 0, 1, 23).getTime() } });
     await restarted.backend.updateSettings({ phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
     const coordinator = nimisMcp(restarted.backend, assistant.id);
-    expect((await coordinator.call("wake_user", batch)).isError).toBe(true);
-    expect(wake).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
     restarted.backend.sendMessage(worker.id, "retry");
     await waitFor(() => restarted.statusOf(worker.id) === "idle" && restarted.results(worker.id).at(-1)?.ok === true, "worker retry done");
     let finish!: () => void;
@@ -790,5 +800,115 @@ describe("the fake agent's spawn trigger", () => {
     // And the started thread's first message names the coordinator as its sender.
     const first = t.backend.getEvents(buildCheck).find((e) => e.event.kind === "user")!.event as { text: string };
     expect(parseSenderNote(first.text)).toEqual({ text: "Run a tool to check the build", senderId: coordinator.id });
+  });
+});
+
+describe("user-requested overrides", () => {
+  /** Starts a turn in `id` carrying the user's own message. */
+  const userTurn = async (t: Awaited<ReturnType<typeof setUp>>, id: string) => {
+    t.backend.sendUserMessage(id, "slow");
+    await waitFor(() => t.statusOf(id) === "running", "the user's turn");
+  };
+
+  it("resumes or removes from another thread's queue only when the user asked, never editing their text", async () => {
+    const t = await setUp();
+    const second = await t.other();
+    t.backend.sendUserMessage(second, "slow");
+    await waitFor(() => t.statusOf(second) === "running", "the other thread's turn");
+    t.backend.sendUserMessage(second, "first");
+    t.backend.sendUserMessage(second, "second");
+    await t.backend.interruptThread(second);
+    await waitFor(() => t.statusOf(second) === "idle", "the user's stop");
+    let queue = await t.json("get_queue", { threadId: second });
+    expect(t.queued(second)).toEqual(["first", "second"]);
+    const ids = { threadId: second, revision: queue.revision };
+    expect(await t.fails("resume_queue", ids)).toMatch(/did not create this pause.*userRequested/);
+    expect(await t.fails("resume_queue", { ...ids, userRequested: true })).toMatch(/user's own message/);
+    expect(await t.fails("remove_queued", { ...ids, messageId: queue.items[0].id, userRequested: true })).toMatch(/user's own message/);
+
+    await userTurn(t, t.self);
+    // The user's queued text stays theirs to edit, and their messages theirs to move.
+    expect(await t.fails("edit_queued", { ...ids, messageId: queue.items[0].id, text: "changed", userRequested: true })).toMatch(/did not create this pause/);
+    expect(await t.fails("move_queued", { ...ids, messageId: queue.items[0].id, neighborId: queue.items[1].id, userRequested: true })).toMatch(/did not create this pause/);
+    expect(t.queued(second)).toEqual(["first", "second"]);
+    await t.call("remove_queued", { ...ids, messageId: queue.items[0].id, userRequested: true });
+    expect(t.queued(second)).toEqual(["second"]);
+    expect(t.statusOf(second)).toBe("idle");
+
+    // Resuming takes back a settled thread, as the user resuming it in Nimis does.
+    await t.backend.settleThread(second);
+    queue = await t.json("get_queue", { threadId: second });
+    expect(queue.paused).not.toBeNull();
+    await t.call("resume_queue", { threadId: second, revision: queue.revision, userRequested: true });
+    expect(t.thread(second)!.settledAt).toBeNull();
+    await waitFor(() => t.userTexts(second).includes("second"), "the resumed message");
+  });
+
+  it("snoozes a thread with higher permissions only when the user asked, and says why control is refused", async () => {
+    const t = await setUp();
+    const low = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "acceptEdits" });
+    await waitFor(() => t.statusOf(low.id) === "idle", "the lower thread's first turn");
+    const tools = nimisMcp(t.backend, low.id);
+    const text = async (name: NimisToolName, input: Record<string, unknown>) => (await tools.call(name, input)).content[0].text;
+    const target = await t.other();
+
+    t.backend.sendMessage(low.id, "slow", t.self);
+    await waitFor(() => t.statusOf(low.id) === "running", "the agent-sent turn");
+    expect(await text("snooze_thread", { threadId: target, minutes: 5 })).toMatch(/higher permissions than your thread/);
+    await t.backend.interruptThread(low.id);
+    await waitFor(() => t.statusOf(low.id) === "idle", "the stopped turn");
+
+    await userTurn(t, low.id);
+    expect(JSON.parse(await text("snooze_thread", { threadId: target, minutes: 5 }))).toMatchObject({ changed: true });
+    expect(t.thread(target)!.snoozedUntil).not.toBeNull();
+    expect(JSON.parse(await text("unsnooze_thread", { threadId: target }))).toMatchObject({ changed: true, snoozedUntil: null });
+    // Steering keeps the permission check.
+    expect(await text("send_message", { threadId: target, text: "go", delivery: "steer" })).toMatch(/higher permissions than your thread/);
+    await t.backend.settleThread(target);
+    expect(await text("snooze_thread", { threadId: target, minutes: 5 })).toMatch(/unavailable for agent control: it's settled/);
+  });
+
+  it("quiets updates without an approval only during the user's own turn", async () => {
+    const t = await setUp();
+    const other = await t.other();
+    t.backend.sendMessage(t.self, "slow", other);
+    await waitFor(() => t.statusOf(t.self) === "running", "the agent-sent turn");
+    expect(await t.fails("quiet_updates", { minutes: 30, userRequested: true })).toMatch(/user's own message/);
+    await t.backend.interruptThread(t.self);
+    await waitFor(() => t.statusOf(t.self) === "idle", "the stopped turn");
+    await userTurn(t, t.self);
+    await t.call("quiet_updates", { minutes: 30, userRequested: true });
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
+    expect(t.backend.getSettings().assistantUpdatesQuietUntil).not.toBeNull();
+  });
+
+  it("watches for needs-input to answer an approval the user asked about, keeping an existing watch as is", async () => {
+    const t = await setUp();
+    const asking = await t.backend.createThread({ projectId: t.project.id, prompt: "run a tool", workspace: "local", permissionMode: "default" });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
+    const [approval] = t.backend.pendingApprovals();
+    const answer = { threadId: asking.id, approvalId: approval.id, allow: false, message: "not now" };
+    expect(await t.fails("answer_approval", answer)).toMatch(/pass userRequested/);
+    expect(await t.fails("answer_approval", { ...answer, userRequested: true })).toMatch(/user's own message/);
+    expect(t.backend.watchesOf(t.self).watching).toEqual([]);
+
+    await userTurn(t, t.self);
+    // An existing watch without needs-input isn't replaced for it.
+    await t.call("watch_thread", { threadId: asking.id, events: ["finished"] });
+    expect(await t.fails("answer_approval", { ...answer, userRequested: true })).toMatch(/Add needs-input to your watch/);
+    await t.call("unwatch_thread", { threadId: asking.id });
+    expect(await t.call("answer_approval", { ...answer, userRequested: true })).toMatch(/Denied/);
+    expect(t.backend.watchesOf(t.self).watching).toEqual([expect.objectContaining({ threadId: asking.id, events: ["needs-input"] })]);
+    expect(t.backend.pendingApprovals()).toHaveLength(0);
+  });
+
+  it("says when plan mode or another thread's task is the reason an action is refused", async () => {
+    const t = await setUp();
+    const plan = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "plan" });
+    await waitFor(() => t.statusOf(plan.id) === "idle", "the plan thread's first turn");
+    expect((await nimisMcp(t.backend, plan.id).call("notify_user", { message: "hi" })).content[0].text).toMatch(/plan mode/);
+    const second = await t.other();
+    expect(await t.fails("stop_task", { threadId: second, taskId: "a", toolUseId: "b", confirm: true })).toMatch(/interrupt_thread/);
+    expect(await t.fails("complete_worker", { threadId: second, completionToken: "x", fullyResolved: true })).toMatch(/settle_thread/);
   });
 });

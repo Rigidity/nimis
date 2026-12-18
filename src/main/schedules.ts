@@ -120,7 +120,7 @@ export class Scheduler {
 
   private authorize(ownerId: string, ceiling: PermissionMode, input: ScheduleInput): void {
     if (input.route !== undefined) throw new Error("Assistant routes require the schedule editor.");
-    if (input.when.kind === "idle") throw new Error("Create idle follow-ups in Schedules.");
+    if (input.when.kind === "idle") throw new Error("Only the user can create idle follow-ups without an assistant, in Nimis Schedules. Use a once or cron time, or an assistant follow-up with primaryId.");
     const owner = this.owner(ownerId, input.projectId);
     if (isCompactCommand(input.prompt)) throw new Error("Cannot schedule compaction.");
     const target = input.threadId === null ? undefined : this.host.getThread(input.threadId);
@@ -155,9 +155,24 @@ export class Scheduler {
     });
   }
 
+  /**
+   * A user schedule (one the user created or edited) that `owner` can see in list_schedules, for
+   * pausing, resuming or deleting at the user's request. Editing it stays with the user.
+   */
+  private userSchedule(id: string, owner: string, expected: number) {
+    const d = this.store.scheduleDelegation(id);
+    if (d && d.owner === owner && !d.edited) return this.managed(id, owner, expected).s;
+    const s = this.store.getSchedule(id);
+    if (!s || s.route || (d && !d.edited) || !sameRepository(this.owner(owner, s.projectId).projectId, s.projectId)) {
+      throw new Error("This thread cannot manage that schedule.");
+    }
+    if (s.updatedAt !== expected || this.running.has(id)) throw new Error("Schedule changed or running. Refresh list_schedules.");
+    return s;
+  }
+
   private managed(id: string, owner: string, expected: number) {
     const d = this.store.scheduleDelegation(id);
-    if (!d || d.owner !== owner || d.edited) throw new Error("This thread cannot manage that schedule.");
+    if (!d || d.owner !== owner || d.edited) throw new Error("This thread cannot manage that schedule. If it's the user's and they asked you to pause, resume or delete it, pass userRequested.");
     const s = this.must(id);
     if (s.route) this.host.checkParticipants(this.owner(owner, s.projectId));
     else this.authorize(owner, d.ceiling, s);
@@ -201,14 +216,16 @@ export class Scheduler {
     return this.update(id, input, true);
   }
 
-  pauseFor(owner: string, id: string, expected: number, paused: boolean) {
-    const { s } = this.managed(id, owner, expected);
+  /** `userRequested` (checked by the caller) extends this to the user's own schedules. */
+  pauseFor(owner: string, id: string, expected: number, paused: boolean, userRequested = false) {
+    const s = userRequested ? this.userSchedule(id, owner, expected) : this.managed(id, owner, expected).s;
     if (!paused) this.unique(s, id, owner);
     return this.setPaused(id, paused);
   }
 
-  deleteFor(owner: string, id: string, expected: number) {
-    this.managed(id, owner, expected);
+  deleteFor(owner: string, id: string, expected: number, userRequested = false) {
+    if (userRequested) this.userSchedule(id, owner, expected);
+    else this.managed(id, owner, expected);
     this.delete(id);
   }
 
@@ -388,7 +405,7 @@ export class Scheduler {
   }
 
   create(input: ScheduleInput, delegation?: Delegation & { requestId: string }): Schedule {
-    if (delegation && !input.route && input.when.kind === "idle") throw new Error("Create idle follow-ups in Schedules.");
+    if (delegation && !input.route && input.when.kind === "idle") throw new Error("Only the user can create idle follow-ups without an assistant, in Nimis Schedules. Use a once or cron time, or an assistant follow-up with primaryId.");
     const { checked } = this.check(input, undefined, delegation);
     const now = this.host.now();
     const schedule: Schedule = {
