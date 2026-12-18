@@ -17,7 +17,7 @@ async function setup() {
   const account = { assistantId: home, service: "calendar", serverId: input.server, accountId: input.accountId };
   const approved = vi.fn<ApproveCalendar>(async () => true);
   const api = createHandlers(t.backend, {
-    approveCalendar: approved, pickDirectory: vi.fn(), openPath: vi.fn(), launch: vi.fn(), speech: new FakeSpeech(() => {}),
+    pickDirectory: vi.fn(), openPath: vi.fn(), launch: vi.fn(), speech: new FakeSpeech(() => {}),
   });
   const get = () => service.settingsAccess(home, id);
   const connect = (data = input, attempt = crypto.randomUUID()) =>
@@ -80,6 +80,16 @@ it("refuses redirects, wrong accounts and transport errors without returning dia
   expect(t.calls.at(-1)).toBe("account_info");
   t.hooks.changed = false;
   expect(t.get().available).toEqual([]);
+  t.backend.shutdown();
+});
+
+it("connects through the API only after the user confirms it in Nimis", async () => {
+  const t = await setup();
+  await expect(t.api.connectAssistantCalendar(t.home, t.id, t.get().revision, crypto.randomUUID(), input)).rejects.toThrow();
+  expect(t.http).not.toHaveBeenCalled();
+  const { available } = await t.api.connectAssistantCalendar(t.home, t.id, t.get().revision, crypto.randomUUID(), { ...input, confirmed: true }) as { available: unknown[] };
+  expect(available).toMatchObject([{ service: "calendar", accountId: input.accountId, serverId: input.server }]);
+  expect(JSON.stringify(t.get())).not.toContain(input.token);
   t.backend.shutdown();
 });
 

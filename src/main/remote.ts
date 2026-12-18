@@ -89,12 +89,12 @@ function sharedResult(name: string, result: unknown, hidden: (id: unknown) => bo
 
 /**
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
- * decided. Paired devices can manage remote access and relaunch Nimis, and review, edit, apply or
- * cancel assistant settings and worker role proposals ("proposal": scoped to the proposal's thread).
- * Integration settings, reply memory inspection, browser profile switches (a proposal can still be
- * cancelled) and placement of the native browser view stay on the originating Mac.
+ * decided. Paired devices can manage remote access, relaunch Nimis and manage an ordinary assistant's
+ * integrations (its browser profile and managed MCP accounts: "home" checks both the home and the
+ * primary thread). Reply memory inspection, assistant settings proposals, worker role approval and
+ * placement of the native browser view stay on the originating Mac.
  */
-export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image" | "reorder" | "proposal" } = {
+export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" | "image" | "reorder" } = {
   capture: true,
   listProjects: true,
   addProject: true,
@@ -117,12 +117,12 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   getAssistantInstructions: "id",
   getAssistantMemory: true,
   changeAssistantMemory: true,
-  getAssistantBrowserProfile: false,
-  setAssistantBrowserProfile: false,
-  connectAssistantCalendar: false,
-  cancelAssistantCalendarConnection: false,
-  disconnectAssistantCalendar: false,
-  getAssistantIntegrationAccess: false,
+  getAssistantBrowserProfile: "home",
+  setAssistantBrowserProfile: "home",
+  connectAssistantCalendar: "home",
+  cancelAssistantCalendarConnection: "id",
+  disconnectAssistantCalendar: "home",
+  getAssistantIntegrationAccess: "home",
   getAssistantPreferences: true,
   changeAssistantPreference: true,
   assistantFolder: true,
@@ -783,6 +783,7 @@ export class RemoteAccess {
         const scope = REMOTE_CALLS[name as ApiCall];
         if (name === "dismissAlert" && (typeof first !== "string" || first.startsWith("paired/"))) throw new Error("Unavailable.");
         if ((scope === "id" && hidden(first)) ||
+            (scope === "home" && (hidden(first) || hidden(args[1]))) ||
             (scope === "image" && hidden(args[1])) ||
             (scope === "reorder" && args.some(a => Array.isArray(a) ? a.some(hidden) : hidden(a))) ||
             (scope === "queued" && typeof first === "string" &&

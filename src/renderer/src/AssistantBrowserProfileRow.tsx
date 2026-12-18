@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { browserProfileOptions, type AssistantBrowserProfile, type AssistantBrowserSettings } from "@shared/assistantBrowser";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { errorText } from "./errors";
 import { SettingRow } from "./FormParts";
@@ -12,6 +13,8 @@ export function AssistantBrowserProfileRow({ assistantId, primaryId }: { assista
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [reload, setReload] = useState(0);
+  // A profile to switch to, waiting for confirmation. Turning it off needs none.
+  const [pending, setPending] = useState<AssistantBrowserProfile>();
   const apply = (value: AssistantBrowserSettings) =>
     setSettings(previous => previous && previous.revision > value.revision ? previous : value);
 
@@ -27,6 +30,12 @@ export function AssistantBrowserProfileRow({ assistantId, primaryId }: { assista
     });
     return () => { active = false; off(); };
   }, [assistantId, primaryId, reload]);
+
+  function choose(profile: AssistantBrowserProfile) {
+    if (!settings || saving || settings.profile === profile) return;
+    if (profile === "off") void save(profile);
+    else setPending(profile);
+  }
 
   async function save(profile: AssistantBrowserProfile) {
     if (!settings || saving || settings.profile === profile) return;
@@ -49,8 +58,22 @@ export function AssistantBrowserProfileRow({ assistantId, primaryId }: { assista
         <Button size="sm" variant="outline" onClick={() => { setError(""); setSettings(undefined); setReload(n => n + 1); }}>Reload</Button>
       </div> : settings ? (
         <OptionSelect id="assistant-browser" label="Embedded browser profile" options={browserProfileOptions}
-          value={settings.profile} onChange={save} disabled={saving} />
+          value={settings.profile} onChange={choose} disabled={saving} />
       ) : <span className="text-sm text-muted-foreground">Loading…</span>}
+      <AlertDialog open={!!pending} onOpenChange={open => { if (!open) setPending(undefined); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Switch to the {browserProfileOptions.find(o => o.value === pending)?.label.toLowerCase()}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The assistant can use that profile’s saved logins from its next message. The current page closes. Other threads and workers are unaffected.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (pending) void save(pending); setPending(undefined); }}>Switch profile</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SettingRow>
   );
 }

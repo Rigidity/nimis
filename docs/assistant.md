@@ -22,9 +22,9 @@ Use **Settings → Assistant → Personal preferences** to add, edit or delete u
 
 Nimis leaves existing Markdown notes in place. The assistant is instructed to ignore old preferences there and retain task context and restrictions. Re-enter any preferences you want to keep in Settings. Deleting an entry changes future context but cannot erase earlier provider transcripts.
 
-### Proposals
+## Browser profile and managed accounts
 
-An agent can propose a new assistant, an instructions, preference or profile change, automatic saving or a follow-up draft (`propose_assistant_settings`), or a shared worker role (`propose_worker_role`). The proposal shows in the thread with **Cancel** and **Review and edit**, on the Mac or on a paired phone. With phone notifications set up, Nimis also sends one under your attention settings. It waits with no timeout until you approve or cancel it, or the turn ends. Only one assistant settings proposal waits at a time. Review browser profile switches on the Mac; a paired phone can only cancel them.
+In **Settings → Assistant**, choose the assistant's embedded browser profile and connect managed MCP accounts, on the Mac or from a paired phone. Switching to another browser profile asks you to confirm. Turning it off doesn't. Connecting an account shows the server, the account and who can use it, and sends the token only after you confirm. Disconnecting takes effect at once. A private assistant's settings stay on the Mac.
 
 ## Automatic handoff
 

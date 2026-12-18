@@ -46,7 +46,6 @@ import type { LoopSample, MainPerfStats, PerfProcess } from "@shared/perf";
 export interface HostServices {
   /** The fake sandbox supplies its own catalog. */
   codexModels?: () => Promise<import("@shared/providers").ModelChoice[]>;
-  approveCalendar?: import("./assistantIntegrations").ApproveCalendar;
   pickDirectory(): Promise<string | null>;
   openPath(path: string): Promise<void>;
   /** Starts the process that opens a folder in an editor or terminal (see openIn.ts). */
@@ -203,8 +202,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     inspectReplyMemory: (assistantId, threadId, seq) => backend.inspectReplyMemory(assistantId, threadId, seq),
     getAssistantBrowserProfile: (...args) => backend.getAssistantBrowserProfile(...args),
     setAssistantBrowserProfile: (...args) => backend.setAssistantBrowserProfile(...args),
-    connectAssistantCalendar: (home, primary, revision, attempt, input) =>
-      backend.integrations.connectCalendar(home, primary, revision, attempt, input, host.approveCalendar),
+    // The user confirms in Nimis, on the Mac or a paired phone, before the token is sent.
+    connectAssistantCalendar: (home, primary, revision, attempt, { confirmed, ...input }) =>
+      backend.integrations.connectCalendar(home, primary, revision, attempt, input, async () => confirmed === true),
     cancelAssistantCalendarConnection: (primary, attempt) => backend.integrations.cancelCalendarConnection(primary, attempt),
     disconnectAssistantCalendar: (home, primary, revision, choiceId) =>
       backend.integrations.disconnectCalendar(home, primary, revision, choiceId),
