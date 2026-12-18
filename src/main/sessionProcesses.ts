@@ -404,6 +404,27 @@ export class SessionProcesses {
     return result;
   }
 
+  /** Whether any of this start's sessions (or what one left running) is recorded, so there may be something to look at. */
+  get tracking(): boolean {
+    return this.live.size > 0;
+  }
+
+  /**
+   * What each thread's sessions run now, by thread: everything processesOf finds for its records,
+   * except the agent processes themselves (Claude Code, Codex's app server), which are nimis's, not
+   * the thread's commands.
+   */
+  async threadProcesses(): Promise<Map<string, number[]>> {
+    const byThread = new Map<string, number[]>();
+    if (!this.live.size) return byThread;
+    const index = new ProcessIndex(await this.system.list(), this.system.self);
+    for (const record of this.live.values()) {
+      const pids = index.processesOf(record).map((row) => row.pid).filter((pid) => pid !== record.pid);
+      if (pids.length) byThread.set(record.threadId, [...(byThread.get(record.threadId) ?? []), ...pids]);
+    }
+    return byThread;
+  }
+
   /**
    * What this start's sessions are running now, for stopAll. Taken before the sessions are told to
    * stop, since what they started is only found through them while they still run.

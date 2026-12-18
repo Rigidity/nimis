@@ -183,6 +183,7 @@ import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProvide
 import { Desktops } from "./desktops";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
+import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
 import { commandOf, coveredInputs, LEFTOVER_NOTE, type RelaunchRecord, relaunchedNote, inOwnTurn, lostTaskResumesInARow, lostTasksNote, lastResultAt, planResume, RESUME_NUDGE, type Transcript, type Unanswered, unansweredMessages, userMessageCount } from "./resume";
 import { SlotQueue, SLOTS_RESUME_NOTE } from "./slots";
 import { applyPlanUsage, type Calibration, calibrate, estimateShares, taint, turnCost, withoutReadings } from "./usage";
@@ -532,6 +533,10 @@ export interface BackendOptions {
   desktopUpdates?: Pick<Relauncher, "info" | "build" | "relaunch">;
   /** How the sessions' processes are seen and signalled; tests pass a fake process table. */
   processSystem?: ProcessSystem;
+  /** Which processes listen on what TCP ports, for the threads' dev servers; tests pass a fake. */
+  listPorts?: PortLister;
+  /** Overrides DEV_SERVER_POLL_MS, how often the threads' listening ports are looked at. */
+  devServerPollMs?: number;
   wake?: (request: WakeRequest, accepted: () => void) => Promise<WakeResult>;
   /** How notifications reach ntfy; tests and the sandbox catch them instead. */
   fetch?: typeof fetch;
@@ -1033,6 +1038,8 @@ export class Backend {
   private stillRunning = new Set<string>();
   /** The agent processes this start's sessions run in, and what earlier starts left running. */
   private processes: SessionProcesses;
+  /** The ports each thread's commands listen on (see devServers.ts). */
+  private devServers: DevServerWatch;
   /** Stopping what earlier starts left running (see SessionProcesses.sweep). */
   private leftovers: Promise<SweepResult>;
   /**
@@ -1220,6 +1227,10 @@ export class Backend {
       load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
       save: (records) => store.setSetting(SESSION_PROCESSES_KEY, records),
     }, options.processSystem);
+    // A fake process table's pids aren't real processes, so lsof isn't asked about them.
+    const listPorts = options.listPorts ?? (options.processSystem ? undefined : lsofPorts);
+    this.devServers = new DevServerWatch(this.processes, listPorts ?? (async () => new Map()), (id) => this.emitThread(id), options.devServerPollMs);
+    if (listPorts) this.devServers.start();
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
     this.leftovers = this.processes.sweep().catch((err) => {
       console.warn(`[nimis] Couldn't stop the sessions an earlier Nimis left running: ${errorMessage(err)}`);
@@ -3085,11 +3096,14 @@ export class Backend {
   // Threads
 
   private withActiveSettings(thread: Thread): Thread {
+    // Threads can be emitted while the constructor is still setting up.
+    const ports = this.devServers?.get(thread.id);
+    const live = ports ? { ...thread, listeningPorts: [...ports] } : thread;
     const runner = this.runners.get(thread.id);
     const permissionChange = this.changingPermissions.get(thread.id)?.pending;
-    if (runner && permissionChange) return { ...thread, permissionChange };
+    if (runner && permissionChange) return { ...live, permissionChange };
     const active = runner?.activeSettings;
-    return active ? { ...thread, activeSettings: { ...active } } : thread;
+    return active ? { ...live, activeSettings: { ...active } } : live;
   }
 
   listThreads(projectId?: string): Thread[] {
@@ -7880,6 +7894,7 @@ export class Backend {
     }
     this.watchNews.clear();
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
+    this.devServers.stop();
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.scheduler.stop();
     this.assistantUpdater.stop();

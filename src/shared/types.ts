@@ -268,6 +268,8 @@ export interface Thread {
   activeSettings?: Pick<Thread, "model" | "effort" | "permissionMode">;
   /** A live Claude mode request awaiting acknowledgement. Never persisted. */
   permissionChange?: { from: PermissionMode; to: PermissionMode };
+  /** Local TCP ports the thread's commands are listening on now (a dev server, say), lowest first. Never persisted. */
+  listeningPorts?: number[];
   beadId?: string | null;
   id: string;
   projectId: string;
