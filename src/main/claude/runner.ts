@@ -122,21 +122,37 @@ export function forUserOnly(toolName: string, options: AskDetails, input: Record
 
 const SHELLS = new Set(["Bash", "PowerShell", "Monitor"]);
 const WRITERS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
-// Paths Claude Code guards with safety checks: its own and git's configuration, editor and MCP settings,
-// and shell startup files.
-const PROTECTED = /(^|[\\/\s"'=~])(\.claude|\.git|\.vscode|\.idea|\.mcp\.json|\.(bash|zsh)(rc|env|_profile)|\.profile|\.gitconfig|\.gitmodules|\.ssh)([\\/\s"']|$)/i;
-// Removal commands, any of which might be a wide removal Claude Code would otherwise have flagged.
-const REMOVAL = /(^|[\s;&|(`$])(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd)(\s|$)|\s-delete\b|\bgit\s+clean\b|\bfind\b[^\n]*-exec\s+rm\b/i;
+// The files and folders Claude Code's protected-path check guards: its own, git's, editors', shells' and
+// package managers' configuration (Claude Code 0.3.337), plus .ssh.
+const PROTECTED_NAMES = new Set([".gitconfig", ".gitmodules", ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".zshenv",
+  ".zlogin", ".zlogout", ".bash_login", ".bash_aliases", ".bash_logout", ".envrc", ".ripgreprc", ".mcp.json", ".claude.json", ".npmrc",
+  ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion", ".bazeliskrc",
+  ".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "gradle-wrapper.properties",
+  "maven-wrapper.properties", ".devcontainer.json", "pyrightconfig.json",
+  ".git", ".vscode", ".idea", ".claude", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science", ".ssh"]);
+const PROTECTED_NESTED = [".config/git", ".docker/config.json", ".docker/contexts", ".docker/cli-plugins"];
+// Removal commands, any of which might be a wide removal Claude Code would otherwise have flagged, and
+// commands whose inner command Claude Code checks but a rule's ask may stand in for.
+const REMOVAL = /(^|[\s;&|(`$\\/])(rm|rmdir|unlink|shred|srm|trash|remove-item|ri|del|erase|rd)(\s|$)|\s-delete\b|\bgit\s+clean\b/i;
+const INDIRECT = /(^|[\s;&|(`$\\/])(eval|source|xargs|(ba|z|da|k)?sh\s+-\w*c|pwsh\s+-c\w*|powershell\s+-c\w*|invoke-expression|iex)(\s|$)|\w['"]{2}\w/i;
+
+function touchesProtected(text: string): boolean {
+  const normalized = text.replace(/\\/g, "/").toLowerCase();
+  // Short names (.CLAUD~1), trailing dots or spaces and device or UNC prefixes reach a path in disguise.
+  if (/~\d|\.\.\.|\/\/[.?]\/|[^/.]\.(\/|$)/.test(normalized)) return true;
+  if (PROTECTED_NESTED.some(nested => normalized.includes(nested))) return true;
+  return normalized.split(/[/\s"'=~<>;&|(),`:]+/).some(part => PROTECTED_NAMES.has(part) || part.startsWith(".pnp."));
+}
 
 /** Whether an ask-rule call could also be one of Claude Code's safety checks, which the rule's ask hides. */
 export function mayHideCheck(toolName: string, input: Record<string, unknown>): boolean {
   if (SHELLS.has(toolName)) {
     const command = typeof input.command === "string" ? input.command : "";
-    return REMOVAL.test(command) || PROTECTED.test(command);
+    return REMOVAL.test(command) || INDIRECT.test(command) || touchesProtected(command);
   }
   if (WRITERS.has(toolName)) {
     const path = input.file_path ?? input.notebook_path;
-    return typeof path !== "string" || PROTECTED.test(path);
+    return typeof path !== "string" || touchesProtected(path);
   }
   return false;
 }

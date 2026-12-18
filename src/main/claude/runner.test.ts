@@ -48,7 +48,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
 
 // The test setup file already loaded the backend (and the real SDK) through the test helpers.
 vi.resetModules();
-const { safetyCheckOf, ClaudeRunner } = await import("./runner");
+const { safetyCheckOf, mayHideCheck, ClaudeRunner } = await import("./runner");
 
 const thread: Thread = {
   id: "t",
@@ -265,6 +265,17 @@ describe("ClaudeRunner", () => {
     expect((session.options?.systemPrompt as { append: string }).append).not.toContain("**Your choice:**");
     expect((session.options?.systemPrompt as { append: string }).append).toContain("delegate substantial project work to a visible Nimis project thread");
     await assistant.stop();
+  });
+
+  it("keeps a rule's ask the user's when it could hide a safety check", () => {
+  const t = (c: string) => mayHideCheck("Bash", { command: c });
+  const w = (p: string) => mayHideCheck("Write", { file_path: p });
+  const yes = ["rm -rf ~", "\\rm -rf ~", "/bin/rm -rf /", "find . -exec /bin/rm {} +", "cp x ~/.zprofile", "echo > .ripgreprc", "echo x >.bashrc", "cat a > .claude/x", "r''m -rf ~", "eval \"$X\"", "bash -c \"$X\"", "git clean -fdx", "Remove-Item -Recurse C:\\"];
+  const no = ["Get-ChildItem C:\\Users\\x", "git push", "git push origin HEAD", "cd ~/repo && git push", "gh pr create --fill", "gh pr merge 3 --squash --delete-branch", "npm run format", "npm test", "docker run --rm x", "ls .github", "git commit -m \"fix things\"", "cd ../x && npm ci", "git push origin rigidity/433-x", "./scripts/deploy.sh", "git log --oneline -3", "curl https://example.com/a.json"];
+  const wy = ["/Users/x/.zprofile", "/r/.husky/pre-commit", "/r/.envrc", "~/.claude.json", "/r/.CLAUD~1/x", "/r/.claude./x", "C:\\r\\.git\\config", "/h/.config/git/config", "/r/.pnp.cjs"];
+  const wn = ["/r/src/a.ts", "/r/.github/workflows/ci.yml", "/r/docs/x.md", "/r/../r/a.ts", "/r/a.test.ts"];
+  expect(yes.filter(c => !t(c))).toEqual([]); expect(no.filter(t)).toEqual([]);
+  expect(wy.filter(p => !w(p))).toEqual([]); expect(wn.filter(w)).toEqual([]);
   });
 
   it("forwards sub-agents' whole chat, their controls, and which sub-agent asks for approval", async () => {
