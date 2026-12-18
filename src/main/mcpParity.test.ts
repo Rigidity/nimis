@@ -2,7 +2,7 @@ import { linkedFixture } from "../test/linkedFixture";
 import { MAX_PREFERENCES } from "@shared/assistantPreferences";
 import { legacyPair } from "../test/legacyPair";
 import { PROVIDERS } from "@shared/providers";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { NO_PROJECT, type Thread } from "@shared/types";
@@ -12,6 +12,7 @@ import { z } from "zod";
 import { sessionPrompt, type RunnerHooks } from "./runner";
 import { commit, makeClone, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
+import { slugify } from "./git";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
@@ -2161,6 +2162,41 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.pendingApprovals()).toEqual([]);
   });
 }
+
+it.each(["file", "directory", "redirect"])("rejects worktree root replacement by %s during review", async replacement => {
+  const t = await fixture();
+  const { backend, project } = t;
+  const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Review", text: "Review files",
+    workspace: null, permissionMode: null, effort: null, model: null });
+  const edit = { name: "Later", prompt: "Review", when: { kind: "cron", cron: "@daily" } };
+  const root = join(project.path, "draft-worktrees");
+  mkdirSync(root);
+  const folder = join(root, slugify(project.name));
+  if (replacement !== "redirect") mkdirSync(folder);
+  await backend.updateSettings({ worktreesDir: root });
+  const pending = t.session(t.ordinary).call("propose_assistant_settings", { primaryId: t.assistant, change: {
+    ...edit, action: "followUp", delivery: "worker", projectId: project.id, workspace: "worktree", condition: "ready",
+    roleId: role.id, threadId: null,
+  } });
+  const [card] = backend.pendingApprovals();
+  const preview = backend.reviewAssistantSettings(card.id);
+  if (preview.action !== "followUp" || !preview.worktreeRoot) throw new Error("Missing worktree root");
+  expect(preview.worktreeRoot).toContain("draft-worktrees");
+  if (replacement === "redirect") {
+    renameSync(root, root + "-original");
+    mkdirSync(root + "-other");
+    symlinkSync(root + "-other", root);
+  } else {
+    renameSync(folder, folder + "-old");
+    if (replacement === "file") writeFileSync(folder, "fixture");
+    else mkdirSync(folder);
+  }
+  expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
+  expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+  backend.cancelAssistantSettings(card.id);
+  expect((await pending).isError).toBe(true);
+  expect(backend.listSchedules()).toEqual([]);
+});
 
 it.each(["worker", "thread", "setting-up"])("rejects a scheduled %s when its checkout disappears or is replaced during review", async scenario => {
   const t = await fixture();

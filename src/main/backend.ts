@@ -2527,12 +2527,20 @@ export class Backend {
       const allocating = target?.workspace === "worktree" && target.status === "creating" && !target.worktreePath;
       if (target?.workspace === "worktree" && !allocating && !target.worktreePath) throw new Error(unavailable);
       const worktreeRoot = role && destination === "worktree" ? join(settings.worktreesDir, slugify(project.name)) : undefined;
+      // The scheduler creates missing parents. Pin the nearest existing folder
+      // so replacing it or redirecting a symlink cannot retarget the review.
+      let existing = worktreeRoot;
+      while (existing && !lstatSync(existing, { throwIfNoEntry: false })) {
+        const parent = dirname(existing);
+        if (parent === existing) throw new Error(unavailable);
+        existing = parent;
+      }
       const setupScript = worktreeRoot ? project.setupScript : undefined;
       const preview: FollowUpPreview = {
         action: "followUp", home, primaryId, name: owner.title, project: project.name, path: project.path,
         bypassAsks: settings.bypassAsks,
         beads: delivery === "assistant" ? undefined : project.beads ?? "off",
-        worktreeRoot, setup: !!setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        worktreeRoot: worktreeRoot && protectedPath(worktreeRoot), setup: !!setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         input: { ...input, workspace: destination },
         watched: target && {
           title: target.title, model: target.model, provider: target.provider, effort: target.effort, permissionMode: target.permissionMode,
@@ -2542,6 +2550,7 @@ export class Backend {
       };
       // The same path can point to a different checkout while the review is open.
       return {
+        worktreeRoot, parent: existing && [existing, directory(existing)],
         preview, accessRevision, setupScript, ownerFolder: directory(owner.cwd),
         projectFolder: projectId !== NO_PROJECT && (role || briefing || allocating) ? directory(project.path) : undefined,
         watchedFolder: target && !allocating ? directory(target.cwd) : undefined,
