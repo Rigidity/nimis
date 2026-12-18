@@ -9,7 +9,7 @@ export class ClaudeTitler implements Titler {
     return this.complete(titleSystemPrompt(context.maxWords), renderTitlePrompt(context), signal, utility);
   }
 
-  async complete(system: string, prompt: string, signal: AbortSignal, utility: Pick<import("../titler").CompletionModel, "model" | "onUsage">): Promise<TitleReply> {
+  async complete(system: string, prompt: string, signal: AbortSignal, utility: Pick<import("../titler").CompletionModel, "model" | "onUsage" | "privateConversation">): Promise<TitleReply> {
     const abortController = new AbortController();
     const abort = () => abortController.abort();
     signal.addEventListener("abort", abort, { once: true });
@@ -33,7 +33,10 @@ export class ClaudeTitler implements Titler {
           mcpServers: {},
           strictMcpConfig: true,
           settingSources: ["user"],
-          settings: { disableAllHooks: true },
+          // Private JSON contains literal messages, history and manual memory.
+          // Keep user login settings but override auto-memory in the flag layer.
+          ...(utility.privateConversation && { verbatimPrompts: true }),
+          settings: { disableAllHooks: true, ...(utility.privateConversation && { autoMemoryEnabled: false }) },
           persistSession: false,
           maxTurns: 1,
           cwd: tmpdir(),

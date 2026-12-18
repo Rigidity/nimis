@@ -97,7 +97,7 @@ export class PrivateThreads {
     try {
       const answer = await this.titler.complete(assistant
         ? PRIVATE_ASSISTANT_PROMPT
-        : PRIVATE_PROMPT, prompt, abort.signal, { provider: "claude", model, onUsage: this.onUsage });
+        : PRIVATE_PROMPT, prompt, abort.signal, { provider: "claude", model, privateConversation: true, onUsage: this.onUsage });
       if (abort.signal.aborted || !answer.text.trim()) throw unavailable;
       const threadId = existing?.id ?? randomUUID();
       this.store.savePrivateExchange(threadId, !existing, model, text, answer.text, guard);
