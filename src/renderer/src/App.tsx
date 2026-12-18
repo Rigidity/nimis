@@ -263,6 +263,8 @@ function TitleInput({ thread, onDone, className, save }: { save?: (value: string
         }
       }}
       onKeyDown={(e) => {
+        // Return and Escape also pick or drop an input method's candidate (Japanese, Chinese, Korean).
+        if (e.nativeEvent.isComposing) return;
         if (e.key === "Enter") e.currentTarget.blur();
         if (e.key === "Escape") {
           cancelled.current = true;
