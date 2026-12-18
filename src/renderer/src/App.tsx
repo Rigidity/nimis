@@ -3441,7 +3441,7 @@ function SettingsView({
                   <p>
                     Off, those calls run without a prompt in every thread, sub-agents included. Your own <code>permissions.ask</code> rules and hooks still ask, as do
                     schedule changes, allowing another thread’s approval or answering its question for you, and changes that ask for your approval.
-                    Tools a thread uses because it says you asked, such as changing settings, don’t ask. Plan mode is unaffected.
+                    Other tools a thread uses because it says you asked, such as changing settings, don’t. Plan mode is unaffected.
                   </p>
                 }
                 compact
@@ -3614,7 +3614,7 @@ function SettingsView({
               id="post-re-reviews"
               title="Let re-reviews post on the PR"
               description="Automatic re-reviews post their findings as PR comments or a review, as well as reporting in the thread."
-              details="They post with your gh login and are told to only comment or request changes, never approve, merge or push. Threads in plan mode only report. Off, they only report in the thread."
+              details="They post with your gh login and are told (an instruction, not an enforced limit) to only comment or request changes, never approve, merge or push. Threads in plan mode only report. Off, they only report in the thread."
               compact
             >
               <Checkbox id="post-re-reviews" checked={draft.postReReviews} onCheckedChange={(v) => set("postReReviews", v === true)} />

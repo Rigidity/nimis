@@ -5391,10 +5391,13 @@ export class Backend {
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan") ||
           // The user chose not to be asked before Nimis's own tools in these modes, sub-agents' calls included.
           // Their own rules still ask, and so do schedule changes, which commit future usage, and allowing
-          // another thread's approval or answering its question for the user, which their rules may reserve.
+          // another thread's approval or answering its question for the user, which their rules may reserve,
+          // and a sub-agent completing a worker.
           (toolName.startsWith(`mcp__${NIMIS_SERVER}__`) && !safetyCheck && !userOnly && !signal.aborted && !isScheduleMutation(toolName)
             && !(toolName === `mcp__${NIMIS_SERVER}__answer_approval` && input.allow !== false)
             && !(toolName === `mcp__${NIMIS_SERVER}__answer_question` && input.userRequested === true)
+            // A sub-agent completing a worker is never let through above, so it still asks here.
+            && !(toolName === COMPLETE_WORKER_TOOL && agentId)
             && !this.getSettings().askNimisTools && ["default", "acceptEdits"].includes(this.store.getThread(threadId)?.permissionMode ?? "plan"))
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
