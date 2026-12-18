@@ -136,7 +136,7 @@ function MediaBody({ kind, name, blob }: { kind: PreviewKind; name: string; blob
   return (
     <>
       {/* Chromium's own viewer, with its zoom. Phones' browsers may show only a page or two, so they can open it in a tab too. */}
-      <iframe src={url} title={name} className="h-[75dvh] w-full rounded-md border bg-muted" />
+      <iframe src={url} title={name} className="h-[65dvh] w-full rounded-md border bg-muted" />
       {viaHttp() && (
         <Button asChild size="xs" variant="outline" className="justify-self-start">
           <a href={url} target="_blank" rel="noreferrer">
