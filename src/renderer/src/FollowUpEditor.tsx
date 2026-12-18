@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { FollowUpPreview } from "@shared/assistantPreferences";
 import { providerLabel } from "@shared/providers";
 import { nextRunOrError } from "@shared/schedule";
@@ -11,7 +10,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { useNow } from "./time";
 import { fromLocalInput, toLocalInput } from "./scheduleDraft";
 
-export function FollowUpEditor({ preview, busy, save, cancel }: {
+export type FollowUpDraft = Pick<FollowUpPreview["input"], "name" | "prompt" | "when">;
+
+export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }: {
+  draft?: FollowUpDraft;
+  setDraft: (draft: FollowUpDraft) => void;
   preview: FollowUpPreview;
   busy: boolean;
   save: (text: string) => void;
@@ -19,9 +22,7 @@ export function FollowUpEditor({ preview, busy, save, cancel }: {
 }) {
   const { input, role, watched } = preview;
   const { route } = input;
-  const [name, setName] = useState(input.name);
-  const [prompt, setPrompt] = useState(input.prompt);
-  const [when, setWhen] = useState(input.when);
+  const { name, prompt, when } = draft ?? input;
   const next = nextRunOrError(when, useNow(true, 10_000));
   const repeating = when.kind === "cron";
   return <>
@@ -52,16 +53,16 @@ export function FollowUpEditor({ preview, busy, save, cancel }: {
         Changes to the owner’s browser, provider or permissions can pause it.</p>
     </div>
     <label className="text-sm">Schedule name
-      <Input value={name} maxLength={200} disabled={busy} placeholder="First line of prompt" onChange={e => setName(e.target.value)} />
+      <Input value={name} maxLength={200} disabled={busy} placeholder="First line of prompt" onChange={e => setDraft({ name: e.target.value, prompt, when })} />
     </label>
     <label className="text-sm">Prompt
-      <Textarea className="min-h-24" maxLength={32000} value={prompt} disabled={busy} onChange={e => setPrompt(e.target.value)} />
+      <Textarea className="min-h-24" maxLength={32000} value={prompt} disabled={busy} onChange={e => setDraft({ name, prompt: e.target.value, when })} />
     </label>
     {when.kind === "cron" ? <label className="text-sm">Repeat · five-field cron or macro
-      <Input value={when.cron} maxLength={256} disabled={busy} onChange={e => setWhen({ kind: "cron", cron: e.target.value })} />
+      <Input value={when.cron} maxLength={256} disabled={busy} onChange={e => setDraft({ name, prompt, when: { kind: "cron", cron: e.target.value } })} />
     </label> : when.kind === "once" ? <label className="text-sm">Once · date and time
       <Input type="datetime-local" value={when.at ? toLocalInput(when.at) : ""} disabled={busy}
-        onChange={e => setWhen({ kind: "once", at: fromLocalInput(e.target.value) ?? 0 })} />
+        onChange={e => setDraft({ name, prompt, when: { kind: "once", at: fromLocalInput(e.target.value) ?? 0 } })} />
     </label> : <p>Check every minute and send once when ready.</p>}
     <p className="text-sm" aria-live="polite">{"error" in next ? next.error :
       "Next check · " + new Date(next.at).toLocaleString() + " · " + preview.timeZone}</p>

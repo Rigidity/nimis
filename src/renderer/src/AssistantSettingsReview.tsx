@@ -1,4 +1,4 @@
-import { FollowUpEditor } from "./FollowUpEditor";
+import { FollowUpEditor, type FollowUpDraft } from "./FollowUpEditor";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { OptionSelect } from "./OptionSelect";
 import { providerLabel, providerOfModel, type ProviderId } from "@shared/providers";
@@ -16,6 +16,7 @@ import { errorText, showError } from "./errors";
 export function AssistantSettingsReview({ id }: { id: string }) {
   const [local, setLocal] = useState(!viaHttp());
   const [preview, setPreview] = useState<AssistantSettingsPreview>();
+  const [followUp, setFollowUp] = useState<FollowUpDraft>();
   const [draft, setDraft] = useState<string>();
   const [name, setName] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -50,7 +51,7 @@ export function AssistantSettingsReview({ id }: { id: string }) {
       {preview && <Dialog open onOpenChange={open => { if (!open && !busy) setPreview(undefined); }}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
           {preview.action === "followUp"
-            ? <FollowUpEditor {...{ preview, busy, save, cancel }} />
+            ? <FollowUpEditor draft={followUp} setDraft={setFollowUp} {...{ preview, busy, save, cancel }} />
             : preview.action === "create"
             ? <CreationEditor name={name ?? preview.name} draft={draft ?? preview.draft} {...{ preview, setName, setDraft, busy, save, cancel }} />
             : preview.action === "profile"

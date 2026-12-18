@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { Dialog } from "@/components/ui/dialog";
 import type { FollowUpPreview } from "@shared/assistantPreferences";
-import { FollowUpEditor } from "./FollowUpEditor";
+import { FollowUpEditor, type FollowUpDraft } from "./FollowUpEditor";
 
 const preview: FollowUpPreview = {
   action: "followUp", home: "exact-home", primaryId: "primary-id", name: "Research",
@@ -15,9 +15,9 @@ const preview: FollowUpPreview = {
   },
 };
 
-function markup(p: FollowUpPreview) {
+function markup(p: FollowUpPreview, draft?: FollowUpDraft) {
   return renderToStaticMarkup(createElement(Dialog, {}, createElement(FollowUpEditor, {
-    preview: p, busy: false, save: () => { throw new Error("Unexpected save"); }, cancel: () => {},
+    preview: p, draft, setDraft: () => {}, busy: false, save: () => { throw new Error("Unexpected save"); }, cancel: () => {},
   })));
 }
 
@@ -37,4 +37,10 @@ it("reviews recipient, scope, timing and unattended activity before creating a s
   for (const text of ["Reviewer", "role-id", "Check &lt;changes&gt;", "latest role instructions", "setup script", "New worktree",
     "Once", "Create follow-up"]) expect(worker).toContain(text);
   expect(worker).not.toContain("Create recurring follow-up");
+});
+
+it("shows the retained local edit on reopening a follow-up", () => {
+  const html = markup(preview, { name: "Evening", prompt: "Edited", when: { kind: "cron", cron: "@hourly" } });
+  for (const text of ["Edited", "Evening", "@hourly"]) expect(html).toContain(text);
+  for (const text of ["Report", "Morning", "@daily"]) expect(html).not.toContain(text);
 });

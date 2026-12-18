@@ -2505,13 +2505,12 @@ export class Backend {
         throw new Error(unavailable);
       }
       const browser = this.getAssistantBrowserProfile(home, primaryId);
-      const role = roleId ? this.workerRoles(primaryId, projectId).find(r => r.id === roleId) : undefined;
       const input = {
         name, prompt, when, projectId, threadId, briefing, workspace: projectId === NO_PROJECT ? "local" as const : workspace,
         permissionMode: owner.permissionMode, effort: owner.effort, model: owner.model ?? PROVIDERS[owner.provider].defaultModel,
         route: { assistantId: home, primaryId, provider: owner.provider, delivery, condition, roleId, targetMode: target?.permissionMode ?? null },
       };
-      this.scheduler.validateFollowUp(input);
+      const role = this.scheduler.validateFollowUp(input);
       const preview: FollowUpPreview = {
         action: "followUp", home, primaryId, name: owner.title, project: project.name, path: project.path,
         setup: !!project.setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, input,
@@ -2521,7 +2520,11 @@ export class Backend {
       return { preview, revision: browser.revision, setupScript: project.setupScript };
     };
     let initial: ReturnType<typeof resolve>;
-    try { initial = resolve(); } catch { throw new Error(unavailable); }
+    try {
+      initial = resolve();
+      // An expired one-time draft can still be edited. createSchedule checks the final time.
+      this.scheduler.preview(when);
+    } catch { throw new Error(unavailable); }
     const current = this.store.captureProposalScope([self, initial.preview.home, primaryId, ...(threadId ? [threadId] : [])], "profile");
     const review = () => {
       try {

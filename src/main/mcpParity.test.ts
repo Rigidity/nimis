@@ -2142,6 +2142,9 @@ for (const path of ["server", "direct"] as const) {
     const fresh = propose({ delivery: "worker", roleId: worker.id, when: { kind: "once", at: now + 60000 } });
     const [once] = backend.pendingApprovals();
     expect(backend.reviewAssistantSettings(once.id)).toMatchObject({ role: { id: worker.id, text: worker.text } });
+    now += 70000;
+    expect(() => save(once.id, { when: { kind: "once", at: now - 10000 } })).toThrow();
+    expect(backend.listSchedules()).toHaveLength(1);
     await save(once.id, { when: { kind: "once", at: now + 120000 } });
     expect((await fresh).isError).toBeFalsy();
     expect(backend.listSchedules()).toContainEqual(expect.objectContaining({ nextRunAt: now + 120000,
