@@ -195,7 +195,8 @@ it("distinguishes automatic saving from history, visibility, recall and filesyst
   const preview = { action: "automaticSaving", home: "target-home", primaryId: "exact-thread", name: "Work", before: "off", draft: "off" } as const;
   const save = vi.fn();
   const cancel = vi.fn();
-  const editor = (draft: string) => SettingsEditor({ preview, draft, save, cancel, setDraft: () => {}, busy: false });
+  let edited: string = preview.draft;
+  const editor = (draft: string) => SettingsEditor({ preview, draft, save, cancel, setDraft: value => { edited = value; }, busy: false });
   for (const value of ["on", "off"]) {
     const html = renderToStaticMarkup(createElement(Dialog, {}, editor(value)));
     for (const text of ["target-home", "exact-thread", "Work", "recall", "Private or Incognito", "filesystem access",
@@ -205,6 +206,9 @@ it("distinguishes automatic saving from history, visibility, recall and filesyst
   clickControl(editor("off"), "Cancel proposal");
   expect(cancel).toHaveBeenCalledOnce();
   expect(save).not.toHaveBeenCalled();
-  clickControl(editor("on"), "Enable automatic saving");
+  Children.forEach(editor(edited).props.children, child => {
+    if (isValidElement<{ label?: string; onChange: (value: string) => void }>(child) && child.props.label === "Automatic memory saving") child.props.onChange("on");
+  });
+  clickControl(editor(edited), "Enable automatic saving");
   expect(save).toHaveBeenCalledExactlyOnceWith("on");
 });

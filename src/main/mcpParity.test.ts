@@ -769,6 +769,11 @@ for (const path of ["server", "direct"] as const) {
       expect(result.isError).toBe(true);
     }
     expect(backend.pendingApprovals()).toEqual([]);
+    const unreadable = vi.spyOn(backend, "getAssistantMemory").mockImplementationOnce(() => { throw new Error(note.text); });
+    const failure = await request(false);
+    unreadable.mockRestore();
+    expect(failure.isError).toBe(true);
+    expect(JSON.stringify(failure)).not.toContain(note.text);
     const cancelled = request(false);
     const [card] = backend.pendingApprovals();
     expect(card.input).toEqual({});
@@ -782,13 +787,13 @@ for (const path of ["server", "direct"] as const) {
     expect((await cancelled).isError).toBe(true);
     expect(read()).toEqual(original);
     for (const value of ["off", "on"]) {
-      const pending = request(read().automaticSaving);
+      const pending = request(false);
       const [{ id }] = backend.pendingApprovals();
       const preview = backend.reviewAssistantSettings(id);
       expect(preview).toEqual({ action: "automaticSaving", home, primaryId: primary, name: "Second",
-        before: value === "on" ? "off" : "on", draft: value === "on" ? "off" : "on" });
+        before: value === "on" ? "off" : "on", draft: "off" });
       expect(() => backend.approveAssistantSettings(id, "invalid")).toThrow(/On or Off/);
-      expect(() => backend.approveAssistantSettings(id, preview.draft)).toThrow(/different/);
+      expect(() => backend.approveAssistantSettings(id, value === "on" ? "off" : "on")).toThrow(/different/);
       await backend.approveAssistantSettings(id, value);
       const result = await pending;
       expect(result.isError).toBeFalsy();
