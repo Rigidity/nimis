@@ -61,13 +61,13 @@ function UpdateRow({ update }: { update: UpdateRowData }) {
   );
 }
 
-export function ThreadNews({ seq, at, updates, text }: {
-  seq: string; at?: number; updates: (ThreadUpdate | WatchDisplay)[]; text: string;
+export function ThreadNews({ seq, at, sentAt, updates, text }: {
+  seq: string; at?: number; sentAt?: number; updates: (ThreadUpdate | WatchDisplay)[]; text: string;
 }) {
   const workers = updates.filter((update): update is ThreadUpdate => !("github" in update));
   if (workers.length !== updates.length) {
     return (
-      <NoticeCard seq={seq} at={at} text={text} heading={`${updates.length} ${updates.length === 1 ? "update" : "updates"}`}
+      <NoticeCard seq={seq} at={at} sentAt={sentAt} text={text} heading={`${updates.length} ${updates.length === 1 ? "update" : "updates"}`}
         warning={updates.some(update => update.warning || ("request" in update && !!update.request))}>
         <ul>{updates.map((update, i) => "github" in update
           ? <li key={i} className="py-0.5"><TextWithLinks text={update.github} /></li>
@@ -78,7 +78,7 @@ export function ThreadNews({ seq, at, updates, text }: {
   const { urgent, visible, rest } = groupThreadUpdates(workers);
   const subject = workers.every(u => u.goal) ? "goal " : workers.some(u => u.goal) ? "" : "thread ";
   return (
-    <NoticeCard seq={seq} at={at} text={text} warning={!!urgent.length}
+    <NoticeCard seq={seq} at={at} sentAt={sentAt} text={text} warning={!!urgent.length}
       heading={`${updates.length} ${subject}${updates.length === 1 ? "update" : "updates"}`}
       more={rest.length} overflow={rest.length > 0 && <ul>{rest.map((update, i) => <UpdateRow key={i} update={update} />)}</ul>}>
       <ul>{visible.map((update, i) => <UpdateRow key={i} update={update} />)}</ul>
@@ -91,10 +91,12 @@ export function ThreadNews({ seq, at, updates, text }: {
  * from Nimis, messages from schedules and other threads, handoffs and turns the session took itself.
  * `text` is the message as the agent got it, under Details; cards with none have no Details.
  */
-export function NoticeCard({ seq, at, text, heading, warning, more, overflow, children }: {
+export function NoticeCard({ seq, at, sentAt, text, heading, warning, more, overflow, children }: {
   seq: string;
   /** When it happened, shown in its header. */
   at?: number;
+  /** When it was sent, for one that waited in the queue. */
+  sentAt?: number;
   text?: string;
   heading: string;
   warning?: boolean;
@@ -111,13 +113,13 @@ export function NoticeCard({ seq, at, text, heading, warning, more, overflow, ch
           <CollapsibleTrigger className="group flex min-h-9 w-full items-center gap-2 rounded-sm font-medium text-foreground/75 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
             {title}
             <span className="ml-auto flex items-center gap-2">
-              <Timestamp at={at} />
+              <Timestamp at={at} sentAt={sentAt} />
               <span className="group-data-[state=open]:hidden">{more ? `+${more} more` : "Details"}</span>
               <span className="group-data-[state=closed]:hidden">Hide details</span>
             </span>
             <ChevronRight className="size-4 group-data-[state=open]:rotate-90" />
           </CollapsibleTrigger>
-        ) : <div className="flex min-h-9 items-center gap-2 font-medium text-foreground/75">{title}<Timestamp at={at} className="ml-auto" /></div>}
+        ) : <div className="flex min-h-9 items-center gap-2 font-medium text-foreground/75">{title}<Timestamp at={at} sentAt={sentAt} className="ml-auto" /></div>}
         {children}
         {details && (
           <CollapsibleContent>

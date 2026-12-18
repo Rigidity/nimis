@@ -41,6 +41,7 @@ import { MAX_CHECKLIST, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
 import { type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
+import { eventSentAt } from "./agentTime";
 import { isWatchEvent, type WatchEvent } from "./watches";
 
 const USAGE_PROJECT_NAME = `CASE WHEN p.id != '${NO_PROJECT}' AND lower(trim(p.name)) = 'no project'
@@ -2513,7 +2514,7 @@ export class Store {
   /** After the queue pause is durable, close the interrupted batch and put its
    * unresolved inputs first together. Preserve restrictions on direct input
    * without granting fresh consent or promoting automated reports to edits. */
-  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; firstSentAt?: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
+  holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; firstSentAt: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
     this.db.exec("BEGIN");
     try {
       const first = Number(this.db.prepare("SELECT COALESCE(MIN(position), 1) AS pos FROM queued_messages WHERE thread_id = ?").get(threadId)!.pos);
@@ -2527,8 +2528,7 @@ export class Store {
         const id = randomUUID();
         insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.direct ? 1 : 0);
         // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
-        const origin = { ...(!m.direct && m.origin), ...(m.firstSentAt !== undefined && { sentAt: m.firstSentAt }) };
-        if (Object.keys(origin).length) this.setQueuedOrigin(id, origin);
+        this.setQueuedOrigin(id, { ...(!m.direct && m.origin), sentAt: m.firstSentAt });
       });
       const restoredSeqs = messages.filter(m => !m.report).map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs });
@@ -2702,12 +2702,12 @@ export class Store {
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; at: number; queuedAt?: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
     const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, at: row.at as number, ...(event.queuedAt !== undefined && { queuedAt: event.queuedAt }), text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
+    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

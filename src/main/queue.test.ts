@@ -55,10 +55,20 @@ describe("message queue", () => {
     vi.useRealTimers();
     const [[input]] = send.mock.calls;
     // Sent when it was queued; delivered about five minutes later (the clock runs on from there).
-    expect(input.sent).toMatch(new RegExp(`^From Nimis: Sent ${agentTime(queuedAt)}, delivered .+\\.$`));
+    expect(input.sent?.startsWith(`From Nimis: Sent ${agentTime(queuedAt)}, delivered `)).toBe(true);
     const stored = t.backend.getEvents(t.id).findLast((e) => e.event.kind === "user");
     expect(stored?.event).toMatchObject({ text: "while you work", queuedAt });
   }, 30_000);
+
+  it("leaves the send time off slash commands so they still run", async () => {
+    const t = await busyThread();
+    const send = vi.spyOn(t.runners[0], "send");
+    t.backend.sendUserMessage(t.id, "/review");
+    await waitFor(() => send.mock.calls.length > 0, "the queued command");
+    const [[input]] = send.mock.calls;
+    expect(input.sent).toBeUndefined();
+    expect(claudeContent(input)).toBe("/review");
+  });
 
   it.each([undefined, "worker"])("continues edited work without changing its origin (sender %s)", async sender => {
     const t = await busyThread();

@@ -78,6 +78,11 @@ it("forgets where a queued message came from once a thread rewrites it", async (
   const { revision } = await t.call("get_queue", {});
   await t.call("edit_queued", { revision, messageId: queued.messageId, text: "check something else" });
   expect(t.store.listQueue(t.threadId)[0]).not.toHaveProperty("origin");
+  // A requeued message keeps when it was first sent through the rewrite, but not where it came from.
+  t.store.setQueuedOrigin(queued.messageId, { scheduled: { id: "s", name: "Nightly" }, sentAt: 5 });
+  const next = await t.call("get_queue", {});
+  await t.call("edit_queued", { revision: next.revision, messageId: queued.messageId, text: "check once more" });
+  expect(t.store.listQueue(t.threadId)[0].origin).toEqual({ sentAt: 5 });
   t.backend.shutdown();
 });
 

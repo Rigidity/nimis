@@ -5458,9 +5458,8 @@ export class Backend {
       if (origin) input.origin = NIMIS_NOTE + " " + origin;
       // @endprompt
       // When it was sent, so the agent can tell when something was asked. A resent message keeps its
-      // first time; a recovery nudge has no message of its own and is sent now.
-      const sentAt = stored ? stored.queuedAt ?? stored.at : Date.now();
-      input.sent = `${NIMIS_NOTE} ${sentNote(sentAt, Date.now())}`;
+      // first time. Slash commands stay plain text, and a recovery nudge has no message of its own.
+      if (stored && !text.startsWith("/")) input.sent = `${NIMIS_NOTE} ${sentNote(stored.sentAt, Date.now())}`;
       input.preferences = (withdrawal + personal) || undefined;
     }
     runner.send(input, uuid, steer ? "next" : undefined);

@@ -42,7 +42,6 @@ export interface BriefingInput {
   time?: (ms: number) => string;
 }
 
-
 function linkLine(link: ThreadLink): string {
   const parts = [link.ref];
   if (link.title) parts.push(`"${clip(link.title, 80)}"`);

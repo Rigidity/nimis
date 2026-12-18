@@ -1398,23 +1398,26 @@ describe("resuming after a restart", () => {
 
   it("keeps where requeued Codex inputs came from, but not for the user's own", async () => {
     const scheduled = { id: "s", name: "Nightly" };
+    // Sent long before the restart, so their send times can't be mistaken for when they were requeued.
+    const sentAt = Date.now() - 3_600_000;
+    vi.useFakeTimers({ toFake: ["Date"], now: sentAt });
     const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
       { kind: "user", text: "check again", uuid: "a", scheduled },
       { kind: "user", text: "From Nimis: Private change request for acme/app#3 at abcdef1234. Confidential feedback (quoted): \"x\"", uuid: "b", fromNimis: true },
       { kind: "user", text: "mine", uuid: "c", fromUser: true },
     ] }]);
+    vi.useRealTimers();
     const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null, codex: { unidentifiedThrough: Infinity } }) } });
     await t.backend.resumeInterrupted();
     // Each keeps when it was first sent; only the automated ones keep where they came from.
-    const sentAt = expect.any(Number);
     expect(t.store.listQueue("t").map(m => m.origin)).toEqual([{ scheduled, sentAt }, { fromNimis: true, sentAt }, { sentAt }]);
     t.backend.resumeQueue("t");
     await waitFor(() => t.results("t").length === 3, "the requeued inputs");
     const started = t.backend.getEvents("t").flatMap(({ event }) => event.kind === "user" && !event.requeued ? [event] : []);
     expect(started.map(event => describeInput(event)?.heading ?? null)).toEqual(["Schedule · Nightly", "Private change request", null]);
     // Each is delivered as sent when it was first sent, not when the restart put it back.
-    const first = t.backend.getEvents("t").flatMap(({ at, event }) => event.kind === "user" && event.requeued ? [at] : []);
-    expect(started.map(event => event.queuedAt)).toEqual(first);
+    expect(t.backend.getEvents("t").flatMap(({ at, event }) => event.kind === "user" && event.requeued ? [at] : [])).toEqual([sentAt, sentAt, sentAt]);
+    expect(started.map(event => event.queuedAt)).toEqual([sentAt, sentAt, sentAt]);
     t.backend.shutdown();
   });
 
