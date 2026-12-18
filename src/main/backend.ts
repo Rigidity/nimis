@@ -143,7 +143,9 @@ import {
   holdsPrWork,
   scopedConflictPause,
   type ToolCall,
+  createdPr,
 } from "./links";
+import { branchState, changeSummary, commitAll, COMMIT_PR_PROMPT, commitPrInput, CommitPrError, parseCommitPrReply, prTemplate, pushBranch } from "./commitPr";
 import { compactReports, frameWatchNote, isNimisNote, NIMIS_NOTE, watchNoteLines } from "@shared/watchNote";
 import { parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
 import { parsePrReport } from "@shared/notices";
@@ -175,7 +177,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, BASE64, MAX_IMAGE_BASE64, sniffImageType, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, ChangeSection, ChangeTotals, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
+import type { AttentionReason, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader } from "./runner";
@@ -254,6 +256,7 @@ import {
   type TitleReply,
   titleDue,
   type Titler,
+  threadSections,
 } from "./titler";
 
 /** How long a delete waits for a stopped session to exit before removing its worktree anyway. */
@@ -557,6 +560,11 @@ function checkSnoozeMinutes(value: unknown): number[] {
   return minutes;
 }
 
+/** How long Commit & PR waits for the utility model's text. */
+const COMMIT_PR_WAIT_MS = 90_000;
+/** The longest Settings.commitInstructions may be, so they stay a small part of the utility model's input. */
+const MAX_COMMIT_INSTRUCTIONS = 4000;
+
 export const DEFAULT_SETTINGS: Settings = {
   assistantRotationPercent: 75,
   modelHeadlines: false,
@@ -600,6 +608,7 @@ export const DEFAULT_SETTINGS: Settings = {
   editorCommand: "",
   terminal: TERMINALS[0]!.id,
   terminalCommand: "",
+  commitInstructions: "",
   usageStopPercent: null,
   buildSlots: null,
   voiceModel: "turbo",
@@ -2261,6 +2270,9 @@ export class Backend {
       throw new Error(`Automatic handoff must be a whole percentage from 1 to ${MAX_HANDOFF_PERCENT}, or off.`);
     }
     if (patch.resolveConflicts !== undefined && typeof patch.resolveConflicts !== "boolean") throw new Error("Choose on or off.");
+    if (patch.commitInstructions !== undefined && !(typeof patch.commitInstructions === "string" && patch.commitInstructions.length <= MAX_COMMIT_INSTRUCTIONS)) {
+      throw new Error(`Keep the commit and PR writing instructions to ${MAX_COMMIT_INSTRUCTIONS} characters.`);
+    }
     if (patch.modelHeadlines !== undefined && typeof patch.modelHeadlines !== "boolean") throw new Error("Model headlines are either on or off.");
     if (patch.resizeImages !== undefined && typeof patch.resizeImages !== "boolean") throw new Error("Resizing images is either on or off.");
     const hours = patch.cleanUpSettledAfterHours;
@@ -7852,6 +7864,101 @@ export class Backend {
 
   changeTotals(): Record<string, ChangeTotals> {
     return this.changes.all();
+  }
+
+  /** The checkout Commit & PR works in, refusing threads that have none of their own to push from. */
+  private commitPrCwd(threadId: string): { thread: Thread; cwd: string } {
+    const thread = this.mustThread(threadId);
+    if (thread.assistant || thread.projectId === NO_PROJECT) throw new Error("Commit & PR needs a thread in a project's repository.");
+    if (!thread.cwd || !existsSync(thread.cwd)) throw new Error("The thread's folder isn't there.");
+    return { thread, cwd: thread.cwd };
+  }
+
+  /** See NimisApi.draftCommitPr. */
+  async draftCommitPr(threadId: string): Promise<CommitPrDraft> {
+    const { thread, cwd } = this.commitPrCwd(threadId);
+    const state = await branchState(cwd);
+    const abort = new AbortController();
+    const pr = (await this.github.branchPr?.(cwd, state.branch, abort.signal).catch(() => null)) ?? null;
+    if (!state.uncommitted && !(pr ? state.unpushed : state.ahead)) {
+      throw new CommitPrError(pr ? `Nothing to commit or push: ${state.branch} is up to date with its PR.` : `Nothing to commit or open a PR with: ${state.branch} has no changes since ${state.base}.`);
+    }
+    const fallback = { commitMessage: thread.title, title: thread.title, body: "" };
+    const utility = this.utilityModel();
+    let text = fallback;
+    let note: string | null = null;
+    if (!this.titler.complete) note = "The utility model isn't available, so these start from the thread's title.";
+    else if (this.stopped(utility.provider)) note = "The utility model's provider is stopped at its usage limit, so these start from the thread's title.";
+    else {
+      const project = this.store.getProject(thread.projectId);
+      const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), false, this.getSettings().titleMaxWords);
+      const input = commitPrInput(threadSections(context).join("\n\n"), await changeSummary(cwd, state), await prTemplate(cwd), this.getSettings().commitInstructions);
+      let cost: number | null = null;
+      // The user is waiting on this: past the limit, they start from the title instead.
+      const timer = setTimeout(() => abort.abort(new Error("it took too long")), COMMIT_PR_WAIT_MS);
+      try {
+        const reply = await this.titler.complete(COMMIT_PR_PROMPT, input, abort.signal, utility);
+        cost = reply.costUsd;
+        const written = parseCommitPrReply(reply.text);
+        text = { commitMessage: written.commitMessage || fallback.commitMessage, title: written.title || fallback.title, body: written.body };
+        if (!written.commitMessage || !written.title) note = "The utility model left part of this out, so that part starts from the thread's title.";
+      } catch (err) {
+        note = `The utility model couldn't write these (${errorMessage(abort.signal.reason ?? err)}), so they start from the thread's title.`;
+      } finally {
+        clearTimeout(timer);
+        this.countTitleCost(threadId, utility.provider, cost);
+      }
+    }
+    return { branch: state.branch, base: state.base, uncommitted: state.uncommitted, unpushed: state.unpushed, pr, ...text, note };
+  }
+
+  /** Threads with a Commit & PR running, so a second click can't commit or push the same work twice. */
+  private committing = new Set<string>();
+
+  /** See NimisApi.commitAndPr. */
+  async commitAndPr(threadId: string, request: CommitPrRequest): Promise<CommitPrResult> {
+    const { cwd } = this.commitPrCwd(threadId);
+    if (this.committing.has(threadId)) throw new Error("Commit & PR is already running for this thread.");
+    this.committing.add(threadId);
+    try {
+      const abort = new AbortController();
+      const state = await branchState(cwd);
+      const existing = (await this.github.branchPr?.(cwd, state.branch, abort.signal).catch(() => null)) ?? null;
+      let commit: string | null = null;
+      if (state.uncommitted) {
+        const message = request.commitMessage.trim();
+        if (!message) throw new Error("Write a commit message.");
+        commit = await commitAll(cwd, message + "\n");
+        this.changes.schedule(threadId);
+      } else if (!(existing ? state.unpushed : state.ahead)) {
+        throw new CommitPrError(`Nothing to commit or push on ${state.branch}.`);
+      }
+      try {
+        await pushBranch(cwd, state.remote, state.branch);
+      } catch (err) {
+        // The commit stays: pushing again (once the hook or the remote is happy) picks it up.
+        if (commit && err instanceof CommitPrError) throw new CommitPrError(`Committed ${commit.slice(0, 7)}, but pushing ${state.branch} failed.`, err.output);
+        throw err;
+      }
+      if (existing) return { commit, pr: { url: existing.url, number: existing.number, created: false } };
+      const pushed = `${commit ? `Committed ${commit.slice(0, 7)} and pushed` : "Pushed"} ${state.branch}`;
+      const title = request.title.trim();
+      if (!title) throw new Error(`${pushed}. Write a PR title to open its PR.`);
+      if (!this.github.createPr) throw new Error(`${pushed}, but opening PRs isn't available here.`);
+      let output: string;
+      try {
+        output = await this.github.createPr(cwd, { head: state.branch, base: state.base, title, body: request.body.trim(), draft: request.draft }, abort.signal);
+      } catch (err) {
+        throw new CommitPrError(`${pushed}, but opening its PR failed.`, errorMessage(err));
+      }
+      const link = createdPr(output);
+      if (!link) throw new CommitPrError(`${pushed}, but gh didn't say which PR it opened.`, output);
+      // Linked as implementing, as an agent's own `gh pr create` is.
+      this.saveLinks(threadId, [{ ...link, title, state: request.draft ? "draft" : "open" }], "auto");
+      return { commit, pr: { url: link.url ?? "", number: Number(link.ref.split("#").pop()), created: true } };
+    } finally {
+      this.committing.delete(threadId);
+    }
   }
 
   /** Resolves once no count of a thread's changes is waiting or running; for tests. */

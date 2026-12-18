@@ -32,4 +32,12 @@ GhCli.prototype.query = function (this: GhCli, ...args) {
   return this.gh ? query.apply(this, args) : Promise.reject(new GitHubUnavailable("Tests don't call the real gh."));
 };
 
+// Nor look for, or open, PRs on it (Commit & PR): those calls are refused outright.
+for (const name of ["branchPr", "createPr"] as const) {
+  const real = GhCli.prototype[name] as (...args: unknown[]) => Promise<unknown>;
+  (GhCli.prototype as unknown as Record<string, unknown>)[name] = function (this: GhCli, ...args: unknown[]) {
+    return this.gh ? real.apply(this, args) : Promise.reject(new GitHubUnavailable("Tests don't call the real gh."));
+  };
+}
+
 afterAll(removeTempDirs);

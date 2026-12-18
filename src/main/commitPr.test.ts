@@ -1,0 +1,158 @@
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { FakeGitHub } from "../sandbox/fakeGitHub";
+import { FakeTitler } from "../sandbox/fakeTitler";
+import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { parseCommitPrReply } from "./commitPr";
+
+/** A backend whose project is a clone of a local bare `origin`, with a fake GitHub and a fake utility model. */
+async function setup(prompt = "add a greeting", workspace: "worktree" | "local" = "worktree") {
+  const dir = tempDir();
+  const repo = makeClone(dir);
+  const github = new FakeGitHub();
+  const titler = new FakeTitler({ timeScale: 0.02, costUsd: 0, headlines: true });
+  const t = await makeBackend(dir, { github, titler });
+  const project = await t.backend.addProject(repo.clone);
+  const thread = await t.backend.createThread({ projectId: project.id, prompt, workspace });
+  await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
+  const cwd = t.thread(thread.id)!.cwd;
+  const branch = t.thread(thread.id)!.branch!;
+  const remoteHead = (ref: string) => {
+    try {
+      return sh(repo.origin, "rev-parse", "--verify", "--quiet", ref);
+    } catch {
+      return null;
+    }
+  };
+  return { ...t, ...repo, github, titler, id: thread.id, cwd, branch, remoteHead };
+}
+
+const hook = (clone: string, name: string, script: string) => {
+  const path = join(clone, ".git", "hooks", name);
+  writeFileSync(path, `#!/bin/sh\n${script}\n`);
+  chmodSync(path, 0o755);
+};
+
+describe("Commit & PR", () => {
+  it("writes the text from the thread, the template and the user's instructions, then commits, pushes and opens a linked PR", async () => {
+    const t = await setup();
+    await t.backend.updateSettings({ commitInstructions: "Use Conventional Commits." });
+    writeFileSync(join(t.cwd, "greeting.txt"), "hello\n");
+    mkdirSync(join(t.cwd, ".github"));
+    writeFileSync(join(t.cwd, ".github", "pull_request_template.md"), "## Testing\n");
+
+    const draft = await t.backend.draftCommitPr(t.id);
+    expect(draft).toMatchObject({ branch: t.branch, base: "main", uncommitted: 2, unpushed: 0, pr: null, note: null });
+    expect(draft.commitMessage).toBe("Add a greeting");
+    expect(draft.body).toContain("## Testing");
+    const input = t.titler.commitPrRequests[0];
+    expect(input).toContain("<first_message>\nadd a greeting");
+    expect(input).toContain("greeting.txt");
+    expect(input).toContain("<pr_template>\n## Testing");
+    expect(input).toContain("<writing_instructions>\nUse Conventional Commits.");
+
+    const result = await t.backend.commitAndPr(t.id, { commitMessage: "Add a greeting file", title: "Add a greeting", body: "Adds it.", draft: false });
+    const head = sh(t.cwd, "rev-parse", "HEAD");
+    expect(result.commit).toBe(head);
+    expect(sh(t.cwd, "log", "-1", "--format=%B")).toBe("Add a greeting file");
+    expect(sh(t.cwd, "status", "--porcelain")).toBe("");
+    expect(t.remoteHead(`refs/heads/${t.branch}`)).toBe(head);
+    expect(t.github.createdPrs).toEqual([{ head: t.branch, base: "main", title: "Add a greeting", body: "Adds it.", draft: false }]);
+    expect(result.pr).toEqual({ url: "https://github.com/octo/demo/pull/1", number: 1, created: true });
+    expect(t.thread(t.id)!.links).toContainEqual(expect.objectContaining({ kind: "github-pr", ref: "octo/demo#1", role: "implementing", state: "open" }));
+
+    // With a PR already open, the next round only commits and pushes.
+    writeFileSync(join(t.cwd, "greeting.txt"), "hello again\n");
+    const next = await t.backend.draftCommitPr(t.id);
+    expect(next).toMatchObject({ uncommitted: 1, unpushed: 0, pr: { number: 1, url: "https://github.com/octo/demo/pull/1" } });
+    const pushed = await t.backend.commitAndPr(t.id, { commitMessage: "Say it again", title: "", body: "", draft: false });
+    expect(pushed.pr).toMatchObject({ number: 1, created: false });
+    expect(t.remoteHead(`refs/heads/${t.branch}`)).toBe(sh(t.cwd, "rev-parse", "HEAD"));
+    expect(t.github.createdPrs).toHaveLength(1);
+    await expect(t.backend.draftCommitPr(t.id)).rejects.toThrow(/Nothing to commit or push/);
+  });
+
+  it("opens a draft when asked", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "a.txt"), "a\n");
+    await t.backend.commitAndPr(t.id, { commitMessage: "Add a", title: "Add a", body: "", draft: true });
+    expect(t.github.createdPrs[0].draft).toBe(true);
+    expect(t.thread(t.id)!.links).toContainEqual(expect.objectContaining({ ref: "octo/demo#1", state: "draft" }));
+  });
+
+  it("refuses a detached HEAD, the default branch and a branch with nothing to do", async () => {
+    const t = await setup();
+    await expect(t.backend.draftCommitPr(t.id)).rejects.toThrow(/has no changes since main/);
+    sh(t.cwd, "checkout", "-q", "--detach");
+    await expect(t.backend.draftCommitPr(t.id)).rejects.toThrow(/detached HEAD/);
+    await expect(t.backend.commitAndPr(t.id, { commitMessage: "x", title: "x", body: "", draft: false })).rejects.toThrow(/detached HEAD/);
+
+    const local = await setup("work on main", "local");
+    writeFileSync(join(local.cwd, "b.txt"), "b\n");
+    await expect(local.backend.draftCommitPr(local.id)).rejects.toThrow(/default branch/);
+    await expect(local.backend.commitAndPr(local.id, { commitMessage: "x", title: "x", body: "", draft: false })).rejects.toThrow(/default branch/);
+    expect(local.remoteHead("refs/heads/main")).toBe(sh(local.cwd, "rev-parse", "origin/main"));
+    expect(sh(local.cwd, "status", "--porcelain")).toBe("?? b.txt");
+  });
+
+  it("shows a failing hook's output, keeps what got through and picks up from there", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "c.txt"), "c\n");
+    hook(t.clone, "pre-commit", 'echo "lint: c.txt is badly formatted" >&2; exit 1');
+    const request = { commitMessage: "Add c", title: "Add c", body: "", draft: false };
+    await expect(t.backend.commitAndPr(t.id, request)).rejects.toThrow(/The commit failed\.[\s\S]*lint: c\.txt is badly formatted/);
+    expect(sh(t.cwd, "rev-list", "--count", "origin/main..HEAD")).toBe("0");
+
+    hook(t.clone, "pre-commit", "exit 0");
+    hook(t.clone, "pre-push", 'echo "tests failed" >&2; exit 1');
+    const error = await t.backend.commitAndPr(t.id, request).catch((err: Error) => err);
+    const commit = sh(t.cwd, "rev-parse", "HEAD");
+    expect(String(error)).toMatch(new RegExp(`Committed ${commit.slice(0, 7)}, but pushing ${t.branch} failed\\.[\\s\\S]*tests failed`));
+    expect(t.remoteHead(`refs/heads/${t.branch}`)).toBeNull();
+    expect(t.github.createdPrs).toHaveLength(0);
+
+    hook(t.clone, "pre-push", "exit 0");
+    expect(await t.backend.draftCommitPr(t.id)).toMatchObject({ uncommitted: 0, unpushed: 1, pr: null });
+    const result = await t.backend.commitAndPr(t.id, request);
+    expect(result).toMatchObject({ commit: null, pr: { created: true } });
+    expect(t.remoteHead(`refs/heads/${t.branch}`)).toBe(commit);
+  });
+
+  it("never forces a push the remote would refuse", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "d.txt"), "d\n");
+    await t.backend.commitAndPr(t.id, { commitMessage: "Add d", title: "Add d", body: "", draft: false });
+    const published = sh(t.cwd, "rev-parse", "HEAD");
+    sh(t.cwd, "reset", "-q", "--hard", "HEAD~1");
+    writeFileSync(join(t.cwd, "e.txt"), "e\n");
+    await expect(t.backend.commitAndPr(t.id, { commitMessage: "Add e", title: "", body: "", draft: false })).rejects.toThrow(/but pushing .* failed[\s\S]*rejected/);
+    expect(t.remoteHead(`refs/heads/${t.branch}`)).toBe(published);
+  });
+
+  it("starts from the thread's title when the utility model fails, and reports a failed gh with its output", async () => {
+    const t = await setup("nocommitmodel please");
+    writeFileSync(join(t.cwd, "f.txt"), "f\n");
+    const draft = await t.backend.draftCommitPr(t.id);
+    const title = t.thread(t.id)!.title;
+    expect(draft).toMatchObject({ commitMessage: title, title, body: "" });
+    expect(draft.note).toMatch(/couldn't write these/);
+
+    t.github.createFailsWith = new Error("GraphQL: No commits between main and the branch");
+    await expect(t.backend.commitAndPr(t.id, { commitMessage: "Add f", title: "Add f", body: "", draft: false })).rejects.toThrow(
+      /Committed \w{7} and pushed .*, but opening its PR failed\.[\s\S]*No commits between/,
+    );
+    expect(t.thread(t.id)!.links.filter((l) => l.kind === "github-pr")).toEqual([]);
+  });
+});
+
+describe("parseCommitPrReply", () => {
+  it("reads each part, and leaves out what's missing", () => {
+    expect(parseCommitPrReply("<commit>\nFix it\n\nBecause.\n</commit>\n<title>Fix it\nextra</title>\n<body>\n- one\n</body>")).toEqual({
+      commitMessage: "Fix it\n\nBecause.",
+      title: "Fix it",
+      body: "- one",
+    });
+    expect(parseCommitPrReply("Sure! Here you go.")).toEqual({ commitMessage: "", title: "", body: "" });
+  });
+});

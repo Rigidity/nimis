@@ -12,6 +12,7 @@ import type {
   BrowserRect,
   BrowserViewport,
   ChangeSection,
+  CommitPrRequest,
   CreateAssistantInput,
   CreateThreadInput,
   EffortLevel,
@@ -286,6 +287,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getChanges: (threadId: string) => backend.getChanges(threadId),
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
     changeTotals: () => backend.changeTotals(),
+    draftCommitPr: (threadId: string) => backend.draftCommitPr(threadId),
+    commitAndPr: (threadId: string, request: CommitPrRequest) => backend.commitAndPr(threadId, request),
 
     listDiskWorktrees: () => backend.listDiskWorktrees(),
     measureWorktree: (path: string, refresh?: boolean) => backend.measureWorktree(path, refresh),

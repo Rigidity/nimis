@@ -19,7 +19,8 @@ import { LEFTOVER_NOTE, lostTasksNote, relaunchedNote, RESUME_NUDGE } from "../s
 import { compactionSeed, continueConversation, handoffSeed, toolHistory, upgradeSeed } from "../src/main/rotation";
 import { sessionPrompt, type AgentTool } from "../src/main/runner";
 import { SLOTS_RESUME_NOTE } from "../src/main/slots";
-import { renderTitlePrompt, titleSystemPrompt } from "../src/main/titler";
+import { renderTitlePrompt, threadSections, titleSystemPrompt } from "../src/main/titler";
+import { COMMIT_PR_PROMPT, commitPrInput } from "../src/main/commitPr";
 import { watchLine, type WatchNews } from "../src/main/watches";
 import { BRIEFINGS } from "../src/renderer/src/scheduleDraft";
 import { SPOKEN_BRIEF_PROMPT } from "../src/shared/brief";
@@ -219,6 +220,8 @@ export function renderPrompts(): string {
     otherTools: ["<tool>"], implementing: ["<issue>"] };
   utilities.push(entry("Title and branch", "main/titler", titleSystemPrompt(2), titleSystemPrompt(5),
     renderTitlePrompt({ ...title, allowKeep: true }), renderTitlePrompt({ ...title, allowKeep: false })));
+  utilities.push(entry("Commit & PR", "main/commitPr", COMMIT_PR_PROMPT,
+    commitPrInput(threadSections({ ...title, allowKeep: false }).join("\n\n"), "<changes>", "<template>", "<instructions>")));
   utilities.push(entry("Spoken summary", "shared/brief", SPOKEN_BRIEF_PROMPT));
   utilities.push(entry("Headline", "shared/headline", HEADLINE_PROMPT));
 
