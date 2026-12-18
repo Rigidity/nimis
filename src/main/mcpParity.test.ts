@@ -825,7 +825,9 @@ for (const path of ["server", "direct"] as const) {
       const [{ id }] = backend.pendingApprovals();
       backend.reviewAssistantSettings(id);
       await invalidate();
+      const before = store.getThread(primary)?.privacy === "private" ? undefined : read();
       expect(() => backend.approveAssistantSettings(id, "off")).toThrow(/Cancel and request a new proposal|settings unavailable/);
+      if (before) expect(read()).toEqual(before);
       backend.cancelAssistantSettings(id);
       expect((await pending).isError).toBe(true);
     }

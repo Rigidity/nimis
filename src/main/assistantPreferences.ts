@@ -34,6 +34,8 @@ const settingsChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("instructions"), text: z.string().max(MAX_INSTRUCTIONS) }),
 ]);
 
+export type SettingsChange = z.infer<typeof settingsChange>;
+
 export const settingsProposal = z.strictObject({
   primaryId: z.string().min(1).nullable().describe("Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread."),
   change: settingsChange,
