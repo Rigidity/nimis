@@ -107,7 +107,7 @@ export function peerStatus(state: DesktopState, remote: boolean, limited?: { vie
   if (awaitingDirectory(state, remote)) return "Connecting…";
   if (limited && !limited.view) return "Threads unavailable. Check the connection and compatible versions.";
   const fuller = remote ? "Open the desktop app for full history."
-    : state.features.includes("threads/1") ? "Enable thread sharing there for full history."
+    : state.features.includes("threads/1") && !fullExpected(state) ? "Enable thread sharing there for full history."
     : "Update both Macs for full history.";
   return (limited?.stale ? "Reconnecting… " : "") + (state.error ? state.error + " · " : "") + "Latest messages and approvals only. " + fuller;
 }

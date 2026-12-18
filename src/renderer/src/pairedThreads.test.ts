@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Thread, ApprovalRequest, ThreadEvent } from "@shared/types";
-import { DesktopSettings, DesktopWork, FETCH_GIVE_UP_MS, FOLDED_REFRESH_MS, type LimitedView, LimitedRows, LimitedThread, MacStatus, PairedActions, currentLimited, limitedTargets, mergeLimited, peerRoute } from "./Desktops";
+import { pruneLimited, DesktopSettings, DesktopWork, FETCH_GIVE_UP_MS, FOLDED_REFRESH_MS, type LimitedView, LimitedRows, LimitedThread, MacStatus, PairedActions, currentLimited, limitedTargets, mergeLimited, peerRoute } from "./Desktops";
 import { needsLimitedView, remoteClient } from "./sidebarLayout";
 import { PendingApproval, Timeline } from "./Timeline";
 
@@ -44,6 +44,16 @@ it("keeps a failed refresh's last list as stale, and drops it when sharing or th
   expect(failed.t).toMatchObject({ view, stale: true, at: 3 });
   expect(failed.u).toBe(first.u);
   expect(mergeLimited(failed, base, view, 4).t).toMatchObject({ view, stale: false });
+  // A fetch given up on that answers after a newer one never moves the list back.
+  const newer = mergeLimited(first, base, { ...view, threads: [] }, 5);
+  expect(mergeLimited(newer, base, view, 4)).toBe(newer);
+  expect(mergeLimited(newer, base, undefined, 4)).toBe(newer);
+  // A Mac that goes offline or stops sharing keeps its list only as stale, so reconnecting never shows it as current.
+  const desk = { ...base, localName: "Desk" };
+  expect(pruneLimited(first, { ...desk, peers: [base, other] })).toBe(first);
+  const pruned = pruneLimited(first, { ...desk, peers: [{ ...base, online: false }] });
+  expect(pruned.t).toMatchObject({ view, stale: true, at: 1 });
+  expect(currentLimited({ ...desk, peers: [base] }, pruned, false).t).toMatchObject({ view, stale: true });
   expect(mergeLimited(first, { ...base, peerSharing: "view" }, undefined, 4).t).toMatchObject({ view: undefined, stale: true });
 
   const state = { ...base, localName: "Desk", peers: [base] };
@@ -80,6 +90,8 @@ it("lists a basic-sharing Mac's open threads and those awaiting an answer, and a
   expect(page(true)).toMatch(/<fieldset disabled/);
   expect(page(true)).toContain("Reconnecting…");
   expect(page(false, { ...base, peerSharing: "view" })).toMatch(/<fieldset disabled/);
+  expect(page(false, { ...base, peerSharing: "view" })).toContain("View only. Answer requests on the owning Mac.");
+  expect(page(false)).not.toContain("View only.");
   // An assistant home's name never labels the page.
   const home = renderToStaticMarkup(createElement(LimitedThread, {
     state: base, view: { ...view, projects: [{ id: "p", name: "Private home", assistant: true } as Project] }, stale: false, remote: false, thread,

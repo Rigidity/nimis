@@ -89,7 +89,7 @@ it("explains why a linked Mac's threads are limited or missing", () => {
   expect(peerStatus({ ...linked, peerSharing: "view", features: threadsOn }, false)).toBe("Connecting…");
   // A problem means its directory may never come: say so, with the basic list it falls back to.
   expect(peerStatus({ ...linked, peerSharing: "control", features: threadsOn, error: "Incompatible work protocol" }, false))
-    .toBe("Incompatible work protocol · Latest messages and approvals only. Enable thread sharing there for full history.");
+    .toBe("Incompatible work protocol · Latest messages and approvals only. Update both Macs for full history.");
   expect(peerStatus({ ...linked, online: false, error: "Connection refused." }, false)).toBe("Offline · Connection refused.");
   expect(peerStatus({ ...linked, online: false, error: "Offline. Check LAN addresses." }, false)).toBe("Offline. Check LAN addresses.");
   expect(peerStatus({ ...linked, online: false }, false)).toBe("Offline · Threads return once both Macs can connect over LAN or Remote access.");

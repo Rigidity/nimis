@@ -25,10 +25,14 @@ export const FOLDED_REFRESH_MS = 30_000;
 /** A fetch still unanswered after this is given up on, so a request that never returns can't freeze a Mac's list. */
 export const FETCH_GIVE_UP_MS = 30_000;
 
-/** Saves one Mac's fetch. A failed fetch keeps the last list for the same sharing level, marked stale. */
+/**
+ * Saves one Mac's fetch. A failed fetch keeps the last list for the same sharing level, marked stale. An
+ * answer to an older request than the saved list's (a fetch given up on that answered late) is ignored.
+ */
 export function mergeLimited(old: Record<string, LimitedEntry>, p: DesktopState, fetched: LimitedView["view"] | undefined, at: number) {
   const key = limitedKey(p);
   const last = old[p.trustId!]?.key === key ? old[p.trustId!] : undefined;
+  if (last && last.at > at) return old;
   return { ...old, [p.trustId!]: fetched ? { key, view: fetched, stale: false, at } : { key, view: last?.view, stale: true, at } };
 }
 
@@ -44,6 +48,19 @@ export function limitedTargets(state: DesktopState, folded: string[], open: stri
     if (!needsLimitedView(p, remote) || now - (busy.get(id) ?? -Infinity) < FETCH_GIVE_UP_MS) return false;
     return id === open || !folded.includes(id) || now - (fetchedAt.get(id) ?? 0) >= FOLDED_REFRESH_MS;
   });
+}
+
+/**
+ * Marks the saved list of each Mac that no longer needs one (offline, not sharing, or now listing its full
+ * directory) as stale, so it can't look current again until refetched.
+ */
+export function pruneLimited(old: Record<string, LimitedEntry>, state: DesktopState | undefined) {
+  const remote = remoteClient(state);
+  const live = new Set((state?.peers ?? []).filter((p) => needsLimitedView(p, remote)).map((p) => p.trustId!));
+  let next = old;
+  for (const [id, entry] of Object.entries(old))
+    if (!live.has(id) && !entry.stale) next = { ...next, [id]: { ...entry, stale: true } };
+  return next;
 }
 
 /** The lists that still match the latest state. A failing state poll marks them all stale. */
@@ -79,6 +96,7 @@ export function useDesktops(sidebar: { folded: string[]; open?: string; thread?:
         if (done) return;
         latest.current = state;
         set(state);
+        setViews((old) => pruneLimited(old, state));
         failed("");
       } catch (e) {
         if (!done) failed(errorText(e));
@@ -115,7 +133,7 @@ export function useDesktops(sidebar: { folded: string[]; open?: string; thread?:
           .then((r) => r.view, () => undefined)
           .then((view) => {
             if (busy.current.get(id) === started) busy.current.delete(id);
-            fetchedAt.current.set(id, started);
+            if (started > (fetchedAt.current.get(id) ?? 0)) fetchedAt.current.set(id, started);
             if (!done) setViews((old) => mergeLimited(old, p, view, started));
           });
       }
@@ -224,6 +242,7 @@ export function LimitedThread({ state, view, stale, remote, thread }: {
       <p className="text-sm text-muted-foreground">{peerStatus(state, remote, { view, stale })}</p>
       <Owner.Provider value={{ device: state.device!, trustId: state.trustId! }}>
         <OtherThread thread={thread} />
+        {state.peerSharing === "view" && <p className="text-sm text-muted-foreground">View only. Answer requests on the owning Mac.</p>}
         <PairedActions current={thread} view={view} disabled={stale || state.peerSharing === "view"} />
       </Owner.Provider>
     </FormPage>
@@ -249,6 +268,7 @@ export function DesktopWork({ state, threads, refresh, openThread, openPeer }: {
         .map((job) => {
           const peer = state.peers?.find((p) => p.device === job.device);
           const where = peer ? desktopName(peer) : job.device;
+          const lead = threads.find((t) => t.id === job.owner);
           return (
             <Card key={job.id} className="gap-2 p-4 text-sm wrap-anywhere">
               <strong>
@@ -262,10 +282,10 @@ export function DesktopWork({ state, threads, refresh, openThread, openPeer }: {
                 <Button
                   className="h-auto max-w-full whitespace-normal wrap-anywhere"
                   variant="outline"
-                  disabled={!threads.some((t) => t.id === job.owner)}
+                  disabled={!lead}
                   onClick={() => openThread(job.owner)}
                 >
-                  Lead · {threads.find((t) => t.id === job.owner)?.title ?? job.owner}
+                  Lead · {lead?.title ?? job.owner}
                 </Button>
                 {job.thread && peer && (peer.directory || needsLimitedView(peer, remoteClient(state))) && (
                   <Button variant="outline" onClick={() => openPeer(job.thread!, peer.trustId!)}>
