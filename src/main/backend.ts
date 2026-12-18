@@ -7678,7 +7678,8 @@ export class Backend {
   private userOnlyBlocked(pending: PendingApproval, userRequested = false): string | null {
     const why = this.userOnlyReason(pending);
     if (!why) return null;
-    const own = pending.userOnly === "rule" && !pending.safetyCheck;
+    // Only the user's own ask rules and hooks, never a schedule change or relaunch one of them also caught.
+    const own = pending.userOnly === "rule" && !pending.safetyCheck && !isScheduleMutation(pending.request.toolName) && pending.request.toolName !== RELAUNCH_TOOL;
     if (own && userRequested) return null;
     // @prompt User-only approval refusal
     return `Only the user can allow this: ${why}. ${own ? "If the user asked you to allow it, pass userRequested; otherwise deny" : "Deny"} it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
@@ -7696,10 +7697,10 @@ export class Backend {
     // @prompt User-only approval reasons
     if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
     if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
-    if (userOnly === "rule") return "the user's own ask rules or hooks ask them about it";
-    if (userOnly) return "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person";
     if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
     if (request.toolName === RELAUNCH_TOOL) return "relaunching Nimis stops every thread and runs other code";
+    if (userOnly === "rule") return "the user's own ask rules or hooks ask them about it";
+    if (userOnly) return "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person";
     // @endprompt
     return null;
   }

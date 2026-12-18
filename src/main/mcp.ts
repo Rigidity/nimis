@@ -474,7 +474,7 @@ const TOOLS = {
       threadId: z.string().describe("The id of the thread that asked."),
       approvalId: z.string().describe("The question's id, from the news about it or get_thread's waitingFor."),
       answers: z.record(z.string(), z.string()).describe("Each question's full text, mapped to its answer."),
-      userRequested: userRequestedArg,
+      userRequested: userAsked("Adds needs-input to your watch of the thread, or watches it, as needed, and answers a question the user's own ask rules or hooks reserve for them."),
     },
     run: ({ backend, self }, args) => {
       backend.answerForThread(self, args.threadId, args.approvalId, { allow: true, answers: args.answers }, args.userRequested);

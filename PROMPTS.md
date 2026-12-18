@@ -848,10 +848,10 @@ return `Only the user can allow this: ${why}. ${own ? "If the user asked you to 
 ~~~~ts
 if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
 if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
-if (userOnly === "rule") return "the user's own ask rules or hooks ask them about it";
-if (userOnly) return "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person";
 if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
 if (request.toolName === RELAUNCH_TOOL) return "relaunching Nimis stops every thread and runs other code";
+if (userOnly === "rule") return "the user's own ask rules or hooks ask them about it";
+if (userOnly) return "it goes beyond the thread's sandbox, the user's or their organization's settings ask them about it, or it needs them in person";
 ~~~~
 
 ### User denial
@@ -1122,7 +1122,7 @@ Answer all questions from a needs-input watch using the user’s instructions. C
 - `threadId` — The id of the thread that asked.
 - `approvalId` — The question's id, from the news about it or get_thread's waitingFor.
 - `answers` — Each question's full text, mapped to its answer.
-- `userRequested` — When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed.
+- `userRequested` — When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed, and answers a question the user's own ask rules or hooks reserve for them.
 
 ### call_tool
 

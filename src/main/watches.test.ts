@@ -2602,7 +2602,8 @@ describe("answering a watched thread's approvals and questions", () => {
     const results = [
       backend.requestApproval(worker, "Bash", { command: "git push" }, "toolu_rule", undefined, signal, undefined, null, "rule"),
       backend.requestApproval(worker, "mcp__nimis__relaunch_nimis", { relaunchInto: "main" }, "toolu_relaunch", undefined, signal),
-      backend.requestApproval(worker, "mcp__nimis__delete_schedule", { id: "s" }, "toolu_schedule", undefined, signal),
+      // A schedule change stays the user's even when one of their own rules asked about it.
+      backend.requestApproval(worker, "mcp__nimis__delete_schedule", { id: "s" }, "toolu_schedule", undefined, signal, undefined, null, "rule"),
       backend.requestApproval(worker, "Write", { file_path: "~/.claude/settings.json" }, "toolu_check", undefined, signal, undefined, "check"),
       backend.requestApproval(worker, "Bash", { command: "cat ~/.ssh/config" }, "toolu_sandbox", undefined, signal, undefined, null, true),
       backend.requestApproval(worker, "Bash", { command: "rm -rf ~" }, "toolu_wide", undefined, signal, undefined, "wide-removal"),
