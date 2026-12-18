@@ -1,7 +1,7 @@
 import { conversationThread } from "./conversation";
 import { QuickCapture } from "./QuickCapture";
 import { isOrdinary } from "@shared/privacy";
-import { autoReadAllowed, defaultAttentionRules, deliveries, type Delivery } from "@shared/attention";
+import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
 import { machines, ordered, organize, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState, SidebarAction } from "@shared/desktop";
 import { PrivateOption, PrivateThreads } from "./PrivateThreads";
@@ -3217,7 +3217,13 @@ function SettingsView({
 }) {
   const defaultHome = defaultAssistantHome(projects, settings);
   /** The assistant the voice shortcut and the glasses ask. */
-  const assistantRecipient = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome)?.title;
+  const recipientThread = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome);
+  const assistantRecipient = recipientThread?.title;
+  /** Why the glasses' replies can't go to the phone too (see Settings.glassesPhoneReplies), if they can't. */
+  const glassesPhoneBlocked = !settings.ntfyTopic ? "Set up phone notifications first, in Settings → Notifications."
+    : !settings.alertPreview ? "Turn on alert previews first, in Settings → Notifications."
+    : null;
+  const glassesPhoneHeld = recipientThread && rulesFor(settings, recipientThread)[settings.attentionMode].decision !== "immediate";
   const [selectedHome, selectHome] = useState<string>();
   const { patch, pending, errors } = useEdits(preferences);
   const draft = { ...settings, ...patch };
@@ -3660,7 +3666,20 @@ function SettingsView({
             {threads.some(t => t.assistant) && (
               <>
                 <VoiceShortcutCard recipient={assistantRecipient} />
-                <GlassesCard recipient={assistantRecipient} />
+                <GlassesCard recipient={assistantRecipient}>
+                  <SettingRow
+                    id="glasses-phone-replies"
+                    title="Also send replies as phone notifications"
+                    description={glassesPhoneBlocked
+                      ?? (draft.glassesPhoneReplies && glassesPhoneHeld ? "None are sent now: the assistant's alert rules hold decisions in this attention mode."
+                        : "So Siri can read them on your AirPods: turn on Announce Notifications for ntfy on your iPhone.")}
+                    details="For all devices. Replies the glasses get in time go to your ntfy topic too, titled “Nimis”, when the assistant's alert rules send decisions immediately. Slower replies go to the phone once, as before."
+                    compact
+                  >
+                    <Checkbox id="glasses-phone-replies" checked={draft.glassesPhoneReplies && !glassesPhoneBlocked} disabled={!!glassesPhoneBlocked}
+                      onCheckedChange={(v) => set("glassesPhoneReplies", v === true)} />
+                  </SettingRow>
+                </GlassesCard>
               </>
             )}
             <Heading>Advanced · All devices</Heading>

@@ -200,7 +200,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     peer: (...args): Promise<unknown> => running.desktops.receive(...args),
     serveApp: config.rendererUrl ? proxyTo(config.rendererUrl) : serveStatic(config.rendererDir),
     onChange: (state) => emit({ type: "remote-access-updated", state }),
-    voice: (text, signal) => running.askAssistant(text, { signal }),
+    voice: (text, signal, from) => running.askAssistant(text, { signal, from }),
   });
   const protectTrace = localPrivateThreads || !!incognito;
   const handlers = withNotifications(

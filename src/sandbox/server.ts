@@ -103,7 +103,7 @@ const remote = new RemoteAccess({
   peer: (...args): Promise<unknown> => backend.desktops.receive(...args),
   serveApp: (req, res) => vite.middlewares(req, res),
   onChange: (state) => emit({ type: "remote-access-updated", state }),
-  voice: (text, signal) => backend.askAssistant(text, { signal }),
+  voice: (text, signal, from) => backend.askAssistant(text, { signal, from }),
 });
 const github = args.fake ? new FakeGitHub({ seed: true }) : undefined;
 if (args.fake) useFakeTranscriptFile(join(dir, "fake-transcripts.json"));

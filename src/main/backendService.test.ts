@@ -182,6 +182,24 @@ describe("the backend service", () => {
   });
 });
 
+it("tells the assistant which questions come from the glasses, for their phone copies", async () => {
+  const asked: unknown[] = [];
+  const t = start((backend) => {
+    backend.askAssistant = async (text, how) => (asked.push(how?.from), `Re: ${text.split("\n")[0]}`);
+  });
+  const h = t.service.handlers;
+  const port = await freePort();
+  await h.updateRemoteAccess({ enabled: true, bind: "localhost", port });
+  const { token } = await h.createGlassesToken() as { token: string };
+  const res = await fetch(`http://127.0.0.1:${port}/even`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+  });
+  expect(((await res.json()) as { choices: { message: { content: string } }[] }).choices[0]!.message.content).toBe("Re: hi");
+  expect(asked).toEqual(["glasses"]);
+});
+
 it("enables Incognito with a built desktop renderer and excludes the development server", () => {
   expect(start().service.incognito).toBeDefined();
   expect(start(undefined, "").service.incognito).toBeDefined();
