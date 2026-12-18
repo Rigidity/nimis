@@ -167,7 +167,7 @@ import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
 import { type Awaitable, type BrowserHost } from "./browser";
-import type { AssistantBrowserProfile } from "@shared/assistantBrowser";
+import { browserProfileOptions, type AssistantBrowserProfile } from "@shared/assistantBrowser";
 import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
@@ -642,7 +642,7 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 
 interface AssistantProposal {
   review: () => AssistantSettingsPreview;
-  apply: (text: string, creationName?: string) => void | Promise<void>;
+  apply: (text: string, creationName?: string) => void | Promise<void> | { cleanup: Promise<void> };
   applying?: boolean;
   profile?: boolean;
   reviewed: boolean;
@@ -2551,12 +2551,14 @@ export class Backend {
     if (runner && (this.changingSettings.model.has(runner) || this.changingSettings.effort.has(runner))) {
       throw new Error("Assistant settings unavailable.");
     }
-    const options = field === "model" ? modelOptions(null,
+    const browser = field === "browserProfile" ? this.getAssistantBrowserProfile(t.assistantId!, t.id) : undefined;
+    const options = browser ? browserProfileOptions : field === "model" ? modelOptions(null,
       this.providerStatus().filter(p => p.installed && settings.providers.includes(p.provider)).map(p => p.provider),
       this.discoveredCodexModels())
       : field === "permissionMode" ? permissionModes(provider) : field === "effort" ? EFFORT_LEVELS : [];
     return {
       provider, model, effort, permissionMode, name, options, bypassAsks: settings.bypassAsks,
+      browserProfile: browser?.profile, browserRevision: browser?.revision,
       hasSession: this.hasAssistantSession(t),
       automaticSaving: field === "model" && automaticNoteUpdates(this.store, t),
     };
@@ -2602,6 +2604,8 @@ export class Backend {
       const preview = review(value);
       if (value === preview[field]) throw new Error("Choose a different value.");
       switch (field) {
+        case "browserProfile":
+          return this.commitBrowserProfile(home, primaryId, state.browserRevision!, value as AssistantBrowserProfile);
         case "name": return this.renameThread(primaryId, value);
         case "effort": return this.setEffort(primaryId, value as EffortLevel);
         case "permissionMode": return this.setPermissionMode(primaryId, value as PermissionMode);
@@ -2674,11 +2678,13 @@ export class Backend {
     const proposal = this.approvals.get(id)?.assistantProposal;
     if (!proposal?.reviewed || proposal.applying) throw new Error("No reviewed proposal pending.");
     const saving = proposal.apply(text, creationName);
-    if (saving) {
+    if (saving && !("cleanup" in saving)) {
       proposal.applying = true;
       return saving.then(() => this.settleApproval(id, true, undefined, true)).finally(() => { proposal.applying = false; });
     }
+    // Cleanup can still warn the local user, but the setting is already committed.
     this.settleApproval(id, true, undefined, true);
+    return saving?.cleanup;
   }
 
   private checkRoleProposal(self: string, draft: TemplateInput, replaceId?: string, original?: TemplateInput) {
@@ -7489,15 +7495,28 @@ export class Backend {
   }
 
   async setAssistantBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: AssistantBrowserProfile) {
+    const { next, cleanup } = this.commitBrowserProfile(assistantId, primaryId, revision, profile);
+    await cleanup;
+    return next;
+  }
+
+  private commitBrowserProfile(assistantId: string, primaryId: string, revision: number, profile: AssistantBrowserProfile) {
     const next = saveAssistantBrowser(this.store, assistantId, primaryId, revision, profile);
-    if (next.revision === revision) return next;
+    if (next.revision === revision) return { next, cleanup: Promise.resolve() };
     // Cached calls lose access synchronously. Refresh the provider catalog on the
     // next safe turn without interrupting a running conversation.
     const runner = this.runners.get(primaryId);
     if (runner) this.deferredCatalogs.add(runner);
     this.emitThread(primaryId);
-    await this.closeBrowser(primaryId);
-    return next;
+    return { next, cleanup: this.closePreviousProfile(primaryId) };
+  }
+
+  private async closePreviousProfile(primaryId: string) {
+    try {
+      await this.closeBrowser(primaryId);
+    } catch {
+      throw new Error("Browser profile saved. The previous page could not be closed. Check the embedded browser.");
+    }
   }
 
   private browserAccess(threadId: string) {

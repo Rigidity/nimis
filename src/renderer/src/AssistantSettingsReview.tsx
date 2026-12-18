@@ -99,7 +99,7 @@ export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }:
   );
 }
 
-const profileLabels = { name: "Name", model: "Provider and model", effort: "Reasoning effort", permissionMode: "Permission mode" };
+const profileLabels = { browserProfile: "Embedded browser profile", name: "Name", model: "Provider and model", effort: "Reasoning effort", permissionMode: "Permission mode" };
 
 function accessDescription(provider: ProviderId, mode: PermissionMode, bypass: AssistantProfilePreview["bypassAsks"]) {
   if (provider === "codex") {
@@ -139,7 +139,8 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
   const blocked = switching && preview.busy ? "Switching providers requires an idle assistant with no queued messages or background work."
     : widening && provider === "codex" && preview.activeTurn ? "Codex permissions cannot increase during a turn." : null;
   const label = profileLabels[field];
-  const before = field === "model" ? providerLabel(provider) + " · " + (model ?? "Default")
+  const browserLabel = (id?: string) => preview.options.find(o => o.value === id)?.label;
+  const before = field === "browserProfile" ? browserLabel(preview.browserProfile) : field === "model" ? providerLabel(provider) + " · " + (model ?? "Default")
     : field === "permissionMode" ? permissionModeLabel(permissionMode, provider) : field === "effort" ? effortLabel(effort) : name;
   return (
     <>
@@ -155,7 +156,17 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
           : <OptionSelect id="profile-value" label={label} options={preview.options} value={draft} disabled={busy} onChange={setDraft} />}
       </div>
       <div className="space-y-2 text-sm" aria-live="polite">
-        {field === "name" ? <p>The assistant’s display name changes immediately. Its folder and session stay the same.</p> :
+        {field === "browserProfile" ? <>
+          <p className="font-medium">After approval · {browserLabel(value)}</p>
+          <p>Changing this setting immediately revokes access to the previous profile and closes its page.
+            Unsaved work may be lost. Each profile keeps its own saved logins. Refreshing browser tools on a later message can stop development servers in this session.</p>
+          {value === "off" ? <p>The embedded browser will be off for this assistant.</p> :
+            <p>This assistant can use signed-in accounts in the selected profile, including during future scheduled work.
+              Access starts on the next message after the current turn, approvals and background tasks finish.</p>}
+          <p>Existing schedules routed through this assistant, including worker roles, will pause when due.
+            Recreate them to use the new setting, even if you switch back.</p>
+          <p>Workers do not inherit this profile. Other browsers, provider tools and linked accounts stay unchanged.</p>
+        </> : field === "name" ? <p>The assistant’s display name changes immediately. Its folder and session stay the same.</p> :
           <>
             <p className="break-all">Proposed selection · {providerLabel(nextProvider)} · {field === "model" ? value : model ?? "Default"} · {field === "effort" ? value : effort} effort · {permissionModeLabel(nextMode, nextProvider)}</p>
             {preview.activeTurn && provider === "codex" &&
@@ -181,7 +192,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
               <p>Provider tools keep their own access. Linked MCP tools remain available on request in every mode, including Plan, without a separate Nimis prompt.</p>
             </>}
           </>}
-        <p>Linked accounts, browser profile and privacy stay unchanged.</p>
+        {field !== "browserProfile" && <p>Linked accounts, browser profile and privacy stay unchanged.</p>}
         {(field === "model" || field === "effort") &&
           <p>Scheduled worker roles owned by this assistant inherit its model and effort, which can change unattended costs. A change during worker setup can pause the schedule.</p>}
         {(switching || field === "permissionMode") &&
@@ -191,7 +202,8 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
       <DialogFooter>
         <Button variant="outline" disabled={busy} onClick={cancel}>Cancel proposal</Button>
         <Button disabled={busy || !!blocked || !value || value === preview[field]} onClick={() => save(value)}>
-          {switching ? "Approve provider switch" : widening ? "Approve increased permissions" : "Approve and save"}
+          {field === "browserProfile" ? (value === "off" ? "Turn off browser" : "Approve browser access") :
+            switching ? "Approve provider switch" : widening ? "Approve increased permissions" : "Approve and save"}
         </Button>
       </DialogFooter>
     </>

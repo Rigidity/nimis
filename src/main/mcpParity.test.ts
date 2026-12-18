@@ -736,6 +736,11 @@ for (const path of ["server", "direct"] as const) {
     }
     expect(store.getThread(primary)).toMatchObject({ provider: "codex", effort: "high", title: "Local edit", permissionMode: "acceptEdits" });
     expect(t.sessions.has(primary)).toBe(false);
+    const browser = request("browserProfile", "off");
+    const [change] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(change.id);
+    await backend.approveAssistantSettings(change.id, "alternate");
+    expect((await browser).isError).toBeFalsy();
     expect(service.settingsAccess(home, primary)).toEqual(original);
     expect(traffic).toEqual([]);
     expect((await linked()).isError).toBeFalsy();
@@ -803,13 +808,13 @@ for (const path of ["server", "direct"] as const) {
     }
   });
 
-  for (const role of ["ordinary", "assistant"] as const) it.each(["caller", "target"].flatMap(side => ["add", "name"].map(action => ({ side, action }))))(
+  for (const role of ["ordinary", "assistant"] as const) it.each(["caller", "target"].flatMap(side => ["add", "name", "browserProfile"].map(action => ({ side, action }))))(
     `${path} ${role} rejects a private settings $side at review, apply and proposal ($action)`, async ({ side, action }) => {
     const t = await fixture();
     const mcp = t.session(t[role]);
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
     const target = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
-    const args = action === "name" ? profile(target.id, "name", "New") : { primaryId: target.id, change: { action: "add", text: "Draft" } };
+    const args = action === "browserProfile" ? profile(target.id, action, "off") : action === "name" ? profile(target.id, "name", "New") : { primaryId: target.id, change: { action: "add", text: "Draft" } };
     const propose = () => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
     const result = propose();
     const [card] = t.backend.pendingApprovals();
@@ -823,7 +828,7 @@ for (const path of ["server", "direct"] as const) {
     t.store.insertThread({ ...original, privacy: "private", projectId });
     expect(t.store.getThread(original.id)).toBeUndefined();
     expect(() => t.backend.reviewAssistantSettings(card.id)).toThrow(/Unknown thread|unavailable/);
-    expect(() => t.backend.approveAssistantSettings(card.id, "Edited")).toThrow(/Unknown thread|unavailable/);
+    expect(() => t.backend.approveAssistantSettings(card.id, action === "browserProfile" ? "off" : "Edited")).toThrow(/Unknown thread|unavailable/);
     t.backend.cancelAssistantSettings(card.id);
     expect((await result).isError).toBe(true);
     expect((await propose()).isError).toBe(true);
@@ -2025,4 +2030,69 @@ it.each(["server", "direct"])("%s keeps coordination available to delegated work
   } finally {
     spy.mockRestore();
   }
+});
+
+for (const path of ["direct", "server"] as const) {
+  it.each(["ordinary", "assistant"] as const)(`${path} pins browser profile decisions for %s to one local home and revision`, async role => {
+    const t = await fixture();
+    const { backend, assistant, home } = t;
+    const mcp = t.session(t[role]);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const request = (value: string, id = assistant) => {
+      const args = profile(id, "browserProfile", value);
+      return path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    };
+    const settings = () => backend.getAssistantBrowserProfile(home, assistant);
+    expect((await request("shared")).isError).toBe(true);
+    expect((await request("alternate", home)).isError).toBe(true);
+    const first = request("alternate");
+    const [card] = backend.pendingApprovals();
+    expect(card.input).toEqual({});
+    expect(() => backend.resolveApproval(card.id, true)).toThrow(/Review/);
+    expect(() => backend.approveAssistantSettings(card.id, "off")).toThrow(/pending/);
+    expect(backend.reviewAssistantSettings(card.id)).toMatchObject({ home, primaryId: assistant, browserProfile: "home" });
+    expect(() => backend.approveAssistantSettings(card.id, "shared")).toThrow(/Unsupported/);
+    expect(settings().revision).toBe(0);
+    await backend.approveAssistantSettings(card.id, "off");
+    const result = await first;
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result)).not.toContain("off");
+    expect(settings()).toEqual({ revision: 1, profile: "off" });
+    expect(() => backend.approveAssistantSettings(card.id, "alternate")).toThrow(/pending/);
+    const pending = request("home");
+    const [next] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(next.id);
+    await backend.setAssistantBrowserProfile(home, assistant, 1, "home");
+    await backend.setAssistantBrowserProfile(home, assistant, 2, "off");
+    expect(() => backend.approveAssistantSettings(next.id, "alternate")).toThrow(/changed/);
+    backend.cancelAssistantSettings(next.id);
+    expect((await pending).isError).toBe(true);
+    expect(settings()).toEqual({ revision: 3, profile: "off" });
+    const enable = request("home");
+    const [last] = backend.pendingApprovals();
+    backend.reviewAssistantSettings(last.id);
+    await backend.approveAssistantSettings(last.id, "alternate");
+    expect((await enable).isError).toBeFalsy();
+    expect(settings()).toEqual({ revision: 4, profile: "alternate" });
+  });
+}
+
+it("settles a saved browser change even if the previous page cannot close", async () => {
+  const t = await fixture();
+  const { backend, ordinary, assistant, home } = t;
+  const controller = new AbortController();
+  let failClose!: (error: Error) => void;
+  const close = new Promise<void>((_, reject) => { failClose = reject; });
+  vi.spyOn(backend, "closeBrowser").mockReturnValueOnce(close);
+  const pending = t.session(ordinary).call("propose_assistant_settings", profile(assistant, "browserProfile", "alternate"), { signal: controller.signal });
+  const [card] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(card.id);
+  const saving = backend.approveAssistantSettings(card.id, "alternate");
+  expect(backend.pendingApprovals()).toEqual([]);
+  controller.abort();
+  failClose(new Error("fixture"));
+  await expect(saving).rejects.toThrow(/profile saved.*could not be closed/);
+  expect((await pending).isError).toBeFalsy();
+  expect(backend.getAssistantBrowserProfile(home, assistant)).toEqual({ profile: "alternate", revision: 1 });
+  expect(() => backend.cancelAssistantSettings(card.id)).toThrow(/pending/);
 });

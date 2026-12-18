@@ -23,7 +23,7 @@ export type AssistantCreationPreview = {
 
 export type AssistantProfileChange = {
   action: "profile";
-  field: "name" | "model" | "effort" | "permissionMode";
+  field: "browserProfile" | "name" | "model" | "effort" | "permissionMode";
   value: string;
 };
 
@@ -42,6 +42,7 @@ export type AssistantProfilePreview = {
   hasSession: boolean;
   automaticSaving: boolean;
   busy: boolean;
+  browserProfile?: import("./assistantBrowser").AssistantBrowserProfile;
   activeTurn: boolean;
   activeSettings?: import("./types").Thread["activeSettings"];
   draft: string;
