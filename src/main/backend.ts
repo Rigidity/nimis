@@ -2638,6 +2638,7 @@ export class Backend {
     const { owner, version, automaticSaving } = read();
     const current = this.store.captureProposalScope([self, primaryId, home]);
     const before = automaticSaving ? "on" : "off";
+    const retry = "Assistant memory changed or is unavailable. Cancel and request a new proposal.";
     const checkTarget = () => {
       const live = this.settingsTarget(self, primaryId);
       if (!current() || live.home !== home || live.name !== name) {
@@ -2647,7 +2648,7 @@ export class Backend {
     const review = (): AssistantSettingsPreview => {
       checkTarget();
       if (read().version !== version) {
-        throw new Error("Assistant memory changed. Cancel and request a new proposal.");
+        throw new Error(retry);
       }
       return { home, primaryId, name, action: "automaticSaving", before, draft: enabled ? "on" : "off" };
     };
@@ -2655,7 +2656,11 @@ export class Backend {
       checkTarget();
       if (value !== "on" && value !== "off") throw new Error("Choose On or Off.");
       if (value === before) throw new Error("Choose a different value.");
-      this.changeAssistantMemory(version, { action: "automaticSaving", enabled: value === "on", expectedOwner: owner }, home);
+      try {
+        this.changeAssistantMemory(version, { action: "automaticSaving", enabled: value === "on", expectedOwner: owner }, home);
+      } catch {
+        throw new Error(retry);
+      }
     };
     return { review, apply, reviewed: false };
   }

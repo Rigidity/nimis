@@ -802,6 +802,19 @@ for (const path of ["server", "direct"] as const) {
       expect(backend.getAssistantMemory(t.home).automaticSaving).toBe(true);
       expect(() => backend.approveAssistantSettings(id, value)).toThrow(/pending/);
     }
+    const stale = request(false);
+    const [prior] = backend.pendingApprovals();
+    change(false);
+    expect(() => backend.reviewAssistantSettings(prior.id)).toThrow(/Cancel and request a new proposal/);
+    backend.cancelAssistantSettings(prior.id);
+    expect((await stale).isError).toBe(true);
+    change(true);
+    const live = store.getThread.bind(store);
+    for (const privacy of ["private", "incognito"] as const) {
+      const restricted = vi.spyOn(store, "getThread").mockImplementation(id => id === caller ? { ...live(id)!, privacy } : live(id));
+      try { expect((await request(false)).isError).toBe(true); }
+      finally { restricted.mockRestore(); }
+    }
     for (const invalidate of [
       () => { change(false); change(true); },
       () => backend.startNewSession(primary),
@@ -812,7 +825,7 @@ for (const path of ["server", "direct"] as const) {
       const [{ id }] = backend.pendingApprovals();
       backend.reviewAssistantSettings(id);
       await invalidate();
-      expect(() => backend.approveAssistantSettings(id, "off")).toThrow(/changed|unavailable/);
+      expect(() => backend.approveAssistantSettings(id, "off")).toThrow(/Cancel and request a new proposal|settings unavailable/);
       backend.cancelAssistantSettings(id);
       expect((await pending).isError).toBe(true);
     }
