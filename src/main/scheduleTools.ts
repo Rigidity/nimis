@@ -50,7 +50,7 @@ const revision = {
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
 };
-const userRequested = z.boolean().optional().describe("When the user asked for this. Also reaches the user's own schedules in your repository.");
+const userRequested = z.boolean().optional().describe("When the user asked for this. Also reaches the user's own schedules in any project, assistant follow-ups included.");
 const creation = { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion."),
   userRequested: z.boolean().optional().describe("When the user asked for an idle follow-up without an assistant. It becomes the user's schedule.") };
 const replacement = { ...revision, input, userRequested };
@@ -78,7 +78,7 @@ function live(backend: { activeCaller(id: string, write?: boolean): unknown; get
 export function scheduleTools(def: typeof define) {
   return {
     list_schedules: def({
-      description: "List project schedules including paused and completed. Elsewhere only yours are visible. Only managed schedules are editable. Times use Unix ms and local Mac cron.",
+      description: "List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups. Change managed ones directly, the user's with userRequested. Times use Unix ms and local Mac cron.",
       shape: { projectId: z.string().min(1).describe("Repository id or @no-project for general tasks") },
       readOnly: true,
       run: ({ backend, self }, { projectId }) => ({ timeZone: timeZone(), schedules: backend.scheduleTools.listFor(self, projectId) }),

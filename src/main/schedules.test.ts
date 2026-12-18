@@ -313,7 +313,7 @@ describe("schedules", () => {
     await waitFor(() => t.thread(worker.id)?.attentionAt != null && t.statusOf(worker.id) === "idle", "worker finished");
     const input = { ...t.task, when: { kind: "idle" }, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode, delivery, condition: "attention" } } as const;
     const s = t.backend.createSchedule(input);
-    expect(t.backend.scheduleTools.listFor(worker.id, t.project.id)).toEqual([]);
+    expect(t.backend.scheduleTools.listFor(worker.id, t.project.id)).toEqual([expect.objectContaining({ id: s.id, managed: false, user: true, delivery, prompt: input.prompt })]);
     t.backend.setSchedulePaused(s.id, true);
     const edited = t.backend.updateSchedule(s.id, { ...input, prompt: "report progress" });
     expect(edited).toMatchObject({ paused: true, nextRunAt: null, route: input.route });
@@ -399,17 +399,41 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
-  it("keeps hidden assistant prompts out of delegated duplicate checks", async () => {
+  it("lets any thread pause, resume, edit and delete the user's assistant follow-ups with userRequested, within its permissions", async () => {
+    const t = await owned();
+    const tools = t.backend.scheduleTools;
+    const s = t.backend.createSchedule(t.task);
+    // Another assistant, whose home is another project, sees it in full.
+    expect(tools.listFor(t.first.id, t.project.id)).toEqual([expect.objectContaining({ id: s.id, user: true, managed: false, primaryId: t.owner.id, prompt: t.task.prompt })]);
+    expect(() => tools.pauseFor(t.first.id, s.id, s.updatedAt, true)).toThrow(/userRequested/);
+    const paused = tools.pauseFor(t.first.id, s.id, s.updatedAt, true, true);
+    const resumed = tools.pauseFor(t.first.id, s.id, paused.updatedAt, false, true);
+    expect(resumed.paused).toBe(false);
+    const request = { name: "Renamed", prompt: "report again", when: t.task.when, projectId: t.project.id, threadId: null,
+      delivery: "assistant", condition: "ready", workspace: t.task.workspace, primaryId: t.owner.id } as const;
+    expect(() => tools.updateFor(t.first.id, s.id, resumed.updatedAt, request)).toThrow(/userRequested/);
+    const edited = tools.updateFor(t.first.id, s.id, resumed.updatedAt, request, true);
+    expect(edited).toMatchObject({ name: "Renamed", prompt: "report again", route: { primaryId: t.owner.id, delivery: "assistant" } });
+    // Editing it to run above the caller's permissions stays refused.
+    t.store.updateThread(t.owner.id, { permissionMode: "auto" });
+    expect(() => tools.updateFor(t.first.id, s.id, edited.updatedAt, request, true)).toThrow(/exceeds delegated permissions/);
+    t.store.updateThread(t.owner.id, { permissionMode: "default" });
+    tools.deleteFor(t.first.id, s.id, edited.updatedAt, true);
+    expect(t.backend.listSchedules()).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("keeps the user's assistant follow-ups out of delegated duplicate checks", async () => {
     const t = await owned();
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
     const tools = t.backend.scheduleTools;
-    t.backend.createSchedule(t.task);
+    const route = t.backend.createSchedule(t.task);
     const input = { ...t.task, route: undefined };
     const created = await tools.createFor(id, "new", input);
     const paused = tools.pauseFor(id, created.id, created.updatedAt, true);
     const edited = await tools.updateFor(id, created.id, paused.updatedAt, { ...input, name: "Edited" });
     expect(tools.pauseFor(id, created.id, edited.updatedAt, false)).toMatchObject({ paused: false });
-    expect(tools.listFor(id, t.project.id).map(s => s.id)).toEqual([created.id]);
+    expect(tools.listFor(id, t.project.id).map(s => s.id).sort()).toEqual([route.id, created.id].sort());
     expect(() => tools.createFor(id, "another", input)).toThrow(/already sends/);
     t.backend.shutdown();
   });
@@ -483,7 +507,7 @@ describe("schedules", () => {
     expect(() => reopened.backend.setSchedulePaused(s.id, false)).toThrow(/assistant/i);
     expect(() => reopened.backend.updateSchedule(s.id, t.task)).toThrow(/owner binding/);
     expect(() => reopened.backend.updateSchedule(s.id, { ...t.task, route: undefined })).toThrow(/ownership/);
-    expect(reopened.backend.scheduleTools.listFor(t.first.id, t.project.id)).toEqual([]);
+    expect(reopened.backend.scheduleTools.listFor(t.first.id, t.project.id)).toEqual([expect.objectContaining({ id: s.id, paused: true, user: true })]);
     expect(reopened.runnersCreated()).toBe(0);
     reopened.backend.shutdown();
   });

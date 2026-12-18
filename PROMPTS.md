@@ -1193,7 +1193,7 @@ Current thread ID, project, status, branch, links, watches and wake settings. Pa
 Permanently delete the requested managed schedule. Already dispatched work continues.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `userRequested` — When the user asked for this. Also reaches the user's own schedules in your repository.
+- `userRequested` — When the user asked for this. Also reaches the user's own schedules in any project, assistant follow-ups included.
 
 ### desktop_work
 
@@ -1300,7 +1300,7 @@ Registered repositories and active thread counts. General tasks use @no-project.
 
 ### list_schedules
 
-List project schedules including paused and completed. Elsewhere only yours are visible. Only managed schedules are editable. Times use Unix ms and local Mac cron.
+List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups. Change managed ones directly, the user's with userRequested. Times use Unix ms and local Mac cron.
 
 - `projectId` — Repository id or @no-project for general tasks
 
@@ -1512,7 +1512,7 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `userRequested` — When the user asked for this. Also reaches the user's own schedules in your repository.
+- `userRequested` — When the user asked for this. Also reaches the user's own schedules in any project, assistant follow-ups included.
 
 ### set_viewport
 
@@ -1604,7 +1604,7 @@ Replace a managed schedule, or the user's own with userRequested, using the full
 - `input.anyOf.1.roleId` — Shared role ID for worker delivery only.
 - `input.anyOf.1.briefing` — Include project changes. Requires a repository and no watched thread.
 - `input.anyOf.1.primaryId` — Exact ordinary assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling.
-- `userRequested` — When the user asked for this. Also reaches the user's own schedules in your repository.
+- `userRequested` — When the user asked for this. Also reaches the user's own schedules in any project, assistant follow-ups included.
 
 ### wait_for
 

@@ -1445,7 +1445,8 @@ for (const path of ["server", "direct"] as const) {
     const saved = JSON.parse(await invoke("create_schedule", { ...generalSchedule, input: { ...generalSchedule.input, workspace: "worktree" } }));
     expect(backend.pendingApprovals()).toEqual([]);
     expect(backend.listSchedules()[0]).toMatchObject({ projectId: NO_PROJECT, workspace: "local", creatorId: self });
-    expect(backend.scheduleTools.listFor(childTask.id, NO_PROJECT)).toEqual([]);
+    // Every thread sees every schedule in full; only its owner manages it.
+    expect(backend.scheduleTools.listFor(childTask.id, NO_PROJECT)).toEqual([expect.objectContaining({ id: saved.id, managed: false, user: false, prompt: input.prompt })]);
     expect(backend.scheduleTools.listFor(self, NO_PROJECT)[0].managed).toBe(true);
     backend.scheduleTools.deleteFor(self, saved.id, backend.listSchedules()[0].updatedAt);
     await invoke("create_schedule", { ...schedule, input: { ...input, permissionMode: "auto" } }, /permissions/);
@@ -1473,7 +1474,7 @@ for (const path of ["server", "direct"] as const) {
       expect(backend.listSchedules()).toEqual(beforeRoutes);
     }
     expect(JSON.parse(await invoke("list_schedules", { projectId: project })).schedules[0].managed).toBe(true);
-    expect(backend.scheduleTools.listFor(other, project)).toEqual([]);
+    expect(backend.scheduleTools.listFor(other, project)).toEqual([expect.objectContaining({ id: created.id, managed: false, user: false, prompt: input.prompt })]);
     expect(() => backend.scheduleTools.deleteFor(other, created.id, created.updatedAt)).toThrow(/manage/);
     const replacement = { ...input, name: "changed", prompt: "updated report" };
     await invoke("update_schedule", { ...revision(), input: { ...replacement, permissionMode: "auto" } }, /permissions/);
@@ -2178,8 +2179,8 @@ for (const path of ["server", "direct"] as const) {
     expect(() => save(request.id)).toThrow(/pending/);
     const [saved] = backend.listSchedules();
     expect(saved).toMatchObject({ ...edited, route: { primaryId: owner.id, assistantId: owner.projectId, delivery: "assistant" } });
-    expect(backend.scheduleTools.listFor(self, project.id)).toEqual([]);
-    expect(() => backend.scheduleTools.pauseFor(self, saved.id, saved.updatedAt, true)).toThrow();
+    expect(backend.scheduleTools.listFor(self, project.id)).toEqual([expect.objectContaining({ id: saved.id, managed: false, user: true, prompt: saved.prompt, primaryId: owner.id })]);
+    expect(() => backend.scheduleTools.pauseFor(self, saved.id, saved.updatedAt, true)).toThrow(/userRequested/);
     now = saved.nextRunAt!;
     await backend.runDueSchedules();
     expect(backend.getEvents(owner.id).some(e => e.event.kind === "user" && e.event.text.includes("Local edit"))).toBe(true);
@@ -2558,8 +2559,9 @@ for (const path of ["server", "direct"] as const) {
       { managed: true, primaryId, delivery: "worker", roleId: role.id, condition },
     ]);
     for (const other of [owner.id, await t.start(project.id)]) {
-      expect(backend.scheduleTools.listFor(other, project.id)).toEqual([]);
+      expect(backend.scheduleTools.listFor(other, project.id)).toEqual([expect.objectContaining({ id: saved.id, managed: false, user: false, delivery: "worker" })]);
       expect(() => backend.scheduleTools.deleteFor(other, saved.id, saved.updatedAt)).toThrow(/manage/);
+      expect(() => backend.scheduleTools.deleteFor(other, saved.id, saved.updatedAt, true)).toThrow(/Another agent manages it/);
     }
     const paused = await invoke("set_schedule_paused", { id: saved.id, expectedUpdatedAt: saved.updatedAt, paused: true, legacyExtra: true });
     expect(paused.paused).toBe(true);

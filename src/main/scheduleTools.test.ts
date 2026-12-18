@@ -110,11 +110,14 @@ it("checks actual target mode on create, update, resume, manual and timer runs",
   expect(JSON.stringify(t.backend.getEvents(threadId))).toContain("Sent by another Nimis thread, id " + t.owner);
 });
 
-it("protects UI and other owners' definitions and redacts native names, prompts and errors", async () => {
+it("shows UI and other owners' schedules in full, but changes them only as asked", async () => {
   const t = await fixture();
-  const native = t.backend.createSchedule({ ...t.input, name: "", prompt: "private" });
-  t.store.saveSchedule({ ...native, lastError: "private error" });
-  expect(JSON.stringify(await t.call("list_schedules", { projectId: t.projectId }))).not.toContain("private");
+  const native = t.backend.createSchedule({ ...t.input, name: "", prompt: "visible" });
+  t.store.saveSchedule({ ...native, lastError: "visible error" });
+  expect((await t.call("list_schedules", { projectId: t.projectId })).schedules).toEqual([expect.objectContaining({
+    id: native.id, managed: false, user: true, name: "visible", prompt: "visible", lastError: "visible error", failed: true,
+    threadId: null, permissionMode: t.input.permissionMode, workspace: t.input.workspace, model: t.input.model, effort: t.input.effort,
+  })]);
   await expect(t.call("delete_schedule", revision(native))).rejects.toThrow(/cannot manage/);
   const s = await t.call("create_schedule", t.create);
   expect((await nimisMcp(t.backend, await t.thread()).call("delete_schedule", revision(s))).isError).toBe(true);
@@ -275,7 +278,7 @@ it("applies requested cross-project schedules without a second prompt, then isol
   await expect(t.call("update_schedule", { ...revision(replaced), input: { ...input, permissionMode: "auto" } })).rejects.toThrow(/permissions/);
   expect((await t.call("list_schedules", { projectId })).schedules).toMatchObject([{ managed: true }]);
   const other = await t.thread();
-  expect(t.backend.scheduleTools.listFor(other, projectId)).toEqual([]);
+  expect(t.backend.scheduleTools.listFor(other, projectId)).toEqual([expect.objectContaining({ id: s.id, managed: false, user: false, prompt: "replace" })]);
   expect(() => t.backend.scheduleTools.deleteFor(other, s.id, s.updatedAt)).toThrow(/manage/);
   t.store.updateThread(t.owner, { permissionMode: "plan" });
   await t.due(s.nextRunAt);
@@ -348,7 +351,8 @@ it("honors role and creator limits, locks local edits and never reuses a creatio
   await expect(t.call("update_schedule", { ...revision(paused), input: t.input })).rejects.toThrow(/permissions/);
   t.store.updateThread(t.primary.id, { permissionMode: "default" });
   const local = t.backend.updateSchedule(s.id, { ...t.store.getSchedule(s.id)!, name: "Local edit" });
-  expect(t.backend.scheduleTools.listFor(t.owner, t.projectId)).toEqual([]);
+  // Edited in Schedules, the follow-up is the user's: listed in full, changed only with userRequested.
+  expect(t.backend.scheduleTools.listFor(t.owner, t.projectId)).toEqual([expect.objectContaining({ id: s.id, managed: false, user: true, name: "Local edit" })]);
   await expect(t.call("delete_schedule", revision(local))).rejects.toThrow(/manage/);
   t.backend.deleteSchedule(s.id);
   await expect(t.schedule()).rejects.toThrow(/already used/);
