@@ -456,6 +456,64 @@ describe("steering threads", () => {
     expect(await t.fails("create_thread", { watch: [], prompt: "edits", workspace: "local", permissionMode: "default" })).toMatch(/"Plan .*read-only.*" mode/);
   });
 
+  it("starts threads from the project's defaults: explicit > role > project > global, capped at the agent's own mode", async () => {
+    const t = await setUp();
+    await t.backend.setPermissionMode(t.self, "acceptEdits");
+    await t.backend.updateSettings({ defaultModel: "claude-opus-5-5", defaultEffort: "medium", defaultPermissionMode: "default" });
+    const run = (id: string) => t.runnerThreads.find(r => r.id === id);
+    // The fake agent reports its own model once it starts, so the model it was started with.
+    const started = async (id: string) => {
+      await waitFor(() => !!run(id), "the new thread's runner");
+      const { workspace, effort, permissionMode } = t.thread(id)!;
+      return { workspace, effort, permissionMode, model: run(id)!.model, cwd: run(id)!.cwd };
+    };
+    // Unset project fields use the global defaults, as before.
+    const global = await t.json("create_thread", { watch: [], prompt: "global", workspace: "local" });
+    expect(global).toMatchObject({ workspace: "local", effort: "medium", permissionMode: "default" });
+    expect(await started(global.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", permissionMode: "default" });
+
+    t.backend.updateProject(t.project.id, { defaults: { model: "claude-sonnet-5-5", effort: "high", permissionMode: "plan", workspace: "local" } });
+    // No workspace given: the project's "local", so no worktree.
+    const project = await t.json("create_thread", { watch: [], prompt: "project" });
+    expect(await started(project.id)).toMatchObject({ workspace: "local", model: "claude-sonnet-5-5", effort: "high", permissionMode: "plan" });
+    expect((await started(project.id)).cwd).toBe(t.repo);
+    // Explicit arguments win.
+    const explicit = await t.json("create_thread", { watch: [], prompt: "explicit", workspace: "local", model: "claude-haiku-5-5", effort: "low", permissionMode: "default" });
+    expect(await started(explicit.id)).toMatchObject({ model: "claude-haiku-5-5", effort: "low", permissionMode: "default" });
+    // A project default above the agent's own mode is lowered to it.
+    t.backend.updateProject(t.project.id, { defaults: { permissionMode: "bypassPermissions", workspace: "local" } });
+    expect((await t.json("create_thread", { watch: [], prompt: "capped" })).permissionMode).toBe("acceptEdits");
+    // A role's presets win over the project's; its unset ones fall back to the project's.
+    t.backend.updateProject(t.project.id, { defaults: { model: "claude-sonnet-5-5", effort: "high", permissionMode: "plan", workspace: "local" } });
+    const role = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Fixer", text: "Fix it.", workspace: null, permissionMode: "default", model: "claude-haiku-5-5", effort: null });
+    const preview = (await t.json("current_thread", { roleProject: t.project.id })).roles[0];
+    expect(preview).toMatchObject({ roleId: role.id, workspace: "local", model: "claude-haiku-5-5", effort: "high", permissionMode: "default" });
+    const worker = await t.json("create_thread", { watch: [], prompt: "role", roleId: role.id });
+    expect(await started(worker.id)).toMatchObject({ workspace: "local", model: "claude-haiku-5-5", effort: "high", permissionMode: "default" });
+    // The user's own new thread follows the same order.
+    const user = await t.backend.createThread({ projectId: t.project.id, prompt: "mine" });
+    expect(await started(user.id)).toMatchObject({ workspace: "local", model: "claude-sonnet-5-5", effort: "high", permissionMode: "plan" });
+    const mine = await t.backend.createThread({ projectId: t.project.id, prompt: "mine", workspace: "local", model: "claude-opus-5-5", effort: "max", permissionMode: "auto" });
+    expect(await started(mine.id)).toMatchObject({ model: "claude-opus-5-5", effort: "max", permissionMode: "auto" });
+    // An explicit or role workspace wins over the project's "local". The worktree needn't finish setting up.
+    sh(t.repo, "remote", "remove", "origin");
+    expect(t.thread((await t.json("create_thread", { watch: [], prompt: "isolated", workspace: "worktree" })).id)!.workspace).toBe("worktree");
+    const isolated = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Isolated", text: "Fix it.", workspace: "worktree", permissionMode: null, model: null, effort: null });
+    expect(t.thread((await t.json("create_thread", { watch: [], prompt: "role worktree", roleId: isolated.id })).id)!.workspace).toBe("worktree");
+    expect((await t.backend.createThread({ projectId: t.project.id, prompt: "mine", workspace: "worktree" })).workspace).toBe("worktree");
+    // A project model whose provider is turned off falls back to the global model.
+    t.backend.updateProject(t.project.id, { defaults: { model: "gpt-6.3-astra", workspace: "local" } });
+    await t.backend.updateSettings({ providers: ["claude"] });
+    const off = await t.backend.createThread({ projectId: t.project.id, prompt: "provider off" });
+    expect(await started(off.id)).toMatchObject({ model: "claude-opus-5-5" });
+    expect(t.thread(off.id)!.provider).toBe("claude");
+    // Clearing them restores the global defaults.
+    t.backend.updateProject(t.project.id, { defaults: {} });
+    expect(t.backend.listProjects().find(p => p.id === t.project.id)!.defaults).toBeUndefined();
+    const cleared = await t.json("create_thread", { watch: [], prompt: "cleared", workspace: "local" });
+    expect(await started(cleared.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", permissionMode: "default" });
+  });
+
   it("orders permission modes from plan to bypass", () => {
     const order = ["plan", "default", "acceptEdits", "auto", "bypassPermissions"] as const;
     order.forEach((parent, p) =>

@@ -1371,8 +1371,10 @@ export class Desktops {
       this.save();
       if (c.action === "start") {
         requireThat(c.id === c.operation && !thread && c.text.trim(), "Invalid start.");
-        const mode = leastPermissive(c.ceiling, b.getSettings().defaultPermissionMode);
-        requireThat(mode !== "plan", "Desktop is in plan mode.");
+        // The project's default mode, else the global one, within the lead's ceiling. Delegated work always gets its own worktree.
+        const userDefault = () => b.newThreadDefaults(c.project).defaultPermissionMode;
+        const mode = leastPermissive(c.ceiling, userDefault());
+        requireThat(mode !== "plan", "Plan mode is the default here, so delegated work can't start.");
         await b.createThread(
           {
             projectId: c.project,
@@ -1392,7 +1394,7 @@ export class Desktops {
           [],
           () => {
             this.check(p);
-            requireThat(permissionWithin(mode, b.getSettings().defaultPermissionMode), "Permissions changed.");
+            requireThat(permissionWithin(mode, userDefault()), "Permissions changed.");
           },
           r.thread,
         );

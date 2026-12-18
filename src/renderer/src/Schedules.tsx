@@ -27,7 +27,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { showError } from "./errors";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
-import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, draftRouteError, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
+import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, draftRouteError, moveDraft, NEW_THREAD, newDraft, REPEATS, type ScheduleDraft } from "./scheduleDraft";
 import { clockTime, timeAgoPhrase, timeUntil, useMinuteTick } from "./time";
 
 /** Every schedule, kept current from the backend's schedules-changed events. */
@@ -99,7 +99,7 @@ export function SchedulesView({
       {editing === null ? (
         <div>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => setEditing({ id: null, initial: newDraft(defaultProjectId, settings) })}>
+            <Button size="sm" onClick={() => setEditing({ id: null, initial: newDraft(defaultProjectId, settings, Date.now(), projects.find(p => p.id === defaultProjectId)) })}>
               <Plus /> New schedule
             </Button>
             {defaultProjectId !== NO_PROJECT && BRIEFINGS.map((briefing) => (
@@ -107,7 +107,7 @@ export function SchedulesView({
                 key={briefing.name}
                 variant="outline"
                 size="sm"
-                onClick={() => setEditing({ id: null, initial: briefingDraft(defaultProjectId, settings, briefing) })}
+                onClick={() => setEditing({ id: null, initial: briefingDraft(defaultProjectId, settings, briefing, projects.find(p => p.id === defaultProjectId)) })}
               >
                 {briefing.name}…
               </Button>
@@ -126,6 +126,7 @@ export function SchedulesView({
           projects={projects}
           threads={threads}
           providers={settings.providers}
+          settings={settings}
           onDone={() => setEditing(null)}
         />
       )}
@@ -287,6 +288,7 @@ function ScheduleEditor({
   projects,
   threads,
   providers,
+  settings,
   onDone,
 }: {
   templates: PromptTemplate[];
@@ -298,6 +300,7 @@ function ScheduleEditor({
   projects: Project[];
   threads: Thread[];
   providers: readonly ProviderId[];
+  settings: Settings;
   onDone: () => void;
 }) {
   const [draft, setDraft] = useState(initial);
@@ -370,7 +373,14 @@ function ScheduleEditor({
           label="Project"
           options={projects.map((p) => ({ value: p.id, label: p.name }))}
           value={draft.projectId}
-          onChange={(projectId) => setDraft((d) => ({ ...d, projectId, target: NEW_THREAD, briefing: projectId !== NO_PROJECT && d.briefing }))}
+          onChange={(projectId) => setDraft((d) => ({
+            ...d,
+            // Only a new schedule follows project defaults. A saved one keeps its choices.
+            ...(scheduleId === null && moveDraft(d, settings, projects.find(p => p.id === d.projectId), projects.find(p => p.id === projectId))),
+            // A briefing stays in the project folder.
+            ...(d.briefing && { workspace: d.workspace }),
+            projectId, target: NEW_THREAD, briefing: projectId !== NO_PROJECT && d.briefing,
+          }))}
         />
       </SettingRow>
       {draft.projectId !== NO_PROJECT && <SettingRow

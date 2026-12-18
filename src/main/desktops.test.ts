@@ -932,6 +932,22 @@ it("keeps a paired creation valid across a sidebar reorder on the host", async (
   expect(b.thread(created!)?.projectId).toBe(b.project.id);
 });
 
+it("shows paired peers a project's own defaults and rejects a start made before they changed", async () => {
+  const { x, y, b } = await setup();
+  const { call } = await share(y, x, "control");
+  const stale = x.state().directory!.defaults;
+  expect(stale.projects).toBeUndefined();
+  b.backend.updateProject(b.project.id, { defaults: { permissionMode: "plan", effort: "max", workspace: "local" } });
+  await x.poll();
+  const { defaults } = x.state().directory!;
+  expect(defaults.projects?.[b.project.id]).toMatchObject({ mode: "plan", effort: "max", workspace: "local" });
+  expect(defaults.revision).not.toBe(stale.revision);
+  const start = { kind: "create", id: b.project.id, workspace: "local", text: "hello" } as const;
+  await expect(call({ ...start, operation: randomUUID(), revision: stale.revision })).rejects.toThrow(/changed/);
+  const { created } = await call({ ...start, operation: randomUUID(), revision: defaults.revision });
+  expect(b.thread(created!)).toMatchObject({ permissionMode: "plan", effort: "max", workspace: "local" });
+});
+
 it("scopes sidebar mutations to the owning Mac, grant and displayed row", async () => {
   const { x, y, a, b } = await setup(true);
   const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "hello", title: "Original", workspace: "local" });

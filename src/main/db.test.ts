@@ -49,6 +49,27 @@ describe("Store", () => {
     reopened["db"].close();
   });
 
+  it("keeps existing projects on the global defaults and stores only known project defaults", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("thread_defaults"))));
+    old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+    old["db"].close();
+    const store = new Store(file);
+    expect(store.getProject("repo")!.defaults).toBeUndefined();
+    store.updateProject("repo", { defaults: { model: " claude-haiku-5-5 ", effort: "loud", permissionMode: "plan", workspace: "local", extra: 1 } as never });
+    store["db"].close();
+    const reopened = new Store(file);
+    expect(reopened.getProject("repo")!.defaults).toEqual({ model: "claude-haiku-5-5", permissionMode: "plan", workspace: "local" });
+    // Updating other fields leaves them; an empty object clears them.
+    reopened.updateProject("repo", { name: "Renamed" });
+    expect(reopened.getProject("repo")!.defaults).toEqual({ model: "claude-haiku-5-5", permissionMode: "plan", workspace: "local" });
+    reopened.updateProject("repo", { defaults: {} });
+    expect(reopened.getProject("repo")!.defaults).toBeUndefined();
+    reopened["db"].close();
+  });
+
   it("upgrades timed and delegated rows after privacy without assigning an assistant", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

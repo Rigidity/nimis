@@ -282,7 +282,9 @@ export function PairedConversation({
   const [changes, toggle] = useState(false);
   const [agent, showAgent] = useState<string | null>(null);
   const [folder, choose] = useDraft("workspace:" + key, drafts);
-  const workspace = id === NO_PROJECT || folder === "local" ? "local" : "worktree";
+  // The project's own defaults on the owning desktop, where it has them.
+  const start = directory.defaults.projects?.[id] ?? { ...directory.defaults, workspace: "worktree" as const };
+  const workspace = id === NO_PROJECT || (folder || start.workspace) === "local" ? "local" : "worktree";
   const mounted = useRef(false);
   const focused = useWindowFocused();
   useEffect(() => {
@@ -363,7 +365,7 @@ export function PairedConversation({
     if (blocked || (kind !== "interrupt" && !canMessage)) return;
     if (kind !== "interrupt" && kind !== "resume") {
       try {
-        checkCommand(draft, thread?.provider ?? providerOfModel(defaults.model), !!thread?.sessionId, false);
+        checkCommand(draft, thread?.provider ?? providerOfModel(start.model), !!thread?.sessionId, false);
       } catch (e) {
         showError(e);
         return;
@@ -410,7 +412,7 @@ export function PairedConversation({
                   thread.permissionChange?.from ?? thread.activeSettings?.permissionMode ?? thread.permissionMode,
                   thread.status,
                 ].join(" · ")
-              : [defaults.model, defaults.effort, defaults.mode].join(" · ")}
+              : [start.model, start.effort, start.mode].join(" · ")}
             {!control && " · View only"}
           </div>
         </div>

@@ -128,7 +128,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B22** For local work use list_threads and get_thread to match project, branch, PR, permissions and active work, including settled threads for past work.
 
-**B23** Reuse a compatible worker with send_message or use create_thread in the target project, defaulting to a worktree.
+**B23** Reuse a compatible worker with send_message or use create_thread in the target project, which uses the project's default workspace.
 
 **B24** Watch finished, failed, stopped and needs-input, adding pr for PR work.
 
@@ -1184,7 +1184,7 @@ Schedule requested work in any registered repository or @no-project (local). Pre
 
 ### create_thread
 
-Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to a new worktree and user permissions capped by yours. Watch events arrive after your turn.
+Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace "worktree" for isolation. Watch events arrive after your turn.
 
 - `roleId` — Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings.
 - `prompt` — Include the requested outcome, target and relevant instructions. Workers cannot see this conversation.
@@ -1195,10 +1195,10 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `links.items.target` — A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123.
 - `links.items.role` — Default implementing.
 - `exactTitle` — Disable automatic naming only for an exact user-specified title.
-- `workspace` — worktree creates a branch. local shares the main checkout. @no-project uses its own local folder.
-- `provider` — The coding agent to run it with: "claude" (Claude Code), "codex" (Codex). Defaults to the provider of `model`, else of the user's default model.
-- `model` — A model id of the provider's, like claude-fable-5-2 or claude-opus-5-5. Defaults to the user's default model, if it's the provider's.
-- `effort` — Reasoning effort. Defaults to the user's default.
+- `workspace` — worktree creates a branch. local shares the main checkout. Defaults to the project's default, else worktree. @no-project uses its own local folder.
+- `provider` — The coding agent to run it with: "claude" (Claude Code), "codex" (Codex). Defaults to the provider of `model`, else of the default model.
+- `model` — A model id of the provider's, like claude-fable-5-2 or claude-opus-5-5. Defaults to the project's or user's default model, if it's the provider's.
+- `effort` — Reasoning effort. Defaults to the project's or user's default.
 - `permissionMode` — From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary tool prompts; questions for the user and Claude Code's safety checks still apply). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 
 ### current_thread

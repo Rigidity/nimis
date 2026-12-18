@@ -2,6 +2,7 @@ import { completedAssistant } from "@shared/attention";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { checkCommand, generalTasks, isBusy, NO_PROJECT, providerOfModel } from "@shared/types";
+import { newThreadDefaults } from "@shared/projectDefaults";
 import type { DesktopDirectory, DesktopRequest, DesktopResponse } from "@shared/desktop";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
@@ -42,10 +43,15 @@ export class PairedThreads {
 
   private defaults(projects = this.b.listProjects()) {
     const s = this.b.getSettings();
+    const own = projects.filter(p => p.defaults).sort((a, b) => a.id.localeCompare(b.id)).map(p => {
+      const d = newThreadDefaults(s, p);
+      return [p.id, { model: d.defaultModel, mode: d.defaultPermissionMode, effort: d.defaultEffort, workspace: d.workspace }] as const;
+    });
     return {
       model: s.defaultModel,
       mode: s.defaultPermissionMode,
       effort: s.defaultEffort,
+      ...(own.length > 0 && { projects: Object.fromEntries(own) }),
       revision: revision(
         s.defaultModel,
         s.defaultPermissionMode,
@@ -53,6 +59,7 @@ export class PairedThreads {
         s.worktreesDir,
         s.providers,
         s.branchPrefix,
+        own,
         projects.map(p => [p.id, p.path, p.setupScript] as const).sort(([a], [b]) => a.localeCompare(b)),
       ),
     };
@@ -102,7 +109,7 @@ export class PairedThreads {
         if (this.defaults().revision !== a.revision) throw new Error(changed);
       };
       check();
-      checkCommand(a.text, providerOfModel(b.getSettings().defaultModel), false, false);
+      checkCommand(a.text, providerOfModel(b.newThreadDefaults(id).defaultModel), false, false);
       if (id === NO_PROJECT && a.workspace !== "local") throw new Error("Choose a project for a worktree.");
       const thread = await b.createThread({ projectId: id, prompt: a.text, workspace: a.workspace, fromUser: true }, undefined, [], check);
       return { created: thread.id };

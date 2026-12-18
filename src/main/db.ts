@@ -1,6 +1,7 @@
 import { isOrdinary } from "@shared/privacy";
 import { dirname, join } from "node:path";
 import { NO_PROJECT } from "@shared/types";
+import { cleanProjectDefaults } from "@shared/projectDefaults";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
 import { createHash, randomUUID } from "node:crypto";
@@ -860,6 +861,8 @@ export const MIGRATIONS = [
   `ALTER TABLE schedules ADD COLUMN delegated_check_at INTEGER;`,
   // Where a queued message came from (a schedule, Nimis itself), so its turn shows it.
   `ALTER TABLE queued_messages ADD COLUMN origin TEXT;`,
+  // A project's own defaults for new threads (ProjectDefaults as JSON), or NULL to use the global ones.
+  `ALTER TABLE projects ADD COLUMN thread_defaults TEXT;`,
 ];
 
 /**
@@ -1107,7 +1110,18 @@ function toProject(r: Row): Project {
     githubRepo: null,
     assistant: r.assistant === 1,
     ...(r.default_assistant === 1 && { defaultAssistant: true }),
+    ...projectDefaultsField(r.thread_defaults),
   };
+}
+
+function projectDefaultsField(raw: unknown): Pick<Project, "defaults"> {
+  if (typeof raw !== "string") return {};
+  try {
+    const defaults = cleanProjectDefaults(JSON.parse(raw));
+    return Object.keys(defaults).length ? { defaults } : {};
+  } catch {
+    return {};
+  }
 }
 
 function toTemplate(r: Row): PromptTemplate {
@@ -1490,12 +1504,16 @@ export class Store {
     }
   }
 
-  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads">>): void {
+  updateProject(id: string, patch: Partial<Pick<Project, "name" | "setupScript" | "beads" | "defaults">>): void {
     if (this.isPrivateHome(id)) throw new Error("Project not found.");
     if (patch.name !== undefined) this.db.prepare("UPDATE projects SET name = ? WHERE id = ?").run(patch.name, id);
     if (patch.beads !== undefined) this.db.prepare("UPDATE projects SET beads = ? WHERE id = ?").run(patch.beads, id);
     if (patch.setupScript !== undefined)
       this.db.prepare("UPDATE projects SET setup_script = ? WHERE id = ?").run(patch.setupScript, id);
+    if (patch.defaults !== undefined) {
+      const defaults = cleanProjectDefaults(patch.defaults);
+      this.db.prepare("UPDATE projects SET thread_defaults = ? WHERE id = ?").run(Object.keys(defaults).length ? JSON.stringify(defaults) : null, id);
+    }
   }
 
   assertRemovable(id: string): void {
