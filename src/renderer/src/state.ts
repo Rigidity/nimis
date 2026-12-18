@@ -360,7 +360,8 @@ export function useBackendState() {
     });
   };
 
-  return { projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
+  const refreshUsage = () => void usageSync.load(window.nimis.getUsage()).catch(showError);
+  return { refreshUsage, projects, threads, approvals, titling, compacting, tasks, settings, attentionSettings: privacyReady ? settings : null, loadRemoteImages: privacyReady && !!settings?.loadRemoteImages, usage, templates, templatesLoaded: templateStatus === "loaded", retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread, reorderProjects, reorderThreads };
 }
 
 /** A thread's timeline, loaded once and then appended to from live events. */
