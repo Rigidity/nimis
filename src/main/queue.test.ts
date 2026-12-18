@@ -42,8 +42,8 @@ describe("message queue", () => {
   it("tells the agent and the timeline when a message that waited in the queue was sent", async () => {
     const t = await busyThread();
     const send = vi.spyOn(t.runners[0], "send");
-    const queuedAt = Date.now();
     t.backend.sendUserMessage(t.id, "while you work");
+    const queuedAt = t.items()[0].createdAt;
     // Delivered five minutes later, once the turn ends.
     vi.useFakeTimers({ toFake: ["Date"], now: queuedAt + 5 * 60_000 });
     try {

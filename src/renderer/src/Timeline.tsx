@@ -879,7 +879,7 @@ const ItemList = memo(function ItemList({
               <RotateCcw className="size-3.25" />
               {item.toolsRefreshed ? "New session for updated tools · Limited history" : "New session"} · {providerLabel(item.provider)}
               {item.model ? ` · ${modelLabel(item.model, codexModels)}` : ""}
-              <Timestamp at={item.at} />
+              <DividerTime at={item.at} />
             </span>
             <div className="h-px flex-1 bg-border" />
           </div>
@@ -901,7 +901,7 @@ const ItemList = memo(function ItemList({
               <span className="flex items-center gap-1.5">
                 <RotateCcw className="size-3 shrink-0" />
                 {resumedLabel(item)}
-                <Timestamp at={item.at} />
+                <DividerTime at={item.at} />
               </span>
               <Separator className="flex-1" />
             </div>
@@ -921,7 +921,7 @@ const ItemList = memo(function ItemList({
             <span className="flex items-center gap-1.5 tabular-nums">
               <FoldVertical className="size-3 shrink-0" />
               {compactedLabel(item)}
-              <Timestamp at={item.at} />
+              <DividerTime at={item.at} />
             </span>
             <Separator className="flex-1" />
           </div>
@@ -936,7 +936,7 @@ const ItemList = memo(function ItemList({
               {item.stopped && <CircleStop className="size-3" />}
               {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"}
               {spend && ` · ${spend.text}`}
-              <Timestamp at={item.at} className="text-inherit" />
+              <DividerTime at={item.at} />
             </span>
             {item.ok && ctx.assistantId &&
               <ReplyMemoryButton key={ctx.threadId} assistantId={ctx.assistantId} threadId={ctx.threadId} seq={Number(item.key)} />}
@@ -969,6 +969,12 @@ function ErrorRow({ text, at }: { text: string; at?: number }) {
 /** A tool call's time in its header, shown on hover and while it's open (a tap opens it on a phone). */
 function HoverTime({ at }: { at: number | undefined }) {
   return <Timestamp at={at} className="hidden group-hover/tool:inline group-focus-within/tool:inline group-data-[state=open]/tool:inline" />;
+}
+
+/** A divider's time, after its label: "Done · 12s · 3 steps · 4:29 PM". */
+function DividerTime({ at }: { at: number | undefined }) {
+  if (at === undefined) return null;
+  return <><span aria-hidden>·</span><Timestamp at={at} className="text-xs text-inherit" /></>;
 }
 
 /** A one-line row with its time at the end. */
