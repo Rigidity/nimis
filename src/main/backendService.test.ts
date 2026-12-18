@@ -1,6 +1,7 @@
 import * as perf from "./perf";
 import { PrivateTraceGuard } from "./privateTrace";
 import { randomUUID } from "node:crypto";
+import * as privateThreads from "@shared/privateThreads";
 import type { PrivateView } from "@shared/privateThreads";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
@@ -498,6 +499,8 @@ describe("private desktop trace exclusion", () => {
   });
 
   it("reserves before profiling with Incognito alone without enabling private reads", async () => {
+    const switches: { readonly DESKTOP_PRIVATE_THREADS: boolean } = privateThreads;
+    vi.spyOn(switches, "DESKTOP_PRIVATE_THREADS", "get").mockReturnValue(false);
     const t = start();
     const steps = vi.spyOn(t.main, "privateTrace");
     vi.spyOn(perf, "startCpuProfile").mockResolvedValue(async () => ({}));
