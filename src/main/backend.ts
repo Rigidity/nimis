@@ -6536,13 +6536,17 @@ export class Backend {
    * approval), it isn't named again, and automatic cleanup may delete it once it's due. `fromThread`
    * is the thread whose agent settles it, if one does.
    */
-  async settleThread(threadId: string, fromThread?: string): Promise<void> {
+  async settleThread(threadId: string, fromThread?: string, userRequested = false): Promise<void> {
     const thread = this.mustThread(threadId);
     if (thread.settledAt !== null) return;
     if (thread.assistant) throw new Error("The assistant doesn't settle: it's there for good.");
     if (isSettingUp(thread.status)) throw new Error("This thread is still being set up.");
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
-    if (fromThread && this.pendingSettlementWork(thread)) throw new Error("Pending work. Finish it or let the user settle this thread in Nimis.");
+    if (fromThread && !userRequested && this.pendingSettlementWork(thread)) {
+      throw new Error("Pending work. Finish it or let the user settle this thread in Nimis. Only if the user explicitly asked you to settle it, pass userRequested.");
+    }
+    // PR follow-ups it does or receives would spend usage on, or reopen, a thread the user dropped.
+    if (userRequested) this.cancelPrRoutes(threadId);
     this.assignments.delete(threadId);
     this.workerReviews.delete(threadId);
     this.noteStoppedBy(threadId, fromThread);
@@ -6571,6 +6575,60 @@ export class Backend {
     this.pauseQueue(threadId, QUEUE_PAUSED.settled);
     await this.stopRunner(threadId);
     this.closeBrowserQuietly(threadId);
+  }
+
+  /**
+   * Settles another thread with pending work, for an agent the user explicitly asked to. A live turn,
+   * approval or background task must be stopped first: settling doesn't cut work short on an agent's
+   * say. Everything else is settled as the user settling it in Nimis would, plus its PR follow-ups are
+   * cancelled. PRs, issues and schedules are never closed or deleted. Returns what was cleared and
+   * what was left, for the agent to report.
+   */
+  async settleAtUserRequest(threadId: string, fromThread: string): Promise<{ cleared: string[]; left: string[] }> {
+    const thread = this.mustThread(threadId);
+    const id = thread.id;
+    if (id === fromThread) throw new Error("Settle your own thread without userRequested.");
+    if (thread.settledAt !== null || thread.assistant || isSettingUp(thread.status) || this.deleting.has(id)) {
+      await this.settleThread(id, fromThread);
+      return { cleared: [], left: [] };
+    }
+    if (isBusy(thread.status) || this.pending.has(id) || this.hasActiveTasks(id) || this.hasPendingApproval(id)) {
+      throw new Error("It's working right now. If the user wants that stopped too, interrupt it (interrupt_thread, or stop_task for background tasks), then settle it.");
+    }
+    if (this.listSchedules().some(s => s.launching && (s.threadId === id || s.creatorId === id || s.route?.primaryId === id))) {
+      throw new Error("A schedule is starting work for it right now. Try again once that run has started.");
+    }
+    const cleared: string[] = [];
+    const left: string[] = [];
+    const count = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+    if (this.resumes.has(id)) cleared.push("Its pending resume after restart was cancelled.");
+    const held = this.heldNews.filter(row => row.watcher === id).length
+      + [...(this.watchNews.get(id)?.threads.values() ?? [])].reduce((n, items) => n + items.length, 0);
+    if (held) cleared.push(`${count(held, "undelivered watch update")} dropped.`);
+    for (const [worker, route] of this.prRoutes) {
+      if (worker === id) cleared.push(`Its follow-up on PR ${route.ref} was cancelled.`);
+      else if (route.parent === id) cleared.push(`${this.store.getThread(worker)?.title ?? worker}'s follow-up on PR ${route.ref} for it was cancelled.`);
+    }
+    if (thread.snoozedUntil !== null) cleared.push("Its snooze was cleared.");
+    const queued = this.store.listQueue(id).length;
+    if (queued) left.push(`${count(queued, "queued message")} kept, paused. They're sent only if it's unsettled.`);
+    for (const link of thread.links) {
+      if (OPEN_STATES.has(link.state)) left.push(`${link.kind === "github-pr" ? "PR" : link.kind === "jira" ? "Ticket" : "Issue"} ${link.ref} is still open.`);
+    }
+    for (const { threadId: child } of this.store.watching(id, true)) {
+      const t = this.store.getThread(child);
+      if (t?.parentId === id && t.settledAt === null && this.activeWork(t)) left.push(`Its worker ${t.title || t.id} keeps working.`);
+    }
+    for (const s of this.listSchedules()) {
+      if (s.threadId !== id && s.creatorId !== id && s.route?.primaryId !== id) continue;
+      if (s.nextRunAt === null && !s.paused) continue;
+      const effect = s.creatorId === id ? "It's skipped while its owner is settled."
+        : s.threadId === id && !s.creatorId ? "It reopens the thread when it next runs."
+        : "Its runs for this thread are skipped while it's settled.";
+      left.push(`Schedule "${s.name}" (${s.id}) is kept. ${effect}`);
+    }
+    await this.settleThread(id, fromThread, true);
+    return { cleared, left };
   }
 
   /**

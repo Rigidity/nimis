@@ -1576,8 +1576,10 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.pendingApprovals()).toHaveLength(0);
 
     await invoke("settle_thread", { threadId: child.id }, /Pending work/);
+    await invoke("settle_thread", { threadId: child.id, userRequested: true }, /working right now/);
+    await invoke("settle_thread", { threadId: self, userRequested: true }, /your own thread without it/);
     await invoke("interrupt_thread", { threadId: child.id });
-    await invoke("settle_thread", { threadId: peer });
+    expect(await invoke("settle_thread", { threadId: peer, userRequested: true })).toBe("Settled.");
     await invoke("unsettle_thread", { threadId: peer });
     expect([...exercised].sort(), "Add backend parity cases for every new MCP tool").toEqual([...NIMIS_TOOL_NAMES].sort());
   });

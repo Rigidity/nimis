@@ -178,6 +178,19 @@ it("fails closed after the owner settles", async () => {
   expect(t.backend.listSchedules()[0].lastError).toBeNull();
 });
 
+it("keeps schedules when the user asks to settle their owner or destination", async () => {
+  const t = await fixture();
+  const target = await t.thread();
+  const s = await t.call("create_schedule", { ...t.create, input: { ...t.input, threadId: target } });
+  await expect(t.call("settle_thread", { threadId: target })).rejects.toThrow(/Pending work/);
+  const settled = await t.tools.call("settle_thread", { threadId: target, userRequested: true });
+  expect(settled.content[0].text).toBe(`Settled.\nLeft as is:\n- Schedule "morning" (${s.id}) is kept. Its runs for this thread are skipped while it's settled.`);
+  const other = await t.thread();
+  const owner = await nimisMcp(t.backend, other).call("settle_thread", { threadId: t.owner, userRequested: true });
+  expect(owner.content[0].text).toBe(`Settled.\nLeft as is:\n- Schedule "morning" (${s.id}) is kept. It's skipped while its owner is settled.`);
+  expect(t.backend.listSchedules()).toMatchObject([{ id: s.id }]);
+});
+
 it("reserves provider approvals for every schedule mutation to the user and revalidates replacement arguments", async () => {
   const t = await fixture();
   const entries = t.tools.server().tools.filter((tool) => tool.name.includes("schedule"));
@@ -393,7 +406,9 @@ it("keeps a recurring role destination reserved while its worker starts", async 
     expect(retry).rejects.toThrow(/already sends/),
     expect(t.call("settle_thread", {})).rejects.toThrow(/Pending work/),
     expect(t.call("settle_thread", { threadId })).rejects.toThrow(/Pending work/),
+    expect(t.call("settle_thread", { threadId, userRequested: true })).rejects.toThrow(/schedule is starting work/),
   ]);
+  expect(t.backend.getThread(threadId)?.settledAt).toBeNull();
   expect((await listing).schedules).toMatchObject([{ launching: true, nextRunAt: null }]);
   await running;
   expect(t.backend.listSchedules()).toMatchObject([{ id: s.id, lastError: null, lastThreadId: expect.any(String) }]);

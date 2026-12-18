@@ -911,6 +911,35 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("settles a snoozed watcher with held reports and its worker's PR follow-up when the user asks", async () => {
+    const t = await assigned();
+    t.backend.snoozeThread(t.parent, 60);
+    t.backend.sendMessage(t.worker, "hello");
+    await waitFor(() => !!t.store.getValue<unknown[]>("snoozedNews")?.length && t.idle(t.worker), "held news");
+    const rewatch = await t.watch();
+    expect(rewatch.error, rewatch.text).toBe(false);
+    expect(t.backend.prFollowUp(t.worker)).toBeDefined();
+    const caller = await t.start();
+    const asked = (threadId: string, userRequested?: boolean) => t.call("settle_thread", { threadId, userRequested }, caller);
+    expect((await asked(t.parent)).text).toMatch(/Pending work/);
+    const report = await asked(t.parent, true);
+    expect(report.error, report.text).toBe(false);
+    expect(report.text).toMatch(/^Settled\.\nCleared:\n- \d+ undelivered watch updates? dropped\.\n/);
+    expect(report.text).toContain(`follow-up on PR ${ref} for it was cancelled.`);
+    expect(report.text).toContain("- Its snooze was cleared.");
+    expect(t.thread(t.parent)?.settledAt).not.toBeNull();
+    expect(t.store.getValue<unknown[]>("snoozedNews") ?? []).toEqual([]);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+
+    // The worker's own open PRs are reported, never closed.
+    const worker = await asked(t.worker, true);
+    expect(worker.error, worker.text).toBe(false);
+    expect(worker.text).toContain("- PR acme/app#1 is still open.");
+    expect(worker.text).toContain("- PR acme/app#2 is still open.");
+    expect(t.thread(t.worker)?.links.map(l => l.state)).toEqual(["open", "open"]);
+    t.backend.shutdown();
+  });
+
   it("escalates a routine marker delivered as commentary without a final answer", async () => {
     const t = await assigned();
     const append = t.store.appendEvent.bind(t.store);

@@ -562,15 +562,25 @@ const TOOLS = {
 
   settle_thread: def({
     description:
-      "Archive finished work. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners and destinations to finish or to the user.",
-    shape: { threadId: optionalThreadIdArg },
+      "Archive finished work. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners and destinations to finish or to the user, unless the user explicitly asked you to settle that thread: then pass userRequested.",
+    shape: {
+      threadId: optionalThreadIdArg,
+      userRequested: z.boolean().optional().describe(
+        "Only when the user explicitly asked to settle or drop this other thread. Settles it despite pending work: it drops undelivered updates, its snooze and PR follow-ups, and pauses queued messages. It never closes PRs, issues or schedules. Stop a running turn or task first if the user wants. Report every returned item to the user.",
+      ),
+    },
     destructive: true,
     run: async ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId ?? self);
       if (target.settledAt !== null) return "Already settled.";
       if (target.id === self) {
+        if (args.userRequested) throw new Error("userRequested is for settling another thread. Settle your own thread without it.");
         await backend.settleWhenTurnEnds(self);
         return "This thread will be settled when its current turn ends.";
+      }
+      if (args.userRequested) {
+        const { cleared, left } = await backend.settleAtUserRequest(target.id, self);
+        return ["Settled.", ...(cleared.length ? ["Cleared:", ...cleared.map(c => `- ${c}`)] : []), ...(left.length ? ["Left as is:", ...left.map(l => `- ${l}`)] : [])].join("\n");
       }
       await backend.settleThread(target.id, self);
       return "Settled.";
