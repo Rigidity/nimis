@@ -10,6 +10,10 @@ With **Settings → Integrations → Link issues and PRs automatically** on, nim
 
 The sidebar shows only implementing links. Reviewing links appear dimmed in the thread header, and still raise `pr-ci` and `pr-review` watch events and re-reviews on push when you set them up.
 
+## Commit & PR
+
+The thread header's **Commit & PR** button commits what's uncommitted in the thread's checkout, pushes its branch and opens a PR, without spending a turn of the thread. The utility model writes the commit message, PR title and description from the thread's conversation, the diff and the repository's PR template, following **Settings → Integrations → Commit and PR writing**. You edit them before anything is committed or pushed. PRs open ready for review unless you tick **Open as a draft**, and are linked to the thread as implementing. When the branch already has an open PR, it only commits and pushes. Git hooks run as usual and their output is shown when a step fails. Pushes are never forced. It refuses a detached HEAD, the default branch, or a branch with nothing to commit or push.
+
 ## Re-review linked pull requests
 
 In the thread header, open a PR’s menu, choose **Mark as reviewing**, then turn on **Re-review on push** for each PR you want followed. This is off by default and independent of notifications about PRs the thread implements.

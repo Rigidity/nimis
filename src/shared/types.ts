@@ -1036,6 +1036,8 @@ export interface Settings {
   terminal: string;
   /** The terminal command when `terminal` is "custom", like `editorCommand`. */
   terminalCommand: string;
+  /** The user's own instructions for the commit messages and PRs the utility model writes for Commit & PR; empty for none. */
+  commitInstructions: string;
   /**
    * Stop a provider's work once one of its weekly plan limits reaches this percentage (see
    * usageStopFor), or null for never. Each provider stops on its own: the others' threads carry on.
@@ -1696,6 +1698,49 @@ export interface PruneResult {
   pruned: number;
 }
 
+/** A branch's open PR on GitHub. */
+export interface BranchPr {
+  number: number;
+  url: string;
+  title: string;
+}
+
+/** What Commit & PR would do for a thread's branch, with text for the user to edit (see NimisApi.draftCommitPr). */
+export interface CommitPrDraft {
+  branch: string;
+  /** The remote's default branch the PR goes into, e.g. "main". */
+  base: string;
+  /** Files with uncommitted changes, which get committed; 0 when there's nothing to commit. */
+  uncommitted: number;
+  /** Their `git status --porcelain` lines (status, then path), at most the first 200, for the user to check. */
+  files: string[];
+  /** Commits the remote doesn't have yet, before committing. */
+  unpushed: number;
+  /** The branch's open PR: then the changes are only committed and pushed. */
+  pr: BranchPr | null;
+  commitMessage: string;
+  title: string;
+  body: string;
+  /** Why the text is a stand-in (the thread's title) rather than the utility model's, or null. */
+  note: string | null;
+}
+
+export interface CommitPrRequest {
+  /** Used when there's something to commit. */
+  commitMessage: string;
+  /** Used when the branch has no PR yet. */
+  title: string;
+  body: string;
+  draft: boolean;
+}
+
+export interface CommitPrResult {
+  /** The commit made, or null when there was nothing to commit. */
+  commit: string | null;
+  /** The PR the branch went to: the one it had, or the one just opened (`created`). */
+  pr: { url: string; number: number; created: boolean };
+}
+
 /** Lines added and removed across a thread's changes, and how many files changed. */
 export interface ChangeTotals {
   added: number;
@@ -2117,6 +2162,15 @@ export interface NimisApi {
   getFileDiff(threadId: string, section: ChangeSection, path: string, untracked: boolean): Promise<string>;
   /** The last counted change totals of each worktree thread, by thread id; threads not yet counted are left out. */
   changeTotals(): Promise<Record<string, ChangeTotals>>;
+  /**
+   * Commit & PR, step one: where the thread's branch stands and the commit message, PR title and body
+   * the utility model wrote for it, for the user to edit. Rejects with why there's nothing to do (a
+   * detached HEAD, the default branch, nothing to commit or push). With `write` false, only where the
+   * branch stands, with the thread's title as the text and no utility model call.
+   */
+  draftCommitPr(threadId: string, write?: boolean): Promise<CommitPrDraft>;
+  /** Commit & PR, step two: commits what's uncommitted, pushes the branch (never forced) and opens its PR unless it has one. Rejects with the git, hook or gh output when a step fails. */
+  commitAndPr(threadId: string, request: CommitPrRequest): Promise<CommitPrResult>;
 
   /** The worktrees nimis made or looks after, by project (see DiskWorktree), without their sizes. */
   listDiskWorktrees(): Promise<DiskWorktree[]>;

@@ -1,5 +1,6 @@
 import type { GitHubState, PrStatus } from "@shared/types";
-import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchStatus, GitHub, GitHubAnswer, GitHubItem, GitHubQuery } from "../main/github";
+import type { BranchPr } from "@shared/types";
+import type { ActivityAnswer, ActivityItem, ActivityQuery, BranchStatus, GitHub, GitHubAnswer, GitHubItem, GitHubQuery, NewPr } from "../main/github";
 
 /** An issue or PR in the fake GitHub; a PR may have a head branch, and checks and reviews. */
 export interface FakeItem extends Omit<GitHubItem, "pr"> {
@@ -124,6 +125,33 @@ export class FakeGitHub implements GitHub {
     }
     if (this.hold) await this.hold;
     return answer;
+  }
+
+  /** Every PR opened through createPr (the header's Commit & PR), oldest first. */
+  readonly createdPrs: NewPr[] = [];
+  /** Set to make createPr fail with it, as gh does when GitHub refuses a PR. */
+  createFailsWith: Error | null = null;
+
+  /** The open PR from `branch` in the fake's own repository, newest first; it has no forks, so `owner` doesn't matter. */
+  async branchPr(_cwd: string, branch: string, _owner: string | null, signal: AbortSignal): Promise<BranchPr | null> {
+    await Promise.resolve();
+    signal.throwIfAborted();
+    if (this.failWith) throw this.failWith;
+    const pr = [...(this.repos.get(this.repo.toLowerCase())?.values() ?? [])]
+      .reverse()
+      .find((i) => i.kind === "github-pr" && i.head === branch && (i.state === "open" || i.state === "draft"));
+    return pr ? { number: pr.number, url: `https://github.com/${this.repo}/pull/${pr.number}`, title: pr.title } : null;
+  }
+
+  /** Opens a PR in the fake's own repository, printing its URL as gh does. */
+  async createPr(_cwd: string, pr: NewPr, signal: AbortSignal): Promise<string> {
+    await Promise.resolve();
+    signal.throwIfAborted();
+    if (this.createFailsWith) throw this.createFailsWith;
+    this.createdPrs.push(structuredClone(pr));
+    const number = this.nextNumber(this.repo);
+    this.put(this.repo, { kind: "github-pr", number, title: pr.title, state: pr.draft ? "draft" : "open", head: pr.head.replace(/^[^:]*:/, "") });
+    return `Creating pull request for ${pr.head} into ${pr.base} in ${this.repo}\n\nhttps://github.com/${this.repo}/pull/${number}`;
   }
 
   /** Sets a repository's default branch: its latest commit and that commit's checks. */

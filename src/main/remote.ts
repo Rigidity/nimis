@@ -177,6 +177,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   getChanges: "id",
   getFileDiff: "id",
   changeTotals: true,
+  draftCommitPr: "id",
+  commitAndPr: "id",
   getBrowser: "id",
   navigateBrowser: "id",
   closeBrowser: "id",

@@ -146,6 +146,8 @@ const api: NimisApi = {
   getChanges: call("getChanges"),
   getFileDiff: call("getFileDiff"),
   changeTotals: call("changeTotals"),
+  draftCommitPr: call("draftCommitPr"),
+  commitAndPr: call("commitAndPr"),
   listDiskWorktrees: call("listDiskWorktrees"),
   measureWorktree: call("measureWorktree"),
   getStorage: call("getStorage"),

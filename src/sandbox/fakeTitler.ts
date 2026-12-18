@@ -1,6 +1,7 @@
 import { PRIVATE_ASSISTANT_PROMPT, PRIVATE_PROMPT } from "../main/privateThreads";
 import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
 import { HEADLINE_PROMPT, readHeadline, replyHeadline } from "@shared/headline";
+import { COMMIT_PR_PROMPT } from "../main/commitPr";
 import { BRANCH_WORDS, type TitleContext, type TitleReply, type Titler } from "../main/titler";
 
 export interface FakeTitlerOptions {
@@ -40,6 +41,9 @@ export class FakeTitler implements Titler {
 
   complete?: Titler["complete"];
 
+  /** Every Commit & PR call it was given (the whole input), oldest first. */
+  readonly commitPrRequests: string[] = [];
+
   /** Every headline call it was given (the reply as the prompt has it), oldest first. */
   readonly headlineRequests: string[] = [];
 
@@ -53,7 +57,17 @@ export class FakeTitler implements Titler {
       const text = reply.includes("Extract the parser") ? "I’d separate the parser, simplify retries and test the edge cases." : replyHeadline(reply);
       return { text, costUsd: this.costUsd };
     }
-    if (system !== HEADLINE_PROMPT) throw new Error("The fake utility model only writes titles and headlines.");
+    if (system === COMMIT_PR_PROMPT) {
+      // Commit & PR: a commit and PR named after the thread's first message, failing when it says "nocommitmodel".
+      this.commitPrRequests.push(prompt);
+      await this.wait(signal);
+      if (/\bnocommitmodel\b/i.test(prompt)) throw new Error("The fake commit model failed, as asked.");
+      const first = /<first_message>\n([^\n]*)/.exec(prompt)?.[1]?.trim() || "Update the project";
+      const summary = first.charAt(0).toUpperCase() + first.slice(1).replace(/[.!]$/, "");
+      const template = /<pr_template>/.test(prompt) ? "\n\n## Testing\n\nRan the fake checks." : "";
+      return { text: `<commit>\n${summary}\n</commit>\n<title>${summary}</title>\n<body>\n## Summary\n\n${summary}.${template}\n</body>`, costUsd: this.costUsd };
+    }
+    if (system !== HEADLINE_PROMPT) throw new Error("The fake utility model only writes titles, headlines, commits and PRs.");
     this.headlineRequests.push(prompt);
     await this.wait(signal);
     const reply = prompt.replace(/^<reply>\n|\n<\/reply>$/g, "");

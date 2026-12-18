@@ -5,7 +5,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import type { ChecksState, FailedCheck, GitHubState, PrStatus, ReviewState } from "@shared/types";
+import type { BranchPr, ChecksState, FailedCheck, GitHubState, PrStatus, ReviewState } from "@shared/types";
 import { findCommand } from "./commands";
 import { githubFields } from "./links";
 
@@ -52,6 +52,23 @@ export interface GitHub {
   query(query: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer>;
   /** What's happening in whole repositories, for the assistant's updates (see proactive.ts). Rejects like query. */
   activity(query: ActivityQuery, signal: AbortSignal): Promise<ActivityAnswer>;
+  /**
+   * The open PR from `branch` in gh's repository for `cwd`, or null (see Backend.draftCommitPr). With
+   * `owner`, only one whose head is in that owner's repository, so a fork's branch isn't taken for another's.
+   */
+  branchPr?(cwd: string, branch: string, owner: string | null, signal: AbortSignal): Promise<BranchPr | null>;
+  /** Opens a PR from `pr.head` and resolves with what gh printed, the new PR's URL last. Rejects with gh's whole complaint. */
+  createPr?(cwd: string, pr: NewPr, signal: AbortSignal): Promise<string>;
+}
+
+/** A PR to open from a pushed branch. */
+export interface NewPr {
+  /** The branch, or "owner:branch" for one in a fork. */
+  head: string;
+  base: string;
+  title: string;
+  body: string;
+  draft: boolean;
 }
 
 /** An open issue or PR seen in a repository's recent activity. */
@@ -628,6 +645,29 @@ export class GhCli implements GitHub {
     return parseActivity(q, await this.graphql(buildActivityQuery(q), homedir(), signal));
   }
 
+  async branchPr(cwd: string, branch: string, owner: string | null, signal: AbortSignal): Promise<BranchPr | null> {
+    const { stdout, error } = await this.runForPr(["pr", "list", "--head", branch, "--state", "open", "--limit", "30", "--json", "number,url,title,headRepositoryOwner"], cwd, signal);
+    if (error) throw error;
+    const prs = JSON.parse(stdout || "[]") as (BranchPr & { headRepositoryOwner?: { login?: string } })[];
+    const pr = prs.find((p) => !owner || p.headRepositoryOwner?.login?.toLowerCase() === owner.toLowerCase());
+    return pr ? { number: pr.number, url: pr.url, title: pr.title } : null;
+  }
+
+  async createPr(cwd: string, pr: NewPr, signal: AbortSignal): Promise<string> {
+    const args = ["pr", "create", "--head", pr.head, "--base", pr.base, "--title", pr.title, "--body", pr.body, ...(pr.draft ? ["--draft"] : [])];
+    const { stdout, stderr, error } = await this.runForPr(args, cwd, signal);
+    if (error) throw new Error([stderr.trim() || error.message, stdout.trim()].filter(Boolean).join("\n"));
+    return `${stderr.trim()}\n${stdout.trim()}`.trim();
+  }
+
+  /** Like run, but saying what a missing or logged-out gh means for Commit & PR. */
+  private runForPr(args: string[], cwd: string, signal: AbortSignal) {
+    return this.run(args, cwd, signal).catch((err: unknown) => {
+      if (!(err instanceof GitHubUnavailable)) throw err;
+      throw new GitHubUnavailable(/logged in/.test(err.message) ? "gh isn't logged in. Run `gh auth login`, then try again." : "gh isn't installed, so Nimis can't open PRs.");
+    });
+  }
+
   /** gh's output for a GraphQL query, even when it exits with an error (see parseAnswer); throws if there's none. */
   private async graphql({ query, variables }: { query: string; variables: Record<string, string> }, cwd: string, signal: AbortSignal): Promise<string> {
     // -f passes each value as a plain string (-F would read "@file" values from disk).
@@ -638,7 +678,7 @@ export class GhCli implements GitHub {
     return stdout;
   }
 
-  private run(args: string[], cwd: string, signal: AbortSignal): Promise<{ stdout: string; error: Error | null }> {
+  private run(args: string[], cwd: string, signal: AbortSignal): Promise<{ stdout: string; stderr: string; error: Error | null }> {
     const gh = this.ghPath();
     return new Promise((resolve, reject) => {
       execFile(
@@ -655,7 +695,7 @@ export class GhCli implements GitHub {
           env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" },
         },
         (err, stdout, stderr) => {
-          if (!err) return resolve({ stdout, error: null });
+          if (!err) return resolve({ stdout, stderr, error: null });
           const code: unknown = (err as { code?: unknown }).code;
           if (code === "ENOENT") {
             this.path = this.gh ?? null;
@@ -666,7 +706,7 @@ export class GhCli implements GitHub {
             return reject(new GitHubUnavailable("gh isn't logged in (run `gh auth login`), so Nimis can't check the state of linked issues and PRs."));
           }
           const reason = stderr.trim().split("\n")[0] || err.message;
-          resolve({ stdout, error: new Error(reason) });
+          resolve({ stdout, stderr, error: new Error(reason) });
         },
       );
     });

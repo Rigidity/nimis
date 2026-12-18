@@ -12,7 +12,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, Globe, HardDrive, Pin, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, Pin, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -112,6 +112,7 @@ import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } fro
 import { type DropPlace, moveId } from "./reorder";
 import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
+import { CommitPrDialog } from "./CommitPr";
 import { QueuePanel } from "./QueuePanel";
 import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
@@ -2102,6 +2103,7 @@ const ThreadView = memo(function ThreadView({
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
+  const [commitPrOpen, setCommitPrOpen] = useState(false);
   /** The header's More button, where the focus goes back to when Delete's confirmation closes. */
   const moreButton = useRef<HTMLButtonElement>(null);
   const [removeWorktree, setRemoveWorktree] = useState(true);
@@ -2279,6 +2281,11 @@ const ThreadView = memo(function ThreadView({
             </IconButton>
           );
         })}
+        {!thread.assistant && thread.projectId !== NO_PROJECT && (
+          <IconButton label="Commit & PR" onClick={() => setCommitPrOpen(true)} disabled={settingUp || removing}>
+            <GitPullRequestArrow />
+          </IconButton>
+        )}
         {thread.assistant ? null : thread.settledAt === null ? (
           <IconButton label="Settle thread" onClick={() => void settleThread(thread.id)} disabled={settingUp || removing}>
             <CircleCheck />
@@ -2401,6 +2408,7 @@ const ThreadView = memo(function ThreadView({
         </div>
       )}
 
+      {commitPrOpen && <CommitPrDialog thread={thread} onClose={() => setCommitPrOpen(false)} />}
       <ThreadStorageDialog thread={thread} open={storageOpen} onOpenChange={setStorageOpen} onOpenStorage={onOpenStorage} />
       <AlertDialog open={deleting} onOpenChange={setDeleting}>
         <AlertDialogContent
@@ -3504,6 +3512,21 @@ function SettingsView({
               compact
             >
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
+            </SettingRow>
+            <SettingRow
+              id="commit-instructions"
+              title="Commit and PR writing"
+              description="Your instructions for the commit messages and PRs the utility model writes for a thread's Commit & PR."
+              details="Added to the model's own guidance, and followed over it. The repository's PR template, if it has one, shapes the description too. You edit the text before anything is committed or pushed."
+              stacked
+            >
+              <Textarea
+                id="commit-instructions"
+                className="min-h-20 text-xs"
+                placeholder="For example: Use Conventional Commits. Keep PR descriptions to a few bullet points."
+                value={draft.commitInstructions}
+                onChange={(e) => set("commitInstructions", e.target.value)}
+              />
             </SettingRow>
             <SettingRow
               id="resolve-conflicts"

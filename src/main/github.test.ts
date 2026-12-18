@@ -203,6 +203,30 @@ esac`);
     await expect(review.read(review.files[2])).rejects.toThrow("complete file");
   });
 
+  it("finds a branch's open PR from the pushed owner's repository, not another fork's", async () => {
+    const prs = [
+      { number: 3, url: "https://github.com/up/demo/pull/3", title: "Theirs", headRepositoryOwner: { login: "bob" } },
+      { number: 4, url: "https://github.com/up/demo/pull/4", title: "Mine", headRepositoryOwner: { login: "Alice" } },
+    ];
+    const { gh, dir, args } = fakeGh(JSON.stringify(prs), 0);
+    expect(await gh.branchPr(dir, "fix", "alice", signal)).toEqual({ number: 4, url: "https://github.com/up/demo/pull/4", title: "Mine" });
+    expect(args()).toEqual(["pr", "list", "--head", "fix", "--state", "open", "--limit", "30", "--json", "number,url,title,headRepositoryOwner"]);
+    expect(await gh.branchPr(dir, "fix", null, signal)).toMatchObject({ number: 3 });
+    expect(await gh.branchPr(dir, "fix", "carol", signal)).toBeNull();
+  });
+
+  it("opens a PR with the text as plain arguments, and reports gh's whole complaint", async () => {
+    const ok = fakeGh("https://github.com/up/demo/pull/9\n", 0, "Creating pull request for alice:fix into main in up/demo\n");
+    const out = await ok.gh.createPr(ok.dir, { head: "alice:fix", base: "main", title: "Fix $(it)", body: "- `a`", draft: true }, signal);
+    expect(out).toBe("Creating pull request for alice:fix into main in up/demo\nhttps://github.com/up/demo/pull/9");
+    expect(ok.args()).toEqual(["pr", "create", "--head", "alice:fix", "--base", "main", "--title", "Fix $(it)", "--body", "- `a`", "--draft"]);
+    const bad = fakeGh("", 1, "pull request create failed: GraphQL: No commits between main and fix\nsecond line");
+    await expect(bad.gh.createPr(bad.dir, { head: "fix", base: "main", title: "t", body: "", draft: false }, signal)).rejects.toThrow("No commits between main and fix\nsecond line");
+    expect(bad.args()).not.toContain("--draft");
+    const loggedOut = fakeGh("", 4, "To get started with GitHub CLI, please run: gh auth login");
+    await expect(loggedOut.gh.createPr(loggedOut.dir, { head: "fix", base: "main", title: "t", body: "", draft: false }, signal)).rejects.toThrow("gh isn't logged in. Run `gh auth login`");
+  });
+
   it("runs gh api graphql with each value as a plain string, and reads its answer even when it exits with an error", async () => {
     const { gh, dir, args } = fakeGh(CLI_OUTPUT, 1, "gh: Could not resolve to an issue or pull request with the number of 99999999.");
     const answer = await gh.query({ repo: "cli/cli", numbers: [1, 99999999], heads: ["trunk"] }, dir, signal);

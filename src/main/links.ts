@@ -352,7 +352,7 @@ const GH_VALUE_FLAGS = new Set(
  * `gh pr create` prints when it's done (an earlier command on the same line, like a `gh pr view`, can
  * print another).
  */
-function createdPr(result: string): FoundLink | null {
+export function createdPr(result: string): FoundLink | null {
   const m = Array.from(result.matchAll(GITHUB_URLS)).filter((u) => u[3].toLowerCase() === "pull").at(-1);
   return m ? { ...githubUrlLink(m), role: "implementing", upgrades: true } : null;
 }

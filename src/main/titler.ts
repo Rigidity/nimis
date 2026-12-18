@@ -275,6 +275,17 @@ export function buildTitleContext(
 
 /** The user-turn prompt for the title model. */
 export function renderTitlePrompt(ctx: TitleContext): string {
+  const parts = threadSections(ctx);
+  parts.push(
+    ctx.allowKeep
+      ? `The thread is currently named "${ctx.currentTitle}". If it matches NOW and is concise and complete, use NAME: KEEP and still give BRANCH. If inaccurate or it has an issue, PR or ticket number in it that what the thread shows makes unnecessary, replace it.`
+      : "Name the thread.",
+  );
+  return parts.join("\n\n");
+}
+
+/** What the thread shows, as tagged sections, for the title model and for writing commits and PRs (see commitPr.ts). */
+export function threadSections(ctx: TitleContext): string[] {
   const parts: string[] = [];
   const section = (tag: string, body: string) => parts.push(`<${tag}>\n${body}\n</${tag}>`);
   const list = (items: string[]) => items.map((i) => `- ${i}`).join("\n");
@@ -294,13 +305,7 @@ export function renderTitlePrompt(ctx: TitleContext): string {
   if (ctx.lookups.length) section("searches", list(ctx.lookups));
   if (ctx.otherTools.length) section("other_tools_used", ctx.otherTools.join(", "));
   if (ctx.implementing.length) section("implementing", list(ctx.implementing));
-
-  parts.push(
-    ctx.allowKeep
-      ? `The thread is currently named "${ctx.currentTitle}". If it matches NOW and is concise and complete, use NAME: KEEP and still give BRANCH. If inaccurate or it has an issue, PR or ticket number in it that what the thread shows makes unnecessary, replace it.`
-      : "Name the thread.",
-  );
-  return parts.join("\n\n");
+  return parts;
 }
 
 /**
