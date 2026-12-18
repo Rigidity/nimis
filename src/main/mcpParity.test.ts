@@ -2257,6 +2257,24 @@ it.each(["worker", "thread", "setting-up"])("rejects a scheduled %s when its che
   expect(backend.listSchedules()).toEqual([]);
 });
 
+it("rejects a follow-up when its watched thread is about to settle", async () => {
+  const t = await fixture();
+  const { backend, assistant, ordinary, project } = t;
+  const threadId = await t.start(project.id);
+  const edit = { name: "Later", prompt: "Review", when: { kind: "idle" } };
+  const pending = t.session(ordinary).call("propose_assistant_settings", { primaryId: assistant, change: {
+    ...edit, action: "followUp", delivery: "thread", threadId, projectId: project.id, workspace: "local", condition: "ready",
+  } });
+  const [card] = backend.pendingApprovals();
+  backend.reviewAssistantSettings(card.id);
+  await backend.settleWhenTurnEnds(threadId);
+  expect(t.store.getThread(threadId)?.settledAt).toBeNull();
+  expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+  backend.cancelAssistantSettings(card.id);
+  expect((await pending).isError).toBe(true);
+  expect(backend.listSchedules()).toEqual([]);
+});
+
 it("allows a watched worktree during setup but rejects a removed worktree at review and save", async () => {
   const t = await fixture();
   const { store, backend, assistant, ordinary, project } = t;

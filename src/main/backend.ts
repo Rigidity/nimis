@@ -2509,7 +2509,8 @@ export class Backend {
       const settings = this.getSettings();
       const { providers } = settings;
       if (!project || project.assistant || !providers.includes(owner.provider) ||
-          (threadId !== null && (!target || target.assistant || !providers.includes(target.provider) || !this.availableForSettings(target)))) {
+          (threadId !== null && (!target || target.assistant || !providers.includes(target.provider) ||
+            !this.activeWatcher(target) || !this.availableForSettings(target)))) {
         throw new Error(unavailable);
       }
       this.checkCanSend(owner);
