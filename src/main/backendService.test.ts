@@ -499,6 +499,31 @@ it("isolates private threads from paired devices, notifications and alerts throu
   expect(JSON.stringify(t.events)).toContain(id);
 });
 
+it("keeps a private thread's live approval from a paired phone, with the real handlers", async () => {
+  const t = start();
+  const h = t.service.handlers;
+  await h.updateSettings({ providers: ["claude"], defaultModel: PROVIDERS.claude.defaultModel });
+  const port = await freePort();
+  const client = { base: `http://127.0.0.1:${port}` };
+  await h.updateRemoteAccess({ enabled: true, bind: "localhost", port });
+  const { pairing } = await h.startRemotePairing() as RemoteAccessState;
+  const cookie = (await pair(client, pairing!.code)).headers.get("set-cookie")!.split(";")[0];
+  const request = (name: string, ...args: unknown[]) => call(client, name, args, cookie);
+  const hidden = (await h.createThread({ projectId: NO_PROJECT, prompt: "question", workspace: "local", privacy: "private" })) as Thread;
+  const approvals = async () => (await h.pendingApprovals()) as { id: string; threadId: string }[];
+  for (let i = 0; i < 400 && !(await approvals()).some(a => a.threadId === hidden.id); i++) await new Promise(r => setTimeout(r, 25));
+  const approval = (await approvals()).find(a => a.threadId === hidden.id)!;
+  const listed = await request("pendingApprovals");
+  expect(listed.ok).toBe(true);
+  expect(await listed.text()).not.toContain(approval.id);
+  // Valid answers, which the window's own handlers would accept.
+  const answers = { "Which date library should I use?": "Day.js", "Which checks should run before each commit?": "Lint" };
+  expect((await request("answerQuestion", approval.id, answers)).ok).toBe(false);
+  expect((await request("resolveApproval", approval.id, false)).ok).toBe(false);
+  expect((await approvals()).map(a => a.id)).toContain(approval.id);
+  await h.interruptThread(hidden.id);
+});
+
 describe("private desktop trace exclusion", () => {
   afterEach(() => vi.restoreAllMocks());
 

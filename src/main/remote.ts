@@ -305,7 +305,7 @@ export interface RemoteAccessOptions {
    */
   proposal: (id: string) => { threadId: string; browserProfile: boolean } | undefined;
   /** The thread an approval waits in, private ones included, whatever the window may show now. */
-  approvalThread?: (id: string) => string | undefined;
+  approvalThread(id: string): string | undefined;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
   tailnetAddresses?: () => string[];
   /** How often to look again for a missing Tailscale address (tests shorten it). */
@@ -805,9 +805,7 @@ export class RemoteAccess {
           }
         }
         if (name === "resolveApproval" || name === "answerQuestion") {
-          const owner = this.options.approvalThread && typeof first === "string" ? this.options.approvalThread(first)
-            : ((await this.calls.pendingApprovals?.()) as { id: string; threadId: string }[] | undefined)?.find(a => a.id === first)?.threadId;
-          if (hidden(owner)) throw new Error("Unavailable.");
+          if (typeof first !== "string" || hidden(this.options.approvalThread(first))) throw new Error("Unavailable.");
         }
         return sharedResult(name, await fn(...args), hidden);
       }, MAX_CALL_BODY);

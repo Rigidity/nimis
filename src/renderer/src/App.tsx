@@ -2620,9 +2620,12 @@ function ThreadMenu({
             </DropdownMenuItem>
           ))}
         <OpenInMenuItems threadId={thread.id} apps={settings} menu="dropdown" folder={thread.cwd} />
-        <DropdownMenuItem onSelect={away(onStorage)}>
-          <HardDrive /> Storage…
-        </DropdownMenuItem>
+        {/* Storage reports only shared threads. */}
+        {isOrdinary(thread) && (
+          <DropdownMenuItem onSelect={away(onStorage)}>
+            <HardDrive /> Storage…
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         {!thread.assistant && (
           <DropdownMenuItem variant="destructive" onSelect={away(onDelete)} disabled={removing}>

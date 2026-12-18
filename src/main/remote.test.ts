@@ -64,7 +64,9 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     approveWorkerRole: vi.fn(),
     placeBrowser: vi.fn(() => undefined),
   };
-  const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, proposal: () => undefined, ...options });
+  // As the backend answers: from every approval, whatever the window's list shows.
+  const approvalThread = (id: string) => (calls.pendingApprovals() as { id: string; threadId?: string }[]).find(a => a.id === id)?.threadId;
+  const remote = new RemoteAccess({ store, serveApp, onChange: (s) => changes.push(s), now: () => now, approvalThread, proposal: () => undefined, ...options });
   running.push(remote);
   await remote.start(calls as never);
   const port = await freePort();
@@ -647,7 +649,7 @@ describe("RemoteAccess", () => {
     const cookie = await paired(env);
     await env.remote.stop();
 
-    const again = new RemoteAccess({ store: env.store, serveApp: env.serveApp, onChange: () => {}, proposal: () => undefined });
+    const again = new RemoteAccess({ store: env.store, serveApp: env.serveApp, onChange: () => {}, approvalThread: () => undefined, proposal: () => undefined });
     running.push(again);
     await again.start(env.calls as never);
     expect(again.state().url).toBe(env.base);

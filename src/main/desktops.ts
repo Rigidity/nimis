@@ -1008,6 +1008,8 @@ export class Desktops {
     const [id, value, reason] = a.args;
     switch (a.method) {
       case "getEvents":
+        // A linked Mac never reads a private thread.
+        requireThat(!b.isLocalOnly(z.string().parse(id)), "Thread unavailable.");
         return {
           events: this.store.listMessageEvents(
             z.string().parse(id),

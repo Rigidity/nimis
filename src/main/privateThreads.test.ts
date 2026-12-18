@@ -127,12 +127,28 @@ describe("private threads", () => {
     expect(order()).toEqual([second.id, ordinary.id, hidden.id, later.id]);
     // Ordinary positions stay whole and gapless, so shared lists reveal nothing about private ones.
     expect(backend.listThreads(project.id).map(x => x.position)).toEqual([1, 2]);
-    // A list without them (all a paired device can send) leaves them where they are.
-    const kept = [second.id, hidden.id].map(id => store.getThread(id)?.position);
+    // A list without them (all a paired device can send) keeps each just above the same ordinary thread.
     backend.reorderThreads(project.id, [later.id, ordinary.id]);
-    expect([second.id, hidden.id].map(id => store.getThread(id)?.position)).toEqual(kept);
+    expect(order()).toEqual([hidden.id, later.id, second.id, ordinary.id]);
     expect(backend.listThreads(project.id).map(x => x.position)).toEqual([1, 2]);
     expect(() => backend.getStorage({ threadId: hidden.id })).toThrow("Unknown thread.");
+    await backend.shutdown();
+  });
+
+  it("delete with their worktree, and keep their approvals out of the backend's shared lists", async () => {
+    const t = await makeProject();
+    const { backend, store, project } = t;
+    const thread = await backend.createThread({ projectId: project.id, prompt: "question", workspace: "worktree", privacy: "private", fromUser: true });
+    await waitFor(() => backend.pendingApprovals(true).some(a => a.threadId === thread.id), "the private question");
+    // Paired Macs and other shared callers use the defaults.
+    expect(backend.pendingApprovals().map(a => a.threadId)).not.toContain(thread.id);
+    await backend.interruptThread(thread.id);
+    await waitFor(() => t.statusOf(thread.id) !== "running" && t.statusOf(thread.id) !== "awaiting-approval", "the interrupt");
+    const worktree = store.getThread(thread.id)!.worktreePath!;
+    expect(existsSync(worktree)).toBe(true);
+    await backend.deleteThread(thread.id, true);
+    expect(store.getThread(thread.id)).toBeUndefined();
+    expect(existsSync(worktree)).toBe(false);
     await backend.shutdown();
   });
 

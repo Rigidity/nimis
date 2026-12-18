@@ -1,4 +1,4 @@
-export const TRACE_IN_PROGRESS = "Wait for performance recording to finish, then try again. If recording failed, restart Nimis.";
+const TRACE_IN_PROGRESS = "Wait for performance recording to finish, then try again. If recording failed, restart Nimis.";
 
 // One guard in main survives backend replacement. Only confirmed cleanup
 // releases a recording. Access to private data is one-way until app exit:
@@ -19,7 +19,7 @@ export class PrivateTraceGuard {
     } else if (step === "finished" && this.recording) {
       this.state = "idle";
     } else {
-      throw new Error("Performance recording unavailable. Try again later or restart Nimis.");
+      throw new Error("Performance recording unavailable. Try again later. If you have private threads, delete them all and restart Nimis.");
     }
   }
 }

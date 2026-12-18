@@ -691,6 +691,13 @@ describe("schedules", () => {
       expect(() => t.backend.createSchedule({ ...t.task, route: { ...t.route, assistantId: assistantId! } })).toThrow();
     }
     expect(() => t.backend.createSchedule({ ...t.task, privacy: "private" } as ScheduleInput)).toThrow(/ordinary/);
+    // A private thread made on the new thread page, not an assistant, can't be a schedule's thread.
+    const own = await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
+    await waitFor(() => t.statusOf(own.id) === "idle", "private turn");
+    expect(() => t.backend.createSchedule({ ...t.task, threadId: own.id })).toThrow(/ordinary thread|isn't in this project/);
+    const shared = t.backend.createSchedule(t.task);
+    expect(() => t.backend.updateSchedule(shared.id, { ...t.task, threadId: own.id })).toThrow(/ordinary thread|isn't in this project/);
+    t.backend.deleteSchedule(shared.id);
     expect(() => t.backend.scheduleTools.createFor(t.owner.id, "attempt", t.task)).toThrow(/editor/);
     expect(t.backend.listSchedules()).toEqual([]);
     t.backend.shutdown();

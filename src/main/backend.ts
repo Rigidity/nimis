@@ -7237,7 +7237,8 @@ export class Backend {
     await this.cancelSetup(threadId);
     const thread = this.mustThread(threadId);
     const project = this.store.getProject(thread.projectId);
-    if (removeWorktreeToo && thread.worktreePath && usedByOthers(thread.worktreePath, null, this.protectedPaths())) {
+    // A private thread's own worktree is protected only from others.
+    if (removeWorktreeToo && thread.worktreePath && usedByOthers(thread.worktreePath, null, this.protectedPaths(thread.id))) {
       throw new ThreadKeptError("The worktree is in use.");
     }
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
@@ -7394,9 +7395,9 @@ export class Backend {
     return null;
   }
 
-  private protectedPaths(): UsedPath[] {
+  private protectedPaths(except?: string): UsedPath[] {
     // Git lists the resolved checkout, even when the saved folder is a symlink.
-    const keys = new Set(this.store.protectedFolders().flatMap(path => [diskPathKey(path), protectedPath(path)]));
+    const keys = new Set(this.store.protectedFolders(except).flatMap(path => [diskPathKey(path), protectedPath(path)]));
     return Array.from(keys, key => ({ key: key.toLowerCase(), protected: true, threadId: null }));
   }
 

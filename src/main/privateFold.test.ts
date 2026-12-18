@@ -78,6 +78,9 @@ describe("folding the former private window into private threads", () => {
     // Shown in this Mac's window, still out of shared lists.
     const ids = [chat.id, empty.id, assistant.id];
     expect(backend.listThreads(undefined, true).map(x => x.id)).toEqual(expect.arrayContaining([...ids, ordinary.id, current.id]));
+    // On top of No project, above the private thread that was already there.
+    const top = Math.max(...ids.map(id => store.getThread(id)!.position));
+    expect(top).toBeLessThan(store.getThread(current.id)!.position);
     expect(backend.listThreads().map(x => x.id)).toEqual([ordinary.id]);
     for (const id of ids) expect(backend.getThread(id)).toBeUndefined();
     await backend.shutdown();
@@ -162,6 +165,15 @@ describe("folding the former private window into private threads", () => {
     expect(t.store.getThread(assistant.id)).toMatchObject({ projectId: NO_PROJECT, assistant: false });
     expect(t.store.continuity(assistant.id)?.summary).toContain("> Call me Sam.");
     expect(t.store.getThread(empty.id)).toMatchObject({ projectId: NO_PROJECT, cwd: general(t.store, empty.id) });
+    // The retry keeps the first copy, from before anything moved.
+    const copy = join(tempDir(), "copy.db");
+    copyFileSync(join(dir, "nimis.db.before-private-fold"), copy);
+    const backup = new Store(copy);
+    expect(backup.legacyPrivateThreads()).toHaveLength(3);
+    backup["db"].close();
+    // Deleting the thread takes its memory with it.
+    await t.backend.deleteThread(assistant.id, false);
+    expect(t.store.legacyPrivateMemory(assistant.id)).toBe("");
     await t.backend.shutdown();
   });
 
