@@ -534,6 +534,10 @@ it("changes the user's own schedules and creates idle follow-ups only with userR
   const theirsPaused = await t.call("set_schedule_paused", { id: delegated.id, expectedUpdatedAt: delegated.updatedAt, paused: true, userRequested: true });
   expect(theirsPaused.paused).toBe(true);
   await expect(t.call("update_schedule", { ...revision(theirsPaused), input: { ...t.input, permissionMode: "bypassPermissions" }, userRequested: true })).rejects.toThrow(/exceeds delegated permissions/);
+  // Nor beyond its creator's, even from a thread allowed more: it still runs as its creator.
+  const wider = nimisMcp(t.backend, await t.thread("bypassPermissions"));
+  const raised = await wider.call("update_schedule", { ...revision(theirsPaused), input: { ...t.input, prompt: "theirs", permissionMode: "bypassPermissions" }, userRequested: true });
+  expect(raised.isError && raised.content[0].text).toMatch(/exceeds delegated permissions/);
   const theirsEdited = await t.call("update_schedule", { ...revision(theirsPaused), input: { ...t.input, prompt: "theirs changed" }, userRequested: true });
   expect(t.store.scheduleDelegation(delegated.id)).toMatchObject({ owner: other, edited: 1 });
   expect(await t.call("delete_schedule", { ...revision(theirsEdited), userRequested: true })).toEqual({ deleted: delegated.id });

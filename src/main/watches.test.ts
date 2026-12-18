@@ -775,6 +775,10 @@ describe("delegated PR follow-up", () => {
     const result = await t.call("watch_thread", { threadId: t.worker, events, followPr: ref, userRequested: true }, other);
     expect(result.error, result.text).toBe(false);
     expect(t.backend.prFollowUp(t.worker)).toMatchObject({ parent: other, remaining: 3 });
+    // It manages its route afterwards without asserting the request again.
+    const again = await t.call("watch_thread", { threadId: t.worker, events, followPr: ref, continueOnPass: true }, other);
+    expect(again.error, again.text).toBe(false);
+    expect(t.backend.prFollowUp(t.worker)).toMatchObject({ parent: other, remaining: 3, continueOnPass: true });
     // The original parent's own watch, without followPr, leaves the requested route alone.
     expect((await t.watch({ followPr: undefined })).error).toBe(false);
     expect(t.backend.prFollowUp(t.worker)?.parent).toBe(other);

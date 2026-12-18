@@ -225,7 +225,11 @@ export class Scheduler {
       if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
       const input = this.requested(request);
       const caller = this.owner(owner, s.projectId);
-      if (!input.route) this.authorize(owner, caller.permissionMode, input, true);
+      if (!input.route) {
+        this.authorize(owner, caller.permissionMode, input, true);
+        // It still runs as its creator (see start), so it must fit the creator's limits too.
+        if (d) this.authorize(d.owner, d.ceiling, input, true);
+      }
       // Assistant follow-ups run as their assistant; keep that within the caller's permissions too.
       else if (!permissionWithin(input.permissionMode, caller.permissionMode)) throw new Error("The schedule or target exceeds delegated permissions.");
       return this.update(id, input, false, true);

@@ -9775,7 +9775,9 @@ export class Backend {
     if (follow && [watchedId, watchedId + ":" + watcherId].some(key => this.uncheckedSinceSettled.get(key)?.has(follow.ref.toLowerCase())))
       throw new Error("Wait for a successful PR refresh after reopening before assigning follow-up.");
     // On the user's request, any implementing worker, not just the watcher's own child.
-    const requested = !!follow && !!options.userRequested && worker.parentId !== watcherId;
+    // A thread that took it over that way keeps managing it without asserting the request again.
+    const kept = this.prRoutes.get(watchedId);
+    const requested = !!follow && worker.parentId !== watcherId && (!!options.userRequested || (!!kept?.requested && kept.parent === watcherId));
     if (follow && (!this.canFollowPr(parent, worker, requested) || !this.runners.has(watcherId)
         || this.decisionSuperseded(watcherId, watchedId, follow.ref)
         || worker.status !== "idle" || this.hasActiveTasks(watchedId)
