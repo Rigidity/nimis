@@ -70,6 +70,17 @@ it.each([true, false])("checks parent ownership for general task correction edit
   t.backend.shutdown();
 });
 
+it("forgets where a queued message came from once a thread rewrites it", async () => {
+  const t = await fixture("slow", "worker");
+  const queued = await t.send("check again");
+  t.store.setQueuedOrigin(queued.messageId, { scheduled: { id: "s", name: "Nightly" } });
+  expect(t.store.listQueue(t.threadId)[0].origin).toEqual({ scheduled: { id: "s", name: "Nightly" } });
+  const { revision } = await t.call("get_queue", {});
+  await t.call("edit_queued", { revision, messageId: queued.messageId, text: "check something else" });
+  expect(t.store.listQueue(t.threadId)[0]).not.toHaveProperty("origin");
+  t.backend.shutdown();
+});
+
 async function steeringFixture(sender: "assistant" | "worker" = "assistant", prompt?: string, reuse = false) {
   const t = await fixture(prompt, sender, reuse);
   const { senderId } = t;

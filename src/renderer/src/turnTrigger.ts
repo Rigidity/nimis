@@ -34,21 +34,31 @@ export function describeInput(input: InputOrigin): InputCard | null {
     const { name } = input.scheduled;
     return { kind: "message", heading: name ? `Schedule · ${name}` : "Scheduled message", sender: sent?.senderId, body };
   }
+  // A thread's message ends with the note naming it, so its text can't pass for the lead's.
+  if (sent) return { kind: "message", heading: "Message from another thread", sender: sent.senderId, body };
   if (input.text.startsWith(PEER_PREFIX)) {
     return { kind: "message", heading: "Message from the paired desktop lead", body: input.text.slice(PEER_PREFIX.length) };
   }
-  if (sent) return { kind: "message", heading: "Message from another thread", sender: sent.senderId, body };
   // Only what Nimis is known to have written is summarized loosely. Older history has no such mark,
   // and parseNotice takes only an exact note, so an edited one stays the bubble it was.
-  const notice = parseNotice(input.text) ?? (input.fromNimis ? nimisNote(input.text) : null);
+  const notice = parseNotice(input.text) ?? joinedNotices(input.text) ?? (input.fromNimis ? nimisNote(input.text) : null);
   return notice && { kind: "notice", ...notice };
+}
+
+/** Several PRs' activity in one message (see Backend.sendNimisNote): one card, every PR's rows. */
+function joinedNotices(text: string): Notice | null {
+  const parts = text.split(/\n(?=From Nimis: )/);
+  if (parts.length < 2) return null;
+  const notices = parts.map(parseNotice);
+  if (notices.some(notice => !notice || notice.heading !== notices[0]!.heading)) return null;
+  return { heading: notices[0]!.heading, rows: notices.flatMap(notice => notice!.rows), warning: notices.some(notice => notice!.warning) || undefined };
 }
 
 /** A one-line account of a message, for a card that refers back to it. */
 export function inputSummary(input: InputOrigin): string {
   const card = describeInput(input);
   if (card?.kind === "notice") return card.rows.length === 1 ? `${card.heading} · ${card.rows[0]}` : card.heading;
-  return excerpt(card?.body ?? input.text);
+  return card ? `${card.heading} · ${excerpt(card.body)}` : excerpt(input.text);
 }
 
 function excerpt(text: string, max = 140): string {

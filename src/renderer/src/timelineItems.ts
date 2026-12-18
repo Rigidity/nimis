@@ -160,7 +160,7 @@ type Between = { ended: { name: string; status?: TaskEvent["status"] }[]; left: 
 
 const ENDED_LABEL: Record<string, string> = { completed: "Finished", failed: "Failed", stopped: "Stopped" };
 
-/** The card for a turn that began with no message of its own before it (see Item "continued"). */
+/** The card for a turn that began with no message of its own before it (see Item "event"). */
 function continued(key: string, { ended, left }: Between): Item {
   const tasks = ended.map(task => `${ENDED_LABEL[task.status ?? ""] ?? "Ended"} · ${task.name}`);
   const heading = left.length
@@ -317,7 +317,9 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
       }
       case "error": {
         // A turn cut off without a result gave these up (see unansweredMessages).
-        settle(event.closes ?? []);
+        // A failed setup gives up everything before it, as recovery counts it.
+        if (event.during === "setup") awaiting.length = 0;
+        else settle(event.closes ?? []);
         if (event.during === "setup") {
           const setup = items.findLast((i) => i.kind === "setup");
           if (setup?.kind === "setup") setup.failed = true;
@@ -341,7 +343,6 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         if (!parent && between && event.blocks.length) {
           items.push(continued(key, between));
           between = null;
-          awaiting.length = 0;
         }
         const agent = parent ? agentFor(parent, seq, at) : null;
         if (agent && !agent.ended) agent.lastAt = at;

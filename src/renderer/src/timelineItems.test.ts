@@ -587,7 +587,7 @@ describe("turns that begin with no message of their own", () => {
       end({ answers: ["u2"] }),
       reply("on my own"),
     ])).toEqual([
-      { kind: "event", key: "6.continued", heading: "Continued with an earlier message", rows: ["also check docs", "Stopped · Watcher"] },
+      { kind: "event", key: "6.continued", heading: "Continued with an earlier message", rows: ["Message from another thread · also check docs", "Stopped · Watcher"] },
       { kind: "event", key: "8.continued", heading: "Continued on its own", rows: [] },
     ]);
   });
@@ -616,9 +616,29 @@ describe("turns that begin with no message of their own", () => {
       end({ answers: ["u2"] }),
       ...ownTurn,
     ];
-    for (const events of [covered, closed, reset]) {
+    const setup: ThreadEvent[] = [
+      { kind: "user", text: "first task", uuid: "u1" },
+      { kind: "error", text: "Setup failed", during: "setup" },
+      { kind: "user", text: "again", uuid: "u2" },
+      end({ answers: ["u2"] }),
+      ...ownTurn,
+    ];
+    for (const events of [covered, closed, reset, setup]) {
       expect(cards(events).map(card => card.kind === "event" && card.heading)).toEqual(["Background task ended"]);
     }
+  });
+
+  it("keeps naming a message until a turn answers it", () => {
+    expect(cards([
+      { kind: "user", text: "first", uuid: "u1", fromUser: true },
+      { kind: "user", text: "second", uuid: "u2", fromUser: true },
+      { kind: "user", text: "third", uuid: "u3", fromUser: true },
+      end({ answers: ["u1"] }),
+      reply("on second"),
+      end({ answers: ["u2"] }),
+      reply("on third"),
+      end({ answers: ["u3"] }),
+    ]).map(card => card.kind === "event" && card.rows)).toEqual([["second", "third"], ["third"]]);
   });
 
   it("adds nothing when a message or resume comes first, or for sub-agents and empty replies", () => {

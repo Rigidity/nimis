@@ -753,3 +753,23 @@ describe("Store", () => {
     });
   });
 });
+
+it("keeps where an automated message came from when an interrupted turn puts it back in the queue", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+  const store = new Store(join(dir, "nimis.db"));
+  store.insertProject({ id: "p", name: "P", path: "/p", setupScript: "", createdAt: 1 });
+  store.insertThread({
+    id: "t", projectId: "p", title: "T", titleSource: "user", titledAtTurn: 0, status: "idle",
+    workspace: "local", cwd: "/p", worktreePath: null, branch: null, sessionId: null, provider: "codex",
+    model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
+  });
+  const origin = { scheduled: { id: "s", name: "Nightly" }, fromNimis: true as const };
+  const seq = (text: string) => store.appendEvent("t", { kind: "user", text }).seq;
+  store.holdInterrupted("t", "Review the queue", [], [
+    { seq: seq("scheduled"), direct: false, report: false, text: "scheduled", origin },
+    { seq: seq("typed"), direct: true, report: false, text: "typed", origin },
+  ]);
+  expect(store.listQueue("t").map(m => [m.text, m.origin])).toEqual([["scheduled", origin], ["typed", undefined]]);
+  store["db"].close();
+  rmSync(dir, { recursive: true, force: true });
+});

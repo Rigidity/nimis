@@ -783,9 +783,10 @@ const ItemList = memo(function ItemList({
           </NoticeCard>
         );
         if (card) return (
-          <NoticeCard key={item.key} seq={item.key} text={item.text} heading={card.heading}>
+          // In full, as it's what the agent was asked: a delegated worker's assignment, say.
+          <NoticeCard key={item.key} seq={item.key} heading={card.heading}>
             {card.sender && <div className="flex min-w-0 items-center gap-1.5 pb-1 text-muted-foreground">From <ThreadChip threadId={card.sender} className="text-xs" /></div>}
-            <div className="line-clamp-4 pb-0.5 whitespace-pre-wrap text-foreground/85"><TextWithLinks text={card.body.trim()} /></div>
+            <div className="pb-0.5 text-sm whitespace-pre-wrap text-foreground/85"><TextWithLinks text={card.body.trim()} /></div>
           </NoticeCard>
         );
         // A message another thread's agent sent ends with a note naming it, shown as a link instead.

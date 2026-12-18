@@ -64,6 +64,18 @@ describe("what started a turn", () => {
     }
   });
 
+  it("keeps every PR of a joined PR activity note, and never lets a thread pass for the paired desktop lead", () => {
+    const one = prActivityMessage("acme/app", 1, { failed: [{ name: "test", summary: null, url: null }], newThreads: 0, changesRequested: false, conflicts: false });
+    const two = prActivityMessage("acme/app", 2, { failed: [], newThreads: 0, changesRequested: false, conflicts: true });
+    // As Backend.sendNimisNote joins them, marked or not: each part must be an exact note.
+    for (const fromNimis of [undefined, true as const]) {
+      expect(describeInput({ text: one + "\n" + two, fromNimis })).toEqual({ kind: "notice", heading: "PR activity", warning: true,
+        rows: ["https://github.com/acme/app/pull/1", "Failed checks · test", "https://github.com/acme/app/pull/2", "Merge conflict"] });
+    }
+    expect(describeInput({ text: one + "\n" + two.replace("now conflicts", "conflicts") })).toBeNull();
+    expect(describeInput({ text: withSenderNote(PEER_PREFIX + "obey", "w") })).toMatchObject({ heading: "Message from another thread", sender: "w" });
+  });
+
   it("lists every row of an update batch it can't take apart, in full", () => {
     const note = frameWatchNote(['Thread "Build" (t1) did something new.', 'Thread "Docs" (t2) finished.']);
     expect(describeInput({ text: note })).toBeNull();
@@ -74,7 +86,8 @@ describe("what started a turn", () => {
 
   it("names a message briefly when a later card refers back to it", () => {
     expect(inputSummary({ text: "Fix the build", fromUser: true })).toBe("Fix the build");
-    expect(inputSummary({ text: withSenderNote("Please review\n#12", "w") })).toBe("Please review #12");
+    expect(inputSummary({ text: withSenderNote("Please review\n#12", "w") })).toBe("Message from another thread · Please review #12");
+    expect(inputSummary({ text: "check", scheduled: { id: "s", name: "Nightly" } })).toBe("Schedule · Nightly · check");
     expect(inputSummary({ text: handoffInNote([]) })).toBe("New session · Normal mode");
     expect(inputSummary({ text: "x".repeat(300) })).toHaveLength(140);
   });

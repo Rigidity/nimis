@@ -4978,6 +4978,24 @@ describe("link status and auto-settle", () => {
     next.backend.shutdown();
   });
 
+  it("starts a queued message with where it came from, unless the user edited it", async () => {
+    const t = await ghProject();
+    const id = await t.start("hello", "local");
+    t.backend.shutdown();
+    const origin = { scheduled: { id: "s", name: "Nightly" }, fromNimis: true as const };
+    for (const key of ["kept", "edited"]) t.store.enqueue({ id: key, threadId: id, text: "From Nimis: " + key, attachments: [], createdAt: 1, origin });
+    t.store.updateQueuedMessage("edited", "From Nimis: my words", [], true);
+    const next = await makeBackend(t.dir, { github: t.github });
+    await next.backend.resumeInterrupted();
+    next.backend.resumeQueue(id);
+    await waitFor(() => !!next.store.userMessage(id, "edited"), "both dispatched");
+    const started = (key: string) => next.backend.getEvents(id).find(({ event }) => event.kind === "user" && event.uuid === key)!.event;
+    expect(started("kept")).toMatchObject({ scheduled: origin.scheduled, fromNimis: true });
+    expect(started("edited")).not.toHaveProperty("scheduled");
+    expect(started("edited")).not.toHaveProperty("fromNimis");
+    next.backend.shutdown();
+  });
+
   it("routes pasted PR reports as direct edits on restart without granting authority", async () => {
     const t = await ghProject();
     const id = await t.start("hello", "local");
