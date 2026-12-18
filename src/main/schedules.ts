@@ -164,7 +164,11 @@ export class Scheduler {
     const d = this.store.scheduleDelegation(id);
     if (d && d.owner === owner && !d.edited) return this.managed(id, owner, expected).s;
     const s = this.store.getSchedule(id);
-    if (!s || !this.owner(owner, s.projectId) || (d && !d.edited)) throw new Error("This thread cannot manage that schedule. Another agent manages it.");
+    if (!s) throw new Error("No schedule with that id. Refresh list_schedules.");
+    const caller = this.owner(owner, s.projectId);
+    if (d && !d.edited) throw new Error("This thread cannot manage that schedule. Another agent manages it.");
+    // Assistant follow-ups take the same participants as their own managed changes.
+    if (s.route) this.host.checkParticipants(caller);
     if (s.updatedAt !== expected || this.running.has(id)) throw new Error("Schedule changed or running. Refresh list_schedules.");
     return s;
   }

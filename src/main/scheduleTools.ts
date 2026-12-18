@@ -78,7 +78,7 @@ function live(backend: { activeCaller(id: string, write?: boolean): unknown; get
 export function scheduleTools(def: typeof define) {
   return {
     list_schedules: def({
-      description: "List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups. Change managed ones directly, the user's with userRequested. Times use Unix ms and local Mac cron.",
+      description: "List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's with userRequested. Times use Unix ms and local Mac cron.",
       shape: { projectId: z.string().min(1).describe("Repository id or @no-project for general tasks") },
       readOnly: true,
       run: ({ backend, self }, { projectId }) => ({ timeZone: timeZone(), schedules: backend.scheduleTools.listFor(self, projectId) }),

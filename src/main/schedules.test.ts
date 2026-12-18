@@ -423,6 +423,16 @@ describe("schedules", () => {
     t.backend.shutdown();
   });
 
+  it("refuses a userRequested edit of an assistant follow-up whose assistant runs above the caller", async () => {
+    const t = await owned("auto");
+    const s = t.backend.createSchedule(t.task);
+    const request = { name: "Renamed", prompt: "report again", when: t.task.when, projectId: t.project.id, threadId: null,
+      delivery: "assistant", condition: "ready", workspace: t.task.workspace, primaryId: t.owner.id } as const;
+    expect(() => t.backend.scheduleTools.updateFor(t.first.id, s.id, s.updatedAt, request, true)).toThrow(/exceeds delegated permissions/);
+    expect(() => t.backend.scheduleTools.pauseFor(t.first.id, "missing", 0, true, true)).toThrow(/No schedule with that id/);
+    t.backend.shutdown();
+  });
+
   it("keeps the user's assistant follow-ups out of delegated duplicate checks", async () => {
     const t = await owned();
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });

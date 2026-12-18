@@ -1300,7 +1300,7 @@ Registered repositories and active thread counts. General tasks use @no-project.
 
 ### list_schedules
 
-List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups. Change managed ones directly, the user's with userRequested. Times use Unix ms and local Mac cron.
+List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's with userRequested. Times use Unix ms and local Mac cron.
 
 - `projectId` — Repository id or @no-project for general tasks
 
