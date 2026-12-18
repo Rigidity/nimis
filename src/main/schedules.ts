@@ -288,8 +288,9 @@ export class Scheduler {
   }
 
   validateFollowUp(input: ScheduleInput) {
-    if (!input.route) throw new Error("Choose an assistant.");
-    return this.check(input).role;
+    const { checked, role } = this.check(input);
+    if (!checked.route) throw new Error("Choose an assistant.");
+    return { role, workspace: checked.workspace, accessRevision: checked.route.accessRevision };
   }
 
   /** When a schedule runs next from now; throws if it never will. */

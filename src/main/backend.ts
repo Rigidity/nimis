@@ -2497,6 +2497,11 @@ export class Backend {
   private followUpProposal(self: string, primaryId: string, change: FollowUp): AssistantProposal {
     const { projectId, threadId, delivery, roleId, condition, briefing, workspace, name, prompt, when } = change;
     const unavailable = "Assistant follow-up unavailable. Check the owner, project, destination and timing.";
+    const directory = (path: string) => {
+      const stat = statSync(path, { bigint: true });
+      if (!stat.isDirectory()) throw new Error(unavailable);
+      return [stat.dev, stat.ino];
+    };
     const resolve = () => {
       const { home, target: owner } = this.settingsTarget(self, primaryId);
       const project = projectId === NO_PROJECT ? generalTasks : this.store.getProject(projectId);
@@ -2511,29 +2516,33 @@ export class Backend {
       if (target) this.checkCanSend(target, isSettingUp(target.status));
       const browser = this.getAssistantBrowserProfile(home, primaryId);
       const input = {
-        name, prompt, when, projectId, threadId, briefing, workspace: projectId === NO_PROJECT ? "local" as const : workspace,
+        name, prompt, when, projectId, threadId, briefing, workspace,
         permissionMode: owner.permissionMode, effort: owner.effort,
         model: delivery === "worker" ? threadModel({ provider: owner.provider, model: owner.model ?? undefined }, settings).model
           : owner.model ?? PROVIDERS[owner.provider].defaultModel,
         route: { assistantId: home, primaryId, provider: owner.provider, delivery, condition, roleId, targetMode: target?.permissionMode ?? null },
       };
-      const role = this.scheduler.validateFollowUp(input);
+      const { role, workspace: destination, accessRevision } = this.scheduler.validateFollowUp(input);
       if (role) checkCommand(rolePrompt(role, prompt), owner.provider, false, false);
-      const folder = role && projectId !== NO_PROJECT ? statSync(project.path, { bigint: true }) : undefined;
-      if (folder && !folder.isDirectory()) throw new Error(unavailable);
-      const setupScript = role && input.workspace === "worktree" ? project.setupScript : undefined;
+      const setupScript = role && destination === "worktree" ? project.setupScript : undefined;
       const preview: FollowUpPreview = {
         action: "followUp", home, primaryId, name: owner.title, project: project.name, path: project.path,
         bypassAsks: settings.bypassAsks,
         beads: delivery === "assistant" ? undefined : project.beads ?? "off",
-        setup: !!setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, input,
+        setup: !!setupScript, browser: browser.profile, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        input: { ...input, workspace: destination },
         watched: target && {
           title: target.title, model: target.model, provider: target.provider, effort: target.effort, permissionMode: target.permissionMode,
           workspace: target.workspace, cwd: target.cwd,
         },
         role: role && { id: role.id, name: role.name, text: role.text, updatedAt: role.updatedAt },
       };
-      return { preview, revision: browser.revision, setupScript, folder: folder && [folder.dev, folder.ino] };
+      // The same path can point to a different checkout while the review is open.
+      return {
+        preview, accessRevision, setupScript, ownerFolder: directory(owner.cwd),
+        projectFolder: projectId !== NO_PROJECT && (role || briefing) ? directory(project.path) : undefined,
+        watchedFolder: target && !isSettingUp(target.status) ? directory(target.cwd) : undefined,
+      };
     };
     let initial: ReturnType<typeof resolve>;
     try {

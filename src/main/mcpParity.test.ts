@@ -2162,14 +2162,15 @@ for (const path of ["server", "direct"] as const) {
   });
 }
 
-it("rejects a scheduled worker when its project folder disappears during review", async () => {
+it.each(["worker", "thread"])("rejects a scheduled %s when its checkout disappears or is replaced during review", async delivery => {
   const t = await fixture();
   const { backend, project } = t;
   const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Review", text: "Review files",
     workspace: null, permissionMode: null, effort: null, model: null });
   const edit = { name: "Later", prompt: "Review", when: { kind: "cron", cron: "@daily" } };
   const pending = t.session(t.ordinary).call("propose_assistant_settings", { primaryId: t.assistant, change: {
-    ...edit, action: "followUp", delivery: "worker", roleId: role.id, threadId: null, projectId: project.id, workspace: "local", condition: "ready",
+    ...edit, action: "followUp", delivery, projectId: project.id, workspace: "local", condition: "ready",
+    ...(delivery === "worker" ? { roleId: role.id, threadId: null } : { threadId: t.ordinary }),
   } });
   const [card] = backend.pendingApprovals();
   backend.reviewAssistantSettings(card.id);
@@ -2177,7 +2178,11 @@ it("rejects a scheduled worker when its project folder disappears during review"
   try {
     expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
     expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
+    mkdirSync(project.path);
+    expect(() => backend.reviewAssistantSettings(card.id)).toThrow(/changed/);
+    expect(() => backend.approveAssistantSettings(card.id, JSON.stringify(edit))).toThrow(/changed/);
   } finally {
+    if (existsSync(project.path)) renameSync(project.path, project.path + "-replacement");
     renameSync(project.path + "-moved", project.path);
   }
   backend.cancelAssistantSettings(card.id);
