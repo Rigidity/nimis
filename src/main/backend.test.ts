@@ -5294,7 +5294,7 @@ describe("link status and auto-settle", () => {
           });
           break;
         case "paused": await t.backend.setConflictResolution(id, link().id, false); break;
-        case "interrupted": t.store.appendEvent(parent, { kind: "interrupted" }); break;
+        case "interrupted": before.push(t.store.appendEvent(parent, { kind: "interrupted" })); break;
         case "settled worker": await t.backend.settleThread(id); break;
         case "permission": t.store.updateThread(parent, { permissionMode: "default" }); break;
         case "provider":
