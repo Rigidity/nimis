@@ -3440,7 +3440,7 @@ function SettingsView({
                 details={
                   <p>
                     Off, those calls run without a prompt in every thread, sub-agents included. Your own <code>permissions.ask</code> rules and hooks still ask, as do
-                    schedule changes, allowing another thread’s approval or answering its question for you, and changes that ask for your approval.
+                    schedule changes, allowing another thread’s approval or answering its question for you, a sub-agent completing a worker, and changes that ask for your approval.
                     Other tools a thread uses because it says you asked, such as changing settings, don’t. Plan mode is unaffected.
                   </p>
                 }
