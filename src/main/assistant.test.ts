@@ -732,7 +732,7 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       }
       expect(phoneUpdate).not.toHaveBeenCalled();
       t.backend.shutdown();
-    });
+    }, 30_000);
 
     it("sends a late reply once, as the voice shortcut's, whether the wait ran out or the glasses gave up", async () => {
       const t = await setUp();

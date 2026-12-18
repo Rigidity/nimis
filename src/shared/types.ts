@@ -1028,8 +1028,8 @@ export interface Settings {
   ntfyToken: string;
   /**
    * Whether replies the Even G2 glasses get in time are also sent to the phone through ntfy, so iOS
-   * Announce Notifications can read them aloud on AirPods (see Backend.askAssistant). Late replies go
-   * there anyway.
+   * Announce Notifications can read them aloud on AirPods (see Backend.askAssistant). Late replies are
+   * sent there as before, once.
    */
   glassesPhoneReplies: boolean;
   /** Daily local times on the Mac, in HH:mm. */
