@@ -30,7 +30,6 @@ replace("src/main/backendProcess.ts", /^\/\/ The backend process/, 'import "../.
 replace("src/main/index.ts", /^\/\/ The main process/, 'import "../../test/packaged-incognito/driver.mjs";\n// The main process');
 replace("src/preload/incognito.ts", 'contextBridge.exposeInMainWorld("incognito", api);',
   'if (!process.sandboxed || !process.contextIsolated) throw Error("Unsafe renderer");\ncontextBridge.exposeInMainWorld("incognito", api);');
-replace("src/shared/incognito.ts", "export const INCOGNITO_ENABLED = false;", "export const INCOGNITO_ENABLED = true;");
 
 // Exercise the real private dispatch and Claude options, replacing the SDK
 // boundary in this checkout. Keep the production Private setting.

@@ -187,7 +187,7 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
   });
   const running = backend;
   // Keep this capability off the common handler table shared with remote clients.
-  const incognito = INCOGNITO_ENABLED
+  const incognito = INCOGNITO_ENABLED && !config.rendererUrl
     ? incognitoSession(running.prepareIncognito(config.userData), () => running.getSettings(), store)
     : undefined;
   // Models are downloaded the first time voice input is used; whisper-server starts with the first recording.

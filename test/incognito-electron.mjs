@@ -1,4 +1,4 @@
-// Run via incognito-electron.sh. Only the test host installs the gated desktop command.
+// Run via incognito-electron.sh. Exercise the desktop shortcut with a synthetic backend.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
@@ -47,7 +47,7 @@ async function close(win) {
 }
 
 async function run() {
-  assert.equal(INCOGNITO_ENABLED, false);
+  assert.equal(INCOGNITO_ENABLED, true);
   assert.equal(process.env.HOME, join(root, "home"));
   app.setPath("userData", process.env.HOME);
   await app.whenReady();

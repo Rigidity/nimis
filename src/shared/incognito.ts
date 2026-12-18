@@ -1,9 +1,8 @@
 import type { ProviderId } from "./providers";
 import type { InlineUpload } from "./types";
 
-// Release gate. No setting, URL parameter or environment override. Enable only
-// after local visibility and paired-device exclusions pass end-to-end checks.
-export const INCOGNITO_ENABLED = false;
+// Built desktop renderer only. Independent of persistent Private conversations.
+export const INCOGNITO_ENABLED = true;
 
 export interface IncognitoInfo {
   provider: ProviderId;
