@@ -1,5 +1,5 @@
 import { BellRing, Copy, Glasses, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { providerLabel, providerOfModel } from "@shared/providers";
 import { permissionModeLabel, type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -286,34 +286,47 @@ export function PhoneNotificationsCard({ topic, token, hours, invalidHours, onTo
   );
 }
 
-/**
- * Settings → Voice: the voice shortcut's token (see NimisApi.createVoiceToken). A Siri Shortcut
- * sends what the user says to the assistant over remote access and reads its reply aloud.
- */
 const copy = (text: string) =>
   navigator.clipboard.writeText(text).then(
     () => toast.success("Copied."),
     (err: unknown) => showError(err),
   );
 
+/** The address a phone reaches Nimis at, then `path`. */
+function phoneAddress(state: RemoteAccessState, path: string): string {
+  // A phone can't reach the Mac's loopback address: then it's tailscale serve's, which nimis doesn't know.
+  return `${state.bind === "tailnet" && state.url ? state.url : "https://<your Mac's tailscale serve address>"}${path}`;
+}
+
 /**
- * Remote access's state, and making or turning off one of its tokens (the voice shortcut's or the
- * glasses'). The token just made is shown this once, until it's turned off or replaced (from another
- * window, say). Null state when remote access isn't available here.
+ * A remote access token that can only ask the assistant (the voice shortcut's or the glasses'): make,
+ * replace or turn it off. The token just made is shown this once, until it's turned off or replaced
+ * (from another window, say), with `setup` saying where it goes. Nothing shows without remote access here.
  */
-function useRemoteToken(kind: "voice" | "glasses") {
+function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, setup }: {
+  kind: "voice" | "glasses";
+  title: string;
+  intro: string;
+  details: ReactNode;
+  warning: string;
+  tokenLabel: string;
+  setup: (state: RemoteAccessState) => ReactNode;
+}) {
   const [state, setState] = useState<RemoteAccessState | null>(null);
   const [made, setMade] = useState<{ token: string; createdAt: number } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    // Without remote access here (no host for it), the card is left out.
     window.nimis.getRemoteAccess().then(setState, () => {});
     return window.nimis.onEvent((e) => {
       if (e.type === "remote-access-updated") setState(e.state);
     });
   }, []);
+  if (!state) return null;
 
+  const calls = kind === "voice"
+    ? { create: () => window.nimis.createVoiceToken(), revoke: () => window.nimis.revokeVoiceToken() }
+    : { create: () => window.nimis.createGlassesToken(), revoke: () => window.nimis.revokeGlassesToken() };
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
     try {
@@ -326,80 +339,49 @@ function useRemoteToken(kind: "voice" | "glasses") {
   };
   const make = () =>
     run(async () => {
-      const { token, state: next } = await (kind === "voice" ? window.nimis.createVoiceToken() : window.nimis.createGlassesToken());
+      const { token, state: next } = await calls.create();
       const stored = next[kind];
       setMade(stored && { token, createdAt: stored.createdAt });
       setState(next);
     });
   const turnOff = () =>
     run(async () => {
-      setState(await (kind === "voice" ? window.nimis.revokeVoiceToken() : window.nimis.revokeGlassesToken()));
+      setState(await calls.revoke());
       setMade(null);
     });
-  const token = made && state?.[kind]?.createdAt === made.createdAt ? made.token : null;
-  // A phone can't reach the Mac's loopback address: then it's tailscale serve's, which nimis doesn't know.
-  const base = state?.bind === "tailnet" && state.url ? state.url : "https://<your Mac's tailscale serve address>";
-  return { state, token, busy, make, turnOff, base };
-}
-
-export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
-  const { state, token, busy, make, turnOff, base } = useRemoteToken("voice");
-  if (!state) return null;
-  const address = `${base}/voice`;
+  const stored = state[kind];
+  const token = made && stored?.createdAt === made.createdAt ? made.token : null;
 
   return (
     <Card className="gap-0 py-0">
       <SettingRow
-        title={recipient ? `Voice shortcut · ${recipient}` : "Voice shortcut · Default assistant unavailable"}
-        description={
-          state.voice
-            ? `Made ${timeAgoPhrase(state.voice.createdAt)}, ${state.voice.lastUsedAt ? `last used ${timeAgoPhrase(state.voice.lastUsedAt)}` : "not used yet"}.`
-            : "Talk to the assistant through Siri, even with your phone locked: a Shortcut sends what you say and reads the reply aloud."
-        }
-        details={
-          <>
-            <p>It reaches Nimis through remote access, so turn that on (Settings → Remote access) and reach it from your phone through Tailscale.</p>
-            <p>The Shortcut waits up to 50 seconds for the reply. When the assistant takes longer, Siri says so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
-            <p>The token only sends messages to the assistant; it can't do anything else in Nimis.</p>
-          </>
-        }
+        title={title}
+        description={stored ? `Made ${timeAgoPhrase(stored.createdAt)}, ${stored.lastUsedAt ? `last used ${timeAgoPhrase(stored.lastUsedAt)}` : "not used yet"}.` : intro}
+        details={details}
       >
         <div className="flex items-center gap-2">
-          {state.voice && (
+          {stored && (
             <Button size="sm" variant="ghost" onClick={() => void turnOff()} disabled={busy}>
               Turn off
             </Button>
           )}
           <Button size="sm" variant="outline" onClick={() => void make()} disabled={busy}>
-            <KeyRound /> {state.voice ? "New token" : "Make a token"}
+            <KeyRound /> {stored ? "New token" : "Make a token"}
           </Button>
         </div>
       </SettingRow>
-      {!state.enabled && state.voice && <p className="border-t px-4.5 py-3 text-xs text-warning">Remote access is off, so the shortcut can't reach Nimis. Turn it on in Settings → Remote access.</p>}
+      {!state.enabled && stored && <p className="border-t px-4.5 py-3 text-xs text-warning">{warning}</p>}
       {token && (
         <div className="flex flex-col gap-3 border-t px-4.5 py-3.5 text-sm">
           <p className="text-muted-foreground">Copy the token now: Nimis won't show it again. A new token replaces this one.</p>
           <div className="flex items-center gap-2">
-            <Input readOnly className="font-mono text-xs" value={token} onFocus={(e) => e.target.select()} aria-label="Voice token" />
+            <Input readOnly className="font-mono text-xs" value={token} onFocus={(e) => e.target.select()} aria-label={tokenLabel} />
             <Button size="sm" variant="outline" onClick={() => void copy(token)}>
               <Copy /> Copy
             </Button>
           </div>
           <div>
-            <p className="mb-1.5 flex items-center gap-1.5 font-medium">
-              <Mic className="size-4" /> In the Shortcuts app, make a shortcut named what you'll say to Siri (“Ask Nimis”), with:
-            </p>
-            <ol className="ml-5 list-decimal space-y-1 text-muted-foreground">
-              <li>
-                <span className="text-foreground">Dictate Text</span>.
-              </li>
-              <li>
-                <span className="text-foreground">Get Contents of URL</span>: <code className="font-mono text-xs break-all">{address}</code>, method POST, a header <code className="font-mono text-xs">Authorization</code> of <code className="font-mono text-xs">Bearer</code> and the token, and a JSON request body with a <code className="font-mono text-xs">text</code> field set to the Dictated Text.
-              </li>
-              <li>
-                <span className="text-foreground">Speak Text</span>, with the Contents of URL.
-              </li>
-            </ol>
+            {setup(state)}
             <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches Nimis at: your Mac's tailscale serve address, or the Tailnet address remote access shows.</p>
           </div>
         </div>
@@ -409,69 +391,89 @@ export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
 }
 
 /**
+ * Settings → Voice: the voice shortcut's token (see NimisApi.createVoiceToken). A Siri Shortcut
+ * sends what the user says to the assistant over remote access and reads its reply aloud.
+ */
+export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
+  return (
+    <RemoteTokenCard
+      kind="voice"
+      title={recipient ? `Voice shortcut · ${recipient}` : "Voice shortcut · Default assistant unavailable"}
+      intro="Talk to the assistant through Siri, even with your phone locked: a Shortcut sends what you say and reads the reply aloud."
+      details={
+        <>
+          <p>It reaches Nimis through remote access, so turn that on (Settings → Remote access) and reach it from your phone through Tailscale.</p>
+          <p>The Shortcut waits up to 50 seconds for the reply. When the assistant takes longer, Siri says so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
+          <p>The token only sends messages to the assistant; it can't do anything else in Nimis.</p>
+        </>
+      }
+      warning="Remote access is off, so the shortcut can't reach Nimis. Turn it on in Settings → Remote access."
+      tokenLabel="Voice token"
+      setup={(state) => (
+        <>
+          <p className="mb-1.5 flex items-center gap-1.5 font-medium">
+            <Mic className="size-4" /> In the Shortcuts app, make a shortcut named what you'll say to Siri (“Ask Nimis”), with:
+          </p>
+          <ol className="ml-5 list-decimal space-y-1 text-muted-foreground">
+            <li>
+              <span className="text-foreground">Dictate Text</span>.
+            </li>
+            <li>
+              <span className="text-foreground">Get Contents of URL</span>: <code className="font-mono text-xs break-all">{phoneAddress(state, "/voice")}</code>, method POST, a header <code className="font-mono text-xs">Authorization</code> of <code className="font-mono text-xs">Bearer</code> and the token, and a JSON request body with a <code className="font-mono text-xs">text</code> field set to the Dictated Text.
+            </li>
+            <li>
+              <span className="text-foreground">Speak Text</span>, with the Contents of URL.
+            </li>
+          </ol>
+        </>
+      )}
+    />
+  );
+}
+
+/**
  * Settings → Voice: Even G2 glasses' token (see NimisApi.createGlassesToken). Even AI's Custom agent
  * sends what's asked after "Hey Even" to the assistant over remote access and shows the reply.
  */
 export function GlassesCard({ recipient }: { recipient?: string }) {
-  const { state, token, busy, make, turnOff, base } = useRemoteToken("glasses");
-  if (!state) return null;
-  const address = `${base}/even/v1/chat/completions`;
-
   return (
-    <Card className="gap-0 py-0">
-      <SettingRow
-        title={recipient ? `Even G2 glasses · ${recipient}` : "Even G2 glasses · Default assistant unavailable"}
-        description={
-          state.glasses
-            ? `Made ${timeAgoPhrase(state.glasses.createdAt)}, ${state.glasses.lastUsedAt ? `last used ${timeAgoPhrase(state.glasses.lastUsedAt)}` : "not used yet"}.`
-            : "Ask the assistant with “Hey Even”, even with your phone locked: Even AI's Custom agent sends the question to Nimis and shows the reply on the glasses."
-        }
-        details={
+    <RemoteTokenCard
+      kind="glasses"
+      title={recipient ? `Even G2 glasses · ${recipient}` : "Even G2 glasses · Default assistant unavailable"}
+      intro="Ask the assistant with “Hey Even”, even with your phone locked: Even AI's Custom agent sends the question to Nimis and shows the reply on the glasses."
+      details={
+        <>
+          <p>It reaches Nimis through remote access, so turn that on (Settings → Remote access) and reach it from your phone through Tailscale.</p>
+          <p>Nimis asks the assistant for a short, plain reply and cuts anything longer so the glasses can show it. When the assistant takes more than 50 seconds, the glasses say so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
+          <p>The token only sends questions to the assistant; it can't do anything else in Nimis.</p>
+        </>
+      }
+      warning="Remote access is off, so the glasses can't reach Nimis. Turn it on in Settings → Remote access."
+      tokenLabel="Glasses token"
+      setup={(state) => {
+        const address = phoneAddress(state, "/even");
+        return (
           <>
-            <p>It reaches Nimis through remote access, so turn that on (Settings → Remote access) and reach it from your phone through Tailscale.</p>
-            <p>Nimis asks the assistant for a short, plain reply and cuts anything longer so the glasses can show it. When the assistant takes more than 50 seconds, the glasses say so, and the reply comes as a phone notification once it's done (when phone notifications are set up).</p>
-            <p>The token only sends questions to the assistant; it can't do anything else in Nimis.</p>
-          </>
-        }
-      >
-        <div className="flex items-center gap-2">
-          {state.glasses && (
-            <Button size="sm" variant="ghost" onClick={() => void turnOff()} disabled={busy}>
-              Turn off
-            </Button>
-          )}
-          <Button size="sm" variant="outline" onClick={() => void make()} disabled={busy}>
-            <KeyRound /> {state.glasses ? "New token" : "Make a token"}
-          </Button>
-        </div>
-      </SettingRow>
-      {!state.enabled && state.glasses && <p className="border-t px-4.5 py-3 text-xs text-warning">Remote access is off, so the glasses can't reach Nimis. Turn it on in Settings → Remote access.</p>}
-      {token && (
-        <div className="flex flex-col gap-3 border-t px-4.5 py-3.5 text-sm">
-          <p className="text-muted-foreground">Copy the token now: Nimis won't show it again. A new token replaces this one.</p>
-          <div className="flex items-center gap-2">
-            <Input readOnly className="font-mono text-xs" value={token} onFocus={(e) => e.target.select()} aria-label="Glasses token" />
-            <Button size="sm" variant="outline" onClick={() => void copy(token)}>
-              <Copy /> Copy
-            </Button>
-          </div>
-          <div>
             <p className="mb-1.5 flex items-center gap-1.5 font-medium">
-              <Glasses className="size-4" /> In the Even app (2.5.0 or later), open Even AI → Settings → Agent configuration → Custom agent, and enter:
+              <Glasses className="size-4" /> In the Even app, open Even AI's settings, choose Custom agent under Agent configuration, and enter:
             </p>
             <ol className="ml-5 list-decimal space-y-1 text-muted-foreground">
-              <li>
-                <span className="text-foreground">URL</span>: <code className="font-mono text-xs break-all">{address}</code>
+              <li className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  <span className="text-foreground">URL</span>: <code className="font-mono text-xs break-all">{address}</code>
+                </span>
+                <Button size="xs" variant="ghost" onClick={() => void copy(address)} aria-label="Copy the glasses URL">
+                  <Copy /> Copy
+                </Button>
               </li>
               <li>
                 <span className="text-foreground">Token</span>: the token above.
               </li>
               <li>Save, then tap the agent's name to select it.</li>
             </ol>
-            <p className="mt-1.5 text-xs text-muted-foreground">Use the address your phone reaches Nimis at: your Mac's tailscale serve address, or the Tailnet address remote access shows.</p>
-          </div>
-        </div>
-      )}
-    </Card>
+          </>
+        );
+      }}
+    />
   );
 }

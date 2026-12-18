@@ -233,7 +233,9 @@ export function voiceAnswer(outcome: { ok: boolean; reply: string }): string {
 /** Cuts `text` to `max` characters at a word, with an ellipsis. */
 export function clip(text: string, max: number): string {
   if (text.length <= max) return text;
-  const cut = text.slice(0, max - 1);
+  let cut = text.slice(0, max - 1);
+  // Not half of a character outside the Basic Multilingual Plane (an emoji, say).
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
   const space = cut.lastIndexOf(" ");
   return `${space > max / 2 ? cut.slice(0, space) : cut}…`;
 }

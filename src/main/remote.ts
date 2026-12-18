@@ -40,10 +40,16 @@ const GLASSES_KEY = "remoteGlasses";
 const MAX_GLASSES_BODY = 64 * 1024;
 const REFUSED_GLASSES_TOKEN = "Nimis didn't accept this token. Make a new one in Nimis: Settings, Voice, Even G2 glasses.";
 /**
- * The glasses' Custom agent posts to exactly the URL it's given, which may be the base or the full
- * chat completions address, and OpenAI-style clients check `<base>/models`. Nothing else is served.
+ * The glasses' Custom agent reportedly posts to exactly the URL it's given, while OpenAI-style clients
+ * add `/v1/models` or `/chat/completions` to a base. So `/even`, with or without either, is served:
+ * a GET lists the model and a POST asks. Nothing else is.
  */
 const GLASSES_PATH = /^\/even(?:\/v1)?(?:\/(models|chat\/completions))?\/?$/;
+/**
+ * Fields naming a destination, which the glasses' endpoint can't honor: the question would otherwise
+ * go to the default assistant when another (a private one, say) was meant. Other fields are ignored.
+ */
+const GLASSES_DESTINATIONS = ["assistantId", "threadId", "projectId", "privacy", "incognito"];
 /** The glasses stop rendering a reply somewhere past 400 characters. */
 export const GLASSES_REPLY_CHARS = 400;
 /** Added to what was asked, so the assistant answers in a form the glasses' small display shows whole. */
@@ -251,7 +257,7 @@ interface StoredDevice extends RemoteDevice {
 }
 
 /** A voice shortcut's or the glasses' token. */
-interface StoredVoice {
+interface StoredToken {
   /** SHA-256 of the token, hex. The token itself is only in the user's shortcut or glasses app. */
   tokenHash: string;
   createdAt: number;
@@ -437,7 +443,7 @@ export class RemoteAccess {
 
   private createToken(key: string): { token: string; state: RemoteAccessState } {
     const token = randomBytes(32).toString("base64url");
-    this.options.store.setSetting(key, { tokenHash: sha256(token), createdAt: this.now(), lastUsedAt: null } satisfies StoredVoice);
+    this.options.store.setSetting(key, { tokenHash: sha256(token), createdAt: this.now(), lastUsedAt: null } satisfies StoredToken);
     return { token, state: this.changed() };
   }
 
@@ -447,27 +453,27 @@ export class RemoteAccess {
     return this.changed();
   }
 
-  private token(key: string): StoredVoice | null {
-    return this.options.store.getValue<StoredVoice>(key);
+  private token(key: string): StoredToken | null {
+    return this.options.store.getValue<StoredToken>(key);
   }
 
   /** The stored token `req`'s bearer token matches, if any. */
-  private bearer(req: IncomingMessage, key: string): StoredVoice | null {
+  private bearer(req: IncomingMessage, key: string): StoredToken | null {
     const stored = this.token(key);
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     return stored && bearer && sameText(sha256(bearer), stored.tokenHash) ? stored : null;
   }
 
   /** `stored`, if it's still the token: it may have been turned off or replaced while a body came in. */
-  private stillValid(key: string, stored: StoredVoice): StoredVoice | null {
+  private stillValid(key: string, stored: StoredToken): StoredToken | null {
     const current = this.token(key);
     return current && current.tokenHash === stored.tokenHash ? current : null;
   }
 
-  private used(key: string, current: StoredVoice): void {
+  private used(key: string, current: StoredToken): void {
     const now = this.now();
     if (now - (current.lastUsedAt ?? 0) < SEEN_EVERY_MS) return;
-    this.options.store.setSetting(key, { ...current, lastUsedAt: now } satisfies StoredVoice);
+    this.options.store.setSetting(key, { ...current, lastUsedAt: now } satisfies StoredToken);
     this.changed();
   }
 
@@ -680,7 +686,7 @@ export class RemoteAccess {
     if (path === "/pair") return this.pairPage(req, res);
     if (path === "/voice") return this.voice(req, res);
     const glasses = GLASSES_PATH.exec(path);
-    if (glasses) return this.glasses(req, res, glasses[1] === "models");
+    if (glasses) return this.glasses(req, res, glasses[1]);
 
     const device = this.authenticate(req);
     if (!device) {
@@ -828,14 +834,20 @@ export class RemoteAccess {
    * model, any system message and earlier history are ignored. The reply comes back as
    * `choices[0].message.content`, cut short enough for the glasses to show, or as one server-sent
    * event when the client asks to stream.
+   *
+   * Errors keep their status, and also carry their message as a reply, since the glasses reportedly
+   * show only `choices[0].message.content`.
    */
-  private async glasses(req: IncomingMessage, res: ServerResponse, models: boolean): Promise<void> {
+  private async glasses(req: IncomingMessage, res: ServerResponse, route: string | undefined): Promise<void> {
     const fail = (status: number, message: string) => {
       if (res.destroyed || res.writableEnded) return;
-      sendJson(res, status, { error: { message, type: status >= 500 ? "server_error" : "invalid_request_error" } });
+      sendJson(res, status, {
+        error: { message, type: status >= 500 ? "server_error" : "invalid_request_error" },
+        choices: [{ index: 0, message: { role: "assistant", content: message }, finish_reason: "stop" }],
+      });
     };
     try {
-      await this.handleGlasses(req, res, models, fail);
+      await this.handleGlasses(req, res, route, fail);
     } catch {
       // Shown on the glasses. Backend errors can include local paths.
       if (res.headersSent) return void res.destroy();
@@ -843,21 +855,25 @@ export class RemoteAccess {
     }
   }
 
-  private async handleGlasses(req: IncomingMessage, res: ServerResponse, models: boolean, fail: (status: number, message: string) => void): Promise<void> {
+  private async handleGlasses(req: IncomingMessage, res: ServerResponse, route: string | undefined, fail: (status: number, message: string) => void): Promise<void> {
     const stored = this.bearer(req, GLASSES_KEY);
     if (!stored) return fail(401, REFUSED_GLASSES_TOKEN);
-    if (models) {
-      if (req.method !== "GET") return fail(405, "Use GET.");
+    if (req.method === "GET" && route !== "chat/completions") {
       return sendJson(res, 200, { object: "list", data: [{ id: "nimis", object: "model", created: 0, owned_by: "nimis" }] });
     }
-    if (req.method !== "POST") return fail(405, "Send the question with POST.");
+    if (req.method !== "POST" || route === "models") return fail(405, "Send the question with POST.");
     if (!this.options.voice) return fail(503, "This Nimis can't take questions from glasses.");
+    // As with the voice shortcut, a destination that can't be honored is refused, not retargeted.
+    if (new URL(req.url ?? "/", "http://remote").search) return fail(400, "Unsupported destination.");
     let request: unknown;
     try {
       request = JSON.parse(await readBody(req, MAX_GLASSES_BODY));
     } catch (err) {
       res.shouldKeepAlive = false;
       return fail(err instanceof BodyTooLarge ? 413 : 400, err instanceof BodyTooLarge ? "That was too long to send." : "Send a JSON chat completions request.");
+    }
+    if (request && typeof request === "object" && GLASSES_DESTINATIONS.some((key) => Object.hasOwn(request as object, key))) {
+      return fail(400, "Unsupported destination.");
     }
     const question = lastUserText(request);
     const current = this.stillValid(GLASSES_KEY, stored);
@@ -928,7 +944,7 @@ export class RemoteAccess {
  * The text of the last user message in a chat completions request: a string, or the text parts of a
  * list of parts. "" when there's none.
  */
-export function lastUserText(request: unknown): string {
+function lastUserText(request: unknown): string {
   const messages = request && typeof request === "object" && "messages" in request ? request.messages : null;
   if (!Array.isArray(messages)) return "";
   const last = messages.findLast((m: unknown) => !!m && typeof m === "object" && (m as { role?: unknown }).role === "user") as { content?: unknown } | undefined;
