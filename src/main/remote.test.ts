@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { type IncomingMessage, request } from "node:http";
 import { createConnection } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackendEvent, RemoteAccessState } from "@shared/types";
 import { call, events, freePort, pair } from "../test/pairedClient";
-import { tempDir, waitFor } from "../test/helpers";
+import { makeBackend, tempDir, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
 import { DEVICE_COOKIE, isTailnetAddress, normalizeCode, PAIRING_MS, PAIRING_TRIES, REMOTE_CALLS, RemoteAccess, serveStatic, tailnetAddresses } from "./remote";
@@ -825,20 +825,52 @@ describe("RemoteAccess", () => {
       await aborted;
     });
 
-    it("says what went wrong, as text to read out", async () => {
-      const env = await setup({
-        voice: async () => {
-          throw new Error("The assistant isn't set up yet.");
-        },
-      });
+    it("keeps a missing assistant folder out of the spoken failure", async () => {
+      const dir = tempDir();
+      const { backend, runnersCreated } = await makeBackend(dir);
+      try {
+        const folder = join(dir, "assistant");
+        await backend.createAssistant({ folder });
+        renameSync(folder, join(dir, "moved"));
+        const env = await setup({ voice: (text, signal) => backend.askAssistant(text, { signal }) });
+        await env.enable();
+        const { token } = env.remote.createVoiceToken();
+        const res = await voice(env, token, JSON.stringify({ text: "hi" }));
+        expect(res.status).toBe(500);
+        expect(await res.text()).toBe("Nimis couldn't answer your voice message.");
+        expect(runnersCreated()).toBe(0);
+      } finally {
+        backend.shutdown();
+      }
+    });
+
+    it("keeps token storage failures out of speech and stops before dispatch", async () => {
+      const heard = vi.fn(async () => "ok");
+      const env = await setup({ voice: heard });
       await env.enable();
       const { token } = env.remote.createVoiceToken();
-      const res = await voice(env, token, JSON.stringify({ text: "hi" }));
+      vi.spyOn(env.store, "setSetting").mockImplementationOnce(() => {
+        throw new Error("Cannot write /synthetic/nimis.db");
+      });
+      const res = await voice(env, token, "hi", "text/plain");
       expect(res.status).toBe(500);
-      expect(await res.text()).toBe("The assistant isn't set up yet.");
+      expect(res.headers.get("content-type")).toMatch(/^text\/plain/);
+      expect(await res.text()).toBe("Nimis couldn't answer your voice message.");
+      expect(heard).not.toHaveBeenCalled();
+    });
+
+    it("explains invalid shortcut input without sending it", async () => {
+      const heard = vi.fn(async () => "ok");
+      const env = await setup({ voice: heard });
+      await env.enable();
+      const { token } = env.remote.createVoiceToken();
+      const res = await voice(env, token, JSON.stringify({ text: "   " }));
+      expect(res.status).toBe(400);
+      expect(await res.text()).toBe("Nothing was said.");
       expect((await fetch(`${env.base}/voice`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(405);
       expect((await voice(env, token, "{not json")).status).toBe(400);
       expect((await voice(env, token, "x".repeat(20_000), "text/plain")).status).toBe(413);
+      expect(heard).not.toHaveBeenCalled();
     });
   });
 

@@ -719,6 +719,16 @@ export class RemoteAccess {
       res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
       res.end(text);
     };
+    try {
+      await this.handleVoice(req, res, say);
+    } catch {
+      // The shortcut reads this aloud. Backend errors can include local paths.
+      if (res.headersSent) return void res.destroy();
+      say(500, "Nimis couldn't answer your voice message.");
+    }
+  }
+
+  private async handleVoice(req: IncomingMessage, res: ServerResponse, say: (status: number, text: string) => void): Promise<void> {
     if (req.method !== "POST") return say(405, "Send what was said with POST.");
     const stored = this.voiceToken();
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
@@ -745,6 +755,7 @@ export class RemoteAccess {
     // The token may have been turned off or replaced while the body came in.
     const current = this.voiceToken();
     if (!current || current.tokenHash !== stored.tokenHash) return say(401, REFUSED_VOICE_TOKEN);
+    if (!text.trim()) return say(400, "Nothing was said.");
     const now = this.now();
     if (now - (current.lastUsedAt ?? 0) >= SEEN_EVERY_MS) {
       this.options.store.setSetting(VOICE_KEY, { ...current, lastUsedAt: now } satisfies StoredVoice);
@@ -752,11 +763,7 @@ export class RemoteAccess {
     }
     const gone = new AbortController();
     res.once("close", () => gone.abort());
-    try {
-      say(200, await this.options.voice(text, gone.signal));
-    } catch (err) {
-      say(500, err instanceof Error ? err.message : String(err));
-    }
+    say(200, await this.options.voice(text, gone.signal));
   }
 
   private async pairPage(req: IncomingMessage, res: ServerResponse): Promise<void> {
