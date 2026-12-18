@@ -2631,11 +2631,11 @@ export class Backend {
     const { home, name } = this.settingsTarget(self, primaryId);
     // The initial read happens before the local decision. Never forward a
     // parser error containing persisted data to the proposing conversation.
-    const read = () => {
+    const read = (message: string) => {
       try { return this.getAssistantMemory(home); }
-      catch { throw new Error("Assistant memory unavailable."); }
+      catch { throw new Error(message); }
     };
-    const { owner, version, automaticSaving } = read();
+    const { owner, version, automaticSaving } = read("Assistant memory unavailable.");
     const current = this.store.captureProposalScope([self, primaryId, home]);
     const before = automaticSaving ? "on" : "off";
     const retry = "Assistant memory changed or is unavailable. Cancel and request a new proposal.";
@@ -2647,7 +2647,7 @@ export class Backend {
     };
     const review = (): AssistantSettingsPreview => {
       checkTarget();
-      if (read().version !== version) {
+      if (read(retry).version !== version) {
         throw new Error(retry);
       }
       return { home, primaryId, name, action: "automaticSaving", before, draft: enabled ? "on" : "off" };
