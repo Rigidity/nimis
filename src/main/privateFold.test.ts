@@ -124,6 +124,8 @@ describe("folding the former private window into private threads", () => {
     legacy["db"].close();
     const t = await makeBackend(dir);
     expect(t.store.legacyPrivateThreads()).toEqual([]);
+    // Copied first even though it has no messages yet.
+    expect(existsSync(join(dir, "nimis.db.before-private-fold"))).toBe(true);
     expect(t.store.getThread(coach.id)).toMatchObject({ title: "Coach", privacy: "private", projectId: NO_PROJECT });
     expect(t.store.continuity(coach.id)!.summary).toContain("> Be brief.");
     await t.backend.shutdown();

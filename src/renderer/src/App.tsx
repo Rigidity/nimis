@@ -2769,6 +2769,12 @@ function NewThread({
   // Kept with the draft, so a prompt written as private comes back private.
   const privacyKey = "privacy:" + draftKey;
   const [privacy, setPrivacy] = useDraft(privacyKey);
+  const choosePrivacy = (value: "" | "private") => {
+    if (drafts.set(privacyKey, value) || !value) toast.dismiss(privacyKey);
+    else toast.warning("Private choice only kept in memory. After restarting, check it before sending.", {
+      id: privacyKey, duration: Infinity, closeButton: true,
+    });
+  };
   const isPrivate = canPrivate && privacy === "private";
   const openIncognito = fork ? undefined : incognitoOpener();
   useEffect(() => {
@@ -2911,7 +2917,7 @@ function NewThread({
             <PromptInputTools className="min-w-0 flex-wrap gap-2">
               {canPrivate && (
                 <ToggleGroup type="single" variant="outline" size="sm" value={isPrivate ? "private" : "ordinary"} disabled={submitting} aria-label="Privacy"
-                  onValueChange={(v) => v && setPrivacy(v === "private" ? "private" : "")}>
+                  onValueChange={(v) => v && choosePrivacy(v === "private" ? "private" : "")}>
                   <ToggleGroupItem value="ordinary" className="h-7 gap-1.5 px-2.5 text-xs">Standard</ToggleGroupItem>
                   <ToggleGroupItem value="private" className="h-7 gap-1.5 px-2.5 text-xs" title="Only on this Mac: assistants, other threads and paired devices can't see it">
                     <LockKeyhole className="size-3.5" /> Private

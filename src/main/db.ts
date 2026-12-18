@@ -1420,13 +1420,14 @@ export class Store {
   }
 
   /**
-   * Copies the database to `<file>.before-migration-<n>` before migration `n` rewrites its data, unless
-   * it has no events yet or a copy is already there (a run that failed partway, which rolled back).
+   * Copies the database to `copy` (`<file>.before-migration-<n>` before migration `n` rewrites its data),
+   * unless a copy is already there (a run that failed partway, which rolled back) or, without `always`,
+   * it has no events yet.
    */
-  private backUp(copy: string): void {
+  private backUp(copy: string, always = false): void {
     if (this.file === ":memory:") return;
-    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'events'").get()) return;
-    if (!this.db.prepare("SELECT 1 FROM events LIMIT 1").get()) return;
+    if (!always && !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'events'").get()) return;
+    if (!always && !this.db.prepare("SELECT 1 FROM events LIMIT 1").get()) return;
     if (existsSync(copy)) return;
     // Copied under another name first, so a copy cut short (a quit or crash) is never taken for a whole one.
     const partial = `${copy}.partial`;
@@ -1660,8 +1661,9 @@ export class Store {
   }
 
   /** A copy of the database before the window's data first changes. Kept, like migration copies. */
+  /** Called only when there are rows to fold, so even one without messages is copied (its memory, say). */
   backUpLegacyPrivate(): void {
-    this.backUp(`${this.file}.before-private-fold`);
+    this.backUp(`${this.file}.before-private-fold`, true);
   }
 
   /**

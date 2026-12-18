@@ -6894,8 +6894,7 @@ export class Backend {
     // Cleanup may be deleting it right now; taking it back must not leave you a thread about to vanish.
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.cleanupTried.delete(threadId);
-    this.store.moveThreadToTop(threadId);
-    this.privateMoved(thread.projectId);
+    this.moveToTop(thread);
 
     // Catch up at once, so a PR merged from here on (by the turn a reply starts, say) counts again.
     const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
@@ -7010,8 +7009,7 @@ export class Backend {
   private wake(thread: Thread, timeUp: boolean, writing = false): void {
     const id = thread.id;
     this.conflictRevision++;
-    this.store.moveThreadToTop(id);
-    this.privateMoved(thread.projectId);
+    this.moveToTop(thread);
     const attention = "snoozeAttention:" + id;
     const pending = this.store.getValue<number>(attention);
     const finished = !writing && pending !== null && pending === this.store.lastEventSequence(id) && !this.inTurn(id);
@@ -7402,6 +7400,12 @@ export class Backend {
    * An ordinary thread that went on top can move private ones in its project (see Store.belowTop). Their
    * new places go to this Mac's window, the only one that shows them.
    */
+  /** Puts `thread` on top of its project, telling the window where the private threads it passed went. */
+  private moveToTop(thread: Thread): void {
+    this.store.moveThreadToTop(thread.id);
+    this.privateMoved(thread.projectId);
+  }
+
   private privateMoved(projectId: string): void {
     if (!this.store.hasLocalThreads()) return;
     for (const thread of this.store.listThreads(projectId, true)) {

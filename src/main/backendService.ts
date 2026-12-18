@@ -234,9 +234,8 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
       mainPerf: () => main.perf(),
       privateTrace: async step => {
         if (step === "private") return allowPrivate();
+        // A recording starts only when nothing is withheld, so its end has nothing to bring back.
         await main.privateTrace(step);
-        // Threads withheld during the recording come back now.
-        if (step === "finished") void showPrivate();
       },
       showPrivate,
       traceBlocked: incognito?.active,

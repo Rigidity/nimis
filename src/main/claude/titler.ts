@@ -8,7 +8,7 @@ export class ClaudeTitler implements Titler {
     return this.complete(titleSystemPrompt(context.maxWords), renderTitlePrompt(context), signal, utility);
   }
 
-  async complete(system: string, prompt: string, signal: AbortSignal, utility: Pick<import("../titler").CompletionModel, "model">): Promise<TitleReply> {
+  async complete(system: string, prompt: string, signal: AbortSignal, utility: { model: string }): Promise<TitleReply> {
     const abortController = new AbortController();
     const abort = () => abortController.abort();
     signal.addEventListener("abort", abort, { once: true });

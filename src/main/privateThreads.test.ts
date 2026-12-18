@@ -127,12 +127,21 @@ describe("private threads", () => {
     const order = () => backend.listThreads(project.id, true).map(x => x.id);
     // The newest thread goes on top, private or not.
     expect(order()).toEqual([second.id, hidden.id, ordinary.id]);
-    const seen = t.events.length;
+    let seen = t.events.length;
+    // The window hears where the private threads went.
+    const heard = () => {
+      const moved = t.events.slice(seen).flatMap(e => e.type === "thread-updated" ? [[e.thread.id, e.thread.position]] : []);
+      for (const id of [second.id, hidden.id]) expect(moved).toContainEqual([id, store.getThread(id)!.position]);
+      seen = t.events.length;
+    };
     const later = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", fromUser: true });
     expect(order()).toEqual([later.id, second.id, hidden.id, ordinary.id]);
-    // The window hears where the private threads went.
-    const moved = t.events.slice(seen).flatMap(e => e.type === "thread-updated" ? [[e.thread.id, e.thread.position]] : []);
-    for (const id of [second.id, hidden.id]) expect(moved).toContainEqual([id, store.getThread(id)!.position]);
+    heard();
+    // As when an ordinary thread is taken back from settled (or woken from snooze).
+    await backend.settleThread(ordinary.id);
+    backend.unsettleThread(ordinary.id);
+    expect(order()).toEqual([ordinary.id, later.id, second.id, hidden.id]);
+    heard();
     backend.reorderThreads(project.id, [second.id, ordinary.id, hidden.id, later.id]);
     expect(order()).toEqual([second.id, ordinary.id, hidden.id, later.id]);
     // Ordinary positions stay whole and gapless, so shared lists reveal nothing about private ones.
