@@ -778,6 +778,9 @@ describe("delegated PR follow-up", () => {
     // The original parent's own watch, without followPr, leaves the requested route alone.
     expect((await t.watch({ followPr: undefined })).error).toBe(false);
     expect(t.backend.prFollowUp(t.worker)?.parent).toBe(other);
+    // Nor can it take the follow-up back unless the user asked it to.
+    expect(await t.watch()).toMatchObject({ error: true, text: expect.stringMatching(/because the user asked it to/) });
+    expect(t.backend.prFollowUp(t.worker)?.parent).toBe(other);
     t.github.setStatus("acme/app", 1, { unresolved: 1 });
     await t.refresh();
     await waitFor(() => t.userTexts(t.worker).length === 2, "follow-up turn");

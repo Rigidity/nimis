@@ -1150,8 +1150,8 @@ export function omittedAssignments(entries: StoredEvent[]): string {
 [`src/main/schedules.ts`](src/main/schedules.ts)
 
 ~~~~ts
-if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Update the follow-up with userRequested to rebind it, or create a new schedule.");
-if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Review the schedule, or update it with userRequested to rebind it.");
+if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Ask an agent to rebind the follow-up, or create a new schedule.");
+if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Ask an agent to rebind the follow-up, or create a new schedule.");
 ~~~~
 
 ### New Beads thread draft
@@ -1701,7 +1701,7 @@ Stops watching a thread (see watch_thread).
 
 ### update_schedule
 
-Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. When a follow-up failed because its assistant's provider or permissions changed, userRequested rebinds it.
+Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. When a follow-up failed because its assistant's provider or permissions, or its watched thread's mode, changed, userRequested rebinds it.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 - `input.anyOf.0.projectId` — Repository id or @no-project for general tasks

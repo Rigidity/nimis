@@ -240,6 +240,11 @@ export class Scheduler {
   /** `userRequested` extends this to every schedule. */
   pauseFor(owner: string, id: string, expected: number, paused: boolean, userRequested = false) {
     const s = userRequested ? this.requestedSchedule(id, owner, expected) : this.managed(id, owner, expected, USER_HINT).s;
+    // Resuming another agent's schedule mustn't bring back runs above the caller's own mode.
+    const d = this.store.scheduleDelegation(id);
+    if (!paused && d && !d.edited && d.owner !== owner && !permissionWithin(s.permissionMode, this.owner(owner, s.projectId).permissionMode)) {
+      throw new Error("The schedule or target exceeds delegated permissions.");
+    }
     if (!paused) this.unique(s, id, owner);
     return this.setPaused(id, paused);
   }
@@ -338,15 +343,15 @@ export class Scheduler {
       throw new Error("Scheduled assistant unavailable. Review the owner.");
     }
     // @prompt Changed follow-up binding
-    if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Update the follow-up with userRequested to rebind it, or create a new schedule.");
-    if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Review the schedule, or update it with userRequested to rebind it.");
+    if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Ask an agent to rebind the follow-up, or create a new schedule.");
+    if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Ask an agent to rebind the follow-up, or create a new schedule.");
     // @endprompt
     let accessRevision = this.host.assistantRevision(assistantId, primaryId);
     const role = delivery === "worker" ? this.host.workerRoles(primaryId, input.projectId).find(r => r.id === route.roleId) : undefined;
     if (delivery === "worker" && !role) throw new Error("Worker role unavailable. Choose a role for this project.");
     const target = input.threadId === null ? null : this.idleTarget(input);
     const targetMode = target?.permissionMode ?? null;
-    if (route.targetMode !== targetMode) throw new Error("Thread permissions changed. Review the schedule.");
+    if (route.targetMode !== targetMode) throw new Error("Thread permissions changed. Restore the original mode, ask an agent to rebind the follow-up, or create a new schedule.");
     if (delegation) {
       const creator = this.owner(delegation.owner, input.projectId);
       this.host.checkParticipants(creator, owner, target);
@@ -372,12 +377,12 @@ export class Scheduler {
     if (previous?.route) {
       if (!previous.route.assistantId || !previous.route.primaryId) throw new Error("Incomplete owner binding. Create a new schedule.");
       if (!rebind && previous.threadId === input.threadId && previous.route.targetMode !== targetMode) {
-        throw new Error("Thread permissions changed. Restore the original mode, update the follow-up with userRequested to rebind it, or create a new schedule.");
+        throw new Error("Thread permissions changed. Restore the original mode, ask an agent to rebind the follow-up, or create a new schedule.");
       }
       // An explicit change of watched thread may replace only its own binding.
       const scope = (revision?: string) => delegation && previous.threadId !== input.threadId ? revision?.split("|", 1)[0] : revision;
-      const rebound = !rebind && (previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode);
-      if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId || rebound ||
+      const modesChanged = !rebind && (previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode);
+      if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId || modesChanged ||
           scope(browserRevision(previous.route.accessRevision)) !== scope(accessRevision))) {
         throw new Error("Assistant access changed. Check the browser profile and folders, then create a new schedule.");
       }

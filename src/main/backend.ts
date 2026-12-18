@@ -9783,8 +9783,11 @@ export class Backend {
         || !OPEN_STATES.has(follow.state) || !follow.pr?.head || follow.role !== "implementing"
         || !coversFollowUp(events)))
       throw new Error("Follow only your active implementing child, or another thread's when the user asked (userRequested), after verifying an open PR. Watch finished, failed, stopped, needs-input and pr.");
-    this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
     const previous = this.prRoutes.get(watchedId);
+    // Follow-up the user handed to another thread stays there until they ask otherwise, even for the worker's parent.
+    if (follow && previous?.requested && previous.parent !== watcherId && !options.userRequested)
+      throw new Error("Another thread follows this worker's PR because the user asked it to. Pass userRequested only if the user asked you to take it back.");
+    this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
     if (worker.parentId === watcherId || requested || previous?.parent === watcherId) {
       if (follow) {
         // Following another thread's route takes it over with a fresh budget.

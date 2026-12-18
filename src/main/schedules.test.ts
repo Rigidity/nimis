@@ -435,7 +435,7 @@ describe("schedules", () => {
     t.advance(HOUR);
     await t.backend.runDueSchedules();
     const failed = t.store.getSchedule(s.id)!;
-    expect(failed).toMatchObject({ paused: true, lastError: expect.stringMatching(/provider changed.*userRequested/) });
+    expect(failed).toMatchObject({ paused: true, lastError: expect.stringMatching(/provider changed.*rebind/) });
     const tools = t.backend.scheduleTools;
     const request = { name: "Reports", prompt: t.task.prompt, when, projectId: t.project.id, threadId: null,
       delivery: "assistant", condition: "ready", workspace: t.task.workspace, primaryId: t.owner.id } as const;

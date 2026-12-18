@@ -102,7 +102,7 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     update_schedule: def({
-      description: "Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. When a follow-up failed because its assistant's provider or permissions changed, userRequested rebinds it.",
+      description: "Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. When a follow-up failed because its assistant's provider or permissions, or its watched thread's mode, changed, userRequested rebinds it.",
       shape: replacement,
       destructive: true,
       run: ({ backend, self }, args) => {
