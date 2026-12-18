@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PROVIDER_IDS, type ProviderId } from "@shared/providers";
 
 const onOff = (what: string) => z.boolean().optional().describe(what);
 
@@ -16,15 +17,17 @@ export const settingsChangeShape = {
   wakeAlarms: onOff("Allow wake_user alarms."),
   autoSettleMerged: onOff("The default: settle a thread once every PR it implements is merged or closed."),
   resolveConflicts: onOff("The default: resolve merge conflicts on implemented PRs automatically."),
-  providers: z.strictObject({ claude: z.boolean().optional(), codex: z.boolean().optional() }).optional()
+  providers: z.strictObject(Object.fromEntries(PROVIDER_IDS.map(id => [id, z.boolean().optional()])) as Record<ProviderId, z.ZodOptional<z.ZodBoolean>>).optional()
     .describe("Turn providers on or off. At least one stays on. Running threads keep their provider."),
   projectId: z.string().optional().describe("The project for beads, by id or name from list_projects."),
   beads: z.enum(["off", "read", "write"]).optional().describe("The project's Beads access for agents."),
   threadId: z.string().optional().describe("The thread for autoSettle or pr."),
   autoSettle: onOff("This thread's auto-settle, overriding the default."),
   pr: z.string().optional().describe("A PR the thread implements, as owner/repo#number, for prConflicts."),
-  prConflicts: onOff("Resolve this PR's merge conflicts automatically."),
+  prConflicts: onOff("Pause (false) or resume (true) resolving this PR's merge conflicts. Only applies while resolveConflicts is on."),
 };
 
-const settingsChange = z.object(settingsChangeShape);
-export type SettingsToolChange = z.infer<typeof settingsChange>;
+export type SettingsToolChange = z.infer<z.ZodObject<typeof settingsChangeShape>>;
+
+/** A whole change_settings call, checked before a provider can strip keys it doesn't know, like usageStopPercent. */
+export const settingsChangeRequest = z.strictObject({ ...settingsChangeShape, userRequested: z.boolean().optional() });

@@ -927,6 +927,21 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("refuses change_settings with a setting it doesn't list, rather than dropping it", async () => {
+    const { runner, server, tools } = setup({ thread: { permissionMode: "bypassPermissions" } });
+    const settings = tool("change_settings", { shape: { wakeAlarms: z.boolean().optional(), userRequested: z.boolean().optional() } });
+    tools.push(settings);
+    await tick();
+    const call = { threadId: "codex-thread", namespace: "nimis", tool: settings.name };
+    expect(await server.request("item/tool/call", { ...call, callId: "stop", arguments: { usageStopPercent: 50, userRequested: true } }).answer)
+      .toMatchObject({ result: { success: false } });
+    expect(settings.run).not.toHaveBeenCalled();
+    expect(await server.request("item/tool/call", { ...call, callId: "ok", arguments: { wakeAlarms: true, userRequested: true } }).answer)
+      .toMatchObject({ result: { success: true } });
+    expect(settings.run).toHaveBeenCalledOnce();
+    await runner.stop();
+  });
+
   it.each(["propose_assistant_settings"])("cancels an outstanding %s confirmation on a different main turn", async name => {
     const { runner, server, tools } = setup({ thread: { permissionMode: "bypassPermissions" } });
     let signal: AbortSignal | undefined;

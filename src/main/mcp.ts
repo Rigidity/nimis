@@ -478,8 +478,8 @@ const TOOLS = {
       ...settingsChangeShape,
       userRequested: userAsked("Required to change anything."),
     },
-    run: ({ backend, self }, { userRequested, projectId, ...change }) =>
-      backend.changeSettingsFor(self, { ...change, ...(projectId !== undefined && { projectId: mustProject(backend, projectId).id }) }, userRequested),
+    run: ({ backend, self, call }, { userRequested, projectId, ...change }) =>
+      backend.changeSettingsFor(self, { ...change, ...(projectId !== undefined && { projectId: mustProject(backend, projectId).id }) }, userRequested, call.signal),
   }),
   answer_question: def({
     description:

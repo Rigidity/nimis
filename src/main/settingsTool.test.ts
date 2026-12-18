@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 import type { LinkRecord } from "./links";
@@ -16,6 +16,9 @@ async function setUp() {
     if (result.isError) throw new Error(result.content[0].text);
     return JSON.parse(result.content[0].text);
   };
+  // Changes need a turn, as other shared changes do; the tests call between turns.
+  await expect(call({ wakeAlarms: true, userRequested: true })).rejects.toThrow(/during a turn/);
+  vi.spyOn(t.backend as unknown as { inTurn(id: string): boolean }, "inTurn").mockReturnValue(true);
   return { ...t, self, start, call };
 }
 
@@ -39,11 +42,20 @@ it("changes a PR's conflict resolution and a thread's auto-settle, even above th
   const link: LinkRecord = { id: "pr", threadId: worker, kind: "github-pr", ref: "acme/app#7", url: null, role: "implementing", source: "agent",
     title: null, state: "open", pr: null, createdAt: 1, updatedAt: 1, dismissed: false };
   t.store.saveLink(link);
-  await expect(t.call({ threadId: worker, pr: "acme/app#8", prConflicts: false, userRequested: true })).rejects.toThrow(/PR linked/);
-  expect((await t.call({ threadId: worker, pr: "ACME/app#7", prConflicts: false, autoSettle: false, userRequested: true })).thread)
+  t.store.saveLink({ ...link, id: "review", ref: "acme/app#9", role: "reviewing" });
+  await expect(t.call({ threadId: worker, pr: "acme/app#8", prConflicts: false, userRequested: true })).rejects.toThrow(/PR that thread implements/);
+  // A PR it only reviews is refused before anything else in the call is saved.
+  const alarms = t.backend.getSettings().wakeAlarms;
+  await expect(t.call({ wakeAlarms: !alarms, threadId: worker, pr: "acme/app#9", prConflicts: false, userRequested: true })).rejects.toThrow(/PR that thread implements/);
+  expect(t.backend.getSettings().wakeAlarms).toBe(alarms);
+  // A PR's setting only pauses or resumes the default, so it can't be turned on while the default is off.
+  await t.call({ resolveConflicts: false, userRequested: true });
+  await expect(t.call({ threadId: worker, pr: "acme/app#7", prConflicts: true, userRequested: true })).rejects.toThrow(/resolveConflicts first/);
+  expect((await t.call({ threadId: worker, pr: "acme/app#7" })).thread).toMatchObject({ prConflicts: false });
+  expect((await t.call({ threadId: worker, pr: "ACME/app#7", prConflicts: false, autoSettle: false, resolveConflicts: true, userRequested: true })).thread)
     .toEqual({ threadId: worker, autoSettle: false, pr: "acme/app#7", prConflicts: false });
   expect(t.thread(worker)!.autoSettle).toBe(false);
-  expect((await t.call({ threadId: worker, pr: "acme/app#7" })).thread).toMatchObject({ prConflicts: false });
+  expect((await t.call({ threadId: worker, pr: "acme/app#7", prConflicts: true, userRequested: true })).thread).toMatchObject({ prConflicts: true });
   t.backend.shutdown();
 });
 

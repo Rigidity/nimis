@@ -6888,30 +6888,29 @@ export class Backend {
   }
 
   /**
-   * Turns settling on its own once the PRs it's implementing are done on or off for the thread. Matching
-   * the setting stores no choice, so the thread follows the setting again. Only PRs seen being merged or
-   * closed from now on settle it.
-   */
-  /**
    * The settings change_settings shows and, on the user's request, changes for `self`: attention mode,
    * phone quiet hours, wake alarms, auto-settle (the default and a thread's), conflict resolution (the
    * default and a PR's), a project's Beads access and which providers are on. Never the usage stop or
    * the relaunch policy.
    */
-  async changeSettingsFor(self: string, change: SettingsToolChange, userRequested = false) {
+  async changeSettingsFor(self: string, change: SettingsToolChange, userRequested = false, signal?: AbortSignal) {
     const { attentionMode, quietHours, wakeAlarms, autoSettleMerged, resolveConflicts, providers, projectId, beads, threadId, autoSettle, pr, prConflicts } = change;
     // projectId, threadId and pr only choose what to show or change.
     const changing = [attentionMode, quietHours, wakeAlarms, autoSettleMerged, resolveConflicts, providers, beads, autoSettle, prConflicts].some(v => v !== undefined);
     this.activeCaller(self, changing);
     if (changing && !userRequested) throw new Error("Change settings only when the user asked you to, with userRequested.");
+    // In a turn and not cancelled, as for other shared changes; the user's request is the decision.
+    if (changing) await this.confirmSharedChange(self, "change_settings", change, signal, undefined, true);
     if (beads !== undefined && projectId === undefined) throw new Error("Give projectId for beads.");
     if (threadId === undefined && (autoSettle !== undefined || pr !== undefined)) throw new Error("Give threadId for a thread's auto-settle or a PR's conflict resolution.");
     if (prConflicts !== undefined && pr === undefined) throw new Error("Give pr for prConflicts.");
     const target = threadId === undefined ? undefined
       : autoSettle !== undefined || prConflicts !== undefined ? this.controlTarget(self, threadId, true, { anyPermission: true, settledTarget: true }) : this.mustThread(threadId);
-    const link = pr === undefined ? undefined : target?.links.find(l => l.kind === "github-pr" && l.ref.toLowerCase() === pr.toLowerCase());
-    if (pr !== undefined && !link) throw new Error("Choose a PR linked to that thread, by owner/repo#number.");
+    // Only PRs it implements have conflict resolution: checked here so nothing is saved before a refusal.
+    const link = pr === undefined ? undefined : target?.links.find(l => l.kind === "github-pr" && l.role === "implementing" && l.ref.toLowerCase() === pr.toLowerCase());
+    if (pr !== undefined && !link) throw new Error("Choose a PR that thread implements, by owner/repo#number.");
     const current = this.getSettings();
+    if (prConflicts === true && !(resolveConflicts ?? current.resolveConflicts)) throw new Error("Turn on resolveConflicts first: a PR's prConflicts only pauses or resumes it.");
     const patch: Partial<Settings> = {
       ...(attentionMode !== undefined && { attentionMode }),
       ...(quietHours !== undefined && { phoneQuietHours: { ...current.phoneQuietHours, ...quietHours } }),
@@ -6931,10 +6930,15 @@ export class Backend {
       autoSettleMerged: settings.autoSettleMerged, resolveConflicts: settings.resolveConflicts, providers: settings.providers,
       ...(projectId !== undefined && { beads: this.store.getProject(projectId)?.beads ?? "off" }),
       ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings),
-        ...(link && { pr: link.ref, prConflicts: !thread.links.find(l => l.id === link.id)?.conflictResolution?.paused }) } }),
+        ...(link && { pr: link.ref, prConflicts: settings.resolveConflicts && !thread.links.find(l => l.id === link.id)?.conflictResolution?.paused }) } }),
     };
   }
 
+  /**
+   * Turns settling on its own once the PRs it's implementing are done on or off for the thread. Matching
+   * the setting stores no choice, so the thread follows the setting again. Only PRs seen being merged or
+   * closed from now on settle it.
+   */
   setAutoSettle(threadId: string, on: boolean): void {
     const thread = this.mustThread(threadId);
     if (typeof on !== "boolean") throw new Error("Auto-settle must be on or off.");
