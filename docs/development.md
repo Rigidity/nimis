@@ -1,0 +1,33 @@
+# Development
+
+Commands, layout and tooling for working on Nimis itself.
+
+| Command | What it does |
+| --- | --- |
+| `npm run sandbox:fake` | Serve the UI at the printed URL with a scripted agent that uses no tokens. |
+| `npm run sandbox` | Run the browser sandbox with real agent sessions. |
+| `npm run typecheck` | Check TypeScript across the app. |
+| `npm run test:all` | Run the macOS packaging tests and, if they pass, the Vitest suite. Exits non-zero if either fails. On other platforms the macOS-only cases are skipped. Extra arguments go to Vitest, e.g. `-- --maxWorkers=4`. |
+| `npm test` | Run the Vitest suite. |
+| `node --test test/mac*.test.mjs` | Exercise macOS signing, replacement and rollback in temporary directories with mocked launches. |
+| `npm run package:mac` | Build and sign `dist/mac/Nimis.app` without installing it. |
+| `npm run build` | Build the desktop app into `out/`. |
+| `npm run relaunch -- my-branch` | Build a remote branch in `~/.nimis/app` and restart nimis using your existing database. |
+
+The [browser sandbox guide](../src/sandbox/README.md) lists fake agent triggers and test options. Sandbox data lives in `.sandbox/`, separate from the desktop app.
+
+The Electron backend lives in `src/main/`. The React UI in `src/renderer/` talks to it through `src/preload/`, with shared types in `src/shared/`.
+
+## Prompts
+
+[Review Nimis prompts](../PROMPTS.md) in one place. Edit the linked source and run `npm run prompts` to refresh it. For new prompts, add a rendering with synthetic inputs in [the generator](../scripts/prompts.ts) or surround inline source with standalone `// @prompt Short title` and `// @endprompt` comments outside the string. The test suite checks the generated file.
+
+## Measure assistant usage locally
+
+Run `npm run --silent efficiency` to print aggregate JSON from a read-only snapshot of the Mac desktop database. Append `-- /path/to/nimis.db` to inspect another database. The command runs on demand, contacts no providers and writes no history. It scans retained events, so deleting a thread removes its contribution. In-flight work, turns without results and separate calls such as title generation are absent.
+
+- **Coordination** uses the assistant thread as a proxy. Workers include every other thread, including independent work. Before the first recorded assistant handoff, the session model prefix identifies the provider when recognized. Failed and interrupted results count toward usage. Reported steps use Claude’s turn count or Codex request updates (minimum one per normal Codex result). The assistant percentage requires complete step counts. Steps vary in size and cannot establish a share of tokens or spend.
+- **Overlap** estimates concurrency from result time and reported duration within one provider. It counts both sides. Unknown durations and activity outside nimis can hide overlap.
+- **Cost** sums direct per-turn API list prices in USD where available, with the subset lacking plan snapshots shown separately. Actual charges and API-key use cannot be inferred. Estimated weekly points sum only existing calibrated shares, with coverage shown. Missing values stay null.
+- **Throughput** uses the first automatic settlement recording each distinct merged implementation PR. Cross-provider duplicates go to unknown. Only observations in the interval (start excluded, end included) whose implementing thread last returned a successful plan-stamped result in that interval qualify. Manual settlements and unlinked work are missed. Settlement can lag a merge. This measures recorded outcomes, without verifying authorship, checks or approvals.
+- **Weekly spans** use shared provider snapshots at their report times. Changed reset times, falling meters and missing or invalid readings break the series. Ratios require at least three percentage points of movement to limit rounding noise. Snapshots can be cached or partial, and shared usage includes concurrent and external work. Compare like workloads within a provider.
