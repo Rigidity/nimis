@@ -379,6 +379,7 @@ const TOOLS = {
       verbosePr: z.string().optional().describe("Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches."),
       followPr: z.string().optional().describe("Delegate up to three paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently."),
       continueOnPass: z.boolean().optional().describe("With followPr only, wake once on passing CI when an assigned step depends on it."),
+      userRequested: userAsked("With followPr, follows another thread's implementing worker, taking over any follow-up its parent had."),
     },
     run: ({ backend, self }, args) => {
       const target = mustThread(backend, args.threadId);
@@ -498,12 +499,12 @@ const TOOLS = {
   }),
 
   complete_worker: def({
-    description: "Confirm only your own reviewed direct assignments with no pending branch, PR, decision or follow-up. Use the full get_thread completionToken. Nimis rechecks after your final report.",
-    shape: { threadId: threadIdArg, completionToken: z.string(), fullyResolved: z.literal(true) },
+    description: "Confirm your own reviewed direct assignments, or another thread's with userRequested, with no pending branch, PR, decision or follow-up. Use the full get_thread completionToken. Nimis rechecks after your final report.",
+    shape: { threadId: threadIdArg, completionToken: z.string(), fullyResolved: z.literal(true), userRequested: userAsked("Completes a worker another thread delegated.") },
     destructive: true,
     run: ({ backend, self, call }, args) => {
       if (call.signal?.aborted || args.fullyResolved !== true) throw new Error("Completion cancelled.");
-      backend.confirmWorker(self, args.threadId, args.completionToken);
+      backend.confirmWorker(self, args.threadId, args.completionToken, args.userRequested);
       return "Recorded for automatic checks after your report. The worker is still active.";
     },
   }),

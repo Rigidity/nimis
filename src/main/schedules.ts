@@ -157,16 +157,15 @@ export class Scheduler {
   }
 
   /**
-   * A user schedule (one the user created or edited, assistant follow-ups included) in any project, for
-   * changing at the user's request. Other agents' unedited schedules stay theirs.
+   * Any schedule in any project, for changing at the user's request: the user's own (created or edited
+   * by them, assistant follow-ups included) and other agents'.
    */
-  private userSchedule(id: string, owner: string, expected: number) {
+  private requestedSchedule(id: string, owner: string, expected: number) {
     const d = this.store.scheduleDelegation(id);
     if (d && d.owner === owner && !d.edited) return this.managed(id, owner, expected).s;
     const s = this.store.getSchedule(id);
     if (!s) throw new Error("No schedule with that id. Refresh list_schedules.");
     const caller = this.owner(owner, s.projectId);
-    if (d && !d.edited) throw new Error("This thread cannot manage that schedule. Another agent manages it.");
     // Assistant follow-ups take the same participants as their own managed changes.
     if (s.route) this.host.checkParticipants(caller);
     if (s.updatedAt !== expected || this.running.has(id)) throw new Error("Schedule changed or running. Refresh list_schedules.");
@@ -215,35 +214,38 @@ export class Scheduler {
     return this.create(input, { owner, ceiling: caller.permissionMode, requestId });
   }
 
-  /** `userRequested` extends this to the user's own schedules (see userSchedule). */
+  /**
+   * `userRequested` extends this to every schedule (see requestedSchedule), and rebinds an assistant
+   * follow-up to its assistant's current provider and permission mode (see assistantRoute).
+   */
   updateFor(owner: string, id: string, expected: number, request: ScheduleInput | RequestedFollowUp, userRequested = false) {
     const d = this.store.scheduleDelegation(id);
     if (userRequested && !(d && d.owner === owner && !d.edited)) {
-      const s = this.userSchedule(id, owner, expected);
+      const s = this.requestedSchedule(id, owner, expected);
       if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
       const input = this.requested(request);
       const caller = this.owner(owner, s.projectId);
       if (!input.route) this.authorize(owner, caller.permissionMode, input, true);
       // Assistant follow-ups run as their assistant; keep that within the caller's permissions too.
       else if (!permissionWithin(input.permissionMode, caller.permissionMode)) throw new Error("The schedule or target exceeds delegated permissions.");
-      return this.update(id, input);
+      return this.update(id, input, false, true);
     }
     const { s, ceiling } = this.managed(id, owner, expected, USER_HINT);
     if (s.projectId !== request.projectId) throw new Error("Cannot change project.");
     const input = this.requested(request);
     if (!input.route) this.authorize(owner, ceiling, input);
-    return this.update(id, input, true);
+    return this.update(id, input, true, userRequested);
   }
 
-  /** `userRequested` extends this to the user's own schedules. */
+  /** `userRequested` extends this to every schedule. */
   pauseFor(owner: string, id: string, expected: number, paused: boolean, userRequested = false) {
-    const s = userRequested ? this.userSchedule(id, owner, expected) : this.managed(id, owner, expected, USER_HINT).s;
+    const s = userRequested ? this.requestedSchedule(id, owner, expected) : this.managed(id, owner, expected, USER_HINT).s;
     if (!paused) this.unique(s, id, owner);
     return this.setPaused(id, paused);
   }
 
   deleteFor(owner: string, id: string, expected: number, userRequested = false) {
-    if (userRequested) this.userSchedule(id, owner, expected);
+    if (userRequested) this.requestedSchedule(id, owner, expected);
     else this.managed(id, owner, expected, USER_HINT);
     this.delete(id);
   }
@@ -312,8 +314,13 @@ export class Scheduler {
     return thread;
   }
 
-  /** Re-resolve both IDs. Neither an absent home nor a replacement primary may inherit a schedule. */
-  private assistantRoute(input: ScheduleInput, previous?: Schedule, delegation?: Delegation) {
+  /**
+   * Re-resolve both IDs. Neither an absent home nor a replacement primary may inherit a schedule.
+   * `rebind`, on the user's request, lets an edit follow the assistant's and watched thread's new
+   * provider and permission modes, still within every permission cap; a changed browser profile or
+   * folder still needs a new schedule.
+   */
+  private assistantRoute(input: ScheduleInput, previous?: Schedule, delegation?: Delegation, rebind = false) {
     if (previous) delegation = this.store.scheduleDelegation(previous.id);
     const route = input.route;
     if (!route || !isOrdinary(route) || typeof route.assistantId !== "string" || !route.assistantId ||
@@ -330,8 +337,10 @@ export class Scheduler {
         owner.settledAt !== null || !isOrdinary(owner) || !this.host.getThread(primaryId)) {
       throw new Error("Scheduled assistant unavailable. Review the owner.");
     }
-    if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Create a new schedule.");
-    if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Review the schedule.");
+    // @prompt Changed follow-up binding
+    if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Update the follow-up with userRequested to rebind it, or create a new schedule.");
+    if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Review the schedule, or update it with userRequested to rebind it.");
+    // @endprompt
     let accessRevision = this.host.assistantRevision(assistantId, primaryId);
     const role = delivery === "worker" ? this.host.workerRoles(primaryId, input.projectId).find(r => r.id === route.roleId) : undefined;
     if (delivery === "worker" && !role) throw new Error("Worker role unavailable. Choose a role for this project.");
@@ -362,13 +371,13 @@ export class Scheduler {
     // Editing a prompt or resuming must not silently recapture wider authority.
     if (previous?.route) {
       if (!previous.route.assistantId || !previous.route.primaryId) throw new Error("Incomplete owner binding. Create a new schedule.");
-      if (previous.threadId === input.threadId && previous.route.targetMode !== targetMode) {
-        throw new Error("Thread permissions changed. Restore the original mode or create a new schedule.");
+      if (!rebind && previous.threadId === input.threadId && previous.route.targetMode !== targetMode) {
+        throw new Error("Thread permissions changed. Restore the original mode, update the follow-up with userRequested to rebind it, or create a new schedule.");
       }
       // An explicit change of watched thread may replace only its own binding.
       const scope = (revision?: string) => delegation && previous.threadId !== input.threadId ? revision?.split("|", 1)[0] : revision;
-      if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId ||
-          previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode ||
+      const rebound = !rebind && (previous.route.provider !== owner.provider || previous.permissionMode !== owner.permissionMode);
+      if (previous.route.assistantId === assistantId && (previous.route.primaryId !== primaryId || rebound ||
           scope(browserRevision(previous.route.accessRevision)) !== scope(accessRevision))) {
         throw new Error("Assistant access changed. Check the browser profile and folders, then create a new schedule.");
       }
@@ -377,7 +386,7 @@ export class Scheduler {
   }
 
   /** Throws unless the input makes a schedule that can run, and returns it tidied. */
-  private check(input: ScheduleInput, previous?: Schedule, delegation?: Delegation) {
+  private check(input: ScheduleInput, previous?: Schedule, delegation?: Delegation, rebind = false) {
     if (!isOrdinary(input) || !isOrdinary(input.when)) throw new Error("Schedules require ordinary conversations.");
     if (input.projectId === NO_PROJECT && input.briefing) throw new Error("Briefings require a project.");
     if (input.route === undefined && input.when.kind !== "idle" && input.projectId !== NO_PROJECT && this.store.getProject(input.projectId)?.assistant !== false) throw new Error("Unknown project.");
@@ -396,7 +405,7 @@ export class Scheduler {
     if (!["idle", "cron", "once"].includes(input.when.kind)) throw new Error("Unknown schedule trigger.");
     const when = input.when.kind === "cron" ? { kind: "cron" as const, cron: input.when.cron.trim() } : input.when;
     if (when.kind === "once" && !(typeof when.at === "number" && Number.isFinite(when.at))) throw new Error("Pick a time to run it.");
-    const binding = input.route === undefined ? undefined : this.assistantRoute(input, previous, delegation);
+    const binding = input.route === undefined ? undefined : this.assistantRoute(input, previous, delegation, rebind);
     const route = binding?.route;
     if (when.kind === "idle" || route) {
       if (!route) this.idleTarget(input);
@@ -452,12 +461,13 @@ export class Scheduler {
     if ((current.when.kind === "idle" || current.route) && !current.paused && current.nextRunAt === null) throw new Error("Follow-up already dispatched.");
   }
 
-  update(id: string, input: ScheduleInput, delegated = false): Schedule {
+  /** `rebind` lets an assistant follow-up follow changed provider and permission modes (see assistantRoute). */
+  update(id: string, input: ScheduleInput, delegated = false, rebind = false): Schedule {
     const current = this.must(id);
     this.checkEditable(current);
     if (!!current.route !== (input.route !== undefined)) throw new Error("Create a separate schedule to change ownership type.");
     if ((input.when.kind === "idle") !== (current.when.kind === "idle")) throw new Error("Create a separate schedule to change trigger type.");
-    const { checked } = this.check(input, current);
+    const { checked } = this.check(input, current, undefined, rebind);
     const now = this.host.now();
     // Checked even while paused, so it can't be saved never to run; a paused schedule stays paused,
     // and its next run is worked out again when it's resumed.

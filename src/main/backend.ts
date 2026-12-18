@@ -389,6 +389,8 @@ type PrRoute = {
   automatic: boolean;
   blockedSince?: number;
   asleepSince?: number;
+  /** Set when the user asked `parent` to follow another thread's worker (watch_thread's userRequested). */
+  requested?: true;
 };
 
 const OPEN_STATES = new Set<string | null>(["open", "draft"]);
@@ -6675,7 +6677,8 @@ export class Backend {
   // Only live, directly delegated, single-turn assignments. A restart, follow-up,
   // explicit settlement or a second turn permanently drops eligibility.
   private assignments = new Map<string, { branch?: string; end?: number }>();
-  private workerReviews = new Map<string, { owner: string; turn: string; token: string; confirmedAfter?: number }>();
+  /** `child` is false for another thread's worker, which only the user's request lets `owner` complete. */
+  private workerReviews = new Map<string, { owner: string; turn: string; token: string; child: boolean; confirmedAfter?: number }>();
 
   private quietForSettlement(id: string): boolean {
     return !this.quitting && !this.deleting.has(id) && !this.freeing.has(id) && !this.resumes.has(id)
@@ -6689,41 +6692,51 @@ export class Backend {
    * A delegated worker that finished its one turn and can be settled once its owner reviewed it. Not
    * while it's implementing anything still open (a PR, an issue, a ticket whose state isn't known to be
    * done): that work isn't finished. Nor while it re-reviews a PR on each push, which settling would
-   * stop. Any open PR holds the worker, including review assignments.
+   * stop. Any open PR holds the worker, including review assignments. `anyOwner`, for the user's
+   * request, reaches another thread's worker too: its parent no longer holds it.
    */
-  private finishedAssignment(owner: string, id: string) {
+  private finishedAssignment(owner: string, id: string, anyOwner = false) {
     const assignment = this.assignments.get(id);
     if (!assignment?.branch || !assignment.end || !this.quietForSettlement(id)) return;
     const coordinator = this.store.getThread(owner);
     if (!coordinator || coordinator.settledAt !== null || coordinator.permissionMode === "plan" || this.changingPermissions.has(owner)) return;
     const t = this.store.getThread(id);
-    if (!t || t.parentId !== owner || !permissionWithin(t.permissionMode, coordinator.permissionMode) || this.changingPermissions.has(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
+    if (!t || (!anyOwner && t.parentId !== owner) || !permissionWithin(t.permissionMode, coordinator.permissionMode) || this.changingPermissions.has(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
       || this.pendingSettlementWork(t) || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath
       || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
       || this.store.watching(id).length
-      || this.store.watchersOf(id).some(w => w.threadId !== owner)
+      || this.store.watchersOf(id).some(w => w.threadId !== owner && !(anyOwner && w.threadId === t.parentId))
       || this.listSchedules().some(s => s.threadId === id || s.creatorId === id)) return;
     return { thread: t, branch: assignment.branch, end: assignment.end };
   }
 
-  /** Only a full get_thread during the reporting turn offers a one-turn review token. */
+  /**
+   * Only a full get_thread during the reporting turn offers a one-turn review token. Another thread's
+   * finished worker gets one too, which complete_worker accepts only on the user's request.
+   */
   reviewWorker(owner: string, id: string): string | undefined {
     const pending = this.pending.get(owner);
     if (pending?.length !== 1) return;
-    const assignment = this.finishedAssignment(owner, id);
+    const assignment = this.finishedAssignment(owner, id, true);
     if (!assignment || !this.store.finalReply(id, assignment.end)) return;
+    const child = assignment.thread.parentId === owner;
+    // One review per worker: another thread's confirmed completion stands, and its parent's current review outranks the rest.
+    const existing = this.workerReviews.get(id);
+    if (existing && existing.owner !== owner && (existing.confirmedAfter !== undefined
+      || (!child && this.pending.get(existing.owner)?.[0]?.uuid === existing.turn))) return;
     const token = randomUUID();
-    this.workerReviews.set(id, { owner, turn: pending[0].uuid, token });
+    this.workerReviews.set(id, { owner, turn: pending[0].uuid, token, child });
     return token;
   }
 
-  confirmWorker(owner: string, id: string, token: string): void {
+  confirmWorker(owner: string, id: string, token: string, userRequested = false): void {
     const review = this.workerReviews.get(id);
     const pending = this.pending.get(owner);
     if (!review || review.owner !== owner || review.token !== token || pending?.length !== 1 || pending[0].uuid !== review.turn
-      || !this.finishedAssignment(owner, id)) {
+      || !this.finishedAssignment(owner, id, !review.child)) {
       throw new Error("No current review of this completed assignment. Get a fresh completionToken from get_thread in this turn, or leave the worker active. If the user wants it dropped, settle it with settle_thread instead.");
     }
+    if (!review.child && !userRequested) throw new Error("Another thread delegated this worker. If the user asked you to complete it, pass userRequested; otherwise leave it to its parent.");
     review.confirmedAfter = this.store.listMessageEvents(owner, 1)[0].seq;
   }
 
@@ -6736,12 +6749,12 @@ export class Backend {
     if (!report) return;
     for (const [id, review] of reviews) {
       if (review.turn !== turn || review.confirmedAfter === undefined || report <= review.confirmedAfter) continue;
-      void this.settleReviewedWorker(owner, id, report).catch(() => console.warn(`[nimis] Could not verify settlement for ${id}`));
+      void this.settleReviewedWorker(owner, id, report, !review.child).catch(() => console.warn(`[nimis] Could not verify settlement for ${id}`));
     }
   }
 
-  private async settleReviewedWorker(owner: string, id: string, report: number): Promise<void> {
-    const assignment = this.finishedAssignment(owner, id);
+  private async settleReviewedWorker(owner: string, id: string, report: number, anyOwner: boolean): Promise<void> {
+    const assignment = this.finishedAssignment(owner, id, anyOwner);
     if (!assignment) return;
     const { thread, branch, end } = assignment;
     const repo = this.store.getProject(thread.projectId)?.path;
@@ -6751,7 +6764,7 @@ export class Backend {
     // No await between the final state check and settleThread marking it settled.
     if (!this.quietForSettlement(owner) || this.store.getThread(owner)?.status !== "idle"
       || this.store.listMessageEvents(owner, 1)[0]?.seq !== report) return;
-    const current = this.finishedAssignment(owner, id);
+    const current = this.finishedAssignment(owner, id, anyOwner);
     if (!current || current.branch !== branch || current.thread.cwd !== thread.cwd) return;
     await this.settleThread(id, owner);
     console.info(`[nimis] Settled worker ${id} after owner report ${report}`);
@@ -9488,7 +9501,7 @@ export class Backend {
       const owner = this.store.getThread(route.parent);
       const link = worker?.links.find(l => l.id === route.linkId && l.ref === route.ref);
       const watch = this.store.watching(route.parent, true).find(w => w.threadId === id);
-      if (!worker || !owner || worker.parentId !== owner.id || worker.settledAt !== null
+      if (!worker || !owner || (worker.parentId !== owner.id && !route.requested) || worker.settledAt !== null
         || !link || link.role !== "implementing" || !OPEN_STATES.has(link.state)
         || !watch || !coversFollowUp(watch.events)
         || !Number.isInteger(route.remaining) || route.remaining < 0 || route.remaining > 3) continue;
@@ -9503,7 +9516,7 @@ export class Backend {
         }
         route.automatic = false;
       }
-      if (this.canFollowPr(owner, worker)) this.prRoutes.set(id, route);
+      if (this.canFollowPr(owner, worker, route.requested)) this.prRoutes.set(id, route);
     }
     this.savePrRoutes();
   }
@@ -9551,9 +9564,10 @@ export class Backend {
       || (limits?.withdrawnRoutes && (!followPr || limits.withdrawnRoutes.has(prIdentity(followPr)!))));
   }
 
-  private canFollowPr(parent: Thread, worker: Thread): boolean {
+  /** `requested`: the user asked `parent` to follow a worker another thread started. */
+  private canFollowPr(parent: Thread, worker: Thread, requested = false): boolean {
     const providers = this.getSettings().providers;
-    return worker.parentId === parent.id && !worker.assistant && parent.permissionMode !== "plan"
+    return (worker.parentId === parent.id || requested) && !worker.assistant && parent.permissionMode !== "plan"
       && permissionWithin(worker.permissionMode, parent.permissionMode)
       && [parent, worker].every(t => this.activeWatcher(t) && !this.changingPermissions.has(t.id) && !this.interrupted.has(t.id) && !this.lastTurnStopped.has(t.id)
         && t.status !== "error" && !this.pendingStops.has(t.id)
@@ -9578,7 +9592,7 @@ export class Backend {
       return;
     }
     if (worker?.snoozedUntil != null || parent?.snoozedUntil != null) return;
-    if (!worker || !parent || !this.canFollowPr(parent, worker)) return stall();
+    if (!worker || !parent || !this.canFollowPr(parent, worker, route.requested)) return stall();
     const now = this.now();
     if ([route.blockedSince, route.pass?.since].some(start => start !== undefined && now - start >= 30 * 60_000)) return stall();
     const wait = () => { if (route.blockedSince === undefined) { route.blockedSince = now; this.savePrRoutes(); } };
@@ -9743,7 +9757,7 @@ export class Backend {
    * news could end in news for the next, for ever.
    */
   watchThread(watcherId: string, watchedId: string, events: WatchEvent[],
-    options: { verbosePr?: string; followPr?: string; continueOnPass?: boolean } = {}): void {
+    options: { verbosePr?: string; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}): void {
     const parent = this.mustThread(watcherId);
     const worker = this.mustThread(watchedId);
     if (worker.assistant) throw new Error("The assistant conversation is private.");
@@ -9760,27 +9774,30 @@ export class Backend {
     if (options.continueOnPass && !follow) throw new Error("Choose followPr first.");
     if (follow && [watchedId, watchedId + ":" + watcherId].some(key => this.uncheckedSinceSettled.get(key)?.has(follow.ref.toLowerCase())))
       throw new Error("Wait for a successful PR refresh after reopening before assigning follow-up.");
-    if (follow && (!this.canFollowPr(parent, worker) || !this.runners.has(watcherId)
+    // On the user's request, any implementing worker, not just the watcher's own child.
+    const requested = !!follow && !!options.userRequested && worker.parentId !== watcherId;
+    if (follow && (!this.canFollowPr(parent, worker, requested) || !this.runners.has(watcherId)
         || this.decisionSuperseded(watcherId, watchedId, follow.ref)
         || worker.status !== "idle" || this.hasActiveTasks(watchedId)
         || [watcherId, watchedId].some(id => this.store.listQueue(id).length || this.queuePaused.has(id) || this.handoffs.has(id))
         || !OPEN_STATES.has(follow.state) || !follow.pr?.head || follow.role !== "implementing"
         || !coversFollowUp(events)))
-      throw new Error("Follow only your active implementing child after verifying an open PR. Watch finished, failed, stopped, needs-input and pr.");
+      throw new Error("Follow only your active implementing child, or another thread's when the user asked (userRequested), after verifying an open PR. Watch finished, failed, stopped, needs-input and pr.");
     this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
-    if (worker.parentId === watcherId) {
-      const previous = this.prRoutes.get(watchedId);
+    const previous = this.prRoutes.get(watchedId);
+    if (worker.parentId === watcherId || requested || previous?.parent === watcherId) {
       if (follow) {
-        const route = previous?.linkId === follow.id ? previous : {
+        // Following another thread's route takes it over with a fresh budget.
+        const route: PrRoute = previous?.linkId === follow.id && previous.parent === watcherId ? previous : {
           parent: watcherId, linkId: follow.id, ref: follow.ref, baseline: follow.pr!,
-          remaining: 3, automatic: false, pass: undefined, blockedSince: undefined,
+          remaining: 3, automatic: false, pass: undefined, blockedSince: undefined, ...(requested && { requested: true as const }),
         };
         if (options.continueOnPass) route.pass ??= { since: this.now(), alreadyPassed: passingHead(follow.pr!) };
         else route.pass = undefined;
         if (parent.snoozedUntil !== null || worker.snoozedUntil !== null) route.asleepSince ??= this.now();
         this.prRoutes.set(watchedId, route);
         this.savePrRoutes();
-      } else {
+      } else if (!previous || previous.parent === watcherId) {
         if (previous) this.pauseConflict(previous.ref);
         this.removePrRoute(watchedId);
       }

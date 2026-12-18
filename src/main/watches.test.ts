@@ -769,6 +769,26 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("lets another thread take over follow-up on the user's request, and runs it", async () => {
+    const t = await assigned();
+    const other = await t.start();
+    const result = await t.call("watch_thread", { threadId: t.worker, events, followPr: ref, userRequested: true }, other);
+    expect(result.error, result.text).toBe(false);
+    expect(t.backend.prFollowUp(t.worker)).toMatchObject({ parent: other, remaining: 3 });
+    // The original parent's own watch, without followPr, leaves the requested route alone.
+    expect((await t.watch({ followPr: undefined })).error).toBe(false);
+    expect(t.backend.prFollowUp(t.worker)?.parent).toBe(other);
+    t.github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    await waitFor(() => t.userTexts(t.worker).length === 2, "follow-up turn");
+    expect(t.userTexts(t.worker).at(-1)).toContain("new review feedback");
+    expect(t.backend.prFollowUp(t.worker)).toMatchObject({ parent: other, remaining: 2 });
+    // Unwatching ends it.
+    expect(t.backend.unwatchThread(other, t.worker)).toBe(true);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    t.backend.shutdown();
+  });
+
   it("rejects stale delegation after the worker receives a hold", async () => {
     const t = await assigned();
     // At the test pace the lead's "slow" turn lasts about 160ms, which a busy machine can spend before

@@ -1145,6 +1145,15 @@ export function omittedAssignments(entries: StoredEvent[]): string {
 }
 ~~~~
 
+### Changed follow-up binding
+
+[`src/main/schedules.ts`](src/main/schedules.ts)
+
+~~~~ts
+if (route.provider !== owner.provider) throw new Error("Assistant provider changed. Update the follow-up with userRequested to rebind it, or create a new schedule.");
+if (owner.permissionMode !== input.permissionMode) throw new Error("Assistant permissions changed. Review the schedule, or update it with userRequested to rebind it.");
+~~~~
+
 ### New Beads thread draft
 
 [`src/renderer/src/App.tsx`](src/renderer/src/App.tsx)
@@ -1236,9 +1245,10 @@ Click a ref, CSS selector or viewport point.
 
 ### complete_worker
 
-Confirm only your own reviewed direct assignments with no pending branch, PR, decision or follow-up. Use the full get_thread completionToken. Nimis rechecks after your final report.
+Confirm your own reviewed direct assignments, or another thread's with userRequested, with no pending branch, PR, decision or follow-up. Use the full get_thread completionToken. Nimis rechecks after your final report.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
+- `userRequested` — When the user asked for this. Completes a worker another thread delegated.
 
 ### console_messages
 
@@ -1296,7 +1306,7 @@ Current thread ID, project, status, branch, links, watches and wake settings. Pa
 Permanently delete the requested managed schedule. Already dispatched work continues.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `userRequested` — When the user asked for this. Also reaches the user's own schedules in any project, assistant follow-ups included.
+- `userRequested` — When the user asked for this. Also reaches the user's and other agents' schedules in any project, assistant follow-ups included.
 
 ### desktop_work
 
@@ -1403,7 +1413,7 @@ Registered repositories and active thread counts. General tasks use @no-project.
 
 ### list_schedules
 
-List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's with userRequested. Times use Unix ms and local Mac cron.
+List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's and other agents' with userRequested. Times use Unix ms and local Mac cron.
 
 - `projectId` — Repository id or @no-project for general tasks
 
@@ -1615,7 +1625,7 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
-- `userRequested` — When the user asked for this. Also reaches the user's own schedules in any project, assistant follow-ups included.
+- `userRequested` — When the user asked for this. Also reaches the user's and other agents' schedules in any project, assistant follow-ups included.
 
 ### set_viewport
 
@@ -1691,7 +1701,7 @@ Stops watching a thread (see watch_thread).
 
 ### update_schedule
 
-Replace a managed schedule, or the user's own with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups.
+Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. When a follow-up failed because its assistant's provider or permissions changed, userRequested rebinds it.
 
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 - `input.anyOf.0.projectId` — Repository id or @no-project for general tasks
@@ -1707,7 +1717,7 @@ Replace a managed schedule, or the user's own with userRequested, using the full
 - `input.anyOf.1.roleId` — Shared role ID for worker delivery only.
 - `input.anyOf.1.briefing` — Include project changes. Requires a repository and no watched thread.
 - `input.anyOf.1.primaryId` — Exact ordinary assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling.
-- `userRequested` — When the user asked for this. Also reaches the user's own schedules in any project, assistant follow-ups included.
+- `userRequested` — When the user asked for this. Also reaches the user's and other agents' schedules in any project, and rebinds an assistant follow-up to its assistant's and watched thread's current provider and permission modes, within the permission caps.
 
 ### wait_for
 
@@ -1735,6 +1745,7 @@ Replace watched events. News batches after your turn. Snooze holds updates until
 - `verbosePr` — Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches.
 - `followPr` — Delegate up to three paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently.
 - `continueOnPass` — With followPr only, wake once on passing CI when an assigned step depends on it.
+- `userRequested` — When the user asked for this. With followPr, follows another thread's implementing worker, taking over any follow-up its parent had.
 
 ## Repository
 
