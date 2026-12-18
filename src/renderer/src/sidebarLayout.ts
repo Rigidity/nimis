@@ -32,9 +32,9 @@ export function ordered<T extends { id: string }>(items: T[], ids?: string[], un
 }
 
 /**
- * Every linked Mac gets a sidebar section. `host` is set only when the Mac shares its full directory
- * and has something to list; otherwise `remote` alone carries its connection for a status line and,
- * at the basic sharing level, its limited thread list.
+ * This Mac, then each linked Mac, in the saved order. `remote` carries a linked Mac's connection for its
+ * status line and basic thread list; `host` is set too when its full directory is listed. A Mac whose full
+ * directory has nothing to list (no projects and no assistant) gets no section.
  */
 export function machines(peers: DesktopState[], ids?: string[]) {
   const all: { id: string; name: string; host?: DesktopState; remote?: DesktopState }[] = [{ id: "local", name: "This Mac" }];
@@ -46,6 +46,19 @@ export function machines(peers: DesktopState[], ids?: string[]) {
   }
   return ordered(all.map(m => m.remote && all.some(other => other !== m && other.name === m.name)
     ? { ...m, name: m.name + " · " + m.remote.device!.slice(0, 8) } : m), ids);
+}
+
+/** A phone or browser using Remote access never receives directories, only the basic thread lists. */
+export const remoteClient = (state?: DesktopState) => !!state && !state.localName;
+
+/**
+ * Whether a linked Mac's threads come from the basic `view` list: it shares only the basic level or runs an
+ * older version, or this is a Remote access client. A Mac sharing full history that's still connecting
+ * gets its directory shortly, so it doesn't flash a basic list first.
+ */
+export function needsLimitedView(p: DesktopState, remote: boolean) {
+  if (!p.trustId || !p.device || !p.online || p.peerSharing === "off" || !p.features.includes("decisions/1")) return false;
+  return remote || (!p.directory && !fullExpected(p));
 }
 
 /** A Mac sharing full history with this one, whose directory arrives once it has connected. */

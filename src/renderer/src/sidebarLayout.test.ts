@@ -68,6 +68,9 @@ it("gives every linked Mac a section, and limited ones never borrow this Mac's r
   expect(macs.map(m => [m.name, !!m.remote, !!m.host])).toEqual([["This Mac", false, false], ["Studio · b", true, false], ["Studio · c", true, false]]);
   const local = [{ threadId: "one", title: true, hits: [], hitCount: 0, links: [] }];
   expect(searchMacs(macs, "demo", projects, threads, local).map(m => m.id)).toEqual(["local"]);
+  // A full directory with nothing to list gets no section.
+  const empty = { ...linked, directory: { projects: [{ id: "home", name: "Home", assistant: true }], threads: [] } } as unknown as DesktopState;
+  expect(machines([empty]).map(m => m.id)).toEqual(["local"]);
 });
 
 it("explains why a linked Mac's threads are limited or missing", () => {
