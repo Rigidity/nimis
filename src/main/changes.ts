@@ -186,7 +186,7 @@ export class ChangeTracker {
 
   /** Counts every worktree thread's changes (settled ones too, which show them as well), one at a time; for when nimis starts. */
   async countAll(): Promise<void> {
-    for (const thread of this.store.listThreads()) {
+    for (const thread of this.store.listThreads(undefined, true)) {
       if (this.stopped) return;
       if (thread.worktreePath) await this.count(thread.id);
     }

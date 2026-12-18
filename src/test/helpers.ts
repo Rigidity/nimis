@@ -4,9 +4,9 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { vi } from "vitest";
-import type { BackendEvent, Thread } from "@shared/types";
+import { NO_PROJECT, type BackendEvent, type Thread } from "@shared/types";
 import { Backend, type BackendOptions } from "../main/backend";
 import { Store } from "../main/db";
 import { FakeRunner, type FakeRunnerOptions, readFakeTranscript } from "../sandbox/fakeRunner";
@@ -189,4 +189,33 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
       return backend.sendQueuedMessage(item.id, "steer");
     },
   };
+}
+
+/**
+ * Rows as Nimis's former private window stored them (see privateFold.ts), for tests of the migration
+ * and of the hidden-home gates that remain for rows it couldn't move. Nothing else makes them now.
+ */
+const legacyRow = { titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", worktreePath: null, branch: null,
+  sessionId: null, provider: "claude", permissionMode: "default", effort: "medium", costUsd: 0, error: null } as const;
+
+/** One of the window's text chats, with its exchanges. */
+export function legacyPrivateChat(store: Store, title: string, exchanges: [string, string][] = [], model = "claude-haiku-5-5"): Thread {
+  const now = Date.now();
+  const thread = store.insertThread({ ...legacyRow, privacy: "private", id: crypto.randomUUID(), projectId: NO_PROJECT, title, cwd: "", model, createdAt: now, updatedAt: now });
+  for (const [text, answer] of exchanges) {
+    store.appendEvent(thread.id, { kind: "user", text, fromUser: true });
+    store.appendEvent(thread.id, { kind: "reply", blocks: [{ type: "text", text: answer }] });
+  }
+  return thread;
+}
+
+/** One of the window's private assistants: a hidden home, its primary and optionally a manual memory. */
+export function legacyPrivateAssistant(store: Store, name: string, model = "claude-haiku-5-5", memory?: string): Thread {
+  const projectId = crypto.randomUUID();
+  const now = Date.now();
+  const path = join(dirname(store.file), "private-assistants", projectId);
+  store.insertProject({ id: projectId, name, path, setupScript: "", createdAt: now, assistant: true });
+  const thread = store.insertThread({ ...legacyRow, privacy: "private", id: crypto.randomUUID(), projectId, assistant: true, title: name, cwd: path, model, createdAt: now, updatedAt: now });
+  if (memory !== undefined) store.setSetting(`privateAssistantMemory:${thread.id}`, { assistantId: projectId, revision: crypto.randomUUID(), text: memory });
+  return thread;
 }

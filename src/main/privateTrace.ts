@@ -1,8 +1,8 @@
-import { TRACE_IN_PROGRESS } from "@shared/privateThreads";
+export const TRACE_IN_PROGRESS = "Wait for performance recording to finish, then try again. If recording failed, restart Nimis.";
 
 // One guard in main survives backend replacement. Only confirmed cleanup
 // releases a recording. Access to private data is one-way until app exit:
-// closing the shared dialog cannot prove a pending send or renderer is clear.
+// once a private thread exists, the window or a session may still hold it.
 export type TraceStep = "private" | "record" | "finished";
 
 export class PrivateTraceGuard {

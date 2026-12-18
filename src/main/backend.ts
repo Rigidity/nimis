@@ -8,7 +8,7 @@ import { allowsAlert, completedAssistant, defaultAttentionRules, hiddenPreview, 
 import { AssistantIntegrations } from "./assistantIntegrations";
 import { captureChoices, captureCommand, captureThreadId, type CaptureContext, type CaptureRequest, type CaptureResult } from "@shared/captureDestination";
 import { isOrdinary } from "@shared/privacy";
-import { PrivateThreads } from "./privateThreads";
+import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
 import type { ChecklistItem } from "@shared/checklist";
@@ -492,7 +492,6 @@ interface WatchBatch {
 
 export interface BackendOptions {
   elicit?: import("./desktopForms").Elicit;
-  localPrivateThreads?: boolean;
   /** Overrides BRANCH_NAME_WAIT_MS; tests use a short wait. */
   branchNameWaitMs?: number;
   /** Overrides SWEEP_INTERVAL_MS. 0 turns off the timer (and the sweep at startup); tests call sweepSettled() themselves. */
@@ -1309,7 +1308,12 @@ export class Backend {
       if (row.source === "turn" && !row.update) row.key = watchDigest(row.key);
     }
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
-    const startupThreads = store.listThreads();
+    // Before anything reads threads: the former private window's rows become ordinary private threads.
+    foldLegacyPrivateThreads(store, (id) => {
+      const root = join(dirname(resolve(store.file)), "general", id);
+      return this.generalFolder(id, !existsSync(root));
+    });
+    const startupThreads = store.listThreads(undefined, true);
     const destination = store.getAssistantThread(this.getSettings().assistantUpdates.assistantId);
     for (const home of startupThreads) {
       if (!home.assistant) continue;
@@ -1690,7 +1694,7 @@ export class Backend {
     let first = true;
     const waiting = (id: string) => this.resumes.has(id) || this.setupResumes.has(id) || this.startupQueues.has(id);
     // In sidebar order, setups and turns alike.
-    for (const threadId of this.store.listThreads().map((t) => t.id).filter(waiting)) {
+    for (const threadId of this.store.listThreads(undefined, true).map((t) => t.id).filter(waiting)) {
       if (!waiting(threadId)) continue;
       if (!first) await sleep(gap, undefined, { ref: false });
       first = false;
@@ -1997,7 +2001,7 @@ export class Backend {
     // Never touch what another thread uses or is creating, should its name end the same way.
     const others = new Set(
       [
-        ...this.store.listThreads().filter((t) => t.id !== thread.id),
+        ...this.store.listThreads(undefined, true).filter((t) => t.id !== thread.id),
         ...Object.entries(this.pendingWorktrees()).flatMap(([id, p]) => (id === thread.id ? [] : [{ branch: p.branch, worktreePath: p.worktreePath }])),
       ]
         .flatMap((t) => [t.branch, t.worktreePath && realPath(t.worktreePath)])
@@ -2157,10 +2161,9 @@ export class Backend {
    */
   private stopProviderWork(stop: UsageStop): void {
     const why = describeUsageStop(stop);
-    if (stop.provider === "claude") this.privateChats?.stop();
     const titles = this.utilityModel().provider === stop.provider;
     if (this.briefCall?.provider === stop.provider) this.briefCall.abort.abort();
-    for (const thread of this.store.listThreads()) {
+    for (const thread of this.store.listThreads(undefined, true)) {
       const id = thread.id;
       // A branch name already suggested still names a worktree being set up.
       if (titles) {
@@ -3198,7 +3201,7 @@ export class Backend {
   async removeProject(id: string): Promise<void> {
     if (!this.store.getProject(id)) throw new Error("Unknown project.");
     this.store.assertRemovable(id);
-    const threads = this.store.listThreads(id);
+    const threads = this.store.listThreads(id, true);
     await Promise.all(threads.map((t) => this.cancelSetup(t.id)));
     for (const t of threads) {
       this.dropResume(t.id);
@@ -3232,15 +3235,25 @@ export class Backend {
     return active ? { ...live, activeSettings: { ...active } } : live;
   }
 
-  listThreads(projectId?: string): Thread[] {
-    return this.store.listThreads(projectId).map(t => this.withActiveSettings(t));
+  /** `includePrivate` only for this Mac's window: shared callers never see private threads. */
+  listThreads(projectId?: string, includePrivate = false): Thread[] {
+    return this.store.listThreads(projectId, includePrivate).map(t => this.withActiveSettings(t));
   }
 
   isLocalOnly(id: string): boolean {
     return this.store.isLocalOnly(id);
   }
 
+  /**
+   * Shared lookup for tools, paired Macs, notifications and other modules: private threads stay
+   * hidden. Inside the backend, the thread lifecycle reads the store directly and sees them.
+   */
   getThread(threadId: string): Thread | undefined {
+    return this.isLocalOnly(threadId) ? undefined : this.getLocalThread(threadId);
+  }
+
+  /** Includes private threads. Only for this Mac's window (see createHandlers). */
+  getLocalThread(threadId: string): Thread | undefined {
     const thread = this.store.getThread(threadId);
     return thread && this.withActiveSettings(thread);
   }
@@ -3258,31 +3271,8 @@ export class Backend {
     return runner === this.runners.get(threadId) ? commands ?? [] : [];
   }
 
-  private privateChats?: PrivateThreads;
-
-  privateThreads(input: import("@shared/privateThreads").PrivateRequest) {
-    if (!this.options.localPrivateThreads || this.quitting) throw new Error("Private threads unavailable.");
-    this.privateChats ??= new PrivateThreads(this.store, this.titler, () => {
-      const { defaultModel, providers } = this.store.getSettings(DEFAULT_SETTINGS);
-      return enabledProviders(providers).includes("claude") && PROVIDERS.claude.models.some(m => m.value === defaultModel) ? defaultModel : null;
-    }, () => {
-      this.checkUsageStop("claude");
-      // Private costs never enter shared history. Drop the open interval before
-      // dispatch so its usage cannot be attributed to the next ordinary turn.
-      if (this.usage.claude) this.turnCutOff("claude");
-    }, report => {
-      // Only provider-wide quota data. No thread identifier, usage history row or live event.
-      const usage = applyPlanUsage(this.usage.claude ?? null, report, this.now());
-      if (!usage) return;
-      this.usage.claude = usage;
-      this.store.setSetting(usageKey("claude"), usage);
-      this.updateUsageStop("claude");
-    });
-    return this.privateChats.request(input);
-  }
-
   getEvents(threadId: string): StoredEvent[] {
-    return this.isLocalOnly(threadId) ? [] : this.store.listEvents(threadId);
+    return this.store.listEvents(threadId);
   }
 
   searchThreads(query: string): SearchResult[] {
@@ -3291,7 +3281,7 @@ export class Backend {
 
   /** An image saved from one of a thread's tool results, as a data: URL; null if there's none. */
   toolImage(threadId: string, name: string): string | null {
-    return this.isLocalOnly(threadId) ? null : this.images?.read(threadId, name) ?? null;
+    return this.images?.read(threadId, name) ?? null;
   }
 
   /** Folders whose files a message's local links may preview besides the home folder: the worktrees folder, and projects' and threads' folders outside it. */
@@ -3310,7 +3300,7 @@ export class Backend {
 
   /** The path of a file attached to one of the thread's messages; throws for any other path. */
   attachmentPath(threadId: string, path: string): string {
-    const file = !this.isLocalOnly(threadId) && this.images?.attachedFile(threadId, path);
+    const file = this.images?.attachedFile(threadId, path);
     if (!file) throw new Error("That file isn't attached to this thread, or is gone.");
     return file;
   }
@@ -3321,7 +3311,10 @@ export class Backend {
    * another (see prepareFork), in that thread's project.
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
-    if (!isOrdinary(input) || (fromThread && this.isLocalOnly(fromThread)) ||
+    // Only the user starts a private thread, and nothing links it to other work (see CreateThreadInput.privacy).
+    const local = input.privacy === "private" && input.fromUser === true && fromThread === undefined && !input.fork &&
+      !input.links?.length && !recheckSchedule && reservedId === undefined;
+    if ((!isOrdinary(input) && !local) || (fromThread && this.isLocalOnly(fromThread)) ||
         (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
     if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
     if (input.workerRole !== undefined && (!input.workerRole || input.fork)) throw new Error("Choose a role for a fresh worker.");
@@ -3411,6 +3404,7 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       parentId: fromThread ?? null,
+      ...(local && { privacy: "private" as const }),
     });
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
@@ -4397,7 +4391,7 @@ export class Backend {
     const [local, remote, worktrees] = await Promise.all([listBranches(project.path), listRemoteBranches(project.path), listWorktrees(project.path)]);
     // Nothing waits from here to the record being written, so two setups can't pick the same name.
     const pending = this.pendingWorktrees();
-    const others = this.store.listThreads().filter((t) => t.id !== threadId);
+    const others = this.store.listThreads(undefined, true).filter((t) => t.id !== threadId);
     // Compared without case: on a case-insensitive filesystem, "Foo" and "foo" are the same branch and folder.
     const branches = [...local, ...remote, ...others.map((t) => t.branch), ...Object.values(pending).map((p) => p.branch)]
       .filter((b): b is string => !!b)
@@ -4750,7 +4744,6 @@ export class Backend {
   // Queue
 
   getQueue(threadId: string): ThreadQueue {
-    if (this.isLocalOnly(threadId)) return { threadId, items: [], paused: null };
     const forcing = this.forcing.get(threadId);
     return {
       threadId,
@@ -4966,7 +4959,7 @@ export class Backend {
 
   private mustQueued(id: string): StoredQueuedMessage {
     const item = this.store.getQueued(id);
-    if (!item || this.isLocalOnly(item.threadId)) throw new Error("That message isn't queued any more; it may have been sent.");
+    if (!item) throw new Error("That message isn't queued any more; it may have been sent.");
     return item;
   }
 
@@ -5022,7 +5015,7 @@ export class Backend {
 
   removeQueuedMessage(id: string): void {
     const item = this.store.getQueued(id);
-    if (!item || this.isLocalOnly(item.threadId)) return;
+    if (!item) return;
     this.store.dequeue(item.id);
     this.finishHeldEdit(id, false);
     this.forgetQueuedItem(item);
@@ -5044,7 +5037,6 @@ export class Backend {
   }
 
   reorderQueue(threadId: string, ids: string[]): void {
-    if (this.isLocalOnly(threadId)) return;
     this.store.reorderQueue(threadId, ids);
     for (const m of this.store.listQueue(threadId)) this.queueAuthors.delete(m.id);
     this.emitQueue(threadId);
@@ -5900,7 +5892,6 @@ export class Backend {
    */
   private usageInFlight(provider: ProviderId, threadId: string, finishing: "turn" | "title"): boolean {
     // The utility model's calls: titles, and headlines (see writeModelHeadline).
-    if (provider === "claude" && this.privateChats?.inFlight) return true;
     if (this.briefCall?.provider === provider) return true;
     const utilityCalls = [...this.titling.keys(), ...this.headlineCalls.keys()];
     if (this.utilityModel().provider === provider && (this.commitPrCalls.size || utilityCalls.some((id) => id !== threadId || finishing === "turn"))) return true;
@@ -6112,8 +6103,8 @@ export class Backend {
   }
 
   /** The tasks running in each thread's session, by thread id; threads running none are left out. */
-  liveTasks(): Record<string, LiveTasks> {
-    return Object.fromEntries([...this.tasks].map(([id, tasks]) => [id, liveTasks(tasks)]));
+  liveTasks(includePrivate = false): Record<string, LiveTasks> {
+    return Object.fromEntries([...this.tasks].filter(([id]) => includePrivate || !this.isLocalOnly(id)).map(([id, tasks]) => [id, liveTasks(tasks)]));
   }
 
   async stopOwnBackgroundTask(self: string, threadId: string, taskId: string, toolUseId: string, signal?: AbortSignal, userRequested = false): Promise<void> {
@@ -6177,8 +6168,8 @@ export class Backend {
   }
 
   /** Threads whose session is compacting its conversation right now. */
-  compactingThreads(): string[] {
-    return [...this.compacting];
+  compactingThreads(includePrivate = false): string[] {
+    return [...this.compacting].filter((id) => includePrivate || !this.isLocalOnly(id));
   }
 
   private clearPartial(threadId: string): void {
@@ -6360,7 +6351,7 @@ export class Backend {
   }
 
   private async runBulkTitling(): Promise<BulkTitleResult> {
-    const queue = this.store.listThreads().map((t) => t.id);
+    const queue = this.store.listThreads(undefined, true).map((t) => t.id);
     const result: BulkTitleResult = { renamed: 0, failed: 0, error: null };
     // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped, as is the rest once work stops.
     const due = (id: string) => {
@@ -6386,8 +6377,8 @@ export class Backend {
     return result;
   }
 
-  titlingThreads(): string[] {
-    return [...this.titling.keys()];
+  titlingThreads(includePrivate = false): string[] {
+    return [...this.titling.keys()].filter((id) => includePrivate || !this.isLocalOnly(id));
   }
 
   /**
@@ -7136,6 +7127,7 @@ export class Backend {
   }
 
   private async sweepNow(): Promise<void> {
+    // Private threads are never cleaned up on their own: their folders are protected (see protectedPaths).
     for (const candidate of this.store.listThreads()) {
       // Read both again for each thread: an earlier cleanup in this sweep took a while, and the user
       // may have taken the thread back or changed the settings since.
@@ -7332,6 +7324,7 @@ export class Backend {
    */
   private async diskWorktreeEntries(): Promise<DiskEntry[]> {
     const root = realPath(this.getSettings().worktreesDir);
+    // Private threads' folders are protected without naming them (see protectedPaths).
     const threads = this.store.listThreads();
     const projects = this.store.listProjects();
     const byPath = new Map<string, Thread>();
@@ -7583,8 +7576,9 @@ export class Backend {
 
   // Approvals
 
-  pendingApprovals(): ApprovalRequest[] {
-    return [...this.approvals.values()].map((a) => a.request);
+  /** `includePrivate` only for this Mac's window (see listThreads). */
+  pendingApprovals(includePrivate = false): ApprovalRequest[] {
+    return [...this.approvals.values()].map((a) => a.request).filter((r) => includePrivate || !this.isLocalOnly(r.threadId));
   }
 
   private requestApproval(
@@ -7873,7 +7867,7 @@ export class Backend {
   }
 
   viewedPaths(id: string) {
-    return this.isLocalOnly(id) ? [] : this.store.viewedPaths(id);
+    return this.store.viewedPaths(id);
   }
   setViewed(id: string, key: string, text: string | null, mode?: string) {
     this.mustThread(id);
@@ -7891,8 +7885,8 @@ export class Backend {
     return this.changes.getFileDiff(threadId, section, path, untracked === true);
   }
 
-  changeTotals(): Record<string, ChangeTotals> {
-    return this.changes.all();
+  changeTotals(includePrivate = false): Record<string, ChangeTotals> {
+    return Object.fromEntries(Object.entries(this.changes.all()).filter(([id]) => includePrivate || !this.isLocalOnly(id)));
   }
 
   /** The checkout Commit & PR works in, refusing threads that have none of their own to push from. */
@@ -8132,7 +8126,7 @@ export class Backend {
       && request?.restartRequested === "claimed" && this.pending.get(threadId) === pending && !this.interrupted.has(threadId)
       && target.kind === "current" && !prepared.built && !prepared.warning && !prepared.migrates;
     if (!automatic) {
-      const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
+      const working = this.listThreads(undefined, true).filter((t) => t.id !== threadId && isBusy(t.status)).length;
       const resumes = settings.resumeOnLaunch;
       const effect =
         `Every thread's session stops, this one's included. ${working === 0 ? "No other thread is working" : `${working} other ${working === 1 ? "thread is" : "threads are"} working`}` +
@@ -8200,7 +8194,6 @@ export class Backend {
     for (const timer of this.ownTurnWaits.values()) clearTimeout(timer);
     this.ownTurnWaits.clear();
     this.quitting = true;
-    this.privateChats?.stop();
     this.rotation?.controller.abort();
     for (const id of [...this.rotationDue.keys()]) this.clearRotationDue(id);
     for (const batch of this.watchNews.values()) {
@@ -8426,7 +8419,7 @@ export class Backend {
     if (worker.parentId && (!parent || !this.conflictReady(parent, "parent") || !permissionWithin(worker.permissionMode, parent.permissionMode))) return;
     const state = link.conflictResolution;
     if (state?.paused || state?.blocked || state?.attempts === 3) return;
-    if (root && this.store.listThreads().some(t => {
+    if (root && this.store.listThreads(undefined, true).some(t => {
       if (t.id === id || (!isBusy(t.status) && !this.hasActiveTasks(t.id))) return false;
       const other = realPath(t.cwd);
       return other === root || other.startsWith(root + sep) || root.startsWith(other + sep);

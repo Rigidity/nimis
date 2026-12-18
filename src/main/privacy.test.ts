@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultAttentionRules } from "@shared/attention";
 import { isOrdinary, localEvent } from "@shared/privacy";
-import { makeBackend, makeProject, sh, tempDir, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, sh, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 import { memoryContext } from "./memory";
 import { nimisMcp } from "./mcp";
@@ -24,7 +24,7 @@ describe("local-only conversations", () => {
     seed.insertProject({ id: "p", name: "visible project", path: "/p", setupScript: "", createdAt: 0 });
     seed.insertThread(row);
     seed.insertThread({ ...row, id: "hidden", title: secret, privacy: "private" });
-    seed.createPrivateAssistant(secret, "claude", "claude-haiku-5-5");
+    legacyPrivateAssistant(seed, secret);
     seed["db"].close();
 
     const store = new Store(file);
@@ -85,16 +85,17 @@ describe("local-only conversations", () => {
     expect(store.rotateAssistant(t.id, "s", seq, secret)).toBe(true);
     store["db"].close();
     const next = new Store(file);
-    expect(next.getLocalThread(t.id)).toMatchObject({ assistantId: home.id, privacy: "private", title: secret });
+    expect(next.getThread(t.id)).toMatchObject({ assistantId: home.id, privacy: "private", title: secret });
     expect(next.continuity(t.id)?.summary).toBe(secret);
     expect(next.getCodexHistory(0).tokens.map(r => r.threadId)).toEqual([row.id]);
     expect(next.listTurnUsage(0).map(r => r.threadId)).toEqual([row.id]);
     next.reorderThreads("home", []);
     next.reorderProjects(["home", "p"]);
-    expect(next.getLocalThread(t.id)?.position).toBe(t.position);
+    expect(next.getThread(t.id)?.position).toBe(t.position);
     expect(next["db"].prepare("SELECT position FROM projects WHERE id = 'home'").get()?.position).toBe(home.position);
     expect(next.getAssistantThread()).toBeUndefined();
-    expect(next.getThread(t.id)).toBeUndefined();
+    // The store resolves it for the thread lifecycle; shared lists and lookups (Backend.getThread) don't.
+    expect(next.isLocalOnly(t.id)).toBe(true);
     expect(next.listProjects().map(p => p.id)).toEqual(["p"]);
     expect(next.listThreads().map(t => t.id)).toEqual([row.id]);
     next.saveLink({ id: "link", threadId: t.id, kind: "jira", ref: "HIDDEN-10", role: "implementing", source: "user",
@@ -114,7 +115,7 @@ describe("local-only conversations", () => {
     for (const privacy of ["unknown", null, "incognito"] as never[]) {
       expect(isOrdinary({ privacy })).toBe(false);
       expect(() => next.insertThread({ ...row, id: "invalid", privacy })).toThrow(/privacy/);
-      expect(next.getLocalThread("invalid")).toBeUndefined();
+      expect(next.getThread("invalid")).toBeUndefined();
     }
     next["db"].close();
   });
@@ -148,7 +149,7 @@ describe("local-only conversations", () => {
     expect(next.getAssistantThread("main")).toEqual(next.getAssistantThread());
     expect(next.listEvents(row.id)[0].event).toMatchObject({ text: "ordinary history" });
     expect(next.getValue("assistantUpdates")).toEqual({ assistantId: "", projects: { main: {} } });
-    expect(next.getLocalThread(replacement.id)?.assistantId).toBe(home.id);
+    expect(next.getThread(replacement.id)?.assistantId).toBe(home.id);
     for (const id of [home.id, local.id, replacement.id, "stale", ""]) {
       expect(next.getAssistantHome(id)).toBeUndefined();
       expect(next.getAssistantThread(id)).toBeUndefined();
@@ -187,7 +188,8 @@ describe("local-only conversations", () => {
     for (const privacy of ["private", "incognito", "unknown"]) {
       const input = { privacy, folder: join(dir, "unsupported") };
       await expect(backend.createAssistant(input)).rejects.toThrow(/unavailable/);
-      await expect(backend.createThread({ ...input, projectId: project.id, workspace: "local", prompt: secret })).rejects.toThrow(/unavailable/);
+      // Only the user's own window starts a private thread (see api.ts).
+      await expect(backend.createThread({ ...input, projectId: project.id, workspace: "local", prompt: secret } as never)).rejects.toThrow(/unavailable/);
       expect(existsSync(input.folder)).toBe(false);
     }
     const main = await backend.createAssistant({});
@@ -311,7 +313,7 @@ describe("local-only conversations", () => {
     store.insertThread({ ...row, projectId: project.id, id: "visible" });
     await expect(backend.removeProject(project.id)).rejects.toThrow();
     expect(store.getThread("visible")).toBeDefined();
-    expect(store.getLocalThread(row.id)?.worktreePath).toBe(alias);
+    expect(store.getThread(row.id)?.worktreePath).toBe(alias);
     expect(await backend.listDiskWorktrees()).toEqual([]);
     await expect(backend.removeDiskWorktree(path)).rejects.toThrow();
     expect(existsSync(path)).toBe(true);
@@ -327,7 +329,7 @@ describe("local-only conversations", () => {
     expect(localEvent({ type: "project-collapse-changed", projectId: "home", collapsed: true }, store)).toBe(true);
   });
 
-  it.each([true, false])("blocks ordinary queue access and private MCP callers (assistant %s)", async assistant => {
+  it.each([true, false])("gives the window the private queue and blocks private MCP callers (assistant %s)", async assistant => {
     const { store, backend, project, dir } = await makeProject();
     const home = assistant ? store.insertProject({ id: "home", name: secret, path: join(dir, "home"), assistant, setupScript: "", createdAt: 0 }) : project;
     const t = store.insertThread({ ...row, id: "hidden", projectId: home.id, assistant, privacy: "private" });
@@ -335,11 +337,17 @@ describe("local-only conversations", () => {
     store.enqueue({ id: "draft", threadId: t.id, text: secret, fromUser: true, attachments: [], createdAt: 1 });
     store.setViewed(t.id, secret, "snapshot");
     store.setViewed(ordinary.id, "visible.ts", "snapshot");
-    expect(backend.viewedPaths(t.id)).toEqual([]);
+    // This Mac's window reads and edits a private thread like any other; tools and paired devices can't.
+    expect(backend.viewedPaths(t.id)).toEqual([secret]);
     expect(backend.viewedPaths(ordinary.id)).toEqual(["visible.ts"]);
-    expect(backend.getQueue(t.id).items).toEqual([]);
-    backend.removeQueuedMessage("draft");
+    expect(backend.getQueue(t.id).items.map(m => m.text)).toEqual([secret]);
+    for (const name of ["get_queue", "remove_queued"] as const) {
+      const result = await nimisMcp(backend, ordinary.id).call(name, { threadId: t.id, messageId: "draft", revision: "x" });
+      expect(result).toMatchObject({ isError: true, content: [{ text: "Thread unavailable." }] });
+    }
     expect(store.getQueued("draft")?.text).toBe(secret);
+    backend.removeQueuedMessage("draft");
+    expect(store.getQueued("draft")).toBeUndefined();
     for (const caller of [ordinary, t]) {
       const tools = nimisMcp(backend, caller.id);
       const list = tools.server().tools.find(x => x.name === "list_projects")!;

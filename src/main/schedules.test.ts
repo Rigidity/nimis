@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDERS } from "@shared/providers";
 import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
-import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { Store } from "./db";
 
@@ -685,7 +685,7 @@ describe("schedules", () => {
 
   it("rejects default fallback, project impersonation, private input and delegated route creation", async () => {
     const t = await owned();
-    const hidden = t.store.createPrivateAssistant("Private", "claude", "claude-haiku-5-5");
+    const hidden = legacyPrivateAssistant(t.store, "Private");
     expect(() => t.backend.createSchedule({ ...t.task, route: { ...t.route, assistantId: hidden.projectId, primaryId: hidden.id } })).toThrow(/unavailable/);
     for (const assistantId of [undefined, "", t.project.id, t.first.projectId]) {
       expect(() => t.backend.createSchedule({ ...t.task, route: { ...t.route, assistantId: assistantId! } })).toThrow();

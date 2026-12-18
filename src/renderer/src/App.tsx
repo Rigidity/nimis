@@ -4,7 +4,8 @@ import { isOrdinary } from "@shared/privacy";
 import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
 import { foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout } from "./sidebarLayout";
 import type { DesktopState, SidebarAction } from "@shared/desktop";
-import { PrivateOption, PrivateThreads } from "./PrivateThreads";
+import { incognitoOpener, localWindow } from "./localWindow";
+import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
 import { TurnSettings } from "./TurnSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
@@ -12,7 +13,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, Pin, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, LockKeyhole, Pin, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -234,14 +235,22 @@ function wakeText(thread: Thread, long = false): string {
 
 /** A thread's title, shimmering while nimis generates a new one. */
 function ThreadTitle({ thread, titling, className }: { thread: Thread; titling: boolean; className?: string }) {
-  if (titling) {
-    return (
-      <Shimmer as="span" className={cn("truncate", className)} duration={1.6}>
-        {thread.title}
-      </Shimmer>
-    );
-  }
-  return <span className={cn("truncate", className)}>{thread.title}</span>;
+  const priv = !isOrdinary(thread);
+  const title = titling ? (
+    <Shimmer as="span" className={cn("truncate", !priv && className)} duration={1.6}>
+      {thread.title}
+    </Shimmer>
+  ) : <span className={cn("truncate", !priv && className)}>{thread.title}</span>;
+  if (!priv) return title;
+  // Marked wherever the title shows: assistants, other threads and paired devices can't see it.
+  return (
+    <span className={cn("flex min-w-0 items-center gap-1", className)}>
+      <LockKeyhole className="size-3 shrink-0 text-muted-foreground" role="img" aria-label="Private thread">
+        <title>Private: only on this Mac</title>
+      </LockKeyhole>
+      {title}
+    </span>
+  );
 }
 
 /** Edits a thread's title in place. Saving it empty hands naming back to nimis. */
@@ -1225,7 +1234,6 @@ export function App() {
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
   const [capturing, setCapturing] = useState(false);
   const openCapture = useCallback(() => {
-    if (document.querySelector("[data-private-threads]")) return;
     if (conversationThread() || dictating()) {
       toast("Stop dictation or end the hands-free conversation before opening quick capture.");
       return;
@@ -1446,7 +1454,6 @@ export function App() {
   );
 
   return (
-    <PrivateThreads refreshUsage={refreshUsage}>
     <div className="flex h-full">
       {capturing && <QuickCapture voice={!!settings && settings.voiceModel !== "off"} close={() => setCapturing(false)} />}
       <EditLengths.Provider value={editLengths}>
@@ -1474,7 +1481,6 @@ export function App() {
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="min-w-0 truncate text-sm font-semibold tracking-tight">Nimis</span>
           <span className="flex-1" />
-          <PrivateOption entry="list" />
           <IconButton label={`Search and commands (${shortcutLabel("palette")})`} onClick={() => setPaletteOpen(true)}>
             <Search />
           </IconButton>
@@ -1765,7 +1771,6 @@ export function App() {
       </CodexModels.Provider>
       </EditLengths.Provider>
     </div>
-    </PrivateThreads>
   );
 }
 
@@ -2032,7 +2037,7 @@ const ThreadView = memo(function ThreadView({
   // The replies it can be forked after; the latest is what the header's Fork forks from.
   const { forkSeqs, latestForkPoint } = useMemo(() => {
     // Not the assistant: a fork would be a thread in its project, which holds only the assistant.
-    const seqs = capabilities(thread.provider).fork && !thread.assistant && thread.projectId !== NO_PROJECT ? forkPoints(events, thread.provider).map((p) => p.seq) : [];
+    const seqs = capabilities(thread.provider).fork && !thread.assistant && thread.projectId !== NO_PROJECT && isOrdinary(thread) ? forkPoints(events, thread.provider).map((p) => p.seq) : [];
     return { forkSeqs: new Set(seqs), latestForkPoint: seqs.at(-1) ?? null };
   }, [events, thread.provider, thread.assistant, thread.projectId]);
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
@@ -2755,6 +2760,11 @@ function NewThread({
   const provider = parent?.provider ?? providerOfModel(model);
   // Set from the submit on, while the files are read and the thread is made.
   const { sending: submitting, ...guard } = useComposerSend(draftKey);
+  // Only this Mac's window starts private threads, and a fork follows its parent (always ordinary).
+  const canPrivate = !fork && localWindow();
+  const [privacy, setPrivacy] = useState<"ordinary" | "private">("ordinary");
+  const isPrivate = canPrivate && privacy === "private";
+  const openIncognito = fork ? undefined : incognitoOpener();
   useEffect(() => {
     // Not while it's being submitted: what it was submitted with is what it gets.
     // Explicit palette commands override even a role still loading. Ordinary navigation
@@ -2822,6 +2832,7 @@ function NewThread({
         model,
         effort,
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
+        ...(isPrivate && { privacy: "private" as const }),
       })));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
       if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection) {
@@ -2879,7 +2890,7 @@ function NewThread({
             : !retryTemplates && <p role="status">Waiting for worker roles to load.</p>}
         </div>}
         {retryTemplates && <p role="alert" className="text-sm">Could not load templates and roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>}
-        {!fork && <PrivateOption entry="thread" disabled={submitting} />}
+        {isPrivate && <div className="rounded-lg border bg-muted/40 p-3"><PrivacyDisclosure privacy="private" /></div>}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />
@@ -2891,6 +2902,22 @@ function NewThread({
           </PromptInputBody>
           <PromptInputFooter>
             <PromptInputTools className="min-w-0 flex-wrap gap-2">
+              {canPrivate && (
+                <ToggleGroup type="single" variant="outline" size="sm" value={privacy} disabled={submitting} aria-label="Privacy"
+                  onValueChange={(v) => v && setPrivacy(v as typeof privacy)}>
+                  <ToggleGroupItem value="ordinary" className="h-7 gap-1.5 px-2.5 text-xs">Standard</ToggleGroupItem>
+                  <ToggleGroupItem value="private" className="h-7 gap-1.5 px-2.5 text-xs" title="Only on this Mac: assistants, other threads and paired devices can't see it">
+                    <LockKeyhole className="size-3.5" /> Private
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              )}
+              {openIncognito && (
+                <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5 px-2.5 text-xs" disabled={submitting}
+                  title="A temporary conversation in its own window, deleted when you close it (Shift-Command-N)"
+                  onClick={() => openIncognito().catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)))}>
+                  Incognito…
+                </Button>
+              )}
               {/* A fork always gets a worktree of its own, so it can't change the original's files. */}
               {!fork && project.id !== NO_PROJECT && (
                 <ToggleGroup
@@ -3782,7 +3809,6 @@ function SettingsView({
                   }), { value: "new", label: "Add assistant" }]} />
               </SettingRow>
             </Card>}
-            <PrivateOption entry="assistant" />
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
               homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
             {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}

@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PrivateView, PrivateMessage } from "@shared/privateThreads";
 import type { TitleContext } from "../titler";
 
 // Pin what ClaudeTitler sends to Claude Code, with a stand-in SDK so no real model is called.
@@ -55,7 +54,7 @@ describe("ClaudeTitler", () => {
 it("forwards account quota and cancels the isolated Claude request without tools or session history", async () => {
   const controller = new AbortController();
   const onUsage = vi.fn(() => controller.abort());
-  await new ClaudeTitler().complete("Private conversation", "Synthetic message", controller.signal, { model: "claude-haiku-5-5", onUsage });
+  await new ClaudeTitler().complete("Utility call", "Synthetic message", controller.signal, { model: "claude-haiku-5-5", onUsage });
   expect(sdk.options.at(-1)).not.toHaveProperty("verbatimPrompts");
   expect(sdk.options.at(-1)!.settings).toEqual({ disableAllHooks: true });
   expect(onUsage).toHaveBeenCalledWith({
@@ -67,41 +66,4 @@ it("forwards account quota and cancels the isolated Claude request without tools
     persistSession: false, maxTurns: 1,
   });
   expect((sdk.options.at(-1)!.abortController as AbortController).signal.aborted).toBe(true);
-});
-
-it.each([false, true])("sends Private text and history literally without SDK memory (assistant %s)", async assistant => {
-  const { ProviderTitler } = await import("../providers");
-  const { makeBackend, tempDir } = await import("../../test/helpers");
-  const model = "claude-haiku-5-5";
-  const { backend } = await makeBackend(tempDir(), { titler: new ProviderTitler(), backend: { localPrivateThreads: true } });
-  try {
-    await backend.updateSettings({ providers: ["claude"], defaultModel: model, autoTitle: false });
-    const memory = "Remember @manual.txt";
-    let current: PrivateView["current"] = null;
-    if (assistant) {
-      const created = (await backend.privateThreads({ action: "createAssistant", name: "Local", model })).current!;
-      const { assistantId, version } = created.assistant!;
-      current = (await backend.privateThreads({ action: "saveMemory", id: created.id, assistantId, version, text: memory })).current;
-    }
-    const messages: PrivateMessage[] = [];
-    for (const text of ["Read @file.txt literally", "Again @next.txt"]) {
-      const { assistantId, version } = current?.assistant ?? {};
-      const before = sdk.options.length;
-      current = (await backend.privateThreads({
-        action: "send", model, text, id: current?.id ?? null, messageCount: messages.length,
-        assistantId, version,
-      })).current!;
-      expect(sdk.options).toHaveLength(before + 1);
-      expect(sdk.options.at(-1)).toMatchObject({
-        model, verbatimPrompts: true, settingSources: ["user"], persistSession: false,
-        settings: { disableAllHooks: true, autoMemoryEnabled: false },
-        tools: [], mcpServers: {}, strictMcpConfig: true, maxTurns: 1,
-      });
-      messages.push({ role: "user", text });
-      expect(JSON.parse(sdk.prompts.at(-1)!)).toEqual(assistant ? { memory, messages } : messages);
-      messages.push({ role: "assistant", text: "NAME: Named\nBRANCH: named" });
-    }
-  } finally {
-    await backend.shutdown();
-  }
 });

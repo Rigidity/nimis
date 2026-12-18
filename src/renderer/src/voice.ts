@@ -87,15 +87,11 @@ export function releaseDictation(recording: object): void {
 
 // The global dictation shortcut runs in capture, before a dialog handles keys.
 export function allowDictation(root: Pick<Document, "querySelector">): boolean {
-  return !root.querySelector("[role=alertdialog], [data-private-threads]");
+  return !root.querySelector("[role=alertdialog]");
 }
 
 export type DictationPhase = "idle" | "starting" | "recording" | "transcribing";
 
 export function voiceBusyMarker(phase: DictationPhase) {
   return phase === "idle" ? undefined : "";
-}
-
-export function allowPrivateDialog(conversation: string | null, root: Pick<Document, "querySelector">): boolean {
-  return conversation === null && !dictating() && !root.querySelector("[data-voice-busy], [data-quick-capture]");
 }

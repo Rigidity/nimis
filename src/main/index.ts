@@ -254,6 +254,15 @@ ipcMain.handle("nimis:view-local-link", (event, url: unknown) => {
   });
 });
 
+// The new thread page's Incognito button: the same as the shortcut, from the main window only.
+ipcMain.handle("nimis:open-incognito", (event) => {
+  const win = mainWindow;
+  if (!incognito || !win || quitting || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) {
+    throw new Error("Incognito requires the built desktop app.");
+  }
+  incognito.request(win, () => quitting || !backend ? null : { rpc: backend, ready: backendReady });
+});
+
 // Preview is available only to the desktop settings window. No remote or MCP route.
 ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || quitting || process.platform !== "darwin") {

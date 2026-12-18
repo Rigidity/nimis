@@ -10,7 +10,7 @@ import { NO_PROJECT, type Thread } from "@shared/types";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { sessionPrompt, type RunnerHooks } from "./runner";
-import { commit, makeClone, makeProject, waitFor } from "../test/helpers";
+import { commit, makeClone, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { slugify } from "./git";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -942,7 +942,9 @@ for (const path of ["server", "direct"] as const) {
       ? t.store.insertProject({ id: "hidden-home", name: "Hidden", path: t.dir + "/hidden", assistant: true, setupScript: "", createdAt: 0 }).id
       : original.projectId;
     t.store.insertThread({ ...original, privacy: "private", projectId });
-    expect(t.store.getThread(original.id)).toBeUndefined();
+    // The store resolves private threads for their own lifecycle; shared lookups don't.
+    expect(t.store.getThread(original.id)?.privacy).toBe("private");
+    expect(t.backend.getThread(original.id)).toBeUndefined();
     expect(() => t.backend.reviewAssistantSettings(card.id)).toThrow(/Unknown thread|unavailable/);
     expect(() => t.backend.approveAssistantSettings(card.id, action === "browserProfile" ? "off" : "Edited")).toThrow(/Unknown thread|unavailable/);
     t.backend.cancelAssistantSettings(card.id);
@@ -965,8 +967,8 @@ for (const path of ["server", "direct"] as const) {
     // Privacy is immutable. Replace the fixture row under a cached session to exercise live resolution.
     t.store.deleteThread(self);
     t.store.insertThread({ ...original, privacy: "private", projectId: original.assistant ? home.id : original.projectId });
-    expect(t.store.getLocalThread(self)?.privacy).toBe("private");
-    expect(t.store.getThread(self)).toBeUndefined();
+    expect(t.store.getThread(self)?.privacy).toBe("private");
+    expect(t.backend.getThread(self)).toBeUndefined();
     if (original.assistant) {
       expect(t.store.isPrivateHome(home.id)).toBe(true);
       const visible = t.session(t.ordinary);
@@ -2531,7 +2533,7 @@ for (const path of ["server", "direct"] as const) {
     };
     const input = { projectId: project.id, name: "Review", prompt: "Review changes", when: { kind: "cron", cron: "@daily" },
       primaryId: owner.id, workspace: "local", threadId: null, condition: "ready", delivery: "assistant" };
-    const hidden = store.createPrivateAssistant("Hidden", "claude", "claude-haiku-5-5");
+    const hidden = legacyPrivateAssistant(store, "Hidden");
     for (const patch of [{ primaryId: hidden.id }, { primaryId: null }, { threadId: hidden.id }, { threadId: self },
       { roleId: role.id }, { delivery: "worker" }, { delivery: "worker", roleId: "missing" }, { delivery: "thread" },
       { permissionMode: "auto" }, { route: {} }, { grants: [] }, { projectId: owner.projectId }]) {

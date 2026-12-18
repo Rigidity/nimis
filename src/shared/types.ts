@@ -1158,6 +1158,12 @@ export interface CreateThreadInput {
    * forkPoints). The fork runs in a new worktree whatever `workspace` says, in the same project.
    */
   fork?: { threadId: string; seq: number };
+  /**
+   * "private" keeps the thread on this Mac: assistants, other threads, paired devices, notifications,
+   * search and usage history don't see it. Only the user can start one, from this Mac's window,
+   * without a fork, links or a parent thread. It can't be changed later.
+   */
+  privacy?: "ordinary" | "private";
 }
 
 /**
@@ -1991,7 +1997,6 @@ export interface NimisApi {
   /** Puts the projects in the sidebar in this order. */
   reorderProjects(ids: string[]): Promise<void>;
 
-  privateThreads(input: import("./privateThreads").PrivateRequest): Promise<import("./privateThreads").PrivateView>;
   listThreads(projectId?: string): Promise<Thread[]>;
   /** Puts one project's threads in the sidebar in this order. */
   reorderThreads(projectId: string, ids: string[]): Promise<void>;

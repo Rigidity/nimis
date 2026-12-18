@@ -1,4 +1,4 @@
-import { localEvent } from "@shared/privacy";
+import { isOrdinary, localEvent } from "@shared/privacy";
 // Remote access: serves the nimis UI and `window.nimis` over HTTP to paired devices, such as a phone,
 // so threads can be followed and approvals answered away from the Mac. Off until the user turns it on.
 //
@@ -76,6 +76,17 @@ const MAX_DEVICE_NAME = 60;
 type ApiCall = Exclude<keyof NimisApi, "onEvent">;
 export type CallTable = Record<string, (...args: unknown[]) => unknown>;
 
+/** Drops private threads from the window's own lists before they reach a paired device. */
+function sharedResult(name: string, result: unknown, hidden: (id: unknown) => boolean): unknown {
+  if (name === "listThreads" && Array.isArray(result)) return result.filter((t: { id?: unknown }) => !hidden(t?.id));
+  if (name === "pendingApprovals" && Array.isArray(result)) return result.filter((a: { threadId?: unknown }) => !hidden(a?.threadId));
+  if ((name === "titlingThreads" || name === "compactingThreads") && Array.isArray(result)) return result.filter((id) => !hidden(id));
+  if ((name === "liveTasks" || name === "changeTotals") && result && typeof result === "object") {
+    return Object.fromEntries(Object.entries(result).filter(([id]) => !hidden(id)));
+  }
+  return result;
+}
+
 /**
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
  * decided. Paired devices can manage remote access and relaunch Nimis, and review, edit, apply or
@@ -117,7 +128,6 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "queued" | "image"
   assistantFolder: true,
   testNotification: true,
   startNewSession: "id",
-  privateThreads: false,
   listThreads: "id",
   reorderThreads: "reorder",
   createThread: true,
@@ -760,7 +770,7 @@ export class RemoteAccess {
         }
         return result;
       }, MAX_CALL_BODY);
-      return serveCall(req, res, (...args) => {
+      return serveCall(req, res, async (...args) => {
         const store = this.options.store;
         const name = call[1];
         // Direct thread and project calls take the id first. Queue mutations
@@ -781,7 +791,13 @@ export class RemoteAccess {
           // Switching browser profiles can expose saved logins. Cancelling it from here is fine.
           if (proposal.browserProfile && name !== "cancelAssistantSettings") throw new Error("Review browser profile changes in Nimis on the Mac. You can cancel this proposal here.");
         }
-        return fn(...args);
+        // The handlers serve this Mac's window, private threads included. Only it starts one.
+        if (name === "createThread" && (typeof first !== "object" || first === null || !isOrdinary(first))) throw new Error("Unavailable.");
+        if (name === "resolveApproval" || name === "answerQuestion") {
+          const pending = await this.calls.pendingApprovals?.() as { id: string; threadId: string }[] | undefined;
+          if (hidden(pending?.find(a => a.id === first)?.threadId)) throw new Error("Unavailable.");
+        }
+        return sharedResult(name, await fn(...args), hidden);
       }, MAX_CALL_BODY);
     }
     if (path.startsWith("/api/")) return sendJson(res, 404, { error: "Not found." });

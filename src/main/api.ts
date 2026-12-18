@@ -183,12 +183,15 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     toggleProjectCollapsed: (id: string) => backend.toggleProjectCollapsed(id),
     reorderProjects: (ids: string[]) => backend.reorderProjects(ids),
 
-    privateThreads: (input: import("@shared/privateThreads").PrivateRequest) => host.privateTrace
-      ? host.privateTrace("private").then(() => backend.privateThreads(input))
-      : backend.privateThreads(input),
-    listThreads: (projectId?: string) => backend.listThreads(projectId),
+    // This table serves this Mac's window, so it includes private threads. RemoteAccess filters what
+    // paired devices get from it (see remote.ts).
+    listThreads: (projectId?: string) => backend.listThreads(projectId, true),
     reorderThreads: (projectId: string, ids: string[]) => backend.reorderThreads(projectId, ids),
-    createThread: (input: CreateThreadInput) => backend.createThread({ ...input, fromUser: true }),
+    createThread: async (input: CreateThreadInput) => {
+      // Fails while a performance recording runs, before anything private exists.
+      if (input?.privacy === "private" && host.privateTrace) await host.privateTrace("private");
+      return backend.createThread({ ...input, fromUser: true });
+    },
     manageAssistant: (id: string, action: Parameters<Backend["manageAssistant"]>[1]) => backend.manageAssistant(id, action),
     createAssistant: (input: CreateAssistantInput) => backend.createAssistant(input),
     inspectReplyMemory: (assistantId, threadId, seq) => backend.inspectReplyMemory(assistantId, threadId, seq),
@@ -225,8 +228,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
     regenerateOpenTitles: () => backend.regenerateOpenTitles(),
-    titlingThreads: () => backend.titlingThreads(),
-    compactingThreads: () => backend.compactingThreads(),
+    titlingThreads: () => backend.titlingThreads(true),
+    compactingThreads: () => backend.compactingThreads(true),
     settleThread: (threadId: string) => backend.settleThread(threadId),
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
     setAutoSettle: (threadId: string, on: boolean) => backend.setAutoSettle(threadId, on),
@@ -248,14 +251,14 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (id.startsWith("paired/")) backend.desktops.dismissRemote(id, stamp);
       else backend.desktops.dismiss(id, stamp, true);
     },
-    pendingApprovals: () => backend.pendingApprovals(),
+    pendingApprovals: () => backend.pendingApprovals(true),
     resolveApproval: (id: string, allow: boolean, message?: string) => backend.resolveApproval(id, allow, message),
     answerQuestion: (id: string, answers: Record<string, string>) => backend.answerQuestion(id, answers),
-    liveTasks: () => backend.liveTasks(),
+    liveTasks: () => backend.liveTasks(true),
     stopTask: (threadId: string, taskId: string) => backend.stopTask(threadId, taskId),
     backgroundTask: (threadId: string, toolUseId: string) => backend.backgroundTask(threadId, toolUseId),
     openThreadIn: async (threadId: string, target: OpenTarget) => {
-      const thread = backend.getThread(threadId);
+      const thread = backend.getLocalThread(threadId);
       if (!thread) throw new Error("That thread no longer exists.");
       // Until its worktree exists, a worktree thread's cwd is the project's own checkout, which isn't the thread's to open.
       if (thread.workspace === "worktree" && !thread.worktreePath) throw new Error("This thread's worktree hasn't been created.");
@@ -276,7 +279,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (!canPreviewText(file)) throw new Error("No text preview for this file.");
       return readTextPreview(file);
     },
-    previewLocalImage: (src: string, threadId: string) => previewLocalImage(src, { home: homedir(), ...backend.localFileRoots() }, () => backend.getThread(threadId)?.cwd),
+    previewLocalImage: (src: string, threadId: string) => previewLocalImage(src, { home: homedir(), ...backend.localFileRoots() }, () => backend.getLocalThread(threadId)?.cwd),
     previewLocalFile: (url: string) => previewLocalFile(url, { home: homedir(), ...backend.localFileRoots() }),
 
     reviewCommits: (id) => backend.reviewCommits(id),
@@ -286,7 +289,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setViewed: (id, key, text, mode) => backend.setViewed(id, key, text, mode),
     getChanges: (threadId: string) => backend.getChanges(threadId),
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
-    changeTotals: () => backend.changeTotals(),
+    changeTotals: () => backend.changeTotals(true),
     draftCommitPr: (threadId: string, write?: boolean) => backend.draftCommitPr(threadId, write !== false),
     commitAndPr: (threadId: string, request: CommitPrRequest) => backend.commitAndPr(threadId, request),
 

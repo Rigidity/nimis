@@ -1,14 +1,12 @@
 import * as perf from "./perf";
 import { PrivateTraceGuard } from "./privateTrace";
 import { randomUUID } from "node:crypto";
-import * as privateThreads from "@shared/privateThreads";
-import type { PrivateView } from "@shared/privateThreads";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { PROVIDERS } from "@shared/providers";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BackendEvent, Project, RemoteAccessState, Thread } from "@shared/types";
+import { NO_PROJECT, type BackendEvent, type Project, type RemoteAccessState, type Thread } from "@shared/types";
 import { call, events as pairedEvents, freePort, pair } from "../test/pairedClient";
 import { prepareIncognitoStorage } from "./incognito";
 import type { Store } from "./db";
@@ -22,8 +20,7 @@ import { type BackendService, type MainHost, startBackend } from "./backendServi
 import type { NotificationSpec } from "./notifications";
 
 /** The backend service as the backend process runs it, with a main process that records what it's asked. */
-function start(wrap: (backend: Backend) => void = () => {}, rendererUrl: string | null = null) {
-  const dir = tempDir();
+function start(wrap: (backend: Backend) => void = () => {}, rendererUrl: string | null = null, dir = tempDir()) {
   let db!: Store;
   let publish!: (event: BackendEvent) => void;
   const asked: string[] = [];
@@ -50,7 +47,7 @@ function start(wrap: (backend: Backend) => void = () => {}, rendererUrl: string 
     (store, emit, options) => {
       db = store;
       publish = emit;
-      const backend = new Backend(store, emit, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0, headlines: options.localPrivateThreads }), new FakeGitHub(), {
+      const backend = new Backend(store, emit, (thread, hooks) => new FakeRunner(thread, hooks, { timeScale: 0.02 }), new FakeTitler({ timeScale: 0.02, costUsd: 0, headlines: rendererUrl === null }), new FakeGitHub(), {
         ...options,
         readTranscript: readFakeTranscript,
         githubPollIntervalMs: 0,
@@ -70,6 +67,13 @@ const services: BackendService[] = [];
 afterEach(async () => {
   for (const s of services.splice(0)) await s.shutdown();
 });
+
+/** Starts a private thread from the window, in No project, and waits for its turn to end. */
+async function privateThread(t: ReturnType<typeof start>, prompt = "hello") {
+  const thread = (await t.service.handlers.createThread({ projectId: NO_PROJECT, prompt, workspace: "local", privacy: "private" })) as Thread;
+  await waitFor(() => t.db.lastTurnSucceeded(thread.id), "the private thread to finish");
+  return thread;
+}
 
 /** Starts a thread in the project root and waits for its turn to end. */
 async function finishedThread(t: ReturnType<typeof start>) {
@@ -206,10 +210,15 @@ it("enables Incognito with a built desktop renderer and excludes the development
   expect(start(undefined, "http://127.0.0.1:5173").service.incognito).toBeUndefined();
 });
 
-it("offers Private with the built desktop renderer alongside Incognito", async () => {
-  const { service } = start();
-  expect(service.incognito).toBeDefined();
-  await expect(service.handlers.privateThreads({ action: "list" })).resolves.toMatchObject({ threads: [], assistants: [] });
+it("starts a private thread from the window and shows it only there", async () => {
+  const t = start();
+  const h = t.service.handlers;
+  const thread = await privateThread(t);
+  expect(thread).toMatchObject({ privacy: "private", projectId: NO_PROJECT });
+  expect((await h.listThreads() as Thread[]).map(x => x.id)).toContain(thread.id);
+  expect((await h.getEvents(thread.id) as unknown[]).length).toBeGreaterThan(0);
+  expect(t.events.some(e => e.type === "thread-updated" && e.thread.id === thread.id)).toBe(true);
+  expect(t.notifications.size).toBe(0);
 });
 
 it.each(["claude", "codex"] as const)("keeps %s Incognito turns outside normal backend surfaces", async provider => {
@@ -326,7 +335,7 @@ it("excludes temporary and private conversations from a paired client across rec
       if (phase === "closed") {
         await session.close(42);
         expect(existsSync(folder)).toBe(false);
-        expect(t.db.getLocalThread(hidden.id)?.title).toBe(secret);
+        expect(t.db.getThread(hidden.id)?.title).toBe(secret);
       } else {
         expect(await session.send(42, secret, [])).toBe(secret);
         expect(existsSync(folder)).toBe(true);
@@ -346,10 +355,12 @@ it("excludes temporary and private conversations from a paired client across rec
         if (method === "perfStats") expect(text).toContain("Ordinary window");
         if (method === "listThreads") expect(text).toContain(ordinary.id);
       }
-      t.publish({ type: "thread-partial", threadId: hidden.id, text: secret });
+      // This Mac's window shows private threads' events; paired devices never get them.
+      t.publish({ type: "thread-partial", threadId: hidden.id, text: "private-" + phase });
       t.publish({ type: "thread-partial", threadId: ordinary.id, text: "visible-" + phase });
       await waitFor(() => stream.text().includes("visible-" + phase), "paired ordinary update");
       expect(stream.text()).not.toContain(secret);
+      expect(stream.text()).not.toContain("private-" + phase);
       expect(stream.text()).not.toContain(hidden.id);
     } finally {
       stream.res.destroy();
@@ -421,13 +432,7 @@ it("pins an ordinary primary and passes only its instructions at the first send"
   }
 });
 
-const developmentUrl = "http://127.0.0.1:5173";
-it("keeps private requests unavailable with a development renderer", () => {
-  const { service } = start(undefined, developmentUrl);
-  expect(() => service.handlers.privateThreads({ action: "list" })).toThrow(/unavailable/);
-});
-
-it("isolates local desktop sends from paired settings, approvals, voice and alerts through reconnect", async () => {
+it("isolates private threads from paired devices, notifications and alerts through reconnect", async () => {
   const marker = randomUUID();
   const t = start();
   const h = t.service.handlers;
@@ -452,43 +457,44 @@ it("isolates local desktop sends from paired settings, approvals, voice and aler
   const before = await diagnostics();
   expect(before.error).toEqual({ error: "Performance recording unavailable." });
   expect(before.processes?.[0].label).toBe("Ordinary window");
-  const created = await h.privateThreads({ action: "createAssistant", name: marker, model }) as PrivateView;
-  const { id, assistant } = created.current!;
-  const { assistantId, version } = assistant!;
-  for (const messageCount of [0, 2]) {
+  const remoteCreate = await request("createThread", { projectId: NO_PROJECT, prompt: marker, workspace: "local", privacy: "private" });
+  expect(remoteCreate.ok).toBe(false);
+  const { id } = await privateThread(t, marker);
+  const windowEvents = t.events.length;
+  for (const round of [0, 1]) {
     const stream = await pairedEvents(client, cookie);
     try {
       expect(stream.status).toBe(200);
-      const send = { action: "send", id, assistantId, version, model, messageCount, text: marker } as const;
-      const reply = await h.privateThreads(send) as PrivateView;
-      expect(reply.current?.messages.at(-1)?.text).toContain(marker);
+      if (round) await h.sendMessage(id, marker);
       t.publish({ type: "thread-attention", threadId: id, reason: "finished" });
       t.publish({ type: "thread-partial", threadId: id, text: marker });
-      expect((await request("privateThreads", send)).status).toBe(403);
+      for (const method of ["getEvents", "getQueue", "spokenBrief", "sendMessage", "deleteThread"]) {
+        expect((await request(method, id, marker)).ok).toBe(false);
+      }
       // A private thread's id is never a pending proposal a paired device can act on.
       for (const method of ["reviewAssistantSettings", "approveAssistantSettings", "cancelAssistantSettings", "approveWorkerRole"]) {
         expect(await (await request(method, id)).json()).toEqual({ error: "This proposal is no longer pending." });
       }
-      expect((await request("getAssistantPreferences", assistantId)).ok).toBe(false);
-      expect((await request("spokenBrief", id, 2)).ok).toBe(false);
       expect(await diagnostics()).toEqual(before);
       expect(t.main.recordTrace).not.toHaveBeenCalled();
-      for (const method of ["getSettings", "pendingApprovals", "listThreads", "listProjects"]) {
-        const response = await request(method);
-        expect(response.ok).toBe(true);
+      for (const method of ["getSettings", "pendingApprovals", "listThreads", "listProjects", "titlingThreads", "compactingThreads", "liveTasks", "changeTotals", "searchThreads"]) {
+        const response = await request(method, marker);
         const text = await response.text();
-        for (const value of [marker, id, assistantId]) expect(text).not.toContain(value);
+        for (const value of [marker, id]) expect(text).not.toContain(value);
       }
-      const visible = "visible-" + messageCount;
+      const visible = "visible-" + round;
       t.publish({ type: "thread-partial", threadId: "ordinary", text: visible });
-      await waitFor(() => stream.text().includes(visible), "ordinary event after private reply");
-      for (const value of [marker, id, assistantId]) expect(stream.text() + JSON.stringify(t.events)).not.toContain(value);
+      await waitFor(() => stream.text().includes(visible), "ordinary event after private work");
+      for (const value of [marker, id]) expect(stream.text()).not.toContain(value);
       expect(t.notifications.size).toBe(0);
       expect(t.asked).toEqual([]);
     } finally {
       stream.res.destroy();
     }
   }
+  // The window itself saw the thread's events all along.
+  expect(t.events.length).toBeGreaterThan(windowEvents);
+  expect(JSON.stringify(t.events)).toContain(id);
 });
 
 describe("private desktop trace exclusion", () => {
@@ -503,27 +509,27 @@ describe("private desktop trace exclusion", () => {
     const cleanup = vi.fn(() => new Promise<object>(resolve => { finish = () => resolve({}); }));
     const profile = vi.spyOn(perf, "startCpuProfile").mockResolvedValueOnce(cleanup).mockResolvedValue(async () => ({}));
     const recording = h.recordPerfTrace(1);
-    await expect(h.privateThreads({ action: "list" })).rejects.toThrow(/Wait for performance recording/);
+    const create = (handlers: typeof h) => handlers.createThread({ projectId: NO_PROJECT, prompt: "hi", workspace: "local", privacy: "private" });
+    await expect(create(h)).rejects.toThrow(/Wait for performance recording/);
     await waitFor(() => cleanup.mock.calls.length === 1, "backend cleanup");
-    await expect(next.service.handlers.privateThreads({ action: "list" })).rejects.toThrow(/Wait for performance recording/);
+    await expect(create(next.service.handlers)).rejects.toThrow(/Wait for performance recording/);
+    expect(t.db.hasLocalThreads() || next.db.hasLocalThreads()).toBe(false);
     await expect(h.recordPerfTrace(1)).rejects.toThrow(/unavailable/);
     expect(profile).toHaveBeenCalledOnce();
     finish();
     await expect(recording).resolves.toBe(join(t.dir, "trace.json"));
     await expect(h.recordPerfTrace(1)).resolves.toBe(join(t.dir, "trace.json"));
-    await h.privateThreads({ action: "list" });
+    await create(h);
     await expect(next.service.handlers.recordPerfTrace(1)).rejects.toThrow(/restart Nimis/);
     expect(profile).toHaveBeenCalledTimes(2);
     expect(await h.perfStats()).toBeTruthy();
   });
 
-  it("reserves before profiling with Incognito alone without enabling private reads", async () => {
-    const switches: { readonly DESKTOP_PRIVATE_THREADS: boolean } = privateThreads;
-    vi.spyOn(switches, "DESKTOP_PRIVATE_THREADS", "get").mockReturnValue(false);
+  it("records normally while no private thread exists, including ordinary ones", async () => {
     const t = start();
     const steps = vi.spyOn(t.main, "privateTrace");
     vi.spyOn(perf, "startCpuProfile").mockResolvedValue(async () => ({}));
-    await expect(t.service.handlers.privateThreads({ action: "list" })).rejects.toThrow(/unavailable/);
+    await finishedThread(t);
     await t.service.handlers.recordPerfTrace(1);
     expect(steps.mock.calls).toEqual([["record"], ["finished"]]);
   });
@@ -539,30 +545,23 @@ describe("private desktop trace exclusion", () => {
     if (phase === "start") profile.mockRejectedValue(error);
     if (phase === "main") vi.mocked(t.main.recordTrace).mockRejectedValue(error);
     await expect(h.recordPerfTrace(1)).rejects.toThrow("Interrupted");
-    await expect(h.privateThreads({ action: "list" })).rejects.toThrow(/restart Nimis/);
+    await expect(h.createThread({ projectId: NO_PROJECT, prompt: "hi", workspace: "local", privacy: "private" })).rejects.toThrow(/restart Nimis/);
     await expect(h.recordPerfTrace(1)).rejects.toThrow(/unavailable/);
     expect(profile).toHaveBeenCalledOnce();
   });
 
-  it("blocks tracing during and after a pending private send when the window goes away", async () => {
-    let finish!: () => void;
-    const complete = vi.fn(() => new Promise<{ text: string; costUsd: number }>(resolve => {
-      finish = () => resolve({ text: "done", costUsd: 0 });
-    }));
-    const t = start(backend => { backend["titler"].complete = complete; });
-    const h = t.service.handlers;
-    const model = PROVIDERS.claude.defaultModel;
-    await h.updateSettings({ providers: ["claude"], defaultModel: model });
-    const profile = vi.spyOn(perf, "startCpuProfile").mockRejectedValue(new Error("Unexpected trace"));
-    const sending = h.privateThreads({ action: "send", model, id: null, messageCount: 0, text: randomUUID() });
-    await waitFor(() => complete.mock.calls.length === 1, "private completion");
-    t.stop();
-    t.service.windowState({ open: false, focused: false });
-    await expect(h.recordPerfTrace(1)).rejects.toThrow(/restart Nimis/);
-    finish();
-    await sending;
-    await expect(h.recordPerfTrace(1)).rejects.toThrow(/restart Nimis/);
+  it("blocks tracing from the first private thread on, and from startup while one exists", async () => {
+    const t = start();
+    const profile = vi.spyOn(perf, "startCpuProfile").mockResolvedValue(async () => ({}));
+    await privateThread(t);
+    await expect(t.service.handlers.recordPerfTrace(1)).rejects.toThrow(/restart Nimis/);
+    await t.service.shutdown();
+    services.splice(services.indexOf(t.service), 1);
+    // A new main process and backend: the backend tells main before any recording can be asked for.
+    const u = start(undefined, null, t.dir);
+    await expect(u.service.handlers.recordPerfTrace(1)).rejects.toThrow(/restart Nimis/);
     expect(profile).not.toHaveBeenCalled();
     expect(t.main.recordTrace).not.toHaveBeenCalled();
+    expect(u.main.recordTrace).not.toHaveBeenCalled();
   });
 });
