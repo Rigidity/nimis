@@ -395,8 +395,8 @@ it("keeps signed removals from an active author across a revoked carrier and exc
 });
 
 it("recognizes the same active job on another checkout after migrating a v1 journal", async () => {
-  // At the default 2% pace the lead's "slow" turn, or the "slow task" it starts on b, can end before
-  // the restart and pairing below finish, and the duplicate check needs both still running.
+  // At the default 2% pace the lead's "slow" turn (needed by the caller check) or the "slow task" worker
+  // on b (which keeps the job open for the duplicate check) can end before the restart and pairing finish.
   const full = { fake: { timeScale: 1 } };
   const [a, b, c] = await Promise.all([machine("a", full), machine("b", full), mac("c")]);
   for (const m of [b, c]) vi.spyOn(m.backend, "listProjects").mockReturnValue([{ ...m.project, githubRepo: "org/demo" }]);
