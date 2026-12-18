@@ -23,7 +23,9 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { extname, resolve, sep } from "node:path";
 import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, RemoteBind, RemoteDevice } from "@shared/types";
-import { clip, UNFINISHED_NOTE } from "./assistant";
+import { GLASSES_REPLY_CHARS, glassesReply } from "./assistant";
+
+export { GLASSES_REPLY_CHARS };
 import { serveDesktop } from "./desktopLan";
 import { BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
 
@@ -50,8 +52,6 @@ const GLASSES_PATH = /^\/even(?:\/v1)?(?:\/(models|chat\/completions))?\/?$/;
  * go to the default assistant when another (a private one, say) was meant. Other fields are ignored.
  */
 const GLASSES_DESTINATIONS = ["assistantId", "threadId", "projectId", "privacy", "incognito"];
-/** The glasses stop rendering a reply somewhere past 400 characters. */
-export const GLASSES_REPLY_CHARS = 400;
 /** Added to what was asked, so the assistant answers in a form the glasses' small display shows whole. */
 export const GLASSES_HINT = "(Asked through my Even G2 glasses: reply in plain text, under 300 characters.)";
 /** How long a pairing code works, and how many wrong codes use it up. */
@@ -283,9 +283,9 @@ export interface RemoteAccessOptions {
   /**
    * Gives the assistant what was said to the voice shortcut and answers with what to say back (see
    * Backend.askAssistant). `signal` aborts when the shortcut stops waiting. Without it, the shortcut is refused.
-   * The glasses ask through it too.
+   * The glasses ask through it too, with `from` "glasses".
    */
-  voice?: (text: string, signal: AbortSignal) => Promise<string>;
+  voice?: (text: string, signal: AbortSignal, from?: "glasses") => Promise<string>;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
   tailnetAddresses?: () => string[];
   /** How often to look again for a missing Tailscale address (tests shorten it). */
@@ -882,7 +882,7 @@ export class RemoteAccess {
     this.used(GLASSES_KEY, current);
     const gone = new AbortController();
     res.once("close", () => gone.abort());
-    const answer = glassesReply(await this.options.voice(`${question}\n\n${GLASSES_HINT}`, gone.signal));
+    const answer = glassesReply(await this.options.voice(`${question}\n\n${GLASSES_HINT}`, gone.signal, "glasses"));
     if (res.destroyed || res.writableEnded) return;
     const id = `chatcmpl-${randomUUID()}`;
     const created = Math.floor(this.now() / 1000);
@@ -938,13 +938,6 @@ export class RemoteAccess {
     res.writeHead(303, { location: "/", "set-cookie": cookie.join("; "), "cache-control": "no-store" });
     res.end();
   }
-}
-
-/** `answer` cut short enough for the glasses, keeping the note that a failed turn didn't finish. */
-function glassesReply(answer: string): string {
-  const text = answer.trim();
-  if (!text.endsWith(UNFINISHED_NOTE) || text.length <= GLASSES_REPLY_CHARS) return clip(text, GLASSES_REPLY_CHARS);
-  return clip(text.slice(0, -UNFINISHED_NOTE.length), GLASSES_REPLY_CHARS - UNFINISHED_NOTE.length) + UNFINISHED_NOTE;
 }
 
 /**

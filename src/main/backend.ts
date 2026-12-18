@@ -154,7 +154,7 @@ import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, in
 import { changePreference, preferenceContext, profileValue, readPreferences, type SettingsChange } from "./assistantPreferences";
 import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantProfileChange, type AssistantProfilePreview, type AssistantSettingsPreview, type FollowUpPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
-import { ASSISTANT_TITLE, clip, defaultAssistantFolder, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
+import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
 import { parseReply } from "@shared/speakable";
@@ -574,6 +574,7 @@ export const DEFAULT_SETTINGS: Settings = {
   jiraSite: "",
   ntfyTopic: "",
   ntfyToken: "",
+  glassesPhoneReplies: false,
   phoneQuietHours: { enabled: false, start: "22:00", end: "08:00" },
   assistantUpdates: DEFAULT_ASSISTANT_UPDATES,
   assistantUpdatesQuietUntil: null,
@@ -2244,6 +2245,7 @@ export class Backend {
     }
     if (patch.attentionMode !== undefined && patch.attentionMode !== "normal" && patch.attentionMode !== "focus") throw new Error("Unknown attention mode.");
     if (patch.alertPreview !== undefined && typeof patch.alertPreview !== "boolean") throw new Error("Choose whether to show previews.");
+    if (patch.glassesPhoneReplies !== undefined && typeof patch.glassesPhoneReplies !== "boolean") throw new Error("Choose whether to send glasses replies to the phone.");
     if (patch.attentionRules !== undefined) {
       const edits = checkRules(patch.attentionRules, this.store, true);
       // The first edit starts from the defaults, even if another device has
@@ -3456,8 +3458,11 @@ export class Backend {
    * up to `waitMs` for the turn answering it, returning its reply as text to read aloud. When the turn
    * takes longer, the answer says so, and the reply goes to the user's phone through ntfy once it ends,
    * if they've set that up.
+   *
+   * From the glasses (`from` "glasses"), a reply in time is also sent to the phone when
+   * Settings.glassesPhoneReplies is on (see mirrorGlassesReply). A late one is sent as above, once.
    */
-  async askAssistant(text: string, how: { waitMs?: number; signal?: AbortSignal } = {}): Promise<string> {
+  async askAssistant(text: string, how: { waitMs?: number; signal?: AbortSignal; from?: "glasses" } = {}): Promise<string> {
     const assistant = this.store.getAssistantThread();
     if (!assistant) throw new Error("The assistant isn't set up yet. Set it up in Nimis first.");
     const said = typeof text === "string" ? text.trim() : "";
@@ -3508,7 +3513,11 @@ export class Backend {
     ]);
     clearTimeout(timer);
     how.signal?.removeEventListener("abort", onAbort);
-    if (outcome) return voiceAnswer(outcome);
+    if (outcome) {
+      const answer = voiceAnswer(outcome);
+      if (how.from === "glasses") this.mirrorGlassesReply(assistant, glassesReply(answer));
+      return answer;
+    }
 
     // Too long to wait for: the reply goes to the phone when it comes, unless it never does (the thread was deleted, say).
     const giveUp = setTimeout(() => this.eventFollowers.delete(follow), VOICE_FOLLOW_UP_MS);
@@ -3528,6 +3537,22 @@ export class Backend {
       );
     });
     return push && settings.alertPreview ? "Working on it. I'll send the answer to your phone." : "Working on it. The answer will be in Nimis.";
+  }
+
+  /**
+   * Sends a reply the glasses got in time to the phone as well, when Settings.glassesPhoneReplies is on,
+   * so iOS can announce it on AirPods (the glasses have no speaker). Gated like a late voice reply (the
+   * assistant's rules must allow decision alerts; quiet hours don't hold it, since the user just asked),
+   * and skipped with previews off, whose placeholder would be all Siri reads. In the background: the
+   * glasses' answer never waits on ntfy, and a failure is only logged.
+   */
+  private mirrorGlassesReply(assistant: Thread, reply: string): void {
+    const settings = this.getSettings();
+    if (!settings.glassesPhoneReplies || !settings.ntfyTopic || !settings.alertPreview || !reply) return;
+    if (!allowsAlert(rulesFor(settings, assistant)[settings.attentionMode].decision)) return;
+    void this.phoneUpdate(assistant.id, { title: GLASSES_PUSH_TITLE, message: reply }, false).catch((err: unknown) =>
+      console.warn(`[nimis] Couldn't send the glasses' reply to the phone: ${errorMessage(err)}`),
+    );
   }
 
   /**

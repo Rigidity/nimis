@@ -16,7 +16,7 @@ afterEach(async () => {
   await Promise.all(running.splice(0).map((r) => r.stop()));
 });
 
-async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal) => Promise<string> } = {}) {
+async function setup(options: { tailnetAddresses?: () => string[]; tailnetRetryMs?: number; voice?: (text: string, signal: AbortSignal, from?: "glasses") => Promise<string> } = {}) {
   const store = new Store(join(tempDir(), "nimis.db"));
   let now = 1_000_000;
   const changes: RemoteAccessState[] = [];
@@ -983,6 +983,17 @@ describe("RemoteAccess", () => {
         expect((await fetch(`${env.base}${path}`)).status).toBe(401);
       }
       expect((await fetch(`${env.base}/even/v1/models`, { method: "POST", headers: { authorization: `Bearer ${token}` } })).status).toBe(405);
+    });
+
+    it("tells the assistant the question came from the glasses, and the shortcut's didn't", async () => {
+      const from: unknown[] = [];
+      const env = await setup({ voice: async (_text, _signal, source) => (from.push(source), "Short answer.") });
+      await env.enable();
+      const glasses = env.remote.createGlassesToken().token;
+      expect((await ask(env, glasses, question("hi"))).status).toBe(200);
+      const shortcut = env.remote.createVoiceToken().token;
+      expect((await fetch(`${env.base}/voice`, { method: "POST", headers: { "content-type": "text/plain", authorization: `Bearer ${shortcut}` }, body: "hi" })).status).toBe(200);
+      expect(from).toEqual(["glasses", undefined]);
     });
 
     it("streams the whole reply as one event when asked to", async () => {

@@ -304,7 +304,7 @@ function phoneAddress(state: RemoteAccessState, path: string): { address: string
  * replace or turn it off. The token just made is shown this once, until it's turned off or replaced
  * (from another window, say), with `setup` saying where it goes. Nothing shows without remote access here.
  */
-function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, setup }: {
+function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, setup, children }: {
   kind: "voice" | "glasses";
   title: string;
   intro: string;
@@ -312,6 +312,8 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
   warning: string;
   tokenLabel: string;
   setup: (state: RemoteAccessState) => ReactNode;
+  /** More rows for the card, after the token's. */
+  children?: ReactNode;
 }) {
   const [state, setState] = useState<RemoteAccessState | null>(null);
   const [made, setMade] = useState<{ token: string; createdAt: number } | null>(null);
@@ -371,6 +373,7 @@ function RemoteTokenCard({ kind, title, intro, details, warning, tokenLabel, set
           </Button>
         </div>
       </SettingRow>
+      {children}
       {!state.enabled && stored && <p className="border-t px-4.5 py-3 text-xs text-warning">{warning}</p>}
       {token && (
         <div className="flex flex-col gap-3 border-t px-4.5 py-3.5 text-sm">
@@ -436,7 +439,7 @@ export function VoiceShortcutCard({ recipient }: { recipient?: string }) {
  * Settings → Voice: Even G2 glasses' token (see NimisApi.createGlassesToken). Even AI's Custom agent
  * sends what's asked after "Hey Even" to the assistant over remote access and shows the reply.
  */
-export function GlassesCard({ recipient }: { recipient?: string }) {
+export function GlassesCard({ recipient, children }: { recipient?: string; children?: ReactNode }) {
   return (
     <RemoteTokenCard
       kind="glasses"
@@ -476,6 +479,8 @@ export function GlassesCard({ recipient }: { recipient?: string }) {
           </>
         );
       }}
-    />
+    >
+      {children}
+    </RemoteTokenCard>
   );
 }

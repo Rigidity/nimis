@@ -233,6 +233,22 @@ export function voiceAnswer(outcome: { ok: boolean; reply: string }): string {
   return outcome.reply ? `${outcome.reply}${UNFINISHED_NOTE}` : "The assistant's turn didn't finish. Check Nimis for what went wrong.";
 }
 
+/** The glasses stop rendering a reply somewhere past 400 characters. */
+export const GLASSES_REPLY_CHARS = 400;
+
+/** `answer` cut short enough for the glasses, keeping the note that a failed turn didn't finish. */
+export function glassesReply(answer: string): string {
+  const text = answer.trim();
+  if (!text.endsWith(UNFINISHED_NOTE) || text.length <= GLASSES_REPLY_CHARS) return clip(text, GLASSES_REPLY_CHARS);
+  return clip(text.slice(0, -UNFINISHED_NOTE.length), GLASSES_REPLY_CHARS - UNFINISHED_NOTE.length) + UNFINISHED_NOTE;
+}
+
+/**
+ * The title of a glasses reply mirrored to the phone (Settings.glassesPhoneReplies). Short, since
+ * Siri reads it before the reply; there is one so the ntfy app doesn't fall back to the topic's name.
+ */
+export const GLASSES_PUSH_TITLE = "Nimis";
+
 /** Cuts `text` to `max` characters at a word, with an ellipsis. */
 export function clip(text: string, max: number): string {
   if (text.length <= max) return text;

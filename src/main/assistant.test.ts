@@ -7,7 +7,7 @@ import { autoSettles } from "@shared/types";
 import { speakableText } from "@shared/speakable";
 import { replyHeadline } from "@shared/headline";
 import { replyText } from "@shared/types";
-import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, refreshBriefing } from "./assistant";
+import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing } from "./assistant";
 import { sessionPrompt, QUESTION_INSTRUCTIONS } from "./runner";
 import { nimisMcp } from "./mcp";
 
@@ -16,8 +16,12 @@ async function setUp(watchBatchMs?: number, now?: () => number) {
   const { clone } = makeClone(dir);
   /** What reached ntfy: each request's address and JSON body. */
   const sent: { url: string; body: Record<string, unknown> }[] = [];
+  /** How ntfy answers: "fail" refuses every request, "hang" never answers. */
+  const ntfy = { mode: "ok" as "ok" | "fail" | "hang" };
   const fetch: typeof globalThis.fetch = async (url, init) => {
     sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    if (ntfy.mode === "hang") return new Promise<Response>(() => {});
+    if (ntfy.mode === "fail") throw new Error("offline");
     return new Response("{}", { status: 200 });
   };
   const t = await makeBackend(dir, { backend: { fetch, watchBatchMs, now } });
@@ -27,7 +31,7 @@ async function setUp(watchBatchMs?: number, now?: () => number) {
     return { text: result.content[0].text, error: result.isError === true };
   };
   const idle = (id: string) => t.statusOf(id) === "idle" && !t.backend.getQueue(id).items.length;
-  return { ...t, dir, project, call, idle, sent };
+  return { ...t, dir, project, call, idle, sent, ntfy };
 }
 
 describe("assistant guidance", () => {
@@ -666,6 +670,78 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       expect(t.sent[1]!.body.title).toBe("Assistant");
       t.backend.shutdown();
     }, 30_000);
+  });
+
+  describe("glasses replies on the phone", () => {
+    /** Long enough for a publish started in the background to reach ntfy. */
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
+    const long = `word ${"x".repeat(500)}`;
+
+    it("are sent only with the setting on, once, with the glasses' short reply", async () => {
+      const t = await setUp();
+      await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+      expect(t.backend.getSettings().glassesPhoneReplies).toBe(false);
+      await t.backend.askAssistant("hello", { from: "glasses" });
+      await settle();
+      expect(t.sent).toEqual([]);
+
+      await expect(t.backend.updateSettings({ glassesPhoneReplies: "yes" as unknown as boolean })).rejects.toThrow(/glasses replies/);
+      await t.backend.updateSettings({ glassesPhoneReplies: true });
+      // The voice shortcut's replies are spoken already: only the glasses' are sent.
+      await t.backend.askAssistant("hello");
+      await settle();
+      expect(t.sent).toEqual([]);
+      const answer = await t.backend.askAssistant(long, { from: "glasses" });
+      await waitFor(() => t.sent.length === 1, "the reply on the phone");
+      await settle();
+      expect(t.sent).toHaveLength(1);
+      expect(t.sent[0]!.body).toEqual({ topic: "nimis-test", title: GLASSES_PUSH_TITLE, message: glassesReply(answer), priority: 3 });
+      expect(String(t.sent[0]!.body.message).length).toBeLessThan(answer.length);
+
+      // With previews off, all Siri could read is the placeholder.
+      await t.backend.updateSettings({ alertPreview: false });
+      await t.backend.askAssistant("hello", { from: "glasses" });
+      await settle();
+      expect(t.sent).toHaveLength(1);
+      t.backend.shutdown();
+    });
+
+    it("sends a late reply once, as the voice shortcut's", async () => {
+      const t = await setUp();
+      await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      await t.backend.updateSettings({ ntfyTopic: "nimis-test", glassesPhoneReplies: true });
+      expect(await t.backend.askAssistant("slow", { waitMs: 100, from: "glasses" })).toBe("Working on it. I'll send the answer to your phone.");
+      await waitFor(() => t.sent.length === 1, "the late reply on the phone");
+      await settle();
+      expect(t.sent).toHaveLength(1);
+      expect(t.sent[0]!.body.title).not.toBe(GLASSES_PUSH_TITLE);
+      expect(t.sent[0]!.body.message).not.toMatch(/Working on it/);
+      t.backend.shutdown();
+    }, 30_000);
+
+    it("answers without waiting for ntfy, which may fail or hang, and does nothing without a topic", async () => {
+      const t = await setUp();
+      await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+      await t.backend.updateSettings({ glassesPhoneReplies: true });
+      expect(await t.backend.askAssistant("hello", { from: "glasses" })).toMatch(/hello/);
+      await settle();
+      expect(t.sent).toEqual([]);
+
+      await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        t.ntfy.mode = "hang";
+        expect(await t.backend.askAssistant("hello", { from: "glasses" })).toMatch(/hello/);
+        t.ntfy.mode = "fail";
+        expect(await t.backend.askAssistant("hello again", { from: "glasses" })).toMatch(/hello again/);
+        await waitFor(() => warn.mock.calls.some(([m]) => /glasses' reply to the phone/.test(String(m))), "the failure logged");
+        expect(t.sent).toHaveLength(2);
+      } finally {
+        warn.mockRestore();
+      }
+      t.backend.shutdown();
+    });
   });
 
   describe("new sessions", () => {

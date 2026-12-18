@@ -3660,7 +3660,20 @@ function SettingsView({
             {threads.some(t => t.assistant) && (
               <>
                 <VoiceShortcutCard recipient={assistantRecipient} />
-                <GlassesCard recipient={assistantRecipient} />
+                <GlassesCard recipient={assistantRecipient}>
+                  <SettingRow
+                    id="glasses-phone-replies"
+                    title="Also send replies as phone notifications"
+                    description={settings.ntfyTopic
+                      ? "So Siri can read them on your AirPods: turn on Announce Notifications for ntfy on your iPhone."
+                      : "Set up phone notifications first, in Settings → Notifications."}
+                    details="Replies the glasses get in time go to your ntfy topic too, titled “Nimis”. Slower replies go there anyway, once."
+                    compact
+                  >
+                    <Checkbox id="glasses-phone-replies" checked={draft.glassesPhoneReplies && !!settings.ntfyTopic} disabled={!settings.ntfyTopic}
+                      onCheckedChange={(v) => set("glassesPhoneReplies", v === true)} />
+                  </SettingRow>
+                </GlassesCard>
               </>
             )}
             <Heading>Advanced · All devices</Heading>
