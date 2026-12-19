@@ -10,6 +10,30 @@ const rules = (routine: Delivery, decision: Delivery = "immediate") => ({
   ...defaultAttentionRules, focus: { routine, decision },
 });
 
+it.each(["ordinary", "assistant"])("keeps snooze and preview privacy for a requested %s alert", async role => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
+  const t = await makeProject({ backend: { fetch } });
+  const thread = role === "ordinary"
+    ? await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" })
+    : await t.backend.createAssistant({});
+  if (role === "assistant") t.backend.sendUserMessage(thread.id, "hello");
+  await waitFor(() => t.results(thread.id).length > 0 && t.statusOf(thread.id) === "idle", "reply");
+  await t.backend.updateSettings({ attentionMode: "focus", alertPreview: false, ntfyTopic: "test" });
+  const tools = nimisMcp(t.backend, thread.id);
+  const notify = tools.server().tools.find(tool => tool.name === "notify_user")!;
+  const args = { message: "private details", routine: true, userRequested: true };
+  for (const call of [() => notify.run(args), () => tools.call("notify_user", args)]) {
+    expect((await call()).isError).toBeFalsy();
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toMatchObject({ message: hiddenPreview });
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
+  t.backend.snoozeThread(thread.id, 60);
+  await notify.run(args);
+  await tools.call("notify_user", args);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await t.backend.shutdown();
+});
+
 it("routes each verified home independently and keeps ordinary project ids out of settings", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
   const t = await makeProject({ backend: { fetch } });
@@ -54,6 +78,9 @@ it("recovers one desktop catch-up and one phone recap across restart and overlap
   const b = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
   const hours = { enabled: true, start: "22:00", end: "08:00" };
   await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", phoneQuietHours: hours });
+  expect(await t.backend.notifyUser(a.id, { message: "now" }, true, true)).toBe("Sent.");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  fetch.mockClear();
   for (const thread of [a, b]) {
     t.backend.sendUserMessage(thread.id, "hello");
     await waitFor(() => !!t.thread(thread.id)?.attentionAt, "held result");

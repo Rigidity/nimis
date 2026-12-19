@@ -1,0 +1,97 @@
+import { z } from "zod";
+import { EFFORT_LEVELS, PERMISSION_VALUES, permissionWithin, type PermissionMode } from "@shared/types";
+import { withSenderNote } from "@shared/threadRefs";
+import type { Backend } from "./backend";
+import type { DefineTool } from "./mcp";
+
+const effort = z.enum(EFFORT_LEVELS.map(e => e.value));
+const mode = z.enum(PERMISSION_VALUES);
+const text = z.string().trim().min(1);
+export const threadChange = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("permission"), permissionMode: mode }),
+  z.strictObject({ action: z.literal("model"), model: text }),
+  z.strictObject({ action: z.literal("effort"), effort }),
+  z.strictObject({ action: z.literal("delete"), removeWorktree: z.boolean() }),
+  z.strictObject({ action: z.literal("compact") }),
+  z.strictObject({ action: z.literal("fork"), seq: z.number().int().positive(), prompt: text }),
+  z.strictObject({ action: z.literal("autoReview"), pr: text, enabled: z.boolean() }),
+]);
+
+export async function applyThreadChange(b: Backend, self: string, id: string, change: z.infer<typeof threadChange>, paired?: PermissionMode, signal?: AbortSignal) {
+  const ceiling = paired ?? b.activeCaller(self, true).permissionMode;
+  const t = b.getThread(id);
+  if (!t || t.assistant || ceiling === "plan" || (self === id && change.action === "delete")) throw new Error("Thread unavailable.");
+  if (!permissionWithin(change.action === "permission" ? change.permissionMode : t.permissionMode, ceiling))
+    throw new Error("Exceeds the caller's permission mode.");
+  switch (change.action) {
+    case "permission": await b.setPermissionMode(id, change.permissionMode); break;
+    case "model": await b.setModel(id, change.model); break;
+    case "effort": await b.setEffort(id, change.effort); break;
+    case "delete": return { deleted: id, ...await b.deleteThread(id, change.removeWorktree) };
+    case "compact":
+      b.sendMessage(id, "/compact", self);
+      return "Submitted /compact. Check the thread and queue for completion.";
+    case "fork": {
+      if (paired) throw new Error("Fork on the owning desktop. A fork requires a local parent session.");
+      const child = await b.createThread({ projectId: t.projectId, fork: { threadId: id, seq: change.seq },
+        permissionMode: t.permissionMode, prompt: withSenderNote(change.prompt, self) }, self, [], undefined, undefined, { recheck: b.turnGuard(self, signal) });
+      return { id: child.id, status: child.status };
+    }
+    case "autoReview": {
+      const link = t.links.find(l => l.kind === "github-pr" && l.ref.toLowerCase() === change.pr.toLowerCase());
+      if (!link) throw new Error("Choose a linked PR by owner/repo#number.");
+      await b.setAutoReview(id, link.id, change.enabled);
+      break;
+    }
+  }
+  return { threadId: id, ...change };
+}
+
+const projectChange = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("remove") }),
+  z.strictObject({ action: z.literal("update"), name: text.optional(), setupScript: z.string().optional(),
+    defaults: z.strictObject({ model: text.max(200).optional(), effort: effort.optional(), permissionMode: mode.optional(),
+      workspace: z.enum(["worktree", "local"]).optional() }).optional() }),
+]);
+
+export function managementTools(def: DefineTool) {
+  return {
+    manage_thread: def({
+      description: "Only on explicit request. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.",
+      destructive: true,
+      shape: { threadId: text, change: threadChange, userRequested: z.literal(true) },
+      run: async ({ backend, self, call }, { threadId, change }) => {
+        backend.checkManagementCaller(self);
+        const paired = backend.desktops.pairedTarget(threadId);
+        if (paired) return (await backend.desktops.agent(self, paired, { kind: "manage", change, userRequested: true })).result;
+        return applyThreadChange(backend, self, threadId, change, undefined, call.signal);
+      },
+    }),
+    manage_project: def({
+      description: "Only on explicit request from a local session. Inbound assignments cannot administer projects. Update a local repository name, setup script (runs in future worktrees) or defaults (replaces all overrides). Remove permanently deletes all its Nimis threads and schedules. Keeps repository files. For Beads use change_settings.",
+      destructive: true,
+      shape: { projectId: text, change: projectChange, userRequested: z.literal(true) },
+      run: async ({ backend, self }, { projectId, change }) => {
+        const caller = backend.checkManagementCaller(self);
+        if (backend.desktops.inbound(self)) throw new Error("Manage projects from a local session on the owning desktop.");
+        const project = backend.listProjects().find(p => p.id === projectId && !p.assistant);
+        if (!project) throw new Error("Choose a registered repository.");
+        if (change.action === "remove") {
+          if (caller.projectId === projectId) throw new Error("Remove the caller's project from another project.");
+          try {
+            await backend.removeProject(projectId);
+          } catch {
+            // A project may have local-only threads, invisible to the caller.
+            throw new Error("Project cannot be removed.");
+          }
+          return { removed: projectId };
+        }
+        const { action, ...patch } = change;
+        if (patch.defaults && !permissionWithin(patch.defaults.permissionMode ?? backend.getSettings().defaultPermissionMode, caller.permissionMode))
+          throw new Error("Project defaults exceed caller permissions.");
+        backend.updateProject(projectId, patch);
+        return { projectId, action };
+      },
+    }),
+  };
+}

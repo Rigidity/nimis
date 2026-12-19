@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { legacyPair } from "../test/legacyPair";
 import { feedSdk } from "../test/sdkEvents";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -5,7 +6,7 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, makeRepo, sh, waitFor } from "../test/helpers";
 import { Store, MIGRATIONS } from "./db";
 import { Desktops } from "./desktops";
 import * as desktopLan from "./desktopLan";
@@ -1192,6 +1193,20 @@ async function pairedLead(a: Awaited<ReturnType<typeof setup>>["a"], sessions: M
   return { lead, call, inbox };
 }
 
+it("applies a requested usage exception to one paid turn on the paired host", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "first turn", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "worker idle");
+  await x.poll();
+  await b.backend.updateSettings({ usageStopPercent: 10 });
+  const send = { threadId: worker.id, text: "continue" };
+  expect((await call("send_message", send)).error).toBe(true);
+  expect((await call("send_message", { ...send, overrideUsageStop: true })).error).toBe(false);
+  await waitFor(() => b.results(worker.id).length === 2 && b.statusOf(worker.id) === "idle", "requested turn");
+  expect((await call("send_message", send)).error).toBe(true);
+});
+
 for (const role of ["assistant", "ordinary"])
   it("lets an " + role + " lead list, read, message and watch paired threads with the host's checks", async () => {
     const { a, b, x, y, sessions } = await setup();
@@ -1222,7 +1237,26 @@ for (const role of ["assistant", "ordinary"])
     expect(JSON.parse(read.text)).toMatchObject({ id: worker.id, status: "idle", device: row.device });
     expect(JSON.parse(read.text)).not.toHaveProperty("onWatchNews");
     expect(read.text).toContain("first turn");
-    expect((await call("get_changes", { threadId: worker.id })).error).toBe(false);
+    writeFileSync(join(b.project.path, "tokenizer.ts"), "export const parser = 1;\n");
+    writeFileSync(join(b.project.path, ".env"), "hidden");
+    sh(b.project.path, "add", "tokenizer.ts", ".env");
+    const changes = await call("get_changes", { threadId: worker.id });
+    expect(changes.error).toBe(false);
+    expect(changes.text).not.toContain(".env");
+    const diff = await call("get_diff", { threadId: worker.id, section: "staged", path: "tokenizer.ts" });
+    expect(diff.text).toContain("+export const parser");
+    expect((await call("get_diff", { threadId: worker.id, section: "staged", path: ".env" })).error).toBe(true);
+    const approval = vi.spyOn(a.backend as any, "hasPendingApproval").mockReturnValue(true);
+    try {
+      expect((await call("send_message", { threadId: worker.id, text: "blocked", overrideUsageStop: true })).error).toBe(true);
+    } finally {
+      approval.mockRestore();
+    }
+    const manage = { threadId: worker.id, userRequested: true };
+    expect((await call("manage_thread", { ...manage, change: { action: "permission", permissionMode: "bypassPermissions" } })).error).toBe(true);
+    expect((await call("manage_thread", { ...manage, change: { action: "effort", effort: "high" } })).error).toBe(false);
+    expect(b.thread(worker.id)?.effort).toBe("high");
+    expect((await call("manage_thread", { ...manage, change: { action: "fork", seq: 1, prompt: "continue" } })).error).toBe(true);
     for (const t of secret) {
       // The local error: nothing about either thread even reached the other Mac.
       const denied = await call("get_thread", { threadId: t.id });
@@ -1462,11 +1496,16 @@ it.each([true, false])("transfers an active assignment and stops the same remote
   await waitFor(() => b.statusOf(worker.id) === "running", "started");
   await x.poll();
   expect(() => x.submit(other.id, { ...start, request: randomUUID() })).toThrow(/another lead/);
-  expect(x.submit(other.id, { ...start, request: randomUUID(), userRequested: true })).toBe(id);
+  const takeover = { ...start, request: randomUUID(), userRequested: true };
+  expect(() => x.submit(other.id, { ...takeover, id: randomUUID() })).toThrow(/No matching active/);
+  expect(x.submit(other.id, { ...takeover, id })).toBe(id);
   expect(x.inspect(lead.id).jobs).toHaveLength(0);
   if (human) await x.ui({ op: "cancel", id });
   else x.submit(other.id, { action: "stop", device: start.device, request: randomUUID(), id });
   await x.poll();
   await waitFor(() => b.statusOf(worker.id) === "idle", "stopped");
   expect(b.backend.listThreads()).toHaveLength(1);
+  x["data"].jobs.find(j => j.id === id)!.closed = true;
+  expect(() => x.submit(lead.id, { ...takeover, request: randomUUID() })).toThrow(/No matching active/);
+  expect(x.state().jobs).toHaveLength(1);
 });

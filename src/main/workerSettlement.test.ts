@@ -63,16 +63,23 @@ it.each([true, false])("requires full inspection and explicit resolution, waits 
   expect(sh(t.current().cwd, "branch", "--show-current")).toBe(t.current().branch);
 });
 
-it("allows requested completion in a later turn for the same assignment", async () => {
-  const t = await setup();
+it.each([
+  ["direct", true], ["direct", false], ["server", true], ["server", false],
+] as const)("allows requested completion in a later turn via %s (ordinary %s)", async (path, ordinary) => {
+  const t = await setup(false, ordinary);
   t.backend.sendMessage(t.id, "slow report");
   const token = await t.inspect();
   await waitFor(() => t.results(t.id).length === 2, "reviewed");
   t.backend.sendMessage(t.id, "slow report");
   expect((await t.confirm(token)).isError).toBe(true);
-  expect((await nimisMcp(t.backend, t.id).call("complete_worker", {
-    threadId: t.threadId, completionToken: token, fullyResolved: true, userRequested: true,
-  })).isError).toBeFalsy();
+  const mcp = nimisMcp(t.backend, t.id);
+  const tool = mcp.server().tools.find(d => d.name === "complete_worker")!;
+  const complete = (userRequested: unknown) => {
+    const args = { threadId: t.threadId, completionToken: token, fullyResolved: true, userRequested };
+    return path === "direct" ? mcp.call("complete_worker", args) : tool.run(args);
+  };
+  expect((await complete("false")).isError).toBe(true);
+  expect((await complete(true)).isError).toBeFalsy();
   await waitFor(() => !!t.current().settledAt, "settled");
 });
 
@@ -359,7 +366,7 @@ async function codexSetup() {
     };
     emit("turn/started", { turn: { id: uuid } });
     emit("item/started", { item: { type: "userMessage", clientId: uuid } });
-    emit("item/completed", { item: { type: "agentMessage", phase, text: phase === "final_answer" ? "Finished." : "I am still checking." } });
+    emit("item/completed", { item: { type: "agentMessage", phase, text: phase === "final_answer" ? "Finished. ".repeat(threadId === worker.id ? 500 : 1) : "I am still checking." } });
     emit("turn/completed", { turn: { id: uuid, status: "completed" } });
     expect(t.results(threadId).at(-1)?.ok).toBe(true);
   }

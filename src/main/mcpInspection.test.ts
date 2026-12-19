@@ -205,6 +205,22 @@ it("returns stable queue and live task IDs without drafts, descriptions or outpu
   expect((await t.call("get_queue", { offset: queue.nextOffset })).items[0].id).toBe("second");
 });
 
+it("reads staged changes before the first commit", async () => {
+  const t = await fixture();
+  const cwd = t.thread(t.id)!.cwd;
+  sh(cwd, "switch", "--orphan", "new-history");
+  writeFileSync(join(cwd, "first.ts"), "first line\n");
+  sh(cwd, "add", "first.ts");
+  const { items } = await t.call("get_changes");
+  expect(items).toEqual([{ section: "staged", path: "first.ts", added: 1, removed: 0 }]);
+  expect((await t.call("get_diff", items[0])).patch).toContain("+first line");
+  const tools = t.tools.server().tools;
+  const listing = await tools.find(d => d.name === "get_changes")!.run({ threadId: t.id, ...items[0] });
+  expect(listing).toEqual(await t.tools.call("get_changes", { threadId: t.id, ...items[0] }));
+  expect((await tools.find(d => d.name === "get_diff")!.run({ threadId: t.id })).isError).toBe(true);
+  expect((await t.tools.call("get_diff", { threadId: t.id })).isError).toBe(true);
+});
+
 it.each(["local", "worktree"] as const)("returns tracked changes and patches in %s", async workspace => {
   const t = await fixture(workspace);
   const cwd = t.thread(t.id)!.cwd;

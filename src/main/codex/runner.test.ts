@@ -905,7 +905,7 @@ describe("CodexRunner", () => {
     t.backend.shutdown();
   });
 
-  it.each(["manage_desktop_work", "propose_assistant_settings", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
+  it.each(["manage_project", "manage_thread", "manage_desktop_work", "propose_assistant_settings", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
     let changeTurn = false;
     const { runner, server, tools, approvals } = setup({ thread: { permissionMode: "plan" }, approve: async (_, input) => {
       if (changeTurn) server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });
@@ -917,7 +917,7 @@ describe("CodexRunner", () => {
     runner.send({ text: "ship it", images: [] }, "msg");
     await tick();
     const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: action.name, arguments: {} };
-    if (name === "propose_assistant_settings") {
+    if (name === "propose_assistant_settings" || name === "manage_thread" || name === "manage_project") {
       expect(await server.request("item/tool/call", { ...call, callId: "extra", arguments: { browserProfile: "alternate" } }).answer)
         .toMatchObject({ result: { success: false } });
     }
@@ -969,6 +969,22 @@ describe("CodexRunner", () => {
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });
     expect(signal?.aborted).toBe(true);
     expect(await pending.answer).toMatchObject({ result: { success: false } });
+    await runner.stop();
+  });
+
+  it.each(["notify_user", "complete_worker", "watch_thread"])("binds requested %s to the main turn", async name => {
+    const { server, runner, tools } = setup({ thread: { permissionMode: "bypassPermissions" } });
+    const action = tool(name, { shape: { userRequested: z.boolean().optional(), followPr: z.string().optional() } });
+    tools.push(action);
+    server.handle("turn/start", () => ({ turn: { id: "current" } }));
+    runner.send({ text: "work", images: [] }, "msg");
+    await tick();
+    const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: name,
+      arguments: name === "watch_thread" ? { followPr: "owner/repo#1" } : { userRequested: true } };
+    for (const patch of [{ threadId: "child" }, { turnId: "old" }])
+      expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
+    expect(await server.request("item/tool/call", { ...call, callId: "ok" }).answer).toMatchObject({ result: { success: true } });
+    expect(action.run).toHaveBeenCalledOnce();
     await runner.stop();
   });
 

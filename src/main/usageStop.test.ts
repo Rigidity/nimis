@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { describeUsageStop, type PlanUsage, USAGE_REFRESH_NOTES, usageStopFor } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
-import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { holdNextTurn, makeBackend, makeProject, waitFor } from "../test/helpers";
 import { Backend } from "./backend";
 import { nimisMcp } from "./mcp";
 
@@ -71,25 +71,57 @@ describe("stopping all work at a weekly usage threshold", () => {
     await expect(t.backend.regenerateOpenTitles()).rejects.toThrow(STOPPED);
     expect(t.backend.listThreads()).toHaveLength(2);
 
-    await t.backend.updateSettings({ providers: ["claude", "codex"] });
-    const lead = await t.backend.createThread({ projectId: t.project.id, provider: "codex", prompt: "slow report", workspace: "local", permissionMode: "auto" });
-    await waitFor(() => t.statusOf(lead.id) === "running", "live sender");
-    const live = nimisMcp(t.backend, lead.id);
-    const once = await live.call("create_thread", { watch: [], prompt: "one exception", workspace: "local", overrideUsageStop: true });
-    expect(once.content[0].text).toContain("overrides the usage stop");
-    const oneId = JSON.parse(once.content[0].text).id;
-    await waitFor(() => t.results(oneId).length === 1, "one exception");
-    expect(() => t.backend.sendMessage(oneId, "another")).toThrow(STOPPED);
-    expect((await live.call("send_message", { threadId: oneId, text: "another", overrideUsageStop: true })).content[0].text).toContain("one-turn");
-    await waitFor(() => t.results(oneId).length === 2, "one message");
-    expect(() => t.backend.sendMessage(oneId, "another")).toThrow(STOPPED);
-
     // Raising the threshold lets work start again; the stopped session is resumed.
     await t.backend.updateSettings({ usageStopPercent: 90 });
     t.backend.sendMessage(held.id, "carry on");
     await waitFor(() => t.results(held.id).length === 1 && t.statusOf(held.id) === "idle", "the next turn");
     expect(t.runnerThreads.at(-1)!.sessionId).toBe(t.thread(held.id)!.sessionId);
   });
+
+  for (const path of ["server", "direct"]) it.each(["ordinary", "assistant"] as const)(
+    path + " grants exactly one stopped-provider turn per requested %s action", async role => {
+      const t = await makeProject();
+      await t.backend.updateSettings({ providers: ["claude", "codex"], usageStopPercent: 40 });
+      const input = { projectId: t.project.id, workspace: "local" as const, permissionMode: "auto" as const };
+      const lead = role === "ordinary"
+        ? await t.backend.createThread({ ...input, provider: "codex", prompt: "quiet" })
+        : await t.backend.createAssistant({ provider: "codex", permissionMode: "auto" });
+      if (role === "assistant") t.backend.sendMessage(lead.id, "quiet");
+      await waitFor(() => t.results(lead.id).length === 1, "ready");
+      const release = holdNextTurn(t.runners[0]);
+      t.backend.sendMessage(lead.id, "quiet request");
+      try {
+        const burner = await t.backend.createThread({ ...input, prompt: "burn" });
+        await waitFor(() => t.statusOf(burner.id) === "idle", "weekly stop");
+        const mcp = nimisMcp(t.backend, lead.id);
+        const call = (name: "create_thread" | "send_message", args: Record<string, unknown>) => path === "direct"
+          ? mcp.call(name, args) : mcp.server().tools.find(tool => tool.name === name)!.run(args);
+        const create = { project: t.project.id, provider: "claude", prompt: "one exception", workspace: "local", watch: [] };
+        expect((await call("create_thread", create)).isError).toBe(true);
+        const once = await call("create_thread", { ...create, overrideUsageStop: true });
+        expect(once.content[0]).toMatchObject({ text: expect.stringContaining("overrides the usage stop") });
+        const id = JSON.parse((once.content[0] as { text: string }).text).id;
+        await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "first turn");
+        const send = { threadId: id, text: "another", overrideUsageStop: true };
+        expect((await call("send_message", { ...send, overrideUsageStop: false })).isError).toBe(true);
+        expect((await call("send_message", { ...send, pr: "" })).isError).toBe(true);
+        expect(t.results(id)).toHaveLength(1);
+        t.store.updateThread(id, { permissionMode: "bypassPermissions" });
+        expect((await call("send_message", send)).isError).toBe(true);
+        t.store.updateThread(id, { permissionMode: "auto" });
+        expect((await call("send_message", send)).content[0]).toMatchObject({ text: expect.stringContaining("one-turn") });
+        await waitFor(() => t.results(id).length === 2 && t.statusOf(id) === "idle", "second turn");
+        t.store.enqueue({ threadId: id, text: "waiting", attachments: [], id: "pending", createdAt: Date.now() });
+        expect((await call("send_message", send)).isError).toBe(true);
+        expect(t.backend.getQueue(id).items).toHaveLength(1);
+        expect(() => t.backend.sendMessage(id, "another")).toThrow(STOPPED);
+        expect(t.results(id)).toHaveLength(2);
+        expect(t.backend.getSettings().usageStopPercent).toBe(40);
+      } finally {
+        release();
+        await t.backend.shutdown();
+      }
+    });
 
   it("stops a private thread's session too", async () => {
     const t = await makeProject();

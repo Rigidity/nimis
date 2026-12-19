@@ -760,15 +760,84 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
-  it("waits for the worker and preserves a custom paid budget", async () => {
-    const t = await assigned();
+  describe.each([true, false])("pending follow-up (assistant %s)", assistant => {
+    it("waits for the worker and preserves a custom paid budget", async () => {
+      const t = await assigned(assistant);
+      await t.watch({ followPr: undefined });
+      t.backend.sendMessage(t.worker, "slow report");
+      const release = holdNextTurn(t.runners.at(-2)!);
+      t.backend.sendMessage(t.parent, "follow the PR");
+      const watched = await t.watch({ maxTurns: 6 });
+      expect(watched.error, watched.text).toBe(false);
+      expect(t.idle(t.worker)).toBe(true);
+      await t.watch();
+      expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(6);
+      release();
+      t.backend.shutdown();
+    });
+
+    it.each(["unwatch", "replace"])("cannot restore pending paid follow-up after %s", async action => {
+      const t = await assigned(assistant);
+      await t.watch({ followPr: undefined });
+      const releaseParent = holdNextTurn(t.runners.at(-2)!);
+      const releaseWorker = holdNextTurn(t.runners.at(-1)!);
+      t.backend.sendMessage(t.worker, "still working");
+      t.backend.sendMessage(t.parent, "follow the PR");
+      const pending = t.watch();
+      await waitFor(() => t.backend["pendingFollows"].has(t.worker), "waiting for idle");
+      if (action === "unwatch") expect(t.backend.unwatchThread(t.parent, t.worker)).toBe(true);
+      else expect((await t.watch({ followPr: undefined })).error).toBe(false);
+      releaseWorker();
+      expect(await pending).toMatchObject({ error: true, text: expect.stringContaining("cancelled or replaced") });
+      expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+      releaseParent();
+      t.backend.shutdown();
+    });
+
+    it.each(["direct", "server"])("drops a pending %s follow request when the watcher turn ends", async path => {
+      const t = await assigned(assistant);
+      await t.watch({ followPr: undefined });
+      const release = holdNextTurn(t.runners.at(-1)!);
+      t.backend.sendMessage(t.worker, "still working");
+      t.backend.sendMessage(t.parent, "follow the PR");
+      const input = { threadId: t.worker, events, followPr: ref };
+      const mcp = nimisMcp(t.backend, t.parent);
+      const result = path === "direct" ? mcp.call("watch_thread", input)
+        : mcp.server().tools.find(tool => tool.name === "watch_thread")!.run(input);
+      await waitFor(() => t.idle(t.parent), "watcher finished");
+      release();
+      expect((await result).isError).toBe(true);
+      expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+      t.backend.shutdown();
+    });
+  });
+
+  it.each([true, false])("spends a custom budget across restart and stops at zero (assistant %s)", async assistant => {
+    const t = await assigned(assistant);
+    const { worker, github } = t;
     await t.watch({ followPr: undefined });
-    t.backend.sendMessage(t.worker, "slow report");
-    expect((await t.watch({ maxTurns: 6 })).error).toBe(false);
-    expect(t.idle(t.worker)).toBe(true);
-    await t.watch();
-    expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(6);
+    expect((await t.watch({ maxTurns: 5 })).error).toBe(false);
+    github.setStatus("acme/app", 1, { unresolved: 1 });
+    await t.refresh();
+    await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "first fix");
+    expect(t.backend.prFollowUp(worker)?.remaining).toBe(4);
     t.backend.shutdown();
+    const u = await makeBackend(t.dir, { github });
+    try {
+      expect(u.backend.prFollowUp(worker)?.remaining).toBe(4);
+      for (let i = 2; i <= 5; i++) {
+        github.setStatus("acme/app", 1, { unresolved: i });
+        await u.backend.refreshLinks(worker);
+        await waitFor(() => u.results(worker).length === i + 1 && u.statusOf(worker) === "idle", "fix " + i);
+        expect(u.backend.prFollowUp(worker)?.remaining).toBe(5 - i);
+      }
+      github.setStatus("acme/app", 1, { unresolved: 6 });
+      await u.backend.refreshLinks(worker);
+      expect(u.backend.prFollowUp(worker)).toBeUndefined();
+      expect(u.results(worker)).toHaveLength(6);
+    } finally {
+      u.backend.shutdown();
+    }
   });
 
   it("rejects delegation by another watcher without affecting the original route", async () => {

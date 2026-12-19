@@ -2197,7 +2197,7 @@ export class Backend {
    * The model and effort a worker that `request` asks for runs with under the user's worker model
    * rules, or why none can start (see chooseWorkerModel). The caller checks that the rules are on.
    */
-  workerModel(request: WorkerRequest): WorkerDecision {
+  workerModel(request: WorkerRequest, overrideUsageStop = false): WorkerDecision {
     const settings = this.getSettings();
     const status = this.providerStatus();
     return chooseWorkerModel(settings.workerModels, request, {
@@ -2206,7 +2206,7 @@ export class Backend {
       unavailable: (provider) =>
         providerUnavailable(provider, {
           providers: settings.providers,
-          stopped: (p) => this.stopped(p) !== null,
+          stopped: (p) => !overrideUsageStop && this.stopped(p) !== null,
           installed: (p) => status.some((s) => s.provider === p && s.installed),
         }),
     });
@@ -3413,7 +3413,9 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string, overrideUsageStop = false): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
+    request?: { recheck: () => void; overrideUsageStop?: boolean }): Promise<Thread> {
+    const overrideUsageStop = request?.overrideUsageStop === true;
     if (input.permissionMode !== undefined) input = { ...input, permissionMode: parsePermissionMode(input.permissionMode) };
     // Only the user starts a private thread, and nothing links it to other work (see CreateThreadInput.privacy).
     const local = input.privacy === "private" && input.fromUser === true && fromThread === undefined && !input.fork &&
@@ -3460,6 +3462,7 @@ export class Backend {
     // A schedule may outlive its owner's runner. Check durable authority after
     // lookup and role validation, before any worker or workspace is created.
     recheckSchedule?.();
+    request?.recheck();
     if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
     if (fromThread !== undefined && ((!recheckSchedule && !this.runners.has(fromThread)) || this.deleting.has(fromThread))) {
@@ -3471,7 +3474,7 @@ export class Backend {
     const now = Date.now();
     const id = reservedId ?? randomUUID();
     // Retain the origin even after a parent has been deleted.
-    this.desktops.inherit(id, fromThread ?? fork?.origin.threadId);
+    this.desktops.inherit(id, fork?.origin.threadId ?? fromThread);
     let attachments: MessageAttachment[];
     let cwd: string;
     try {
@@ -4672,7 +4675,7 @@ export class Backend {
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean; scheduled?: ScheduledInput }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean; scheduled?: ScheduledInput }): string | null {
     const { fromThread, uploads } = how;
     const delegatedBy = how.delegated ? fromThread : undefined;
     const thread = this.mustThread(threadId);
@@ -4704,7 +4707,7 @@ export class Backend {
       // it so that a withdrawal reaches the session before a turn on that news.
       const ahead = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId));
       const id = randomUUID();
-      const origin = { ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }) };
+      const origin = { ...(how.targetPr && { targetPr: how.targetPr }), ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }) };
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(Object.keys(origin).length && { origin }) });
       if (how.enqueue && !this.queuePaused.has(threadId) && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))
         this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
@@ -4810,14 +4813,14 @@ export class Backend {
     this.checkCanSend(target);
     this.prInput(threadId, text, {});
     this.cancelSettleAfterTurn(threadId);
-    this.sendNow(threadId, text, [], { delegatedBy: self, source: "One turn requested despite the usage stop.", overrideUsageStop: true });
+    this.sendNow(threadId, text, [], { delegatedBy: self, source: `Message from thread ${self}. One turn requested despite the usage stop.`, overrideUsageStop: true });
     return "Sent with a one-turn usage stop override. Settings unchanged.";
   }
 
-  sendAgentMessage(threadId: string, text: string, self: string, correction = false, enqueue = false) {
+  sendAgentMessage(threadId: string, text: string, self: string, options: { correction?: boolean; enqueue?: boolean; targetPr?: string } = {}) {
     const messageId = this.deliverMessage(threadId, text, {
       // @prompt Message origin
-      fromThread: self, delegated: true, unsnooze: false, correction, enqueue, source: `Message from thread ${self}.`,
+      fromThread: self, delegated: true, unsnooze: false, ...options, source: `Message from thread ${self}.`,
       // @endprompt
     });
     if (!messageId || !this.store.getQueued(messageId)) return null;
@@ -4829,9 +4832,26 @@ export class Backend {
    * runs on its own Mac before the target's Mac runs the other half (see deliveryTarget).
    */
   checkPairedSender(self: string, worker: string, delivery: "steer" | "idleOnly") {
-    this.checkActiveSender(self);
-    this.controlCaller(self);
+    this.checkManagementCaller(self);
     if (delivery === "idleOnly") this.checkIdleSender(self, worker);
+  }
+
+  // The runner may survive a cancelled turn or start a new one during repository lookup.
+  turnGuard(self: string, signal?: AbortSignal) {
+    this.checkManagementCaller(self);
+    const input = this.pending.get(self)?.[0];
+    const turn = this.deliveryLimits.get(self);
+    return () => {
+      signal?.throwIfAborted();
+      this.checkManagementCaller(self);
+      if (turn?.superseded || this.pending.get(self)?.[0] !== input || this.deliveryLimits.get(self) !== turn)
+        throw new Error("The requesting turn changed during setup.");
+    };
+  }
+
+  checkManagementCaller(self: string) {
+    this.checkActiveSender(self);
+    return this.controlCaller(self);
   }
 
   private checkActiveSender(self: string) {
@@ -4894,7 +4914,7 @@ export class Backend {
     if (!ready) {
       // Queue source metadata is transient. Keep the validated PR in the durable message.
       if (pr) text = withSenderNote("Target PR: " + pr + "\n" + (parseSenderNote(text)?.text ?? text), self);
-      return this.sendAgentMessage(threadId, text, self, false, true);
+      return this.sendAgentMessage(threadId, text, self, { enqueue: true, targetPr: pr });
     }
     const { target, queue } = ready;
     if (delivery === "steer") text = checkedCorrection(text);
@@ -4920,7 +4940,7 @@ export class Backend {
       return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work." };
       // @endprompt
     }
-    return this.sendAgentMessage(threadId, text, self, true);
+    return this.sendAgentMessage(threadId, text, self, { correction: true });
   }
 
   /**
@@ -5014,17 +5034,18 @@ export class Backend {
     const index = ownedIndex(messageId);
     // Synchronous check and mutation. Unlike the UI, never release an editor or trigger a drain.
     if (change.kind === "edit") {
-      const text = change.text.trim();
-      if (!text || isCompactCommand(text)) throw new Error("Supply nonempty message text without a compact command.");
+      const { sentAt, waitForWake, targetPr } = this.store.getQueued(messageId)?.origin ?? {};
+      const body = change.text.trim();
+      const text = targetPr ? "Target PR: " + targetPr + "\n" + body : body;
+      if (!body || isCompactCommand(body)) throw new Error("Supply nonempty message text without a compact command.");
       this.checkUsageStop(target.provider, self);
       const correction = this.queuedAuthor(messageId)?.correction;
       if (correction && target.parentId !== self && !sameRepository(this.mustThread(self).projectId, target.projectId)) {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
       const item = queue.items[index];
-      // An edit drops where it came from, but not when it was first sent.
-      const sentAt = this.store.getQueued(messageId)?.origin?.sentAt;
-      this.store.setQueuedOrigin(messageId, sentAt !== undefined ? { sentAt } : null);
+      // Drop attribution but retain delivery timing and the assigned PR.
+      this.store.setQueuedOrigin(messageId, sentAt !== undefined || waitForWake || targetPr ? { sentAt, waitForWake, targetPr } : null);
       if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
       else if (!this.queueAuthors.has(messageId)) {
         // The user's own message stays theirs, attachments included, edited as they asked.
@@ -7204,7 +7225,8 @@ export class Backend {
     if (this.launching) return;
     const waking = this.resumingNews;
     this.resumingNews = new Set();
-    for (const id of waking) if (this.store.listQueue(id)[0]?.origin?.waitForWake) this.drainQueue(id);
+    // A held item may have moved or been removed while snoozed.
+    for (const id of waking) this.drainQueue(id);
     this.attention.resume(waking);
     this.phoneDigest.refresh();
     const refresh = new Set<string>();
@@ -9963,16 +9985,32 @@ export class Backend {
    * news could end in news for the next, for ever.
    */
   async watchWhenIdle(owner: string, id: string, events: WatchEvent[], options: Parameters<Backend["watchThread"]>[3], signal?: AbortSignal) {
-    for (;;) {
-      signal?.throwIfAborted();
-      try {
-        return this.watchThread(owner, id, events, options);
-      } catch (error) {
-        if (!(error instanceof WorkerBusy)) throw error;
-        await sleep(250, undefined, { signal });
+    let pending: { owner: string; recheck: () => void } | undefined;
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        if (pending) {
+          if (this.pendingFollows.get(id) !== pending) throw new Error("PR follow-up was cancelled or replaced.");
+          pending.recheck();
+        }
+        try {
+          return this.watchThread(owner, id, events, options);
+        } catch (error) {
+          if (!(error instanceof WorkerBusy)) throw error;
+          // Only one lead can own paid follow-up. A later watch or revocation wins.
+          if (!pending) {
+            pending = { owner, recheck: this.turnGuard(owner, signal) };
+            this.pendingFollows.set(id, pending);
+          }
+          await sleep(250, undefined, { signal });
+        }
       }
+    } finally {
+      if (pending && this.pendingFollows.get(id) === pending) this.pendingFollows.delete(id);
     }
   }
+
+  private pendingFollows = new Map<string, { owner: string }>();
 
   watchThread(watcherId: string, watchedId: string, events: WatchEvent[],
     options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}): void {
@@ -9994,29 +10032,35 @@ export class Backend {
       throw new Error("Wait for a successful PR refresh after reopening before assigning follow-up.");
     // On the user's request, any implementing worker, not just the watcher's own child.
     // A thread that took it over that way keeps managing it without asserting the request again.
-    const kept = this.prRoutes.get(watchedId);
-    const requested = !!follow && worker.parentId !== watcherId && (!!options.userRequested || (!!kept?.requested && kept.parent === watcherId));
+    const previous = this.prRoutes.get(watchedId);
+    const requested = !!follow && worker.parentId !== watcherId && (!!options.userRequested || (!!previous?.requested && previous.parent === watcherId));
     if (follow) {
       const problem = this.followProblem(parent, worker, requested);
       if (problem) throw new Error(problem);
       if (!this.runners.has(watcherId)) throw new Error("The watcher has no active session.");
       if (this.decisionSuperseded(watcherId, watchedId, follow.ref)) throw new Error("Instructions changed. Recheck the assignment.");
       for (const t of [parent, worker]) {
-        if (this.store.listQueue(t.id).length || this.queuePaused.has(t.id)) throw new Error("Queue pending or paused on " + t.id);
+        // A previous watch may have queued the very completion this call awaited.
+        const pending = this.store.listQueue(t.id).some(item => {
+          const news = this.queuedWatches.get(item.id)?.reports;
+          return t !== parent || item.fromUser || item.directEdit || this.queueEditing.has(item.id)
+            || !news?.length || news.some(r => r.update?.id !== watchedId || r.event !== "finished");
+        });
+        if (pending || this.queuePaused.has(t.id)) throw new Error("Queue pending or paused on " + t.id);
         if (this.handoffs.has(t.id)) throw new Error("Session switch in progress on " + t.id);
       }
       if (!OPEN_STATES.has(follow.state)) throw new Error("The PR must be open.");
       if (!follow.pr?.head) throw new Error("Refresh the PR to verify its head.");
       if (follow.role !== "implementing") throw new Error("The worker must implement this PR.");
       if (!coversFollowUp(events)) throw new Error("Watch finished, failed, stopped, needs-input and pr.");
+      // Follow-up the user handed to another thread stays there until they ask otherwise, even for the worker's parent.
+      if (previous?.requested && previous.parent !== watcherId && !options.userRequested)
+        throw new Error("Another thread follows this worker's PR because the user asked it to. Pass userRequested only if the user asked you to take it back.");
       if (worker.status === "awaiting-approval") throw new Error("Worker needs input. Resolve the pending request first.");
       if (worker.status !== "idle" || this.hasActiveTasks(watchedId)) throw new WorkerBusy("Waiting for the worker to finish.");
     }
-    const previous = this.prRoutes.get(watchedId);
-    // Follow-up the user handed to another thread stays there until they ask otherwise, even for the worker's parent.
-    if (follow && previous?.requested && previous.parent !== watcherId && !options.userRequested)
-      throw new Error("Another thread follows this worker's PR because the user asked it to. Pass userRequested only if the user asked you to take it back.");
     this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
+    if (follow || this.pendingFollows.get(watchedId)?.owner === watcherId) this.pendingFollows.delete(watchedId);
     if (worker.parentId === watcherId || requested || previous?.parent === watcherId) {
       if (follow) {
         // Following another thread's route takes it over with a fresh budget.
@@ -10042,6 +10086,7 @@ export class Backend {
   unwatchThread(watcherId: string, watchedId: string): boolean {
     if (this.store.getThread(watchedId)?.parentId === watcherId) this.holdWorkerConflicts(watchedId);
     if (this.prRoutes.get(watchedId)?.parent === watcherId) this.removePrRoute(watchedId);
+    if (this.pendingFollows.get(watchedId)?.owner === watcherId) this.pendingFollows.delete(watchedId);
     const removed = this.store.removeWatch(watcherId, watchedId);
     if (removed) {
       // Unwatch revokes delivery. Keep pending freshness checks so reassigning

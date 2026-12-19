@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { execFile } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
@@ -8,7 +9,16 @@ import { command } from "./commands";
 import { changesBase } from "./git";
 
 const execute = promisify(execFile);
-type Selection = { section: "committed" | "staged"; path: string };
+export const pagination = {
+  limit: z.number().int().min(1).max(25).optional(),
+  offset: z.number().int().min(0).max(1_000_000).optional(),
+};
+export const selectedChange = z.strictObject({
+  section: z.enum(["committed", "staged"]), path: z.string().min(1).max(256),
+});
+export const changeQuery = selectedChange.partial().extend(pagination);
+export type ChangeQuery = z.infer<typeof changeQuery>;
+type Selection = z.infer<typeof selectedChange>;
 
 export class InspectionError extends Error {}
 
@@ -19,7 +29,7 @@ function eligible(path: string) {
 
 // Only compare Git objects. Working files can trigger clean filters and untracked files can
 // contain unrelated user data. Never run external diff drivers.
-export async function inspectChanges(backend: Backend, id: string, selection?: Selection) {
+async function inspectChanges(backend: Backend, id: string, selection?: Selection) {
   const thread = backend.getThread(id);
   const cwd = thread?.cwd;
   const project = backend.listProjects().find((p) => p.id === thread?.projectId);
@@ -44,7 +54,7 @@ export async function inspectChanges(backend: Backend, id: string, selection?: S
   for (const section of ["committed", "staged"] as const) {
     if (selection && selection.section !== section) continue;
     if (section === "committed" && !base) continue;
-    const range = section === "committed" ? [base!, "HEAD"] : ["--cached", "HEAD"];
+    const range = section === "committed" ? [base!, "HEAD"] : ["--cached"];
     const diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=all"];
     const stats = await git(cwd, ...diff, "--numstat", "-z", ...range, "--");
     for (const record of stats.split("\0")) {
@@ -73,4 +83,17 @@ export async function inspectChanges(backend: Backend, id: string, selection?: S
   }
   if (selection) throw new InspectionError("Inspection unavailable. No eligible text change at that path and section. Refresh get_changes.");
   return { files, base };
+}
+
+export async function changeResult(backend: Backend, id: string, args: ChangeQuery) {
+  try {
+    const selection = args.section && args.path ? { section: args.section, path: args.path } : undefined;
+    const { base, files, diff } = await inspectChanges(backend, id, selection);
+    const start = args.offset ?? 0;
+    const end = start + (args.limit ?? 10);
+    return diff ?? { base, items: files.slice(start, end), nextOffset: files.length > end ? end : null };
+  } catch (error) {
+    if (error instanceof InspectionError) throw error;
+    throw new InspectionError("Inspection unavailable. Check thread access, Git checkout and diff size (1 MiB limit).");
+  }
 }

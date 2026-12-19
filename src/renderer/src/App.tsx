@@ -3601,7 +3601,7 @@ function SettingsView({
             <SettingRow
               id="notify-pr-activity"
               title="Tell threads about PR problems"
-              description="For standalone threads. A parent can separately delegate up to three follow-up turns per PR assignment."
+              description="For standalone threads. A parent can separately set a paid follow-up budget for each PR assignment. The default is three turns."
               details={
                 <>
                   <p>

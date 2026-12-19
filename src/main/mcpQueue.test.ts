@@ -220,6 +220,56 @@ it.each(["/tmp/file.ts needs work", "From Nimis: PR a/b#1"])("keeps quoted steer
   expect(t.queue().items[1].text).toBe(withSenderNote("Correction: " + body, t.senderId));
 });
 
+for (const delivery of ["idleOnly", "steer"] as const) {
+  it.each(["edit", "remove", "move"] as const)("rechecks the queue on wake after %s of a held " + delivery, async action => {
+    const t = await steeringFixture();
+    const threadId = t.threadId;
+    feedSdk(t.backend, threadId, { type: "result", subtype: "success", is_error: false });
+    t.backend.snoozeThread(threadId, 60);
+    const held = await t.tools.call("send_message", { threadId, text: "held", delivery, userRequested: true });
+    const { messageId } = JSON.parse(held.content[0].text);
+    const neighbor = action === "edit" ? { text: "edited" } : { neighborId: JSON.parse((await t.send("next")).content[0].text).messageId };
+    const { revision } = JSON.parse((await t.tools.call("get_queue", { threadId })).content[0].text);
+    const args = { threadId, messageId, revision, ...(action === "remove" ? {} : neighbor) };
+    expect((await t.tools.call(`${action}_queued`, args)).isError).toBeFalsy();
+    if (action === "edit") await t.send("next");
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.backend.unsnoozeThread(threadId);
+    await waitFor(() => t.dispatch.mock.calls.length === 1, "wake after queue change");
+    expect(t.dispatch.mock.calls[0][0].text).toContain(action === "edit" ? "edited" : "next");
+  });
+
+  it.each(["assistant", "worker"] as const)("queues requested %s " + delivery + " until wake", async sender => {
+    const t = await steeringFixture(sender);
+    feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+    t.backend.snoozeThread(t.threadId, 60);
+    const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery, userRequested: true });
+    expect(result.content[0].text).toContain("Queued");
+    expect(t.queue().items).toHaveLength(1);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.backend.unsnoozeThread(t.threadId);
+    await waitFor(() => t.dispatch.mock.calls.length === 1, "wake");
+  });
+}
+
+it("identifies the sender on a requested usage exception", async () => {
+  const t = await steeringFixture();
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  const result = await t.tools.call("send_message", { threadId: t.threadId, text: "continue", overrideUsageStop: true });
+  expect(result.isError).toBeFalsy();
+  expect(t.dispatch.mock.calls[0][0].origin).toContain("Message from thread " + t.senderId);
+});
+
+it("holds a requested fallback after a stop with an empty queue", async () => {
+  const t = await steeringFixture();
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  t.backend["lastTurnStopped"].add(t.threadId);
+  const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery: "steer", userRequested: true });
+  expect(result.content[0].text).toContain("Queued");
+  expect(t.queue().paused).toBeTruthy();
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
 it("keeps steering out of a snoozed worker", async () => {
   const t = await steeringFixture();
   t.backend.snoozeThread(t.threadId, 60);

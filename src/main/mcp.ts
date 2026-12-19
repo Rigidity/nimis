@@ -9,6 +9,7 @@ import { EFFORT_LEVELS, NO_PROJECT, WORKSPACES, generalTasks } from "@shared/typ
 
 import { settingsProposal } from "./assistantPreferences";
 import { beadTools } from "./beads";
+import { managementTools } from "./mcpManagement";
 import { createRequest, scheduleTools, updateRequest } from "./scheduleTools";
 import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
@@ -136,7 +137,7 @@ const TOOLS = {
     description:
       "Remote work may spend usage and run setup. Start with project ID, reason and text. Steer your assignment by ID and text or stop by ID. Use a fresh UUID per operation and reuse it on retry. Start returns an assignment ID. Delivery and updates are asynchronous. Approvals stay local.",
     shape: {
-      userRequested: userAsked("Take over an identical assignment on this checkout without starting a second worker."),
+      userRequested: userAsked("With start, only take over an identical active assignment on this checkout. Supply id to require a specific assignment. Never starts a second worker."),
       action: z.enum(["start", "steer", "stop"]),
       request: z.string().uuid(),
       device: z.string().uuid(),
@@ -284,6 +285,7 @@ const TOOLS = {
   }),
 
   ...inspectionTools(def),
+  ...managementTools(def),
 
   create_thread: def({
     description:
@@ -329,10 +331,12 @@ const TOOLS = {
           'From least to most allowed: "plan", "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions: Ask by default, Approve or Reject). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
         ),
     },
-    run: async ({ backend, self }, args) => {
+    run: async ({ backend, self, call }, args) => {
       // Server calls can arrive with replacement arguments after validation.
       if (args.privacy !== undefined && args.privacy !== "ordinary") throw new Error("Thread unavailable.");
-      const parent = args.overrideUsageStop === true ? backend.activeCaller(self, true) : mustThread(backend, self);
+      const request = args.overrideUsageStop === true
+        ? { overrideUsageStop: true, recheck: backend.turnGuard(self, call.signal) } : undefined;
+      const parent = mustThread(backend, self);
       const destination = args.project ?? parent.projectId;
       const project = destination === NO_PROJECT ? generalTasks : mustProject(backend, destination);
       const workerRole = args.roleId === undefined ? undefined : backend.workerRoles(self, project.id).find(t => t.id === args.roleId);
@@ -367,7 +371,7 @@ const TOOLS = {
           links: args.links,
         },
         self,
-        args.watch, undefined, undefined, args.overrideUsageStop === true,
+        args.watch, undefined, undefined, request,
       );
       return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
         workspace: thread.workspace, effort: thread.effort, ...(args.overrideUsageStop === true && { usage: "First turn only overrides the usage stop. Settings unchanged." }), ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }),
@@ -389,8 +393,8 @@ const TOOLS = {
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
       if (args.overrideUsageStop === true) {
-        backend.checkPairedSender(self, args.threadId, "steer");
-        if (args.delivery || args.pr) throw new Error("Omit delivery and pr for a one-turn usage override.");
+        backend.checkManagementCaller(self);
+        if (args.delivery !== undefined || args.pr !== undefined) throw new Error("Omit delivery and pr for a one-turn usage override.");
       }
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
@@ -785,9 +789,20 @@ const TOOLS = {
   }),
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
+// Check these before provider adapters can strip an unsupported constraint.
+const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "create_thread", "send_message", "watch_thread"] as const satisfies readonly NimisToolName[];
+export const strictAction = (name: string) => strictActions.some(action => action === name);
+
+export function unsupportedActionField(name: string, input: unknown) {
+  if (!strictAction(name) || !input || typeof input !== "object") return false;
+  const shape = TOOLS[name as NimisToolName].shape;
+  return Object.keys(input).some(key => !Object.hasOwn(shape, key));
+}
+
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
-  TOOLS.manage_desktop_work, TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
-  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.notify_user, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots), ...Object.values(beads),
+  ...strictActions.map(name => TOOLS[name]),
+  TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
+  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots), ...Object.values(beads),
 ]);
 const scheduleDefinitions = new Set<ToolDef<z.ZodRawShape>>(Object.values(schedules));
 
@@ -839,7 +854,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       // A session resumed from before a tool was removed (Codex keeps its original tool set) may still call it.
       if (!d) return errorResult(`Nimis has no tool named ${name}.`);
       // Let the strict parsers see the original input, including unsupported settings.
-      if (d === TOOLS.propose_assistant_settings || d === TOOLS.change_settings || scheduleDefinitions.has(d)) return runTool(d, caller(call), input);
+      if (strictAction(name) || d === TOOLS.propose_assistant_settings || d === TOOLS.change_settings || scheduleDefinitions.has(d)) return runTool(d, caller(call), input);
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller(call), parsed.data);
@@ -1085,13 +1100,13 @@ function workerModelRules(backend: Backend) {
  */
 async function workerModel(
   backend: Backend,
-  args: { complexity?: TaskComplexity; reason?: string },
+  args: { complexity?: TaskComplexity; reason?: string; overrideUsageStop?: boolean },
   requested: { provider?: ProviderId; model?: string; effort?: EffortLevel; from?: string },
 ): Promise<{ provider?: ProviderId; model?: string; effort?: EffortLevel; modelChoice?: { complexity: TaskComplexity; reason: string; decision: string } }> {
   if (!backend.getSettings().workerModels.enabled) return { provider: requested.provider, model: requested.model, effort: requested.effort };
   if (!args.complexity || !args.reason?.trim()) throw new Error("The user's worker model rules are on: pass complexity (simple or complex) and a one-sentence reason.");
   await backend.freshUsage();
-  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, from: requested.from });
+  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, from: requested.from }, args.overrideUsageStop === true);
   if (!choice.ok) throw new Error(`${choice.why} Don't work around the rules: end your turn and tell the user.`);
   if (requested.provider !== undefined && requested.provider !== choice.provider && !choice.fellBack) {
     throw new Error(`The worker model rules chose ${providerLabel(choice.provider)}; to run on ${providerLabel(requested.provider)}, pass one of its models.`);
