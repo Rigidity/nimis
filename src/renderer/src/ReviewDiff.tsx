@@ -224,6 +224,7 @@ export const ReviewDiff = memo(function ReviewDiff({
   if (error) return <p>Couldn’t render diff.</p>;
   if (!result || result.input !== input) return <p className="p-2">Comparing…</p>;
   const { model } = result;
+  if (!model.hunks.length) return null;
   const ranges = contextRanges(model, full, extra);
   function more(index: number, count: number) {
     return (
@@ -264,14 +265,11 @@ export const ReviewDiff = memo(function ReviewDiff({
       }}
     >
       <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">
-        {previousPath && !(input.since && input.viewed !== null) && <span className="break-all">From {previousPath}</span>}
         {model.fallback
           ? "Large rewrite · showing all lines"
-          : !model.hunks.length
-            ? "No text changes"
-            : input.since && input.viewed !== null
-              ? "Since viewed"
-              : ""}
+          : input.since && input.viewed !== null
+            ? "Since viewed"
+            : ""}
         <button className="ml-auto shrink-0 hover:underline" onClick={() => toggle(!full)}>
           {full ? "Show hunks" : "View full file"}
         </button>
