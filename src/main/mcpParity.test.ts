@@ -1204,6 +1204,18 @@ for (const path of ["server", "direct"] as const) {
     } finally {
       lookup.mockRestore();
     }
+    const withdraw = vi.spyOn(t.backend as any, "lookUpGitHubRepo").mockImplementationOnce(async () => {
+      t.backend.sendUserMessage(self, "stop");
+      return null;
+    });
+    try {
+      expect((await start()).isError).toBe(true);
+      expect(withdraw).toHaveBeenCalled();
+    } finally {
+      withdraw.mockRestore();
+    }
+    expect(t.backend.listThreads()).toHaveLength(count);
+    await t.backend.interruptThread(self);
     feedSdk(t.backend, self, { type: "result", subtype: "success", is_error: false });
     expect((await start()).isError).toBe(true);
     expect(t.backend.listThreads()).toHaveLength(count);

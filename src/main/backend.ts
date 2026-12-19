@@ -4838,14 +4838,14 @@ export class Backend {
   }
 
   // The runner may survive a cancelled turn or start a new one during repository lookup.
-  creationGuard(self: string, signal?: AbortSignal) {
+  turnGuard(self: string, signal?: AbortSignal) {
     this.checkManagementCaller(self);
     const input = this.pending.get(self)?.[0];
     const turn = this.deliveryLimits.get(self);
     return () => {
       signal?.throwIfAborted();
       this.checkManagementCaller(self);
-      if (this.pending.get(self)?.[0] !== input || this.deliveryLimits.get(self) !== turn)
+      if (turn?.superseded || this.pending.get(self)?.[0] !== input || this.deliveryLimits.get(self) !== turn)
         throw new Error("The requesting turn changed during setup.");
     };
   }
@@ -9984,12 +9984,15 @@ export class Backend {
    * news could end in news for the next, for ever.
    */
   async watchWhenIdle(owner: string, id: string, events: WatchEvent[], options: Parameters<Backend["watchThread"]>[3], signal?: AbortSignal) {
+    let recheck: (() => void) | undefined;
     for (;;) {
       signal?.throwIfAborted();
+      recheck?.();
       try {
         return this.watchThread(owner, id, events, options);
       } catch (error) {
         if (!(error instanceof WorkerBusy)) throw error;
+        recheck ??= this.turnGuard(owner, signal);
         await sleep(250, undefined, { signal });
       }
     }
@@ -10023,7 +10026,13 @@ export class Backend {
       if (!this.runners.has(watcherId)) throw new Error("The watcher has no active session.");
       if (this.decisionSuperseded(watcherId, watchedId, follow.ref)) throw new Error("Instructions changed. Recheck the assignment.");
       for (const t of [parent, worker]) {
-        if (this.store.listQueue(t.id).length || this.queuePaused.has(t.id)) throw new Error("Queue pending or paused on " + t.id);
+        // A previous watch may have queued the very completion this call awaited.
+        const pending = this.store.listQueue(t.id).some(item => {
+          const news = this.queuedWatches.get(item.id)?.reports;
+          return t !== parent || item.fromUser || item.directEdit || this.queueEditing.has(item.id)
+            || !news?.length || news.some(r => r.update?.id !== watchedId || r.event !== "finished");
+        });
+        if (pending || this.queuePaused.has(t.id)) throw new Error("Queue pending or paused on " + t.id);
         if (this.handoffs.has(t.id)) throw new Error("Session switch in progress on " + t.id);
       }
       if (!OPEN_STATES.has(follow.state)) throw new Error("The PR must be open.");

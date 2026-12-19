@@ -335,7 +335,7 @@ const TOOLS = {
       // Server calls can arrive with replacement arguments after validation.
       if (args.privacy !== undefined && args.privacy !== "ordinary") throw new Error("Thread unavailable.");
       const request = args.overrideUsageStop === true
-        ? { overrideUsageStop: true, recheck: backend.creationGuard(self, call.signal) } : undefined;
+        ? { overrideUsageStop: true, recheck: backend.turnGuard(self, call.signal) } : undefined;
       const parent = mustThread(backend, self);
       const destination = args.project ?? parent.projectId;
       const project = destination === NO_PROJECT ? generalTasks : mustProject(backend, destination);
@@ -790,8 +790,8 @@ const TOOLS = {
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 // Check these before provider adapters can strip an unsupported constraint.
-export const strictAction = (name: string) =>
-  ["manage_thread", "manage_project", "create_thread", "send_message", "watch_thread"].includes(name);
+const strictActions = ["manage_thread", "manage_project", "create_thread", "send_message", "watch_thread"] as const satisfies readonly NimisToolName[];
+export const strictAction = (name: string) => strictActions.some(action => action === name);
 
 export function unsupportedActionField(name: string, input: unknown) {
   if (!strictAction(name) || !input || typeof input !== "object") return false;
@@ -800,7 +800,7 @@ export function unsupportedActionField(name: string, input: unknown) {
 }
 
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
-  TOOLS.manage_thread, TOOLS.manage_project, TOOLS.create_thread, TOOLS.send_message, TOOLS.watch_thread,
+  ...strictActions.map(name => TOOLS[name]),
   TOOLS.manage_desktop_work, TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
   TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.notify_user, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots), ...Object.values(beads),
 ]);

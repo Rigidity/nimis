@@ -764,10 +764,31 @@ describe("delegated PR follow-up", () => {
     const t = await assigned();
     await t.watch({ followPr: undefined });
     t.backend.sendMessage(t.worker, "slow report");
-    expect((await t.watch({ maxTurns: 6 })).error).toBe(false);
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendMessage(t.parent, "follow the PR");
+    const watched = await t.watch({ maxTurns: 6 });
+    expect(watched.error, watched.text).toBe(false);
     expect(t.idle(t.worker)).toBe(true);
     await t.watch();
     expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(6);
+    release();
+    t.backend.shutdown();
+  });
+
+  it.each(["direct", "server"])("drops a pending %s follow request when the watcher turn ends", async path => {
+    const t = await assigned();
+    await t.watch({ followPr: undefined });
+    const release = holdNextTurn(t.runners[1]);
+    t.backend.sendMessage(t.worker, "still working");
+    t.backend.sendMessage(t.parent, "follow the PR");
+    const input = { threadId: t.worker, events, followPr: ref };
+    const mcp = nimisMcp(t.backend, t.parent);
+    const result = path === "direct" ? mcp.call("watch_thread", input)
+      : mcp.server().tools.find(tool => tool.name === "watch_thread")!.run(input);
+    await waitFor(() => t.idle(t.parent), "watcher finished");
+    release();
+    expect((await result).isError).toBe(true);
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
     t.backend.shutdown();
   });
 

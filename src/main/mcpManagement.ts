@@ -34,7 +34,7 @@ export async function applyThreadChange(b: Backend, self: string, id: string, ch
     case "fork": {
       if (paired) throw new Error("Fork on the owning desktop. A fork requires a local parent session.");
       const child = await b.createThread({ projectId: t.projectId, fork: { threadId: id, seq: change.seq },
-        permissionMode: t.permissionMode, prompt: withSenderNote(change.prompt, self) }, self, [], undefined, undefined, { recheck: b.creationGuard(self, signal) });
+        permissionMode: t.permissionMode, prompt: withSenderNote(change.prompt, self) }, self, [], undefined, undefined, { recheck: b.turnGuard(self, signal) });
       return { id: child.id, status: child.status };
     }
     case "autoReview": {
