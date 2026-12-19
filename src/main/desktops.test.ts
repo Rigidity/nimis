@@ -1222,6 +1222,7 @@ for (const role of ["assistant", "ordinary"])
     expect(JSON.parse(read.text)).toMatchObject({ id: worker.id, status: "idle", device: row.device });
     expect(JSON.parse(read.text)).not.toHaveProperty("onWatchNews");
     expect(read.text).toContain("first turn");
+    expect((await call("get_changes", { threadId: worker.id })).error).toBe(false);
     for (const t of secret) {
       // The local error: nothing about either thread even reached the other Mac.
       const denied = await call("get_thread", { threadId: t.id });
@@ -1447,4 +1448,24 @@ it("tells paired watchers about turns unless watch news started them with nothin
   expect(reportsTurn({ latest: undefined, onWatchNews: true }, undefined)).toBe(false);
   // Older hosts send no inputs, and are never watched (see watchPaired), but would report.
   expect(reportsTurn(undefined, 5)).toBe(true);
+});
+
+it("transfers an active assignment and still stops the same remote worker", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.b = true;
+  const make = () => a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const lead = await make(), other = await make();
+  const start = { action: "start" as const, device: y.state().id, project: b.project.id, text: "work", reason: "only there" };
+  const id = x.submit(lead.id, { ...start, request: randomUUID() });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(worker.id) === "running", "started");
+  await x.poll();
+  expect(() => x.submit(other.id, { ...start, request: randomUUID() })).toThrow(/another lead/);
+  expect(x.submit(other.id, { ...start, request: randomUUID(), userRequested: true })).toBe(id);
+  expect(x.inspect(lead.id).jobs).toHaveLength(0);
+  x.submit(other.id, { action: "stop", device: start.device, request: randomUUID(), id });
+  await x.poll();
+  await waitFor(() => b.statusOf(worker.id) === "idle", "stopped");
+  expect(b.backend.listThreads()).toHaveLength(1);
 });

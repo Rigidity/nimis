@@ -54,6 +54,8 @@ function wireCommand({ priorCeiling, ...c }: Command) {
   return { ...c, ceiling: priorCeiling ?? c.ceiling };
 }
 type Job = DesktopJob & {
+  /** The peer binds receipts to the original owner. Local control can move separately. */
+  receiptOwner?: string;
   device: string;
   key: string;
   prompt: string;
@@ -649,7 +651,11 @@ export class Desktops {
       (channel === "human" && (request.op === "view" || request.op === "directory" ||
         (request.op === "thread" && ["read", "changes", "diff"].includes(request.request?.kind ?? "")) ||
         (request.op === "agent" && request.request?.kind === "read")));
-    const payload = channel === "work" ? wireCommand(body as Command) : body;
+    const forReceipt = (c: Command) => {
+      const original = this.data.jobs.find(j => j.id === c.id)?.receiptOwner;
+      return wireCommand(original ? { ...c, owner: original } : c);
+    };
+    const payload = channel === "work" ? forReceipt(body as Command) : body;
     const wire = group ? {
       from: this.data.id, exchange: this.keys().exchange.public,
       box: seal(p.secret, context, { nonce, boot: p.boot, body: payload }),
@@ -1293,7 +1299,7 @@ export class Desktops {
   }
   inspect(owner: string, query?: RouteQuery) {
     this.backend.activeCaller(owner);
-    requireThat(!this.inbound(owner), "Remote work cannot be forwarded.");
+    requireThat(!this.inbound(owner), "Remote work cannot be forwarded. This assignment originated on another desktop. Its lead must dispatch it to prevent loops.");
     const snapshot = this.state(owner);
     const { lan, path, peers, lastUsed, ...state } = snapshot;
     return { ...state, peers: peers?.map(({ lan, jobs, ...peer }) => peer),
@@ -1308,17 +1314,18 @@ export class Desktops {
       id?: string;
       text?: string;
       reason?: string;
+      userRequested?: boolean;
       device: string;
     },
   ) {
     const p = this.check(this.peers.get(input.device));
     const caller = this.backend.desktopCaller(owner);
-    requireThat(!this.inbound(owner), "Remote work cannot be forwarded.");
+    requireThat(!this.inbound(owner), "Remote work cannot be forwarded. This assignment originated on another desktop. Its lead must dispatch it to prevent loops.");
     requireThat(p.device === input.device, "Desktop changed.");
     const request = uuid.parse(input.request);
     const requests = (this.data.requests ??= {});
     const digest = createHash("sha256")
-      .update(JSON.stringify([owner, p.device, input.action, input.project, input.id, input.text, input.reason]))
+      .update(JSON.stringify([owner, p.device, input.action, input.project, input.id, input.text, input.reason, ...(input.userRequested ? [true] : [])]))
       .digest("hex");
     const old = requests[request];
     if (old) {
@@ -1337,7 +1344,13 @@ export class Desktops {
       requireThat(!duplicate || (duplicate.device === p.device && duplicate.project === project),
         "Already assigned on another checkout. Check desktop_work before starting anything else.");
       if (duplicate) {
-        requireThat(duplicate.owner === owner, "Already assigned by another lead.");
+        if (duplicate.owner !== owner) {
+          requireThat(input.userRequested === true, "Already assigned by another lead. Same project and prompt. Pass userRequested to take over on request.");
+          requireThat(!duplicate.stops && !duplicate.uncertain && !duplicate.queue.length && duplicate.thread,
+            "Wait for the original desktop delivery to reconcile before taking over.");
+          duplicate.receiptOwner ??= duplicate.owner;
+          duplicate.owner = owner;
+        }
         const pending = duplicate.queue[0];
         requireThat(
           !duplicate.stops && (pending?.action !== "start" || pending.instruction === this.store.desktopInstruction(owner)),
@@ -1863,7 +1876,7 @@ export class Desktops {
           this.save();
           const result =
             c.action === "stop" && j.humanStop
-              ? await this.send(p, "human", { op: "stopAssignment", command: c })
+              ? await this.send(p, "human", { op: "stopAssignment", command: j.receiptOwner ? { ...c, owner: j.receiptOwner } : c })
               : await this.send(p, "work", c);
           if (j.queue[0] !== c) continue;
           delete j.uncertain;
