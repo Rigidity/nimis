@@ -2,9 +2,10 @@ import type { NimisApi } from "./types";
 
 type Calls = Omit<NimisApi, "onEvent">;
 
-// Every renderer call, for both the desktop preload and the HTTP bridge. Missing or extra keys are
-// type errors, so neither host can fall behind. This only binds calls: what a paired device may call
-// is decided separately by REMOTE_CALLS in src/main/remote.ts.
+// Every NimisApi member except onEvent is a backend call, bound here for both the desktop preload
+// and the HTTP bridge. Missing or extra keys are type errors, so neither host can fall behind. This
+// only binds calls: what a paired device may call is decided separately by REMOTE_CALLS in
+// src/main/remote.ts.
 const methods = {
   capture: true,
   listProjects: true,

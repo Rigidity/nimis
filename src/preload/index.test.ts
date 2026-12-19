@@ -20,8 +20,8 @@ it("queues calls until the port arrives and forwards each handler by its own nam
     }),
   };
   on.mock.calls.find(([name]) => name === "nimis:port")![1]({ ports: [port] });
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "addProject", args: [] }));
   expect(await picked).toBe("addProject");
-  expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ name: "addProject", args: [] }));
 
   for (const name of Object.keys(handlers)) {
     const args = ["thread", { id: 1 }];

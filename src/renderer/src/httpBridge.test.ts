@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BackendEvent, NimisApi } from "@shared/types";
+import { bindApiCalls } from "@shared/apiCalls";
 import { connectEvents, installHttpBridge, listenForCaptureLink, type EventStream, type EventsHost, RECONNECT_MS } from "./httpBridge";
 
 class FakeStream implements EventStream {
@@ -186,7 +187,7 @@ it("sends calendar connections, cancellations and disconnections to the paired M
   }
 });
 
-it("prompts for browser projects, forwards every other call by its own name and propagates denials", async () => {
+it("prompts for browser projects, forwards every other call by its own name and propagates errors", async () => {
   const prompt = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce("  ").mockReturnValueOnce("~/code/app");
   const post = vi.fn(async (url: string) => Response.json(url));
   vi.stubGlobal("window", { prompt });
@@ -194,10 +195,11 @@ it("prompts for browser projects, forwards every other call by its own name and 
   vi.stubGlobal("EventSource", FakeStream);
   try {
     installHttpBridge();
+    post.mockClear();
     const api = window.nimis;
     // The preload test checks these same shared bindings against the backend's handlers.
-    const names = Object.keys(api).filter((n) => n !== "onEvent");
-    expect(names.length).toBeGreaterThan(100);
+    const names = Object.keys(bindApiCalls(async () => null));
+    expect(Object.keys(api).sort()).toEqual([...names, "onEvent"].sort());
 
     expect(await api.addProject()).toBeNull();
     expect(await api.addProject()).toBeNull();
@@ -212,8 +214,9 @@ it("prompts for browser projects, forwards every other call by its own name and 
       expect([url, JSON.parse(String(init.body))]).toEqual([`/api/call/${name}`, args]);
     }
 
+    // Any error answer rejects the call. Which calls a device may make is tested in src/main/remote.test.ts.
     post.mockResolvedValueOnce(Response.json({ error: "Denied" }, { status: 403 }));
-    await expect(api.placeBrowser("t1", null)).rejects.toThrow("Denied");
+    await expect(api.listProjects()).rejects.toThrow("Denied");
   } finally {
     vi.unstubAllGlobals();
   }
