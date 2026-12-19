@@ -43,6 +43,12 @@ Nimis started outside a terminal (a launcher or desktop entry) takes PATH from y
 
 Settings and threads live in `~/.config/nimis` (or `$XDG_CONFIG_HOME/nimis`). The window uses the desktop's own title bar and controls. The menu bar appears when you press Alt.
 
+## First run and graphics
+
+The first `npm run dev` pre-bundles the UI's dependencies. It may print `Failed to run dependency scan` and open a blank window. If it does, quit Nimis and run `npm run dev` again; later runs reuse the bundle.
+
+A line like `MESA-LOADER: failed to open dri ... dri_gbm.so ... permission denied` in the terminal is harmless. Chromium's GPU sandbox stops a newer Mesa's GBM loader, and rendering carries on (with NVIDIA's driver too). If the window stays blank on every run, check whether `npm run dev -- -- --disable-gpu` renders and report it.
+
 ## Linking with your Macs
 
 [Linked devices](linked-devices.md) work as between Macs, over LAN or Tailscale. With a firewall on (`ufw`), allow the LAN port and Bonjour from your network:
