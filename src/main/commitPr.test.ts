@@ -96,6 +96,15 @@ describe("Commit & PR", () => {
     expect(sh(local.cwd, "status", "--porcelain")).toBe("?? b.txt");
   });
 
+  it("reports a failing hook that exits before git reads the message", async () => {
+    const t = await setup();
+    writeFileSync(join(t.cwd, "c.txt"), "c\n");
+    hook(t.clone, "pre-commit", 'echo "lint failed" >&2; exit 1');
+    // Far more than a pipe holds, so writing it fails once git has exited without reading it.
+    const request = { commitMessage: "Add c\n\n" + "x".repeat(1_000_000), title: "Add c", body: "", draft: false };
+    await expect(t.backend.commitAndPr(t.id, request)).rejects.toThrow(/The commit failed\.[\s\S]*lint failed/);
+  });
+
   it("shows a failing hook's output, keeps what got through and picks up from there", async () => {
     const t = await setup();
     writeFileSync(join(t.cwd, "c.txt"), "c\n");

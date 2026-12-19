@@ -189,6 +189,9 @@ function gitWithOutput(cwd: string, args: string[], input?: string): Promise<{ c
       clearTimeout(timer);
       resolve({ code, output });
     });
+    // A hook can fail before git reads its input (git commit runs pre-commit first). Its exit code
+    // and output say what went wrong; the write's EPIPE would otherwise be an uncaught exception.
+    child.stdin.on("error", () => {});
     child.stdin.end(input ?? "");
   });
 }

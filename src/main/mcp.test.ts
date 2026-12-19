@@ -867,6 +867,12 @@ describe("user-requested overrides", () => {
     t.backend.sendMessage(id, "slow", from);
     await waitFor(() => t.statusOf(id) === "running", "the agent-sent turn");
   };
+  /** Stops `id`'s turn, if it's still going, and starts another, so the calls after it run mid-turn however long the test took. */
+  const freshTurn = async (t: Awaited<ReturnType<typeof setUp>>, id: string, from: string) => {
+    if (t.statusOf(id) === "running") await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the caller's turn to stop");
+    await agentTurn(t, id, from);
+  };
 
   it("edits, moves, removes and resumes any queued message with userRequested, in any turn", async () => {
     const t = await setUp();
@@ -930,6 +936,8 @@ describe("user-requested overrides", () => {
     await waitFor(() => t.statusOf(target) === "idle", "the target's stop");
 
     // Another thread's background task: refused by default, stopped with the flag.
+    // The caller's "slow" turn lasts about 8 seconds, which a slow machine can use up by now: start a fresh one.
+    await freshTurn(t, low.id, t.self);
     t.backend.sendMessage(target, "background");
     await waitFor(() => t.statusOf(target) === "idle" && t.backend["hasActiveTasks"](target), "the background task");
     const [task] = t.backend.inspectTasks(target, 10, 0);
@@ -939,6 +947,7 @@ describe("user-requested overrides", () => {
     await waitFor(() => !t.backend["hasActiveTasks"](target), "the stopped task");
 
     await t.backend.settleThread(target);
+    await freshTurn(t, low.id, t.self);
     expect(await text("snooze_thread", { threadId: target, minutes: 5, userRequested: true })).toMatch(/unavailable for agent control: it.s settled/);
   });
 
