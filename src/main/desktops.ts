@@ -53,6 +53,8 @@ type Command = z.infer<typeof command> & { priorCeiling?: LegacyLimit };
 function wireCommand({ priorCeiling, ...c }: Command) {
   return { ...c, ceiling: priorCeiling ?? c.ceiling };
 }
+const agentRead = (kind?: string) => kind === "read" || kind === "changes";
+
 type Job = DesktopJob & {
   /** The peer binds receipts to the original owner. Local control can move separately. */
   receiptOwner?: string;
@@ -650,7 +652,7 @@ export class Desktops {
       (channel === "management" && request.action === "health") ||
       (channel === "human" && (request.op === "view" || request.op === "directory" ||
         (request.op === "thread" && ["read", "changes", "diff"].includes(request.request?.kind ?? "")) ||
-        (request.op === "agent" && request.request?.kind === "read")));
+        (request.op === "agent" && agentRead(request.request?.kind))));
     const forReceipt = (c: Command) => {
       const original = this.data.jobs.find(j => j.id === c.id)?.receiptOwner;
       return wireCommand(original ? { ...c, owner: original } : c);
@@ -1653,7 +1655,7 @@ export class Desktops {
     } catch (error) {
       if (error instanceof PeerRefusal) unmark();
       // A lost reply can follow delivery. Never invite a blind repeat.
-      if (request.kind !== "read" && !(error instanceof PeerRefusal)) throw new Error(message(error) + " The outcome is unknown: check get_thread before trying again.");
+      if (!agentRead(request.kind) && !(error instanceof PeerRefusal)) throw new Error(message(error) + " The outcome is unknown: check get_thread before trying again.");
       throw error;
     } finally {
       if (stopping.length) this.save();
