@@ -79,7 +79,7 @@ it("hides transport diagnostics and reloads the live revision after a failed sav
 
 vi.mock("./httpBridge", () => ({ viaHttp: vi.fn(() => false) }));
 
-it("shows calendar controls only for the selected desktop home and explains reset", async () => {
+it("shows calendar controls only for the selected ordinary home, on the Mac and a paired phone, and explains reset", async () => {
   const { AssistantCard } = await import("./Assistant");
   const { viaHttp } = await import("./httpBridge");
   const render = (homeId?: string, privacy?: string) => renderToStaticMarkup(createElement(AssistantCard, {
@@ -94,5 +94,6 @@ it("shows calendar controls only for the selected desktop home and explains rese
   expect(render("other")).not.toMatch(/Embedded browser|Managed MCP accounts/);
   expect(render()).not.toMatch(/Embedded browser|Managed MCP accounts/);
   vi.mocked(viaHttp).mockReturnValue(true);
-  expect(render("home")).not.toMatch(/Embedded browser|Managed MCP accounts/);
+  expect(render("home")).toMatch(/Embedded browser.*Managed MCP accounts/s);
+  expect(render("home", "private")).not.toMatch(/Embedded browser|Managed MCP accounts/);
 });

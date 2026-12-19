@@ -10,11 +10,13 @@ export interface AssistantIntegrationAccess {
   available: LinkedAccount[];
 }
 
-/** Local IPC only. The token is never returned or saved. */
+/** From the Mac or a paired phone. The token is never returned or saved. */
 export interface CalendarConnection {
   server: string;
   accountId: string;
   token: string;
   /** For servers with a dedicated account token and no calendar identity tool. */
   tokenScoped?: boolean;
+  /** The user confirmed sending the token to this server in Nimis. Nothing is sent without it. */
+  confirmed?: true;
 }

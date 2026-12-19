@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { type AssistantIntegrationAccess, type CalendarConnection } from "@shared/assistantIntegrations";
 import type { NimisApi } from "@shared/types";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SettingRow } from "./FormParts";
@@ -64,6 +65,10 @@ export function CalendarSettings({ view, disabled, editor }: {
 }) {
   const { access, busy, error } = view;
   const [custom, setCustom] = useState(false);
+  // A connection waiting for the user's confirmation; its token stays only in memory until then.
+  const [review, setReview] = useState<CalendarConnection>();
+  // The token is cleared once the user confirms; the server and account stay for a retry.
+  const form = useRef<HTMLFormElement>(null);
   return (
     <SettingRow stacked title="Managed MCP accounts"
       description="All ordinary local sessions and delegated workers can use every tool the connected server allows. The assistant home helps select an account. Provider permissions still apply.">
@@ -84,13 +89,12 @@ export function CalendarSettings({ view, disabled, editor }: {
             <p className="text-xs text-muted-foreground">{custom
               ? "The account ID is a local label. Use only when the server binds this token to one account. Nimis checks tool discovery and cannot verify the label."
               : "The calendar server must confirm the exact accountId and service calendar through account_info."}</p>
-            <form method="post" className="mt-3 space-y-2" autoComplete="off" onSubmit={event => {
+            <form ref={form} method="post" className="mt-3 space-y-2" autoComplete="off" onSubmit={event => {
               event.preventDefault();
-              const form = event.currentTarget;
-              const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value;
-              const input = { tokenScoped: custom, server: value("server").trim(), accountId: value("account").trim(), token: form.querySelector<HTMLInputElement>('input[type="password"]')!.value };
-              form.reset();
-              void editor.current?.connect(input);
+              const fields = event.currentTarget;
+              const value = (name: string) => (fields.elements.namedItem(name) as HTMLInputElement).value;
+              const input = { tokenScoped: custom, server: value("server").trim(), accountId: value("account").trim(), token: fields.querySelector<HTMLInputElement>('input[type="password"]')!.value };
+              setReview(input);
             }}>
               <label className="block">Server hostname (optional port, up to 100 characters)<Input name="server" maxLength={100} pattern="[a-zA-Z0-9.\-]+(:[0-9]{1,5})?" placeholder="calendar.example.org" required spellCheck={false} /></label>
               <label className="block">Account ID (up to 100 letters A–Z or a–z, digits, _, @, . or -)<Input name="account" maxLength={100} pattern="[a-zA-Z0-9_@.\-]+" required spellCheck={false} /></label>
@@ -101,6 +105,32 @@ export function CalendarSettings({ view, disabled, editor }: {
         </>}
         <Button size="sm" variant="outline" disabled={busy} onClick={() => void editor.current?.load()}>Reload accounts</Button>
       </div>
+      <AlertDialog open={!!review} onOpenChange={open => { if (!open) setReview(undefined); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Send the account token to this {review?.tokenScoped ? "custom" : "calendar"} MCP server?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 break-words">
+                <p className="break-all font-mono text-xs">https://{review?.server}/mcp</p>
+                <p className="break-all">Account {review?.accountId}</p>
+                <p>{review?.tokenScoped
+                  ? "This label is local. The token must identify a single account on this server."
+                  : "The server must confirm this account via account_info."}</p>
+                <p>All ordinary local sessions, including delegated workers, can use this connection until disconnected.</p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction disabled={busy} onClick={() => {
+              if (review) void editor.current?.connect({ ...review, confirmed: true });
+              const token = form.current?.querySelector<HTMLInputElement>('input[type="password"]');
+              if (token) token.value = "";
+              setReview(undefined);
+            }}>Connect</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SettingRow>
   );
 }

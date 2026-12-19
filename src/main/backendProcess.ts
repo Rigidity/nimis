@@ -38,7 +38,6 @@ const main = new Rpc(toMain, {
     service = startBackend(config, {
       elicit: forms.ask,
       wake: (request, accepted) => wakeClient.ring(main, request, accepted),
-      approveCalendar: (home, primary, endpoint, account, service) => main.call<boolean>("approveCalendar", home, primary, endpoint, account, service),
       pickDirectory: () => main.call<string | null>("pickDirectory"),
       openPath: (path) => main.call("openPath", path),
       showNotification: (id: string, spec: NotificationSpec) => main.emit("showNotification", id, spec),

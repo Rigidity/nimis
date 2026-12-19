@@ -104,19 +104,6 @@ function startBackend(): void {
         if (quitting || process.platform !== "darwin") return "alarm unavailable";
         return ringOnMac(rpc, wakeAlarm, request, id);
       },
-      async approveCalendar(home: string, primary: string, endpoint: string, account: string, service: string) {
-        if (!mainWindow || mainWindow.isDestroyed() || quitting) return false;
-        const result = await dialog.showMessageBox(mainWindow, {
-          type: "question", buttons: ["Cancel", "Connect"], defaultId: 0, cancelId: 0,
-          message: "Send the account token to this " + service + " MCP server?",
-          detail: [
-            endpoint, "Account " + account, "Assistant home " + home, "Primary thread " + primary,
-            service === "calendar" ? "The server must confirm this account via account_info." : "This label is local. The token must identify a single account on this server.",
-            "All ordinary local sessions, including delegated workers, can use this connection until disconnected.",
-          ].join("\n"),
-        });
-        return result.response === 1;
-      },
       async pickDirectory() {
         const options = { title: "Add a project", buttonLabel: "Add project", properties: ["openDirectory" as const] };
         const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
