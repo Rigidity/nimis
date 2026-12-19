@@ -297,12 +297,15 @@ describe("attention", () => {
     denyAll();
 
     await t.backend.updateSettings({ bypassAsks: "reject" });
+    const alertsBefore = alerts(t, thread.id).length;
     for (const kind of ["check", "wide-removal", "sandbox"] as const) {
       expect(await ask("deny-" + kind, kind)).toMatchObject({
-        allow: false, message: expect.stringMatching(/^Denied by Nimis: .*Don't retry it/),
+        allow: false, message: expect.stringMatching(/^Denied by Nimis: its settings reject .*Don't retry it/),
       });
     }
     expect(pending()).toEqual([]);
+    expect(t.statusOf(thread.id)).toBe("idle");
+    expect(alerts(t, thread.id)).toHaveLength(alertsBefore);
     void ask("ordinary", null);
     expect(pending()).toEqual(["ordinary"]);
     denyAll();
