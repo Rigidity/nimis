@@ -1011,6 +1011,9 @@ for (const path of ["server", "direct"] as const) {
     const mcp = t.session(t[caller]);
     const run = () => path === "direct" ? mcp.call("relaunch_nimis", { branch: "main" })
       : mcp.server().tools.find(tool => tool.name === "relaunch_nimis")!.run({ branch: "main" });
+    expect(t.backend.getSettings().relaunchPolicy).toBe("never");
+    expect((await run()).content[0]).toMatchObject({ text: expect.stringContaining("disabled") });
+    expect(prepare).not.toHaveBeenCalled();
     await t.backend.updateSettings({ relaunchPolicy: "never" });
     expect((await run()).content[0]).toMatchObject({ text: expect.stringContaining("disabled") });
     expect(prepare).not.toHaveBeenCalled();

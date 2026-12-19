@@ -589,7 +589,7 @@ export const DEFAULT_SETTINGS: Settings = {
   utilityModel: PROVIDERS[DEFAULT_PROVIDER].utilityModel,
   defaultPermissionMode: "auto",
   bypassAsks: "ask",
-  relaunchPolicy: "ask",
+  relaunchPolicy: "never",
   defaultEffort: "medium",
   autoTitle: true,
   collapseToolCalls: "routine",
@@ -2310,7 +2310,7 @@ export class Backend {
       ...settings,
       attentionRules: checkRules(settings.attentionRules, this.store),
       assistantProfiles: true,
-      relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? "ask",
+      relaunchPolicy: RELAUNCH_POLICIES.find(o => o.value === settings.relaunchPolicy)?.value ?? DEFAULT_SETTINGS.relaunchPolicy,
       wakeAlarms: settings.wakeAlarms === true,
       // Thresholds above the cap were allowed before handoffs had to come ahead of Claude Code's compaction.
       assistantRotationPercent: typeof settings.assistantRotationPercent === "number"

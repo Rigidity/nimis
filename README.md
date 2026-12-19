@@ -17,6 +17,8 @@ Nimis is a Mac app for running several coding agents at once. Each task gets a t
 
 ## Features
 
+**Settings → General → Automatic relaunches** defaults to **Never**. This blocks thread and CLI relaunch requests before a build starts. Choose **Ask** to confirm each request or **Approve** to allow relaunches without confirmation, including builds with database warnings. Saved choices stay in effect. You can always relaunch manually from Settings.
+
 In **Settings → Threads → Timeline**, use the **Tool calls** dropdown to choose how calls appear on this Mac, on its paired phone and in paired threads. **Don’t collapse** shows each call expanded. **Collapse routine calls** (the default) groups even a single ordinary call, leaving failures, denials, stopped or interrupted calls, automatic decisions, calls answered by another thread and subagents visible. **Collapse everything** groups those too and shows a failure count. Pending approvals and questions always stay visible until answered. Expand a group to see its calls, then select a call for details.
 
 **Intermediate text** controls provider reasoning and progress messages separately. **Always show** is the default. **Hide after the turn** keeps live updates visible until the turn ends. **Always hide** keeps a one-line status while work is in progress. Expand the adjacent tool group or select **Show messages** to read hidden text in order. Final replies, questions and pending decisions stay visible.

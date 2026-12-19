@@ -565,7 +565,7 @@ describe("relaunching from the command line", () => {
     vi.mocked(confirmCliRelaunch).mockReset().mockResolvedValue(true);
     const root = tempDir();
     const database = join(tempDir(), "nimis.db");
-    new Store(database);
+    new Store(database).setSetting("relaunchPolicy", "ask");
     const log: string[] = [];
     const launches: { dir: string; pid: number | null }[] = [];
     const built: BuiltApp = { dir: "/slot", branch: "main", commit: "c0ffee1234", subject: "Do the thing", migrations: MIGRATIONS.map(migrationHash) };
@@ -650,7 +650,21 @@ describe("relaunching from the command line", () => {
     expect(launchedSlot(t.root)).toBeNull();
   });
 
-  it("asks on an existing profile with no preference and rechecks it before launch", async () => {
+  it.each(["missing", "empty", "unset", "invalid"])("blocks before building with a %s CLI preference", async state => {
+    const database = join(tempDir(), "profile.db");
+    if (state === "empty") new DatabaseSync(database).close();
+    if (state === "unset") new Store(database);
+    if (state === "invalid") new Store(database).setSetting("relaunchPolicy", "unknown");
+    const build = vi.fn();
+    const t = cli({ database, build, force: true });
+    await expect(t.run()).rejects.toThrow(/disabled/);
+    expect(build).not.toHaveBeenCalled();
+    expect(confirmCliRelaunch).not.toHaveBeenCalled();
+    expect(t.launches).toEqual([]);
+    if (state === "missing") expect(existsSync(database)).toBe(false);
+  });
+
+  it("rechecks an explicit Ask preference before launch", async () => {
     const t = cli();
     const store = new Store(t.options.database);
     vi.mocked(confirmCliRelaunch).mockImplementation(async () => {

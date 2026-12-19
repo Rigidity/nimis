@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { type PermissionMode, replyText } from "@shared/types";
 import { FakeRunner } from "../sandbox/fakeRunner";
-import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, tempDir, waitFor } from "../test/helpers";
 import type { AppRelauncher } from "./backend";
 import { mcpServer } from "./claude/runner";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
@@ -77,6 +77,7 @@ const STARTED = `The restart was the relaunch you asked for with relaunch_nimis,
 async function setUp(mode: PermissionMode = "bypassPermissions", o: Parameters<typeof fakeRelauncher>[0] = {}, timeScale?: number) {
   const fake = fakeRelauncher(o);
   const t = await makeProject({ backend: { relauncher: fake.relauncher }, ...(timeScale ? { fake: { timeScale } } : {}) });
+  await t.backend.updateSettings({ relaunchPolicy: "ask" });
   fake.onQuit(() => t.backend.shutdown());
   const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: mode });
   await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
@@ -92,11 +93,23 @@ const lastText = (t: Awaited<ReturnType<typeof setUp>>, id: string) =>
     .at(-1);
 
 describe("relaunching nimis from a thread", () => {
-  it("defaults to asking and rejects invalid settings", async () => {
-    const t = await setUp();
-    expect(t.backend.getSettings().relaunchPolicy).toBe("ask");
+  it("defaults to Never and rejects invalid settings", async () => {
+    const t = await makeProject();
+    expect(t.backend.getSettings().relaunchPolicy).toBe("never");
+    t.store.setSetting("relaunchPolicy", "unknown");
+    expect(t.backend.getSettings().relaunchPolicy).toBe("never");
     await expect(t.backend.updateSettings({ relaunchPolicy: "assistant" as never })).rejects.toThrow(/policy/);
     t.backend.shutdown();
+  });
+
+  it.each(["ask", "approve"] as const)("keeps a saved %s choice across restart", async relaunchPolicy => {
+    const dir = tempDir();
+    const t = await makeBackend(dir);
+    await t.backend.updateSettings({ relaunchPolicy });
+    t.backend.shutdown();
+    const next = await makeBackend(dir);
+    expect(next.backend.getSettings().relaunchPolicy).toBe(relaunchPolicy);
+    next.backend.shutdown();
   });
 
   it("blocks before building and rechecks a pending approval", async () => {

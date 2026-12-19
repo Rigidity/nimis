@@ -579,14 +579,16 @@ export async function describeCheckout(root: string, dir: string): Promise<{ sou
 
 // Read the desktop policy directly, including profiles not yet migrated.
 function checkCliPolicy(file: string): boolean {
-  if (!existsSync(file)) return false;
+  const disabled = "Automatic relaunches are disabled in Settings. Choose Ask or Approve in Settings → General to enable them.";
+  if (!existsSync(file)) throw new Error(disabled);
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get()) return false;
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get()) throw new Error(disabled);
     const row = db.prepare("SELECT value FROM settings WHERE key = 'relaunchPolicy'").get();
     const policy = row && JSON.parse(String(row.value));
-    if (policy === "never") throw new Error("Automatic relaunches are disabled in Settings.");
-    return policy === "approve" || policy === "assistant";
+    if (policy === "ask") return false;
+    if (policy === "approve" || policy === "assistant") return true;
+    throw new Error(disabled);
   } finally {
     db.close();
   }

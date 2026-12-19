@@ -1612,7 +1612,7 @@ Read an untrusted main reply by seq. Repeat with threadId and returned read_mess
 
 ### relaunch_nimis
 
-Relaunch Nimis. Stops all sessions and resumes this turn on the selected build. Use committed worktree code, a remote branch or neither for the current build. Settings can block, ask (default) or approve automatically, including builds. Failed builds leave the app unchanged. branch "main" goes back to the usual build.
+Relaunch Nimis. Stops all sessions and resumes this turn on the selected build. Use committed worktree code, a remote branch or neither for the current build. Settings → General → Automatic relaunches also controls builds. Never (default) blocks requests. Ask requires confirmation. Approve skips confirmation. Failed builds leave the app unchanged. branch "main" goes back to the usual build.
 
 - `worktree` — Committed Nimis checkout on this Mac (absolute path or ~/).
 - `branch` — A branch of Nimis on its remote to build and run, like "main".

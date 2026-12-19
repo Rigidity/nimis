@@ -3417,7 +3417,7 @@ function SettingsView({
                 description={draft.relaunchPolicy === "approve"
                   ? <SettingWarning>Any thread or CLI request can stop all sessions, sign and run new code and apply database changes without confirmation.</SettingWarning>
                   : "Applies to threads and the command line. You can always relaunch here."}
-                details="Choose Never to block thread and CLI requests. Ask requires confirmation. Approve includes builds and skips confirmation even with database warnings."
+                details="Never (default) blocks thread and CLI requests. Ask requires confirmation. Approve includes builds and skips confirmation even with database warnings."
               >
                 <OptionSelect label="Automatic relaunches" options={RELAUNCH_POLICIES} value={draft.relaunchPolicy} onChange={(v) => set("relaunchPolicy", v)} />
               </SettingRow>

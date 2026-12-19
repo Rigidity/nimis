@@ -12,7 +12,7 @@ Commands, layout and tooling for working on Nimis itself.
 | `node --test test/mac*.test.mjs` | Exercise macOS signing, replacement and rollback in temporary directories with mocked launches. |
 | `npm run package:mac` | Build and sign `dist/mac/Nimis.app` without installing it. |
 | `npm run build` | Build the desktop app into `out/`. |
-| `npm run relaunch -- my-branch` | Build a remote branch in `~/.nimis/app` and restart nimis using your existing database. |
+| `npm run relaunch -- my-branch` | Build a remote branch in `~/.nimis/app` and restart Nimis using your existing database. First enable **Ask** or **Approve** under **Settings → General → Automatic relaunches** (default **Never**). |
 
 The [browser sandbox guide](../src/sandbox/README.md) lists fake agent triggers and test options. Sandbox data lives in `.sandbox/`, separate from the desktop app.
 

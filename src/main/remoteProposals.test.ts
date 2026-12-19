@@ -82,6 +82,17 @@ it("upgrades permission selections from an older paired phone and rejects unknow
   expect(t.thread(t.ordinary)?.permissionMode).toBe("auto");
 });
 
+it("shares the host's relaunch default and explicit choices with a paired phone", async () => {
+  const t = await fixture();
+  expect(await t.request("getSettings")).toMatchObject({ status: 200, body: { relaunchPolicy: "never" } });
+  for (const relaunchPolicy of ["ask", "approve", "never"] as const) {
+    const previous = t.backend.getSettings().relaunchPolicy;
+    expect(await t.request("updateSettings", { relaunchPolicy }, { relaunchPolicy: previous }))
+      .toMatchObject({ status: 200, body: { relaunchPolicy } });
+    expect(t.backend.getSettings().relaunchPolicy).toBe(relaunchPolicy);
+  }
+});
+
 it("applies a paired Reject selection to bypass safety and sandbox requests", async () => {
   const t = await fixture();
   const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
