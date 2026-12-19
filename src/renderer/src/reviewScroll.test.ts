@@ -30,3 +30,19 @@ it.each([
   reviewAnchor(root, row as unknown as HTMLElement)!();
   expect(content.style.minHeight).toBe("");
 });
+
+it.each(["hidden", "removed"])("drops the spacer if the clicked row is %s before layout", (reason) => {
+  const row = { hidden: false, getBoundingClientRect: () => ({ top: -100 }) };
+  const content = { style: { minHeight: "900px" } };
+  const list = {
+    scrollTop: 320,
+    firstElementChild: content,
+    getBoundingClientRect: () => ({ top: 0 }),
+    contains: () => reason !== "removed",
+  };
+  const restore = reviewAnchor(list as unknown as HTMLElement, row as unknown as HTMLElement);
+  row.hidden = reason === "hidden";
+  expect(restore!()).toBeUndefined();
+  expect(list.scrollTop).toBe(320);
+  expect(content.style.minHeight).toBe("");
+});

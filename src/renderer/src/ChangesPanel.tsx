@@ -586,7 +586,7 @@ function FileRow({
       await window.nimis.setViewed(id, key, viewed, data?.mode);
     } catch (e) {
       set(data);
-      if (ref.current) undo();
+      undo();
       showError(e);
     } finally {
       save(undefined);
