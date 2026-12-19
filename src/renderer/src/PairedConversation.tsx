@@ -423,7 +423,10 @@ export function PairedConversation({
         )}
       </header>
       {(create ? start.legacyPermissions : current?.legacyPermissions) && (
-        <p className="px-4 py-2 text-sm">{machine} still uses legacy permissions. Update that Mac to use Auto.</p>
+        <p role="status" className="px-4 py-2 text-sm">
+          {machine} still uses legacy permissions. Update that Mac to migrate them to Auto.
+          {current?.legacyPolicyChange && " Codex keeps its current sandbox until this turn ends. The permission change applies next turn."}
+        </p>
       )}
       {thread && (thread.permissionChange || thread.activeSettings) && (
         <div className="px-5">

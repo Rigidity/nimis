@@ -143,6 +143,7 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
 }
 export interface DesktopConversation {
   legacyPermissions?: boolean;
+  legacyPolicyChange?: boolean;
   /** Owner-issued read receipt for a completed assistant reply without an inbox timestamp. */
   replyReceipt?: string;
   thread: Thread;

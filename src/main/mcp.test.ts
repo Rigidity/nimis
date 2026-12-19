@@ -526,7 +526,7 @@ describe("steering threads", () => {
       }),
     );
     expect(childPermissionMode(undefined, "auto", "bypassPermissions")).toBe("auto");
-    expect(childPermissionMode(undefined, "auto", "auto")).toBe("auto");
+    expect(childPermissionMode(undefined, "auto", "plan")).toBe("plan");
   });
 
   it("sends messages to other threads, not itself, queueing behind a running turn and taking a settled one back", async () => {
@@ -798,7 +798,7 @@ describe("linking", () => {
 });
 
 describe("the fake agent's mcp trigger", () => {
-  it("calls the link and list_threads tools through the same handlers, each with an approval in Ask mode", async () => {
+  it("calls the link and list_threads tools through the same handlers, each with an approval in simulated Auto", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "mcp", workspace: "local", permissionMode: "auto" });
     for (const tool of ["mcp__nimis__link", "mcp__nimis__list_threads"]) {

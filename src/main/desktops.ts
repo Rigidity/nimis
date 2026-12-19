@@ -723,7 +723,15 @@ export class Desktops {
           "Offline or access changed. Reopen the paired thread.");
         const result = await this.send(p, "human", a);
         requireThat(p.directory?.grant === a.grant, "Access changed. Check the owning Mac.");
-        if (result.conversation?.thread && upgradeRemoteThread(result.conversation.thread)) result.conversation.legacyPermissions = true;
+        const thread: Thread | undefined = result.conversation?.thread;
+        if (thread) {
+          const changing = thread.provider === "codex" && thread.activeSettings && thread.activeSettings.permissionMode !== thread.permissionMode;
+          if (upgradeRemoteThread(thread)) {
+            result.conversation.legacyPermissions = true;
+            // Different policies on the host can both display as Auto here.
+            if (changing && thread.activeSettings?.permissionMode === thread.permissionMode) result.conversation.legacyPolicyChange = true;
+          }
+        }
         if (a.request.kind === "create" && result.created) {
           const project = a.request.id;
           this.remember(p.projects.find(t => t.id === project)?.githubRepo, p.device);
