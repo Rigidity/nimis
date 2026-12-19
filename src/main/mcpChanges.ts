@@ -55,7 +55,10 @@ export async function inspectChanges(backend: Backend, id: string, selection?: S
       if (!selection) {
         files.push(file);
       } else if (path === selection.path) {
-        const patch = await git(cwd, ...diff, "--unified=0", ...range, "--", path);
+        const patch = await git(cwd, ...diff, "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", ...range, "--", path);
+        // A literal path can still select descendants if a file became a directory.
+        if (!patch.startsWith("diff --git a/" + path + " b/" + path + "\n") || patch.includes("\ndiff --git "))
+          throw new InspectionError("Inspection unavailable. Expected one matching file. Refresh get_changes.");
         const body = patch.slice(patch.indexOf("\n@@"));
         if (hasCredentialMarker(body) || hasOpaqueValue(body))
           throw new InspectionError("Inspection unavailable. Patch may contain credentials.");

@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
@@ -252,4 +252,17 @@ it("allows ordinary names containing token but withholds credential-bearing patc
   expect(denied.isError).toBe(true);
   expect(denied.content[0].text).toContain("credentials");
   expect(denied.content[0].text).not.toContain("hidden");
+});
+
+it("does not include descendants when a file becomes a folder", async () => {
+  const t = await fixture();
+  const cwd = t.thread(t.id)!.cwd;
+  commit(cwd, "config", "old\n");
+  unlinkSync(join(cwd, "config"));
+  mkdirSync(join(cwd, "config"));
+  writeFileSync(join(cwd, "config", "private.key"), "withheld\n");
+  sh(cwd, "add", "-A");
+  const result = await t.tools.call("get_diff", { threadId: t.id, section: "staged", path: "config" });
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).not.toContain("withheld");
 });
