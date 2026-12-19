@@ -126,18 +126,32 @@ export function ChangesPanel({
   const [since, delta] = useState(true);
   const [only, restrict] = useState(false);
   const [all, expand] = useState<boolean>();
-  const [overrides, override] = useState<Record<string, boolean>>({});
+  const [overrides, override] = useState<Record<string, { open: boolean } | undefined>>({});
   const [dark, theme] = useState(document.documentElement.classList.contains("dark"));
   const [selection, select] = useState<DiffQuote[]>([]);
   const pendingCount = useSyncExternalStore(subscribe, () => drafts.get(id)?.pending.length ?? 0);
   const [edit, editor] = useState(false);
 
   const list = useRef<HTMLDivElement>(null);
-  const restore = useRef<(() => void) | undefined>(undefined);
+  const restore = useRef<ReturnType<typeof reviewAnchor>>(undefined);
+  const paddedRow = useRef<HTMLElement | undefined>(undefined);
   useLayoutEffect(() => {
-    restore.current?.();
-    restore.current = undefined;
-  }, [overrides]);
+    const root = list.current;
+    if (!root) return;
+    if (restore.current) {
+      paddedRow.current = restore.current();
+      restore.current = undefined;
+    } else if (paddedRow.current && (paddedRow.current.hidden || !root.contains(paddedRow.current))) {
+      (root.firstElementChild as HTMLElement).style.minHeight = "";
+      paddedRow.current = undefined;
+    }
+  });
+  useLayoutEffect(() => {
+    if (list.current) {
+      (list.current.firstElementChild as HTMLElement).style.minHeight = "";
+      list.current.scrollTop = 0;
+    }
+  }, [filter, source, only, id]);
   function toggleAll(value: boolean) {
     restore.current = reviewAnchor(list.current!);
     expand(value);
@@ -347,51 +361,54 @@ export function ChangesPanel({
           }}
         >
           <div>
-          {(problem || (!source && error)) && <p className="break-all p-3 text-destructive">{problem || error}</p>}
-          {remote?.warning && <p className="p-2 text-warning">{remote.warning}</p>}
-          {!source && changes && (
-            <p className="px-3 pt-2 text-muted-foreground">
-              {changeScope(changes.base, thread.workspace === "local")}
-            </p>
-          )}
-          {!counts.some(Boolean) && !problem && (source || !error) && <PanelNotice className={NOTICE} icon={<FileDiff />} title={emptyTitle} />}
-          {rows.map(
-            (section, index) =>
-              section.files.length > 0 && (
-                <section key={section.source}>
-                  {counts[index] > 0 && (
-                    <h3 className="flex items-center gap-2 p-3 font-medium text-muted-foreground">
-                      {section.title} · {counts[index]}
-                    </h3>
-                  )}
-                  {section.files.map((file) => {
-                    const request = {
-                      source: section.source,
-                      path: file.path,
-                      separateDeletion: file.separateDeletion,
-                      untracked: file.untracked,
-                      revision: remote?.revision,
-                    };
-                    const key = reviewKey(request);
-                    return (
-                      <FileRow
-                        key={JSON.stringify([key, request.revision, !!file.untracked, file.status, file.oldPath])}
-                        {...{ file, request, id, ignore, since, only, display, select }}
-                        comparison={comparison}
-                        marked={viewed.has(key)}
-                        version={fileVersion(section.source, changes, listing, remote?.retry ?? retry, baselines.get(key))}
-                        open={overrides[key] ?? all ?? !generated(file.path)}
-                        toggle={(value, article) => {
-                          if (article) restore.current = reviewAnchor(list.current!, article);
-                          override((prev) => ({ ...prev, [key]: value }));
-                        }}
-                      />
-                    );
-                  })}
-                </section>
-              ),
-          )}
-          {!source && !!changes?.untrackedOmitted && <p className="p-2">{changes.untrackedOmitted} more untracked files omitted.</p>}
+            {(problem || (!source && error)) && <p className="break-all p-3 text-destructive">{problem || error}</p>}
+            {remote?.warning && <p className="p-2 text-warning">{remote.warning}</p>}
+            {!source && changes && (
+              <p className="px-3 pt-2 text-muted-foreground">
+                {changeScope(changes.base, thread.workspace === "local")}
+              </p>
+            )}
+            {!counts.some(Boolean) && !problem && (source || !error) && <PanelNotice className={NOTICE} icon={<FileDiff />} title={emptyTitle} />}
+            {rows.map(
+              (section, index) =>
+                section.files.length > 0 && (
+                  <section key={section.source}>
+                    {counts[index] > 0 && (
+                      <h3 className="flex items-center gap-2 p-3 font-medium text-muted-foreground">
+                        {section.title} · {counts[index]}
+                      </h3>
+                    )}
+                    {section.files.map((file) => {
+                      const request = {
+                        source: section.source,
+                        path: file.path,
+                        separateDeletion: file.separateDeletion,
+                        untracked: file.untracked,
+                        revision: remote?.revision,
+                      };
+                      const key = reviewKey(request);
+                      return (
+                        <FileRow
+                          key={JSON.stringify([key, request.revision, !!file.untracked, file.status, file.oldPath])}
+                          {...{ file, request, id, ignore, since, only, display, select }}
+                          comparison={comparison}
+                          marked={viewed.has(key)}
+                          version={fileVersion(section.source, changes, listing, remote?.retry ?? retry, baselines.get(key))}
+                          open={overrides[key]?.open ?? all ?? !generated(file.path)}
+                          toggle={(open, article) => {
+                            restore.current = reviewAnchor(list.current!, article);
+                            const next = { open };
+                            override((prev) => ({ ...prev, [key]: next }));
+                            // A later toggle or bulk action supersedes this save.
+                            return () => override((prev) => prev[key] === next ? { ...prev, [key]: overrides[key] } : prev);
+                          }}
+                        />
+                      );
+                    })}
+                  </section>
+                ),
+            )}
+            {!source && !!changes?.untrackedOmitted && <p className="p-2">{changes.untrackedOmitted} more untracked files omitted.</p>}
           </div>
         </div>
       </div>
@@ -420,7 +437,7 @@ function FileRow({
   id: string;
   version: string;
   open: boolean;
-  toggle: (v: boolean, article?: HTMLElement) => void;
+  toggle: (v: boolean, article: HTMLElement) => () => void;
   marked: boolean;
   ignore: boolean;
   since: boolean;
@@ -561,7 +578,7 @@ function FileRow({
     if (value && (!data || data.binary)) return;
     const viewed = value ? data!.after : null;
     save(value);
-    toggle(!value, ref.current!.parentElement!);
+    const undo = toggle(!value, ref.current!.parentElement!);
     if (data) set({ ...data, viewed, viewedMode: value ? data.mode : undefined });
     try {
       // The ordered event stream owns membership. A late acknowledgement can
@@ -569,7 +586,7 @@ function FileRow({
       await window.nimis.setViewed(id, key, viewed, data?.mode);
     } catch (e) {
       set(data);
-      if (ref.current) toggle(open);
+      if (ref.current) undo();
       showError(e);
     } finally {
       save(undefined);

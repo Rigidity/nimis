@@ -14,14 +14,19 @@ it.each([
   const list = {
     scrollTop: 920,
     clientHeight: 580,
+    scrollHeight: 580,
     firstElementChild: content,
     getBoundingClientRect: () => ({ top: 220 }),
     querySelectorAll: () => [{ hidden: true }, row],
     contains: (item: unknown) => item === row,
   };
-  const restore = reviewAnchor(list as unknown as HTMLElement);
+  const root = list as unknown as HTMLElement;
+  const restore = reviewAnchor(root, before === after ? row as unknown as HTMLElement : undefined);
   offset = after;
-  restore!();
+  expect(restore!()).toBe(row);
   expect(list.scrollTop).toBe(expected);
   expect(content.style.minHeight).toBe(expected + 580 + "px");
+  list.scrollHeight = 4000;
+  reviewAnchor(root, row as unknown as HTMLElement)!();
+  expect(content.style.minHeight).toBe("");
 });

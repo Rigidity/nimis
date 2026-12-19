@@ -9,11 +9,15 @@ export function reviewAnchor(list: HTMLElement, article?: HTMLElement) {
   if (!row) return;
   const offset = Math.max(0, row.getBoundingClientRect().top - top);
   return () => {
+    content.style.minHeight = "";
     if (!list.contains(row) || row.hidden) return;
     const target = list.scrollTop + row.getBoundingClientRect().top - top - offset;
     // Near the end, the shorter list may have too little scroll range to
     // keep the header in place. Leave just enough room until content loads.
-    content.style.minHeight = Math.ceil(target + list.clientHeight) + "px";
+    if (target + list.clientHeight > list.scrollHeight) {
+      content.style.minHeight = Math.ceil(target + list.clientHeight) + "px";
+    }
     list.scrollTop = target;
+    return content.style.minHeight ? row : undefined;
   };
 }
