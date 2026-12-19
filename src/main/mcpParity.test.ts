@@ -1250,7 +1250,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("search_thread", { threadId, query: "hello" });
     await invoke("get_queue", target);
     await invoke("list_tasks", target);
-    await invoke("get_changes", target, /Inspection unavailable/);
+    await invoke("get_changes", target);
     await invoke("get_diff", { threadId, section: "staged", path: "a" }, /Inspection unavailable/);
     await invoke("read_message", { threadId, seq: 1, offset: 0, proof: "forged" }, /Inspection unavailable/);
     const workerTree = await backend.createThread({ projectId: project, prompt: "inspect", workspace: "worktree", permissionMode: "auto" });
@@ -1263,6 +1263,7 @@ for (const path of ["server", "direct"] as const) {
     commit(t.thread(workerTree.id)!.worktreePath!, "code.ts", "one line\n");
     const file = { section: "committed", path: "code.ts" };
     expect(JSON.parse(await invoke("get_changes", tree)).items).toContainEqual({ ...file, added: 1, removed: 0 });
+    expect(JSON.parse(await invoke("get_diff", { ...tree, ...file })).patch).toContain("+one line");
     expect(JSON.parse(await invoke("get_diff", { ...tree, ...file })).hunks).toEqual([{ oldStart: 0, newStart: 1, added: 1, removed: 0 }]);
     await invoke("wake_user", { requestId: "disabled", message: "test" }, /alarms are off|desktop app/);
     expect(t.wake).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { execFile } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,20 +10,24 @@ import { changesBase } from "./git";
 const execute = promisify(execFile);
 type Selection = { section: "committed" | "staged"; path: string };
 
+export class InspectionError extends Error {}
+
 function eligible(path: string) {
   return path.length <= 256 && path.split("/").every((part) => /^[\w][\w. -]*$/.test(part)) &&
-    !/secret|credential|password|token|private|keychain|id_(rsa|dsa|ed25519|ecdsa)|\.env|\.(pem|key|p12|pfx|jks|kdbx)$|[\w-]{40}/i.test(path);
+    !/(?:^|[/. _-])(?:secrets?|credentials?|passwords?|tokens?|private|keychain)(?=$|[/. _-])|id_(rsa|dsa|ed25519|ecdsa)|\.env|\.(pem|key|p12|pfx|jks|kdbx)$|[\w-]{40}/i.test(path);
 }
 
 // Only compare Git objects. Working files can trigger clean filters and untracked files can
-// contain unrelated user data. Never run external diff drivers or return patch bodies.
+// contain unrelated user data. Never run external diff drivers.
 export async function inspectChanges(backend: Backend, id: string, selection?: Selection) {
   const thread = backend.getThread(id);
-  const cwd = thread?.worktreePath;
+  const cwd = thread?.cwd;
   const project = backend.listProjects().find((p) => p.id === thread?.projectId);
-  if (!cwd || !project || thread.workspace !== "worktree" || !(await lstat(cwd)).isDirectory()) throw new Error();
-
-  if (!(await lstat(join(cwd, ".git"))).isFile()) throw new Error();
+  if (!cwd || !project || project.assistant || !(await lstat(cwd)).isDirectory())
+    throw new InspectionError("Inspection unavailable. Choose a thread in a registered repository.");
+  if (thread.workspace === "worktree"
+    ? cwd !== thread.worktreePath || !(await lstat(join(cwd, ".git"))).isFile()
+    : cwd !== project.path) throw new InspectionError("Inspection unavailable. Thread checkout changed.");
 
   async function git(dir: string, ...args: string[]) {
     const { stdout } = await execute(command("git"), [
@@ -32,7 +37,7 @@ export async function inspectChanges(backend: Backend, id: string, selection?: S
   }
   const common = async (dir: string) => realpath((await git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")).trimEnd());
   if (await realpath(cwd) !== await realpath((await git(cwd, "rev-parse", "--show-toplevel")).trimEnd()) ||
-      await common(cwd) !== await common(project.path)) throw new Error();
+      await common(cwd) !== await common(project.path)) throw new InspectionError("Inspection unavailable. Repository identity changed.");
 
   const base = (await changesBase(project.path, cwd))?.commit ?? null;
   const files: (Selection & { added: number; removed: number })[] = [];
@@ -50,16 +55,22 @@ export async function inspectChanges(backend: Backend, id: string, selection?: S
       if (!selection) {
         files.push(file);
       } else if (path === selection.path) {
-        const patch = await git(cwd, ...diff, "--unified=0", ...range, "--", path);
+        const patch = await git(cwd, ...diff, "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", ...range, "--", path);
+        // A literal path can still select descendants if a file became a directory.
+        if (!patch.startsWith("diff --git a/" + path + " b/" + path + "\n") || patch.includes("\ndiff --git "))
+          throw new InspectionError("Inspection unavailable. Expected one matching file. Refresh get_changes.");
+        const body = patch.slice(patch.indexOf("\n@@"));
+        if (hasCredentialMarker(body) || hasOpaqueValue(body))
+          throw new InspectionError("Inspection unavailable. Patch may contain credentials.");
         const hunks = [];
         for (const m of patch.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
           hunks.push({ oldStart: +m[1], removed: Number(m[2] ?? 1), newStart: +m[3], added: Number(m[4] ?? 1) });
           if (hunks.length > 100) break;
         }
-        return { files, base, diff: { ...file, hunks: hunks.slice(0, 100), truncated: hunks.length > 100 } };
+        return { files, base, diff: { ...file, patch: patch.slice(0, 32000), hunks: hunks.slice(0, 100), truncated: patch.length > 32000 || hunks.length > 100 } };
       }
     }
   }
-  if (selection) throw new Error();
+  if (selection) throw new InspectionError("Inspection unavailable. No eligible text change at that path and section. Refresh get_changes.");
   return { files, base };
 }
