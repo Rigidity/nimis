@@ -1450,7 +1450,7 @@ it("tells paired watchers about turns unless watch news started them with nothin
   expect(reportsTurn(undefined, 5)).toBe(true);
 });
 
-it("transfers an active assignment and still stops the same remote worker", async () => {
+it.each([true, false])("transfers an active assignment and stops the same remote worker (human %s)", async human => {
   const { a, b, x, y, hold } = await setup();
   hold.b = true;
   const make = () => a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
@@ -1464,7 +1464,8 @@ it("transfers an active assignment and still stops the same remote worker", asyn
   expect(() => x.submit(other.id, { ...start, request: randomUUID() })).toThrow(/another lead/);
   expect(x.submit(other.id, { ...start, request: randomUUID(), userRequested: true })).toBe(id);
   expect(x.inspect(lead.id).jobs).toHaveLength(0);
-  x.submit(other.id, { action: "stop", device: start.device, request: randomUUID(), id });
+  if (human) await x.ui({ op: "cancel", id });
+  else x.submit(other.id, { action: "stop", device: start.device, request: randomUUID(), id });
   await x.poll();
   await waitFor(() => b.statusOf(worker.id) === "idle", "stopped");
   expect(b.backend.listThreads()).toHaveLength(1);

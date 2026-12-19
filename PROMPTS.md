@@ -1527,6 +1527,8 @@ List the selected account’s tools and input schemas. Pass nextCursor as cursor
 
 Remote work may spend usage and run setup. Start with project ID, reason and text. Steer your assignment by ID and text or stop by ID. Use a fresh UUID per operation and reuse it on retry. Start returns an assignment ID. Delivery and updates are asynchronous. Approvals stay local.
 
+- `userRequested` — When the user asked for this. Take over an identical assignment on this checkout without starting a second worker.
+
 ### move_queued
 
 Swap adjacent messages you queued, or any with userRequested.

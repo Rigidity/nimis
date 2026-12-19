@@ -655,14 +655,15 @@ export class Desktops {
       const original = this.data.jobs.find(j => j.id === c.id)?.receiptOwner;
       return wireCommand(original ? { ...c, owner: original } : c);
     };
-    const payload = channel === "work" ? forReceipt(body as Command) : body;
+    const humanStop = channel === "human" && request.op === "stopAssignment";
+    const payload = channel === "work" ? forReceipt(body as Command)
+      : humanStop ? { op: "stopAssignment", command: forReceipt((body as { command: Command }).command) } : body;
     const wire = group ? {
       from: this.data.id, exchange: this.keys().exchange.public,
       box: seal(p.secret, context, { nonce, boot: p.boot, body: payload }),
     } : payload;
     const result = await this.route(p.url, p.device, p.cert, p.manual, channel, token(p.secret, channel, p.device), wire, () => {
       if (channel !== "revoke" && !removal) this.check(p);
-      const humanStop = channel === "human" && (body as { op: string }).op === "stopAssignment";
       if (channel === "work" || humanStop) {
         const c = humanStop ? (body as { command: Command }).command : (body as Command);
         const job = this.data.jobs.find((j) => j.id === c.id);
@@ -1876,7 +1877,7 @@ export class Desktops {
           this.save();
           const result =
             c.action === "stop" && j.humanStop
-              ? await this.send(p, "human", { op: "stopAssignment", command: j.receiptOwner ? { ...c, owner: j.receiptOwner } : c })
+              ? await this.send(p, "human", { op: "stopAssignment", command: c })
               : await this.send(p, "work", c);
           if (j.queue[0] !== c) continue;
           delete j.uncertain;
