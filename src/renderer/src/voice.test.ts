@@ -88,18 +88,18 @@ describe("formatElapsed", () => {
   });
 });
 
-it("blocks capture during composer startup and recording, including late cleanup after cancellation", () => {
+it("blocks overlapping dictation during startup and recording, including late cleanup after cancellation", () => {
   const composer = {};
-  const capture = {};
+  const second = {};
   expect(claimDictation(composer)).toBe(true);
   expect(dictating()).toBe(true);
-  expect(claimDictation(capture)).toBe(false);
+  expect(claimDictation(second)).toBe(false);
   releaseDictation(composer);
   expect(dictating()).toBe(false);
-  expect(claimDictation(capture)).toBe(true);
+  expect(claimDictation(second)).toBe(true);
   releaseDictation(composer);
   expect(claimDictation(composer)).toBe(false);
-  releaseDictation(capture);
+  releaseDictation(second);
   expect(dictating()).toBe(false);
 });
 

@@ -14,7 +14,7 @@ const closeKey = (input: { key: string; code: string }) =>
 /**
  * Local desktop only. Incognito is a page inside the main window, but in its own WebContentsView:
  * a separate sandboxed renderer on a throwaway in-memory session. It never gets the main window's
- * preload, port, capture defaults, performance monitor, voice listeners or draft storage.
+ * preload, port, performance monitor, voice listeners or draft storage.
  * `changed` runs whenever it opens or closes.
  */
 export function installIncognito(reserved = () => false, changed = () => {}) {

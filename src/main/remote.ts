@@ -96,7 +96,6 @@ function sharedResult(name: string, result: unknown, hidden: (id: unknown) => bo
  * stay on the originating Mac.
  */
 export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" | "image" | "reorder" | "proposal" } = {
-  capture: true,
   listProjects: true,
   addProject: true,
   projectBeads: "id",
@@ -732,18 +731,6 @@ export class RemoteAccess {
       if (!sameOrigin(req) || !req.headers["content-type"]?.startsWith("application/json")) return sendJson(res, 403, { error: "Refused." });
       const fn = this.calls[call[1]];
       if (!fn || !remoteCallAllowed(call[1])) return sendJson(res, 403, { error: "That can only be done on the Mac running Nimis." });
-      // Bind capture to the authenticated pairing, including after a slow upload.
-      // Never forward a second argument supplied by the client.
-      if (call[1] === "capture") {
-        const server = this.server;
-        const paired = () => !res.destroyed && this.server === server && this.config().enabled && this.authenticate(req)?.id === device.id;
-        return serveCall(req, res, async (action) => {
-          if (!paired()) return { ok: false };
-          const result = await fn(action, device.id);
-          // Revocation ends event streams, but a transcription POST can still be in flight.
-          return paired() ? result : { ok: false };
-        }, MAX_CALL_BODY);
-      }
       // Remote access's state says which device is asking, so its page can warn before cutting itself off.
       if (REMOTE_ACCESS_CALLS.has(call[1])) {
         // Applying a change closes every connection, this request's included, so a device's own change is
