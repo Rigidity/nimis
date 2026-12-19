@@ -169,6 +169,8 @@ export interface WorkerRequest {
   /** Explicit overrides, honoured within the rules. */
   model?: string;
   effort?: EffortLevel;
+  /** Where the overrides came from, for the decision ("as asked" by default). */
+  from?: string;
 }
 
 /** What the backend knows when it decides. */
@@ -259,7 +261,7 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
   const model = request.model || base.model;
   const effort = request.effort ?? base.effort;
   const provider = providerOfModel(model);
-  const picked = request.model || request.effort ? "as asked" : `for a ${request.complexity} task`;
+  const picked = request.model || request.effort ? (request.from ?? "as asked") : `for a ${request.complexity} task`;
   const budget = budgetState(rules, model, c);
   const status = budget.kind === "known" ? ` (${budget.text}, ${budget.over ? "at or past" : "under"} the ${rules.budgetPercent}% worker budget)` : "";
   const isSimple = model === rules.simple.model && effort === rules.simple.effort;

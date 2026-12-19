@@ -1068,6 +1068,7 @@ for (const path of ["server", "direct"] as const) {
     // The server path parses like a provider that strips unknown keys; both providers reject them first (runner tests).
     if (path === "direct") {
       await invoke("change_settings", { usageStopPercent: 50, userRequested: true }, /usageStopPercent/);
+      await invoke("change_settings", { workerModels: { ...DEFAULT_WORKER_MODELS, enabled: true }, userRequested: true }, /workerModels/);
       await invoke("change_settings", { relaunchPolicy: "assistant", userRequested: true }, /relaunchPolicy/);
     }
     expect(JSON.parse(await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms, attentionMode: "focus", userRequested: true })))

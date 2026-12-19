@@ -191,7 +191,7 @@ describe("worker model rules in create_thread", () => {
     const role = (model: string | null, effort: "low" | "max" | null) =>
       t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: `R ${model} ${effort}`, text: "Fix it.", workspace: "local", permissionMode: null, model, effort }).id;
     const sonnet = await t.start({ roleId: role("claude-sonnet-5-5", null), complexity: "complex", reason: "The role picks Sonnet." });
-    expect(sonnet).toMatchObject({ model: "claude-sonnet-5-5", effort: "high", modelChoice: { decision: expect.stringMatching(/as asked/) } });
+    expect(sonnet).toMatchObject({ model: "claude-sonnet-5-5", effort: "high", modelChoice: { decision: expect.stringMatching(/as the R claude-sonnet-5-5 null role sets/) } });
     expect(t.runnerThreads.find((r) => r.id === sonnet.id)).toMatchObject({ model: "claude-sonnet-5-5", effort: "high" });
     // A role without presets gets the rules' choice.
     expect(await t.start({ roleId: role(null, null), complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-5", effort: "high" });

@@ -330,7 +330,12 @@ const TOOLS = {
       const defaults = backend.newThreadDefaults(project.id);
       const permissionMode = childPermissionMode(args.permissionMode, parent.permissionMode, workerRole?.permissionMode ?? defaults.defaultPermissionMode);
       if (workerRole?.permissionMode && !permissionWithin(permissionMode, workerRole.permissionMode)) throw new Error("Permission mode exceeds the role limit.");
-      const worker = await workerModel(backend, args, { provider: args.provider, model: workerRole?.model ?? args.model, effort: workerRole?.effort ?? args.effort });
+      const worker = await workerModel(backend, args, {
+        provider: args.provider,
+        model: workerRole?.model ?? args.model,
+        effort: workerRole?.effort ?? args.effort,
+        from: workerRole?.model || workerRole?.effort ? `as the ${workerRole.name} role sets` : undefined,
+      });
       const thread = await backend.createThread(
         {
           projectId: project.id,
@@ -993,12 +998,12 @@ function workerModelRules(backend: Backend) {
 async function workerModel(
   backend: Backend,
   args: { complexity?: TaskComplexity; reason?: string },
-  requested: { provider?: ProviderId; model?: string; effort?: EffortLevel },
+  requested: { provider?: ProviderId; model?: string; effort?: EffortLevel; from?: string },
 ): Promise<{ provider?: ProviderId; model?: string; effort?: EffortLevel; modelChoice?: { complexity: TaskComplexity; reason: string; decision: string } }> {
-  if (!backend.getSettings().workerModels.enabled) return requested;
+  if (!backend.getSettings().workerModels.enabled) return { provider: requested.provider, model: requested.model, effort: requested.effort };
   if (!args.complexity || !args.reason?.trim()) throw new Error("The user's worker model rules are on: pass complexity (simple or complex) and a one-sentence reason.");
   await backend.freshUsage();
-  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort });
+  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, from: requested.from });
   if (!choice.ok) throw new Error(`${choice.why} Don't work around the rules: end your turn and tell the user.`);
   if (requested.provider !== undefined && requested.provider !== choice.provider && !choice.fellBack) {
     throw new Error(`The worker model rules chose ${providerLabel(choice.provider)}; to run on ${providerLabel(requested.provider)}, pass one of its models.`);
