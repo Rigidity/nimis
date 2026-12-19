@@ -53,11 +53,12 @@ export const RELAUNCH_POLICIES: { value: RelaunchPolicy; label: string }[] = [
 ];
 
 /** Claude Code safety checks and sandbox exceptions from either provider in bypass. */
-export type BypassAsks = "ask" | "approve";
+export type BypassAsks = "ask" | "approve" | "reject";
 
 export const BYPASS_ASKS: { value: BypassAsks; label: string }[] = [
   { value: "ask", label: "Ask" },
   { value: "approve", label: "Approve" },
+  { value: "reject", label: "Reject" },
 ];
 
 /**

@@ -213,6 +213,7 @@ describe("nimis MCP server", () => {
     expect(client.getInstructions()).toMatch(/Nimis is the app running this session/);
     expect(client.getInstructions()).toContain("Do not seek extra permission for work the user requested");
     expect(client.getInstructions()).toContain("Existing decisions need no reconfirmation");
+    expect(client.getInstructions()).toContain("safety and sandbox checks follow Ask (default), Approve or Reject");
     expect(tools.find((tool) => tool.name === "create_thread")?.description).toContain("Use native subagents for independent reviews");
 
     const result = (await client.callTool({ name: "current_thread", arguments: {} })) as { content: { text: string }[] };

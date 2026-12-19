@@ -32,6 +32,10 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **A10** Delegation carries the assigned scope, never new consent.
 
+**A11** In bypass mode, safety and sandbox checks follow Ask (default), Approve or Reject.
+
+**A12** After Reject, use a permitted alternative or stop.
+
 ### Ordinary session
 
 [`src/main/runner.ts`](src/main/runner.ts)
@@ -901,6 +905,16 @@ const origin = recovered?.length
 if (origin) input.origin = NIMIS_NOTE + " " + origin;
 ~~~~
 
+### Automatic denial
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+const message = safetyCheck === "sandbox"
+  ? "Denied by Nimis: its settings reject sandbox requests in bypass permissions mode. Don't retry it; tell the user what you needed it for."
+  : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.";
+~~~~
+
 ### Answers and denials from a watcher
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -1002,12 +1016,13 @@ return `[${snap.ref} at ${snap.commit.slice(0, 10)}, ${age}${stale}. Repository 
 export const inputInstructions = "For required input call nimis_input.ask and wait for answers. If unavailable, use blocking request_user_input. Async questions are optional only. Acceptance, dismissal and silence are not answers. If neither blocking tool works, ask in your final reply and stop dependent work until the user answers.";
 ~~~~
 
-### Codex denial with a user reason
+### Codex denial with a reason
 
 [`src/main/codex/runner.ts`](src/main/codex/runner.ts)
 
 ~~~~ts
-const input = codexInput({ text: `Denied ${name}: ${decision.userReason}`, images: [] });
+const text = decision.userReason ? `Denied ${name}: ${decision.userReason}` : decision.message;
+const input = codexInput({ text, images: [] });
 ~~~~
 
 ### Codex stale tool request
@@ -1246,7 +1261,7 @@ Register or return a local git repository when requested.
 
 ### answer_approval
 
-Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Bypass watchers may allow safety, sandbox and linked classifier asks from bypass threads. Schedule changes, relaunches, organization limits and in-person requests can only be denied. Deny to dismiss questions.
+Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Bypass watchers may allow linked classifier asks from bypass threads. For safety and sandbox checks in bypass, Ask lets bypass watchers approve. Approve and Reject answer immediately. Schedule changes, relaunches, organization limits and in-person requests can only be denied. Deny to dismiss questions.
 
 - `threadId` — The id of the thread whose approval it is.
 - `approvalId` — The approval's id, from the news about it or get_thread's waitingFor.
@@ -1359,7 +1374,7 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `effort` — Reasoning effort. Defaults to the project's or user's default, or the worker model rules' choice while they're on.
 - `complexity` — How hard the task is. Required while the user's worker model rules are on (get_usage shows them): they pick the model and effort for it, and fall back to the simple choice when the budget runs low. Pass model or effort only to override them, as the user asked; overrides outside the rules are refused.
 - `reason` — Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override.
-- `permissionMode` — From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
+- `permissionMode` — From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions: Ask by default, Approve or Reject). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 
 ### current_thread
 

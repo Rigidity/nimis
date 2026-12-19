@@ -7797,10 +7797,19 @@ export class Backend {
     // A late approval can open and close while Git is running. Even an
     // allowed call means the worker still has work after its answer.
     if (this.assignments.get(threadId)?.end) this.assignments.delete(threadId);
-    if (safetyCheck && !userOnly && this.mustThread(threadId).permissionMode === "bypassPermissions"
-      && this.getSettings().bypassAsks === "approve") {
-      this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: true });
-      return Promise.resolve({ allow: true, input });
+    if (safetyCheck && !userOnly && this.mustThread(threadId).permissionMode === "bypassPermissions") {
+      const policy = this.getSettings().bypassAsks;
+      if (policy === "approve" || policy === "reject") {
+        const allowed = policy === "approve";
+        this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed });
+        if (allowed) return Promise.resolve({ allow: true, input });
+        // @prompt Automatic denial
+        const message = safetyCheck === "sandbox"
+          ? "Denied by Nimis: its settings reject sandbox requests in bypass permissions mode. Don't retry it; tell the user what you needed it for."
+          : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.";
+        // @endprompt
+        return Promise.resolve({ allow: false, bypassDenied: true, message });
+      }
     }
     const request: ApprovalRequest = { ...(assistantProposal && { assistantProposal: true }), ...(roleProposal && { roleProposal }), id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
     return new Promise((resolve) => {

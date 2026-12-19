@@ -3407,8 +3407,10 @@ function SettingsView({
                 title="Safety and sandbox checks in bypass mode"
                 description={draft.bypassAsks === "approve"
                   ? <SettingWarning>Threads can leave the sandbox, change protected files or delete your home folder or filesystem root without asking.</SettingWarning>
-                  : "You or a watcher with bypass permissions can approve these requests."}
-                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Your ask rules, hooks, organization limits and in-person requests still apply. Linked account classifier requests still ask."
+                  : draft.bypassAsks === "reject"
+                    ? <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>
+                    : "You or a watcher with bypass permissions can approve these requests."}
+                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Reject immediately denies safety and sandbox requests. Your ask rules, hooks, organization limits and in-person requests still apply. Linked account classifier requests still ask."
               >
                 <OptionSelect label="Safety and sandbox checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
               </SettingRow>

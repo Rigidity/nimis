@@ -742,10 +742,11 @@ export class CodexRunner implements AgentRunner {
         }
         // Native approval replies have no reason field. Send it while the tool is still
         // waiting, without delaying the decline or retrying in a later turn via send().
-        if (!decision.allow && decision.userReason && name !== QUESTION_TOOL && !controller.signal.aborted &&
+        if (!decision.allow && (decision.userReason || decision.bypassDenied) && name !== QUESTION_TOOL && !controller.signal.aborted &&
             this.turnId && p.turnId === this.turnId && p.threadId === this.threadId && !this.held) {
-          // @prompt Codex denial with a user reason
-          const input = codexInput({ text: `Denied ${name}: ${decision.userReason}`, images: [] });
+          // @prompt Codex denial with a reason
+          const text = decision.userReason ? `Denied ${name}: ${decision.userReason}` : decision.message;
+          const input = codexInput({ text, images: [] });
           // @endprompt
           void this.conn?.request("turn/steer", { threadId: this.threadId, expectedTurnId: this.turnId, input }).catch(() => {});
         }

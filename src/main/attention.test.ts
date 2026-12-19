@@ -296,7 +296,17 @@ describe("attention", () => {
     expect(pending()).toEqual(["toolu_4"]);
     denyAll();
 
-    await expect(t.backend.updateSettings({ bypassAsks: "reject" as never })).rejects.toThrow();
+    await t.backend.updateSettings({ bypassAsks: "reject" });
+    for (const kind of ["check", "wide-removal", "sandbox"] as const) {
+      expect(await ask("deny-" + kind, kind)).toMatchObject({
+        allow: false, message: expect.stringMatching(/^Denied by Nimis: .*Don't retry it/),
+      });
+    }
+    expect(pending()).toEqual([]);
+    void ask("ordinary", null);
+    expect(pending()).toEqual(["ordinary"]);
+    denyAll();
+
     await t.backend.updateSettings({ bypassAsks: "ask" });
     void ask("toolu_7");
     void ask("toolu_8", "wide-removal");
@@ -309,6 +319,9 @@ describe("attention", () => {
       ["toolu_2", true],
       ["toolu_3", true],
       ["sandbox", true],
+      ["deny-check", false],
+      ["deny-wide-removal", false],
+      ["deny-sandbox", false],
     ]);
 
     await expect(t.backend.updateSettings({ bypassAsks: "always" as never })).rejects.toThrow();

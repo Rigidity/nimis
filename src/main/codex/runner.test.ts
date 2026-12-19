@@ -1601,6 +1601,28 @@ describe("readCodexTranscript", () => {
 });
 
 describe("a Codex thread in the backend", () => {
+  it("declines a bypass sandbox request immediately and explains Reject to the requesting turn", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+    await t.backend.updateSettings({ providers: ["claude", "codex"], bypassAsks: "reject" });
+    await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex", permissionMode: "bypassPermissions" });
+    await waitFor(() => server.count("turn/start") === 1, "the first turn");
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "turn-a" } });
+    const deny = (turnId: string) => server.request("item/permissions/requestApproval", {
+      threadId, turnId, itemId: turnId, permissions: { network: { enabled: true } },
+    }).answer;
+    expect((await deny("turn-a")).result).toEqual({ permissions: {}, scope: "turn" });
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    expect(server.last("turn/steer")).toMatchObject({ expectedTurnId: "turn-a", input: [expect.objectContaining({
+      text: expect.stringMatching(/^Denied by Nimis: .*sandbox/),
+    })] });
+    expect((await deny("older")).result).toEqual({ permissions: {}, scope: "turn" });
+    expect(server.count("turn/steer")).toBe(1);
+    await t.backend.shutdown();
+  });
+
   it("steers only explicit user denial reasons into the requesting turn without holding up declines", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
