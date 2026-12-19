@@ -72,14 +72,20 @@ jobs:
       - name: Create disposable home
         run: echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      # The smoke below still runs when a test fails.
       - run: npm test
       - name: Download Electron
+        if: ${{ !cancelled() }}
         run: node node_modules/electron/install.js
-      # The runner restricts unprivileged user namespaces like Mint 22; set up as docs/linux.md says.
+      # Ubuntu 24.04 restricts unprivileged user namespaces; set up as docs/linux.md says.
       - name: Allow Electron's sandbox
+        if: ${{ !cancelled() }}
         run: |
           sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
           sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
-      - run: npm run build
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: npm run build
       - name: Launch, relaunch through the slot launcher, and quit
+        if: ${{ !cancelled() }}
         run: xvfb-run -a node_modules/.bin/tsx test/linux-smoke.ts

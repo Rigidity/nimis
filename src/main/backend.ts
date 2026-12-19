@@ -751,7 +751,9 @@ function insideFolder(path: string, root: string): boolean {
 function folderKey(path: string): string {
   let inode = "";
   try {
-    inode = `:${statSync(path).ino}`;
+    // Linux filesystems hand a removed folder's inode number straight to the next one; its birth time differs.
+    const stat = statSync(path);
+    inode = `:${stat.ino}:${stat.birthtimeMs}`;
   } catch {
     // Gone: it won't be measured.
   }

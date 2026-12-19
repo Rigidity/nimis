@@ -156,7 +156,9 @@ describe("previewing linked local text files", () => {
     await writeFile(join(home, "Documents", "Café.md"), "café");
     const caseInsensitive = (await realpath(join(home, "Documents", "readme.md")).catch(() => null)) !== null;
     if (caseInsensitive) await expect(preview(join(home, "Documents", "readme.md"))).resolves.toMatchObject({ text: "readme" });
-    await expect(preview(join(home, "Documents", "Cafe\u0301.md"))).resolves.toMatchObject({ text: "café" });
+    // macOS also takes the decomposed spelling for the composed name; Linux filesystems don't.
+    const normalizing = (await realpath(join(home, "Documents", "Cafe\u0301.md")).catch(() => null)) !== null;
+    if (normalizing) await expect(preview(join(home, "Documents", "Cafe\u0301.md"))).resolves.toMatchObject({ text: "café" });
     // Spelled with the Kelvin sign, a secret name slips past the name check; its real name doesn't.
     await writeFile(join(home, "Documents", "kubeconfig.yaml"), "token: x");
     if (caseInsensitive) await expect(preview(join(home, "Documents", "\u212Aubeconfig.yaml"))).rejects.toThrow("can't be previewed");

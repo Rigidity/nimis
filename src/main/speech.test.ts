@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -253,8 +253,10 @@ describe("WhisperCppSpeech", () => {
     // A process whose name is whisper-server, as a crashed nimis would leave.
     const dir = tempDir();
     const leftover = join(dir, "whisper-server");
-    symlinkSync(process.execPath, leftover);
-    const crashed = spawn(leftover, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    // On Linux the symlinked Node doesn't show up as whisper-server, so run a copy of sleep by that name.
+    if (process.platform === "linux") copyFileSync("/bin/sleep", leftover);
+    else symlinkSync(process.execPath, leftover);
+    const crashed = spawn(leftover, process.platform === "linux" ? ["30"] : ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     const other = spawn("sleep", ["30"], { stdio: "ignore" });
     try {
       await waitFor(() => isAlive(crashed.pid!), "the leftover to start");
