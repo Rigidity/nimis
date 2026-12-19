@@ -314,10 +314,10 @@ it("explains offline retry without offering an ineffective refresh action", () =
   expect(html).not.toContain("<button");
 });
 
-function renderPairedTimeline(event: ThreadEvent, collapseToolCalls: boolean | undefined, control = false) {
+function renderPairedTimeline(event: ThreadEvent, collapseToolCalls: boolean | undefined, { control = false, running = false } = {}) {
   const noop = () => {};
   return renderToStaticMarkup(createElement(Timeline, {
-    threadId: "paired/trust/t", title: "Demo", agent: "Codex", loaded: true, running: false, settingUp: false, compacting: false,
+    threadId: "paired/trust/t", title: "Demo", agent: "Codex", loaded: true, running, settingUp: false, compacting: false,
     readAloud: false, collapseToolCalls, paired: { partial: null, tasks: new Set<string>() },
     events: [{ threadId: "t", seq: 1, at: 1, event }],
     approvals: [], forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
@@ -328,15 +328,37 @@ function renderPairedTimeline(event: ThreadEvent, collapseToolCalls: boolean | u
 it.each([true, false, undefined])("renders paired tool calls with collapse set to %s", (collapse) => {
   const html = renderPairedTimeline({
     kind: "reply", blocks: [{ type: "tool", id: "call", name: "Bash", input: { command: "pwd" } }],
-  }, collapse);
+  }, collapse, { running: true });
   expect(html).toContain(`aria-expanded="${collapse === false}"`);
+  if (collapse === false) {
+    expect(html).toContain("pwd");
+    expect(html).not.toContain("1 tool call");
+  } else {
+    expect(html).toMatch(/1 tool call<.*1 running/);
+    expect(html).not.toContain("Bash");
+  }
+});
+
+it("shows the total and running count for a paired burst", () => {
+  const html = renderPairedTimeline({
+    kind: "reply", blocks: ["a", "b"].map((id) => ({ type: "tool", id, name: "Read", input: {} })),
+  }, true, { running: true });
+  expect(html).toMatch(/2 tool calls<.*2 running/);
+});
+
+it("keeps an interrupted paired call visible on its own", () => {
+  const html = renderPairedTimeline({
+    kind: "reply", blocks: [{ type: "tool", id: "call", name: "Bash", input: { command: "pwd" } }],
+  }, true);
+  expect(html).toContain("Bash");
+  expect(html).not.toContain("1 tool call");
 });
 
 it("shows structured optional Codex choices even without prose or interaction access", () => {
   const optionalQuestions = [{ title: "Which color?", options: ["Blue", "Green"] }];
   const render = (control: boolean) => renderPairedTimeline({
     kind: "reply", blocks: [{ type: "text", text: "", optionalQuestions }],
-  }, false, control);
+  }, false, { control });
   expect(render(false)).toMatch(/Which color.*<li>Blue<\/li><li>Green<\/li>/);
   expect(render(false)).not.toContain("Write a reply");
   expect(render(true)).toMatch(/Which color.*Blue.*Green.*Write a reply.*Adds to your draft/);

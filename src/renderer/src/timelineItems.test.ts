@@ -48,7 +48,7 @@ describe("toolRuns", () => {
   function groups(events: ThreadEvent[], live = true, pending = "") {
     const approvals = new Map([[pending, { id: "approval", threadId: "t", toolUseId: pending, toolName: "Bash", input: {} }]]);
     return buildItems(stored(...events)).flatMap((row) =>
-      row.kind === "tools" ? toolRuns(row.tools, approvals, live).map((run) => run.map((tool) => tool.id)) : [],
+      row.kind === "tools" ? toolRuns(row.tools, approvals, live).map((run) => run.tools.map((tool) => tool.id)) : [],
     );
   }
 
@@ -62,6 +62,13 @@ describe("toolRuns", () => {
     ])).toEqual([["a", "b"], ["c", "d"], ["e"], ["f"]]);
   });
 
+  it("collapses single calls on either side of a standalone failure", () => {
+    const rows = buildItems(stored(toolUse("a"), toolResult("a", "ok"), toolUse("b"), toolResult("b", "failed", true), toolUse("c")));
+    const runs = rows.flatMap((row) => row.kind === "tools" ? toolRuns(row.tools, new Map(), true) : []);
+    expect(runs.map((run) => run.collapsible)).toEqual([true, false, true]);
+    expect(newlyRevealedTools(runs, new Set(["a"]))).toEqual([]);
+  });
+
   it("keeps both halves of an expanded run visible when a late failure splits off newly streamed calls", () => {
     const calls = ["a", "b", "c", "d", "e"].map((id) => toolUse(id));
     const runs = (...events: ThreadEvent[]) => buildItems(stored(...calls, ...events)).flatMap((row) =>
@@ -73,7 +80,7 @@ describe("toolRuns", () => {
     const split = runs(toolResult("c", "failed", true));
     expect(newlyRevealedTools(split, expanded)).toEqual([]);
     const visible = new Set([...expanded, ...added]);
-    expect(split.map((run) => run.some((tool) => visible.has(tool.id)))).toEqual([true, true, true]);
+    expect(split.map((run) => run.tools.some((tool) => visible.has(tool.id)))).toEqual([true, true, true]);
     expect(newlyRevealedTools(split, visible)).toEqual([]);
     expect(newlyRevealedTools(runs(), new Set())).toEqual([]);
   });

@@ -670,19 +670,21 @@ export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: b
   return tool.result.isError ? "output-error" : "output-available";
 }
 
+type ToolRun = { tools: ToolItem[]; collapsible: boolean };
+
 /** Split one timeline row into consecutive runs without reordering calls. Keep decisions, failures and agent cards directly accessible. */
-export function toolRuns(tools: ToolItem[], approvals: ReadonlyMap<string, ApprovalRequest>, live: boolean): ToolItem[][] {
-  const runs: ToolItem[][] = [];
+export function toolRuns(tools: ToolItem[], approvals: ReadonlyMap<string, ApprovalRequest>, live: boolean): ToolRun[] {
+  const runs: ToolRun[] = [];
   let run: ToolItem[] | undefined;
   for (const tool of tools) {
     const state = toolCallState(tool, approvals.has(tool.id), live);
     if (isAgentTool(tool.name) || tool.auto || tool.answeredBy || (state !== "output-available" && state !== "input-available")) {
-      runs.push([tool]);
+      runs.push({ tools: [tool], collapsible: false });
       run = undefined;
     } else {
       if (!run) {
         run = [];
-        runs.push(run);
+        runs.push({ tools: run, collapsible: true });
       }
       run.push(tool);
     }
@@ -691,9 +693,9 @@ export function toolRuns(tools: ToolItem[], approvals: ReadonlyMap<string, Appro
 }
 
 /** Remember new members of an expanded run before a late approval or error can split it. */
-export function newlyRevealedTools(runs: ToolItem[][], revealed: ReadonlySet<string>): string[] {
+export function newlyRevealedTools(runs: ToolRun[], revealed: ReadonlySet<string>): string[] {
   const added: string[] = [];
-  for (const run of runs) {
+  for (const { tools: run } of runs) {
     if (run.length < 2 || !run.some((tool) => revealed.has(tool.id))) continue;
     for (const tool of run) {
       if (!revealed.has(tool.id)) added.push(tool.id);

@@ -719,14 +719,14 @@ function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: 
     if (agent) return <SubagentCard key={tool.key} agent={agent} ctx={ctx} />;
     return <ToolCall key={tool.key} item={tool} approval={ctx.approvalFor.get(tool.id)} live={live} ctx={ctx} />;
   };
-  const runs = ctx.collapseToolCalls && tools.length > 1 ? toolRuns(tools, ctx.approvalFor, live) : null;
+  const runs = ctx.collapseToolCalls ? toolRuns(tools, ctx.approvalFor, live) : null;
   useEffect(() => {
     if (!runs || !ctx.revealed.size) return;
     const added = newlyRevealedTools(runs, ctx.revealed);
     if (added.length) ctx.reveal(added, true);
   }, [runs, ctx]);
-  const rows = runs ? runs.flatMap((run) => {
-    if (run.length === 1) return [renderCall(run[0])];
+  const rows = runs ? runs.flatMap(({ tools: run, collapsible }) => {
+    if (!collapsible) return [renderCall(run[0])];
     const open = run.some((tool) => ctx.revealed.has(tool.id));
     const running = run.filter((tool) => toolCallState(tool, false, live) === "input-available").length;
     const toggle = (
@@ -738,7 +738,7 @@ function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: 
         onClick={() => ctx.reveal(run.map((tool) => tool.id), !open)}
       >
         <ChevronRight aria-hidden className={cn("size-3.5", open && "rotate-90")} />
-        {run.length} tool calls
+        {run.length} {run.length === 1 ? "tool call" : "tool calls"}
         {running > 0 && <span className="text-info">{running} running</span>}
         <span className="h-px flex-1 bg-border" />
         <Timestamp at={run[0].at} />
@@ -748,7 +748,7 @@ function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: 
   }) : tools.map(renderCall);
 
   // A lone disclosure is a divider. Keep the card around individual calls.
-  const divider = runs?.length === 1 && rows.length === 1;
+  const divider = runs?.length === 1 && runs[0].collapsible && rows.length === 1;
   return <div className={cn("overflow-hidden rounded-lg", !divider && "border bg-card")}>{rows}</div>;
 }
 
