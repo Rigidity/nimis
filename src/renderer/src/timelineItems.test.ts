@@ -2,7 +2,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
+import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -172,14 +172,15 @@ describe("buildItems", () => {
     expect(session.at(-1)).toEqual({ at: 0, kind: "new-session", key: "2", provider: "codex", model: "gpt-6.3-astra" });
   });
 
-  it("gives a turn's summary the usage recorded for it, and no later turn's", () => {
+  it("keeps steps, plan usage and API costs out of result rows", () => {
     const usage = { windows: [{ id: "five_hour", utilization: 0.42, resetsAt: null, status: "allowed" }], at: 1 };
-    const items = buildItems(stored({ kind: "usage", usage, shares: { five_hour: 0.01 } }, result({ subtype: "success" }), result({ subtype: "success" })));
-    const results = items.flatMap((i) => (i.kind === "result" ? [i] : []));
-    expect(results.map((i) => [i.usage, i.shares])).toEqual([
-      [usage, { five_hour: 0.01 }],
-      [null, {}],
-    ]);
+    const items = buildItems(stored(
+      { kind: "usage", usage, shares: { five_hour: 0.01 } },
+      result({ subtype: "success", num_turns: 3 }),
+      result({ subtype: "success", total_cost_usd: 1.23 }),
+    ));
+    const done = { kind: "result", ok: true, stopped: false, label: "Done", durationMs: 1000, at: 0 };
+    expect(items).toEqual([{ ...done, key: "2" }, { ...done, key: "3" }]);
   });
 
   it("marks setup as failed when a setup error follows it, with or without stderr", () => {
@@ -305,38 +306,6 @@ describe("buildItems", () => {
       ["Failed (error during execution)", false, false],
       ["Failed (API error: 529 Overloaded)", false, false],
     ]);
-  });
-});
-
-describe("usage events stored without shares", () => {
-  it("still render a summary", () => {
-    // The first version of plan usage left `shares` out when there was no estimate.
-    const usage = { windows: [{ id: "five_hour", utilization: 0.42, resetsAt: null, status: "allowed" }], at: 1 };
-    const items = buildItems(stored({ kind: "usage", usage }, result({ subtype: "success" })));
-    const item = items.find((i) => i.kind === "result");
-    // With no estimate there's nothing to say about the turn's own usage.
-    expect(item?.kind === "result" && turnSpend(item)).toBeNull();
-  });
-});
-
-describe("turnSpend", () => {
-  const base = { kind: "result" as const, key: "1", ok: true, stopped: false, label: "Done", durationMs: 1000, costUsd: 1.234, turns: 1 };
-  const window = (id: string, utilization: number) => ({ id, utilization, resetsAt: null, status: "allowed" });
-  const usage = { windows: [window("seven_day", 0.15), window("five_hour", 0.74)], at: 0 };
-
-  it("shows the session's cost without plan usage", () => {
-    expect(turnSpend({ ...base, usage: null, shares: {} })).toEqual({ text: "$1.23 total", estimated: false });
-  });
-
-  it("shows nothing on a plan until there's an estimate for the limit closest to running out", () => {
-    // An estimate for another limit doesn't count.
-    expect(turnSpend({ ...base, usage, shares: { seven_day: 0.001 } })).toBeNull();
-  });
-
-  it("shows the turn's estimated share of that limit, without how full it is", () => {
-    expect(turnSpend({ ...base, usage, shares: { five_hour: 0.006 } })).toEqual({ text: "~0.6% of 5-hour limit", estimated: true });
-    expect(turnSpend({ ...base, usage, shares: { five_hour: 0.1234 } })?.text).toBe("~12% of 5-hour limit");
-    expect(turnSpend({ ...base, usage, shares: { five_hour: 0.0004 } })?.text).toBe("<0.1% of 5-hour limit");
   });
 });
 

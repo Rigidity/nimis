@@ -1995,7 +1995,7 @@ describe("setting up again after a restart", () => {
 describe("plan usage", () => {
   beforeEach(resetFakeUsage); // so no window resets partway through a test
 
-  it("records usage at the end of each turn, shows it in the turn summary and keeps it across restarts", async () => {
+  it("records usage at the end of each turn and keeps it across restarts", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
@@ -2005,10 +2005,10 @@ describe("plan usage", () => {
     expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage });
     // The usage event comes just before the result it belongs to.
     expect(t.eventKinds(thread.id).slice(-2)).toEqual(["usage", "turn-end"]);
-    const result = buildItems(t.backend.getEvents(thread.id)).find((i) => i.kind === "result");
+    const snapshot = t.backend.getEvents(thread.id).at(-2)?.event;
     // The turn keeps usage as it stood, without the readings the meter tells the pace from.
     expect(usage?.windows[0].readings).toHaveLength(1);
-    expect(result).toMatchObject({ usage: withoutReadings(usage!) });
+    expect(snapshot).toMatchObject({ usage: withoutReadings(usage!) });
 
     expect(new Backend(t.store, () => {}).getUsage()).toEqual({ claude: usage });
   });
@@ -2027,7 +2027,7 @@ describe("plan usage", () => {
       t.backend.sendMessage(thread.id, `more ${i}`);
       await settled(i + 2);
     }
-    const sharesOf = (backend: Backend) => buildItems(backend.getEvents(thread.id)).flatMap((i) => (i.kind === "result" ? [i.shares] : []));
+    const sharesOf = (backend: Backend) => backend.getEvents(thread.id).flatMap(({ event }) => event.kind === "usage" ? [event.shares ?? {}] : []);
     return { ...t, thread, sharesOf };
   }
 
@@ -2095,7 +2095,7 @@ describe("plan usage", () => {
     const first = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(first.id) === "idle", "the first thread's turn");
     expect(t.backend.getUsage()).not.toBeNull();
-    const usageOf = (threadId: string) => buildItems(t.backend.getEvents(threadId)).flatMap((i) => (i.kind === "result" ? [i.usage] : []));
+    const usageOf = (threadId: string) => t.backend.getEvents(threadId).flatMap(({ event }) => event.kind === "usage" ? [event.usage] : []);
     return { ...t, first, usageOf };
   }
 
@@ -2126,7 +2126,6 @@ describe("plan usage", () => {
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "quiet", workspace: "local" });
     await waitFor(() => t.statusOf(other.id) === "idle", "the other thread's turn");
     expect(t.eventKinds(other.id)).not.toContain("usage");
-    expect(t.usageOf(other.id)).toEqual([null]);
     // Nor does it count toward calibration: what an API key session spends isn't plan usage.
     expect(calibrationOf(t).five_hour.cost).toBe(0);
   });
@@ -2238,7 +2237,7 @@ describe("plan usage", () => {
     await waitFor(() => t.statusOf(t.first.id) === "error", "the crash");
     t.backend.sendMessage(t.first.id, "quiet");
     await waitFor(() => t.results(t.first.id).length === 2 && t.statusOf(t.first.id) === "idle", "the new session's turn");
-    expect(t.usageOf(t.first.id)).toEqual([withoutReadings(t.backend.getUsage().claude!), null]);
+    expect(t.usageOf(t.first.id)).toEqual([withoutReadings(t.backend.getUsage().claude!)]);
   });
 
   it("doesn't let a session that never reported usage hold up a sample", async () => {
