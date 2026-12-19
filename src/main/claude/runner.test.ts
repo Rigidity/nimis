@@ -227,7 +227,7 @@ describe("ClaudeRunner", () => {
     expect(session.options?.mcpServers).toEqual({ nimis: expect.objectContaining({ type: "sdk", name: "nimis" }) });
     expect(nimis.server).toHaveBeenCalledTimes(1);
 
-    expect(await runner.setPermissionMode("auto")).toBe("auto");
+    expect(await runner.setPermissionMode("bypassPermissions")).toBe("auto");
     session.setPermissionMode.mockResolvedValueOnce(undefined);
     expect(await runner.setPermissionMode("bypassPermissions")).toBeNull();
     await runner.setEffort("low");

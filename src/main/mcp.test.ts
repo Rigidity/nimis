@@ -444,8 +444,9 @@ describe("steering threads", () => {
     }
     // Anything above it is refused, and nothing is started.
     const before = t.backend.listThreads().length;
-    for (const mode of ["bypassPermissions"]) {
-      expect(await t.fails("create_thread", { watch: [], prompt: "more", workspace: "local", permissionMode: mode })).toMatch(/"Auto .*" mode.*allows more/);
+    expect(await t.fails("create_thread", { watch: [], prompt: "more", workspace: "local", permissionMode: "bypassPermissions" })).toMatch(/"Auto .*" mode.*allows more/);
+    for (const permissionMode of ["default", "acceptEdits"]) {
+      expect(await t.fails("create_thread", { watch: [], prompt: "legacy", workspace: "local", permissionMode })).toMatch(/permissionMode/);
     }
     expect(t.backend.listThreads()).toHaveLength(before);
     // Without one, the user's default, lowered to the agent's own when the default allows more.

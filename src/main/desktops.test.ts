@@ -944,6 +944,29 @@ it("keeps a paired creation valid across a sidebar reorder on the host", async (
   expect(b.thread(created!)?.projectId).toBe(b.project.id);
 });
 
+it("maps an older host’s defaults, conversation and agent reads without changing the host revision", async () => {
+  const { x, y, a, b, sessions } = await setup();
+  const { call, read } = await share(y, x, "control");
+  const lead = await pairedLead(a, sessions);
+  const send = x["send"].bind(x);
+  vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation(async (...args) => {
+    const result = await send(...args);
+    if (result.directory) result.directory.defaults.mode = "default";
+    const thread = result.conversation?.thread ?? result.thread;
+    if (thread) Object.assign(thread, { permissionMode: "default", activeSettings: { permissionMode: "acceptEdits" },
+      permissionChange: { from: "default", to: "acceptEdits" } });
+    return result;
+  });
+  await x.poll();
+  const { defaults } = x.state().directory!;
+  expect(defaults).toMatchObject({ mode: "auto", legacyPermissions: true });
+  const { created } = await call({ kind: "create", id: b.project.id, workspace: "local", text: "hello", operation: randomUUID(), revision: defaults.revision });
+  await x.poll();
+  const modes = { permissionMode: "auto", activeSettings: { permissionMode: "auto" }, permissionChange: { from: "auto", to: "auto" } };
+  expect(await read(created!)).toMatchObject({ legacyPermissions: true, thread: modes });
+  expect(JSON.parse((await lead.call("get_thread", { threadId: created })).text)).toMatchObject({ ...modes, legacyPermissions: true });
+});
+
 it("shows paired peers a project's own defaults and rejects a start made before they changed", async () => {
   const { x, y, b } = await setup();
   const { call } = await share(y, x, "control");

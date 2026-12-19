@@ -422,6 +422,9 @@ export function PairedConversation({
           </Button>
         )}
       </header>
+      {(create ? start.legacyPermissions : current?.legacyPermissions) && (
+        <p className="px-4 py-2 text-sm">{machine} still uses legacy permissions. Update that Mac to use Auto.</p>
+      )}
       {thread && (thread.permissionChange || thread.activeSettings) && (
         <div className="px-5">
           <TurnSettings thread={thread} paired />

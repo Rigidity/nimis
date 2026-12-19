@@ -189,6 +189,24 @@ function pairingFailure(error: unknown) {
   return "No valid response. Check the LAN address selected on each Mac.";
 }
 
+// A remote host can still enforce an earlier policy. Keep that distinction visible
+// while representing its modes consistently in local views and tool responses.
+function upgradeRemoteThread(thread: Pick<Thread, "permissionMode" | "activeSettings" | "permissionChange">): boolean {
+  let legacy = false;
+  const mode = (value: PermissionMode) => {
+    if (upgradePermissionMode(value) === value) return value;
+    legacy = true;
+    return "auto";
+  };
+  thread.permissionMode = mode(thread.permissionMode);
+  if (thread.activeSettings) thread.activeSettings.permissionMode = mode(thread.activeSettings.permissionMode);
+  if (thread.permissionChange) {
+    thread.permissionChange.from = mode(thread.permissionChange.from);
+    thread.permissionChange.to = mode(thread.permissionChange.to);
+  }
+  return legacy;
+}
+
 export class Desktops {
   private data: Journal;
   private peers = new Map<string, Peer>();
@@ -441,13 +459,12 @@ export class Desktops {
   private setDirectory(p: Peer, next: DesktopDirectory | undefined, collect?: AlertMembers) {
     if (next) {
       for (const defaults of [next.defaults, ...Object.values(next.defaults.projects ?? {})]) {
-        if (upgradePermissionMode(defaults.mode) !== defaults.mode) defaults.mode = "auto";
-      }
-      for (const thread of next.threads) {
-        for (const settings of [thread, thread.activeSettings]) {
-          if (settings && upgradePermissionMode(settings.permissionMode) !== settings.permissionMode) settings.permissionMode = "auto";
+        if (upgradePermissionMode(defaults.mode) !== defaults.mode) {
+          defaults.mode = "auto";
+          defaults.legacyPermissions = true;
         }
       }
+      for (const thread of next.threads) upgradeRemoteThread(thread);
     }
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     p.directory = next;
@@ -706,6 +723,7 @@ export class Desktops {
           "Offline or access changed. Reopen the paired thread.");
         const result = await this.send(p, "human", a);
         requireThat(p.directory?.grant === a.grant, "Access changed. Check the owning Mac.");
+        if (result.conversation?.thread && upgradeRemoteThread(result.conversation.thread)) result.conversation.legacyPermissions = true;
         if (a.request.kind === "create" && result.created) {
           const project = a.request.id;
           this.remember(p.projects.find(t => t.id === project)?.githubRepo, p.device);
@@ -1589,6 +1607,7 @@ export class Desktops {
     };
     try {
       const reply: AgentReply = await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
+      if (reply.thread && upgradeRemoteThread(reply.thread)) reply.thread.legacyPermissions = true;
       if (reply.stopped === false) unmark();
       return reply;
     } catch (error) {

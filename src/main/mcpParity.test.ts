@@ -871,7 +871,7 @@ for (const path of ["server", "direct"] as const) {
     for (const invalidate of [
       () => { change(false); change(true); },
       () => backend.startNewSession(primary),
-      () => backend.setPermissionMode(caller, "plan"),
+      async () => { await backend.setPermissionMode(caller, "plan"); await backend.setPermissionMode(caller, "auto"); },
       () => { store.deleteThread(primary); store.insertThread({ ...target, privacy: "private" }); },
     ]) {
       const pending = request(false);
@@ -2597,7 +2597,7 @@ for (const path of ["server", "direct"] as const) {
       () => backend.setAssistantBrowserProfile(t.home, assistant, 0, "off"),
       () => backend.setEffort(assistant, "high"),
       () => backend.setPermissionMode(target, "plan"),
-      () => backend.setPermissionMode(t[role], "plan"),
+      async () => { await backend.setPermissionMode(t[role], "plan"); await backend.setPermissionMode(t[role], "auto"); },
       () => { const row = store.getThread(target)!; store.deleteThread(target); store.insertThread({ ...row, privacy: "private", title: "Hidden" }); },
     ]) {
       const pending = propose();

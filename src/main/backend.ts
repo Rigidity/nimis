@@ -40,6 +40,7 @@ import {
   isCompactCommand,
   isSlashCommand,
   parsePermissionMode,
+  upgradePermissionMode,
   PERMISSION_MODES,
   permissionModeLabel,
   permissionModes,
@@ -2919,7 +2920,7 @@ export class Backend {
       const { options: available, ...live } = this.profileState(thread, field);
       return isDeepStrictEqual(live, state) && (field === "name" || available.some(option => option.value === value));
     };
-    const validate = (text: string) => {
+    const validate = (text: unknown) => {
       const parsed = profileValue.safeParse(text);
       if (!parsed.success || (field !== "name" && !options.some(option => option.value === parsed.data))) {
         throw new Error("Unsupported assistant profile value.");
@@ -2945,7 +2946,7 @@ export class Backend {
       };
     };
     const apply = (text: string) => {
-      const value = validate(field === "permissionMode" ? parsePermissionMode(text) : text);
+      const value = validate(field === "permissionMode" ? upgradePermissionMode(text) : text);
       const preview = review(value);
       if (value === preview[field]) throw new Error("Choose a different value.");
       switch (field) {
