@@ -56,20 +56,12 @@ export type AgentEvent =
   | { type: "compacting"; active: boolean };
 
 /** A tool call's approval: allowed (with its input, which answering a question adds to) or denied, with why. */
-export type ApprovalDecision = { allow: true; input: Record<string, unknown> } | { allow: false; message: string; userReason?: string };
+export type ApprovalDecision = { allow: true; input: Record<string, unknown> } | { allow: false; message: string; userReason?: string; bypassDenied?: true };
 
-/**
- * One of the agent's safety checks, which the bypassAsks setting may answer: "wide-removal" is a
- * command that removes (or could remove) the filesystem root, the home folder or another top-level
- * path, which nimis never approves without the user.
- */
-export type SafetyCheck = "check" | "wide-removal";
-/**
- * Whether only the user may allow an approval: false when a watching thread may too, "rule" when one
- * of the user's own ask rules or hooks asked (a watching thread may allow it when the user asked it to),
- * and true when only the user may, whoever asks.
- */
-export type UserOnly = boolean | "rule";
+/** In bypass, the safety setting also covers sandbox exceptions. */
+export type SafetyCheck = "check" | "wide-removal" | "sandbox";
+/** Rules allow explicit delegation. Linked classifiers allow peers in bypass only. */
+export type UserOnly = boolean | "rule" | "classifier";
 
 /** A tool's result, shaped as MCP shapes one: text and images, flagged when the call failed. */
 export interface AgentToolResult {
@@ -136,7 +128,7 @@ export interface RunnerHooks {
     safetyCheck?: SafetyCheck | null,
     /**
      * Set when only the user should answer (see UserOnly): "rule" when the call matched one of their own ask
-     * rules or hooks, true when it leaves the sandbox, meets an organization's limit or needs them in person.
+     * rules or hooks, true for managed or in-person requests, "classifier" for linked classifier asks.
      * A thread watching this one can deny either, and allow a "rule" one only when the user asked it to.
      */
     userOnly?: UserOnly,

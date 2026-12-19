@@ -183,7 +183,8 @@ import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachme
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
-import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
+import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
+import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader, type UserOnly } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
@@ -673,6 +674,7 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 
 
 interface AssistantProposal {
+  release: () => void;
   review: () => AssistantSettingsPreview;
   apply: (text: string, creationName?: string) => void | Promise<void> | { cleanup: Promise<void> };
   applying?: boolean;
@@ -683,6 +685,7 @@ interface AssistantProposal {
 }
 
 interface PendingApproval {
+  form?: Form;
   assistantProposal?: AssistantProposal;
   request: ApprovalRequest;
   resolve: (result: ApprovalDecision) => void;
@@ -829,7 +832,6 @@ function errorMessage(err: unknown): string {
 type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   memory?: MemoryReceipt;
   workNotice?: string | null;
-  restartRequested?: "available" | "claimed";
 };
 
 export class Backend {
@@ -1093,6 +1095,7 @@ export class Backend {
    * see AUTO_RESUMED_KEY.
    */
   private autoResumed: Set<string>;
+  private handingOffRelaunch = false;
   /** The relaunch a thread asked for that this start is, waiting for that thread to be resumed; `fellBack`: the new code didn't start. */
   private relaunched: { record: RelaunchRecord; fellBack: boolean } | null;
   /**
@@ -2493,9 +2496,6 @@ export class Backend {
       }
       this.assistantUpdater.reconfigure(true, repos);
     } else if (patch.assistantUpdatesQuietUntil !== undefined || patch.phoneQuietHours) this.assistantUpdater.reconfigure(false);
-    if (patch.relaunchPolicy && patch.relaunchPolicy !== "assistant") {
-      for (const messages of this.pending.values()) for (const message of messages) delete message.restartRequested;
-    }
     if (rotation !== undefined || patch.providers) {
       this.rotation?.controller.abort();
       // A due handoff checks again against the new setting, and lets news it held go if it's off.
@@ -2548,15 +2548,14 @@ export class Backend {
     return until <= this.now() ? null : Math.round(until);
   }
 
-  /** Changes to global settings or another holder's slot need the user's own decision,
-   * even if the provider skips ordinary tool approvals. */
+  /** Outside bypass, ask before shared changes without an explicit request. */
   async confirmSharedChange(id: string, action: string, input: Record<string, unknown>, signal = new AbortController().signal,
     reason = "Only the user can authorize this shared change.", userRequested = false) {
-    this.activeCaller(id, true);
+    const caller = this.activeCaller(id, true);
     signal.throwIfAborted();
     if (!this.inTurn(id)) throw new Error("Request this change during a turn.");
     // The agent asking for it on the user's behalf decides it.
-    if (userRequested) return;
+    if (userRequested || caller.permissionMode === "bypassPermissions") return;
     const decision = await this.requestApproval(id, action, input, randomUUID(), reason, signal, undefined, null, true);
     signal.throwIfAborted();
     this.activeCaller(id, true);
@@ -2676,8 +2675,9 @@ export class Backend {
     change: SettingsChange,
     signal = new AbortController().signal) {
     signal.throwIfAborted();
+    const bypass = this.mustThread(self).permissionMode === "bypassPermissions";
     // @prompt Another assistant settings proposal pending
-    if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the Mac or from a paired phone, then stop. Don't retry until they've decided.");
+    if (!bypass && [...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the Mac or from a paired phone, then stop. Don't retry until they've decided.");
     // @endprompt
     let proposal: AssistantProposal;
     if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
@@ -2687,6 +2687,25 @@ export class Backend {
       else if (change.action === "profile") proposal = this.profileProposal(self, primaryId, change);
       else proposal = this.editProposal(self, primaryId, change);
     } else throw new Error("Assistant settings unavailable.");
+    if (bypass) {
+      // Creation rechecks the proposal after asynchronous Git preparation.
+      signal.addEventListener("abort", proposal.release, { once: true });
+      try {
+        const preview = proposal.review();
+        const draft = preview.action === "followUp"
+          ? JSON.stringify({ name: preview.input.name, prompt: preview.input.prompt, when: preview.input.when })
+          : preview.draft;
+        const saving = proposal.apply(draft, preview.action === "create" ? preview.name : undefined);
+        await (saving && "cleanup" in saving ? saving.cleanup : saving);
+        if (preview.action === "profile" && preview.field === "model" && this.handoffs.has(preview.primaryId)) {
+          return "Provider switch requested. The assistant must finish updating its notes before the switch can complete.";
+        }
+        return "Applied assistant settings in bypass mode.";
+      } finally {
+        signal.removeEventListener("abort", proposal.release);
+        proposal.release();
+      }
+    }
     const decision = this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
       "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, proposal);
     this.announceProposal(self, "Assistant settings proposal", !proposal.browserProfile);
@@ -2800,7 +2819,7 @@ export class Backend {
       // A one-time draft that expires during review can still be edited. createSchedule checks the final time.
       this.scheduler.preview(when);
     } catch { throw new Error(unavailable); }
-    const current = this.store.captureProposalScope([self, initial.preview.home, primaryId, ...(threadId ? [threadId] : [])], "profile");
+    const { current, release } = this.store.captureProposalScope([self, initial.preview.home, primaryId, ...(threadId ? [threadId] : [])], "profile");
     const review = () => {
       try {
         if (current() && isDeepStrictEqual(initial, resolve())) return initial.preview;
@@ -2817,7 +2836,7 @@ export class Backend {
       // become managed schedules or confer control on the proposing thread.
       this.createSchedule({ ...input, ...edit.data });
     };
-    return { review, apply, reviewed: false };
+    return { review, apply, release, reviewed: false };
   }
 
   private creationProposal(self: string, change: AssistantCreation): AssistantProposal {
@@ -2835,7 +2854,7 @@ export class Backend {
     catch { throw new Error("Assistant setup unavailable."); }
     const defaultHome = this.store.getAssistantHome()?.id;
     const first = !defaultHome;
-    const current = this.store.captureProposalScope([self], "create");
+    const { current, release } = this.store.captureProposalScope([self], "create");
     const review = (): AssistantCreationPreview => {
       this.settingsCaller(self);
       const live = this.getSettings();
@@ -2861,7 +2880,7 @@ export class Backend {
         this.saveAssistant({ id: primaryId, projectId: home, title: name.trim(), cwd: folder, provider, model,
           effort, permissionMode: "plan" }, { defaultAssistant: first }, instructions)).then(thread => { this.announceAssistant(thread, true); });
     };
-    return { review, apply, reviewed: false };
+    return { review, apply, release, reviewed: false };
   }
 
   // Use the same discovered choices as Settings without launching a provider for a proposal.
@@ -2909,7 +2928,7 @@ export class Backend {
       return parsed.data;
     };
     const draft = validate(change.value);
-    const current = this.store.captureProposalScope([self, primaryId, home], "profile");
+    const { current, release } = this.store.captureProposalScope([self, primaryId, home], "profile");
     const runner = this.runners.get(primaryId);
     const activeTurn = this.hasActiveTurn(target);
     const activeSettings = runner?.activeSettings && { ...runner.activeSettings };
@@ -2950,7 +2969,7 @@ export class Backend {
         }
       }
     };
-    return { review, apply, reviewed: false, profile: true, ...(field === "browserProfile" && { browserProfile: true }) };
+    return { review, apply, release, reviewed: false, profile: true, ...(field === "browserProfile" && { browserProfile: true }) };
   }
 
   private savingProposal(self: string, primaryId: string, enabled: boolean): AssistantProposal {
@@ -2962,7 +2981,7 @@ export class Backend {
       catch { throw new Error(message); }
     };
     const { owner, version, automaticSaving } = read("Assistant memory unavailable.");
-    const current = this.store.captureProposalScope([self, primaryId, home]);
+    const { current, release } = this.store.captureProposalScope([self, primaryId, home]);
     const before = automaticSaving ? "on" : "off";
     const retry = "Assistant memory changed or is unavailable. Cancel and request a new proposal.";
     const checkTarget = () => {
@@ -2988,13 +3007,13 @@ export class Backend {
         throw new Error(retry);
       }
     };
-    return { review, apply, reviewed: false };
+    return { review, apply, release, reviewed: false };
   }
 
   private editProposal(self: string, primaryId: string, change: PreferenceChange | { action: "instructions"; text: string }): AssistantProposal {
     const { home, name } = this.settingsTarget(self, primaryId);
     const { revision } = this.getAssistantPreferences(home);
-    const current = this.store.captureProposalScope([self, primaryId, home]);
+    const { current, release } = this.store.captureProposalScope([self, primaryId, home]);
     // Never put saved text (or whether a preference index exists) in shared approval metadata.
     const review = (): AssistantSettingsPreview => {
       const live = this.settingsTarget(self, primaryId);
@@ -3021,7 +3040,7 @@ export class Backend {
       }
       this.emit({ type: "assistant-settings-changed", threadId: primaryId });
     };
-    return { review, apply, reviewed: false };
+    return { review, apply, release, reviewed: false };
   }
 
   reviewAssistantSettings(id: string) {
@@ -3079,6 +3098,10 @@ export class Backend {
     if (current && current.projectId !== input.projectId) throw new Error("Worker role unavailable.");
     // Only the user's editor can explicitly clear a saved permission limit.
     const draft = this.roleDraft({ ...input, permissionMode: input.permissionMode ?? current?.permissionMode ?? null });
+    if (this.mustThread(self).permissionMode === "bypassPermissions") {
+      this.saveRole(draft, current);
+      return "Saved a shared worker role in bypass mode.";
+    }
     const replace = current && { id: current.id, updatedAt: current.updatedAt };
     const decision = this.requestApproval(self, "review_worker_role", {}, randomUUID(),
       "Only the user can apply a shared worker role.", signal, undefined, null, true, { draft, replace });
@@ -3093,6 +3116,11 @@ export class Backend {
     const { replace, draft: original } = request.roleProposal;
     const current = this.checkRoleProposal(request.threadId, draft, replace?.id, original);
     if (current?.updatedAt !== replace?.updatedAt) throw new Error("Role changed. Cancel and request a fresh proposal.");
+    this.saveRole(draft, current);
+    this.settleApproval(id, true, undefined, true);
+  }
+
+  private saveRole(draft: TemplateInput, current?: PromptTemplate) {
     // Only patch fields shown in this editor. Keep any other restrictions on the saved role.
     const { name, text, projectId, permissionMode, model, workspace, effort } = this.roleDraft({
       ...draft, permissionMode: draft.permissionMode === undefined ? current?.permissionMode ?? null : draft.permissionMode,
@@ -3100,7 +3128,6 @@ export class Backend {
     const fields = { name, text, projectId, permissionMode, model, workspace, effort };
     if (current) this.updateTemplate(current.id, fields);
     else this.createTemplate({ kind: "role", ...fields });
-    this.settleApproval(id, true, undefined, true);
   }
 
   /** Roles are explicitly shared. Only ordinary local callers can start persistent workers. */
@@ -4649,9 +4676,6 @@ export class Backend {
     const attachments = saveAttachments(this.images, threadId, uploads);
     // A note from Nimis itself isn't new input on the thread's PR work.
     if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed, { direct: how.fromUser });
-    if (thread.assistant && how.direct) {
-      for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
-    }
     // Writing to a settled thread means you're back on it, and to one about to settle, that it isn't
     // done, even if the message waits in the queue.
     this.cancelSettleAfterTurn(threadId);
@@ -4680,13 +4704,7 @@ export class Backend {
       this.drainQueue(threadId);
       return id;
     }
-    // Only immediate delivery can authorize this turn. Never persist permission in a queue or transcript.
-    const explicit = how.direct && thread.assistant && thread.status === "idle" && !attachments.length
-      && /^relaunch nimis$/i.test(trimmed) && this.getSettings().relaunchPolicy === "assistant";
-    const uuid = this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
-    const pending = this.pending.get(threadId);
-    if (explicit && pending?.length === 1 && pending[0].uuid === uuid) pending[0].restartRequested = "available";
-    return uuid;
+    return this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
   }
 
   /** Throws if a message can't be sent to the thread now. */
@@ -5412,10 +5430,16 @@ export class Backend {
               !this.quitting && this.runners.get(threadId) === created ? owner : undefined;
           };
           const owner = current();
-          if (!owner || !this.options.elicit) return { action: "cancel" };
-          const reply = await this.options.elicit({
-            ...form, thread: threadId, title: owner.title, delegated: !!owner.parentId,
+          if (!owner) return { action: "cancel" };
+          const shared = !owner.assistant && watcherForm(form);
+          const desktop = (signal: AbortSignal) => this.options.elicit?.({
+            ...form, thread: threadId, title: owner.title, delegated: !!owner.parentId, watchable: !!shared,
           }, signal);
+          if (!shared) {
+            const reply = await desktop(signal);
+            return current() && reply ? reply : { action: "cancel" };
+          }
+          const reply = await this.askServerForm(threadId, shared, signal, desktop);
           return current() ? reply : { action: "cancel" };
         },
         codexChildren: sessionId => this.store.codexChildren(threadId, sessionId),
@@ -5430,7 +5454,7 @@ export class Backend {
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
           // Only a guarded completion request can run without an ordinary cleanup prompt.
-          (toolName === RELAUNCH_TOOL && !safetyCheck) ||
+          (toolName === RELAUNCH_TOOL && !safetyCheck && !userOnly) ||
           (!agentId && !safetyCheck && !userOnly && !reason && !signal.aborted && this.confirmsSharedChange(threadId, toolName, input)) ||
           (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan") ||
           // The user chose not to be asked before Nimis's own tools in these modes, sub-agents' calls included.
@@ -6242,7 +6266,6 @@ export class Backend {
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
     this.holdConflicts(threadId, !fromThread);
     this.cancelPrRoutes(threadId);
-    for (const message of this.pending.get(threadId) ?? []) delete message.restartRequested;
     this.noteStoppedBy(threadId, fromThread);
     if (this.resumes.has(threadId)) {
       // Stopped before its session was resumed: there's nothing to interrupt, only the cut-off turn to close.
@@ -7717,9 +7740,42 @@ export class Backend {
 
   // Approvals
 
+  // Share only a generic notice. Keep the schema and answers off the event stream,
+  // and let the first valid watcher or desktop answer close both routes.
+  private async askServerForm(threadId: string, form: Form, signal: AbortSignal,
+    desktop: (signal: AbortSignal) => Promise<FormReply | undefined> | undefined): Promise<FormReply> {
+    const id = randomUUID();
+    const controller = new AbortController();
+    const request = { id, threadId, toolUseId: id, toolName: QUESTION_TOOL, requestedAt: Date.now(),
+      input: { questions: [{ question: "Codex MCP form pending. Read get_thread for fields.", options: [] }] } };
+    const watcher = new Promise<FormReply>(resolve => {
+      this.approvals.set(id, { request, form, safetyCheck: null, userOnly: false, resolve: decision =>
+        resolve(decision.allow ? { action: "accept", values: decision.input.answers as QuestionAnswers } : { action: "decline" }) });
+    });
+    const cancel = () => this.settleApproval(id, false, undefined, false);
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      this.tellWatchers(threadId, { kind: "question", approvalId: id, question: request.input.questions[0].question });
+      const local = desktop(controller.signal);
+      // A disconnected port is not a user cancellation. The runner still bounds
+      // the watcher by the turn and the form timeout.
+      const reply = local && await Promise.race([watcher, local]);
+      return reply ?? await watcher;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      cancel();
+      controller.abort();
+    }
+  }
+
+  pendingForms(self: string, threadId: string) {
+    return [...this.approvals.values()].flatMap(p => p.form && p.request.threadId === threadId && !this.answerBlocked(self, p)
+      ? [{ approvalId: p.request.id, canAllow: true, form: p.form }] : []);
+  }
+
   /** `includePrivate` only for this Mac's window (see listThreads). */
   pendingApprovals(includePrivate = false): ApprovalRequest[] {
-    return [...this.approvals.values()].map((a) => a.request).filter((r) => includePrivate || !this.isLocalOnly(r.threadId));
+    return [...this.approvals.values()].filter(a => !a.form).map((a) => a.request).filter((r) => includePrivate || !this.isLocalOnly(r.threadId));
   }
 
   /** The thread an approval waits in, private ones included (for RemoteAccess's check). */
@@ -7743,21 +7799,19 @@ export class Backend {
     // A late approval can open and close while Git is running. Even an
     // allowed call means the worker still has work after its answer.
     if (this.assignments.get(threadId)?.end) this.assignments.delete(threadId);
-    const answer = safetyCheck ? this.bypassAnswer(threadId) : null;
-    if (answer) {
-      // Removing the home folder, the filesystem root or another top-level path is never approved unseen.
-      const allowed = answer === "approve" && safetyCheck !== "wide-removal";
-      this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed });
-      if (allowed) return Promise.resolve({ allow: true, input });
-      return Promise.resolve({
-        allow: false,
-        message:
-          // @prompt Automatic denial
-          answer === "approve"
-            ? "Denied by Nimis: it never approves removing the filesystem root, the home folder or another top-level path while the user is away. Don't retry it; tell the user what you needed it for."
-            : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.",
-          // @endprompt
-      });
+    if (safetyCheck && !userOnly && this.mustThread(threadId).permissionMode === "bypassPermissions") {
+      const policy = this.getSettings().bypassAsks;
+      if (policy === "approve" || policy === "reject") {
+        const allowed = policy === "approve";
+        this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed });
+        if (allowed) return Promise.resolve({ allow: true, input });
+        // @prompt Automatic denial
+        const message = safetyCheck === "sandbox"
+          ? "Denied by Nimis: its settings reject sandbox requests in bypass permissions mode. Don't retry it; tell the user what you needed it for."
+          : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.";
+        // @endprompt
+        return Promise.resolve({ allow: false, bypassDenied: true, message });
+      }
     }
     const request: ApprovalRequest = { ...(assistantProposal && { assistantProposal: true }), ...(roleProposal && { roleProposal }), id: randomUUID(), threadId, toolUseId, toolName, input, reason, ...(agentId ? { agentId } : {}), requestedAt: Date.now() };
     return new Promise((resolve) => {
@@ -7774,18 +7828,9 @@ export class Backend {
     });
   }
 
-  /**
-   * How nimis answers one of Claude Code's safety checks without the user, or null to ask them: only
-   * in "Bypass permissions", where the bypassAsks setting decides.
-   */
-  private bypassAnswer(threadId: string): "approve" | "reject" | null {
-    if (this.store.getThread(threadId)?.permissionMode !== "bypassPermissions") return null;
-    const setting = this.getSettings().bypassAsks;
-    return setting === "approve" || setting === "reject" ? setting : null;
-  }
-
   resolveApproval(id: string, allow: boolean, message?: string): void {
     const pending = this.approvals.get(id);
+    if (pending?.form) throw new Error("Answer in the server form.");
     if (pending?.assistantProposal) throw new Error("Review or cancel assistant settings from its proposal.");
     if (allow && pending?.request.roleProposal) throw new Error("Review the role before applying it.");
     // Allowing a question without its answers would run it with none; it's answered with answerQuestion.
@@ -7813,17 +7858,20 @@ export class Backend {
     if (blocked) throw new Error(blocked);
     const questions = questionsIn(request.toolName, request.input);
     if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
-    const userOnly = decision.allow && this.userOnlyBlocked(pending, userRequested);
+    const userOnly = decision.allow && this.userOnlyBlocked(fromThread, pending, userRequested);
     if (userOnly) throw new Error(userOnly);
     // A provider otherwise renders a watcher's response exactly like the user's.
-    const answered = decision.answers !== undefined ? checkAnswers(request.input, decision.answers) : undefined;
+    if (pending.form && decision.allow && !formAnswers(pending.form, decision.answers)) {
+      throw new Error("Invalid or sensitive MCP form response. Check the fields in get_thread.");
+    }
+    const answered = decision.answers !== undefined && !pending.form ? checkAnswers(request.input, decision.answers) : undefined;
     if (watching && !watch) this.watchThread(fromThread, threadId, ["needs-input"]);
     else if (watching) {
       // Add needs-input to the existing watch, keeping its events, verbose PR and any delegated follow-up.
       this.store.setWatch(fromThread, threadId, [...watch!.events, "needs-input"], this.now(), watch!.verbosePr);
       this.refreshAssistantWatches(fromThread);
     }
-    const updatedInput = answered && { ...request.input, answers: Object.fromEntries(
+    const updatedInput = pending.form ? { answers: decision.answers } : answered && { ...request.input, answers: Object.fromEntries(
       // @prompt Answers and denials from a watcher
       Object.entries(answered).map(([key, value]) => [key, `Answer from watching thread ${fromThread}: ${value}`]),
     ) };
@@ -7839,7 +7887,7 @@ export class Backend {
    */
   allowBlocked(fromThread: string, approvalId: string): string | null {
     const pending = this.approvals.get(approvalId);
-    return !pending ? "It's no longer waiting." : this.answerBlocked(fromThread, pending) ?? this.userOnlyBlocked(pending);
+    return !pending ? "It's no longer waiting." : this.answerBlocked(fromThread, pending) ?? this.userOnlyBlocked(fromThread, pending);
   }
 
   /** Why `fromThread` can't answer this approval or question at all, or null if it can. */
@@ -7856,26 +7904,29 @@ export class Backend {
   }
 
   /** Why a watching thread can't allow this one, or null if it can. `userRequested` lifts only the user's own ask rules and hooks. */
-  private userOnlyBlocked(pending: PendingApproval, userRequested = false): string | null {
+  private userOnlyBlocked(fromThread: string, pending: PendingApproval, userRequested = false): string | null {
+    const { request, userOnly, safetyCheck } = pending;
+    const reserved = isScheduleMutation(request.toolName) || request.toolName === RELAUNCH_TOOL;
+    if (!reserved && ((safetyCheck && !userOnly) || userOnly === "classifier")
+      && this.mustThread(request.threadId).permissionMode === "bypassPermissions") {
+      return this.mustThread(fromThread).permissionMode === "bypassPermissions"
+        ? null : "This check requires a watcher with bypass permissions.";
+    }
     const why = this.userOnlyReason(pending);
     if (!why) return null;
     // Only the user's own ask rules and hooks, never a schedule change or relaunch one of them also caught.
-    const own = pending.userOnly === "rule" && !pending.safetyCheck && !isScheduleMutation(pending.request.toolName) && pending.request.toolName !== RELAUNCH_TOOL;
+    const own = !reserved && userOnly === "rule" && !safetyCheck;
     if (own && userRequested) return null;
     // @prompt User-only approval refusal
     return `Only the user can allow this: ${why}. ${own ? "If the user asked you to allow it, pass userRequested; otherwise deny" : "Deny"} it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
     // @endprompt
   }
 
-  /**
-   * Why only the user may allow this approval, or null if a watching thread may too: Claude Code's safety
-   * checks (writes to its settings, hooks, .git or shell config, wide removals), which can hand a thread
-   * standing permissions, what the runner marked as theirs (their ask rules and hooks, which a watcher may
-   * allow on their request; leaving or widening a sandbox, their organization's limits and calls that
-   * need them in person, which it never may), schedule changes and a relaunch of nimis.
-   */
+  /** Remaining restrictions after checking the watcher’s bypass authority. */
   private userOnlyReason({ request, safetyCheck, userOnly }: PendingApproval): string | null {
     // @prompt User-only approval reasons
+    if (safetyCheck === "sandbox") return "it goes beyond the thread's sandbox";
+    if (userOnly === "classifier") return "a linked account classifier asked outside bypass mode";
     if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
     if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
     if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
@@ -7889,6 +7940,7 @@ export class Backend {
   /** Answers a pending AskUserQuestion call: Claude Code runs it with the answers added to its input. */
   answerQuestion(id: string, answers: QuestionAnswers): void {
     const pending = this.approvals.get(id);
+    if (pending?.form) throw new Error("Answer in the server form.");
     if (!pending) throw new Error("This question was already answered or cancelled.");
     const questions = questionsIn(pending.request.toolName, pending.request.input);
     if (!questions) throw new Error("This approval isn't a question.");
@@ -7911,11 +7963,15 @@ export class Backend {
     const pending = this.approvals.get(id);
     if (!pending) return;
     this.approvals.delete(id);
-    if (pending.assistantProposal) this.store.invalidateProposals(pending.request.threadId);
+    pending.assistantProposal?.release();
     const { threadId, input, toolUseId } = pending.request;
     // A blocked watcher may still be waiting to hear about this request.
     for (const watcherId of this.watchNews.keys()) {
       this.filterWatchNews(watcherId, threadId, (item) => item.source !== id);
+    }
+    if (pending.form) {
+      pending.resolve(allow ? { allow: true, input: updatedInput! } : { allow: false, message: "Dismissed." });
+      return;
     }
     if (typeof by === "string") this.appendEvent(threadId, { kind: "auto-answered", toolUseId, allowed: allow, byThread: by });
     else if (!allow && by) this.appendEvent(threadId, { kind: "denied", toolUseId });
@@ -7948,7 +8004,7 @@ export class Backend {
   }
 
   private hasPendingApproval(threadId: string): boolean {
-    return [...this.approvals.values()].some((a) => a.request.threadId === threadId);
+    return [...this.approvals.values()].some((a) => !a.form && a.request.threadId === threadId);
   }
 
   private clearApprovals(threadId: string): void {
@@ -8263,13 +8319,9 @@ export class Backend {
   async relaunchApp(threadId: string, target: RelaunchTarget, toolUseId: string, signal: AbortSignal): Promise<string> {
     const relauncher = this.options.relauncher;
     if (!relauncher) throw new Error("This Nimis can't relaunch itself (it isn't the desktop app).");
-    const thread = this.mustThread(threadId);
+    this.mustThread(threadId);
     const blocked = "Not relaunched: automatic relaunches are disabled in Settings.";
-    const policy = this.getSettings().relaunchPolicy;
-    if (policy === "never") return blocked;
-    const pending = this.pending.get(threadId);
-    const request = pending?.length === 1 && pending[0].restartRequested === "available" ? pending[0] : undefined;
-    if (request) request.restartRequested = "claimed";
+    if (this.getSettings().relaunchPolicy === "never") return blocked;
     if (target.kind === "worktree") target = { kind: "worktree", path: projectPath(target.path) };
     // The turn may be stopped while it builds without the call hearing of it: then nobody is waiting for the answer.
     const inTurn = this.inTurn(threadId);
@@ -8277,9 +8329,10 @@ export class Backend {
     if (signal.aborted || this.quitting || !this.store.getThread(threadId) || (inTurn && !this.inTurn(threadId))) return "Not relaunched: the call was cancelled.";
     const settings = this.getSettings();
     if (settings.relaunchPolicy === "never") return blocked;
-    const automatic = policy === "assistant" && settings.relaunchPolicy === "assistant" && thread.assistant
-      && request?.restartRequested === "claimed" && this.pending.get(threadId) === pending && !this.interrupted.has(threadId)
-      && target.kind === "current" && !prepared.built && !prepared.warning && !prepared.migrates;
+    const automatic = settings.relaunchPolicy === "approve";
+    const signing = prepared.built?.macSeal
+      ? `This signs commit ${prepared.built.commit.slice(0, 7)} with your local Nimis identity. Only approve code you trust with Nimis’s permissions.`
+      : "";
     if (!automatic) {
       // The approval is shared with paired devices and watching agents, so it doesn't count private threads.
       const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
@@ -8298,10 +8351,7 @@ export class Backend {
         RELAUNCH_TOOL,
         { relaunchInto: prepared.label, effect, ...(prepared.warning ? { warning: prepared.warning } : {}) },
         toolUseId,
-        "Relaunching Nimis stops every thread's session." +
-          (prepared.built?.macSeal
-            ? ` This signs commit ${prepared.built.commit.slice(0, 7)} with your local Nimis identity. Only approve code you trust with Nimis’s permissions.`
-            : ""),
+        "Relaunching Nimis stops every thread's session." + (signing ? " " + signing : ""),
         signal,
       );
       if (!decision.allow) return "Not relaunched: the user didn't approve it. Nothing changed.";
@@ -8309,17 +8359,35 @@ export class Backend {
     }
     if (signal.aborted) return "Not relaunched: the call was cancelled.";
     if (this.quitting || !this.store.getThread(threadId)) return "Not relaunched: Nimis is already quitting.";
+    // Concurrent preparations share a single restart record. Only one may hand off.
+    if (this.handingOffRelaunch) return "Not relaunched: Nimis is already relaunching.";
     // Kept before quitting, so the resumed thread hears what happened.
     const id = randomUUID();
-    this.store.setSetting(RELAUNCH_KEY, { id, threadId, label: prepared.label, log: prepared.log } satisfies RelaunchRecord);
+    const warning = [prepared.warning, signing,
+      prepared.migrates && `Database changes on startup: ${prepared.migrates}. These persist after rollback.`].filter(Boolean).join(" ");
+    // The desktop quits before the provider can record the tool reply. Keep
+    // the warning on the call even when interrupted sessions won't resume.
+    if (automatic && warning) this.appendEvent(threadId, {
+      kind: "tool-results", results: [{ toolId: toolUseId, text: `Automatic relaunch requested. ${warning}`, isError: false }],
+    });
+    this.store.setSetting(RELAUNCH_KEY, { id, threadId, label: prepared.label, log: prepared.log, automatic, warning } satisfies RelaunchRecord);
+    this.handingOffRelaunch = true;
     try {
-      await relauncher.relaunchInto(prepared, id);
+      await relauncher.relaunchInto(prepared, id, () => {
+        // Verification can outlive the turn or the policy that authorized the build.
+        signal.throwIfAborted();
+        if (this.quitting || !this.store.getThread(threadId) || (inTurn && !this.inTurn(threadId))) throw new Error("Relaunch cancelled.");
+        const policy = this.getSettings().relaunchPolicy;
+        if (policy === "never" || (automatic && policy !== "approve")) throw new Error("Relaunch policy changed. Retry under the current policy.");
+      });
     } catch (err) {
       this.store.setSetting(RELAUNCH_KEY, null);
       throw err;
+    } finally {
+      this.handingOffRelaunch = false;
     }
     // In the app this turn is cut off as nimis quits; only a host that pretends gets here to say so.
-    return `Nimis is relaunching into ${prepared.label}.`;
+    return `Nimis is relaunching into ${prepared.label}.${warning ? " " + warning : ""}`;
   }
 
   /**

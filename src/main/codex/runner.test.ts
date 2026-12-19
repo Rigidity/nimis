@@ -74,13 +74,13 @@ function setup(
   const exits: (Error | null)[] = [];
   const tools = [tool("get_thread", { readOnly: true }), tool("send_message")];
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "Use nimis's tools.", tools }), call: async () => ({ content: [] }) };
-  const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; agentId?: string; userOnly?: boolean | "rule" }[] = [];
+  const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; agentId?: string; userOnly?: import("../runner").UserOnly; safety?: import("../runner").SafetyCheck | null }[] = [];
   const hooks: RunnerHooks = {
     elicit: options.elicit,
     onEvent: (e) => events.push(e),
     onExit: (e) => exits.push(e),
     requestApproval: (name, input, toolUseId, _reason, signal, _agentId, _safetyCheck, userOnly) => {
-      approvals.push({ name, input, toolUseId, signal, agentId: _agentId, userOnly });
+      approvals.push({ name, input, toolUseId, signal, agentId: _agentId, safety: _safetyCheck, userOnly });
       return options.approve ? options.approve(name, input, signal) : Promise.resolve({ allow: true, input });
     },
     linked: options.linked,
@@ -848,6 +848,14 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("routes bypass permission requests through the sandbox setting", async () => {
+    const { server, runner, approvals } = setup({ thread: { permissionMode: "bypassPermissions" } });
+    await tick();
+    await server.request("item/permissions/requestApproval", { threadId: "codex-thread", itemId: "x", permissions: {} }).answer;
+    expect(approvals[0]).toMatchObject({ safety: "sandbox", userOnly: false });
+    await runner.stop();
+  });
+
   it("leaves to the user only what goes beyond the sandbox: every ask but a question in Auto and Plan, and widening it", async () => {
     for (const [mode, userOnly] of [["default", false], ["acceptEdits", false], ["auto", true], ["plan", true]] as const) {
       const { server, runner, approvals } = setup({ thread: { permissionMode: mode } });
@@ -1036,6 +1044,19 @@ describe("CodexRunner", () => {
       expect(approvals.map((a) => a.name), permissionMode).toEqual(["mcp__nimis__send_message"]);
       await runner.stop();
     }
+  });
+
+  it("defers Plan relaunches to the relaunch policy without a preliminary prompt", async () => {
+    const relaunch = tool("relaunch_nimis");
+    const { server, runner, approvals } = setup({ thread: { permissionMode: "plan" }, nimis: {
+      server: () => ({ name: "nimis", instructions: "", tools: [relaunch] }), call: async () => ({ content: [] }),
+    } });
+    await tick();
+    await server.request("item/tool/call", { threadId: "codex-thread", callId: "r", namespace: "nimis",
+      tool: "relaunch_nimis", arguments: { threadId: "abc" } }).answer;
+    expect(approvals).toEqual([]);
+    expect(relaunch.run).toHaveBeenCalledOnce();
+    await runner.stop();
   });
 
   it("runs Plan threads read-only", async () => {
@@ -1580,6 +1601,28 @@ describe("readCodexTranscript", () => {
 });
 
 describe("a Codex thread in the backend", () => {
+  it("declines a bypass sandbox request immediately and explains Reject to the requesting turn", async () => {
+    const server = new FakeCodexServer();
+    server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));
+    const t = await makeProject({ runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []), backend: { findAgent: () => "/opt/codex" } });
+    await t.backend.updateSettings({ providers: ["claude", "codex"], bypassAsks: "reject" });
+    await t.backend.createThread({ projectId: t.project.id, prompt: "hi", workspace: "local", provider: "codex", permissionMode: "bypassPermissions" });
+    await waitFor(() => server.count("turn/start") === 1, "the first turn");
+    const threadId = "codex-thread";
+    server.notify("turn/started", { threadId, turn: { id: "turn-a" } });
+    const deny = (turnId: string) => server.request("item/permissions/requestApproval", {
+      threadId, turnId, itemId: turnId, permissions: { network: { enabled: true } },
+    }).answer;
+    expect((await deny("turn-a")).result).toEqual({ permissions: {}, scope: "turn" });
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    expect(server.last("turn/steer")).toMatchObject({ expectedTurnId: "turn-a", input: [expect.objectContaining({
+      text: expect.stringMatching(/^Denied by Nimis: .*sandbox/),
+    })] });
+    expect((await deny("older")).result).toEqual({ permissions: {}, scope: "turn" });
+    expect(server.count("turn/steer")).toBe(1);
+    await t.backend.shutdown();
+  });
+
   it("steers only explicit user denial reasons into the requesting turn without holding up declines", async () => {
     const server = new FakeCodexServer();
     server.handle("turn/start", () => ({ turn: { id: "turn-a" } }));

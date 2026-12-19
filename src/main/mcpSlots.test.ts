@@ -218,6 +218,7 @@ describe("build slot tools", () => {
 
     expect(t.names(assistant.id)).toContain("prioritize_slot");
     const id = (thread: string) => t.backend.slots.state().waiting.find((w) => w.threadId === thread)!.slotId;
+    await t.backend.setPermissionMode(holder, "default");
     t.backend.sendUserMessage(holder, "slow");
     for (const thread of [worker, assistant.id]) {
       const moved = t.call(holder, "prioritize_slot", { slotId: id(thread) });
@@ -287,7 +288,7 @@ describe("build slot tools", () => {
 });
 
 describe("user-requested slot changes", () => {
-  it("releases and prioritizes another thread's slot without approval when the flag says the user asked", async () => {
+  it.each([true, false])("releases and prioritizes another thread's slot with explicit request %s or bypass", async userRequested => {
     const t = await setUp();
     await t.backend.updateSettings({ buildSlots: 1 });
     const a = await t.thread("one");
@@ -300,12 +301,12 @@ describe("user-requested slot changes", () => {
     await waitFor(() => t.backend.slots.state().waiting.length === 2, "both requests to wait");
     const waiting = t.backend.slots.state().waiting.find((w) => w.threadId === c)!.slotId;
 
-    // Any turn will do: the flag carries the request.
+    if (userRequested) await t.backend.setPermissionMode(caller, "default");
     t.backend.sendMessage(caller, "slow", a);
     await waitFor(() => t.statusOf(caller) === "running", "the agent-sent turn");
-    expect(await t.call(caller, "prioritize_slot", { slotId: waiting, userRequested: true })).toBe("Moved to the front.");
+    expect(await t.call(caller, "prioritize_slot", { slotId: waiting, userRequested })).toBe("Moved to the front.");
     expect(t.backend.slots.state().waiting[0].threadId).toBe(c);
-    expect(await t.call(caller, "release_slot", { slotId, userRequested: true })).toBe("Released.");
+    expect(await t.call(caller, "release_slot", { slotId, userRequested })).toBe("Released.");
     expect(t.backend.pendingApprovals()).toHaveLength(0);
     await waitFor(() => t.held().join() === c, "the prioritized request's slot");
   });

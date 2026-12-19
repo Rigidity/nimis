@@ -862,6 +862,7 @@ export const MIGRATIONS = [
   `ALTER TABLE queued_messages ADD COLUMN origin TEXT;`,
   // A project's own defaults for new threads (ProjectDefaults as JSON), or NULL to use the global ones.
   `ALTER TABLE projects ADD COLUMN thread_defaults TEXT;`,
+  `UPDATE settings SET value = '"approve"' WHERE key = 'relaunchPolicy' AND value = '"assistant"';`,
 ];
 
 /**
@@ -1712,7 +1713,9 @@ export class Store {
       if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions);
       const result = this.insertThread(thread);
       this.db.exec("COMMIT");
-      if (this.proposalScope?.kind === "create" && isOrdinary(thread)) this.proposalScope = undefined;
+      if (isOrdinary(thread)) {
+        for (const scope of this.proposalScopes) if (scope.kind === "create") this.proposalScopes.delete(scope);
+      }
       return result;
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -1726,15 +1729,16 @@ export class Store {
 
   // Proposals live only in this process. Invalidate captured versions even on a
   // round trip to the same settings or a fresh session with the same model.
-  private proposalScope?: { ids: Set<string>; kind: "edit" | "create" | "profile" };
+  private proposalScopes = new Set<{ ids: Set<string>; kind: "edit" | "create" | "profile" }>();
 
   captureProposalScope(ids: string[], kind: "edit" | "create" | "profile" = "edit") {
-    const scope = this.proposalScope = { ids: new Set(ids), kind };
-    return () => this.proposalScope === scope;
+    const scope = { ids: new Set(ids), kind };
+    this.proposalScopes.add(scope);
+    return { current: () => this.proposalScopes.has(scope), release: () => this.proposalScopes.delete(scope) };
   }
 
   invalidateProposals(id: string) {
-    if (this.proposalScope?.ids.has(id)) this.proposalScope = undefined;
+    for (const scope of this.proposalScopes) if (scope.ids.has(id)) this.proposalScopes.delete(scope);
   }
 
   setAssistantInstructions(home: string, instructions: string): void {
@@ -1918,9 +1922,10 @@ export class Store {
 
   /** Returns the updated thread, or undefined if it no longer exists. */
   updateThread(id: string, patch: Partial<Thread>): Thread | undefined {
-    if (("title" in patch && this.proposalScope?.ids.has(id) && this.getThread(id)?.assistant)
-        || "permissionMode" in patch || "sessionId" in patch || "provider" in patch || "model" in patch || (this.proposalScope?.kind === "profile" && "effort" in patch) || "settledAt" in patch) {
-      this.invalidateProposals(id);
+    for (const scope of this.proposalScopes) {
+      if (scope.ids.has(id) && (("title" in patch && this.getThread(id)?.assistant)
+          || "permissionMode" in patch || "sessionId" in patch || "provider" in patch || "model" in patch
+          || (scope.kind === "profile" && "effort" in patch) || "settledAt" in patch)) this.proposalScopes.delete(scope);
     }
     if ("privacy" in patch) throw new Error("Thread privacy is immutable.");
     const sets: string[] = [];
@@ -2919,11 +2924,12 @@ export class Store {
   }
 
   setSetting(key: string, value: unknown): void {
-    const kind = this.proposalScope?.kind;
-    if (((kind === "profile" && (key === "providers" || key === "bypassAsks"))
-        || (kind === "create" && ["defaultModel", "defaultEffort", "defaultPermissionMode", "providers", "worktreesDir", "assistantUpdates", "assistantPreferences", "assistantDisabled"].includes(key)))
-        && JSON.stringify(this.getValue(key)) !== JSON.stringify(value)) {
-      this.proposalScope = undefined;
+    for (const scope of this.proposalScopes) {
+      if (((scope.kind === "profile" && (key === "providers" || key === "bypassAsks"))
+          || (scope.kind === "create" && ["defaultModel", "defaultEffort", "defaultPermissionMode", "providers", "worktreesDir", "assistantUpdates", "assistantPreferences", "assistantDisabled"].includes(key)))
+          && JSON.stringify(this.getValue(key)) !== JSON.stringify(value)) {
+        this.proposalScopes.delete(scope);
+      }
     }
     this.db
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")

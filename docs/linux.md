@@ -7,7 +7,7 @@ Nimis runs from a source checkout on Linux, with relaunches and updates through 
 - **Node.js 24 and npm**, from [nvm](https://github.com/nvm-sh/nvm) or NodeSource. The distribution's Node is usually too old.
 - **Git**, and **gh** for pull request features.
 - **Claude Code** or **Codex**, signed in from a terminal (`claude`, then `/login`; or `codex login`).
-- **zenity**, for the confirmation `npm run relaunch` asks for: `sudo apt install zenity`.
+- **zenity**, for the confirmation `npm run relaunch` asks for under the default **Ask** policy: `sudo apt install zenity`.
 - **procps** (`ps`), which every desktop install has. **lsof** is optional: without it Nimis reads `/proc` instead (`sudo apt install lsof` to use it).
 - Optional: **whisper.cpp** for voice input (`brew install whisper-cpp` with Homebrew on Linux, or build it and put `whisper-server` on your PATH).
 
@@ -37,7 +37,7 @@ npm install
 npm run dev
 ```
 
-`npm run dev` runs Nimis from the checkout until you close the terminal. To run a build that relaunches and updates itself, run `npm run relaunch -- main` once instead: it builds `main` in a slot under `~/.nimis/app`, asks you to confirm, and starts it. Later relaunches from Settings or threads build the next slot and hand over. Check `~/.nimis/app/launch.log` if a start fails.
+`npm run dev` runs Nimis from the checkout until you close the terminal. To run a build that relaunches and updates itself, run `npm run relaunch -- main` once instead: it builds `main` in a slot under `~/.nimis/app`, asks you to confirm by default, and starts it. **Never** blocks CLI relaunches and **Approve** skips confirmation, including for database mismatches. Later relaunches from Settings or threads build the next slot and hand over. Check `~/.nimis/app/launch.log` if a start fails.
 
 Nimis started outside a terminal (a launcher or desktop entry) takes PATH from your login shell, so `claude`, `codex`, `git` and `gh` in `~/.local/bin`, nvm or Homebrew are found.
 

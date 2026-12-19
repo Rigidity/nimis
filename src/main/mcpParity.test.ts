@@ -15,15 +15,16 @@ import { commit, makeClone, makeProject, waitFor, legacyPrivateAssistant } from 
 import { feedSdk } from "../test/sdkEvents";
 import { slugify } from "./git";
 import { FakeRunner } from "../sandbox/fakeRunner";
+import { parseForm } from "@shared/elicitation";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
-async function fixture(now?: () => number, installedProviders = false) {
+async function fixture(now?: () => number, installedProviders = false, relauncher?: import("./backend").AppRelauncher) {
   const agents = new Map<string, FakeRunner>();
   const sessions = new Map<string, RunnerHooks>();
   const wake = vi.fn(async () => "started" as const);
   const fetch = vi.fn(async () => new Response("ok"));
   const t = await makeProject({
-    backend: { fetch, wake, now, snoozeTimer: false, scheduleTimer: false, findAgent: installedProviders ? id => "/fake/" + id : undefined },
+    backend: { fetch, wake, now, relauncher, snoozeTimer: false, scheduleTimer: false, findAgent: installedProviders ? id => "/fake/" + id : undefined },
     runner(thread, hooks) {
       sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks);
@@ -54,6 +55,22 @@ async function fixture(now?: () => number, installedProviders = false) {
   };
   return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, assign, fetch, wake, sessions, agents, session: (id: string) => sessions.get(id)!.nimis };
 }
+
+it("preserves unrelated pending reviews when a bypass proposal applies", async () => {
+  const t = await fixture();
+  const second = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
+  t.store.updateThread(t.ordinary, { permissionMode: "bypassPermissions" });
+  const change = { action: "add", text: "Brief" };
+  const pending = t.session(t.assistant).call("propose_assistant_settings", { primaryId: t.assistant, change });
+  const [{ id }] = t.backend.pendingApprovals();
+  t.backend.reviewAssistantSettings(id);
+  const result = await t.session(t.ordinary).call("propose_assistant_settings", { primaryId: second.id, change });
+  expect(result.isError).toBeFalsy();
+  await t.backend.approveAssistantSettings(id, "Reviewed");
+  expect((await pending).isError).toBeFalsy();
+  expect(t.backend.getAssistantPreferences(t.home).items).toEqual(["Reviewed"]);
+  expect(t.backend.getAssistantPreferences(second.projectId).items).toEqual(["Brief"]);
+});
 
 it("uses saved instructions when resuming or starting a session and leaves the live runner alone", async () => {
   const t = await fixture();
@@ -506,6 +523,19 @@ it("lets a busy assistant cancel its own switch and requires a fresh proposal on
   expect((await retry).isError).toBeFalsy();
 });
 
+it("reports a pending provider switch accurately during automatic notes", async () => {
+  const t = await profileFixture();
+  const { backend, store, ordinary, assistant } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  store.updateThread(ordinary, { permissionMode: "bypassPermissions" });
+  store.updateThread(assistant, { sessionId: "active" });
+  feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false });
+  const result = await t.session(ordinary).call("propose_assistant_settings", profile(assistant, "model", PROVIDERS.codex.defaultModel));
+  expect(result.content[0].text).toContain("Provider switch requested");
+  expect(store.getThread(assistant)?.provider).toBe("claude");
+  expect(backend.pendingApprovals()).toEqual([]);
+});
+
 it.each(["permissions", "removed edit", "label"])("revalidates the approved provider switch after the notes turn (%s)", async change => {
   const changed = change !== "label";
   const t = await profileFixture();
@@ -882,7 +912,6 @@ for (const path of ["server", "direct"] as const) {
   it(`${path} keeps preference indexes local and expires drafts on abort and turn end`, async () => {
     const t = await fixture();
     const { backend, ordinary, home } = t;
-    t.store.updateThread(ordinary, { permissionMode: "bypassPermissions" });
     await backend.updateSettings({ bypassAsks: "approve" });
     const mcp = t.session(ordinary);
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
@@ -980,10 +1009,158 @@ for (const path of ["server", "direct"] as const) {
     expect((await pending).isError).toBe(true);
   });
 
-  it.each(["ordinary", "assistant"] as const)(`${path} expires %s role drafts even in bypass mode`, async caller => {
+  it.each(["ordinary", "assistant"] as const)(`${path} enforces every relaunch policy for %s`, async caller => {
+    const prepare = vi.fn(async () => ({ label: "test", built: null, warning: "Database mismatch", migrates: 0, log: "test" }));
+    const relaunchInto = vi.fn(async () => {});
+    const t = await fixture(undefined, false, { prepare, relaunchInto, launchedFor: null });
+    const mcp = t.session(t[caller]);
+    const run = () => path === "direct" ? mcp.call("relaunch_nimis", { branch: "main" })
+      : mcp.server().tools.find(tool => tool.name === "relaunch_nimis")!.run({ branch: "main" });
+    await t.backend.updateSettings({ relaunchPolicy: "never" });
+    expect((await run()).content[0]).toMatchObject({ text: expect.stringContaining("disabled") });
+    expect(prepare).not.toHaveBeenCalled();
+    await t.backend.updateSettings({ relaunchPolicy: "ask" });
+    const pending = run();
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "relaunch prompt");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    await pending;
+    expect(relaunchInto).not.toHaveBeenCalled();
+    await t.backend.updateSettings({ relaunchPolicy: "approve" });
+    expect((await run()).content[0]).toMatchObject({ text: expect.stringContaining("Database mismatch") });
+    expect(relaunchInto).toHaveBeenCalledOnce();
+    expect(t.backend.pendingApprovals()).toEqual([]);
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} applies validated bypass profiles and follow-ups for %s`, async caller => {
     const t = await fixture();
+    const { backend, project, assistant, home } = t;
     const self = t[caller];
     t.store.updateThread(self, { permissionMode: "bypassPermissions" });
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const propose = (args: Record<string, unknown>) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    expect((await propose(profile(assistant, "browserProfile", "shared"))).isError).toBe(true);
+    expect(backend.getAssistantBrowserProfile(home, assistant)).toMatchObject({ profile: "home", revision: 0 });
+    expect((await propose(profile(assistant, "browserProfile", "alternate"))).isError).toBeFalsy();
+    expect(backend.getAssistantBrowserProfile(home, assistant)).toMatchObject({ profile: "alternate", revision: 1 });
+    expect((await propose({ primaryId: assistant, change: { action: "automaticSaving", enabled: false } })).isError).toBeFalsy();
+    expect(backend.getAssistantMemory(home).automaticSaving).toBe(false);
+    const abort = new AbortController();
+    const cancelled = path === "direct" ? mcp.call("propose_assistant_settings", creation, { signal: abort.signal })
+      : tool.run(creation, { signal: abort.signal });
+    abort.abort();
+    expect((await cancelled).isError).toBe(true);
+    expect(backend.listThreads().some(thread => thread.title === "Suggested")).toBe(false);
+    expect((await propose(creation)).isError).toBeFalsy();
+    const owner = backend.listThreads().find(thread => thread.assistant && thread.title === "Suggested")!;
+    expect(owner.permissionMode).toBe("plan");
+    const change = { action: "followUp", name: "Report", prompt: "Summarize", projectId: project.id,
+      when: { kind: "cron", cron: "@daily" }, workspace: "local", delivery: "assistant", threadId: null, condition: "ready" };
+    expect((await propose({ primaryId: owner.id, change: { ...change, projectId: home } })).isError).toBe(true);
+    expect(backend.listSchedules()).toEqual([]);
+    expect((await propose({ primaryId: owner.id, change })).isError).toBeFalsy();
+    expect(backend.listSchedules()).toMatchObject([{ name: change.name, prompt: change.prompt, when: change.when,
+      route: { primaryId: owner.id, delivery: "assistant" } }]);
+    expect(backend.pendingApprovals()).toEqual([]);
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} applies shared changes and checks bypass authority for %s`, async caller => {
+    const t = await fixture();
+    const self = t[caller];
+    const worker = await t.start(t.project.id);
+    const mcp = t.session(self);
+    const invoke = (name: NimisToolName, args: Record<string, unknown>) => path === "direct"
+      ? mcp.call(name, args) : mcp.server().tools.find(tool => tool.name === name)!.run(args);
+    t.store.updateThread(self, { permissionMode: "bypassPermissions" });
+    t.store.updateThread(worker, { permissionMode: "bypassPermissions" });
+    const role = { projectId: null, name: "Docs", text: "Review" };
+    expect((await invoke("propose_worker_role", { role })).isError).toBeFalsy();
+    const saved = t.backend.listTemplates().find(template => template.name === role.name)!;
+    expect(saved).toMatchObject(role);
+    expect((await invoke("propose_worker_role", { role: { ...role, replaceRoleId: saved.id, text: "Revise" } })).isError).toBeFalsy();
+    expect(t.store.getTemplate(saved.id)?.text).toBe("Revise");
+    expect((await invoke("propose_assistant_settings", { primaryId: t.assistant, change: { action: "add", text: "Concise" } })).isError).toBeFalsy();
+    expect(t.backend.getAssistantPreferences(t.home).items).toEqual(["Concise"]);
+    expect((await invoke("quiet_updates", { minutes: 5 })).isError).toBeFalsy();
+    expect(t.backend.getSettings().assistantUpdatesQuietUntil).toBeGreaterThan(0);
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    t.backend.watchThread(self, worker, ["needs-input"]);
+    const elicit = t.sessions.get(worker)!.elicit!;
+    const controller = new AbortController();
+    const raw = { serverName: "demo", environmentId: "desktop-only", mode: "form", message: "Pick a count",
+      requestedSchema: { type: "object", properties: { count: { type: "integer", minimum: 1 } }, required: ["count"] } };
+    for (const unsafe of [{ serverName: "private-key" }, { message: "Enter your password" },
+      { requestedSchema: { type: "object", properties: { key: { type: "string", enum: ["x".repeat(32)] } } } }]) {
+      expect(await elicit(parseForm({ ...raw, ...unsafe })!, controller.signal)).toEqual({ action: "cancel" });
+      expect(t.backend.pendingForms(self, worker)).toEqual([]);
+    }
+    const pending = elicit(parseForm(raw)!, controller.signal);
+    const details = await invoke("get_thread", { threadId: worker });
+    if (details.content[0].type !== "text") throw new Error("Missing details");
+    const [{ approvalId, form }] = JSON.parse(details.content[0].text).waitingFor;
+    expect(form.fields[0].name).toBe("count");
+    expect(form).not.toHaveProperty("environment");
+    t.backend.unwatchThread(self, worker);
+    expect(JSON.stringify(await invoke("get_thread", { threadId: worker }))).not.toContain(raw.message);
+    const answer = (count: string) => invoke("answer_question", { threadId: worker, approvalId, answers: { count } });
+    expect((await answer("2")).isError).toBe(true);
+    t.backend.watchThread(self, worker, ["needs-input"]);
+    expect((await answer("0")).isError).toBe(true);
+    expect((await answer("2")).isError).toBeFalsy();
+    expect(await pending).toEqual({ action: "accept", values: { count: "2" } });
+    expect((await answer("3")).isError).toBe(true);
+    expect(t.backend.pendingForms(self, worker)).toEqual([]);
+    for (const [check, bypassAsks] of [
+      ["check", "ask"], ["wide-removal", "ask"], ["sandbox", "ask"],
+      ["classifier", "ask"], ["classifier", "approve"], ["classifier", "reject"],
+    ] as const) {
+      await t.backend.updateSettings({ bypassAsks });
+      const decision = t.sessions.get(worker)!.requestApproval("Read", {}, check, undefined, new AbortController().signal,
+        undefined, check === "classifier" ? null : check, check === "classifier" ? "classifier" : false);
+      const [{ id: approvalId }] = t.backend.pendingApprovals();
+      const allow = () => invoke("answer_approval", { threadId: worker, approvalId, allow: true, userRequested: true });
+      expect(t.backend.allowBlocked(self, approvalId)).toBeNull();
+      t.store.updateThread(self, { permissionMode: "auto" });
+      expect((await allow()).isError).toBe(true);
+      t.store.updateThread(self, { permissionMode: "bypassPermissions" });
+      expect((await allow()).isError).toBeFalsy();
+      expect(await decision).toMatchObject({ allow: true });
+    }
+    t.store.updateThread(worker, { permissionMode: "default" });
+    const linked = t.sessions.get(worker)!.requestApproval("mcp__linked_mcp__call_tool", {}, "outside", undefined,
+      controller.signal, undefined, null, "classifier");
+    const [outside] = t.backend.pendingApprovals();
+    expect(t.backend.allowBlocked(self, outside.id)).toMatch(/classifier/);
+    expect((await invoke("answer_approval", { threadId: worker, approvalId: outside.id, allow: true, userRequested: true })).isError).toBe(true);
+    t.backend.resolveApproval(outside.id, false);
+    expect(await linked).toMatchObject({ allow: false });
+    t.store.updateThread(worker, { permissionMode: "bypassPermissions" });
+    // Even a bypass peer cannot override protected requests under Approve.
+    await t.backend.updateSettings({ bypassAsks: "approve" });
+    for (const [name, safety, restriction] of [
+      ["Read", "sandbox", true], ["Login", null, true], ["Write", null, "rule"],
+      ["mcp__nimis__delete_schedule", null, "rule"], ["mcp__nimis__relaunch_nimis", null, "rule"],
+    ] as const) {
+      const decision = t.sessions.get(worker)!.requestApproval(name, {}, name, undefined, controller.signal, undefined, safety, restriction);
+      const [{ id: approvalId }] = t.backend.pendingApprovals();
+      const args = { threadId: worker, approvalId, allow: true };
+      expect(t.backend.allowBlocked(self, approvalId)).toBeTruthy();
+      expect((await invoke("answer_approval", args)).isError).toBe(true);
+      const explicit = await invoke("answer_approval", { ...args, userRequested: true });
+      if (name === "Write") {
+        expect(explicit.isError).toBeFalsy();
+        expect(await decision).toMatchObject({ allow: true });
+      } else {
+        expect(explicit.isError).toBe(true);
+        t.backend.resolveApproval(approvalId, false);
+        expect(await decision).toMatchObject({ allow: false });
+      }
+    }
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} expires %s role drafts outside bypass mode`, async caller => {
+    const t = await fixture();
+    const self = t[caller];
     await t.backend.updateSettings({ bypassAsks: "approve" });
     const role = { projectId: null, name: "Docs", text: "Review" };
     const mcp = t.session(self);

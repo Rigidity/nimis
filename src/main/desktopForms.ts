@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { Prompt, Reply } from "@shared/elicitation";
 
-export type Elicit = (request: Omit<Prompt, "id">, signal: AbortSignal) => Promise<Reply>;
+// Undefined means the desktop port is unavailable. An explicit cancellation is a reply.
+export type Elicit = (request: Omit<Prompt, "id">, signal: AbortSignal) => Promise<Reply | undefined>;
 
 // Only the current desktop port can answer. Nothing travels through the
 // backend event stream, notification handlers or the shared remote API.
 export class DesktopForms {
   private send?: (id: string, prompt?: Prompt) => void;
-  private pending = new Map<string, (reply: Reply) => void>();
+  private pending = new Map<string, (reply?: Reply) => void>();
 
   attach(send: (id: string, prompt?: Prompt) => void) {
     this.clear();
@@ -22,15 +23,16 @@ export class DesktopForms {
 
   private clear() {
     this.send = undefined;
-    for (const finish of this.pending.values()) finish({ action: "cancel" });
+    for (const finish of this.pending.values()) finish();
   }
 
   ask: Elicit = (request, signal) => new Promise(resolve => {
     const send = this.send;
-    if (signal.aborted || !send) return resolve({ action: "cancel" });
+    if (signal.aborted) return resolve({ action: "cancel" });
+    if (!send) return resolve(undefined);
     const id = randomUUID();
     const abort = () => finish({ action: "cancel" });
-    const finish = (reply: Reply) => {
+    const finish = (reply?: Reply) => {
       if (!this.pending.delete(id)) return;
       signal.removeEventListener("abort", abort);
       resolve(reply);
@@ -38,6 +40,6 @@ export class DesktopForms {
     };
     this.pending.set(id, finish);
     signal.addEventListener("abort", abort, { once: true });
-    try { send(id, { ...request, id }); } catch { abort(); }
+    try { send(id, { ...request, id }); } catch { finish(); }
   });
 }
