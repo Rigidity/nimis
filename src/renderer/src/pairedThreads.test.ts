@@ -494,6 +494,18 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
   thread.snoozedUntil = Date.now() + 3600000;
   expect(rows()).toContain('aria-label="Unsnooze"');
   expect(rows()).toContain("Back ");
+
+  props.source.push({ ...project, id: "other", name: "other", path: "/work/other" });
+  thread.assistant = false;
+  props.rows.push({ ...thread, id: "active", snoozedUntil: null }, { ...thread, id: "done", snoozedUntil: null, settledAt: 1 });
+  for (const machine of [host, undefined]) {
+    props.host = machine;
+    props.mac = machine ? "peer" : "local";
+    const buttons = rows().match(/<button\b.*?<\/button>/g) ?? [];
+    const toggle = (label: string) => buttons.find(button => button.includes(`>${label}</span>`));
+    expect(toggle("More projects")).toMatch(/pl-1\.5.*size-3\.5/);
+    for (const label of ["Snoozed", "Settled"]) expect(toggle(label)).toMatch(/pl-6\.5.*size-3[" ]/);
+  }
 });
 
 it("shows a linked Mac's status, basic rows or loading in its sidebar section, and routes its threads", () => {
