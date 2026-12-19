@@ -5476,10 +5476,10 @@ export class Backend {
           };
           const owner = current();
           if (!owner) return { action: "cancel" };
-          const desktop = (signal: AbortSignal) => this.options.elicit?.({
-            ...form, thread: threadId, title: owner.title, delegated: !!owner.parentId,
-          }, signal);
           const shared = !owner.assistant && watcherForm(form);
+          const desktop = (signal: AbortSignal) => this.options.elicit?.({
+            ...form, thread: threadId, title: owner.title, delegated: !!owner.parentId, watchable: !!shared,
+          }, signal);
           if (!shared) {
             const reply = await desktop(signal);
             return current() && reply ? reply : { action: "cancel" };
@@ -8406,7 +8406,13 @@ export class Backend {
     });
     this.store.setSetting(RELAUNCH_KEY, { id, threadId, label: prepared.label, log: prepared.log, automatic, warning } satisfies RelaunchRecord);
     try {
-      await relauncher.relaunchInto(prepared, id);
+      await relauncher.relaunchInto(prepared, id, () => {
+        // Verification can outlive the turn or the policy that authorized the build.
+        signal.throwIfAborted();
+        if (this.quitting || !this.store.getThread(threadId) || (inTurn && !this.inTurn(threadId))) throw new Error("Relaunch cancelled.");
+        const policy = this.getSettings().relaunchPolicy;
+        if (policy === "never" || (automatic && policy !== "approve")) throw new Error("Relaunch policy changed. Retry under the current policy.");
+      });
     } catch (err) {
       this.store.setSetting(RELAUNCH_KEY, null);
       throw err;

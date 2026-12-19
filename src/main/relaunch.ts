@@ -911,15 +911,15 @@ export class Relauncher {
    * that now needs another (the database moved on meanwhile) throws instead. `id` goes to the app
    * that starts (see launchedFor), so it can tell the thread that asked how the relaunch went.
    */
-  async relaunchInto(prepared: PreparedRelaunch, id: string): Promise<void> {
+  async relaunchInto(prepared: PreparedRelaunch, id: string, recheck?: () => void): Promise<void> {
     if (this.state.status === "relaunching") throw new Error("Nimis is already relaunching.");
     // Another build may be going into the very slot this one is in.
     if (this.state.status === "building") throw new Error(`Nimis is building ${this.state.branch}. Try again once that's done.`);
-    if (prepared.built) await this.launchBuild(prepared.built, prepared.warning, id);
+    if (prepared.built) await this.launchBuild(prepared.built, prepared.warning, id, recheck);
     else await this.launchAndQuit(this.o.running, null, prepared.label, id);
   }
 
-  private async launchBuild(built: BuiltApp, confirmed: string | null, id: string | null): Promise<void> {
+  private async launchBuild(built: BuiltApp, confirmed: string | null, id: string | null, recheck?: () => void): Promise<void> {
     await (this.o.verify ?? verifyBuild)(built);
     // Read again: the database may have moved on since the build finished. If it has, ask again.
     const warning = migrationWarning(built, this.o.database());
@@ -927,6 +927,7 @@ export class Relauncher {
       if (this.state.status === "ready" && this.ready === built) this.set({ ...this.state, warning });
       throw new Error(warning);
     }
+    recheck?.();
     await this.launchAndQuit(built.dir, built, built.branch, id);
   }
 

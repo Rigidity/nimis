@@ -122,6 +122,18 @@ describe("relaunching nimis from a thread", () => {
     expect(t.events.some(e => e.type === "approval-requested")).toBe(false);
   });
 
+  it.each(["ask", "never"] as const)("rechecks automatic permission after verification when switched to %s", async policy => {
+    const t = await setUp();
+    await t.backend.updateSettings({ relaunchPolicy: "approve" });
+    t.relauncher.relaunchInto = async (_prepared, _id, recheck) => {
+      await t.backend.updateSettings({ relaunchPolicy: policy });
+      recheck!();
+    };
+    await expect(t.backend.relaunchApp(t.id, { kind: "branch", branch: "main" }, "call", new AbortController().signal))
+      .rejects.toThrow(/policy changed/);
+    expect(t.store.getValue("relaunchRequested")).toBeNull();
+  });
+
   it("keeps automatic build warnings on the call without session resumption", async () => {
     const t = await setUp("bypassPermissions", { warning: "Older database", migrates: 1,
       built: { branch: "main", commit: "c0ffee1234", subject: "Update", dir: "/slot", migrations: [], macSeal: "seal" } });

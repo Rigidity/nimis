@@ -1113,6 +1113,27 @@ for (const path of ["server", "direct"] as const) {
       expect((await allow()).isError).toBeFalsy();
       expect(await decision).toMatchObject({ allow: true });
     }
+    // Even a bypass peer cannot override protected requests under Approve.
+    await t.backend.updateSettings({ bypassAsks: "approve" });
+    for (const [name, safety, restriction] of [
+      ["Read", "sandbox", true], ["Login", null, true], ["Write", null, "rule"],
+      ["mcp__nimis__delete_schedule", null, "rule"], ["mcp__nimis__relaunch_nimis", null, "rule"],
+    ] as const) {
+      const decision = t.sessions.get(worker)!.requestApproval(name, {}, name, undefined, controller.signal, undefined, safety, restriction);
+      const [{ id: approvalId }] = t.backend.pendingApprovals();
+      const args = { threadId: worker, approvalId, allow: true };
+      expect(t.backend.allowBlocked(self, approvalId)).toBeTruthy();
+      expect((await invoke("answer_approval", args)).isError).toBe(true);
+      const explicit = await invoke("answer_approval", { ...args, userRequested: true });
+      if (name === "Write") {
+        expect(explicit.isError).toBeFalsy();
+        expect(await decision).toMatchObject({ allow: true });
+      } else {
+        expect(explicit.isError).toBe(true);
+        t.backend.resolveApproval(approvalId, false);
+        expect(await decision).toMatchObject({ allow: false });
+      }
+    }
   });
 
   it.each(["ordinary", "assistant"] as const)(`${path} expires %s role drafts outside bypass mode`, async caller => {

@@ -1132,6 +1132,20 @@ describe("the app's relauncher", () => {
     release();
   });
 
+  it("checks authorization after asynchronous verification and before launching", async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const t = relauncher(async options => built(options), undefined, { verify: () => gate });
+    const prepared = await t.r.prepare({ kind: "branch", branch: "main" });
+    let revoked = false;
+    const call = t.r.relaunchInto(prepared, "r1", () => { if (revoked) throw new Error("revoked"); });
+    revoked = true;
+    finish();
+    await expect(call).rejects.toThrow(/revoked/);
+    expect(t.launched).toEqual([]);
+    expect(t.quits()).toBe(0);
+  });
+
   it("relaunches a prepared build only with the warning the user agreed to", async () => {
     let database: DatabaseState = { version: 2, applied: HASHES.slice(0, 2) };
     const t = relauncher(async (o) => built(o), undefined, { database: () => database });

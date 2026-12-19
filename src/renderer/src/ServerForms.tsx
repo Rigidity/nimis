@@ -68,6 +68,7 @@ export function ServerForm({ prompt, reply }: { prompt: Prompt; reply: (reply: R
     {prompt.unsupported ? <p role="alert">{prompt.unsupported}</p> : <>
       <blockquote className="whitespace-pre-wrap break-words border-l-2 pl-3">{prompt.message}</blockquote>
       <p className="text-sm">Only send non-sensitive information. Never enter passwords, tokens or payment details.</p>
+      {prompt.watchable && <p className="text-xs">A watching thread can answer first and close this form.</p>}
       <p className="text-xs">Requests expire after five minutes. Closing or switching requests discards unsent answers.</p>
       {prompt.fields.map(f => {
         const options = choices(f);
