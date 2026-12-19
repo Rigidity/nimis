@@ -92,7 +92,7 @@ type Peer = Pair & {
   attempted: Set<string>;
 };
 /** A local thread watching a paired desktop's thread (see watch_thread). `seen` is the last reported state. */
-type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string };
+type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; stoppedByWatcher?: boolean };
 export type PairedTarget = { p: Peer; thread: Thread; device: string };
 /** What a watcher hears about a paired thread, from its directory row. */
 function pairedNews(t: Thread) {
@@ -275,6 +275,12 @@ export class Desktops {
     for (const [repo, device] of Object.entries(this.data.lastUsed ?? {}))
       if (device === p.device) delete this.data.lastUsed![repo];
     if (this.data.pendingDismissals) delete this.data.pendingDismissals[p.device];
+    for (const w of this.data.pairedWatches?.filter(w => w.device === p.device) ?? []) {
+      // @prompt Paired watch removed
+      const text = "Stopped watching thread " + w.thread + ": " + desktopName(p) + " is no longer linked.";
+      // @endprompt
+      this.backend.pairedWatchNote(w.watcher, text);
+    }
     if (this.data.pairedWatches) this.data.pairedWatches = this.data.pairedWatches.filter(w => w.device !== p.device);
     if (this.data.migration?.device === p.device) delete this.data.migration;
     for (const j of this.data.jobs)
@@ -978,12 +984,9 @@ export class Desktops {
         }
         if (body.op === "agent") {
           // Agents get what people with control get, checked here as for a local sender.
-          const host = p.host;
-          requireThat(host?.control && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
-          return handleAgentRequest(this.backend, body.request, () => {
-            this.check(p);
-            requireThat(host === p.host, "Thread access changed.");
-          });
+          requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
+          requireThat(p.host.control, "View only on the owning Mac.");
+          return handleAgentRequest(this.backend, body.request);
         }
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
@@ -1550,7 +1553,17 @@ export class Desktops {
     requireThat(caller, "Thread unavailable.");
     const { p } = target;
     const sender = { thread: self, permissionMode: caller.permissionMode };
-    return this.send(this.check(p), "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
+    try {
+      const reply = await this.send(this.check(p), "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
+      // As locally, a thread isn't told about a stop it made itself.
+      if (request.kind === "interrupt" && reply.result === "Stopped its current turn.")
+        for (const w of this.data.pairedWatches ?? []) if (w.watcher === self && w.thread === target.thread.id) w.stoppedByWatcher = true;
+      return reply;
+    } catch (error) {
+      // A lost reply can follow delivery. Never invite a blind resend.
+      if (request.kind !== "read") throw new Error(message(error) + " Check get_thread before sending again.");
+      throw error;
+    }
   }
   watchPaired(watcher: string, target: PairedTarget, events: string[]) {
     requireThat(!target.thread.assistant, "The assistant conversation is private.");
@@ -1579,11 +1592,12 @@ export class Desktops {
     const watches = this.data.pairedWatches?.filter(w => w.device === p.device);
     // View-only or older desktops keep their watches without news until they can be read.
     if (!watches?.length || !this.agentReady(p)) return;
+    const current = (w: PairedWatch) => this.data.pairedWatches?.includes(w);
     const drop = (w: PairedWatch) => {
       this.data.pairedWatches = this.data.pairedWatches!.filter(other => other !== w);
-      this.save();
     };
     for (const w of watches) {
+      if (!current(w)) continue;
       if (!this.backend.getThread(w.watcher)) {
         drop(w);
         continue;
@@ -1599,26 +1613,32 @@ export class Desktops {
       }
       const news = pairedNews(thread);
       if (!news || news.stamp === w.seen) continue;
-      const wanted = w.events.includes(news.event) || (news.event === "finished" && w.events.includes("stopped"));
-      if (wanted) {
+      const state = this.backend.pairedWatcher(w.watcher);
+      if (state === "hold") continue;
+      const selfStop = news.event === "finished" && w.stoppedByWatcher;
+      let wanted = state === "ready" && !selfStop && (w.events.includes(news.event) || (news.event === "finished" && w.events.includes("stopped")));
+      if (wanted && news.event !== "needs-input") {
         let read;
         try {
           read = await this.agent(w.watcher, { p, thread, device: desktopName(p) }, { kind: "read", compact: true });
         } catch {
           continue;
         }
-        // A turn Nimis started, such as one on other watch news, isn't news here. Watches
-        // between desktops could otherwise start turns on each other without end.
-        // @prompt Paired watch news
-        const text = "Watched thread " + w.thread + " on " + desktopName(p) + " " +
-          (news.event === "finished" ? "finished or was stopped" : news.event === "failed" ? "failed" : "needs input") +
-          ". Check get_thread.";
-        // @endprompt
-        if (read.thread?.lastInput !== "nimis" && !this.backend.pairedWatchNote(w.watcher, text)) continue;
+        if (!current(w)) continue;
+        // A turn on watch news isn't news here. Watches between desktops could otherwise
+        // start turns on each other without end. Locally, circular watches are refused.
+        wanted = !read.thread?.onWatchNews;
       }
+      // @prompt Paired watch news
+      const text = "Watched thread " + w.thread + " on " + desktopName(p) + " " +
+        (news.event === "finished" ? "finished or was stopped" : news.event === "failed" ? "failed" : "needs input") +
+        ". Check get_thread.";
+      // @endprompt
+      if (wanted && !this.backend.pairedWatchNote(w.watcher, text)) continue;
       w.seen = news.stamp;
-      this.save();
+      if (news.event !== "needs-input") delete w.stoppedByWatcher;
     }
+    this.save();
   }
   async poll() {
     await Promise.all([...this.peers.values()].map(p => this.pollPeer(p)));

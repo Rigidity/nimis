@@ -39,14 +39,13 @@ function reachable(b: Backend, threadId: string) {
   return thread && isOrdinary(thread) && !b.isLocalOnly(thread.id) ? thread : undefined;
 }
 
-export async function handleAgentRequest(b: Backend, input: unknown, recheck: () => void): Promise<{ thread?: unknown; result?: unknown }> {
+export async function handleAgentRequest(b: Backend, input: unknown): Promise<{ thread?: unknown; result?: unknown }> {
   const a = agentRequest.parse(input);
   const thread = reachable(b, a.id);
   if (!thread) throw new Error(`No thread has the id "${a.id}" on that desktop.`);
   // The sender is on the other Mac. Never let it speak as one of this Mac's threads, which would
   // give it their queue ownership and attribution.
   if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
-  recheck();
   switch (a.kind) {
     case "read":
       return { thread: pairedThreadDetails(b, thread, a.compact) };

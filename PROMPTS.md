@@ -1024,6 +1024,14 @@ const input = codexInput({ text: `Denied ${name}: ${decision.userReason}`, image
 if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
 ~~~~
 
+### Paired watch removed
+
+[`src/main/desktops.ts`](src/main/desktops.ts)
+
+~~~~ts
+const text = "Stopped watching thread " + w.thread + ": " + desktopName(p) + " is no longer linked.";
+~~~~
+
 ### Paired desktop assignment
 
 [`src/main/desktops.ts`](src/main/desktops.ts)

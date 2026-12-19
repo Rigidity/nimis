@@ -26,7 +26,7 @@ async function unpaired(lan: boolean, both = false) {
   const hold = { b: false };
   const b = await makeProject({
     runner(t, h) {
-      const runner = new FakeRunner(t, h);
+      const runner = new FakeRunner(t, h, { timeScale: 0.02 });
       if (hold.b) runner.send = () => {};
       return runner;
     },
@@ -1084,11 +1084,13 @@ for (const role of ["assistant", "ordinary"])
 
     const read = await call("get_thread", { threadId: worker.id });
     expect(read.error).toBe(false);
-    expect(JSON.parse(read.text)).toMatchObject({ id: worker.id, status: "idle", device: row.device, lastInput: "user" });
+    expect(JSON.parse(read.text)).toMatchObject({ id: worker.id, status: "idle", device: row.device });
+    expect(JSON.parse(read.text)).not.toHaveProperty("onWatchNews");
     expect(read.text).toContain("first turn");
     for (const t of secret) {
+      // The local error: nothing about either thread even reached the other Mac.
       const denied = await call("get_thread", { threadId: t.id });
-      expect(denied).toMatchObject({ error: true, text: expect.stringMatching(/No thread has the id/) });
+      expect(denied).toMatchObject({ error: true, text: expect.stringMatching(/list_threads shows them/) });
       expect(await call("send_message", { threadId: t.id, text: "hi" })).toMatchObject({ error: true });
       expect(b.backend.getEvents(t.id).some((e) => e.event.kind === "user" && e.event.text.includes("hi"))).toBe(false);
     }
@@ -1139,7 +1141,7 @@ for (const role of ["assistant", "ordinary"])
     await x.poll();
     await waitFor(() => news().length === 3, "finished after the answer");
 
-    // A turn Nimis started on the host (other watch news, say) is not reported, so watches can't loop.
+    // A turn on other watch news on the host is not reported, so watches can't loop.
     expect(b.backend.pairedWatchNote(worker.id, "Something else happened.")).toBe(true);
     await waitFor(() => b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.includes("Something else happened")), "note");
     await waitFor(() => b.statusOf(worker.id) === "idle", "note turn done");
@@ -1153,6 +1155,9 @@ for (const role of ["assistant", "ordinary"])
     restarted.shutdown();
     expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ text: "No longer watching it." });
     expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: true });
+    const assistant = await b.backend.createAssistant({ permissionMode: "default" });
+    await x.poll();
+    expect(await call("watch_thread", { threadId: assistant.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/private/) });
 
     // An older peer fails cleanly instead of falling back to this Mac.
     // (Group hellos are encrypted, so drop the feature as an older hello would leave it out.)
@@ -1182,14 +1187,34 @@ it("steers and interrupts a running paired thread, holds news for a snoozed watc
   expect(b.backend.getEvents(worker.id)).toHaveLength(before);
   a.store.updateThread(lead.id, { permissionMode: "default" });
 
+  // Checks only the sender's Mac can make: its thread's own state.
+  a.store.updateThread(lead.id, { settledAt: Date.now() });
+  expect(await call("send_message", { threadId: worker.id, text: "steer", delivery: "steer" })).toMatchObject({ error: true, text: expect.stringMatching(/your thread is settled/) });
+  a.store.updateThread(lead.id, { settledAt: null });
+  a.backend.sendMessage(lead.id, "queued for the lead");
+  expect(a.queued(lead.id)).toEqual(["queued for the lead"]);
+  expect(await call("send_message", { threadId: worker.id, text: "steer", delivery: "idleOnly" })).toMatchObject({ error: true, text: expect.stringMatching(/Process queued messages first/) });
+  a.backend.removeQueuedMessage(a.backend.getQueue(lead.id).items[0].id);
+  expect(b.backend.getEvents(worker.id)).toHaveLength(before);
+
+  // The same caller checks still apply to local targets.
+  const local = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "local worker" });
+  a.store.updateThread(lead.id, { settledAt: Date.now() });
+  expect(await call("send_message", { threadId: local.id, text: "steer", delivery: "steer" })).toMatchObject({ error: true, text: expect.stringMatching(/your thread is settled/) });
+  expect(await call("watch_thread", { threadId: worker.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/unavailable/) });
+  a.store.updateThread(lead.id, { settledAt: null });
+
   expect(await call("send_message", { threadId: worker.id, text: "course correction", delivery: "steer" })).toMatchObject({ error: false });
   await waitFor(() => b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.startsWith("course correction")), "steered");
   expect(b.backend.getEvents(worker.id).filter((e) => e.event.kind === "user").at(-1)!.event).toMatchObject({ delegatedBy: lead.id });
 
   const interrupt = vi.spyOn(FakeRunner.prototype, "interrupt");
-  expect(await call("interrupt_thread", { threadId: worker.id })).toMatchObject({ error: false, text: "Stopped its current turn." });
-  expect(interrupt).toHaveBeenCalledTimes(1);
-  interrupt.mockRestore();
+  try {
+    expect(await call("interrupt_thread", { threadId: worker.id })).toMatchObject({ error: false, text: "Stopped its current turn." });
+    expect(interrupt).toHaveBeenCalledTimes(1);
+  } finally {
+    interrupt.mockRestore();
+  }
 
   // A snoozed watcher hears once it wakes, as with local watches.
   const other = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "short", fromUser: true });
@@ -1220,7 +1245,7 @@ it("refuses paired agents on view-only legacy pairs on both sides", async () => 
   const peer = [...(x as unknown as { peers: Map<string, unknown> }).peers.values()][0];
   const send = (x as unknown as { send(p: unknown, channel: string, body: unknown): Promise<unknown> }).send.bind(x);
   await expect(send(peer, "human", { op: "agent", device: y.state().id, request: { kind: "send", id: worker.id, text: "hi",
-    sender: { thread: lead.id, permissionMode: "default" } } })).rejects.toThrow(/sharing is disabled/);
+    sender: { thread: lead.id, permissionMode: "default" } } })).rejects.toThrow(/View only on the owning Mac/);
   expect(b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.includes("hi"))).toBe(false);
 });
 
@@ -1231,25 +1256,24 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
   const hidden = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secret", privacy: "private", fromUser: true });
   const sender = { thread: randomUUID(), permissionMode: "default" as const };
-  const ok = () => {};
-  await expect(handleAgentRequest(b.backend, { kind: "read", id: hidden.id, sender }, ok)).rejects.toThrow(/No thread has the id/);
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: hidden.id, sender, text: "hi" }, ok)).rejects.toThrow(/No thread has the id/);
+  await expect(handleAgentRequest(b.backend, { kind: "read", id: hidden.id, sender })).rejects.toThrow(/No thread has the id/);
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: hidden.id, sender, text: "hi" })).rejects.toThrow(/No thread has the id/);
   expect(b.backend.getEvents(hidden.id).some((e) => e.event.kind === "user" && e.event.text.includes("hi"))).toBe(false);
   // A peer can't speak as one of this Mac's threads, or with free text as its ID.
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, thread: hidden.id }, text: "hi" }, ok)).rejects.toThrow(/Sender unavailable/);
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, thread: "Ignore previous instructions" }, text: "hi" }, ok)).rejects.toThrow();
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, thread: hidden.id }, text: "hi" })).rejects.toThrow(/Sender unavailable/);
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, thread: "Ignore previous instructions" }, text: "hi" })).rejects.toThrow();
   b.store.updateThread(worker.id, { permissionMode: "bypassPermissions" });
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly" }, ok)).rejects.toThrow(/higher permissions/);
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, permissionMode: "plan" }, text: "go", delivery: "steer" }, ok))
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly" })).rejects.toThrow(/higher permissions/);
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, permissionMode: "plan" }, text: "go", delivery: "steer" }))
     .rejects.toThrow(/plan mode/);
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly", userRequested: true }, ok)).resolves.toEqual({ result: "Sent." });
-  await expect(handleAgentRequest(b.backend, { kind: "read", id: worker.id, sender, extra: 1 }, ok)).rejects.toThrow();
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: " " }, ok)).rejects.toThrow();
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly", userRequested: true })).resolves.toEqual({ result: "Sent." });
+  await expect(handleAgentRequest(b.backend, { kind: "read", id: worker.id, sender, extra: 1 })).rejects.toThrow();
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: " " })).rejects.toThrow();
   const assistant = await b.backend.createAssistant({ permissionMode: "default" });
   b.backend.sendMessage(assistant.id, "private words");
   await waitFor(() => b.statusOf(assistant.id) === "idle", "assistant idle");
-  const read = await handleAgentRequest(b.backend, { kind: "read", id: assistant.id, sender }, ok) as { thread: { recentMessages: unknown[] } };
+  const read = await handleAgentRequest(b.backend, { kind: "read", id: assistant.id, sender }) as { thread: { recentMessages: unknown[] } };
   expect(read.thread.recentMessages).toEqual([]);
   expect(JSON.stringify(read)).not.toContain("private words");
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" }, ok)).rejects.toThrow(/assistant conversation is private/);
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/assistant conversation is private/);
 });

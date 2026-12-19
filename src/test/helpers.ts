@@ -154,7 +154,11 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     options.onEvent?.(e);
   }, (thread, hooks) => {
     runnerThreads.push(thread);
-    if (options.runner) return options.runner(thread, hooks);
+    if (options.runner) {
+      const runner = options.runner(thread, hooks);
+      if (runner instanceof FakeRunner) runners.push(runner);
+      return runner;
+    }
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);
     return runner;

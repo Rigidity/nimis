@@ -19,6 +19,7 @@ import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shar
 import type { TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
+import { watchNoteLines } from "@shared/watchNote";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
 import { slotTools } from "./mcpSlots";
@@ -235,27 +236,22 @@ const TOOLS = {
     readOnly: true,
     run: ({ backend, self }, args) => {
       const pairedThreads = backend.desktops.pairedThreads();
-      // Project IDs differ per desktop, so paired threads match by name, even a project only they have.
-      const pairedOnly = args.project !== undefined && args.project !== NO_PROJECT
-        && !backend.listProjects().some((p) => !p.assistant && (p.id === args.project || p.name.toLowerCase() === args.project!.trim().toLowerCase()))
-        && pairedThreads.some(({ project }) => project?.name.toLowerCase() === args.project!.trim().toLowerCase());
-      const projectId = args.project === undefined || args.project === NO_PROJECT || pairedOnly ? args.project : mustProject(backend, args.project).id;
       const names = projectNames(backend);
-      const local = (pairedOnly ? [] : backend.listThreads(projectId))
-        .map((t) => ({ t, summary: { ...threadSummary(t, self, names), ...(t.links.length ? { links: t.links.map(linkLine) } : {}) } }));
-      // Paired desktops' threads, matched by project name since project IDs differ per desktop.
-      const wanted = args.project === undefined ? undefined
-        : (pairedOnly ? args.project.trim() : projectId === NO_PROJECT ? NO_PROJECT : names.get(projectId!) ?? "").toLowerCase();
+      // Project IDs differ per desktop, so paired threads match by name, even a project only they have.
+      const key = args.project?.trim().toLowerCase();
+      const named = args.project !== undefined && args.project !== NO_PROJECT;
+      const local = named ? findProject(backend, args.project!) : undefined;
+      if (named && !local && !pairedThreads.some(({ project }) => project?.name.toLowerCase() === key)) mustProject(backend, args.project!);
+      const wanted = local ? names.get(local.id)!.toLowerCase() : key;
+      const own = named && !local ? [] : backend.listThreads(local?.id ?? args.project).map((t) => ({ t, summary: threadSummary(t, self, names) }));
       const paired = pairedThreads
-        .map(({ thread: t, device, deviceId, project }) => ({ t, summary: {
-          ...threadSummary(t, self, new Map(project ? [[project.id, destinationKey(project)]] : [])),
-          device, deviceId, ...(t.links.length ? { links: t.links.map(linkLine) } : {}),
-        } }))
+        .map(({ thread: t, device, project }) => ({ t, summary: {
+          ...threadSummary(t, self, new Map(project ? [[project.id, destinationKey(project)]] : [])), device } }))
         .filter(({ summary }) => wanted === undefined || summary.project.toLowerCase() === wanted);
-      return [...local, ...paired]
+      return [...own, ...paired]
         .filter(({ t }) => args.includeSettled || t.settledAt === null)
         .sort((a, b) => b.t.updatedAt - a.t.updatedAt)
-        .map(({ summary }) => summary);
+        .map(({ t, summary }) => ({ ...summary, ...(t.links.length ? { links: t.links.map(linkLine) } : {}) }));
     },
   }),
 
@@ -434,7 +430,7 @@ const TOOLS = {
         if (args.verbosePr !== undefined || args.followPr !== undefined || args.continueOnPass) throw new Error("PR options are not available across desktops.");
         backend.activeCaller(self);
         backend.desktops.watchPaired(self, paired, args.events);
-        return `Watching it for: ${args.events.join(", ")}. On a paired desktop, finished news also covers a stop, and turns Nimis started are skipped.`;
+        return `Watching it for: ${args.events.join(", ")}. On a paired desktop, finished news also covers a stop, and turns on other watch news are skipped.`;
       }
       const target = mustThread(backend, args.threadId);
       backend.watchThread(self, target.id, args.events, args);
@@ -878,13 +874,20 @@ function mustThread(backend: Backend, id: string): Thread {
 
 function mustProject(backend: Backend, idOrName: string) {
   if (idOrName === NO_PROJECT) throw new Error("This operation requires a repository.");
+  const project = findProject(backend, idOrName);
+  if (!project) throw new Error(`No project is "${idOrName}". list_projects shows them.`);
+  return project;
+}
+
+/** The project by id or name, if this Mac has one. Throws when several share the name. */
+function findProject(backend: Backend, idOrName: string) {
   // Not the assistant's home, which list_projects doesn't show either.
   const projects = backend.listProjects().filter((p) => !p.assistant);
   const byId = projects.find((p) => p.id === idOrName);
   if (byId) return byId;
   const byName = projects.filter((p) => p.name.toLowerCase() === idOrName.trim().toLowerCase());
-  if (byName.length === 1) return byName[0];
-  throw new Error(byName.length ? `Several projects are named "${idOrName}"; use its id.` : `No project is "${idOrName}". list_projects shows them.`);
+  if (byName.length > 1) throw new Error(`Several projects are named "${idOrName}"; use its id.`);
+  return byName[0];
 }
 
 /**
@@ -938,11 +941,11 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
  * Nothing that depends on a calling thread here: the caller is on the other Mac.
  */
 export function pairedThreadDetails(backend: Backend, t: Thread, compact = false) {
-  const recent = backend.recentMessageEvents(t.id, RECENT_MESSAGES);
-  const events = t.assistant ? [] : compact ? recent.slice(-2) : recent;
-  // Who started the latest turn. A paired watcher skips turns Nimis started, which is what breaks
-  // watch loops across desktops (see Desktops.pairedWatchNews).
-  const input = recent.findLast(({ event }) => event.kind === "user")?.event;
+  const events = t.assistant ? [] : backend.recentMessageEvents(t.id, compact ? 2 : RECENT_MESSAGES);
+  // Whether watch news started the latest turn. A paired watcher isn't told when such a turn ends,
+  // which is what keeps watches across desktops from looping (see Desktops.pairedWatchNews).
+  const input = t.assistant ? undefined : backend.lastInput(t.id);
+  const onWatchNews = !!input && !input.fromUser && !input.delegatedBy && !!watchNoteLines(input.text);
   const waiting = t.assistant ? [] : backend.pendingApprovals().filter((a) => a.threadId === t.id)
     .map((a) => ({ ...approvalSummary(a), canAllow: false, whyNot: "Answer on the owning desktop." }));
   return {
@@ -957,7 +960,7 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
     links: t.links.map(linkDetails),
     workspace: t.workspace,
     queuedMessages: backend.getQueue(t.id).items.length,
-    ...(input?.kind === "user" && { lastInput: input.fromNimis ? "nimis" : inputOrigin(input) }),
+    ...(onWatchNews && { onWatchNews }),
     ...(waiting.length ? { waitingFor: waiting } : {}),
     // read_message cursors only work on this Mac.
     recentMessages: recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),

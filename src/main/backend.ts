@@ -926,22 +926,31 @@ export class Backend {
   }
 
   /**
-   * News of a watched thread on a paired desktop (see Desktops.pairedWatchNews), delivered as local
-   * watch news is: behind a paused queue, or added to a note already waiting. False to retry on the
-   * next poll, which holds it while the watcher is snoozed. A settled or departing watcher drops it,
-   * as local watches pause while settled.
+   * Whether a watcher can take news of a paired desktop's thread now (see Desktops.pairedWatchNews):
+   * "hold" retries on a later poll, so news waits while the watcher is snoozed, and "drop" discards
+   * it, as local watches pause while the watcher is settled or leaving.
    */
-  pairedWatchNote(watcherId: string, text: string) {
-    if (this.quitting) return false;
+  pairedWatcher(watcherId: string): "ready" | "hold" | "drop" {
+    if (this.quitting) return "hold";
     const watcher = this.eligibleWatcher(watcherId);
-    if (!watcher || this.isLocalOnly(watcherId)) return true;
-    if (watcher.snoozedUntil !== null) return false;
+    if (!watcher || this.isLocalOnly(watcherId)) return "drop";
+    return watcher.snoozedUntil !== null ? "hold" : "ready";
+  }
+
+  /** Delivers it as local watch news is: behind a paused queue, or added to a note already waiting. False to retry. */
+  pairedWatchNote(watcherId: string, text: string) {
+    const state = this.pairedWatcher(watcherId);
+    if (state !== "ready") return state === "drop";
     try {
       this.deliverWatchNews(watcherId, [text]);
       return true;
     } catch {
       return false;
     }
+  }
+
+  lastInput(threadId: string) {
+    return this.store.lastInput(threadId);
   }
 
   desktopReport(id: string, text: string) {
@@ -4815,11 +4824,10 @@ export class Backend {
    * The sender's half of the checks for steer and idleOnly delivery, which a paired desktop's sender
    * runs on its own Mac before the target's Mac runs the other half (see deliveryTarget).
    */
-  checkPairedSender(self: string, worker: string, delivery: "steer" | "idleOnly"): PermissionMode {
+  checkPairedSender(self: string, worker: string, delivery: "steer" | "idleOnly") {
     this.checkActiveSender(self);
-    const caller = this.controlCaller(self);
+    this.controlCaller(self);
     if (delivery === "idleOnly") this.checkIdleSender(self, worker);
-    return caller.permissionMode;
   }
 
   private checkActiveSender(self: string) {
