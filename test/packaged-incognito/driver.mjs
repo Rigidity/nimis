@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { app } from "electron";
+import { app, BrowserWindow } from "electron";
 import { PROVIDERS } from "../../src/shared/providers";
 
 assert(app.isPackaged);
@@ -33,8 +33,7 @@ async function until(check, name) {
 }
 
 // Exercise Chromium's keyboard traversal before the first synthetic send.
-async function checkDisclosure(win, id, field, stops) {
-  const wc = win.webContents;
+async function checkDisclosure(wc, id, field, stops) {
   const evaluate = code => wc.executeJavaScript(code);
   await until(() => evaluate(`!!document.querySelector("${field}") && !document.querySelector("${field}").disabled`), field);
   const copy = await evaluate(`(() => {
@@ -108,14 +107,25 @@ async function run() {
     app.focus({ steal: true });
     host.focus();
     await until(() => host.isFocused(), "main window focus");
-    const created = once(app, "browser-window-created");
+    const created = once(app, "web-contents-created");
     for (const type of ["keyDown", "keyUp"]) {
       host.webContents.sendInputEvent({ type, keyCode: "N", modifiers: ["meta", "shift"] });
     }
-    const [, win] = await created;
-    const wc = win.webContents;
-    await once(wc, "did-finish-load");
+    const [, wc] = await Promise.race([
+      created,
+      delay(10000).then(() => assert.fail("Command-Shift-N didn't open Incognito through the main page")),
+    ]);
+    await Promise.race([
+      once(wc, "did-finish-load"),
+      once(wc, "destroyed").then(() => assert.fail("Incognito closed before its page loaded")),
+    ]);
+    assert.equal(BrowserWindow.getAllWindows().length, 1, "Incognito opens inside the main window");
+    const view = host.contentView.children.at(-1);
+    assert.equal(view.webContents, wc, "Incognito is the top view of the main window");
+    assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: host.getContentSize()[0], height: host.getContentSize()[1] });
     assert(wc.getURL().endsWith("/incognito.html"));
+    // The page behind takes no input and doesn't drag the window while Incognito covers it.
+    await until(() => main("document.body.inert"), "main page inert");
     assert(!wc.session.isPersistent());
     assert.notEqual(wc.session, host.webContents.session);
     const evaluate = code => wc.executeJavaScript(code);
@@ -124,15 +134,29 @@ async function run() {
     assert(await evaluate('typeof window.nimis === "undefined" && typeof window.incognito.send === "function"'));
     assert.equal(await evaluate("localStorage.length"), 0);
     assert.equal(await evaluate('document.querySelectorAll("article").length'), 0);
+    const size = host.getSize();
     if (mode === "unlisted") {
-      const [width, height] = win.getMinimumSize();
-      win.setSize(width, height);
-      await wait(`innerWidth <= ${width} && innerHeight <= ${height}`);
+      // The smallest main window, with text enlarged, must still scroll the notice.
+      const [width, height] = host.getMinimumSize();
+      host.setSize(width, height);
+      wc.setZoomFactor(1.5);
+      await wait(`innerWidth <= ${Math.ceil(width / 1.5)} && innerHeight <= ${Math.ceil(height / 1.5)}`);
+      assert.deepEqual(view.getBounds(), { x: 0, y: 0, width: host.getContentSize()[0], height: host.getContentSize()[1] });
       assert(await evaluate('document.querySelector("section").scrollHeight > document.querySelector("section").clientHeight + 1'));
     }
-    win.focus();
-    await until(() => win.isFocused(), "Incognito focus");
-    const disclosure = await checkDisclosure(win, "disclosure", "textarea", ["select", "textarea"]);
+    await until(() => wc.isFocused(), "Incognito focus");
+    if (mode === "selected") {
+      // Switching away and back must not hand the keyboard to the page behind.
+      const other = new BrowserWindow({ width: 320, height: 240 });
+      other.focus();
+      await until(() => other.isFocused(), "other window focus");
+      other.destroy();
+      app.focus({ steal: true });
+      host.focus();
+      await until(() => host.isFocused(), "main window focus again");
+      await until(() => wc.isFocused() && !host.webContents.isFocused(), "Incognito focus after switching back");
+    }
+    const disclosure = await checkDisclosure(wc, "disclosure", "textarea", ["select", "textarea"]);
     assert(disclosure.includes("You can’t reopen it"));
     assert(disclosure.includes(provider === "claude" ? "Anthropic API key" : "OpenAI API key"));
     assert(disclosure.includes("Incognito"));
@@ -149,9 +173,15 @@ async function run() {
       assert.equal(await evaluate('window.incognito.send("forbidden", [], "not-a-home")'), null);
       assert(!existsSync(join(state, "provider-started")));
       assert.equal(sessions().length, 0);
-      const closed = once(win, "closed");
-      win.close();
+      // Command-W closes Incognito. (The synthetic key skips the native menu, so this doesn't prove the menu stays quiet.)
+      const closed = once(wc, "destroyed");
+      for (const type of ["keyDown", "keyUp"]) wc.sendInputEvent({ type, keyCode: "w", modifiers: ["meta"] });
       await closed;
+      assert(!host.contentView.children.includes(view));
+      assert(!host.isDestroyed() && BrowserWindow.getAllWindows().length === 1, "Command-W closed the main window");
+      await until(() => host.webContents.isFocused(), "main window focus after Command-W");
+      await until(async () => !await main("document.body.inert"), "main page interactive after Command-W");
+      host.setSize(...size);
       console.log("Unlisted home refused before provider startup");
       continue;
     }
@@ -195,9 +225,12 @@ async function run() {
       process.kill(process.pid, "SIGKILL");
       return;
     }
-    const closed = once(win, "closed");
-    await evaluate('document.querySelector("header button").click()');
+    const closed = once(wc, "destroyed");
+    await evaluate('setTimeout(() => document.querySelector("header button").click())');
     await closed;
+    assert(!host.contentView.children.includes(view));
+    await until(async () => !await main("document.body.inert"), "main page interactive");
+    await until(() => host.webContents.isFocused(), "main window focus after close");
     await until(() => !existsSync(dir), "normal close");
     await noHistory();
     console.log(provider, "packaged shortcut, preload, image, two turns and close passed");

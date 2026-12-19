@@ -179,7 +179,8 @@ export class ElectronBrowserHost implements BrowserHost {
     view.setBackgroundColor("#ffffff");
     view.setVisible(false);
     view.setBounds({ x: 0, y: 0, ...DEFAULT_SIZE });
-    win.contentView.addChildView(view);
+    // Underneath any other view: Incognito covers the whole window, browser pages included.
+    win.contentView.addChildView(view, 0);
     const page: Page = { partition, view, console: [], error: null, viewport: "desktop", rect: null, zoom: 1 };
     this.pages.set(threadId, page);
     this.wire(threadId, page);

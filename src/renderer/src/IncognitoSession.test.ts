@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { PROVIDERS } from "@shared/providers";
 import { incognitoImage, IncognitoSession } from "./IncognitoSession";
 
-const api = { start: vi.fn(), send: vi.fn() };
+const api = { start: vi.fn(), send: vi.fn(), close: vi.fn() };
 
 it.each(["claude", "codex"] as const)("discloses %s terms before the first send", provider => {
   const info = { provider, model: PROVIDERS[provider].defaultModel, assistants: [] };
@@ -69,4 +69,15 @@ it("offers only an explicit opt-in and explains instruction retention before sen
   expect(html).toContain("selected instructions on the first send and may retain them");
   expect(html).toContain("Assistant memory and history stay off");
   expect(api.send).not.toHaveBeenCalled();
+});
+
+it("drags the window by its header and clears the Mac window controls only when asked", () => {
+  const info = { provider: "claude" as const, model: PROVIDERS.claude.defaultModel, assistants: [] };
+  const header = (inset: boolean) => {
+    const html = renderToStaticMarkup(createElement(IncognitoSession, { api, info, inset }));
+    return html.slice(html.indexOf("<header"), html.indexOf(">", html.indexOf("<header")));
+  };
+  expect(header(true)).toMatch(/\bdrag\b.*\bpl-20\b/);
+  expect(header(false)).toContain("drag");
+  expect(header(false)).not.toContain("pl-20");
 });

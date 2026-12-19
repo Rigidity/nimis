@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import type { IncognitoApi } from "@shared/incognito";
 import { IncognitoSession } from "./IncognitoSession";
+import { isMac } from "./shortcuts";
 import "./styles.css";
 
 const api = (window as Window & { incognito?: IncognitoApi }).incognito;
@@ -13,13 +14,12 @@ if (location.protocol === "file:") {
     root.render(
       <main className="space-y-4 p-6">
         <h1 className="text-base font-semibold">Incognito unavailable</h1>
-        <p role="alert">The temporary window couldn’t connect to Nimis. No message was sent.</p>
-        <button className="rounded-md border px-3 py-2" onClick={() => window.close()}>Close window</button>
+        <p role="alert">Incognito couldn’t connect to Nimis. No message was sent. Press {isMac ? "Command-W" : "Ctrl+W"} to return.</p>
       </main>,
     );
   } else {
-    root.render(<IncognitoSession api={api} info={undefined} />);
+    root.render(<IncognitoSession api={api} info={undefined} inset={isMac} />);
     void Promise.resolve().then(() => api.start()).catch(() => null)
-      .then(info => root.render(<IncognitoSession api={api} info={info} />));
+      .then(info => root.render(<IncognitoSession api={api} info={info} inset={isMac} />));
   }
 }

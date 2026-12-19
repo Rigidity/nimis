@@ -18,7 +18,7 @@ import { wakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
 import { INCOGNITO_ENABLED } from "@shared/incognito";
 import { installCaptureShortcut } from "./captureShortcut";
-import { installIncognitoWindow } from "./incognitoWindow";
+import { installIncognito } from "./incognitoView";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { ReadAloudMusic } from "./readAloudMusic";
 import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
@@ -65,7 +65,7 @@ const browser = new ElectronBrowserHost(
 );
 // Only use the bundled local renderer. A dev server can leave stale files in out/.
 const privateTrace = new PrivateTraceGuard();
-const incognito = INCOGNITO_ENABLED && !process.env.ELECTRON_RENDERER_URL ? installIncognitoWindow(() => privateTrace.recording) : undefined;
+const incognito = INCOGNITO_ENABLED && !process.env.ELECTRON_RENDERER_URL ? installIncognito(() => privateTrace.recording, incognitoChanged) : undefined;
 const runRoot = defaultRunRoot();
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
 const LOCK_WAIT_MS = 5_000;
@@ -204,8 +204,21 @@ function tellBackend(name: string, ...args: unknown[]): void {
   });
 }
 
+function incognitoChanged(): void {
+  sendWindowState();
+  tellPageIncognito();
+}
+
+/** The main page goes inert while Incognito covers it. */
+function tellPageIncognito(): void {
+  if (mainWindow && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send("nimis:incognito-showing", !!incognito?.showing());
+  }
+}
+
 function sendWindowState(): void {
-  tellBackend("windowState", { open: !!mainWindow, focused: !!mainWindow?.isFocused() });
+  // Incognito covers the whole window, so the threads behind it are out of sight.
+  tellBackend("windowState", { open: !!mainWindow, focused: !!mainWindow?.isFocused() && !incognito?.showing() });
 }
 
 function showNotification(id: string, spec: NotificationSpec): void {
@@ -241,7 +254,7 @@ ipcMain.handle("nimis:view-local-link", (event, url: unknown) => {
   });
 });
 
-/** The backend an Incognito window talks to, while there is one. */
+/** The backend Incognito talks to, while there is one. */
 const incognitoBackend = () => quitting || !backend ? null : { rpc: backend, ready: backendReady };
 
 // The new thread page's Incognito button: the same as the shortcut, from the main window only.
@@ -290,7 +303,9 @@ function createWindow(): void {
   // A new window doesn't know the threads yet, and until the page has loaded its threads, a thread a
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
-  incognito?.listen(mainWindow, incognitoBackend);
+  incognito?.listen(mainWindow);
+  // A page reloaded behind Incognito (the menu's Reload, or a crash) starts out interactive.
+  mainWindow.webContents.on("dom-ready", () => { if (incognito?.showing()) tellPageIncognito(); });
   mainWindow.webContents.on("did-start-loading", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("render-process-gone", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));

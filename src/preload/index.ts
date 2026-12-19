@@ -84,6 +84,33 @@ contextBridge.exposeInMainWorld("onQuickCapture", (open: () => void) => {
 
 // Desktop window only, like the shortcut it stands for. No remote bridge.
 contextBridge.exposeInMainWorld("openIncognito", () => ipcRenderer.invoke("nimis:open-incognito"));
+// The main process catches Command-Shift-N; the page checks it may open Incognito, as for its button.
+let incognitoShortcut: (() => void) | undefined;
+ipcRenderer.on("nimis:incognito-shortcut", () => incognitoShortcut?.());
+contextBridge.exposeInMainWorld("onIncognitoShortcut", (open: () => void) => {
+  incognitoShortcut = open;
+  return () => { incognitoShortcut = undefined; };
+});
+// While Incognito covers the window, the page behind it takes no input, and none of it drags the window.
+// Afterwards, what had the focus gets it back.
+type Focusable = { focus(): void };
+let refocus: Focusable | null = null;
+ipcRenderer.on("nimis:incognito-showing", (_e, showing: unknown) => {
+  // The preload builds without the DOM types; the page's document is there all the same.
+  const { document } = globalThis as unknown as {
+    document: {
+      body: { inert: boolean } | null;
+      activeElement: Focusable | null;
+    };
+  };
+  const on = showing === true;
+  if (on && !refocus) refocus = document.activeElement;
+  if (document.body) document.body.inert = on;
+  if (!on) {
+    refocus?.focus();
+    refocus = null;
+  }
+});
 
 // Mac desktop only. These actions have no remote bridge.
 if (process.platform === "darwin") {
