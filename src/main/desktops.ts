@@ -46,7 +46,13 @@ const command = z.strictObject({
   text: z.string().max(32000),
   ceiling: z.preprocess(upgradePermissionMode, z.enum(["auto", "bypassPermissions"])),
 });
-type Command = z.infer<typeof command>;
+type LegacyLimit = "default" | "acceptEdits";
+type Command = z.infer<typeof command> & { priorCeiling?: LegacyLimit };
+
+// A queued operation must reach even an older peer with its original limit.
+function wireCommand({ priorCeiling, ...c }: Command) {
+  return { ...c, ceiling: priorCeiling ?? c.ceiling };
+}
 type Job = DesktopJob & {
   device: string;
   key: string;
@@ -69,6 +75,7 @@ type Receipt = {
   project: string;
   ceiling: PermissionMode;
   permissionsChanged?: boolean;
+  priorWorkerMode?: LegacyLimit;
   stopped?: boolean;
   hashes?: Record<string, string>;
   seen: Record<string, string>;
@@ -236,14 +243,6 @@ export class Desktops {
     private emit?: (event: BackendEvent) => void,
   ) {
     this.data = store.getValue<Journal>(key) ?? { id: randomUUID(), jobs: [], projects: [], receipts: {} };
-    let upgraded = false;
-    for (const entry of [...Object.values(this.data.receipts), ...this.data.jobs.flatMap(job => job.queue)]) {
-      if (upgradePermissionMode(entry.ceiling) !== entry.ceiling) {
-        entry.ceiling = "auto";
-        upgraded = true;
-      }
-    }
-    if (upgraded) store.setSetting(key, this.data);
     this.lan = new Lan(store, this.data.id, (...args) => this.receive(...args), loopback);
     if (this.data.enrollment) {
       this.connecting = this.data.enrollment.invite;
@@ -650,10 +649,11 @@ export class Desktops {
       (channel === "human" && (request.op === "view" || request.op === "directory" ||
         (request.op === "thread" && ["read", "changes", "diff"].includes(request.request?.kind ?? "")) ||
         (request.op === "agent" && request.request?.kind === "read")));
+    const payload = channel === "work" ? wireCommand(body as Command) : body;
     const wire = group ? {
       from: this.data.id, exchange: this.keys().exchange.public,
-      box: seal(p.secret, context, { nonce, boot: p.boot, body }),
-    } : body;
+      box: seal(p.secret, context, { nonce, boot: p.boot, body: payload }),
+    } : payload;
     const result = await this.route(p.url, p.device, p.cert, p.manual, channel, token(p.secret, channel, p.device), wire, () => {
       if (channel !== "revoke" && !removal) this.check(p);
       const humanStop = channel === "human" && (body as { op: string }).op === "stopAssignment";
@@ -1067,8 +1067,11 @@ export class Desktops {
         if (p.sharing === "view")
           requireThat(body.op === "view" || body.method === "getEvents", "View only on the owning Mac.");
         return this.human(body);
-      case "work":
-        return this.execute(command.parse(body), p);
+      case "work": {
+        const c: Command = command.parse(body);
+        if (body.ceiling === "default" || body.ceiling === "acceptEdits") c.priorCeiling = body.ceiling;
+        return this.execute(c, p);
+      }
       case "sync":
         return {
           projects: this.catalog(),
@@ -1441,13 +1444,13 @@ export class Desktops {
     let r = this.data.receipts[k];
     if (!r) {
       requireThat(c.action !== "steer");
-      r = this.data.receipts[k] = { thread: randomUUID(), owner: c.owner, project: c.project, ceiling: c.ceiling, seen: {} };
+      r = this.data.receipts[k] = { thread: randomUUID(), owner: c.owner, project: c.project, ceiling: c.ceiling, priorWorkerMode: c.priorCeiling, seen: {} };
       this.save();
     }
     requireThat(r.owner === c.owner && r.project === c.project);
     if (this.active.has(k)) return { busy: true };
     const hashes = (r.hashes ??= {});
-    const hash = createHash("sha256").update(JSON.stringify(c)).digest("hex");
+    const hash = createHash("sha256").update(JSON.stringify(wireCommand(c))).digest("hex");
     requireThat(!hashes[c.operation] || hashes[c.operation] === hash, "Operation changed.");
     hashes[c.operation] = hash;
     const previous = r.seen[c.operation];
@@ -1494,12 +1497,17 @@ export class Desktops {
         requireThat(first?.kind === "user" && first.uuid, "Missing assignment message.");
         r.messages = [first.uuid];
       } else {
+        // With an older sender, compare the worker and this operation before
+        // mapping both to Auto. The receipt alone only limits the original start.
+        const withinOriginalLimit = !c.priorCeiling || thread?.permissionMode !== "auto" ||
+          r.priorWorkerMode === "default" || r.priorWorkerMode === c.priorCeiling;
         if (thread)
           requireThat(
             this.ownsTurn(r) &&
               !thread.assistant &&
               thread.projectId === c.project &&
-              (humanStop || (!r.permissionsChanged && permissionWithin(thread.permissionMode, leastPermissive(c.ceiling, r.ceiling)))),
+              (humanStop || (!r.permissionsChanged && withinOriginalLimit &&
+                permissionWithin(thread.permissionMode, leastPermissive(c.ceiling, r.ceiling)))),
             "Worker permissions changed.",
           );
         if (c.action === "stop") {

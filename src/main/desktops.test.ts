@@ -277,6 +277,47 @@ it.each(["default", "acceptEdits", "auto"])("rechecks queued work against the or
   }
 });
 
+it.each([
+  ["auto", "default", false],
+  ["auto", "acceptEdits", false],
+  ["acceptEdits", "default", false],
+  ["acceptEdits", "acceptEdits", true],
+  ["default", "acceptEdits", true],
+])("checks the original %s worker against a queued %s stop", async (startMode, mode, allowed) => {
+  const { a, b, x, y, hold } = await setup();
+  hold.b = true;
+  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const id = randomUUID(), device = y.state().id;
+  x.submit(lead.id, { action: "start", request: id, device, project: b.project.id, text: "work", reason: "only there" });
+  // Emulate a start from the old peer before the lead upgrades.
+  if (startMode !== "auto") Object.assign(x["data"].jobs[0].queue[0], { priorCeiling: startMode });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  expect(worker.permissionMode).toBe("auto");
+  await waitFor(() => b.statusOf(worker.id) === "running", "worker started");
+  x.submit(lead.id, { action: "stop", id, request: randomUUID(), device });
+  x.shutdown();
+  const journal = x["data"];
+  Object.assign(journal.jobs[0].queue[0], { ceiling: mode });
+  a.store.setSetting("pairedDesktops.v1", journal);
+  a.store["db"].prepare("UPDATE threads SET permission_mode=? WHERE id=?").run(mode, lead.id);
+  a.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+  const store = new Store(a.store.file);
+  const restored = new Desktops(a.backend, store);
+  onTestFinished(() => { restored.shutdown(); store["db"].close(); });
+  restored.transport = (_, ...args) => y.receive(...args);
+  await restored.poll();
+  if (allowed) {
+    expect(restored.state().jobs[0].status).toBe("stopped");
+    return;
+  }
+  expect(restored.state().jobs[0].error).toMatch(/Worker permissions changed/);
+  expect(b.statusOf(worker.id)).toBe("running");
+  await restored.ui({ op: "cancel", id });
+  await restored.poll();
+  expect(restored.state().jobs[0].status).toBe("stopped");
+});
+
 it("cancels offline work across a restart before any execution", async () => {
   const { a, b, x, y } = await setup();
   const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
@@ -969,21 +1010,6 @@ it("keeps a paired creation valid across a sidebar reorder on the host", async (
     kind: "create", id: b.project.id, workspace: "local", text: "hello", operation: randomUUID(), revision: defaults.revision,
   });
   expect(b.thread(created!)?.projectId).toBe(b.project.id);
-});
-
-it("upgrades stored desktop commands and receipts once without changing other limits", async () => {
-  const t = await makeProject();
-  const key = "pairedDesktops.v1";
-  const journal = { id: randomUUID(), projects: [], jobs: [{ queue: [{ ceiling: "default" }, { ceiling: "bypassPermissions" }] }],
-    receipts: { job: { ceiling: "acceptEdits" } } };
-  t.store.setSetting(key, journal);
-  const write = vi.spyOn(t.store, "setSetting");
-  new Desktops(t.backend, t.store).shutdown();
-  new Desktops(t.backend, t.store).shutdown();
-  expect(write.mock.calls.filter(([name]) => name === key)).toHaveLength(1);
-  expect(t.store.getValue(key)).toEqual({ ...journal, jobs: [{ queue: [{ ceiling: "auto" }, { ceiling: "bypassPermissions" }] }],
-    receipts: { job: { ceiling: "auto" } } });
-  t.backend.shutdown();
 });
 
 it("maps an older host’s defaults, conversation and agent reads without changing the host revision", async () => {

@@ -492,8 +492,8 @@ function upgradeThreadPermissions(db: DatabaseSync) {
   const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key);
   if (row) {
     const journal = JSON.parse(String(row.value)) as {
-      jobs: { owner: string; humanStop?: boolean; queue: { instruction?: number; ceiling: string }[] }[];
-      receipts: Record<string, { thread: string; ceiling: string; permissionsChanged?: boolean }>;
+      jobs: { owner: string; humanStop?: boolean; queue: { instruction?: number; ceiling: string; priorCeiling?: string }[] }[];
+      receipts: Record<string, { thread: string; ceiling: string; permissionsChanged?: boolean; priorWorkerMode?: string }>;
     };
     const lookup = db.prepare("SELECT permission_mode FROM threads WHERE id = ?");
     const mode = (id: string) => lookup.get(id)?.permission_mode;
@@ -502,15 +502,23 @@ function upgradeThreadPermissions(db: DatabaseSync) {
       (actual === "auto" && (limit === "default" || limit === "acceptEdits")) ||
       (actual === "acceptEdits" && limit === "default");
     for (const job of journal.jobs) {
-      if (job.humanStop || !job.queue.length) continue;
+      if (!job.queue.length) continue;
       const lead = mode(job.owner);
       for (const command of job.queue) {
         // As in supersedePending, retain the operation for receipt reconciliation.
-        if (exceeded(command.ceiling, lead)) delete command.instruction;
+        if (!job.humanStop && exceeded(command.ceiling, lead)) delete command.instruction;
+        // Keep the original envelope for the remote worker check and retry identity.
+        if (command.ceiling === "default" || command.ceiling === "acceptEdits") {
+          command.priorCeiling = command.ceiling;
+          command.ceiling = "auto";
+        }
       }
     }
     for (const receipt of Object.values(journal.receipts)) {
-      if (exceeded(mode(receipt.thread), receipt.ceiling)) receipt.permissionsChanged = true;
+      const worker = mode(receipt.thread);
+      if (exceeded(worker, receipt.ceiling)) receipt.permissionsChanged = true;
+      if (worker === "default" || worker === "acceptEdits") receipt.priorWorkerMode = worker;
+      if (receipt.ceiling === "default" || receipt.ceiling === "acceptEdits") receipt.ceiling = "auto";
     }
     db.prepare("UPDATE settings SET value = ? WHERE key = ?").run(JSON.stringify(journal), key);
   }

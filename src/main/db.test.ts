@@ -61,8 +61,8 @@ describe("Store", () => {
     expect(store.getValue("defaultPermissionMode")).toBe("auto");
     expect(store.getValue("askNimisTools")).toBeNull();
     expect(store.getValue("pairedDesktops.v1")).toEqual({
-      jobs: [{ owner: "worker", queue: [{ ceiling: "acceptEdits", ...(mode === "acceptEdits" && { instruction: 7 }) }] }],
-      receipts: { pending: { thread: "worker", ceiling: "default", ...(mode === "acceptEdits" && { permissionsChanged: true }) } },
+      jobs: [{ owner: "worker", queue: [{ ceiling: "auto", priorCeiling: "acceptEdits", ...(mode === "acceptEdits" && { instruction: 7 }) }] }],
+      receipts: { pending: { thread: "worker", ceiling: "auto", priorWorkerMode: mode, ...(mode === "acceptEdits" && { permissionsChanged: true }) } },
     });
     expect(store.getProject("repo")?.defaults).toEqual({ permissionMode: "auto", effort: "high" });
     expect(store.getThread("worker")?.permissionMode).toBe("auto");
@@ -71,9 +71,11 @@ describe("Store", () => {
       .toMatchObject({ permission_mode: "auto", assistant_target_mode: "auto" });
     expect(store["db"].prepare("SELECT ceiling FROM schedule_delegations").get()).toMatchObject({ ceiling: "auto" });
     store.setSetting("defaultPermissionMode", "plan");
+    const journal = store.getValue("pairedDesktops.v1");
     store.updateThread("worker", { permissionMode: "bypassPermissions" });
     store["db"].close();
     const reopened = new Store(file);
+    expect(reopened.getValue("pairedDesktops.v1")).toEqual(journal);
     expect(reopened.getValue("defaultPermissionMode")).toBe("plan");
     expect(reopened.getThread("worker")?.permissionMode).toBe("bypassPermissions");
     reopened["db"].close();
