@@ -362,14 +362,26 @@ it.each(["show", "after", "hide"] as const)("distinguishes Codex partial and fin
   const events: ThreadEvent[] = [
     { kind: "reply", phase: "partial_answer", blocks: [{ type: "text", text: "Checking example.com?q=test" }] },
     { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "نكمل؟" }] },
+    { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "On continue ?" }] },
+    { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "Checking a ? b : c" }] },
     { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text: "Final answer" }] },
   ];
   for (const running of [true, false]) {
     const html = renderPairedTimeline(events, "all", { intermediateText, running });
     expect(html.includes("Checking example")).toBe(intermediateText === "show" || (running && intermediateText === "after"));
     expect(html).toContain("نكمل؟");
+    expect(html).toContain("On continue ?");
+    expect(html.includes("Checking a ? b : c")).toBe(intermediateText === "show" || (running && intermediateText === "after"));
     expect(html).toContain("Final answer");
   }
+});
+
+it("attributes older pending calls to the paired agent outside the mounted history", () => {
+  const updates = Array.from({ length: 50 }, (): ThreadEvent => ({ kind: "reply", blocks: [{ type: "reasoning", text: "Update" }] }));
+  const html = renderPairedTimeline([
+    { kind: "reply", blocks: [{ type: "tool", id: "tool", name: "Bash", input: {} }] }, ...updates,
+  ], "all", { approvals: [request], intermediateText: "hide", running: true });
+  expect(html).toContain("Codex wants to use Bash");
 });
 
 it("shows only the newest status while streaming, and reveals folded search matches", () => {

@@ -596,7 +596,7 @@ export const Timeline = memo(function Timeline({
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
             {unmountedApprovals(timeline, approvals, from).map(({ request, who }) => (
-              <PendingApproval key={request.id} request={request} who={who && subagentName(who)} />
+              <PendingApproval key={request.id} request={request} who={who ? subagentName(who) : ctx.agent} />
             ))}
             {ctx.orphanApprovals.map((a) => (
               <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
