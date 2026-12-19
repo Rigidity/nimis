@@ -1,6 +1,6 @@
 import { agentTime, eventSentAt } from "./agentTime";
 import { snoozeTiming } from "./snoozeTiming";
-import { ROLE_CONTEXT } from "@shared/templates";
+import { ROLE_CONTEXT, type PromptTemplate } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
@@ -30,7 +30,7 @@ import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
 import { replyPage } from "./replyPage";
-import { PAIRED_TEXT_MAX } from "@shared/desktop";
+import { PAIRED_TEXT_MAX, PAIRED_TURN_NEWS } from "@shared/desktop";
 import { truncate } from "./titler";
 import { WAKE_REASONS } from "./wake";
 import { NOTIFY_PRIORITIES } from "./ntfy";
@@ -110,6 +110,47 @@ const watchKinds = Object.entries(WATCH_EVENT_DESCRIPTIONS)
   .map(([event, what]) => `"${event}" (${what})`)
   .join(", ");
 const watchEvents = z.array(z.enum(WATCH_EVENTS));
+
+/** create_thread's arguments for the new thread, which a paired desktop checks too (see pairedAgents.ts). */
+export const workerShape = {
+  overrideUsageStop: userAsked("Only when the user asked to start this one turn despite the usage stop."),
+  roleId: z.string().min(1).optional().describe("Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings."),
+  prompt: z.string().describe("Include the requested outcome, target and relevant instructions. Workers cannot see this conversation."),
+  title: z.string().optional().describe("Short initial name. Nimis can refresh it."),
+  links: z
+    .array(z.object({ target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123."), role: role.optional().describe("Default implementing.") }))
+    .optional()
+    .describe(
+      "Exact implementation or review links. Defaults to first GitHub or Jira URL in prompt. Omit for @no-project.",
+    ),
+  exactTitle: z.boolean().optional().describe("Disable automatic naming only for an exact user-specified title."),
+  workspace: z
+    .enum(["worktree", "local"])
+    .optional()
+    .describe("worktree creates a branch. local shares the main checkout. Defaults to the project's default, else worktree. @no-project uses its own local folder."),
+  provider: z
+    .enum(PROVIDER_IDS as [ProviderId, ...ProviderId[]])
+    .optional()
+    .describe(`The coding agent to run it with: ${PROVIDER_IDS.map((p) => `"${p}" (${providerLabel(p)})`).join(", ")}. Defaults to the provider of \`model\`, else of the default model.`),
+  model: z.string().optional().describe(`A model id of the provider's, like ${allModels().map((m) => m.value).slice(0, 2).join(" or ")}. Defaults to the project's or user's default model, if it's the provider's, or the worker model rules' choice while they're on.`),
+  effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort. Defaults to the project's or user's default, or the worker model rules' choice while they're on."),
+  complexity: z
+    .enum(["simple", "complex"])
+    .optional()
+    .describe(
+      "How hard the task is. Required while the user's worker model rules are on (get_usage shows them): they pick the model and effort for it, and fall back to the simple choice when the budget runs low. Pass model or effort only to override them, as the user asked; overrides outside the rules are refused.",
+    ),
+  reason: z.string().optional().describe("Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override."),
+  permissionMode: z
+    .enum(PERMISSION_VALUES)
+    .optional()
+    .describe(
+      'From least to most allowed: "plan", "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions: Ask by default, Approve or Reject). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
+    ),
+};
+export type WorkerArgs = z.infer<z.ZodObject<typeof workerShape>>;
+// The ones create_thread lists first, in the order agents read them.
+const { overrideUsageStop: overrideArg, roleId: roleArg, prompt: promptArg, ...laterWorkerArgs } = workerShape;
 
 const beads = beadTools(def);
 const schedules = scheduleTools(def);
@@ -295,66 +336,38 @@ const TOOLS = {
     description:
       "Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace \"worktree\" for isolation. Watch events arrive after your turn.",
     shape: {
-      overrideUsageStop: userAsked("Only when the user asked to start this one turn despite the usage stop."),
+      overrideUsageStop: overrideArg,
       privacy: z.literal("ordinary").optional(),
-      roleId: z.string().min(1).optional().describe("Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings."),
-      prompt: z.string().describe("Include the requested outcome, target and relevant instructions. Workers cannot see this conversation."),
+      roleId: roleArg,
+      prompt: promptArg,
       watch: watchEvents.describe(
         `Events to receive after your turn. [] disables watching. Options: ${watchKinds}.`,
       ),
-      project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work. On another desktop, one of its projects, by default the one named as yours."),
+      project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work. With device, one of that desktop's projects, by default the one named as yours."),
       device: z.string().optional().describe("Start it on a paired desktop instead: its name or ID, as list_threads shows it."),
-      title: z.string().optional().describe("Short initial name. Nimis can refresh it."),
-      links: z
-        .array(z.object({ target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123."), role: role.optional().describe("Default implementing.") }))
-        .optional()
-        .describe(
-          "Exact implementation or review links. Defaults to first GitHub or Jira URL in prompt. Omit for @no-project.",
-        ),
-      exactTitle: z.boolean().optional().describe("Disable automatic naming only for an exact user-specified title."),
-      workspace: z
-        .enum(["worktree", "local"])
-        .optional()
-        .describe("worktree creates a branch. local shares the main checkout. Defaults to the project's default, else worktree. @no-project uses its own local folder."),
-      provider: z
-        .enum(PROVIDER_IDS as [ProviderId, ...ProviderId[]])
-        .optional()
-        .describe(`The coding agent to run it with: ${PROVIDER_IDS.map((p) => `"${p}" (${providerLabel(p)})`).join(", ")}. Defaults to the provider of \`model\`, else of the default model.`),
-      model: z.string().optional().describe(`A model id of the provider's, like ${allModels().map((m) => m.value).slice(0, 2).join(" or ")}. Defaults to the project's or user's default model, if it's the provider's, or the worker model rules' choice while they're on.`),
-      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort. Defaults to the project's or user's default, or the worker model rules' choice while they're on."),
-      complexity: z
-        .enum(["simple", "complex"])
-        .optional()
-        .describe(
-          "How hard the task is. Required while the user's worker model rules are on (get_usage shows them): they pick the model and effort for it, and fall back to the simple choice when the budget runs low. Pass model or effort only to override them, as the user asked; overrides outside the rules are refused.",
-        ),
-      reason: z.string().optional().describe("Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override."),
-      permissionMode: z
-        .enum(PERMISSION_VALUES)
-        .optional()
-        .describe(
-          'From least to most allowed: "plan", "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions: Ask by default, Approve or Reject). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
-        ),
+      ...laterWorkerArgs,
     },
     run: async ({ backend, self, call }, args) => {
       // Server calls can arrive with replacement arguments after validation.
       if (args.privacy !== undefined && args.privacy !== "ordinary") throw new Error("Thread unavailable.");
       const recheck = args.overrideUsageStop === true ? backend.turnGuard(self, call.signal) : undefined;
       const parent = mustThread(backend, self);
-      const { device, watch, project: _, privacy: __, ...worker } = args;
+      const { device, watch, project: requested = parent.projectId, privacy: _, ...worker } = args;
       if (device !== undefined) {
         // This Mac checks its own thread; the paired desktop checks the rest, as for a local thread.
         backend.checkPairedCreator(self);
         const desktop = backend.desktops.pairedDesktop(device);
-        if (args.prompt.trim().length > PAIRED_TEXT_MAX) throw new Error("Messages to a paired desktop are limited to 32,000 characters.");
+        // As withSender trims it here.
+        const prompt = checkPairedText(worker.prompt.trim());
+        for (const text of [worker.title, worker.model, worker.reason, ...worker.links?.map((l) => l.target) ?? []])
+          checkPairedText(text ?? "", "Titles, models, reasons and links sent to a paired desktop are limited to 32,000 characters each.");
         // Project IDs differ per desktop: a project here goes by its name, as list_threads matches them.
-        const named = args.project ?? parent.projectId;
-        const destination = backend.listProjects().find((p) => p.id === named)?.name ?? named;
+        const destination = backend.listProjects().find((p) => p.id === requested)?.name ?? requested;
         recheck?.();
-        return backend.desktops.createPaired(self, desktop, destination, worker, watch);
+        return backend.desktops.createPaired(self, desktop, destination, { ...worker, prompt }, watch);
       }
-      const request = recheck && { overrideUsageStop: true, recheck };
-      return startWorker(backend, { thread: self, permissionMode: parent.permissionMode, local: true }, args.project ?? parent.projectId, worker, watch, request);
+      const project = requested === NO_PROJECT ? generalTasks : mustProject(backend, requested);
+      return startWorker(backend, { thread: self, permissionMode: parent.permissionMode }, project, backend.workerRoles(self, project.id), worker, watch, recheck);
     },
   }),
 
@@ -379,7 +392,7 @@ const TOOLS = {
       if (paired) {
         if (args.pr !== undefined) throw new Error("PR scope is not available across desktops.");
         if (!args.text.trim()) throw new Error("The message is empty.");
-        if (args.text.trim().length > PAIRED_TEXT_MAX) throw new Error("Messages to a paired desktop are limited to 32,000 characters.");
+        checkPairedText(args.text.trim());
         if (args.delivery !== undefined) backend.checkPairedSender(self, args.threadId, args.delivery);
         call.signal?.throwIfAborted();
         const { result } = await backend.desktops.agent(self, paired, {
@@ -421,11 +434,10 @@ const TOOLS = {
       if (paired) {
         // Paid follow-up runs on the worker's Mac for a lead there.
         if (args.followPr !== undefined || args.continueOnPass) throw new Error("PR follow-up is not available across desktops yet.");
-        await backend.desktops.watchPaired(self, paired, args.events, args.verbosePr);
+        await backend.desktops.watchPaired(self, paired, args.events, { verbosePr: args.verbosePr });
         const watching = `Watching it for: ${args.events.join(", ")}.`;
         // Needs-input and PR news are the same as locally.
-        return args.events.some((e) => e === "finished" || e === "failed" || e === "stopped")
-          ? `${watching} On a paired desktop, finished news also covers a stop, and turns on other watch news are skipped.` : watching;
+        return args.events.some((e) => e === "finished" || e === "failed" || e === "stopped") ? `${watching} ${PAIRED_TURN_NEWS}` : watching;
       }
       const target = mustThread(backend, args.threadId);
       await backend.watchWhenIdle(self, target.id, args.events, args, call.signal);
@@ -1121,25 +1133,13 @@ function workerModelRules(backend: Backend) {
   };
 }
 
-/** create_thread's arguments for the new thread, which a paired desktop takes too (see pairedAgents.ts). */
-export type WorkerArgs = {
-  prompt: string; title?: string; exactTitle?: boolean; roleId?: string; links?: { target: string; role?: "implementing" | "reviewing" }[];
-  workspace?: "worktree" | "local"; provider?: ProviderId; model?: string; effort?: EffortLevel; complexity?: TaskComplexity; reason?: string;
-  permissionMode?: PermissionMode; overrideUsageStop?: boolean;
-};
-
 /**
- * Starts create_thread's thread on this Mac, for `lead`: a thread here, or one on a paired desktop
- * with the permission mode its Mac checked it with. `destination` is a project's id or name here,
- * or @no-project.
+ * Starts create_thread's thread on this Mac in `project`, with one of `roles` if asked, for `lead`:
+ * a thread here, or one on a paired desktop (`paired`) with the permission mode its Mac checked it with.
  */
-export async function startWorker(backend: Backend, lead: { thread: string; permissionMode: PermissionMode; local: boolean }, destination: string,
-  args: WorkerArgs, watch: WatchEvent[], request?: { recheck: () => void; overrideUsageStop?: boolean }) {
-  const project = destination === NO_PROJECT ? generalTasks
-    : lead.local ? mustProject(backend, destination)
-    : findProject(backend, destination) ?? missing(`No project is "${destination}" on that desktop.`);
-  const roles = () => lead.local ? backend.workerRoles(lead.thread, project.id) : backend.sharedRoles(project.id);
-  const workerRole = args.roleId === undefined ? undefined : roles().find(t => t.id === args.roleId);
+export async function startWorker(backend: Backend, lead: { thread: string; permissionMode: PermissionMode; paired?: boolean }, project: { id: string; name: string },
+  roles: PromptTemplate[], args: WorkerArgs, watch: WatchEvent[], recheck?: () => void) {
+  const workerRole = args.roleId === undefined ? undefined : roles.find(t => t.id === args.roleId);
   if (args.roleId !== undefined && !workerRole) throw new Error("Worker role unavailable for this project.");
   if (workerRole) {
     for (const key of ["model", "workspace", "effort"] as const) {
@@ -1170,16 +1170,26 @@ export async function startWorker(backend: Backend, lead: { thread: string; perm
       permissionMode,
       links: args.links,
     },
-    lead.local ? lead.thread : undefined,
-    watch, undefined, undefined, lead.local ? request : { recheck: () => {}, ...request, pairedLead: lead.thread },
+    lead.paired ? undefined : lead.thread,
+    watch, undefined, undefined, { recheck, overrideUsageStop: args.overrideUsageStop === true, ...(lead.paired && { pairedLead: lead.thread }) },
   );
   return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
     workspace: thread.workspace, effort: thread.effort, ...(args.overrideUsageStop === true && { usage: "First turn only overrides the usage stop. Settings unchanged." }), ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }),
     ...(worker.modelChoice && { modelChoice: worker.modelChoice }) };
 }
 
-function missing(text: string): never {
-  throw new Error(text);
+/** create_thread's project here for a lead on a paired desktop, which names it as list_threads shows it. */
+export function pairedDestination(backend: Backend, project: string) {
+  if (project === NO_PROJECT) return generalTasks;
+  const found = findProject(backend, project);
+  if (!found) throw new Error(`No project is "${project}" on that desktop.`);
+  return found;
+}
+
+/** Text sent to a paired desktop, within what it takes. */
+function checkPairedText(text: string, error = "Messages to a paired desktop are limited to 32,000 characters.") {
+  if (text.length > PAIRED_TEXT_MAX) throw new Error(error);
+  return text;
 }
 
 /**

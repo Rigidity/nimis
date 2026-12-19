@@ -12,6 +12,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commit, sh, waitFor } from "../test/helpers";
 import { setup } from "../test/pairedDesktops";
+import { PAIRED_TURN_NEWS } from "@shared/desktop";
 import { feedSdk } from "../test/sdkEvents";
 
 type Side = { name: "local" | "paired"; backend: Backend; store: Store; worker: string; idle: string; hooks: RunnerHooks; sync: () => Promise<void> };
@@ -511,9 +512,11 @@ for (const path of ["server", "direct"] as const)
           const id = body.text.id as string;
           created.push(id);
           ids.set(id, `<thread ${created.length}>`);
-          // Where it is shows only for the paired one.
+          // Where it is shows only for the paired one, with what its watch hears differently, as watch_thread says.
           expect(body.text.device).toBe(name === "paired" ? device : undefined);
+          expect(body.text.watch).toBe(name === "paired" && (args.watch as string[] | undefined)?.includes("finished") ? PAIRED_TURN_NEWS : undefined);
           delete body.text.device;
+          delete body.text.watch;
         }
         log.push([args, body]);
       };

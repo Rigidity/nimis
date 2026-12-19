@@ -12,8 +12,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { PAIRED_TEXT_MAX } from "@shared/desktop";
 import { applyThreadChange, threadChange } from "./mcpManagement";
 import { changeQuery, type ChangeQuery } from "./mcpChanges";
-import { answerResult, pairedThreadDetails, rename, settleOther, startWorker, unsettle, type WorkerArgs } from "./mcp";
-import { PROVIDER_IDS, type ProviderId } from "@shared/providers";
+import { answerResult, pairedDestination, pairedThreadDetails, rename, settleOther, startWorker, unsettle, workerShape, type WorkerArgs } from "./mcp";
 import { snoozeTiming } from "./snoozeTiming";
 import { CHANGES_UNAVAILABLE, inspect, INSPECTION_UNAVAILABLE, PAIRED_INSPECTIONS } from "./mcpInspection";
 import type { Backend } from "./backend";
@@ -71,13 +70,10 @@ const agentRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("moveQueued"), id, sender, revision: id, messageId: id, neighborId: id, userRequested: z.boolean().optional() }),
   // Another thread's task, so only at the user's request, as stop_task takes it.
   z.strictObject({ kind: z.literal("stopTask"), id, sender, taskId: id, toolUseId: id }),
-  // `id` names the project, as create_thread's caller gave it or the same-named one, or @no-project.
-  z.strictObject({ kind: z.literal("create"), id: z.string().max(PAIRED_TEXT_MAX), sender, args: z.strictObject({
-    prompt: z.string().max(PAIRED_TEXT_MAX), title: text.optional(), exactTitle: z.boolean().optional(), roleId: id.optional(),
-    links: z.array(z.strictObject({ target: text, role: z.enum(["implementing", "reviewing"]).optional() })).max(100).optional(),
-    workspace: z.enum(["worktree", "local"]).optional(), provider: z.enum(PROVIDER_IDS as [ProviderId, ...ProviderId[]]).optional(), model: text.optional(),
-    effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(), complexity: z.enum(["simple", "complex"]).optional(), reason: text.optional(),
-    permissionMode: z.preprocess(upgradePermissionMode, z.enum(PERMISSION_VALUES)).optional(), overrideUsageStop: z.boolean().optional(),
+  // create_thread's own arguments, bounded as the caller's Mac checks them.
+  z.strictObject({ kind: z.literal("create"), project: text, sender, args: z.strictObject(workerShape).extend({
+    prompt: text, title: text.optional(), model: text.optional(), reason: text.optional(), roleId: id.optional(),
+    links: z.array(z.strictObject({ ...workerShape.links.unwrap().element.shape, target: text })).optional(),
   }) }),
 ]);
 type PairedInspection = (typeof PAIRED_INSPECTIONS)[number];
@@ -107,7 +103,8 @@ export type QueueCall = ({ revision: string; userRequested?: boolean } & (
   | { kind: "moveQueued"; messageId: string; neighborId: string }))
   | { kind: "stopTask"; taskId: string; toolUseId: string };
 
-export type CreateCall = { kind: "create"; args: WorkerArgs };
+/** `project` names one there as list_threads shows it, or is @no-project. */
+export type CreateCall = { kind: "create"; project: string; args: WorkerArgs };
 
 export const AGENT_FEATURE = "agents/1";
 /** Answering approvals and questions (answer_approval, answer_question). */
@@ -171,15 +168,14 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
   const a = agentRequest.parse(input);
   // The sender is on the other Mac. Never let it speak as one of this Mac's threads, which would
   // give it their queue ownership and attribution.
+  if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
   if (a.kind === "create") {
-    if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
     // Its Mac checked the caller and its turn (see Backend.checkPairedCreator); this one the rest, as for a local caller.
-    const { overrideUsageStop } = a.args;
-    return { result: await startWorker(b, { ...a.sender, local: false }, a.id, a.args, [], overrideUsageStop ? { overrideUsageStop, recheck: () => {} } : undefined) };
+    const project = pairedDestination(b, a.project);
+    return { result: await startWorker(b, { ...a.sender, paired: true }, project, b.sharedRoles(project.id), a.args, []) };
   }
   const thread = reachable(b, a.id);
   if (!thread) throw new Error(a.kind === "inspect" ? INSPECTION_UNAVAILABLE : a.kind === "changes" ? CHANGES_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
-  if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
   switch (a.kind) {
     case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.sender.permissionMode) };
     case "changes": {

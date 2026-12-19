@@ -3158,13 +3158,26 @@ export class Backend {
 
   /**
    * createThread's checks of its caller, for a thread it starts on a paired desktop, which can't
-   * check them (see Desktops.createPaired).
+   * check them (see Desktops.createPaired). Once it has, the caller has a dependency, as for a local worker.
    */
   checkPairedCreator(self: string) {
-    if (this.isLocalOnly(self)) throw new Error("Thread unavailable.");
-    if (this.desktops.inbound(self)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
-    if (!this.runners.has(self) || this.deleting.has(self)) throw new Error("The thread that asked for this one has stopped.");
+    this.checkDelegator(self);
+    this.checkDelegatorRunning(self, false);
     if (this.changingPermissions.has(self)) throw new Error("The parent's permissions changed during setup.");
+  }
+
+  /** A worker that delegated, here or on a paired desktop, has dependencies. */
+  delegated(self: string) {
+    this.assignments.delete(self);
+  }
+
+  private checkDelegator(id: string) {
+    if (this.isLocalOnly(id)) throw new Error("Thread unavailable.");
+    if (this.desktops.inbound(id)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
+  }
+
+  private checkDelegatorRunning(id: string, schedule: boolean) {
+    if ((!schedule && !this.runners.has(id)) || this.deleting.has(id)) throw new Error("The thread that asked for this one has stopped.");
   }
 
   // Projects
@@ -3437,17 +3450,17 @@ export class Backend {
    * another (see prepareFork), in that thread's project.
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
-    request?: { recheck: () => void; overrideUsageStop?: boolean; pairedLead?: string }): Promise<Thread> {
+    // pairedLead: the thread on a paired desktop that asked for this one, which can't be its parent here (see Desktops.createPaired).
+    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string }): Promise<Thread> {
     const overrideUsageStop = request?.overrideUsageStop === true;
-    // The thread on a paired desktop that asked for this one, which it can't be a child of here (see Desktops.createPaired).
+    // Who delegated it, here or on a paired desktop.
     const lead = fromThread ?? request?.pairedLead;
     if (input.permissionMode !== undefined) input = { ...input, permissionMode: parsePermissionMode(input.permissionMode) };
     // Only the user starts a private thread, and nothing links it to other work (see CreateThreadInput.privacy).
     const local = input.privacy === "private" && input.fromUser === true && fromThread === undefined && !input.fork &&
       !input.links?.length && !recheckSchedule && reservedId === undefined;
-    if ((!isOrdinary(input) && !local) || (fromThread && this.isLocalOnly(fromThread)) ||
-        (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
-    if (fromThread && this.desktops.inbound(fromThread)) throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
+    if ((!isOrdinary(input) && !local) || (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
+    if (fromThread) this.checkDelegator(fromThread);
     if (input.workerRole !== undefined && (!input.workerRole || input.fork)) throw new Error("Choose a role for a fresh worker.");
     const assignment = input.prompt.trim();
     if (!assignment) throw new Error("A thread needs a first message.");
@@ -3478,7 +3491,7 @@ export class Backend {
     let prompt = assignment;
     if (input.workerRole) {
       const role = input.workerRole;
-      const available = fromThread ? this.workerRoles(fromThread, project.id) : templatesFor(this.store.listTemplates(), "role", project.id);
+      const available = fromThread ? this.workerRoles(fromThread, project.id) : this.sharedRoles(project.id);
       const current = available.find(t => t.id === role.id && t.updatedAt === role.updatedAt);
       if (!current) throw new Error("Worker role changed or became unavailable during setup.");
       prompt = rolePrompt(current, input.fromUser ? input.prompt.trimEnd() : assignment);
@@ -3487,12 +3500,10 @@ export class Backend {
     // A schedule may outlive its owner's runner. Check durable authority after
     // lookup and role validation, before any worker or workspace is created.
     recheckSchedule?.();
-    request?.recheck();
+    request?.recheck?.();
     if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
-    if (fromThread !== undefined && ((!recheckSchedule && !this.runners.has(fromThread)) || this.deleting.has(fromThread))) {
-      throw new Error("The thread that asked for this one has stopped.");
-    }
+    if (fromThread !== undefined) this.checkDelegatorRunning(fromThread, !!recheckSchedule);
     // Work may have stopped while waiting.
     if (!overrideUsageStop) this.checkUsageStop(provider, lead);
 
@@ -3547,7 +3558,7 @@ export class Backend {
     const paired = reservedId && this.desktops.inbound(id);
     const delegatedBy = paired ? "paired desktop" : recheckSchedule ? undefined : lead;
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...withAttachments(attachments) });
-    if (fromThread) this.assignments.delete(fromThread); // A worker that delegated again has dependencies.
+    if (fromThread) this.delegated(fromThread);
     if (fromThread && !recheckSchedule && !fork && workspace === "worktree") {
       this.assignments.set(id, {});
     }

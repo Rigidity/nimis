@@ -12,6 +12,7 @@ import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
 import { replyCursor } from "./replyPage";
 import { Desktops } from "./desktops";
+import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
 import * as desktopLan from "./desktopLan";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import type { RunnerHooks } from "./runner";
@@ -2311,7 +2312,7 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
 });
 
 it("starts threads on a paired desktop by its name or ID, checks the caller here first, and watches them from the start", async () => {
-  const { a, b, x, y, sessions } = await setup();
+  const { a, b, x, y, sessions, remote } = await setup();
   const { call, inbox } = await pairedLead(a, sessions);
   const listedOn = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "listed", fromUser: true });
   await waitFor(() => b.statusOf(listedOn.id) === "idle", "idle");
@@ -2331,7 +2332,8 @@ it("starts threads on a paired desktop by its name or ID, checks the caller here
   await x.poll();
   await waitFor(() => inbox().some((line) => line.includes(`Watched thread ${started.id} on ${device} finished`)), "watch news");
   // It can delegate there, as a local worker can.
-  expect(y.inbound(started.id)).toBe(false);
+  const own = await remote.get(started.id)!.nimis.call("create_thread", { prompt: "Sub", workspace: "local", watch: [] });
+  expect(own.isError, JSON.stringify(own.content)).toBeFalsy();
 
   // This Mac checks its own caller before anything is sent.
   const asked = vi.spyOn(x as unknown as { send(...args: unknown[]): Promise<unknown> }, "send");
@@ -2372,18 +2374,99 @@ it("checks paired create requests on the owning desktop as for a local caller", 
   const { b } = await setup();
   const sender = { thread: randomUUID(), permissionMode: "auto" as const };
   const args = { prompt: "Work", workspace: "local" };
-  const start = (request: Record<string, unknown>) => handleAgentRequest(b.backend, { kind: "create", id: b.project.name, sender, args, ...request });
+  const start = (request: Record<string, unknown>) => handleAgentRequest(b.backend, { kind: "create", project: b.project.name, sender, args, ...request });
   const { result } = await start({});
   const created = b.backend.getThread((result as { id: string }).id)!;
   expect(created).toMatchObject({ projectId: b.project.id, parentId: null, permissionMode: "auto" });
   expect(b.backend.getEvents(created.id).find((e) => e.event.kind === "user")!.event).toMatchObject({ delegatedBy: sender.thread });
   // The sender's mode caps the new thread's, and only this Mac's projects and roles count.
   await expect(start({ args: { ...args, permissionMode: "bypassPermissions" } })).rejects.toThrow(/can't start a thread in "Bypass permissions" mode/);
-  await expect(start({ id: "missing" })).rejects.toThrow('No project is "missing" on that desktop.');
+  await expect(start({ project: "missing" })).rejects.toThrow('No project is "missing" on that desktop.');
   await expect(start({ args: { ...args, roleId: "role" } })).rejects.toThrow("Worker role unavailable for this project.");
   // Never as one of this Mac's threads, and never with arguments it doesn't know.
   await expect(start({ sender: { ...sender, thread: created.id } })).rejects.toThrow("Sender unavailable.");
   await expect(start({ args: { ...args, watch: ["finished"] } })).rejects.toThrow(/Unrecognized key/);
   await expect(start({ args: { ...args, privacy: "private" } })).rejects.toThrow(/Unrecognized key/);
   await expect(start({ args: { ...args, device: "x" } })).rejects.toThrow(/Unrecognized key/);
+  await expect(start({ id: b.project.name })).rejects.toThrow(/Unrecognized key/);
+  // This Mac's roles, worker model rules and usage stop apply, with the sender's mode as the ceiling.
+  const role = b.backend.createTemplate({ kind: "role", projectId: b.project.id, name: "Fixer", text: "Fix it.", workspace: null, permissionMode: "plan", model: "claude-haiku-5-5", effort: null });
+  expect((await start({ args: { ...args, roleId: role.id } })).result).toMatchObject({ roleId: role.id, model: "claude-haiku-5-5", permissionMode: "plan" });
+  await expect(start({ args: { ...args, roleId: role.id, model: "claude-opus-5-5" } })).rejects.toThrow("Conflicting role model.");
+  const loose = b.backend.createTemplate({ kind: "role", projectId: b.project.id, name: "Loose", text: "Go.", workspace: null, permissionMode: "bypassPermissions", model: null, effort: null });
+  await expect(start({ sender: { ...sender, permissionMode: "plan" }, args: { ...args, roleId: loose.id, permissionMode: "auto" } })).rejects.toThrow(/can't start a thread/);
+  await b.backend.updateSettings({ workerModels: { ...DEFAULT_WORKER_MODELS, enabled: true } });
+  await expect(start({})).rejects.toThrow(/pass complexity/);
+  await b.backend.updateSettings({ workerModels: DEFAULT_WORKER_MODELS });
+  await b.backend.updateSettings({ usageStopPercent: 10 });
+  // Worded for an agent, as for a local one.
+  await expect(start({})).rejects.toThrow(/Report the blocked work/);
+  expect((await start({ args: { ...args, overrideUsageStop: true } })).result).toMatchObject({ usage: expect.stringMatching(/First turn only/) });
+});
+
+it.each([["finished"], ["finished", "pr"]])("watches a paired thread whose first turn ends before this Mac sees it (%s)", async (...watch) => {
+  const { a, b, x, sessions } = await setup();
+  const { call, inbox } = await pairedLead(a, sessions);
+  const listedOn = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "listed", fromUser: true });
+  await waitFor(() => b.statusOf(listedOn.id) === "idle", "idle");
+  await x.poll();
+  const device = (JSON.parse((await call("list_threads", {})).text) as { id: string; device?: string }[]).find((t) => t.id === listedOn.id)!.device!;
+  // The worker's first turn is over before the directory is fetched.
+  const known = new Set(b.backend.listThreads().map((t) => t.id));
+  const internals = x as unknown as { refreshDirectory(p: unknown): Promise<void>; send(...args: unknown[]): Promise<unknown> };
+  const refresh = internals.refreshDirectory.bind(x);
+  vi.spyOn(internals, "refreshDirectory").mockImplementation(async (p) => {
+    const fresh = () => b.backend.listThreads().filter((t) => !known.has(t.id));
+    if (fresh().length) await waitFor(() => fresh().every((t) => b.statusOf(t.id) === "idle"), "worker idle first");
+    return refresh(p);
+  });
+  const kinds: string[] = [];
+  const send = internals.send.bind(x);
+  vi.spyOn(internals, "send").mockImplementation(async (...args) => {
+    const body = args[2] as { op: string; request?: { kind: string } };
+    if (body.op === "agent") kinds.push(body.request!.kind);
+    return send(...args);
+  });
+  const started = JSON.parse((await call("create_thread", { device, prompt: "Work", workspace: "local", watch })).text);
+  expect(b.statusOf(started.id)).toBe("idle");
+  // Nothing earlier to skip, so nothing to read first.
+  expect(kinds).toEqual(["create"]);
+  await x.poll();
+  await waitFor(() => inbox().some((line) => line.includes(`Watched thread ${started.id} on ${device} finished`)), "watch news");
+});
+
+it("refuses paired create_thread here for a stopping caller, overlong text or an ambiguous desktop, and drops the caller's assignment once it may have delegated", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  const listedOn = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "listed", fromUser: true });
+  await waitFor(() => b.statusOf(listedOn.id) === "idle", "idle");
+  await x.poll();
+  const device = (JSON.parse((await call("list_threads", {})).text) as { id: string; device?: string }[]).find((t) => t.id === listedOn.id)!.device!;
+  const create = (args: Record<string, unknown>) => call("create_thread", { watch: [], prompt: "Work", workspace: "local", device, ...args });
+  const before = b.backend.listThreads().length;
+  const delegated = vi.spyOn(a.backend, "delegated");
+  const internals = a.backend as unknown as { changingPermissions: Map<string, unknown>; deleting: Map<string, unknown> };
+  internals.changingPermissions.set(lead.id, { pending: undefined });
+  expect(await create({})).toEqual({ error: true, text: "The parent's permissions changed during setup." });
+  internals.changingPermissions.delete(lead.id);
+  internals.deleting.set(lead.id, Promise.resolve({ keptBranch: null }));
+  expect(await create({})).toEqual({ error: true, text: "The thread that asked for this one has stopped." });
+  internals.deleting.delete(lead.id);
+  expect(await create({ prompt: "x".repeat(32_001) })).toEqual({ error: true, text: "Messages to a paired desktop are limited to 32,000 characters." });
+  expect(await create({ title: "x".repeat(32_001) })).toEqual({ error: true, text: "Titles, models, reasons and links sent to a paired desktop are limited to 32,000 characters each." });
+  // Refused there: no dependency.
+  expect(await create({ project: "missing" })).toEqual({ error: true, text: 'No project is "missing" on that desktop.' });
+  expect(delegated).not.toHaveBeenCalled();
+  // Trimmed as locally, so a long prompt with a trailing newline still fits.
+  expect(JSON.parse((await create({ prompt: "x".repeat(32_000) + "\n" })).text)).toMatchObject({ device });
+  expect(delegated).toHaveBeenCalledWith(lead.id);
+  // By the desktop's own name too, unless several share it.
+  const peers = (x as unknown as { peers: Map<string, { device: string; name?: string }> }).peers;
+  const [peer] = peers.values();
+  expect(await create({ device: "" })).toMatchObject({ error: true, text: expect.stringMatching(/No paired desktop/) });
+  expect(JSON.parse((await create({ device: peer.name!.toUpperCase() })).text)).toMatchObject({ device });
+  peers.set("other", { ...peer, device: "other-device" });
+  expect(await create({ device: peer.name })).toEqual({ error: true, text: `Several paired desktops are named "${peer.name}". Use the device list_threads shows.` });
+  peers.delete("other");
+  expect(b.backend.listThreads().length).toBe(before + 2);
 });

@@ -1,7 +1,7 @@
 import { attentionStamp } from "./attentionDelivery";
 import { isOrdinary } from "@shared/privacy";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
-import { desktopName, PAIRED_TEXT_MAX, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
+import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
@@ -109,6 +109,8 @@ type Peer = Pair & {
  * news was last reported (see reportsTurn). `stoppedByWatcher` marks a stop the watcher made.
  */
 /** `prKey` names a watch's PR news on the owning Mac, so a watch started again never gets the old one's. */
+/** A watch's `seen` for a thread it watched from its start, which no news matches. */
+const FROM_START = "created";
 type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string };
 /** A watch of a thread on the owning Mac for PR news, as the watcher's Mac states it (see Desktops.restatePr). */
 const prWatchRequest = z.strictObject({ watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
@@ -1680,7 +1682,7 @@ export class Desktops {
       for (const w of this.data.pairedWatches ?? []) if (w.watcher === self && w.thread === target.thread.id) delete w.stoppedByWatcher;
     };
     try {
-      const reply = await this.ask(sender, target.p, target.thread.id, request);
+      const reply = await this.ask(sender, target.p, { ...request, id: target.thread.id });
       if (reply.thread && upgradeRemoteThread(reply.thread)) reply.thread.legacyPermissions = true;
       if (reply.stopped === false) unmark();
       return reply;
@@ -1698,9 +1700,10 @@ export class Desktops {
     this.check(p);
     return { thread: self, permissionMode: caller.permissionMode };
   }
-  private async ask(sender: { thread: string; permissionMode: PermissionMode }, p: Peer, id: string, request: AgentCall | CreateCall): Promise<AgentReply> {
+  /** Sends `request` to `p`. A request that changes something and may have arrived is never retried blindly. */
+  private async ask(sender: ReturnType<Desktops["sender"]>, p: Peer, request: (AgentCall & { id: string }) | CreateCall): Promise<AgentReply> {
     try {
-      return await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, id, sender } });
+      return await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, sender } });
     } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
       if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal)) {
@@ -1714,10 +1717,10 @@ export class Desktops {
    * it. Throws when it can't take an agent's request now, so nothing falls back to this Mac.
    */
   pairedDesktop(name: string): Peer {
-    const key = name.trim().toLowerCase();
-    const named = [...this.peers.values()];
-    const exact = named.filter(p => p.device.toLowerCase() === key || desktopName(p).toLowerCase() === key);
-    const matches = exact.length ? exact : named.filter(p => p.name?.trim().toLowerCase() === key);
+    const wanted = name.trim().toLowerCase();
+    const peers = [...this.peers.values()];
+    const exact = peers.filter(p => p.device.toLowerCase() === wanted || desktopName(p).toLowerCase() === wanted);
+    const matches = exact.length || !wanted ? exact : peers.filter(p => p.name?.trim().toLowerCase() === wanted);
     requireThat(matches.length, `No paired desktop is "${name}". list_threads shows them by device.`);
     requireThat(matches.length === 1, `Several paired desktops are named "${name}". Use the device list_threads shows.`);
     const [p] = matches;
@@ -1731,21 +1734,34 @@ export class Desktops {
    * The thread starts as a local one would, without a parent there, and the watch is kept here.
    */
   async createPaired(self: string, p: Peer, project: string, args: CreateCall["args"], watch: string[]) {
-    const { result } = await this.ask(this.sender(self, p), p, project, { kind: "create", args });
-    const created = result as { id: string };
+    const sender = this.sender(self, p);
+    let reply: AgentReply;
+    try {
+      reply = await this.ask(sender, p, { kind: "create", project, args });
+    } catch (error) {
+      // Unless it was refused, the thread may have started.
+      if (!(error instanceof PeerRefusal)) this.backend.delegated(self);
+      throw error;
+    }
+    this.backend.delegated(self);
+    const created = reply.result as { id: string; project: string };
     const device = desktopName(p);
-    // So get_thread and list_threads find it at once.
+    // As a local thread started for that repository.
+    this.remember(p.directory?.projects.find(project => project.name === created.project)?.githubRepo, p.device);
+    // So get_thread and list_threads find it at once, from a directory fetched after it started.
+    await p.refreshing?.catch(() => {});
     await this.refreshDirectory(p).catch(() => {});
     if (!watch.length) return { ...created, device };
+    let note: string | undefined;
     try {
-      // Watched from the start, so no news is missed, whatever the directory shows by now.
       const thread = p.directory?.threads.find(t => t.id === created.id) ?? { id: created.id } as Thread;
-      await this.watchPaired(self, { p, thread, device }, watch, undefined, true);
-      return { ...created, device };
+      await this.watchPaired(self, { p, thread, device }, watch, { seen: FROM_START });
+      if (watch.some(e => e === "finished" || e === "failed" || e === "stopped")) note = PAIRED_TURN_NEWS;
     } catch (error) {
       // The thread started all the same: a retry would start another.
-      return { ...created, device, watch: `Not watching it: ${message(error)} Use watch_thread.` };
+      note = `Not watching it: ${message(error)} Use watch_thread.`;
     }
+    return { ...created, device, ...(note && { watch: note }) };
   }
   /** Whether the desktop holding `target` takes answers to its approvals and questions. */
   answers(target: PairedTarget) {
@@ -1870,7 +1886,7 @@ export class Desktops {
     this.data.pairedWatches = [...(this.data.pairedWatches ?? []).filter(w => w !== previous), watch];
     this.save();
   }
-  async watchPaired(watcher: string, target: PairedTarget, events: string[], verbosePr?: string, created = false) {
+  async watchPaired(watcher: string, target: PairedTarget, events: string[], { verbosePr, seen }: { verbosePr?: string; seen?: typeof FROM_START } = {}) {
     requireThat(this.backend.getThread(watcher), "Thread unavailable.");
     requireThat(!target.thread.assistant, "The assistant conversation is private.");
     const pr = [...new Set(events.filter(isPrEvent))];
@@ -1878,9 +1894,7 @@ export class Desktops {
     const hadPr = !!previous?.events.some(isPrEvent);
     if (pr.length || verbosePr !== undefined) requireThat(target.p.features.includes(PR_FEATURE), this.olderOwner(target, "watch its PRs"));
     let input: number | undefined;
-    // A thread just created has no old news to skip.
-    const seen = created ? "created" : undefined;
-    if (!previous && !created) {
+    if (!previous && !seen) {
       const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true });
       // Only from the same state as the listed row.
       if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;
