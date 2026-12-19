@@ -1991,7 +1991,6 @@ export interface ProviderCommand {
 
 /** The API the preload script exposes to the renderer as `window.nimis`. */
 export interface NimisApi {
-  capture(request: import("./captureDestination").CaptureRequest): Promise<import("./captureDestination").CaptureResult>;
   listProjects(): Promise<Project[]>;
   /**
    * Adds a git repository as a project: the one at `path` (absolute, or starting with ~), or, without
@@ -2397,14 +2396,10 @@ export function checkCompactArguments(trimmed: string, provider: ProviderId, fil
   if (provider === "codex" && trimmed !== COMPACT_COMMAND) throw new Error("Codex takes /compact without instructions. Send your instructions separately.");
 }
 
-export function isSessionMenuCommand(text: string): boolean {
-  return /^\/(model|clear)(?:\s|$)/.test(text.trimStart());
-}
-
 /** Check again on send, including the touch send button and restored drafts. */
 export function checkCommand(text: string, provider: ProviderId, session: boolean, files: boolean) {
   const trimmed = text.trim();
-  if (isSessionMenuCommand(trimmed)) {
+  if (/^\/(model|clear)(?:\s|$)/.test(trimmed)) {
     throw new Error("Select the command in the / menu on the owning Mac. New sessions are available only for an idle assistant.");
   }
   if (!isCompactCommand(trimmed)) return;

@@ -7,8 +7,6 @@ declare global {
     viewLocalLink?: (url: string) => Promise<void>;
     testWakeAlarm?: (start: boolean) => Promise<void>;
     setReadingMusic?: (active: boolean) => Promise<void>;
-    captureRegistered?: () => Promise<boolean>;
-    onQuickCapture?: (open: () => void) => () => void;
     openIncognito?: () => Promise<void>;
     onIncognitoShortcut?: (open: () => void) => () => void;
     nimis: NimisApi;

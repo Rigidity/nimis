@@ -1995,7 +1995,15 @@ describe("setting up again after a restart", () => {
 describe("plan usage", () => {
   beforeEach(resetFakeUsage); // so no window resets partway through a test
 
-  it("records usage at the end of each turn, shows it in the turn summary and keeps it across restarts", async () => {
+  function turnSnapshots(backend: Backend, threadId: string) {
+    return backend.getEvents(threadId).flatMap(({ event }, index, events) => {
+      if (event.kind !== "turn-end" || event.agent) return [];
+      const previous = events[index - 1]?.event;
+      return [previous?.kind === "usage" ? previous : null];
+    });
+  }
+
+  it("records usage at the end of each turn and keeps it across restarts", async () => {
     const t = await makeProject();
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
@@ -2005,10 +2013,10 @@ describe("plan usage", () => {
     expect(t.events).toContainEqual({ type: "usage-updated", provider: "claude", usage });
     // The usage event comes just before the result it belongs to.
     expect(t.eventKinds(thread.id).slice(-2)).toEqual(["usage", "turn-end"]);
-    const result = buildItems(t.backend.getEvents(thread.id)).find((i) => i.kind === "result");
+    const snapshot = t.backend.getEvents(thread.id).at(-2)?.event;
     // The turn keeps usage as it stood, without the readings the meter tells the pace from.
     expect(usage?.windows[0].readings).toHaveLength(1);
-    expect(result).toMatchObject({ usage: withoutReadings(usage!) });
+    expect(snapshot).toMatchObject({ usage: withoutReadings(usage!) });
 
     expect(new Backend(t.store, () => {}).getUsage()).toEqual({ claude: usage });
   });
@@ -2027,7 +2035,7 @@ describe("plan usage", () => {
       t.backend.sendMessage(thread.id, `more ${i}`);
       await settled(i + 2);
     }
-    const sharesOf = (backend: Backend) => buildItems(backend.getEvents(thread.id)).flatMap((i) => (i.kind === "result" ? [i.shares] : []));
+    const sharesOf = (backend: Backend) => turnSnapshots(backend, thread.id).map(snapshot => snapshot?.shares ?? {});
     return { ...t, thread, sharesOf };
   }
 
@@ -2095,7 +2103,7 @@ describe("plan usage", () => {
     const first = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
     await waitFor(() => t.statusOf(first.id) === "idle", "the first thread's turn");
     expect(t.backend.getUsage()).not.toBeNull();
-    const usageOf = (threadId: string) => buildItems(t.backend.getEvents(threadId)).flatMap((i) => (i.kind === "result" ? [i.usage] : []));
+    const usageOf = (threadId: string) => turnSnapshots(t.backend, threadId).map(snapshot => snapshot?.usage ?? null);
     return { ...t, first, usageOf };
   }
 
@@ -2300,7 +2308,7 @@ describe("plan usage", () => {
       ]);
     });
 
-    it("records the share estimated for a turn once the limit is calibrated, as its summary shows it", async () => {
+    it("records the same calibrated share in usage history and the turn’s usage event", async () => {
       const t = await calibrated();
       const turns = t.backend.getUsageHistory(0);
       expect(turns).toHaveLength(4);

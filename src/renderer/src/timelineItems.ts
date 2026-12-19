@@ -3,21 +3,16 @@
 
 import {
   type ApprovalRequest,
-  formatPercent,
-  formatShare,
   isAgentTask,
   type LostTask,
   type MessageAttachment,
-  type PlanUsage,
   type ReplyBlock,
   type Settings,
   type StoredEvent,
   type TaskEvent,
   type ThreadLink,
-  tightestWindow,
   type ToolImage,
   toolResultImages,
-  usageWindowLabel,
 } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
 import { sameDay } from "./time";
@@ -77,10 +72,6 @@ export type Item = { at?: number } & (
    * asked to. `preTokens` and `postTokens` are the context's size before and after, if known.
    */
   | { kind: "compacted"; key: string; auto: boolean; preTokens: number | null; postTokens: number | null }
-  /**
-   * `usage` is the plan's usage as the turn ended; null for API key sessions, which report cost
-   * instead. `shares` is the turn's own estimated share of each limit, by window id.
-   */
   | {
       kind: "result";
       key: string;
@@ -88,24 +79,7 @@ export type Item = { at?: number } & (
       stopped: boolean;
       label: string;
       durationMs: number;
-      costUsd: number;
-      turns: number;
-      usage: PlanUsage | null;
-      shares: Record<string, number>;
     });
-
-/**
- * What a turn's summary says it spent. On a plan: the turn's estimated share of the limit closest
- * to running out (how full that limit is shows in the usage meter), or nothing until nimis has
- * learned enough to estimate it. On an API key: what the session has cost.
- */
-export function turnSpend(item: Extract<Item, { kind: "result" }>): { text: string; estimated: boolean } | null {
-  const window = tightestWindow(item.usage);
-  if (!window) return { text: `$${item.costUsd.toFixed(2)} total`, estimated: false };
-  const share = item.shares[window.id];
-  if (share === undefined) return null;
-  return { text: `${formatShare(share)} of ${usageWindowLabel(window.id).toLowerCase()} limit`, estimated: true };
-}
 
 /** The tools that start a sub-agent: "Agent", called "Task" by older Claude Code versions. */
 export function isAgentTool(name: string): boolean {
@@ -198,8 +172,6 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
   /** The thread that answered each tool call, by tool-use id (see ToolItem.answeredBy). */
   const answeredBy = new Map<string, string>();
   let stopped = false;
-  let usage: PlanUsage | null = null;
-  let shares: Record<string, number> = {};
 
   /** A sub-agent's record, made when its first message turns up if its tool call hasn't been seen. */
   const agentFor = (toolUseId: string, seq: number, at: number): Subagent => {
@@ -302,10 +274,6 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         // The fresh session gets only notes and recent messages, so it answers none of these.
         awaiting.length = 0;
         items.push({ kind: "event", key, heading: "Handed off to a fresh session", rows: [`Context passed ${event.percent}% of the window. The conversation carries on from notes and recent messages.`] });
-        break;
-      case "usage":
-        usage = event.usage;
-        shares = event.shares ?? {};
         break;
       case "denied": {
         // Usually recorded after the tool call it denies; the set covers the reverse order.
@@ -492,19 +460,14 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
           stopped: stopped && !ok,
           label: event.commandsUnverified ? `${label} · background commands may still be running` : label,
           durationMs: event.durationMs,
-          costUsd: event.sessionCostUsd ?? 0,
-          turns: event.turns,
-          usage,
-          shares,
         });
         stopped = false;
-        usage = null;
-        shares = {};
         // Messages the provider says this turn didn't answer are left for the next.
         settle(event.answers ?? awaiting.map(m => m.uuid));
         between = { ended: [] };
         break;
       }
+      case "usage":
       case "user-answer":
         break;
       default: {

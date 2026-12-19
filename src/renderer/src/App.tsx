@@ -1,6 +1,4 @@
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { conversationThread } from "./conversation";
-import { QuickCapture } from "./QuickCapture";
 import { isOrdinary } from "@shared/privacy";
 import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
 import { foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout } from "./sidebarLayout";
@@ -149,7 +147,7 @@ import { SearchField, SearchResults, useSearch } from "./Search";
 import { resultMessage } from "./searchView";
 import { listenForStop } from "./stopShortcut";
 import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
-import { dictating, voiceShortcutLabel } from "./voice";
+import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
 import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
 import { AutoReadButton, ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
@@ -1235,15 +1233,6 @@ export function App() {
   const layout = useLayout();
   /** A settle waiting on the user's answer about the threads it started. */
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
-  const [capturing, setCapturing] = useState(false);
-  const openCapture = useCallback(() => {
-    if (conversationThread() || dictating()) {
-      toast("Stop dictation or end the hands-free conversation before opening quick capture.");
-      return;
-    }
-    setCapturing(true);
-  }, []);
-  useEffect(() => window.onQuickCapture?.(openCapture), [openCapture]);
   // Command-Shift-N, which the main process catches before the page sees it.
   useEffect(() => {
     const open = incognitoOpener();
@@ -1251,7 +1240,6 @@ export function App() {
       open().catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
     });
   }, []);
-  const captureButton = <IconButton label="Quick capture" onClick={openCapture}><Pencil /></IconButton>;
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** What the open thread's view lets the palette do; ThreadView fills it in. */
   const threadCommands = useRef<ThreadCommands | null>(null);
@@ -1457,7 +1445,6 @@ export function App() {
 
   const topStrip = (
     <>
-      {captureButton}
       <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
@@ -1465,7 +1452,6 @@ export function App() {
 
   return (
     <div className="flex h-full">
-      {capturing && <QuickCapture voice={!!settings && settings.voiceModel !== "off"} close={() => setCapturing(false)} />}
       <EditLengths.Provider value={editLengths}>
       {editingLengths && settings && <LengthsDialog settings={settings} syncSettings={syncSettings} close={() => setEditingLengths(false)} />}
       <Profiler id="sidebar" onRender={onProfilerRender}>
@@ -1612,7 +1598,6 @@ export function App() {
             <Button variant="ghost" size="sm" onClick={goBack}>
               <ChevronLeft /> {back.label}
             </Button>
-            <span className="flex-1" />{captureButton}
           </div>
         )}
         {view.kind === "empty" && (

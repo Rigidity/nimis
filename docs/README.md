@@ -4,7 +4,7 @@ Start with the [README](../README.md) for what Nimis is and how to get going. Th
 
 | Page | What it covers |
 | --- | --- |
-| [Threads without a project, private threads and quick capture](conversations.md) | Projectless threads, private threads and Incognito conversations, Quick capture and the iPhone Share Sheet shortcut |
+| [Threads without a project and private threads](conversations.md) | Projectless threads, private threads and Incognito conversations |
 | [The assistant](assistant.md) | Memory, preferences, automatic handoff, checklists, briefings, updates from GitHub and wake-up alarms |
 | [Voice](voice.md) | Hands-free conversations, read aloud and Even G2 glasses |
 | [Pull requests, issues and watches](github.md) | Linked issues and PRs, Commit & PR from the thread header, re-reviews, automatic conflict resolution, PR watches, attention modes and snoozing |
