@@ -1648,7 +1648,7 @@ Withdraw one message you queued with send_message, or any queued message with us
 
 ### rename_thread
 
-Set a fixed title or clear it for automatic naming.
+Set a fixed title or clear it for automatic naming, on this or a paired desktop.
 
 - `threadId` — The thread's id. Defaults to the calling thread.
 - `title` — The new title.
@@ -1732,7 +1732,7 @@ Set CSS width, desktop (default ≥ 1280px) or fit to panel. Screenshots use lay
 
 ### settle_thread
 
-Archive finished work. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners and destinations to finish or to the user, unless the user explicitly asked you to settle that thread: then pass userRequested.
+Archive finished work, on this or a paired desktop. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners and destinations to finish or to the user, unless the user explicitly asked you to settle that thread: then pass userRequested.
 
 - `threadId` — The thread's id. Defaults to the calling thread.
 - `userRequested` — When the user asked to settle this other thread. Settles despite pending work. Never closes PRs, issues or schedules. Stop a running turn or task first if the user wants. Tell the user what it reports.
@@ -1747,7 +1747,7 @@ Get page text and element refs for click and type.
 
 ### snooze_thread
 
-Main agent of an awake thread outside plan mode. Snooze one active thread using minutes or until, never both. Work continues, approvals wait and the assistant stays pinned. An earlier deadline can resume held paid work sooner. Direct user messages can wake early. Verify unique PR implementers via list_threads and get_thread. Clarify extra PRs, ambiguity or uncertain local times. Report the returned wake time and any note.
+Main agent of an awake thread outside plan mode. Snooze one active thread, on this or a paired desktop, using minutes or until, never both. Work continues, approvals wait and the assistant stays pinned. An earlier deadline can resume held paid work sooner. Direct user messages can wake early. Verify unique PR implementers via list_threads and get_thread. Clarify extra PRs, ambiguity or uncertain local times. Report the returned wake time and any note.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `minutes` — Whole minutes from when the snooze is applied.
@@ -1779,13 +1779,13 @@ Removes a link from a thread. Nimis won't link it again on its own.
 
 ### unsettle_thread
 
-Reopen a settled thread without messaging it.
+Reopen a settled thread, on this or a paired desktop, without messaging it.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 
 ### unsnooze_thread
 
-Wake one thread now. Requires an awake main agent outside plan mode. Verify PR scope as for snooze_thread. Held updates and paid automatic work may resume. Report any note.
+Wake one thread now, on this or a paired desktop. Requires an awake main agent outside plan mode. Verify PR scope as for snooze_thread. Held updates and paid automatic work may resume. Report any note.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `userRequested` — When the user asked for this. Wakes even a thread with higher permissions than yours.

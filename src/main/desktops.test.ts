@@ -1429,6 +1429,15 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, permissionMode: "plan" }, text: "go", delivery: "steer" }))
     .rejects.toThrow(/plan mode/);
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly", userRequested: true })).resolves.toEqual({ result: "Sent." });
+  // Snoozing checks the target against the sender's mode, as locally; settling and naming check only the target.
+  await expect(handleAgentRequest(b.backend, { kind: "snooze", id: worker.id, sender, minutes: 5 })).rejects.toThrow(/higher permissions/);
+  await expect(handleAgentRequest(b.backend, { kind: "snooze", id: worker.id, sender: { ...sender, permissionMode: "plan" }, minutes: 5, userRequested: true }))
+    .rejects.toThrow(/plan mode/);
+  await expect(handleAgentRequest(b.backend, { kind: "snooze", id: worker.id, sender, minutes: 5, userRequested: true, extra: 1 })).rejects.toThrow();
+  expect(b.backend.getThread(worker.id)!.snoozedUntil).toBeNull();
+  for (const request of [{ kind: "settle" }, { kind: "unsettle" }, { kind: "rename", title: "x" }, { kind: "snooze", minutes: 5 }, { kind: "unsnooze" }])
+    await expect(handleAgentRequest(b.backend, { ...request, id: hidden.id, sender })).rejects.toThrow(/No thread has the id/);
+  expect(b.store.getThread(hidden.id)).toMatchObject({ settledAt: null, snoozedUntil: null, title: expect.not.stringMatching(/^x$/) });
   await expect(handleAgentRequest(b.backend, { kind: "read", id: worker.id, sender, extra: 1 })).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: " " })).rejects.toThrow();
   // Inspections stay on the thread the host checked, and take only the arguments a local call does.
@@ -1462,6 +1471,35 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/assistant conversation is private/);
   await expect(inspect(assistant.id, "get_events", {})).rejects.toThrow(unavailable);
   await expect(changes(assistant.id, {})).rejects.toThrow(changesUnavailable);
+  await expect(handleAgentRequest(b.backend, { kind: "settle", id: assistant.id, sender, userRequested: true })).rejects.toThrow(/assistant doesn't settle/);
+  await expect(handleAgentRequest(b.backend, { kind: "snooze", id: assistant.id, sender, minutes: 5, userRequested: true })).rejects.toThrow(/assistant conversation is private/);
+  // Any thread may name the assistant, as locally, and a blank name gives it back its own.
+  const named = b.backend.getThread(assistant.id)!.title;
+  await expect(handleAgentRequest(b.backend, { kind: "rename", id: assistant.id, sender, title: "Helper" })).resolves.toEqual({ result: "Renamed." });
+  await expect(handleAgentRequest(b.backend, { kind: "rename", id: assistant.id, sender, title: " " })).resolves.toEqual({ result: "Nimis will name it again." });
+  expect(b.backend.getThread(assistant.id)!.title).toBe(named);
+  await expect(handleAgentRequest(b.backend, { kind: "rename", id: worker.id, sender, title: "x".repeat(32001) })).rejects.toThrow();
+});
+
+it("reports a paired rename as started when naming takes longer than a paired request may", async () => {
+  const { NAMING_WAIT_MS } = await import("./pairedAgents");
+  const { b } = await setup();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
+  const sender = { thread: randomUUID(), permissionMode: "auto" as const };
+  const naming = vi.spyOn(b.backend, "renameThread").mockReturnValue(new Promise(() => {}));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const reply = handleAgentRequest(b.backend, { kind: "rename", id: worker.id, sender, title: "" });
+    await vi.advanceTimersByTimeAsync(NAMING_WAIT_MS);
+    await expect(reply).resolves.toEqual({ result: "Nimis will name it again." });
+  } finally {
+    vi.useRealTimers();
+  }
+  // A failure before then still shows.
+  naming.mockRejectedValue(new Error("Naming failed."));
+  await expect(handleAgentRequest(b.backend, { kind: "rename", id: worker.id, sender, title: "" })).rejects.toThrow("Naming failed.");
+  naming.mockRestore();
 });
 
 it("tells paired watchers about turns unless watch news started them with nothing new since", async () => {
@@ -1537,7 +1575,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // An older owner shows what waits but takes no answers, and nothing reaches it. Its reads
   // refuse fields they don't know, so none are sent.
   for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values())
-    peer.features = peer.features.filter((f) => f !== "agent-answers/1" && f !== "agent-inspect/1");
+    peer.features = peer.features.filter((f) => !["agent-answers/1", "agent-inspect/1", "agent-organize/1"].includes(f));
   const sent: Record<string, unknown>[] = [];
   const send = (x as unknown as { send: (...args: unknown[]) => Promise<unknown> }).send.bind(x);
   vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation((p, channel, body) => {
@@ -1555,11 +1593,24 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // Nor does it take inspections.
   for (const name of ["get_events", "get_queue", "list_tasks"] as const)
     expect(await call(name, { threadId: worker.id })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*inspect/) });
+  // Nor settles, snoozes or renames them.
+  for (const [name, args] of [["settle_thread", {}], ["unsettle_thread", {}], ["rename_thread", { title: "New" }], ["snooze_thread", { minutes: 5 }], ["unsnooze_thread", {}]] as const)
+    expect(await call(name, { threadId: worker.id, ...args })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*settle, snooze or rename/) });
   expect(sent.map((r) => r.kind)).toEqual(["read"]);
   // As sent: JSON drops undefined fields.
   expect(Object.keys(JSON.parse(JSON.stringify(sent[0]))).sort()).toEqual(["id", "kind", "sender"]);
   vi.restoreAllMocks();
-  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-answers/1", "agent-inspect/1");
+  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-answers/1", "agent-inspect/1", "agent-organize/1");
+  // Each feature gates only its own tools.
+  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features = peer.features.filter((f) => f !== "agent-organize/1");
+  expect(await call("settle_thread", { threadId: worker.id })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*settle, snooze or rename/) });
+  expect((await call("get_events", { threadId: worker.id })).error).toBe(false);
+  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-organize/1");
+  // A snooze reports its wake time in this Mac's time zone, as for a local thread.
+  const owner = vi.spyOn(x, "agent").mockResolvedValueOnce({ result: { threadId: worker.id, changed: true, snoozedUntil: "2030-01-01T00:00:00.000Z", local: "owner", timeZone: "Owner/Zone" } });
+  expect(JSON.parse((await call("snooze_thread", { threadId: worker.id, minutes: 5 })).text)).toEqual({ threadId: worker.id, changed: true, snoozedUntil: "2030-01-01T00:00:00.000Z",
+    local: new Date("2030-01-01T00:00:00.000Z").toString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  owner.mockRestore();
   // As locally, a caller that's gone can't inspect.
   await expect(x.inspectPaired(randomUUID(), x.pairedTarget(worker.id)!, "get_events", { threadId: worker.id }))
     .rejects.toThrow("Inspection unavailable for this thread or selection.");
@@ -1569,7 +1620,12 @@ it("answers paired approvals only where the owning desktop takes them, never the
     throw new Error("Connection reset.");
   };
   expect(await call("get_events", { threadId: worker.id })).toEqual({ error: true, text: "Connection reset." });
+  // Changes aren't repeated: they may have landed.
+  for (const [name, args] of [["snooze_thread", { minutes: 5 }], ["rename_thread", { title: "Lost reply" }]] as const)
+    expect(await call(name, { threadId: worker.id, ...args })).toEqual({ error: true, text: "Connection reset. The outcome is unknown: check get_thread before trying again." });
   x.transport = wire;
+  expect(b.backend.getThread(worker.id)).toMatchObject({ snoozedUntil: expect.any(Number), title: "Lost reply" });
+  b.backend.unsnoozeThread(worker.id);
   expect(JSON.parse((await call("get_events", { threadId: worker.id })).text).items).toEqual([expect.objectContaining({ text: "hello" })]);
 
   // A cancelled call sends nothing and sets up no watch.
@@ -1578,6 +1634,9 @@ it("answers paired approvals only where the owning desktop takes them, never the
   expect((await sessions.get(lead.id)!.nimis.call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: true, userRequested: true }, { signal: cancelled.signal })).isError).toBe(true);
   expect(b.backend.pendingApprovals().map((r) => r.id)).toEqual([plain.id, secret.id]);
   expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+  // Long titles too.
+  expect(await call("rename_thread", { threadId: worker.id, title: "x".repeat(32001) })).toEqual({ error: true, text: "Titles sent to a paired desktop are limited to 32,000 characters." });
+  expect(b.backend.getThread(worker.id)!.title).not.toMatch(/^x+$/);
   // Long answers get a clear error before anything is sent, as long messages do.
   const long = "x".repeat(32001);
   for (const args of [{ allow: false, message: long }, { answers: { [long]: "Blue" } }, { answers: { "Use blue?": long } }])

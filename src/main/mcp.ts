@@ -1,4 +1,5 @@
 import { agentTime, eventSentAt } from "./agentTime";
+import { snoozeTiming } from "./snoozeTiming";
 import { ROLE_CONTEXT } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
@@ -15,7 +16,7 @@ import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { type EffortLevel, formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PERMISSION_VALUES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
+import { type EffortLevel, formatPercent, isBusy, leastPermissive, PERMISSION_VALUES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import type { TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
@@ -647,25 +648,33 @@ const TOOLS = {
   }),
 
   snooze_thread: def({
-    description: "Main agent of an awake thread outside plan mode. Snooze one active thread using minutes or until, never both. Work continues, approvals wait and the assistant stays pinned. An earlier deadline can resume held paid work sooner. Direct user messages can wake early. Verify unique PR implementers via list_threads and get_thread. Clarify extra PRs, ambiguity or uncertain local times. Report the returned wake time and any note.",
+    description: "Main agent of an awake thread outside plan mode. Snooze one active thread, on this or a paired desktop, using minutes or until, never both. Work continues, approvals wait and the assistant stays pinned. An earlier deadline can resume held paid work sooner. Direct user messages can wake early. Verify unique PR implementers via list_threads and get_thread. Clarify extra PRs, ambiguity or uncertain local times. Report the returned wake time and any note.",
     shape: {
       threadId: threadIdArg,
-      minutes: z.number().int().positive().max(MAX_SNOOZE_MINUTES).optional().describe("Whole minutes from when the snooze is applied."),
-      until: z.number().int().positive().optional().describe("Exact future Unix milliseconds within 365 days. Use for calendar times in the user's timezone."),
+      ...snoozeTiming,
       userRequested: userAsked("Snoozes even a thread with higher permissions than yours."),
     },
-    run: ({ backend, self }, { threadId, userRequested, ...timing }) => backend.changeSnooze(self, threadId, timing, userRequested),
+    run: ({ backend, self }, { threadId, userRequested, ...timing }) => {
+      // The caller's side first, as locally, wherever the thread is.
+      backend.checkSnoozeCaller(self);
+      const paired = backend.desktops.pairedTarget(threadId);
+      return paired ? backend.desktops.snoozePaired(self, paired, timing, userRequested) : backend.changeSnooze(self, threadId, timing, userRequested);
+    },
   }),
 
   unsnooze_thread: def({
-    description: "Wake one thread now. Requires an awake main agent outside plan mode. Verify PR scope as for snooze_thread. Held updates and paid automatic work may resume. Report any note.",
+    description: "Wake one thread now, on this or a paired desktop. Requires an awake main agent outside plan mode. Verify PR scope as for snooze_thread. Held updates and paid automatic work may resume. Report any note.",
     shape: { threadId: threadIdArg, userRequested: userAsked("Wakes even a thread with higher permissions than yours.") },
-    run: ({ backend, self }, { threadId, userRequested }) => backend.changeSnooze(self, threadId, null, userRequested),
+    run: ({ backend, self }, { threadId, userRequested }) => {
+      backend.checkSnoozeCaller(self);
+      const paired = backend.desktops.pairedTarget(threadId);
+      return paired ? backend.desktops.snoozePaired(self, paired, null, userRequested) : backend.changeSnooze(self, threadId, null, userRequested);
+    },
   }),
 
   settle_thread: def({
     description:
-      "Archive finished work. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners and destinations to finish or to the user, unless the user explicitly asked you to settle that thread: then pass userRequested.",
+      "Archive finished work, on this or a paired desktop. Self-settlement waits for turn end. Leave active work, open PRs, queues, questions and active schedule owners and destinations to finish or to the user, unless the user explicitly asked you to settle that thread: then pass userRequested.",
     shape: {
       threadId: optionalThreadIdArg,
       userRequested: z.boolean().optional().describe(
@@ -674,6 +683,8 @@ const TOOLS = {
     },
     destructive: true,
     run: async ({ backend, self }, args) => {
+      const paired = args.threadId === undefined ? undefined : backend.desktops.pairedTarget(args.threadId);
+      if (paired) return backend.desktops.organize(self, paired, { kind: "settle", userRequested: args.userRequested });
       const target = mustThread(backend, args.threadId ?? self);
       if (target.settledAt !== null) return "Already settled.";
       if (target.id === self) {
@@ -681,34 +692,26 @@ const TOOLS = {
         await backend.settleWhenTurnEnds(self);
         return "This thread will be settled when its current turn ends.";
       }
-      if (args.userRequested) {
-        const { cleared, left } = await backend.settleAtUserRequest(target.id, self);
-        const section = (title: string, items: string[]) => (items.length ? [title, ...items.map(item => `- ${item}`)] : []);
-        return ["Settled.", ...section("Cleared:", cleared), ...section("Left as is:", left)].join("\n");
-      }
-      await backend.settleThread(target.id, self);
-      return "Settled.";
+      return settleOther(backend, target, self, args.userRequested);
     },
   }),
 
   unsettle_thread: def({
-    description: "Reopen a settled thread without messaging it.",
+    description: "Reopen a settled thread, on this or a paired desktop, without messaging it.",
     shape: { threadId: threadIdArg },
-    run: ({ backend }, args) => {
-      const target = mustThread(backend, args.threadId);
-      if (target.settledAt === null) return "It isn't settled.";
-      backend.unsettleThread(target.id);
-      return "Unsettled.";
+    run: ({ backend, self }, args) => {
+      const paired = backend.desktops.pairedTarget(args.threadId);
+      return paired ? backend.desktops.organize(self, paired, { kind: "unsettle" }) : unsettle(backend, mustThread(backend, args.threadId));
     },
   }),
 
   rename_thread: def({
-    description: "Set a fixed title or clear it for automatic naming.",
+    description: "Set a fixed title or clear it for automatic naming, on this or a paired desktop.",
     shape: { threadId: optionalThreadIdArg, title: z.string().describe("The new title.") },
     run: async ({ backend, self }, args) => {
-      const target = mustThread(backend, args.threadId ?? self);
-      await backend.renameThread(target.id, args.title);
-      return args.title.trim() ? "Renamed." : "Nimis will name it again.";
+      const paired = args.threadId === undefined ? undefined : backend.desktops.pairedTarget(args.threadId);
+      if (paired) return backend.desktops.organize(self, paired, { kind: "rename", title: args.title });
+      return rename(backend, mustThread(backend, args.threadId ?? self), args.title);
     },
   }),
 
@@ -1007,6 +1010,30 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
     recentMessages: cursors ? recentMessages(events, compact)
       : recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),
   };
+}
+
+/** settle_thread for another thread on this Mac, from `from` here or on a paired desktop. */
+export async function settleOther(backend: Backend, target: Thread, from: string, userRequested = false) {
+  if (userRequested) {
+    const { cleared, left } = await backend.settleAtUserRequest(target.id, from);
+    const section = (title: string, items: string[]) => (items.length ? [title, ...items.map(item => `- ${item}`)] : []);
+    return ["Settled.", ...section("Cleared:", cleared), ...section("Left as is:", left)].join("\n");
+  }
+  await backend.settleThread(target.id, from);
+  return "Settled.";
+}
+
+/** unsettle_thread for a thread on this Mac. */
+export function unsettle(backend: Backend, target: Thread) {
+  if (target.settledAt === null) return "It isn't settled.";
+  backend.unsettleThread(target.id);
+  return "Unsettled.";
+}
+
+/** rename_thread for a thread on this Mac. */
+export async function rename(backend: Backend, target: Thread, title: string) {
+  await backend.renameThread(target.id, title);
+  return title.trim() ? "Renamed." : "Nimis will name it again.";
 }
 
 /** What answer_approval reports for an answered request. */

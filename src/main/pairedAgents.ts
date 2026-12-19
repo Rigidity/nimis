@@ -1,6 +1,7 @@
 // An agent on a paired desktop reaching one of this Mac's threads through Nimis's tools
-// (get_thread, send_message, interrupt_thread, answer_approval, answer_question and the
-// inspection tools in mcpInspection.ts). Linked desktops act as one device for permissions:
+// (get_thread, send_message, interrupt_thread, answer_approval, answer_question, settle_thread,
+// unsettle_thread, snooze_thread, unsnooze_thread, rename_thread and the inspection tools in
+// mcpInspection.ts). Linked desktops act as one device for permissions:
 // the sender's Mac checks its own thread (see Backend.checkPairedSender), and this Mac checks the
 // target exactly as for a local sender. Private and Incognito threads stay unreachable.
 
@@ -11,7 +12,8 @@ import { withSenderNote } from "@shared/threadRefs";
 import { PAIRED_TEXT_MAX } from "@shared/desktop";
 import { applyThreadChange, threadChange } from "./mcpManagement";
 import { changeQuery, type ChangeQuery } from "./mcpChanges";
-import { answerResult, pairedThreadDetails } from "./mcp";
+import { answerResult, pairedThreadDetails, rename, settleOther, unsettle } from "./mcp";
+import { snoozeTiming } from "./snoozeTiming";
 import { CHANGES_UNAVAILABLE, inspect, INSPECTION_UNAVAILABLE, PAIRED_INSPECTIONS } from "./mcpInspection";
 import type { Backend } from "./backend";
 
@@ -44,6 +46,12 @@ const agentRequest = z.discriminatedUnion("kind", [
     userRequested: z.boolean().optional(),
     callerBlocked: z.string().min(1).max(2000).optional(),
   }),
+  z.strictObject({ kind: z.literal("settle"), id, sender, userRequested: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("unsettle"), id, sender }),
+  z.strictObject({ kind: z.literal("rename"), id, sender, title: z.string().max(PAIRED_TEXT_MAX) }),
+  // This Mac checks the timing as for a local caller.
+  z.strictObject({ kind: z.literal("snooze"), id, sender, ...snoozeTiming, userRequested: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("unsnooze"), id, sender, userRequested: z.boolean().optional() }),
 ]);
 type PairedInspection = (typeof PAIRED_INSPECTIONS)[number];
 /** A request as the sender's Mac builds it, before adding the target and sender. */
@@ -54,7 +62,15 @@ export type AgentCall =
   | ({ kind: "changes" } & ChangeQuery)
   | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: true }
   | { kind: "interrupt" }
-  | { kind: "answer"; approvalId: string; allow: boolean; message?: string; answers?: Record<string, string>; userRequested?: boolean; callerBlocked?: string };
+  | { kind: "answer"; approvalId: string; allow: boolean; message?: string; answers?: Record<string, string>; userRequested?: boolean; callerBlocked?: string }
+  | OrganizeCall;
+/** settle_thread, unsettle_thread, rename_thread, snooze_thread and unsnooze_thread. */
+export type OrganizeCall =
+  | { kind: "settle"; userRequested?: boolean }
+  | { kind: "unsettle" }
+  | { kind: "rename"; title: string }
+  | { kind: "snooze"; minutes?: number; until?: number; userRequested?: boolean }
+  | { kind: "unsnooze"; userRequested?: boolean };
 
 export const AGENT_FEATURE = "agents/1";
 /** Answering approvals and questions (answer_approval, answer_question). */
@@ -65,8 +81,16 @@ export const ANSWER_FEATURE = "agent-answers/1";
  * Owners refuse arguments they don't know, so bump it when a tool or argument is added, removed or changed.
  */
 export const INSPECT_FEATURE = "agent-inspect/1";
+/**
+ * settle_thread, unsettle_thread, rename_thread, snooze_thread and unsnooze_thread. Owners refuse
+ * fields they don't know, so bump it when a kind or argument is added, removed or changed.
+ */
+export const ORGANIZE_FEATURE = "agent-organize/1";
 /** Agent requests that change nothing, so a lost reply can be retried and replayed. */
 export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
+
+/** How long a paired rename waits for a new name, well within a paired request's 15 seconds. */
+export const NAMING_WAIT_MS = 10_000;
 
 /** What a paired watcher needs to tell a turn on watch news from others (see Desktops.pairedWatchNews). */
 export type WatchInputs = { latest?: number; onWatchNews: boolean };
@@ -130,6 +154,29 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
       const stamp = needsInputStamp(thread);
       const request = b.answerForThread(a.sender.thread, thread.id, a.approvalId, decision, !!a.userRequested, { callerBlocked: a.callerBlocked, permissionMode: a.sender.permissionMode });
       return { result: a.answers ? "Answered." : answerResult(request, a.allow), stamp };
+    }
+    case "settle":
+      if (thread.settledAt !== null) return { result: "Already settled." };
+      return { result: await settleOther(b, thread, a.sender.thread, a.userRequested) };
+    case "unsettle":
+      return { result: unsettle(b, thread) };
+    case "rename": {
+      // Naming anew can take longer than a paired request may. Past a while it's reported as
+      // started, as it would be once done; a later failure shows only on this Mac.
+      const renaming = rename(b, thread, a.title);
+      renaming.catch(() => {});
+      let timer: NodeJS.Timeout | undefined;
+      const started = new Promise<string>((resolve) => { timer = setTimeout(resolve, NAMING_WAIT_MS, "Nimis will name it again."); });
+      try {
+        return { result: await Promise.race([renaming, started]) };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    case "snooze":
+    case "unsnooze": {
+      const timing = a.kind === "snooze" ? { minutes: a.minutes, until: a.until } : null;
+      return { result: b.changeSnooze(a.sender.thread, thread.id, timing, !!a.userRequested, a.sender.permissionMode) };
     }
   }
 }

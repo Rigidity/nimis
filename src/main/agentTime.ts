@@ -29,3 +29,8 @@ export function sentNote(sentAt: number, deliveredAt: number): string {
   return `Sent ${agentTime(sentAt)}, delivered ${agentTime(deliveredAt)}.`;
 }
 // @endprompt
+
+/** A snooze's wake time as snooze_thread reports it, in this Mac's time zone. */
+export function wakeTimes(until: number) {
+  return { snoozedUntil: new Date(until).toISOString(), local: new Date(until).toString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+}
