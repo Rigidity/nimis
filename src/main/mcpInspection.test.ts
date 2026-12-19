@@ -237,3 +237,19 @@ it.each(["local", "worktree"] as const)("returns tracked changes and patches in 
   sh(cwd, "restore", "--staged", "code.ts");
   expect((await t.tools.call("get_diff", { threadId: t.id, ...staged })).isError).toBe(true);
 });
+
+it("allows ordinary names containing token but withholds credential-bearing patches", async () => {
+  const t = await fixture();
+  const cwd = t.thread(t.id)!.cwd;
+  writeFileSync(join(cwd, "tokenizer.ts"), "export const name = 'parser';\n");
+  writeFileSync(join(cwd, "config.ts"), "const password = 'hidden';\n");
+  writeFileSync(join(cwd, "tokens.json"), "{}");
+  sh(cwd, "add", ".");
+  const { items } = await t.call("get_changes");
+  expect(items.map((f: { path: string }) => f.path)).toEqual(["config.ts", "tokenizer.ts"]);
+  expect((await t.call("get_diff", items[1])).patch).toContain("parser");
+  const denied = await t.tools.call("get_diff", { threadId: t.id, ...items[0] });
+  expect(denied.isError).toBe(true);
+  expect(denied.content[0].text).toContain("credentials");
+  expect(denied.content[0].text).not.toContain("hidden");
+});
