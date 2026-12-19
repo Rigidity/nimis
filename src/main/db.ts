@@ -862,6 +862,8 @@ export const MIGRATIONS = [
   `ALTER TABLE queued_messages ADD COLUMN origin TEXT;`,
   // A project's own defaults for new threads (ProjectDefaults as JSON), or NULL to use the global ones.
   `ALTER TABLE projects ADD COLUMN thread_defaults TEXT;`,
+  `UPDATE settings SET value = '"ask"' WHERE key = 'bypassAsks' AND value = '"reject"';
+   UPDATE settings SET value = '"approve"' WHERE key = 'relaunchPolicy' AND value = '"assistant"';`,
 ];
 
 /**

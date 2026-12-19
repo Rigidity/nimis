@@ -724,11 +724,12 @@ export class CodexRunner implements AgentRunner {
     // A queued follow-up can change the assignment before this decision.
     // Never forward its input using the previous assignment's authority.
     const reviewer = this.held && this.deferredTraffic.length ? undefined : this.events.reviewerId(p.threadId);
-    const userOnly = name !== QUESTION_TOOL && (name === "RequestPermissions" ||
+    const sandbox = name === "RequestPermissions" && this.mode === "bypassPermissions";
+    const userOnly = !sandbox && name !== QUESTION_TOOL && (name === "RequestPermissions" ||
       this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan")));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
-        external ? reviewer ?? "external" : undefined, null, userOnly)
+        external ? reviewer ?? "external" : undefined, sandbox ? "sandbox" : null, userOnly)
       .then((decision) => {
         if (typeof p.threadId === "string" && p.threadId !== this.threadId) {
           // Standalone permission requests have no item completion. A withdrawn

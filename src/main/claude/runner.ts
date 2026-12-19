@@ -94,12 +94,16 @@ interface AskDetails {
   askRuleSource?: string;
 }
 
+function sandboxAsk(options: AskDetails) {
+  return options.decisionReasonType === "sandboxOverride" || options.decisionReasonType === "workingDir"
+    || options.decisionReasonCode === "outside_reads_blocked";
+}
+
 /**
  * Whether only the user should answer this ask (see RunnerHooks.requestApproval's userOnly), and why.
  * "rule" when one of the user's own ask rules or PreToolUse hooks asked for it: a watching thread may
- * allow those when the user asked it to (answer_approval's userRequested). true for the rest, which only
- * the user may allow: leaving the sandbox, their blockReadsOutsideWorkingDirectories setting, their
- * organization's managed settings or ceiling, and calls that need them in person. A hook that asks
+ * allow those when the user asked it to (answer_approval's userRequested). Managed settings and
+ * calls needing the user in person stay protected even alongside sandbox checks. A hook that asks
  * alongside another ask can't be seen: the SDK doesn't pass on hook_asked. AskUserQuestion always needs
  * user interaction, since its card is where it's answered; answering it is what a watching thread's
  * answer_question is for, so that alone doesn't make it the user's. A rule's ask also hides any safety check
@@ -107,15 +111,16 @@ interface AskDetails {
  * (mayHideCheck).
  */
 export function forUserOnly(toolName: string, options: AskDetails, input: Record<string, unknown> = {}): UserOnly {
-  if (options.decisionReasonType === "sandboxOverride") return true;
+  if (sandboxAsk(options)) {
+    return safetyCheckOf(options) !== "sandbox";
+  }
   // A safety check (or a compound command's nested one) stays the user's even when one of their ask rules
   // matched the call too; without a rule, safetyCheckOf reports it instead.
   const rule = options.matchedAskRule !== undefined || options.askRuleSource !== undefined;
   const check = options.decisionReasonType === "safetyCheck" || options.decisionReasonCode === "wide_removal" ||
     (options.decisionReasonType === "subcommandResults" && !!options.decisionReason?.trim());
   if (rule && check) return true;
-  // The user's own blockReadsOutsideWorkingDirectories, and an organization's managed settings, ask the user in person.
-  if (options.decisionReasonCode === "outside_reads_blocked" || options.decisionReasonCode === "org_ask_ceiling") return true;
+  if (options.decisionReasonCode === "org_ask_ceiling") return true;
   if (options.askRuleSource === "policySettings" || ruleSource(options.matchedAskRule) === "policySettings") return true;
   if (!!options.requiresUserInteraction && toolName !== "AskUserQuestion") return true;
   if (!rule && options.decisionReasonType !== "rule" && options.decisionReasonType !== "hook") return false;
@@ -222,15 +227,13 @@ function ruleSource(rule: unknown): unknown {
 }
 
 /**
- * Whether Claude Code asks only because of one of its safety checks, and which kind. A compound Bash
- * command reports "subcommandResults", whose reason is the nested safety check's warning; without one,
- * a subcommand hit something else (an ask rule), so it doesn't count. An ask with a matched ask rule,
- * one the user has to answer on the card, one with any other reason code (such as the user's own
- * permissions.blockReadsOutsideWorkingDirectories), or one from an older CLI that doesn't give the
- * type never counts.
+ * Identify isolated safety and sandbox requests. Compound commands report a nested safety
+ * check through subcommandResults with a warning. Rules and in-person asks take precedence.
  */
 export function safetyCheckOf(options: AskDetails): SafetyCheck | null {
   if (options.requiresUserInteraction || options.matchedAskRule !== undefined || options.askRuleSource !== undefined) return null;
+  if (options.decisionReasonType === "hook" || options.decisionReasonType === "rule" || options.decisionReasonCode === "org_ask_ceiling") return null;
+  if (sandboxAsk(options)) return "sandbox";
   const isCheck =
     options.decisionReasonType === "safetyCheck" || (options.decisionReasonType === "subcommandResults" && !!options.decisionReason?.trim());
   if (!isCheck) return null;
@@ -314,13 +317,15 @@ export class ClaudeRunner implements AgentRunner {
           const { signal, decisionReason, toolUseID, agentID } = options;
           const { decisionReasonType, planFloorAskOnly, serverPolicyAskOnly }: AskDetails = options;
           const linked = hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name);
-          // A linked account's policy floors and classifier are the user's alone, even beside an ask rule.
-          const userOnly = (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly || decisionReasonType === "classifier")) || forUserOnly(toolName, options, input);
-          if (linked &&
-              decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
+          const safety = safetyCheckOf(options);
+          const restriction = forUserOnly(toolName, options, input);
+          const classifier = linked && decisionReasonType === "classifier";
+          const userOnly = (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly))
+            || (classifier ? restriction ? true : "classifier" : restriction);
+          if (linked && !safety && decisionReasonType !== "safetyCheck" && decisionReasonType !== "subcommandResults" && !userOnly) {
             return Promise.resolve(toPermissionResult({ allow: true, input }));
           }
-          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safetyCheckOf(options), userOnly).then(toPermissionResult);
+          return hooks.requestApproval(toolName, input, toolUseID, decisionReason, signal, agentID, safety, userOnly).then(toPermissionResult);
         },
       },
     });

@@ -149,13 +149,13 @@ const TOOLS = {
   ...beads,
   ...schedules,
   propose_assistant_settings: def({
-    description: "Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the user can review, edit, apply or cancel, in Nimis on the Mac or from a paired phone, which gets a notification. Browser profile switches are reviewed on the Mac. The call waits with no timeout until they decide or the turn ends. Only one proposal waits at a time. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for the user's review. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.",
+    description: "Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Bypass applies immediately. Otherwise the user reviews on Mac or paired phone (Mac only for browser switches). One proposal waits until decided or turn end. Never include secrets. Use automaticSaving for local memory saving only. Use followUp for a new assistant-owned schedule. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.",
     shape: settingsProposal.shape,
     run: ({ backend, self, call }, { primaryId, change }) =>
       backend.proposeAssistantSettings(self, primaryId, change, call.signal),
   }),
   propose_worker_role: def({
-    description: "Propose a shared role for future workers. Only the user can edit and apply or cancel it, in Nimis on the Mac or from a paired phone, which gets a notification. The call waits with no timeout until they decide or the turn ends. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
+    description: "Propose a shared role for future workers. Bypass saves immediately. Otherwise the user reviews on Mac or paired phone until decided or turn end. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
     shape: {
       role: z.strictObject({
         replaceRoleId: z.string().min(1).optional().describe("Replace a role from current_thread in the same scope. Omit to create."),
@@ -324,7 +324,7 @@ const TOOLS = {
         .enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"])
         .optional()
         .describe(
-          'From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary tool prompts; questions for the user and Claude Code\'s safety checks still apply). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
+          'From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary prompts, applies shared proposals directly and follows Settings for safety and sandbox checks). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
         ),
     },
     run: async ({ backend, self }, args) => {
@@ -452,7 +452,7 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Claude Code safety checks, schedule changes, relaunches, sandbox changes, organization limits and in-person requests can only be denied. Deny to dismiss questions.',
+      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Bypass watchers may allow safety, sandbox and linked classifier asks from bypass threads. Schedule changes, relaunches, organization limits and in-person requests can only be denied. Deny to dismiss questions.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
@@ -515,7 +515,7 @@ const TOOLS = {
   }),
   quiet_updates: def({
     description:
-      "Hold GitHub updates with direct user approval, or without it when the user asked (userRequested). Deliver together on expiry or resume.",
+      "Hold GitHub updates with direct user approval, or without it in bypass mode or when the user asked (userRequested). Deliver together on expiry or resume.",
     shape: {
       minutes: z.number().int().min(0).max(MAX_QUIET_MS / 60_000).describe("How long to hold them, in minutes; 0 to resume."),
       userRequested: userAsked("Skips the approval."),
@@ -534,7 +534,7 @@ const TOOLS = {
   }),
   answer_question: def({
     description:
-      'Answer all questions from a needs-input watch using the user’s instructions. Check get_thread waitingFor, canAllow and whyNot. Use option labels (comma-separated for multiple selections) or free text.',
+      'Answer all questions from a needs-input watch using the user’s instructions. Check get_thread waitingFor, canAllow and whyNot. Use option labels (comma-separated for multiple selections) or free text. For Codex MCP forms map field names to string values, omitting unused optional fields. Never supply secrets.',
     shape: {
       threadId: z.string().describe("The id of the thread that asked."),
       approvalId: z.string().describe("The question's id, from the news about it or get_thread's waitingFor."),
@@ -757,7 +757,7 @@ const TOOLS = {
     description:
       "Relaunch Nimis. Stops all sessions and resumes this turn on the selected build. " +
       "Use committed worktree code, a remote branch or neither for the current build. " +
-      "Settings can block relaunch. Builds require approval and leave the app unchanged on failure. " +
+      "Settings can block, ask (default) or approve automatically, including builds. Failed builds leave the app unchanged. " +
       'branch "main" goes back to the usual build.',
     shape: {
       worktree: z.string().optional().describe("Committed Nimis checkout on this Mac (absolute path or ~/)."),
@@ -1009,7 +1009,8 @@ function waitingFor(backend: Backend, threadId: string, self: string) {
       const whyNot = backend.allowBlocked(self, a.id);
       return { ...approvalSummary(a), canAllow: !whyNot, ...(whyNot ? { whyNot } : {}) };
     });
-  return waiting.length ? { waitingFor: waiting } : {};
+  const all = [...waiting, ...backend.pendingForms(self, threadId)];
+  return all.length ? { waitingFor: all } : {};
 }
 
 /** The threads a thread watches and is watched by (see watch_thread), with what for, where there are any. */

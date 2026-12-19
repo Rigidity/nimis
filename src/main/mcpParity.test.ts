@@ -885,7 +885,6 @@ for (const path of ["server", "direct"] as const) {
   it(`${path} keeps preference indexes local and expires drafts on abort and turn end`, async () => {
     const t = await fixture();
     const { backend, ordinary, home } = t;
-    t.store.updateThread(ordinary, { permissionMode: "bypassPermissions" });
     await backend.updateSettings({ bypassAsks: "approve" });
     const mcp = t.session(ordinary);
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
@@ -983,10 +982,56 @@ for (const path of ["server", "direct"] as const) {
     expect((await pending).isError).toBe(true);
   });
 
-  it.each(["ordinary", "assistant"] as const)(`${path} expires %s role drafts even in bypass mode`, async caller => {
+  it.each(["ordinary", "assistant"] as const)(`${path} applies shared changes and checks bypass authority for %s`, async caller => {
     const t = await fixture();
     const self = t[caller];
+    const worker = await t.start(t.project.id);
+    const mcp = t.session(self);
+    const invoke = (name: NimisToolName, args: Record<string, unknown>) => path === "direct"
+      ? mcp.call(name, args) : mcp.server().tools.find(tool => tool.name === name)!.run(args);
     t.store.updateThread(self, { permissionMode: "bypassPermissions" });
+    t.store.updateThread(worker, { permissionMode: "bypassPermissions" });
+    const role = { projectId: null, name: "Docs", text: "Review" };
+    expect((await invoke("propose_worker_role", { role })).isError).toBeFalsy();
+    expect(t.backend.listTemplates()).toContainEqual(expect.objectContaining(role));
+    expect((await invoke("propose_assistant_settings", { primaryId: t.assistant, change: { action: "add", text: "Concise" } })).isError).toBeFalsy();
+    expect(t.backend.getAssistantPreferences(t.home).items).toEqual(["Concise"]);
+    expect((await invoke("quiet_updates", { minutes: 5 })).isError).toBeFalsy();
+    expect(t.backend.getSettings().assistantUpdatesQuietUntil).toBeGreaterThan(0);
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    t.backend.watchThread(self, worker, ["needs-input"]);
+    const elicit = t.sessions.get(worker)!.elicit!;
+    const controller = new AbortController();
+    const pending = elicit({ server: "demo", message: "Pick a count", fields: [
+      { type: "integer", name: "count", required: true, minimum: 1 },
+    ] }, controller.signal);
+    const details = await invoke("get_thread", { threadId: worker });
+    if (details.content[0].type !== "text") throw new Error("Missing details");
+    const [{ approvalId, form }] = JSON.parse(details.content[0].text).waitingFor;
+    expect(form.fields[0].name).toBe("count");
+    const answer = (count: string) => invoke("answer_question", { threadId: worker, approvalId, answers: { count } });
+    expect((await answer("0")).isError).toBe(true);
+    expect((await answer("2")).isError).toBeFalsy();
+    expect(await pending).toEqual({ action: "accept", values: { count: "2" } });
+    expect((await answer("3")).isError).toBe(true);
+    expect(t.backend.pendingForms(self, worker)).toEqual([]);
+    for (const check of ["check", "wide-removal", "sandbox", "classifier"] as const) {
+      const decision = t.sessions.get(worker)!.requestApproval("Read", {}, check, undefined, new AbortController().signal,
+        undefined, check === "classifier" ? null : check, check === "classifier" ? "classifier" : false);
+      const [{ id: approvalId }] = t.backend.pendingApprovals();
+      const allow = () => invoke("answer_approval", { threadId: worker, approvalId, allow: true, userRequested: true });
+      expect(t.backend.allowBlocked(self, approvalId)).toBeNull();
+      t.store.updateThread(self, { permissionMode: "auto" });
+      expect((await allow()).isError).toBe(true);
+      t.store.updateThread(self, { permissionMode: "bypassPermissions" });
+      expect((await allow()).isError).toBeFalsy();
+      expect(await decision).toMatchObject({ allow: true });
+    }
+  });
+
+  it.each(["ordinary", "assistant"] as const)(`${path} expires %s role drafts outside bypass mode`, async caller => {
+    const t = await fixture();
+    const self = t[caller];
     await t.backend.updateSettings({ bypassAsks: "approve" });
     const role = { projectId: null, name: "Docs", text: "Review" };
     const mcp = t.session(self);

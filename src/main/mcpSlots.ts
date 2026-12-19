@@ -26,7 +26,7 @@ export function slotTools(define: DefineTool) {
       },
     }),
     release_slot: define({
-      description: "Release or cancel a slot. Other owners require direct user approval unless the user asked (userRequested).",
+      description: "Release or cancel a slot. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).",
       shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         backend.activeCaller(self);
@@ -54,7 +54,7 @@ export function slotTools(define: DefineTool) {
       },
     }),
     prioritize_slot: define({
-      description: "Move a waiting request first with direct user approval unless the user asked (userRequested).",
+      description: "Move a waiting request first with direct user approval except in bypass mode or when the user asked (userRequested).",
       shape: { slotId, userRequested },
       run: async ({ backend, self, call }, args) => {
         const slot = backend.slots.state().waiting.find(s => s.slotId === args.slotId);

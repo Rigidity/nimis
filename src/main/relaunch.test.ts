@@ -618,7 +618,15 @@ describe("relaunching from the command line", () => {
     expect(launchedSlot(t.root)).toBeNull();
   });
 
-  it.each(["ask", "assistant", "never"])("enforces %s on main even with --force", async policy => {
+  it.each(["assistant", "approve"])("skips confirmation with %s", async policy => {
+    const t = cli();
+    new Store(t.options.database).setSetting("relaunchPolicy", policy);
+    await t.run();
+    expect(confirmCliRelaunch).not.toHaveBeenCalled();
+    expect(t.launches).toHaveLength(1);
+  });
+
+  it.each(["ask", "never"])("enforces %s on main even with --force", async policy => {
     const t = cli({ force: true });
     vi.mocked(confirmCliRelaunch).mockResolvedValue(false);
     const store = new Store(t.options.database);

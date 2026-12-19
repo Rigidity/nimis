@@ -382,7 +382,13 @@ describe("ClaudeRunner", () => {
       expect(requestApproval).toHaveBeenLastCalledWith(tool, input, "toolu_11", undefined, signal, undefined, null, "rule");
     }
     // Leaving the sandbox, the user's own block on reads outside the folder, and an organization's limit or ask rule.
-    for (const options of [{ decisionReasonType: "sandboxOverride" }, { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" }, { decisionReasonType: "other", decisionReasonCode: "org_ask_ceiling" },
+    for (const options of [{ decisionReasonType: "workingDir" }, { decisionReasonType: "sandboxOverride" }, { decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" }]) {
+      await canUseTool("Read", {}, { signal, toolUseID: "outside", ...options });
+      expect(requestApproval).toHaveBeenLastCalledWith("Read", {}, "outside", undefined, signal, undefined, "sandbox", false);
+    }
+    for (const options of [{ decisionReasonType: "sandboxOverride", requiresUserInteraction: true },
+      { decisionReasonType: "sandboxOverride", askRuleSource: "policySettings" },
+      { decisionReasonType: "sandboxOverride", matchedAskRule: "Bash" }, { decisionReasonType: "other", decisionReasonCode: "org_ask_ceiling" },
       { decisionReasonType: "rule", askRuleSource: "policySettings" }, { decisionReasonType: "rule", matchedAskRule: { source: "policySettings", toolName: "Bash" } },
       // A safety check stays the user's when one of their own ask rules matched the same call.
       { decisionReasonType: "safetyCheck", decisionReasonCode: "wide_removal", matchedAskRule: { source: "userSettings", toolName: "Bash" } },
@@ -418,7 +424,7 @@ describe("safetyCheckOf", () => {
     // The user's own ask rules, read block and hooks, and questions for the user, still ask.
     expect(safetyCheckOf({ decisionReasonType: "rule" })).toBeNull();
     expect(safetyCheckOf({ decisionReasonType: "hook" })).toBeNull();
-    expect(safetyCheckOf({ decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" })).toBeNull();
+    expect(safetyCheckOf({ decisionReasonType: "safetyCheck", decisionReasonCode: "outside_reads_blocked" })).toBe("sandbox");
     expect(safetyCheckOf({ decisionReasonType: "safetyCheck", matchedAskRule: { source: "userSettings", toolName: "Bash" } })).toBeNull();
     expect(safetyCheckOf({ decisionReasonType: "subcommandResults", decisionReason: "warning", askRuleSource: "userSettings" })).toBeNull();
     expect(safetyCheckOf({ decisionReasonType: "safetyCheck", requiresUserInteraction: true })).toBeNull();
@@ -485,7 +491,7 @@ it.each([null, "parent"])("routes linked tools without extra approvals for paren
     expect(requestApproval).not.toHaveBeenCalled();
     for (const details of [{ decisionReasonType: "rule" }, { decisionReasonType: "classifier" }, { planFloorAskOnly: true }, { serverPolicyAskOnly: true }, { decisionReasonType: "rule", planFloorAskOnly: true }]) {
       expect(await ask("mcp__linked_mcp__call_tool", {}, details)).toMatchObject({ behavior: "deny" });
-      expect((requestApproval.mock.calls.at(-1) as unknown[])[7]).toBe(details.decisionReasonType === "rule" && !("planFloorAskOnly" in details) ? "rule" : true);
+      expect((requestApproval.mock.calls.at(-1) as unknown[])[7]).toBe(details.decisionReasonType === "classifier" ? "classifier" : details.decisionReasonType === "rule" && !("planFloorAskOnly" in details) ? "rule" : true);
     }
   } finally {
     vi.unstubAllGlobals();

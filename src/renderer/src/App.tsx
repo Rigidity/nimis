@@ -3382,10 +3382,10 @@ function SettingsView({
             <Card className="gap-0 py-0">
               <SettingRow
                 title="Automatic relaunches"
-                description={draft.relaunchPolicy === "assistant"
-                  ? "Send “Relaunch Nimis” to the idle assistant to restart the current code without confirmation."
+                description={draft.relaunchPolicy === "approve"
+                  ? <SettingWarning>Any thread or CLI request can stop all sessions, sign and run new code and apply database changes without confirmation.</SettingWarning>
                   : "Applies to threads and the command line. You can always relaunch here."}
-                details={<p>To skip confirmation, choose the assistant option and send “Relaunch Nimis” by itself to the idle assistant. This stops every session and restarts the current code. Other requests, including builds and CLI calls, still ask unless blocked.</p>}
+                details="Never blocks automatic relaunches. Ask requires confirmation. Approve includes builds and skips confirmation even with database warnings."
               >
                 <OptionSelect label="Automatic relaunches" options={RELAUNCH_POLICIES} value={draft.relaunchPolicy} onChange={(v) => set("relaunchPolicy", v)} />
               </SettingRow>
@@ -3417,37 +3417,13 @@ function SettingsView({
                 <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
               </SettingRow>
               <SettingRow
-                title="Safety checks in bypass mode"
-                description={
-                  <>
-                    Risky calls Claude Code still asks about in Bypass permissions.
-                    {draft.bypassAsks === "approve" && (
-                      <SettingWarning>
-                        A mistaken or prompt-injected command can delete files outside the worktree, rewrite git history or change your shell and Claude Code
-                        settings without you seeing it first.
-                      </SettingWarning>
-                    )}
-                    {draft.bypassAsks === "reject" && <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>}
-                  </>
-                }
-                details={
-                  <>
-                    <p>
-                      Even in Bypass permissions, Claude Code asks before some risky calls: writing to <code>.git</code>, <code>.claude</code> or shell config files, a
-                      dangerous <code>rm</code>, and the like. Calls answered this way are marked in the thread.
-                    </p>
-                    <p>
-                      Everything else still asks: questions Claude asks you, your own <code>permissions.ask</code> rules and your hooks, except when a safety check flags
-                      the same call.
-                    </p>
-                    <p>
-                      Approving them lets a thread delete files outside the worktree, rewrite git history or change your shell and Claude Code settings. Removals Claude
-                      Code recognizes as wiping your home folder, the filesystem root or another top-level folder are still rejected.
-                    </p>
-                  </>
-                }
+                title="Safety and sandbox checks in bypass mode"
+                description={draft.bypassAsks === "approve"
+                  ? <SettingWarning>Threads can leave the sandbox, change protected files or delete your home folder or filesystem root without asking.</SettingWarning>
+                  : "You or a watcher with bypass permissions can approve these requests."}
+                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Your ask rules, hooks, organization limits and in-person requests still apply. Linked account classifier requests still ask."
               >
-                <OptionSelect label="Safety checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
+                <OptionSelect label="Safety and sandbox checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
               </SettingRow>
               <SettingRow
                 id="ask-nimis-tools"

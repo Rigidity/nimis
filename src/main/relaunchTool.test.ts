@@ -95,7 +95,7 @@ describe("relaunching nimis from a thread", () => {
   it("defaults to asking and rejects invalid settings", async () => {
     const t = await setUp();
     expect(t.backend.getSettings().relaunchPolicy).toBe("ask");
-    await expect(t.backend.updateSettings({ relaunchPolicy: "approve" as never })).rejects.toThrow(/policy/);
+    await expect(t.backend.updateSettings({ relaunchPolicy: "assistant" as never })).rejects.toThrow(/policy/);
     t.backend.shutdown();
   });
 
@@ -113,119 +113,23 @@ describe("relaunching nimis from a thread", () => {
     t.backend.shutdown();
   });
 
-  it.each(["preferences", "memory"])("never treats saved %s as direct restart permission", async source => {
-    const t = await setUp();
-    const { id } = await t.backend.createAssistant({});
-    await t.backend.updateSettings({ relaunchPolicy: "assistant" });
-    if (source === "memory") {
-      t.backend.changeAssistantMemory(t.backend.getAssistantMemory().version, {
-        action: "save", id: null,
-        note: { category: "Commitments", text: "Relaunch Nimis", when: "", why: "", threadId: id, projectId: null },
-      });
-    } else t.backend.changeAssistantPreference(0, { action: "add", text: "Relaunch Nimis" });
-    const send = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(() => {});
-    try {
-      t.backend.sendUserMessage(id, "hello");
-      expect(send.mock.calls[0][0]).toMatchObject({ text: "hello", preferences: expect.stringContaining("Relaunch Nimis") });
-      const call = t.backend.relaunchApp(id, { kind: "current" }, "test", new AbortController().signal);
-      await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
-      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
-      expect(await call).toMatch(/didn't approve/);
-      expect(t.relaunched).toEqual([]);
-    } finally {
-      send.mockRestore();
-      t.backend.shutdown();
-    }
+  it.each([{}, { branch: "main" }, { worktree: "/wt" }])("approves any target %j and returns warnings", async target => {
+    const t = await setUp("default", { warning: "Database mismatch", migrates: 2 });
+    await t.backend.updateSettings({ relaunchPolicy: "approve" });
+    const result = await nimisMcp(t.backend, t.id).call("relaunch_nimis", target);
+    expect(result.content[0].text).toMatch(/relaunching.*Database mismatch.*startup: 2/);
+    expect(t.relaunched).toHaveLength(1);
+    expect(t.events.some(e => e.type === "approval-requested")).toBe(false);
   });
 
-  it("expires direct restart permission after its turn even with a matching preference", async () => {
-    const t = await setUp();
-    const { id } = await t.backend.createAssistant({});
-    await t.backend.updateSettings({ relaunchPolicy: "assistant" });
-    t.backend.changeAssistantPreference(0, { action: "add", text: "Relaunch Nimis" });
-    // Let the direct request finish without calling a tool.
-    const original = FakeRunner.prototype.send;
-    const send = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(function (this: FakeRunner, input, uuid) {
-      original.call(this, { ...input, text: "hello" }, uuid);
-    });
-    try {
-      t.backend.sendUserMessage(id, "Relaunch Nimis");
-      await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "request expired");
-      t.backend.sendUserMessage(id, "Don't relaunch Nimis");
-      await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
-      t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
-      await waitFor(() => t.statusOf(id) === "idle", "denial");
-      expect(t.relaunched).toEqual([]);
-    } finally {
-      send.mockRestore();
-      t.backend.shutdown();
-    }
-  });
-
-  it("consumes the request even when the assistant asks for a different target", async () => {
-    const t = await setUp();
-    const { id } = await t.backend.createAssistant({});
-    await t.backend.updateSettings({ relaunchPolicy: "assistant" });
-    const send = vi.spyOn(FakeRunner.prototype, "send").mockImplementationOnce(() => {});
-    try {
-      t.backend.sendUserMessage(id, "Relaunch Nimis");
-      for (const target of [{ kind: "branch", branch: "main" }, { kind: "current" }] as const) {
-        const call = t.backend.relaunchApp(id, target, target.kind, new AbortController().signal);
-        await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
-        t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
-        expect(await call).toMatch(/didn't approve/);
-      }
-      expect(t.relaunched).toEqual([]);
-    } finally {
-      send.mockRestore();
-      t.backend.shutdown();
-    }
-  });
-
-  it("requires approval for a text-only capture even when a direct assistant restart is enabled", async () => {
-    const t = await setUp();
-    try {
-      const { id } = await t.backend.createAssistant({});
-      await t.backend.updateSettings({ relaunchPolicy: "assistant" });
-      const { choices } = await t.backend.capture({ op: "choices" }, "phone", vi.fn());
-      const result = await t.backend.capture({ op: "send", target: choices![0], text: "Relaunch Nimis" }, "phone", vi.fn());
-      expect(result.ok).toBe(true);
-      await waitFor(() => !!t.backend.pendingApprovals().length, "capture approval");
-      const approval = t.backend.pendingApprovals()[0];
-      expect(approval.threadId).toBe(id);
-      t.backend.resolveApproval(approval.id, false);
-      await waitFor(() => t.statusOf(id) === "idle", "denial");
-      expect(t.relaunched).toEqual([]);
-    } finally {
-      await t.backend.shutdown();
-    }
-  });
-
-  it("allows only a direct explicit assistant restart on current code", async () => {
-    const t = await setUp();
-    const { id } = await t.backend.createAssistant({});
-    await t.backend.updateSettings({ relaunchPolicy: "assistant" });
-    for (const send of [
-      () => t.backend.sendUserMessage(t.id, "Relaunch Nimis"),
-      () => {
-        t.backend.sendUserMessage(id, "hello");
-        t.backend.sendUserMessage(id, "Relaunch Nimis");
-      },
-      () => t.backend.sendMessage(id, "Relaunch Nimis", t.id),
-      () => t.backend.sendMessage(id, "Relaunch Nimis"),
-      () => t.backend.sendUserMessage(id, "Don't relaunch Nimis"),
-      () => t.backend.sendUserMessage(id, "Relaunch Nimis main"),
-    ]) {
-      send();
-      await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
-      const approval = t.backend.pendingApprovals()[0];
-      t.backend.resolveApproval(approval.id, false);
-      await waitFor(() => t.statusOf(approval.threadId) === "idle", "denial");
-    }
-    expect(t.relaunched).toEqual([]);
-    t.backend.sendUserMessage(id, "Relaunch Nimis");
-    await waitFor(() => !!t.relaunched.length, "explicit restart");
-    expect(t.targets.at(-1)).toEqual({ kind: "current" });
+  it("carries automatic approval and the warning into the resumed session", async () => {
+    const t = await setUp("bypassPermissions", { warning: "Database mismatch" });
+    await t.backend.updateSettings({ relaunchPolicy: "approve" });
+    t.backend.sendMessage(t.id, "relaunch main");
+    await waitFor(() => t.relaunched.length === 1, "automatic launch");
+    const next = await nextStart(t.dir, { id: t.ids[0], fellBack: false });
+    expect((await resumedWith(next)).get(t.id)).toMatch(/approved automatically.*Database mismatch/);
+    next.backend.shutdown();
   });
 
   it("builds first, asks the user on the tool call even in bypass mode, then relaunches", async () => {

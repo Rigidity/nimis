@@ -224,11 +224,11 @@ function questionStatus(state: ToolState) {
   return null;
 }
 
-/** Marks a call whose safety check the "Safety checks in bypass mode" setting answered, so it ran (or didn't) unseen. */
+/** Marks a call whose safety check the "Safety and sandbox checks in bypass mode" setting answered, so it ran (or didn't) unseen. */
 function AutoAnsweredBadge({ auto }: { auto: "approved" | "rejected" }) {
   const approved = auto === "approved";
   return (
-    <span title={`Claude Code's safety check asked about this call, and the "Safety checks in bypass mode" setting ${approved ? "approved" : "rejected"} it without asking you.`}>
+    <span title={`A safety or sandbox check asked about this call, and the "Safety and sandbox checks in bypass mode" setting ${approved ? "approved" : "rejected"} it without asking you.`}>
       <StatusBadge
         label={approved ? "Auto-approved" : "Auto-rejected"}
         icon={approved ? <ShieldCheck className="size-3.5 text-warning" /> : <ShieldX className="size-3.5 text-warning" />}

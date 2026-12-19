@@ -2576,7 +2576,7 @@ describe("answering a watched thread's approvals and questions", () => {
     t.backend.shutdown();
   });
 
-  it("answers only for a thread watching for needs-input, never its own, and leaves wide removals to the user", async () => {
+  it("answers only for a thread watching for needs-input, never its own, and leaves wide removals outside bypass to the user", async () => {
     const t = await setUp();
     const other = await t.start("hello");
     const worker = await t.start("hello", "default");
@@ -2599,17 +2599,25 @@ describe("answering a watched thread's approvals and questions", () => {
     expect(await t.call("answer_approval", { threadId: worker, approvalId, allow: false }, other)).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
     await waitFor(() => t.idle(worker), "the turn to finish");
 
-    // Claude Code's safety checks are the user's, in any mode: a watcher can only deny them.
+    // Only bypass peers may approve safety checks.
     for (const mode of ["default", "bypassPermissions"] as const) {
       await t.backend.setPermissionMode(worker, mode);
       t.backend.sendMessage(worker, "safety");
       await waitFor(() => !!waiting(t, worker), `the hook write's check in ${mode}`);
       const check = waiting(t, worker)!.id;
+      if (mode === "bypassPermissions") {
+        expect(await access(other)).toMatchObject({ canAllow: true });
+        expect((await t.call("answer_approval", { threadId: worker, approvalId: check, allow: true }, other)).error).toBe(false);
+        await waitFor(() => !!waiting(t, worker), "wide removal");
+        expect((await t.call("answer_approval", { threadId: worker, approvalId: waiting(t, worker)!.id, allow: true }, other)).error).toBe(false);
+        await waitFor(() => t.idle(worker), "safety turn");
+        continue;
+      }
       expect(await access(other)).toMatchObject({ canAllow: false, whyNot: expect.stringMatching(/Only the user can allow this: it's one of Claude Code's safety checks/) });
       expect(await t.call("answer_approval", { threadId: worker, approvalId: check, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/Only the user can allow this: it's one of Claude Code's safety checks/) });
       expect(waiting(t, worker)?.id).toBe(check);
       expect((await t.call("answer_approval", { threadId: worker, approvalId: check, allow: false }, other)).text).toBe("Denied its Bash call.");
-      if (mode === "default") {
+      {
         await waitFor(() => waiting(t, worker)?.input.command === "rm -rf ~/", "the wide removal's check");
         const removal = waiting(t, worker)!.id;
         expect(await t.call("answer_approval", { threadId: worker, approvalId: removal, allow: true }, other)).toMatchObject({ error: true, text: expect.stringMatching(/it removes/) });
@@ -2625,7 +2633,7 @@ describe("answering a watched thread's approvals and questions", () => {
   it("leaves to the user what a runner marked as theirs and a safety check, allows their own rules only on request, and checks whose approval it is", async () => {
     const t = await setUp();
     const other = await t.start("hello");
-    const worker = await t.start("hello");
+    const worker = await t.start("hello", "default");
     await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
     const backend = t.backend as unknown as {
       requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, safetyCheck?: string | null, userOnly?: boolean | "rule"): Promise<unknown>;

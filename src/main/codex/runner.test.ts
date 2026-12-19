@@ -74,13 +74,13 @@ function setup(
   const exits: (Error | null)[] = [];
   const tools = [tool("get_thread", { readOnly: true }), tool("send_message")];
   const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "Use nimis's tools.", tools }), call: async () => ({ content: [] }) };
-  const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; agentId?: string; userOnly?: boolean | "rule" }[] = [];
+  const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; agentId?: string; userOnly?: import("../runner").UserOnly; safety?: import("../runner").SafetyCheck | null }[] = [];
   const hooks: RunnerHooks = {
     elicit: options.elicit,
     onEvent: (e) => events.push(e),
     onExit: (e) => exits.push(e),
     requestApproval: (name, input, toolUseId, _reason, signal, _agentId, _safetyCheck, userOnly) => {
-      approvals.push({ name, input, toolUseId, signal, agentId: _agentId, userOnly });
+      approvals.push({ name, input, toolUseId, signal, agentId: _agentId, safety: _safetyCheck, userOnly });
       return options.approve ? options.approve(name, input, signal) : Promise.resolve({ allow: true, input });
     },
     linked: options.linked,
@@ -845,6 +845,14 @@ describe("CodexRunner", () => {
     expect(await answer).toEqual({ id: expect.any(Number), result: { decision: "decline" } });
     expect(approvals).toEqual([expect.objectContaining({ name: "Bash", input: { command: "rm -rf dist" }, toolUseId: "c1" })]);
     expect(records()).toContainEqual(expect.objectContaining({ kind: "reply", blocks: [{ type: "tool", id: "c1", name: "Bash", input: { command: "rm -rf dist" } }] }));
+    await runner.stop();
+  });
+
+  it("routes bypass permission requests through the sandbox setting", async () => {
+    const { server, runner, approvals } = setup({ thread: { permissionMode: "bypassPermissions" } });
+    await tick();
+    await server.request("item/permissions/requestApproval", { threadId: "codex-thread", itemId: "x", permissions: {} }).answer;
+    expect(approvals[0]).toMatchObject({ safety: "sandbox", userOnly: false });
     await runner.stop();
   });
 

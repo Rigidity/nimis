@@ -577,14 +577,16 @@ export async function describeCheckout(root: string, dir: string): Promise<{ sou
   }
 }
 
-// A CLI caller has no assistant identity. Never accept permission from argv, stdin or the environment.
-function checkCliPolicy(file: string): void {
-  if (!existsSync(file)) return;
+// Read the desktop policy directly, including profiles not yet migrated.
+function checkCliPolicy(file: string): boolean {
+  if (!existsSync(file)) return false;
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get()) return;
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get()) return false;
     const row = db.prepare("SELECT value FROM settings WHERE key = 'relaunchPolicy'").get();
-    if (row && JSON.parse(String(row.value)) === "never") throw new Error("Automatic relaunches are disabled in Settings.");
+    const policy = row && JSON.parse(String(row.value));
+    if (policy === "never") throw new Error("Automatic relaunches are disabled in Settings.");
+    return policy === "approve" || policy === "assistant";
   } finally {
     db.close();
   }
@@ -638,9 +640,9 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   const database = readDatabaseState(o.database);
   const warning = migrationWarning(built, database);
   const migrations = (built.migrations?.length ?? 0) - database.version;
-  if (warning && !o.force) throw new Error(`${warning}\nRun again with --force to relaunch anyway.`);
+  const automatic = checkCliPolicy(o.database);
+  if (warning && !automatic && !o.force) throw new Error(`${warning}\nRun again with --force to relaunch anyway.`);
 
-  checkCliPolicy(o.database);
   const message = [
     "Every thread’s session will stop.",
     built.macSeal && "This signs the build with your local Nimis identity. Only approve code you trust with Nimis’s permissions.",
@@ -650,7 +652,8 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
     `Branch: ${built.branch}`,
   ].filter(Boolean).join("\n\n");
   const confirm = isolatedTest() ? o.confirmInTest! : confirmCliRelaunch;
-  if (!(await confirm(message))) {
+  if (automatic) o.log(message);
+  else if (!(await confirm(message))) {
     throw new Error("Relaunch wasn't confirmed. Use Settings if a graphical prompt isn't available.");
   }
   // Checked now, after the build, since nimis may have been started or quit meanwhile.
@@ -674,7 +677,7 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   const unlock = process.platform === "darwin" ? undefined : lockRunFolder(o.root);
   try {
     await (o.verify ?? verifyBuild)(built);
-    checkCliPolicy(o.database);
+    if (!checkCliPolicy(o.database) && automatic) throw new Error("Relaunch policy changed. Retry to confirm.");
     const latest = migrationWarning(built, readDatabaseState(o.database));
     if (latest && latest !== warning) throw new Error(latest);
     if (o.launch) o.launch(o.root, built.dir, running?.pid ?? null);

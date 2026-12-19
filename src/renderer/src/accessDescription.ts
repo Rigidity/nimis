@@ -16,8 +16,8 @@ export function accessDescription(provider: ProviderId, mode: PermissionMode, by
     case "default": return "Claude asks before tools that need approval.";
     case "acceptEdits": return "Claude can apply edits without asking.";
     case "auto": return "Claude uses its classifier to decide which actions need approval.";
-    case "bypassPermissions": return "Claude skips normal permission prompts. Remaining safety checks follow Settings · " +
+    case "bypassPermissions": return "Claude skips normal permission prompts. Safety and sandbox checks follow Settings · " +
       BYPASS_ASKS.find(option => option.value === bypass)?.label + "." +
-      (bypass === "approve" ? " Nimis still denies requests to remove the home folder, filesystem root or another top-level path." : "");
+      (bypass === "approve" ? " This allows deletion of the home folder or filesystem root." : "");
   }
 }

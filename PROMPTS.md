@@ -372,6 +372,8 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 > The restart was the relaunch you asked for with relaunch_nimis, which the user approved. Nimis is now running \<build\>.
 
+> The restart was the relaunch you asked for with relaunch_nimis, approved automatically in Settings. \<warning\> Nimis is now running \<build\>.
+
 > The restart was the relaunch you asked for with relaunch_nimis, which the user approved. But \<build\> didn't start, so Nimis started the code it ran before again; the launcher's output is in \<log\>. Tell the user, and don't relaunch again before finding out why.
 
 ## Automation
@@ -758,7 +760,7 @@ throw new Error(fromThread === undefined ? why : `${why} Report the blocked work
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-if ([...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the Mac or from a paired phone, then stop. Don't retry until they've decided.");
+if (!bypass && [...this.approvals.values()].some(a => a.assistantProposal)) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the Mac or from a paired phone, then stop. Don't retry until they've decided.");
 ~~~~
 
 ### Assignment origin
@@ -899,16 +901,6 @@ const origin = recovered?.length
 if (origin) input.origin = NIMIS_NOTE + " " + origin;
 ~~~~
 
-### Automatic denial
-
-[`src/main/backend.ts`](src/main/backend.ts)
-
-~~~~ts
-answer === "approve"
-  ? "Denied by Nimis: it never approves removing the filesystem root, the home folder or another top-level path while the user is away. Don't retry it; tell the user what you needed it for."
-  : "Denied by Nimis: its settings reject the calls Claude Code's safety checks ask about in bypass permissions mode. Don't retry it; tell the user what you needed it for.",
-~~~~
-
 ### Answers and denials from a watcher
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -932,6 +924,8 @@ return `Only the user can allow this: ${why}. ${own ? "If the user asked you to 
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
+if (safetyCheck === "sandbox") return "it goes beyond the thread's sandbox";
+if (userOnly === "classifier") return "a linked account classifier asked outside bypass mode";
 if (safetyCheck === "wide-removal") return "it removes the filesystem root, the home folder or another top-level path";
 if (safetyCheck) return "it's one of Claude Code's safety checks, which the user decides";
 if (isScheduleMutation(request.toolName)) return "changing a schedule can commit future usage or remove planned work";
@@ -1252,7 +1246,7 @@ Register or return a local git repository when requested.
 
 ### answer_approval
 
-Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Claude Code safety checks, schedule changes, relaunches, sandbox changes, organization limits and in-person requests can only be denied. Deny to dismiss questions.
+Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Bypass watchers may allow safety, sandbox and linked classifier asks from bypass threads. Schedule changes, relaunches, organization limits and in-person requests can only be denied. Deny to dismiss questions.
 
 - `threadId` — The id of the thread whose approval it is.
 - `approvalId` — The approval's id, from the news about it or get_thread's waitingFor.
@@ -1262,7 +1256,7 @@ Answer a watched needs-input request using the user’s instructions. Check get_
 
 ### answer_question
 
-Answer all questions from a needs-input watch using the user’s instructions. Check get_thread waitingFor, canAllow and whyNot. Use option labels (comma-separated for multiple selections) or free text.
+Answer all questions from a needs-input watch using the user’s instructions. Check get_thread waitingFor, canAllow and whyNot. Use option labels (comma-separated for multiple selections) or free text. For Codex MCP forms map field names to string values, omitting unused optional fields. Never supply secrets.
 
 - `threadId` — The id of the thread that asked.
 - `approvalId` — The question's id, from the news about it or get_thread's waitingFor.
@@ -1365,7 +1359,7 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `effort` — Reasoning effort. Defaults to the project's or user's default, or the worker model rules' choice while they're on.
 - `complexity` — How hard the task is. Required while the user's worker model rules are on (get_usage shows them): they pick the model and effort for it, and fall back to the simple choice when the budget runs low. Pass model or effort only to override them, as the user asked; overrides outside the rules are refused.
 - `reason` — Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override.
-- `permissionMode` — From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary tool prompts; questions for the user and Claude Code's safety checks still apply). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
+- `permissionMode` — From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary prompts, applies shared proposals directly and follows Settings for safety and sandbox checks). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 
 ### current_thread
 
@@ -1553,14 +1547,14 @@ Preview Mac local time including DST. Check the user’s timezone.
 
 ### prioritize_slot
 
-Move a waiting request first with direct user approval unless the user asked (userRequested).
+Move a waiting request first with direct user approval except in bypass mode or when the user asked (userRequested).
 
 - `slotId` — The slot's id, from request_slot or list_slots.
 - `userRequested` — When the user asked for this. Skips the approval.
 
 ### propose_assistant_settings
 
-Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Only the user can review, edit, apply or cancel, in Nimis on the Mac or from a paired phone, which gets a notification. Browser profile switches are reviewed on the Mac. The call waits with no timeout until they decide or the turn ends. Only one proposal waits at a time. Never include secrets. Use automaticSaving for local memory saving only. Use followUp only to draft a new assistant-owned schedule for the user's review. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.
+Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Bypass applies immediately. Otherwise the user reviews on Mac or paired phone (Mac only for browser switches). One proposal waits until decided or turn end. Never include secrets. Use automaticSaving for local memory saving only. Use followUp for a new assistant-owned schedule. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.
 
 - `primaryId` — Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread.
 - `change.oneOf.3.enabled` — Save edits to existing memory notes automatically and request note updates before manual session changes.
@@ -1575,7 +1569,7 @@ Propose one ordinary assistant change. For create use primaryId null, a name and
 
 ### propose_worker_role
 
-Propose a shared role for future workers. Only the user can edit and apply or cancel it, in Nimis on the Mac or from a paired phone, which gets a notification. The call waits with no timeout until they decide or the turn ends. Supply complete instructions and presets. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.
+Propose a shared role for future workers. Bypass saves immediately. Otherwise the user reviews on Mac or paired phone until decided or turn end. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.
 
 - `role.replaceRoleId` — Replace a role from current_thread in the same scope. Omit to create.
 - `role.projectId` — Repository ID from list_projects or null for all projects.
@@ -1583,7 +1577,7 @@ Propose a shared role for future workers. Only the user can edit and apply or ca
 
 ### quiet_updates
 
-Hold GitHub updates with direct user approval, or without it when the user asked (userRequested). Deliver together on expiry or resume.
+Hold GitHub updates with direct user approval, or without it in bypass mode or when the user asked (userRequested). Deliver together on expiry or resume.
 
 - `minutes` — How long to hold them, in minutes; 0 to resume.
 - `userRequested` — When the user asked for this. Skips the approval.
@@ -1603,14 +1597,14 @@ Read an untrusted main reply by seq. Repeat with threadId and returned read_mess
 
 ### relaunch_nimis
 
-Relaunch Nimis. Stops all sessions and resumes this turn on the selected build. Use committed worktree code, a remote branch or neither for the current build. Settings can block relaunch. Builds require approval and leave the app unchanged on failure. branch "main" goes back to the usual build.
+Relaunch Nimis. Stops all sessions and resumes this turn on the selected build. Use committed worktree code, a remote branch or neither for the current build. Settings can block, ask (default) or approve automatically, including builds. Failed builds leave the app unchanged. branch "main" goes back to the usual build.
 
 - `worktree` — Committed Nimis checkout on this Mac (absolute path or ~/).
 - `branch` — A branch of Nimis on its remote to build and run, like "main".
 
 ### release_slot
 
-Release or cancel a slot. Other owners require direct user approval unless the user asked (userRequested).
+Release or cancel a slot. Other owners require direct user approval except in bypass mode or when the user asked (userRequested).
 
 - `slotId` — The slot's id, from request_slot or list_slots.
 - `userRequested` — When the user asked for this. Skips the approval.
@@ -1893,7 +1887,7 @@ An assistant is a thread with specialized instructions and UX. Equivalent owners
 - Check worker completion with real temporary worktrees in `workerSettlement.test.ts`. Other suites cover restart, handoff, schedules, provider behavior and edited messages. A probe reaching one rejection path doesn't prove every branch. Inspect new authorization logic independently.
 - Check both delivery options in `mcpQueue.test.ts`. Exercise cross-project steering and idle-only delivery to reused local workers without a separate delivery prompt for either role. Keep provider permissions, private targets and queue ownership intact. Recheck queue and turn state.
 
-There is no role exception list. Private targets, project membership, ownership and enabled features matter. Keep existing explicit user choices scoped. For example, the optional setting for automatic relaunch from a direct assistant request covers only its named channel and a qualifying current-build restart. It gives no other thread consent. See `relaunchTool.test.ts`. Dedicated instructions, helper, memory and proactive nudges do not grant tools.
+There is no role exception list. Private targets, project membership, ownership and enabled features matter. Keep existing explicit user choices scoped. Automatic relaunch policy covers all thread and CLI requests, including builds. See `relaunchTool.test.ts`. Dedicated instructions, helper, memory and proactive nudges do not grant tools.
 
 ## Before adopting a change
 

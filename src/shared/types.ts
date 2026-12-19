@@ -45,23 +45,22 @@ export function leastPermissive(a: PermissionMode, b: PermissionMode): Permissio
   return permissionWithin(a, b) ? a : b;
 }
 
-export type RelaunchPolicy = "ask" | "assistant" | "never";
+export type RelaunchPolicy = "never" | "ask" | "approve";
 export const RELAUNCH_POLICIES: { value: RelaunchPolicy; label: string }[] = [
-  { value: "ask", label: "Ask every time" },
-  { value: "assistant", label: "Assistant on explicit request" },
-  { value: "never", label: "Never allow automatic relaunches" },
+  { value: "never", label: "Never" },
+  { value: "ask", label: "Ask" },
+  { value: "approve", label: "Approve" },
 ];
 
 /**
  * What a thread in "Bypass permissions" does with the calls Claude Code still asks about there: its
  * safety checks (writes to .git, .claude or shell config files, a dangerous rm and the like).
  */
-export type BypassAsks = "ask" | "approve" | "reject";
+export type BypassAsks = "ask" | "approve";
 
 export const BYPASS_ASKS: { value: BypassAsks; label: string }[] = [
-  { value: "ask", label: "Ask me" },
-  { value: "approve", label: "Approve them" },
-  { value: "reject", label: "Reject them" },
+  { value: "ask", label: "Ask" },
+  { value: "approve", label: "Approve" },
 ];
 
 /**
@@ -722,7 +721,7 @@ export type ThreadEvent =
   | { kind: "denied"; toolUseId: string }
   /** The bypassAsks setting answered this tool call's safety check, without asking the user. */
   /**
-   * An approval or question answered without the user: by the "Safety checks in bypass mode" setting,
+   * An approval or question answered without the user: by the "Safety and sandbox checks in bypass mode" setting,
    * or, with `byThread`, by the agent of a thread watching this one (see answer_approval).
    */
   | { kind: "auto-answered"; toolUseId: string; allowed: boolean; byThread?: string }
@@ -963,11 +962,7 @@ export interface Settings {
    */
   utilityModel: string;
   defaultPermissionMode: PermissionMode;
-  /**
-   * What threads in "Bypass permissions" do with Claude Code's safety checks. Anything else asked there
-   * (a question for the user, the user's own ask rules) always asks. A removal of the home folder, the
-   * filesystem root or another top-level path is rejected rather than approved.
-   */
+  /** Safety checks and sandbox requests in bypass mode, including wide removals. */
   bypassAsks: BypassAsks;
   relaunchPolicy: RelaunchPolicy;
   defaultEffort: EffortLevel;
