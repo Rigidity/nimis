@@ -30,16 +30,17 @@ export function parseNotice(text: string): Notice | null {
     if (note !== handoffInNote(watching) && note !== handoffInNote(watching, true)) return null;
     return { heading: "New session", rows: ["Normal mode"] };
   }
-  if (body.startsWith("Read-only re-review")) {
+  const posting = body.startsWith("Re-review to post");
+  if (posting || body.startsWith("Read-only re-review")) {
     const pushes = body.split("\n\n")[0].split("\n").slice(1);
-    if (!pushes.length || (note !== reviewPushMessage(pushes) && !historicalReviewPushMessages(pushes).includes(note))) return null;
+    if (!pushes.length || (note !== reviewPushMessage(pushes, posting) && (posting || !historicalReviewPushMessages(pushes).includes(note)))) return null;
     const rows: string[] = [];
     for (const push of pushes) {
       const match = /^- ([\w.-]+\/[\w.-]+)#(\d+): ([\da-f]+) -> ([\da-f]+)$/.exec(push);
       if (!match) return null;
       rows.push(`${githubLink(match[1], "github-pr", match[2]).url} · ${match[3].slice(0, 7)} → ${match[4].slice(0, 7)}`);
     }
-    return { heading: "Read-only re-review", rows };
+    return { heading: posting ? "Re-review posting on the PR" : "Read-only re-review", rows };
   }
 
   const report = parsePrReport(note);

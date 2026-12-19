@@ -1015,6 +1015,17 @@ export interface Settings {
    */
   notifyPrActivity: boolean;
   resolveConflicts: boolean;
+  /**
+   * Let automatic re-review turns post their findings on the PR as comments or a review (never an
+   * approval). Off by default, when they report only in the thread. They never push either way.
+   */
+  postReReviews: boolean;
+  /**
+   * Ask before Nimis's own tool calls in Default and Accept Edits, as providers do for MCP tools. Off,
+   * they run without a prompt. The user's own ask rules and hooks, and changes only the user can
+   * authorize, still ask.
+   */
+  askNimisTools: boolean;
   /** The lengths a thread can be snoozed for, in minutes, shortest first. */
   snoozeMinutes: number[];
   /** Play a sound when a thread needs the user (it finished, failed or wants an approval). */

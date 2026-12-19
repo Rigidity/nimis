@@ -170,7 +170,7 @@ import { briefingContext, withoutBriefingContext } from "./briefing";
 import { newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
-import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
+import { COMPLETE_WORKER_TOOL, isScheduleMutation, NIMIS_SERVER, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
@@ -606,6 +606,8 @@ export const DEFAULT_SETTINGS: Settings = {
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
   notifyPrActivity: false,
   resolveConflicts: true,
+  postReReviews: false,
+  askNimisTools: true,
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   attentionMode: "normal",
   attentionRules: {},
@@ -2284,7 +2286,9 @@ export class Backend {
     if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= MAX_HANDOFF_PERCENT)) {
       throw new Error(`Automatic handoff must be a whole percentage from 1 to ${MAX_HANDOFF_PERCENT}, or off.`);
     }
-    if (patch.resolveConflicts !== undefined && typeof patch.resolveConflicts !== "boolean") throw new Error("Choose on or off.");
+    for (const key of ["resolveConflicts", "postReReviews", "askNimisTools"] as const) {
+      if (patch[key] !== undefined && typeof patch[key] !== "boolean") throw new Error("Choose on or off.");
+    }
     if (patch.commitInstructions !== undefined && !(typeof patch.commitInstructions === "string" && patch.commitInstructions.length <= MAX_COMMIT_INSTRUCTIONS)) {
       throw new Error(`Keep the commit and PR writing instructions to ${MAX_COMMIT_INSTRUCTIONS} characters.`);
     }
@@ -5384,7 +5388,17 @@ export class Backend {
           // Only a guarded completion request can run without an ordinary cleanup prompt.
           (toolName === RELAUNCH_TOOL && !safetyCheck) ||
           (!agentId && !safetyCheck && !userOnly && !reason && !signal.aborted && this.confirmsSharedChange(threadId, toolName, input)) ||
-          (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
+          (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan") ||
+          // The user chose not to be asked before Nimis's own tools in these modes, sub-agents' calls included.
+          // Their own rules still ask, and so do schedule changes, which commit future usage, and allowing
+          // another thread's approval or answering its question for the user, which their rules may reserve,
+          // and a sub-agent completing a worker.
+          (toolName.startsWith(`mcp__${NIMIS_SERVER}__`) && !safetyCheck && !userOnly && !signal.aborted && !isScheduleMutation(toolName)
+            && !(toolName === `mcp__${NIMIS_SERVER}__answer_approval` && input.allow !== false)
+            && !(toolName === `mcp__${NIMIS_SERVER}__answer_question` && input.userRequested === true)
+            // A sub-agent completing a worker is never let through above, so it still asks here.
+            && !(toolName === COMPLETE_WORKER_TOOL && agentId)
+            && !this.getSettings().askNimisTools && ["default", "acceptEdits"].includes(this.store.getThread(threadId)?.permissionMode ?? "plan"))
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
         linked: this.integrations.server(threadId, () => this.runners.get(threadId) === created),
@@ -9129,7 +9143,8 @@ export class Backend {
     const pushes = changes.map(({ link, head }) => `- ${link.ref}: ${link.reviewHead} -> ${head}`);
     // Only an immediate turn can cover these heads. Never leave a stale review in the message queue.
     const uuid = randomUUID();
-    const text = reviewPushMessage(pushes);
+    // A thread in plan mode can't post, so it only reports.
+    const text = reviewPushMessage(pushes, this.getSettings().postReReviews && thread.permissionMode !== "plan");
     const stored = this.store.beginReview(threadId, { kind: "user", text, uuid }, changes);
     this.publishEvent(stored);
     try {
