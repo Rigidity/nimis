@@ -482,6 +482,16 @@ const UPGRADE_PERMISSIONS = `-- Permission modes v1 (data step: upgradeThreadPer
         OR ((d.schedule_id IS NOT NULL OR s.idle_check_at IS NOT NULL OR s.assistant_home IS NOT NULL)
             AND target.rank > selected.rank)
    );
+   -- A linked worker above its parent's limit cannot start automatic conflict repair.
+   INSERT INTO conflict_resolution(pr, paused)
+     SELECT pr_key(l.ref), 1 FROM thread_links l
+     JOIN threads w ON w.id = l.thread_id JOIN threads p ON p.id = w.parent_id
+     WHERE l.kind = 'github-pr' AND l.role = 'implementing' AND l.dismissed = 0
+       AND w.settled_at IS NULL AND (l.state IS NULL OR l.state IN ('open', 'draft'))
+       AND ((w.permission_mode = 'auto' AND p.permission_mode IN ('default', 'acceptEdits'))
+         OR (w.permission_mode = 'acceptEdits' AND p.permission_mode = 'default'))
+     ON CONFLICT(pr) DO UPDATE SET paused = 1;
+
    UPDATE templates SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
    UPDATE schedules SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
    UPDATE schedules SET assistant_target_mode = 'auto' WHERE assistant_target_mode IN ('default', 'acceptEdits');

@@ -318,6 +318,35 @@ it.each([
   expect(restored.state().jobs[0].status).toBe("stopped");
 });
 
+it("rechecks the original receipt on the receiving Mac before accepting a queued steer", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.b = true;
+  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const id = randomUUID(), device = y.state().id;
+  x.submit(lead.id, { action: "start", request: id, device, project: b.project.id, text: "work", reason: "only there" });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(worker.id) === "running", "worker started");
+  await x.poll();
+  x.submit(lead.id, { action: "steer", id, request: randomUUID(), device, text: "pending" });
+  y.shutdown();
+  const journal = y["data"];
+  Object.assign(Object.values(journal.receipts)[0], { ceiling: "default" });
+  b.store.setSetting("pairedDesktops.v1", journal);
+  b.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+  const store = new Store(b.store.file);
+  const restored = new Desktops(b.backend, store);
+  onTestFinished(() => { restored.shutdown(); store["db"].close(); });
+  x.transport = (_, ...args) => restored.receive(...args);
+  const steer = vi.spyOn(b.backend, "steerDesktopWorker");
+  await x.poll();
+  expect(x.state().jobs[0].error).toMatch(/Worker permissions changed/);
+  expect(steer).not.toHaveBeenCalled();
+  await x.ui({ op: "cancel", id });
+  await x.poll();
+  expect(x.state().jobs[0].status).toBe("stopped");
+});
+
 it("cancels offline work across a restart before any execution", async () => {
   const { a, b, x, y } = await setup();
   const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });

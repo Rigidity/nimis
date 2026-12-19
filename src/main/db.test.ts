@@ -81,6 +81,31 @@ describe("Store", () => {
     reopened["db"].close();
   });
 
+  it("keeps automatic conflict repair paused only where the upgrade would lift the parent limit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("askNimisTools"))));
+    old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+    const db = old["db"];
+    const thread = db.prepare(`INSERT INTO threads (id, parent_id, project_id, title, status, cwd, permission_mode, created_at, updated_at)
+      VALUES (?, ?, 'repo', 'Work', 'idle', '/repo', ?, 0, 1)`);
+    thread.run("parent", null, "default");
+    for (const [id, mode] of [["1", "auto"], ["2", "acceptEdits"], ["3", "default"]]) {
+      thread.run(id, "parent", mode);
+      db.prepare(`INSERT INTO thread_links(id, thread_id, kind, ref, role, source, state, created_at, updated_at)
+        VALUES (?, ?, 'github-pr', ?, 'implementing', 'manual', 'open', 0, 1)`).run(id, id, "org/repo#" + id);
+    }
+    db.exec("INSERT INTO conflict_resolution(pr, attempts, blocked) VALUES (pr_key('org/repo#1'), 2, 1)");
+    db.close();
+    const store = new Store(file);
+    expect(store["db"].prepare("SELECT paused, attempts, blocked FROM conflict_resolution ORDER BY pr").all()).toEqual([
+      { paused: 1, attempts: 2, blocked: 1 }, { paused: 1, attempts: 0, blocked: 0 },
+    ]);
+    expect(store.getThread("3")?.links[0].conflictResolution).toBeFalsy();
+    store["db"].close();
+  });
+
   it.each([
     ["valid delegation", "default", "acceptEdits", "auto", false],
     ["wider target", "auto", "acceptEdits", "auto", true],
