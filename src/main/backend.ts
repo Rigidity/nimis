@@ -837,6 +837,13 @@ type PendingMessage = Pick<Unanswered, "uuid" | "userMessages"> & {
   workNotice?: string | null;
 };
 
+/** The PR linked to `thread` as `ref` (owner/repo#number, any case). */
+function linkedPr(thread: Thread, ref: string) {
+  const link = thread.links.find(l => l.kind === "github-pr" && l.ref.toLowerCase() === ref.toLowerCase());
+  if (!link) throw new Error("Choose a linked PR by owner/repo#number.");
+  return link;
+}
+
 export class Backend {
   readonly integrations: AssistantIntegrations;
   readonly desktops: Desktops;
@@ -10073,6 +10080,33 @@ export class Backend {
 
   private pendingFollows = new Map<string, { owner: string }>();
 
+  /** The linked PR `ref` names on `threadId`, as watch_thread takes verbosePr. */
+  linkedPrRef(threadId: string, ref: string): string {
+    return linkedPr(this.mustThread(threadId), ref).ref;
+  }
+
+  /**
+   * The line a watcher's note gives PR `news` of `threadId` that waited, rechecked as held news is
+   * before release (see releaseNews): "wait" while a CI rollup on the same head is still pending,
+   * nothing once the news no longer holds.
+   */
+  currentPrNews(threadId: string, news: Extract<WatchNews, { ref: string }>): string | "wait" | undefined {
+    const t = this.store.getThread(threadId);
+    const link = t?.links.find(l => l.ref === news.ref);
+    if (!t || !link || (news.kind === "pr" && link.role !== "implementing")) return;
+    if (news.kind === "pr" && (news.change === "merged" || news.change === "closed")) {
+      if (link.state !== news.change) return;
+    } else {
+      if (t.settledAt !== null || !OPEN_STATES.has(link.state)) return;
+      if (news.kind === "pr" && news.change === "conflicts" && !link.pr?.conflicts) return;
+      if (news.kind === "pr" && news.change === "stalled") {
+        if (news.conflictLimit ? !link.pr?.conflicts || link.conflictResolution?.attempts !== 3 : this.prRoutes.get(threadId)?.linkId === link.id) return;
+      }
+    }
+    const line = watchReport(t, news, this.destinationName(t.projectId))?.line;
+    return line ?? (news.kind === "pr-ci" && link.pr?.head === news.head ? "wait" : undefined);
+  }
+
   watchThread(watcherId: string, watchedId: string, events: WatchEvent[],
     options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}): void {
     const parent = this.mustThread(watcherId);
@@ -10081,11 +10115,7 @@ export class Backend {
     if (!events.length) throw new Error("Choose at least one kind of news to watch for (unwatch stops watching).");
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
     if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
-    const linked = (ref: string) => {
-      const link = worker.links.find(l => l.kind === "github-pr" && l.ref.toLowerCase() === ref.toLowerCase());
-      if (!link) throw new Error("Choose a linked PR by owner/repo#number.");
-      return link;
-    };
+    const linked = (ref: string) => linkedPr(worker, ref);
     const verbose = options.verbosePr === undefined ? undefined : linked(options.verbosePr).ref;
     const follow = options.followPr === undefined ? undefined : linked(options.followPr);
     if (options.continueOnPass && !follow) throw new Error("Choose followPr first.");
@@ -10250,6 +10280,14 @@ export class Backend {
   /** The first routine item sets the deadline. Urgent news brings the whole batch forward. */
   private tellWatchers(threadId: string, news: WatchNews, except?: string, assistantOnly = false, durable = false): void {
     if ((this.launching && !durable) || this.quitting) return;
+    // Watchers on paired desktops fetch PR news (see Desktops.remotePrNews).
+    if ("ref" in news) {
+      try {
+        this.desktops.remotePrNews(threadId, news);
+      } catch (error) {
+        console.error("Couldn't keep PR news for paired desktops:", error);
+      }
+    }
     const event = newsEvent(news);
     // Filter at collection, before batching or retry can cross a turn boundary.
     // PR changes are independent of whoever sent the last message.

@@ -426,3 +426,68 @@ for (const path of ["server", "direct"] as const)
     }
     expect(transcripts[1]).toEqual(transcripts[0]);
   });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s lead hears a paired thread's PR news as a local one's`, async (role) => {
+    const { lead, a, b, call, sides } = await pairedFixture(role, path);
+    const transcripts: unknown[] = [];
+    for (const [i, { backend, worker, sync }] of sides.entries()) {
+      const { github, project } = [a, b][i];
+      (backend as unknown as { options: { watchBatchMs: number } }).options.watchBatchMs = 10;
+      const ids = new Map([[worker, "<worker>"], [`in \\"${project.name}\\"`, "in <project>"]]);
+      const log: unknown[] = [];
+      const record = async (name: NimisToolName, args: Record<string, unknown>) => {
+        const result = await call(name, { threadId: worker, ...args });
+        log.push([name, args, result]);
+      };
+      // The watch notes the lead got since the last look.
+      // One poll is enough on the paired side; the local batch takes 10ms.
+      const inbox = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await sync();
+        const notes = a.store.listQueue(lead);
+        for (const note of notes) a.store.dequeue(note.id);
+        log.push(["inbox", notes.map((n) => n.text)]);
+      };
+      const status = { head: "a", checks: "pending" as const, running: 1, conflicts: false, unresolved: 0, review: null, failed: [] };
+      github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open", status });
+      github.put("acme/app", { kind: "github-pr", number: 2, title: "Other", state: "open", status });
+      await backend.addLink(worker, "acme/app#1", "implementing");
+      await backend.addLink(worker, "acme/app#2", "implementing");
+      await backend.refreshLinks(worker);
+      const change = async (number: number, patch: Record<string, unknown>) => {
+        github.setStatus("acme/app", number, patch);
+        await backend.refreshLinks(worker);
+        await inbox();
+      };
+
+      await record("watch_thread", { events: ["pr-ci"], verbosePr: "acme/app#3" });
+      await record("watch_thread", { events: ["pr", "pr-ci", "pr-review"], verbosePr: "ACME/app#1" });
+      await change(1, { checks: "failing", running: 0, failed: ["test"] });
+      // Only the chosen PR's CI and reviews.
+      await change(2, { checks: "failing", running: 0 });
+      await change(1, { review: "changes-requested", unresolved: 2 });
+      await change(1, { conflicts: true });
+      // A watch without PR events hears none.
+      await record("watch_thread", { events: ["needs-input"] });
+      await change(1, { checks: "passing", failed: [] });
+      // A replaced watch without verbosePr hears every linked PR's CI, after a poll too.
+      await record("watch_thread", { events: ["pr-ci"] });
+      await sync();
+      await change(2, { checks: "passing" });
+      await record("unwatch_thread", {});
+      await change(2, { checks: "failing" });
+      // A merge, described as it was.
+      await record("watch_thread", { events: ["pr"] });
+      github.setState("acme/app", 1, "merged");
+      await backend.refreshLinks(worker);
+      await inbox();
+      await record("unwatch_thread", {});
+      transcripts.push(normalize(log, ids));
+    }
+    expect(transcripts[1]).toEqual(transcripts[0]);
+    const notes = JSON.stringify(transcripts[0]);
+    for (const news of ["acme/app#1 at a — CI rollup failing (1 failed)", "Review decision changes-requested, 2 unresolved", "now conflicts", "acme/app#2 at a — CI rollup passing", "was merged"])
+      expect(notes).toContain(news);
+    expect(notes).not.toContain("acme/app#2 at a — CI rollup failing");
+  });

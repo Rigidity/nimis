@@ -1254,8 +1254,8 @@ for (const role of ["assistant", "ordinary"])
     expect(await call("send_message", { threadId: worker.id, text: "x", delivery: "idleOnly", pr: "o/r#1" })).toMatchObject({ error: true, text: expect.stringMatching(/PR scope/) });
 
     // Watching reports the next turn's end, not the current state.
-    expect(await call("watch_thread", { threadId: worker.id, events: ["pr"] })).toMatchObject({ error: true });
-    expect(await call("watch_thread", { threadId: worker.id, events: ["finished"], followPr: "o/r#1" })).toMatchObject({ error: true, text: expect.stringMatching(/PR options/) });
+    expect(await call("watch_thread", { threadId: worker.id, events: ["pr"] })).toEqual({ error: false, text: "Watching it for: pr." });
+    expect(await call("watch_thread", { threadId: worker.id, events: ["finished"], followPr: "o/r#1" })).toMatchObject({ error: true, text: expect.stringMatching(/not available across desktops/) });
     expect(await call("watch_thread", { threadId: worker.id, events: ["finished", "needs-input"] })).toMatchObject({ error: false });
     expect(JSON.parse((await call("current_thread", {})).text).watchingPaired).toEqual([{ threadId: worker.id, device: row.device, events: ["finished", "needs-input"] }]);
     await x.poll();
@@ -1639,7 +1639,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // An older owner shows what waits but takes no answers, and nothing reaches it. Its reads
   // refuse fields they don't know, so none are sent.
   for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values())
-    peer.features = peer.features.filter((f) => !["agent-answers/1", "agent-inspect/1", "agent-organize/1", "agent-queue/1"].includes(f));
+    peer.features = peer.features.filter((f) => !["agent-answers/1", "agent-inspect/1", "agent-organize/1", "agent-queue/1", "agent-pr/1"].includes(f));
   const sent: Record<string, unknown>[] = [];
   const send = (x as unknown as { send: (...args: unknown[]) => Promise<unknown> }).send.bind(x);
   vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation((p, channel, body) => {
@@ -1677,7 +1677,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // As sent: JSON drops undefined fields.
   expect(Object.keys(JSON.parse(JSON.stringify(sent[0]))).sort()).toEqual(["id", "kind", "sender"]);
   vi.restoreAllMocks();
-  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-answers/1", "agent-inspect/1", "agent-organize/1", "agent-queue/1");
+  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-answers/1", "agent-inspect/1", "agent-organize/1", "agent-queue/1", "agent-pr/1");
   // Each feature gates only its own tools.
   for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features = peer.features.filter((f) => f !== "agent-organize/1");
   expect(await call("settle_thread", { threadId: worker.id })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*settle, snooze or rename/) });
@@ -2038,4 +2038,274 @@ it("adds needs-input to an existing paired watch as a local answer would, and se
   peers.set(device, peer);
   expect(b.backend.pendingApprovals().some((r) => r.id === asked)).toBe(false);
   expect(await watching()).toBeUndefined();
+});
+
+it("brings PR news from the owning Mac to watchers here, held while either thread is snoozed, and only for current watches", async () => {
+  const { a, b, x, sessions, hold } = await setup();
+  const { lead, call, inbox } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(worker.id) === "running", "running");
+  const status = { head: "a", checks: "pending" as const, running: 1, conflicts: false, unresolved: 0, review: null, failed: [] };
+  b.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open", status });
+  await b.backend.addLink(worker.id, "acme/app#1", "implementing");
+  await b.backend.refreshLinks(worker.id);
+  await x.poll();
+  const news = () => inbox().filter((line) => line.includes("acme/app#1"));
+  const change = async (patch: Record<string, unknown>) => {
+    b.github.setStatus("acme/app", 1, patch);
+    await b.backend.refreshLinks(worker.id);
+    await x.poll();
+  };
+  const peers = () => [...(x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()];
+
+  // Paid follow-up stays with a lead on the worker's Mac.
+  expect(await call("watch_thread", { threadId: worker.id, events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr: "acme/app#1" }))
+    .toEqual({ error: true, text: "PR follow-up is not available across desktops yet." });
+  // An older owner can't find PR news for this Mac: nothing is set up.
+  for (const peer of peers()) peer.features = peer.features.filter((f) => f !== "agent-pr/1");
+  for (const args of [{ events: ["pr-ci"] }, { events: ["finished"], verbosePr: "acme/app#1" }])
+    expect(await call("watch_thread", { threadId: worker.id, ...args })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*watch its PRs/) });
+  expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+  for (const peer of peers()) peer.features.push("agent-pr/1");
+  // A watch the owning Mac refuses isn't set up.
+  expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"], verbosePr: "acme/app#9" })).toEqual({ error: true, text: "Choose a linked PR by owner/repo#number." });
+  expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+
+  expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"] })).toEqual({ error: false, text: "Watching it for: pr-ci." });
+  // News waits while the watcher is snoozed, and is sent once it wakes.
+  a.store.updateThread(lead.id, { snoozedUntil: Date.now() + 60_000 });
+  await change({ checks: "failing", running: 0 });
+  expect(news()).toEqual([]);
+  await x.poll();
+  a.store.updateThread(lead.id, { snoozedUntil: null });
+  await x.poll();
+  expect(news()).toEqual([expect.stringContaining("CI rollup failing")]);
+  // And while the watched thread is.
+  b.store.updateThread(worker.id, { snoozedUntil: Date.now() + 60_000 });
+  await change({ checks: "passing" });
+  expect(news()).toHaveLength(1);
+  b.store.updateThread(worker.id, { snoozedUntil: null });
+  await x.poll();
+  expect(news()).toEqual([expect.stringContaining("CI rollup failing"), expect.stringContaining("CI rollup passing")]);
+  // Delivered news isn't sent again.
+  await x.poll();
+  expect(news()).toHaveLength(2);
+
+  const delivered = vi.spyOn(a.backend, "pairedWatchNote");
+  const sent = () => delivered.mock.calls.map(([, text]) => text);
+  // A changed watch that keeps PR events keeps the news waiting for it, and starts no news over.
+  b.store.updateThread(worker.id, { snoozedUntil: Date.now() + 60_000 });
+  await change({ checks: "failing" });
+  expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci", "pr-review"] })).toMatchObject({ error: false });
+  b.store.updateThread(worker.id, { snoozedUntil: null });
+  await x.poll();
+  expect(sent()).toEqual([expect.stringContaining("CI rollup failing")]);
+  await change({ checks: "passing" });
+  delivered.mockClear();
+
+  // A CI status that moved on before this Mac fetched it isn't sent, and only the latest is, as locally.
+  b.github.setStatus("acme/app", 1, { checks: "failing" });
+  await b.backend.refreshLinks(worker.id);
+  b.github.setStatus("acme/app", 1, { checks: "pending", running: 1 });
+  await b.backend.refreshLinks(worker.id);
+  await x.poll();
+  expect(sent()).toEqual([]);
+  await change({ checks: "passing", running: 0 });
+  expect(sent()).toEqual([expect.stringContaining("CI rollup passing")]);
+
+  // A watch set up while a poll is under way is kept.
+  const owner = () => JSON.stringify(b.backend.desktops["data"].prWatches ?? {});
+  expect(await call("unwatch_thread", { threadId: worker.id })).toEqual({ error: false, text: "No longer watching it." });
+  await waitFor(() => !owner().includes(worker.id), "unwatched there");
+  await Promise.all([x.poll(), call("watch_thread", { threadId: worker.id, events: ["pr-ci"] })]);
+  await x.poll();
+  await change({ checks: "failing" });
+  expect(sent()).toEqual([expect.stringContaining("passing"), expect.stringContaining("CI rollup failing")]);
+
+  // Exchanges with a desktop run one at a time, so news is delivered once.
+  const [peer] = (x as unknown as { peers: Map<string, unknown> }).peers.values();
+  const send = (x as unknown as { send: (...args: unknown[]) => Promise<unknown> }).send.bind(x);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => release = resolve);
+  let gated = false;
+  const sending = vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation(async (p, channel, body) => {
+    if ((body as { op?: string }).op === "prNews" && !gated) {
+      gated = true;
+      await gate;
+    }
+    return send(p, channel, body);
+  });
+  b.github.setStatus("acme/app", 1, { checks: "passing" });
+  await b.backend.refreshLinks(worker.id);
+  const exchanges = [x["restatePr"](peer as never), x["restatePr"](peer as never)];
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  release();
+  await Promise.all(exchanges);
+  sending.mockRestore();
+  expect(sent()).toEqual([expect.stringContaining("passing"), expect.stringContaining("CI rollup failing"), expect.stringContaining("CI rollup passing")]);
+
+  // An unwatch the owning Mac missed ends there on the next poll, with the news it kept.
+  const wire = x.transport;
+  x.transport = async () => {
+    throw new Error("Offline.");
+  };
+  expect(await call("unwatch_thread", { threadId: worker.id })).toEqual({ error: false, text: "No longer watching it." });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(owner()).toContain(worker.id);
+  b.github.setStatus("acme/app", 1, { checks: "failing" });
+  await b.backend.refreshLinks(worker.id);
+  x.transport = wire;
+  await x.poll();
+  expect(owner()).not.toContain(worker.id);
+  expect(Object.values(b.backend.desktops["data"].prNews ?? {}).flat()).toEqual([]);
+  expect(sent()).toHaveLength(3);
+  // A Mac whose count fell behind the owning Mac's is told where to continue.
+  for (const sentTo of Object.values(x["data"].prSent!)) sentTo.gen = 0;
+  expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"] })).toEqual({ error: true, text: "Paired desktop busy. Try again." });
+  expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"] })).toEqual({ error: false, text: "Watching it for: pr-ci." });
+  expect(owner()).toContain(worker.id);
+});
+
+it("checks PR watches from other Macs on the owning Mac as local ones, and keeps a bounded amount of their news", async () => {
+  const { b, y } = await setup();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  const device = "other-mac";
+  const watcher = randomUUID();
+  const key = randomUUID();
+  const owner = y as unknown as { prNewsFor(device: string, request: unknown): { items: { seq: number; line: string }[]; error?: string; verbosePr?: string }; data: Record<string, any> };
+  let gen = 0;
+  const exchange = (watches: Record<string, unknown>[], extra: Record<string, unknown> = {}) =>
+    owner.prNewsFor(device, { op: "prNews", device: "", gen: ++gen, ack: [], watches, ...extra });
+  const check = (change: Record<string, unknown>) => {
+    const watch = { watcher, thread: worker.id, key, events: ["pr-ci"], ...change };
+    return exchange([watch], { check: { watcher: watch.watcher, thread: watch.thread } });
+  };
+  // As watch_thread checks a local watch.
+  expect(check({ verbosePr: "acme/app#1" })).toEqual({ items: [], error: "Choose a linked PR by owner/repo#number." });
+  const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
+  expect(check({ thread: assistant.id })).toEqual({ items: [], error: "The assistant conversation is private." });
+  expect(check({ thread: "missing" })).toEqual({ items: [], error: 'No thread has the id "missing" on that desktop.' });
+  expect(check({ watcher: worker.id })).toMatchObject({ error: "Sender unavailable." });
+  const [peer] = (y as unknown as { peers: Map<string, { device: string }> }).peers.values();
+  await expect(y["dispatch"](peer as never, "human", { op: "prNews", device: owner.data.id, gen: ++gen, ack: [], watches: [], extra: 1 })).rejects.toThrow(/Unrecognized key/);
+  b.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open", status: { head: "a", checks: "pending", running: 1, conflicts: false, unresolved: 0, review: null, failed: [] } });
+  await b.backend.addLink(worker.id, "acme/app#1", "implementing");
+  await b.backend.refreshLinks(worker.id);
+  expect(check({ verbosePr: "ACME/app#1" })).toEqual({ items: [], verbosePr: "acme/app#1" });
+
+  // News beyond the limit drops the oldest, and the same change is kept once.
+  const watch = { watcher, thread: worker.id, key, events: ["pr"] };
+  exchange([watch]);
+  b.github.setStatus("acme/app", 1, { conflicts: true, running: 0 });
+  await b.backend.refreshLinks(worker.id);
+  for (let i = 0; i < 205; i++) b.backend["tellWatchers"](worker.id, { kind: "pr", ref: "acme/app#1", change: "stalled", conflictLimit: undefined, n: i } as never);
+  expect(owner.data.prNews[device]).toHaveLength(200);
+  const { items } = exchange([watch]);
+  expect(items.length).toBeGreaterThan(0);
+  expect(items[0].seq).toBeGreaterThan(5);
+  // Acknowledged news is gone, and an older restatement changes nothing.
+  expect(exchange([watch], { ack: items.map((i) => i.seq) }).items).toEqual([]);
+  expect(owner.prNewsFor(device, { op: "prNews", device: "", gen: 1, ack: [], watches: [] })).toEqual({ items: [], applied: gen });
+  expect(owner.data.prWatches[device]).toEqual([watch]);
+
+  // News waits while the watched thread is snoozed, and is rechecked before it's sent.
+  b.backend["tellWatchers"](worker.id, { kind: "pr", ref: "acme/app#1", change: "conflicts" });
+  b.store.updateThread(worker.id, { snoozedUntil: Date.now() + 60_000 });
+  expect(exchange([watch]).items).toEqual([]);
+  b.store.updateThread(worker.id, { snoozedUntil: null });
+  b.github.setStatus("acme/app", 1, { conflicts: false });
+  await b.backend.refreshLinks(worker.id);
+  expect(exchange([watch]).items).toEqual([]);
+  expect(owner.data.prNews[device] ?? []).toEqual([]);
+  // A settled thread has no PR news, as for a local watcher.
+  b.store.updateThread(worker.id, { settledAt: Date.now() });
+  b.backend["tellWatchers"](worker.id, { kind: "pr", ref: "acme/app#1", change: "merged" });
+  expect(owner.data.prNews[device] ?? []).toEqual([]);
+  b.store.updateThread(worker.id, { settledAt: null });
+  // The same news is kept once, and a watch started again with a new key doesn't get the old one's.
+  b.github.setStatus("acme/app", 1, { conflicts: true });
+  await b.backend.refreshLinks(worker.id);
+  for (let i = 0; i < 2; i++) b.backend["tellWatchers"](worker.id, { kind: "pr", ref: "acme/app#1", change: "conflicts" });
+  expect(owner.data.prNews[device]).toHaveLength(1);
+  const renewed = { ...watch, key: randomUUID() };
+  expect(exchange([renewed]).items).toEqual([]);
+  expect(owner.data.prNews[device] ?? []).toEqual([]);
+  // A refused change leaves the watch and its news as they were.
+  b.backend["tellWatchers"](worker.id, { kind: "pr", ref: "acme/app#1", change: "conflicts" });
+  b.store.updateThread(worker.id, { snoozedUntil: Date.now() + 60_000 });
+  expect(exchange([{ ...renewed, verbosePr: "acme/app#9" }], { check: { watcher, thread: worker.id } }))
+    .toEqual({ items: [], error: "Choose a linked PR by owner/repo#number." });
+  expect(owner.data.prWatches[device]).toEqual([renewed]);
+  b.store.updateThread(worker.id, { snoozedUntil: null });
+  expect(exchange([renewed]).items).toEqual([expect.objectContaining({ line: expect.stringContaining("now conflicts") })]);
+  // A restatement behind the latest is refused when it checks a watch, and tells the sender where to continue.
+  expect(owner.prNewsFor(device, { op: "prNews", device: "", gen: 1, ack: [], watches: [renewed], check: { watcher, thread: worker.id } }))
+    .toEqual({ items: expect.any(Array), error: "Paired desktop busy. Try again.", applied: gen });
+
+  // News that waited is rechecked as held news is before it's sent.
+  const all = { ...renewed, events: ["pr", "pr-ci", "pr-review"] };
+  exchange([all]);
+  const [link] = b.backend.getThread(worker.id)!.links;
+  const held = async (news: object, meanwhile: () => unknown, undo: () => unknown) => {
+    b.store.updateThread(worker.id, { snoozedUntil: Date.now() + 60_000 });
+    b.backend["tellWatchers"](worker.id, news as never);
+    expect(owner.data.prNews[device]).toHaveLength(1);
+    await meanwhile();
+    b.store.updateThread(worker.id, { snoozedUntil: null });
+    const { items } = exchange([all]);
+    await undo();
+    return items;
+  };
+  const refresh = () => b.backend.refreshLinks(worker.id);
+  // Not once the PR is no longer the thread's to implement.
+  expect(await held({ kind: "pr", ref: "acme/app#1", change: "conflicts" }, () => b.backend.setLinkRole(worker.id, link.id, "reviewing"),
+    () => b.backend.setLinkRole(worker.id, link.id, "implementing"))).toEqual([]);
+  // Not a merge or close that GitHub no longer shows.
+  for (const change of ["merged", "closed"]) expect(await held({ kind: "pr", ref: "acme/app#1", change }, () => {}, () => {})).toEqual([]);
+  // Not other news of a settled thread, or of a PR no longer open.
+  expect(await held({ kind: "pr", ref: "acme/app#1", change: "conflicts" }, () => b.store.updateThread(worker.id, { settledAt: Date.now() }),
+    () => b.store.updateThread(worker.id, { settledAt: null }))).toEqual([]);
+  // (Only the close itself is news then.)
+  expect(await held({ kind: "pr", ref: "acme/app#1", change: "conflicts" }, async () => { b.github.setState("acme/app", 1, "closed"); await refresh(); },
+    async () => { b.github.setState("acme/app", 1, "open"); await refresh(); })).toEqual([expect.objectContaining({ line: expect.stringContaining("was closed") })]);
+  exchange([all], { ack: owner.data.prNews[device].map((item: { seq: number }) => item.seq) });
+  expect(owner.data.prNews[device] ?? []).toEqual([]);
+  // A stall only while no follow-up handles it; the conflict limit only while it still applies.
+  const routes = b.backend["prRoutes"] as Map<string, unknown>;
+  expect(await held({ kind: "pr", ref: "acme/app#1", change: "stalled" }, () => routes.set(worker.id, { linkId: link.id }), () => routes.delete(worker.id))).toEqual([]);
+  expect(await held({ kind: "pr", ref: "acme/app#1", change: "stalled", conflictLimit: true }, () => {}, () => {})).toEqual([]);
+  expect(owner.data.prNews[device] ?? []).toEqual([]);
+  // A CI rollup still running on the same head waits; one on a head that moved on is dropped.
+  b.github.setStatus("acme/app", 1, { checks: "pending", running: 1 });
+  await refresh();
+  expect(await held({ kind: "pr-ci", ref: "acme/app#1", head: "a" }, () => {}, () => {})).toEqual([]);
+  expect(owner.data.prNews[device]).toHaveLength(1);
+  b.github.setStatus("acme/app", 1, { head: "b" });
+  await refresh();
+  expect(exchange([all]).items).toEqual([]);
+  expect(owner.data.prNews[device] ?? []).toEqual([]);
+  // The conflict limit while it still applies.
+  const thread = b.store.getThread(worker.id)!;
+  const limited = vi.spyOn(b.store, "getThread").mockReturnValue({ ...thread,
+    links: thread.links.map((l) => ({ ...l, pr: { ...l.pr!, conflicts: true }, conflictResolution: { attempts: 3 } })) } as never);
+  expect(b.backend.currentPrNews(worker.id, { kind: "pr", ref: "acme/app#1", change: "stalled", conflictLimit: true })).toContain("needs follow-up");
+  limited.mockRestore();
+  // Waiting CI news of another PR isn't sent once verbosePr narrows the watch.
+  b.github.put("acme/app", { kind: "github-pr", number: 2, title: "Other", state: "open", status: { head: "a", checks: "passing", running: 0, conflicts: false, unresolved: 0, review: null, failed: [] } });
+  await b.backend.addLink(worker.id, "acme/app#2", "implementing");
+  await refresh();
+  b.backend["tellWatchers"](worker.id, { kind: "pr-ci", ref: "acme/app#2", head: "a" });
+  expect(owner.data.prNews[device]).toHaveLength(1);
+  expect(exchange([{ ...all, verbosePr: "acme/app#1" }]).items).toEqual([]);
+  expect(owner.data.prNews[device] ?? []).toEqual([]);
+  // A retry of the same restatement gets the same answer.
+  const retry = { op: "prNews", device: "", gen: ++gen, ack: [], watches: [{ ...all, verbosePr: "ACME/app#2" }], check: { watcher, thread: worker.id } };
+  expect(owner.prNewsFor(device, retry)).toEqual({ items: [], verbosePr: "acme/app#2" });
+  expect(owner.prNewsFor(device, retry)).toEqual({ items: [], verbosePr: "acme/app#2" });
+
+  // Unlinking ends it all.
+  for (const field of ["prWatches", "prApplied", "prNews", "prSent", "prAcks"]) (owner.data[field] ??= {})[peer.device] = [];
+  y["detach"](peer as never);
+  for (const field of ["prWatches", "prApplied", "prNews", "prSent", "prAcks"]) expect(owner.data[field][peer.device]).toBeUndefined();
 });

@@ -430,7 +430,7 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Replace watched events. Paired desktops' threads support finished, failed, stopped and needs-input, checked every few seconds while online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.",
+      "Replace watched events. Paired desktops' threads are checked every few seconds while online, without followPr. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.",
     shape: {
       threadId: threadIdArg,
       events: watchEvents.min(1).describe(`Replacement events: ${watchKinds}.`),
@@ -444,11 +444,13 @@ const TOOLS = {
       if (args.maxTurns !== undefined && !args.followPr) throw new Error("Choose followPr first.");
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
-        if (args.verbosePr !== undefined || args.followPr !== undefined || args.continueOnPass) throw new Error("PR options are not available across desktops.");
-        await backend.desktops.watchPaired(self, paired, args.events);
+        // Paid follow-up runs on the worker's Mac for a lead there.
+        if (args.followPr !== undefined || args.continueOnPass) throw new Error("PR follow-up is not available across desktops yet.");
+        await backend.desktops.watchPaired(self, paired, args.events, args.verbosePr);
         const watching = `Watching it for: ${args.events.join(", ")}.`;
-        // Only needs-input news is the same as locally.
-        return args.events.some((e) => e !== "needs-input") ? `${watching} On a paired desktop, finished news also covers a stop, and turns on other watch news are skipped.` : watching;
+        // Needs-input and PR news are the same as locally.
+        return args.events.some((e) => e === "finished" || e === "failed" || e === "stopped")
+          ? `${watching} On a paired desktop, finished news also covers a stop, and turns on other watch news are skipped.` : watching;
       }
       const target = mustThread(backend, args.threadId);
       await backend.watchWhenIdle(self, target.id, args.events, args, call.signal);
