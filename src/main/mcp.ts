@@ -28,7 +28,7 @@ import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
 import { replyPage } from "./replyPage";
-import { PAIRED_TEXT_MAX } from "./pairedAgents";
+import { PAIRED_TEXT_MAX } from "@shared/desktop";
 import { truncate } from "./titler";
 import { WAKE_REASONS } from "./wake";
 import { NOTIFY_PRIORITIES } from "./ntfy";
@@ -266,8 +266,9 @@ const TOOLS = {
     run: async ({ backend, self }, args) => {
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
-        const { thread } = await backend.desktops.agent(self, paired, { kind: "read", compact: args.compact, ...(backend.desktops.answers(paired) && { reasons: true }) });
-        return { ...backend.desktops.pairedWaitingFor(self, paired, thread), device: paired.device };
+        const reasons = backend.desktops.answers(paired);
+        const { thread } = await backend.desktops.agent(self, paired, { kind: "read", compact: args.compact, ...(reasons && { reasons: true }) });
+        return { ...backend.desktops.pairedWaitingFor(self, paired, thread, reasons), device: paired.device };
       }
       const thread = mustThread(backend, args.threadId);
       const events = thread.assistant && self !== thread.id ? [] : backend.recentMessageEvents(thread.id, args.compact ? 2 : RECENT_MESSAGES);

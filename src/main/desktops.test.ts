@@ -1413,6 +1413,14 @@ it("answers paired approvals only where the owning desktop takes them, never the
   for (const userRequested of [true, false])
     expect(await call("answer_approval", { threadId: assistant.id, approvalId: secret.id, allow: true, userRequested }))
       .toMatchObject({ error: true, text: "The assistant conversation is private." });
+  // Even when the outcome is unknown, no watch of it is set up.
+  const wire = x.transport;
+  x.transport = async (...args) => {
+    await wire(...args);
+    throw new Error("Connection reset.");
+  };
+  expect(await call("answer_approval", { threadId: assistant.id, approvalId: secret.id, allow: true, userRequested: true })).toMatchObject({ error: true });
+  x.transport = wire;
   expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
   expect(JSON.parse((await call("get_thread", { threadId: assistant.id })).text)).not.toHaveProperty("waitingFor");
 
@@ -1691,4 +1699,72 @@ it("adds needs-input to an existing paired watch as a local answer would, and se
   await x.poll();
   await waitFor(() => news().length === 1, "news of the request raised meanwhile");
   expect(news()[0]).toContain("needs input");
+  const answerAll = async () => {
+    for (const r of b.backend.pendingApprovals().filter((r) => r.threadId === worker.id))
+      expect(await call("answer_approval", { threadId: worker.id, approvalId: r.id, allow: false })).toMatchObject({ error: false });
+    await waitFor(() => b.statusOf(worker.id) === "running", "running");
+    await x.poll();
+  };
+  await answerAll();
+
+  // A watch made while the thread ran, with two requests raised before any poll: the other
+  // request still waiting isn't news.
+  expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: false });
+  expect(await call("watch_thread", { threadId: worker.id, events: ["finished"] })).toMatchObject({ error: false });
+  const one = await raise("one");
+  await raise("two");
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: one, allow: true, userRequested: true })).toMatchObject({ error: false });
+  await x.poll();
+  await x.poll();
+  expect(news()).toHaveLength(1);
+  await answerAll();
+
+  // Without the user's request an answer sets up nothing, even if its watch went meanwhile.
+  const three = await raise("three");
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let sent = false;
+  x.transport = async (...args) => {
+    sent = true;
+    await released;
+    return transport(...args);
+  };
+  const plain = call("answer_approval", { threadId: worker.id, approvalId: three, allow: true });
+  await waitFor(() => sent, "sent");
+  expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: false });
+  release();
+  expect(await plain).toMatchObject({ error: false });
+  x.transport = transport;
+  expect(await watching()).toBeUndefined();
+
+  // A cancelled question sends nothing.
+  const question = { question: "Use blue?", header: "Color", multiSelect: false, options: [{ label: "Blue", description: "Ocean" }, { label: "Red", description: "Fire" }] };
+  const before = b.backend.pendingApprovals().length;
+  void hooks.requestApproval("AskUserQuestion", { questions: [question] }, "toolu_q", undefined, signal);
+  await waitFor(() => b.backend.pendingApprovals().length > before, "question");
+  const asked = b.backend.pendingApprovals().at(-1)!.id;
+  const stop = new AbortController();
+  stop.abort();
+  expect((await sessions.get(lead.id)!.nimis.call("answer_question", { threadId: worker.id, approvalId: asked, answers: { [question.question]: "Blue" }, userRequested: true },
+    { signal: stop.signal })).isError).toBe(true);
+  expect(b.backend.pendingApprovals().some((r) => r.id === asked)).toBe(true);
+  expect(await watching()).toBeUndefined();
+  // Nor do answers too large together.
+  const large = Object.fromEntries(Array.from({ length: 13 }, (_, i) => [question.question + i, "x".repeat(30000)]));
+  expect(await call("answer_question", { threadId: worker.id, approvalId: asked, answers: large, userRequested: true }))
+    .toMatchObject({ error: true, text: "Those answers are too long together to send to a paired desktop." });
+  expect(await watching()).toBeUndefined();
+  // A lost reply from a desktop unpaired meanwhile sets up no watch of it.
+  const peers = (x as unknown as { peers: Map<string, object> }).peers;
+  const [device, peer] = [...peers.entries()][0];
+  x.transport = async (...args) => {
+    await transport(...args);
+    peers.set(device, { ...peer });
+    throw new Error("Connection reset.");
+  };
+  expect(await call("answer_question", { threadId: worker.id, approvalId: asked, answers: { [question.question]: "Blue" }, userRequested: true })).toMatchObject({ error: true });
+  x.transport = transport;
+  peers.set(device, peer);
+  expect(b.backend.pendingApprovals().some((r) => r.id === asked)).toBe(false);
+  expect(await watching()).toBeUndefined();
 });

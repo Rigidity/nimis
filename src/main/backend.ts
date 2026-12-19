@@ -7739,11 +7739,10 @@ export class Backend {
   }
 
   pendingForms(self: string, threadId: string) {
-    return [...this.approvals.values()].flatMap(p => p.form && p.request.threadId === threadId && !this.answerTargetBlocked(self, p)
-      && !this.callerAnswerBlocked(self, this.watchesForInput(self, threadId)) ? [{ approvalId: p.request.id, canAllow: true, form: p.form }] : []);
+    return this.callerAnswerBlocked(self, this.watchesForInput(self, threadId)) ? [] : this.pairedForms(self, threadId).map(f => ({ ...f, canAllow: true }));
   }
 
-  /** For get_thread from a paired desktop, which drops those its caller can't answer (see pendingForms). */
+  /** The forms no rule keeps `sender` from: for get_thread from a paired desktop, which drops those its caller can't answer (see pendingForms). */
   pairedForms(sender: string, threadId: string) {
     return [...this.approvals.values()].flatMap(p => p.form && p.request.threadId === threadId && !this.answerTargetBlocked(sender, p)
       ? [{ approvalId: p.request.id, form: p.form }] : []);

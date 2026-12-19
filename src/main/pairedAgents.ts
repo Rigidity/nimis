@@ -7,11 +7,10 @@ import { z } from "zod";
 import { isOrdinary } from "@shared/privacy";
 import { isBusy, PERMISSION_VALUES, upgradePermissionMode, type Thread } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
+import { PAIRED_TEXT_MAX } from "@shared/desktop";
 import { answerResult, pairedThreadDetails } from "./mcp";
 import type { Backend } from "./backend";
 
-/** The longest message, denial reason or answer an agent sends to a paired desktop. */
-export const PAIRED_TEXT_MAX = 32000;
 
 const id = z.string().min(1).max(128);
 const sender = z.strictObject({
@@ -29,7 +28,8 @@ const agentRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("interrupt"), id, sender }),
   z.strictObject({
     kind: z.literal("answer"), id, sender,
-    approvalId: z.string().min(1).max(128),
+    // Bounded by the whole request: any id gets the same answer as on the sender's Mac.
+    approvalId: z.string(),
     allow: z.boolean(),
     message: z.string().max(PAIRED_TEXT_MAX).optional(),
     answers: z.record(z.string().max(PAIRED_TEXT_MAX), z.string().max(PAIRED_TEXT_MAX)).optional(),
@@ -97,7 +97,7 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
     case "answer": {
       // As answer_question and answer_approval build it, whatever else the request holds.
       const decision = a.answers ? { allow: true, answers: a.answers } : { allow: a.allow, message: a.message };
-      // Before answering: the thread's next request would be new news.
+      // The news of the request answered, which the thread had while waiting for it.
       const stamp = needsInputStamp(thread);
       const request = b.answerForThread(a.sender.thread, thread.id, a.approvalId, decision, !!a.userRequested, { callerBlocked: a.callerBlocked, permissionMode: a.sender.permissionMode });
       return { result: a.answers ? "Answered." : answerResult(request, a.allow), stamp };
