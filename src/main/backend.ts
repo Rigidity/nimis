@@ -7739,8 +7739,14 @@ export class Backend {
   }
 
   pendingForms(self: string, threadId: string) {
-    return [...this.approvals.values()].flatMap(p => p.form && p.request.threadId === threadId && !this.answerBlocked(self, p)
-      ? [{ approvalId: p.request.id, canAllow: true, form: p.form }] : []);
+    return [...this.approvals.values()].flatMap(p => p.form && p.request.threadId === threadId && !this.answerTargetBlocked(self, p)
+      && !this.callerAnswerBlocked(self, this.watchesForInput(self, threadId)) ? [{ approvalId: p.request.id, canAllow: true, form: p.form }] : []);
+  }
+
+  /** For get_thread from a paired desktop, which drops those its caller can't answer (see pendingForms). */
+  pairedForms(sender: string, threadId: string) {
+    return [...this.approvals.values()].flatMap(p => p.form && p.request.threadId === threadId && !this.answerTargetBlocked(sender, p)
+      ? [{ approvalId: p.request.id, form: p.form }] : []);
   }
 
   /** `includePrivate` only for this Mac's window (see listThreads). */
@@ -7814,21 +7820,30 @@ export class Backend {
    * (`answers`) or dismisses them. Its own permission mode already decided whether it could make the
    * call that asks this, which names `threadId` so that decision can see whose it is. It can deny, but
    * not allow, what only the user should (see userOnlyReason).
+   *
+   * `paired`: `fromThread` is on a paired desktop, which checks its own side (see
+   * callerAnswerBlocked) and keeps its watch there. Its refusal, if any, comes after this
+   * Mac's own checks, so the same error shows as for a local caller.
    */
   answerForThread(fromThread: string, threadId: string, approvalId: string, decision: { allow: boolean; message?: string; answers?: QuestionAnswers },
-    userRequested = false): ApprovalRequest {
+    userRequested = false, paired?: { callerBlocked?: string; permissionMode: PermissionMode }): ApprovalRequest {
     const pending = this.approvals.get(approvalId);
     if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
     const { request } = pending;
     // On the user's request, set up the needs-input watch answering requires once every other check passes.
     // An existing watch keeps its own events and options.
-    const watch = this.store.watching(fromThread).find((w) => w.threadId === threadId);
-    const watching = userRequested && !watch?.events.includes("needs-input");
-    const blocked = this.answerBlocked(fromThread, pending, watching);
+    let watch: ThreadWatch | undefined, watching = false, callerBlocked: string | null;
+    if (paired) callerBlocked = paired.callerBlocked ?? null;
+    else {
+      watch = this.store.watching(fromThread).find((w) => w.threadId === threadId);
+      watching = userRequested && !watch?.events.includes("needs-input");
+      callerBlocked = this.callerAnswerBlocked(fromThread, watching || this.watchesForInput(fromThread, threadId));
+    }
+    const blocked = this.answerTargetBlocked(fromThread, pending) ?? callerBlocked;
     if (blocked) throw new Error(blocked);
     const questions = questionsIn(request.toolName, request.input);
     if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
-    const userOnly = decision.allow && this.userOnlyBlocked(fromThread, pending, userRequested);
+    const userOnly = decision.allow && this.userOnlyBlocked(paired?.permissionMode ?? this.mustThread(fromThread).permissionMode, pending, userRequested);
     if (userOnly) throw new Error(userOnly);
     // A provider otherwise renders a watcher's response exactly like the user's.
     if (pending.form && decision.allow && !formAnswers(pending.form, decision.answers)) {
@@ -7857,29 +7872,56 @@ export class Backend {
    */
   allowBlocked(fromThread: string, approvalId: string): string | null {
     const pending = this.approvals.get(approvalId);
-    return !pending ? "It's no longer waiting." : this.answerBlocked(fromThread, pending) ?? this.userOnlyBlocked(fromThread, pending);
+    if (!pending) return "It's no longer waiting.";
+    return this.answerTargetBlocked(fromThread, pending) ?? this.callerAnswerBlocked(fromThread, this.watchesForInput(fromThread, pending.request.threadId))
+      ?? this.userOnlyBlocked(this.mustThread(fromThread).permissionMode, pending);
   }
 
-  /** Why `fromThread` can't answer this approval or question at all, or null if it can. */
-  private answerBlocked(fromThread: string, { request }: PendingApproval, ignoreWatch = false): string | null {
+  /**
+   * For get_thread from a paired desktop, which adds its caller's side in between (see
+   * allowBlocked): why its `sender` can't answer this request, as what blocks any watcher and
+   * what only the user may allow.
+   */
+  answerReasons(approvalId: string, sender: string, permissionMode: PermissionMode): { blocked?: string; userOnly?: string } {
+    const pending = this.approvals.get(approvalId);
+    if (!pending) return { blocked: "It's no longer waiting." };
+    const blocked = this.answerTargetBlocked(sender, pending);
+    const userOnly = this.userOnlyBlocked(permissionMode, pending);
+    return { ...(blocked && { blocked }), ...(userOnly && { userOnly }) };
+  }
+
+  /** Why no thread, `fromThread` included, can answer this request, or null. */
+  private answerTargetBlocked(fromThread: string, { request }: PendingApproval): string | null {
     if (request.assistantProposal) return "Only the user can decide this proposal, in Nimis on the Mac or from a paired phone.";
     if (request.threadId === fromThread) return "A thread can't answer its own approvals or questions.";
     if (this.mustThread(request.threadId).assistant) return "The assistant conversation is private.";
-    const watch = this.store.watching(fromThread, true).find((w) => w.threadId === request.threadId);
+    return null;
+  }
+
+  /** Whether `fromThread`'s active watches include `threadId` for needs-input. */
+  private watchesForInput(fromThread: string, threadId: string) {
+    return !!this.store.watching(fromThread, true).find((w) => w.threadId === threadId)?.events.includes("needs-input");
+  }
+
+  /**
+   * Why `fromThread` itself can't answer, or null: the caller's side, for a target here or on a
+   * paired desktop. `watching`: it watches the target for needs-input, or the user asked.
+   */
+  callerAnswerBlocked(fromThread: string, watching: boolean): string | null {
     if (this.mustThread(fromThread).settledAt !== null) return "Your thread is settled, which pauses its watches; it can answer approvals and questions again once reopened.";
-    if (!watch?.events.includes("needs-input") && !ignoreWatch) {
+    if (!watching) {
       return 'Only a thread watching that thread for "needs-input" can answer its approvals and questions. If the user asked you to answer it, pass userRequested, which adds needs-input to your watch; otherwise watch it for needs-input first (watch_thread).';
     }
     return null;
   }
 
   /** Why a watching thread can't allow this one, or null if it can. `userRequested` lifts only the user's own ask rules and hooks. */
-  private userOnlyBlocked(fromThread: string, pending: PendingApproval, userRequested = false): string | null {
+  private userOnlyBlocked(callerMode: PermissionMode, pending: PendingApproval, userRequested = false): string | null {
     const { request, userOnly, safetyCheck } = pending;
     const reserved = isScheduleMutation(request.toolName) || request.toolName === RELAUNCH_TOOL;
     if (!reserved && ((safetyCheck && !userOnly) || userOnly === "classifier")
       && this.mustThread(request.threadId).permissionMode === "bypassPermissions") {
-      return this.mustThread(fromThread).permissionMode === "bypassPermissions"
+      return callerMode === "bypassPermissions"
         ? null : "This check requires a watcher with bypass permissions.";
     }
     const why = this.userOnlyReason(pending);

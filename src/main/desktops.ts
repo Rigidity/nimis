@@ -3,7 +3,7 @@ import { isOrdinary } from "@shared/privacy";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { desktopName, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
-import { AGENT_FEATURE, handleAgentRequest, reportsTurn, type AgentCall, type AgentReply } from "./pairedAgents";
+import { AGENT_FEATURE, ANSWER_FEATURE, PAIRED_TEXT_MAX, handleAgentRequest, reportsTurn, type AgentCall, type AgentReply } from "./pairedAgents";
 import { isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
@@ -104,6 +104,8 @@ type Peer = Pair & {
  * news was last reported (see reportsTurn). `stoppedByWatcher` marks a stop the watcher made.
  */
 type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean };
+/** A waitingFor item from the owning Mac: its own reasons, or an older Mac's verdict. */
+type PairedWaiting = ReturnType<Backend["answerReasons"]> & { form?: unknown };
 export type PairedTarget = { p: Peer; thread: Thread; device: string };
 /** What a watcher hears about a paired thread, from its directory row. */
 function pairedNews(t: Thread, tasks?: TaskCounts) {
@@ -148,7 +150,7 @@ type Journal = {
 };
 const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -1645,27 +1647,97 @@ export class Desktops {
       if (stopping.length) this.save();
     }
   }
+  /** Whether the desktop holding `target` takes answers to its approvals and questions. */
+  answers(target: PairedTarget) {
+    return target.p.features.includes(ANSWER_FEATURE);
+  }
+  private pairedWatch(watcher: string, thread: string) {
+    return this.data.pairedWatches?.find(w => w.watcher === watcher && w.thread === thread);
+  }
+  private olderOwner(target: PairedTarget) {
+    return `That thread is on ${target.device}, which runs an older Nimis. Update Nimis there to answer its approvals and questions from agents.`;
+  }
+  /** This Mac's side of answering a paired thread's request: the caller's own state and watch. */
+  private callerBlocked(self: string, thread: string, userRequested = false) {
+    return this.backend.callerAnswerBlocked(self, userRequested || !!this.pairedWatch(self, thread)?.events.includes("needs-input"));
+  }
+  /**
+   * get_thread's waitingFor for a paired thread, completed with this Mac's side in the same order
+   * as locally: what blocks any watcher, then the caller, then what only the user may allow.
+   */
+  pairedWaitingFor(self: string, target: PairedTarget, thread: { id: string; waitingFor?: PairedWaiting[] }) {
+    if (!thread.waitingFor) return thread;
+    // An older owner already says no to everything.
+    if (!this.answers(target)) return { ...thread, waitingFor: thread.waitingFor.map(item => ({ ...item, whyNot: this.olderOwner(target) })) };
+    const caller = this.callerBlocked(self, thread.id);
+    const waitingFor = thread.waitingFor.flatMap(({ blocked, userOnly, ...rest }) => {
+      // As locally, only forms the caller can answer are listed.
+      if (rest.form) return caller ? [] : [{ ...rest, canAllow: true }];
+      const whyNot = blocked ?? caller ?? userOnly;
+      return [{ ...rest, canAllow: !whyNot, ...(whyNot && { whyNot }) }];
+    });
+    const { waitingFor: _, ...rest } = thread;
+    return waitingFor.length ? { ...rest, waitingFor } : rest;
+  }
+  /** answer_approval and answer_question for a paired thread. */
+  async answer(self: string, target: PairedTarget, request: Extract<AgentCall, { kind: "answer" }>) {
+    requireThat(this.answers(target), this.olderOwner(target));
+    const long = [request.message ?? "", ...Object.entries(request.answers ?? {}).flat()].some(text => text.length > PAIRED_TEXT_MAX);
+    requireThat(!long, "Answers to a paired desktop are limited to 32,000 characters each.");
+    // Sent along, so the owning Mac reports its own refusals first, as for a local caller.
+    const callerBlocked = this.callerBlocked(self, target.thread.id, request.userRequested) ?? undefined;
+    const seen = this.pairedWatch(self, target.thread.id)?.seen;
+    let reply: AgentReply;
+    try {
+      reply = await this.agent(self, target, { ...request, ...(callerBlocked && { callerBlocked }) });
+    } catch (error) {
+      // The answer may have landed: keep what it would have set up.
+      if (request.userRequested && !callerBlocked && !(error instanceof PeerRefusal)) this.watchAnswered(self, target, seen);
+      throw error;
+    }
+    if (request.userRequested) this.watchAnswered(self, target, seen, reply.stamp);
+    return reply.result;
+  }
+  /**
+   * As locally, a user-requested answer sets up the needs-input watch answering requires, once it
+   * landed. The request it answered (`stamp`) is old news, unless a poll reported newer news since.
+   */
+  private watchAnswered(watcher: string, target: PairedTarget, seen: string | undefined, stamp?: string) {
+    const current = this.pairedWatch(watcher, target.thread.id);
+    if (current?.events.includes("needs-input")) return;
+    this.putPairedWatch(watcher, target, [...current?.events ?? [], "needs-input"]);
+    const watch = this.pairedWatch(watcher, target.thread.id)!;
+    if (stamp && (!current || current.seen === seen)) {
+      watch.seen = stamp;
+      this.save();
+    }
+  }
+  /**
+   * Adds or replaces `watcher`'s watch of `target`. Replacing one keeps what it has reported, so
+   * re-arming can't reset the loop guard. A new one starts from the listed state, which is old news,
+   * and from `input` (see pairedWatchNews); without it the guard starts empty, which can cost one
+   * extra report but never hides a turn.
+   */
+  private putPairedWatch(watcher: string, target: PairedTarget, events: string[], input?: number) {
+    const previous = this.pairedWatch(watcher, target.thread.id);
+    const watch: PairedWatch = previous ? { ...previous, events } : { watcher, device: target.p.device, thread: target.thread.id, events,
+      seen: pairedNews(target.thread, target.p.directory?.tasks[target.thread.id])?.stamp, input };
+    this.data.pairedWatches = [...(this.data.pairedWatches ?? []).filter(w => w !== previous), watch];
+    this.save();
+  }
   async watchPaired(watcher: string, target: PairedTarget, events: string[]) {
     requireThat(this.backend.getThread(watcher), "Thread unavailable.");
     requireThat(!target.thread.assistant, "The assistant conversation is private.");
     const supported = ["finished", "failed", "stopped", "needs-input"];
     requireThat(events.every(e => supported.includes(e)),
       "Threads on a paired desktop can be watched for finished, failed, stopped and needs-input only.");
-    const same = (w: PairedWatch) => w.watcher === watcher && w.thread === target.thread.id;
-    const previous = this.data.pairedWatches?.find(same);
-    // Replacing a watch keeps what it has reported, so re-arming can't reset the loop guard. A new
-    // one starts from the current input and state, which are old news.
     let input: number | undefined;
-    if (!previous) {
+    if (!this.pairedWatch(watcher, target.thread.id)) {
       const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true });
-      // Only from the same state as the listed row. Otherwise the guard starts empty, which can
-      // cost one extra report but never hides a turn.
+      // Only from the same state as the listed row.
       if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;
     }
-    const watch: PairedWatch = previous ? { ...previous, events } : { watcher, device: target.p.device, thread: target.thread.id, events,
-      seen: pairedNews(target.thread, target.p.directory?.tasks[target.thread.id])?.stamp, input };
-    this.data.pairedWatches = [...(this.data.pairedWatches ?? []).filter(w => !same(w)), watch];
-    this.save();
+    this.putPairedWatch(watcher, target, events, input);
   }
   unwatchPaired(watcher: string, id: string) {
     const watches = this.data.pairedWatches ?? [];

@@ -1,5 +1,5 @@
 // An agent on a paired desktop reaching one of this Mac's threads through Nimis's tools
-// (get_thread, send_message, interrupt_thread). Linked desktops act as one device for permissions:
+// (get_thread, send_message, interrupt_thread, answer_approval, answer_question). Linked desktops act as one device for permissions:
 // the sender's Mac checks its own thread (see Backend.checkPairedSender), and this Mac checks the
 // target exactly as for a local sender. Private and Incognito threads stay unreachable.
 
@@ -7,8 +7,11 @@ import { z } from "zod";
 import { isOrdinary } from "@shared/privacy";
 import { isBusy, PERMISSION_VALUES, upgradePermissionMode } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
-import { pairedThreadDetails } from "./mcp";
+import { pairedThreadDetails, toolCallResult } from "./mcp";
 import type { Backend } from "./backend";
+
+/** The longest message, denial reason or answer an agent sends to a paired desktop. */
+export const PAIRED_TEXT_MAX = 32000;
 
 const id = z.string().min(1).max(128);
 const sender = z.strictObject({
@@ -16,26 +19,39 @@ const sender = z.strictObject({
   permissionMode: z.preprocess(upgradePermissionMode, z.enum(PERMISSION_VALUES)),
 });
 const agentRequest = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional(), reasons: z.boolean().optional() }),
   z.strictObject({
     kind: z.literal("send"), id, sender,
-    text: z.string().trim().min(1).max(32000),
+    text: z.string().trim().min(1).max(PAIRED_TEXT_MAX),
     delivery: z.enum(["steer", "idleOnly"]).optional(),
     userRequested: z.boolean().optional(),
   }),
   z.strictObject({ kind: z.literal("interrupt"), id, sender }),
+  z.strictObject({
+    kind: z.literal("answer"), id, sender,
+    approvalId: z.string().min(1).max(128),
+    allow: z.boolean(),
+    message: z.string().max(PAIRED_TEXT_MAX).optional(),
+    answers: z.record(z.string().max(PAIRED_TEXT_MAX), z.string().max(PAIRED_TEXT_MAX)).optional(),
+    userRequested: z.boolean().optional(),
+    callerBlocked: z.string().min(1).max(2000).optional(),
+  }),
 ]);
 /** A request as the sender's Mac builds it, before adding the target and sender. */
 export type AgentCall =
-  | { kind: "read"; compact?: boolean; inputs?: boolean }
+  | { kind: "read"; compact?: boolean; inputs?: boolean; reasons?: boolean }
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean }
-  | { kind: "interrupt" };
+  | { kind: "interrupt" }
+  | { kind: "answer"; approvalId: string; allow: boolean; message?: string; answers?: Record<string, string>; userRequested?: boolean; callerBlocked?: string };
 
 export const AGENT_FEATURE = "agents/1";
+/** Answering approvals and questions (answer_approval, answer_question). */
+export const ANSWER_FEATURE = "agent-answers/1";
 
 /** What a paired watcher needs to tell a turn on watch news from others (see Desktops.pairedWatchNews). */
 export type WatchInputs = { latest?: number; onWatchNews: boolean };
-export type AgentReply = { thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs };
+/** `stamp`: an answered thread's needs-input news, which the answerer already knows about. */
+export type AgentReply = { thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; stamp?: string };
 
 /**
  * Whether a paired watcher hears that a turn ended. Not when watch news started it and nothing
@@ -61,7 +77,7 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
   if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
   switch (a.kind) {
     case "read":
-      return { thread: pairedThreadDetails(b, thread, a.compact), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
+      return { thread: pairedThreadDetails(b, thread, a.compact, a.reasons ? a.sender : undefined), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
     case "send": {
       const text = withSenderNote(a.text, a.sender.thread);
       const result = a.delivery
@@ -73,5 +89,12 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
       if (!isBusy(thread.status)) return { result: `Nothing to stop: the thread is ${thread.status}.`, stopped: false };
       await b.interruptThread(thread.id, a.sender.thread);
       return { result: "Stopped its current turn.", stopped: true };
+    case "answer": {
+      // As answer_question and answer_approval build it, whatever else the request holds.
+      const decision = a.answers ? { allow: true, answers: a.answers } : { allow: a.allow, message: a.message };
+      const stamp = "needs-input/" + (thread.activityAt ?? thread.updatedAt);
+      const request = b.answerForThread(a.sender.thread, thread.id, a.approvalId, decision, !!a.userRequested, { callerBlocked: a.callerBlocked, permissionMode: a.sender.permissionMode });
+      return { result: a.answers ? "Answered." : toolCallResult(request, a.allow), stamp };
+    }
   }
 }

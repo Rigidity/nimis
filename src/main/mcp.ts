@@ -28,6 +28,7 @@ import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
 import { replyPage } from "./replyPage";
+import { PAIRED_TEXT_MAX } from "./pairedAgents";
 import { truncate } from "./titler";
 import { WAKE_REASONS } from "./wake";
 import { NOTIFY_PRIORITIES } from "./ntfy";
@@ -265,8 +266,8 @@ const TOOLS = {
     run: async ({ backend, self }, args) => {
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
-        const { thread } = await backend.desktops.agent(self, paired, { kind: "read", compact: args.compact });
-        return { ...thread, device: paired.device };
+        const { thread } = await backend.desktops.agent(self, paired, { kind: "read", compact: args.compact, ...(backend.desktops.answers(paired) && { reasons: true }) });
+        return { ...backend.desktops.pairedWaitingFor(self, paired, thread), device: paired.device };
       }
       const thread = mustThread(backend, args.threadId);
       const events = thread.assistant && self !== thread.id ? [] : backend.recentMessageEvents(thread.id, args.compact ? 2 : RECENT_MESSAGES);
@@ -389,7 +390,7 @@ const TOOLS = {
       if (paired) {
         if (args.pr !== undefined) throw new Error("PR scope is not available across desktops.");
         if (!args.text.trim()) throw new Error("The message is empty.");
-        if (args.text.trim().length > 32000) throw new Error("Messages to a paired desktop are limited to 32,000 characters.");
+        if (args.text.trim().length > PAIRED_TEXT_MAX) throw new Error("Messages to a paired desktop are limited to 32,000 characters.");
         if (args.delivery !== undefined) backend.checkPairedSender(self, args.threadId, args.delivery);
         call.signal?.throwIfAborted();
         const { result } = await backend.desktops.agent(self, paired, {
@@ -428,7 +429,9 @@ const TOOLS = {
       if (paired) {
         if (args.verbosePr !== undefined || args.followPr !== undefined || args.continueOnPass) throw new Error("PR options are not available across desktops.");
         await backend.desktops.watchPaired(self, paired, args.events);
-        return `Watching it for: ${args.events.join(", ")}. On a paired desktop, finished news also covers a stop, and turns on other watch news are skipped.`;
+        const watching = `Watching it for: ${args.events.join(", ")}.`;
+        // Only needs-input news is the same as locally.
+        return args.events.some((e) => e !== "needs-input") ? `${watching} On a paired desktop, finished news also covers a stop, and turns on other watch news are skipped.` : watching;
       }
       const target = mustThread(backend, args.threadId);
       backend.watchThread(self, target.id, args.events, args);
@@ -452,7 +455,7 @@ const TOOLS = {
 
   answer_approval: def({
     description:
-      'Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Bypass watchers may allow linked classifier asks from bypass threads. For safety and sandbox checks in bypass, Ask lets bypass watchers approve. Approve and Reject answer immediately. Schedule changes, relaunches, organization limits and in-person requests can only be denied. Deny to dismiss questions.',
+      'Answer a watched needs-input request, on this or a paired desktop, using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Bypass watchers may allow linked classifier asks from bypass threads. For safety and sandbox checks in bypass, Ask lets bypass watchers approve. Approve and Reject answer immediately. Schedule changes, relaunches, organization limits and in-person requests can only be denied. Deny to dismiss questions.',
     shape: {
       threadId: z.string().describe("The id of the thread whose approval it is."),
       approvalId: z.string().describe("The approval's id, from the news about it or get_thread's waitingFor."),
@@ -461,9 +464,13 @@ const TOOLS = {
       userRequested: userAsked("Adds needs-input to your watch of the thread, or watches it, as needed, and allows what the user's own ask rules or hooks reserve for them."),
     },
     destructive: true,
-    run: ({ backend, self }, args) => {
-      const request = backend.answerForThread(self, args.threadId, args.approvalId, { allow: args.allow, message: args.message }, args.userRequested);
-      return questionsIn(request.toolName, request.input) ? "Dismissed its questions." : args.allow ? `Allowed its ${toolLabel(request.toolName)} call.` : `Denied its ${toolLabel(request.toolName)} call.`;
+    run: async ({ backend, self, call }, args) => {
+      const paired = backend.desktops.pairedTarget(args.threadId);
+      if (paired) {
+        call.signal?.throwIfAborted();
+        return backend.desktops.answer(self, paired, { kind: "answer", approvalId: args.approvalId, allow: args.allow, message: args.message, userRequested: args.userRequested });
+      }
+      return toolCallResult(backend.answerForThread(self, args.threadId, args.approvalId, { allow: args.allow, message: args.message }, args.userRequested), args.allow);
     },
   }),
 
@@ -534,14 +541,19 @@ const TOOLS = {
   }),
   answer_question: def({
     description:
-      'Answer all questions from a needs-input watch using the user’s instructions. Check get_thread waitingFor, canAllow and whyNot. Use option labels (comma-separated for multiple selections) or free text. For Codex MCP forms map field names to string values, omitting unused optional fields. Never supply secrets.',
+      'Answer all questions from a needs-input watch, on this or a paired desktop, using the user’s instructions. Check get_thread waitingFor, canAllow and whyNot. Use option labels (comma-separated for multiple selections) or free text. For Codex MCP forms map field names to string values, omitting unused optional fields. Never supply secrets.',
     shape: {
       threadId: z.string().describe("The id of the thread that asked."),
       approvalId: z.string().describe("The question's id, from the news about it or get_thread's waitingFor."),
       answers: z.record(z.string(), z.string()).describe("Map full question text or MCP form field names to string answers."),
       userRequested: userAsked("Adds needs-input to your watch of the thread, or watches it, as needed, and answers a question the user's own ask rules or hooks reserve for them."),
     },
-    run: ({ backend, self }, args) => {
+    run: async ({ backend, self, call }, args) => {
+      const paired = backend.desktops.pairedTarget(args.threadId);
+      if (paired) {
+        call.signal?.throwIfAborted();
+        return backend.desktops.answer(self, paired, { kind: "answer", approvalId: args.approvalId, allow: true, answers: args.answers, userRequested: args.userRequested });
+      }
       backend.answerForThread(self, args.threadId, args.approvalId, { allow: true, answers: args.answers }, args.userRequested);
       return "Answered.";
     },
@@ -941,10 +953,15 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
  * What get_thread shows of this Mac's thread to an agent on a paired desktop (see pairedAgents.ts).
  * Nothing that depends on a calling thread here: the caller is on the other Mac.
  */
-export function pairedThreadDetails(backend: Backend, t: Thread, compact = false) {
+export function pairedThreadDetails(backend: Backend, t: Thread, compact = false, sender?: { thread: string; permissionMode: PermissionMode }) {
   const events = t.assistant ? [] : backend.recentMessageEvents(t.id, compact ? 2 : RECENT_MESSAGES);
-  const waiting = t.assistant ? [] : backend.pendingApprovals().filter((a) => a.threadId === t.id)
-    .map((a) => ({ ...approvalSummary(a), canAllow: false, whyNot: "Answer on the owning desktop." }));
+  // With a sender, the caller's Mac adds its own side and settles canAllow (see Desktops.pairedWaitingFor).
+  // Older callers can't answer here.
+  const waiting = t.assistant ? [] : [
+    ...backend.pendingApprovals().filter((a) => a.threadId === t.id).map((a) => ({ ...approvalSummary(a),
+      ...(sender ? backend.answerReasons(a.id, sender.thread, sender.permissionMode) : { canAllow: false, whyNot: "Answer on the owning desktop." }) })),
+    ...sender ? backend.pairedForms(sender.thread, t.id) : [],
+  ];
   return {
     ...threadSummary(t, "", projectNames(backend)),
     ...(t.error ? { error: t.error } : {}),
@@ -961,6 +978,11 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
     // read_message cursors only work on this Mac.
     recentMessages: recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),
   };
+}
+
+/** What answer_approval reports for an answered request. */
+export function toolCallResult(request: { toolName: string; input: unknown }, allow: boolean) {
+  return questionsIn(request.toolName, request.input) ? "Dismissed its questions." : allow ? `Allowed its ${toolLabel(request.toolName)} call.` : `Denied its ${toolLabel(request.toolName)} call.`;
 }
 
 /** A pending approval or question as get_thread shows it, less whether the caller may answer. */
