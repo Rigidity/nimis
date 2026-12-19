@@ -1,4 +1,5 @@
-// Run via incognito-electron.sh. Exercise the desktop shortcut with a synthetic backend.
+// Run via incognito-electron.sh. Exercise Incognito over a stand-in main window with a synthetic backend.
+// The real main page decides on the shortcut (test/packaged-incognito covers it); this asks directly.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
@@ -64,7 +65,7 @@ async function run() {
   await host.loadURL("data:text/plain,Shortcut%20fixture");
   let ready;
   const local = installIncognito();
-  local.listen(host, () => ({ rpc, ready }));
+  const backend = () => ({ rpc, ready });
   for (provider of ["claude", "codex"]) {
     nativeTheme.themeSource = provider === "claude" ? "light" : "dark";
     let release;
@@ -72,9 +73,7 @@ async function run() {
     host.focus();
     await until(() => host.isFocused(), "host focus");
     const created = once(app, "web-contents-created");
-    for (const type of ["keyDown", "keyUp"]) {
-      host.webContents.sendInputEvent({ type, keyCode: "N", modifiers: ["meta", "shift"] });
-    }
+    local.request(host, backend);
     const [, wc] = await created;
     assert.equal(BrowserWindow.getAllWindows().length, 1);
     const view = host.contentView.children.at(-1);
@@ -168,7 +167,7 @@ async function run() {
     assert.equal(calls.at(-1).id, id);
     assert.equal(local.rendererPid(), undefined);
     await until(() => local.trace(async () => "done").then(() => true, () => false), "cleanup before diagnostics");
-    console.log(provider, "shortcut, disclosure, clipboard recovery, follow-up and close passed");
+    console.log(provider, "opening, disclosure, clipboard recovery, follow-up and close passed");
   }
 
   const missing = new BrowserWindow({ width: 660, height: 720 });

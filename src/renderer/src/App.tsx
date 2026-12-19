@@ -1242,6 +1242,13 @@ export function App() {
     setCapturing(true);
   }, []);
   useEffect(() => window.onQuickCapture?.(openCapture), [openCapture]);
+  // Command-Shift-N, which the main process catches before the page sees it.
+  useEffect(() => {
+    const open = incognitoOpener();
+    return open && window.onIncognitoShortcut?.(() => {
+      open().catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
+    });
+  }, []);
   const captureButton = <IconButton label="Quick capture" onClick={openCapture}><Pencil /></IconButton>;
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** What the open thread's view lets the palette do; ThreadView fills it in. */

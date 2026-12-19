@@ -159,10 +159,12 @@ async function run() {
       assert.equal(await evaluate('window.incognito.send("forbidden", [], "not-a-home")'), null);
       assert(!existsSync(join(state, "provider-started")));
       assert.equal(sessions().length, 0);
+      // Command-W closes Incognito alone, not the main window behind it.
       const closed = once(wc, "destroyed");
-      await evaluate('setTimeout(() => document.querySelector("header button").click())');
+      for (const type of ["keyDown", "keyUp"]) wc.sendInputEvent({ type, keyCode: "W", modifiers: ["meta"] });
       await closed;
       assert(!host.contentView.children.includes(view));
+      assert(!host.isDestroyed() && BrowserWindow.getAllWindows().length === 1, "Command-W closed the main window");
       host.setSize(...size);
       console.log("Unlisted home refused before provider startup");
       continue;
@@ -211,7 +213,7 @@ async function run() {
     await evaluate('setTimeout(() => document.querySelector("header button").click())');
     await closed;
     assert(!host.contentView.children.includes(view));
-    assert(!await main('document.body.inert || document.documentElement.hasAttribute("data-incognito")'));
+    await until(async () => !await main('document.body.inert || document.documentElement.hasAttribute("data-incognito")'), "main page interactive");
     await until(() => host.webContents.isFocused(), "main window focus after close");
     await until(() => !existsSync(dir), "normal close");
     await noHistory();

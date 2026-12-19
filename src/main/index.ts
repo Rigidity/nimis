@@ -62,7 +62,6 @@ let backendStopped = false;
 const browser = new ElectronBrowserHost(
   () => mainWindow,
   (threadId, state) => tellBackend("browserUpdated", threadId, state),
-  () => incognito?.raise(),
 );
 // Only use the bundled local renderer. A dev server can leave stale files in out/.
 const privateTrace = new PrivateTraceGuard();
@@ -207,6 +206,11 @@ function tellBackend(name: string, ...args: unknown[]): void {
 
 function incognitoChanged(): void {
   sendWindowState();
+  tellPageIncognito();
+}
+
+/** The main page goes inert while Incognito covers it. */
+function tellPageIncognito(): void {
   if (mainWindow && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send("nimis:incognito-showing", !!incognito?.showing());
   }
@@ -299,8 +303,9 @@ function createWindow(): void {
   // A new window doesn't know the threads yet, and until the page has loaded its threads, a thread a
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
-  incognito?.listen(mainWindow, incognitoBackend);
-  mainWindow.webContents.on("dom-ready", () => { if (incognito?.showing()) incognitoChanged(); });
+  incognito?.listen(mainWindow);
+  // A page reloaded behind Incognito starts out interactive.
+  mainWindow.webContents.on("dom-ready", () => { if (incognito?.showing()) tellPageIncognito(); });
   mainWindow.webContents.on("did-start-loading", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("render-process-gone", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));

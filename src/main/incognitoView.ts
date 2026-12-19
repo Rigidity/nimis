@@ -7,6 +7,10 @@ import type { InlineUpload } from "@shared/types";
 
 type Connection = { rpc: Rpc; ready: Promise<void> };
 
+/** W, or the key in W's place on a layout without Latin letters, as the default menu's Close matches it. */
+const closeKey = (input: { key: string; code: string }) =>
+  input.key.toLowerCase() === "w" || (!/^[a-z]$/i.test(input.key) && input.code === "KeyW");
+
 /**
  * Local desktop only. Incognito is a page inside the main window, but in its own WebContentsView:
  * a separate sandboxed renderer on a throwaway in-memory session. It never gets the main window's
@@ -14,7 +18,7 @@ type Connection = { rpc: Rpc; ready: Promise<void> };
  * `changed` runs whenever it opens or closes.
  */
 export function installIncognito(reserved = () => false, changed = () => {}) {
-  let current: { view: WebContentsView; host: BrowserWindow; close: () => void } | undefined;
+  let current: { view: WebContentsView; close: () => void } | undefined;
   let owner: (Connection & { dispatched: boolean }) | undefined;
   let cleanup: Promise<void> | undefined;
   let tracing = false;
@@ -45,16 +49,15 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
     if (sender(event) !== null) current?.close();
   });
 
-  function refuse(win: BrowserWindow) {
-    void dialog.showMessageBox(win, {
-      message: "Incognito didn’t open",
-      detail: "Try again after performance recording ends. If recording failed, restart Nimis first.",
-    });
-  }
-
-  /** The shortcut, or the Incognito button of the main window's new thread page. */
+  /** The main window's page asks, for the shortcut or its new thread page's Incognito button. */
   function request(win: BrowserWindow, backend: () => Connection | null) {
-    if (tracing || reserved()) return refuse(win);
+    if (tracing || reserved()) {
+      void dialog.showMessageBox(win, {
+        message: "Incognito didn’t open",
+        detail: "Try again after performance recording ends. If recording failed, restart Nimis first.",
+      });
+      return;
+    }
     const connection = backend();
     if (connection) open(win, connection);
   }
@@ -87,15 +90,17 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
       view.setBounds({ x: 0, y: 0, width, height });
     };
     let closed = false;
-    /** `hostClosed` when the main window is going away with it: then leave the window alone. */
-    function close(hostClosed = false) {
+    function close() {
       if (closed) return;
       closed = true;
       host.off("resize", fit);
-      host.off("closed", hostGone);
-      if (!hostClosed && !host.isDestroyed()) {
+      host.off("closed", close);
+      // A main window that's closing is already destroyed.
+      if (!host.isDestroyed()) {
         host.contentView.removeChildView(view);
+        // Hand the keyboard back to the main page, now or when the window is next focused.
         if (host.isFocused()) host.webContents.focus();
+        else host.once("focus", () => { if (!current && !host.isDestroyed()) host.webContents.focus(); });
       }
       if (!wc.isDestroyed()) wc.close();
       if (current?.view === view) current = undefined;
@@ -113,8 +118,7 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
       cleanup = pending;
       changed();
     }
-    const hostGone = () => close(true);
-    current = { view, host, close: () => close() };
+    current = { view, close };
     owner = target;
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
     wc.on("will-navigate", event => event.preventDefault());
@@ -130,7 +134,7 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
     // Command-W closes Incognito, as it closed its own window, rather than the main window.
     wc.on("before-input-event", (event, input) => {
       const mac = process.platform === "darwin";
-      if (input.type !== "keyDown" || input.key.toLowerCase() !== "w" || input.shift || input.alt || input.meta !== mac || input.control !== !mac) return;
+      if (input.type !== "keyDown" || !closeKey(input) || input.shift || input.alt || input.meta !== mac || input.control !== !mac) return;
       event.preventDefault();
       close();
     });
@@ -141,8 +145,9 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
       wc.once("did-start-loading", () => close());
     });
     host.on("resize", fit);
-    host.once("closed", hostGone);
+    host.once("closed", close);
     fit();
+    // On top of every other view. A thread's browser page always goes in underneath (electronBrowser.ts).
     host.contentView.addChildView(view);
     wc.focus();
     changed();
@@ -166,18 +171,15 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
       tracing = false;
       return path;
     },
-    listen(win: BrowserWindow, backend: () => Connection | null) {
+    /** The page decides, as for its Incognito button: not while it's listening to the microphone. */
+    listen(win: BrowserWindow) {
       win.webContents.on("before-input-event", (event, input) => {
         if (!incognitoShortcut(input, process.platform === "darwin")) return;
         event.preventDefault();
-        request(win, backend);
+        win.webContents.send("nimis:incognito-shortcut");
       });
     },
     request,
-    /** Keeps Incognito above views added to its window later, like a thread's browser page. */
-    raise() {
-      if (current && !current.host.isDestroyed()) current.host.contentView.addChildView(current.view);
-    },
     backendExited(rpc: Rpc) {
       if (owner?.rpc === rpc) current?.close();
     },

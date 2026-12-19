@@ -35,16 +35,16 @@ vi.mock("electron", () => ({
 /** The main window Incognito opens in. */
 function mainWindow() {
   const children: unknown[] = [];
-  const webContents = Object.assign(new EventEmitter(), { session: {}, focus: vi.fn() });
+  const webContents = Object.assign(new EventEmitter(), { session: {}, focus: vi.fn(), send: vi.fn() });
   return Object.assign(new EventEmitter(), {
-    webContents, children, size: [1400, 900], focused: true,
-    isDestroyed: () => false,
+    webContents, children, size: [1400, 900], focused: true, destroyed: false,
+    isDestroyed() { return this.destroyed; },
     isFocused() { return this.focused; },
     getContentSize() { return this.size; },
     contentView: {
-      addChildView(view: unknown) {
+      addChildView(view: unknown, index = children.length) {
         if (children.includes(view)) children.splice(children.indexOf(view), 1);
-        children.push(view);
+        children.splice(index, 0, view);
       },
       removeChildView(view: unknown) {
         if (children.includes(view)) children.splice(children.indexOf(view), 1);
@@ -69,15 +69,19 @@ it("binds IPC only to the current isolated main frame and drops ownership on rel
   const call = vi.fn().mockResolvedValue("ok");
   const rpc = { call } as unknown as Rpc;
   let ready = Promise.resolve();
-  local.listen(win as unknown as BrowserWindow, () => ({ rpc, ready }));
+  local.listen(win as unknown as BrowserWindow);
   const mac = process.platform === "darwin";
   const handlers = Object.fromEntries(handle.mock.calls);
   const start = handlers["incognito:start"];
   const send = handlers["incognito:send"];
+  // The shortcut goes to the main page, which asks for Incognito as its button does.
+  const shortcut = { preventDefault: vi.fn() };
+  host.emit("before-input-event", shortcut, { type: "keyDown", key: "N", shift: true, alt: false, meta: mac, control: !mac });
+  expect(shortcut.preventDefault).toHaveBeenCalled();
+  expect(host.send).toHaveBeenCalledExactlyOnceWith("nimis:incognito-shortcut");
+  expect(create).not.toHaveBeenCalled();
   function open() {
-    host.emit("before-input-event", { preventDefault: vi.fn() }, {
-      type: "keyDown", key: "N", shift: true, alt: false, meta: mac, control: !mac,
-    });
+    local.request(win as unknown as BrowserWindow, () => ({ rpc, ready }));
     return create.mock.calls.at(-1)!;
   }
   guard.step("record", local.traceBlocked());
@@ -174,10 +178,7 @@ it("keeps recording disabled after a failed close even when no window remains", 
     isPersistent: () => false, clearData: vi.fn().mockResolvedValue(undefined),
     setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(),
   }));
-  local.listen(host as unknown as BrowserWindow, () => ({ rpc, ready: Promise.resolve() }));
-  host.webContents.emit("before-input-event", { preventDefault: vi.fn() }, {
-    type: "keyDown", key: "N", shift: true, alt: false, meta: mac, control: !mac,
-  });
+  local.request(host as unknown as BrowserWindow, () => ({ rpc, ready: Promise.resolve() }));
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
     const sender = create.mock.calls.at(-1)![1];
@@ -244,10 +245,9 @@ it("covers the main window until it closes, and follows its size and stacking", 
   // The shortcut again, or the new thread button, returns to the open session.
   open();
   expect(create).toHaveBeenCalledTimes(1);
-  // A thread's browser page added later stays under it.
+  // A thread's browser page goes in underneath (electronBrowser.ts).
   const page = {};
-  win.contentView.addChildView(page);
-  local.raise();
+  win.contentView.addChildView(page, 0);
   expect(win.children).toEqual([page, view]);
 
   // Only the view's own main frame can close it.
@@ -267,23 +267,27 @@ it("covers the main window until it closes, and follows its size and stacking", 
   const mac = process.platform === "darwin";
   const [, shortcut] = open();
   const keep = { preventDefault: vi.fn() };
-  shortcut.emit("before-input-event", keep, { type: "keyDown", key: "w", shift: true, alt: false, meta: mac, control: !mac });
+  shortcut.emit("before-input-event", keep, { type: "keyDown", key: "w", code: "KeyW", shift: true, alt: false, meta: mac, control: !mac });
   expect(keep.preventDefault).not.toHaveBeenCalled();
   const closing = { preventDefault: vi.fn() };
-  shortcut.emit("before-input-event", closing, { type: "keyDown", key: "w", shift: false, alt: false, meta: mac, control: !mac });
+  shortcut.emit("before-input-event", closing, { type: "keyDown", key: "w", code: "KeyW", shift: false, alt: false, meta: mac, control: !mac });
   expect(closing.preventDefault).toHaveBeenCalled();
   expect(shortcut.isDestroyed()).toBe(true);
   expect(win.children).toEqual([page]);
+  // On a layout without Latin letters, the key in W's place.
+  const [, cyrillic] = open();
+  cyrillic.emit("before-input-event", { preventDefault: vi.fn() }, { type: "keyDown", key: "ц", code: "KeyW", shift: false, alt: false, meta: mac, control: !mac });
+  expect(cyrillic.isDestroyed()).toBe(true);
 
-  // Closing the main window ends the session with it, without touching the closing window.
-  const [, second, secondView] = open();
+  // Closed while the user is in another app: the main page gets the keyboard when they're back.
+  const [, away] = open();
+  win.focused = false;
   const focuses = win.webContents.focus.mock.calls.length;
-  win.emit("closed");
-  expect(second.isDestroyed()).toBe(true);
-  expect(local.showing()).toBe(false);
-  expect(win.children).toEqual([page, secondView]);
+  away.emit("render-process-gone");
   expect(win.webContents.focus).toHaveBeenCalledTimes(focuses);
-  win.contentView.removeChildView(secondView);
+  win.focused = true;
+  win.emit("focus");
+  expect(win.webContents.focus).toHaveBeenCalledTimes(focuses + 1);
 
   // A page that can't reach Nimis is dismissed instead of left stuck over the window.
   const [, third] = open();
@@ -293,4 +297,12 @@ it("covers the main window until it closes, and follows its size and stacking", 
   expect(showMessageBox).toHaveBeenCalledExactlyOnceWith(win, expect.objectContaining({ detail: expect.stringContaining("couldn’t connect") }));
   await new Promise(resolve => setImmediate(resolve));
   expect(local.rendererPid()).toBeUndefined();
+
+  // Closing the main window ends the session with it. The window is destroyed by then.
+  const [, last, lastView] = open();
+  win.destroyed = true;
+  win.emit("closed");
+  expect(last.isDestroyed()).toBe(true);
+  expect(local.showing()).toBe(false);
+  expect(win.children).toEqual([page, lastView]);
 });

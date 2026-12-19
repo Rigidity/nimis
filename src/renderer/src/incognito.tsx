@@ -13,9 +13,9 @@ if (location.protocol === "file:") {
   const root = createRoot(document.getElementById("root")!);
   if (!api) {
     root.render(
-      <main className={inset ? "drag space-y-4 p-6 pt-12" : "space-y-4 p-6"}>
+      <main className={inset ? "space-y-4 p-6 pt-12" : "space-y-4 p-6"}>
         <h1 className="text-base font-semibold">Incognito unavailable</h1>
-        <p role="alert">Incognito couldn’t connect to Nimis. No message was sent. Press Command-W to close it.</p>
+        <p role="alert">Incognito couldn’t connect to Nimis. No message was sent. Press {isMac ? "Command-W" : "Ctrl+W"} to close it.</p>
       </main>,
     );
   } else {
