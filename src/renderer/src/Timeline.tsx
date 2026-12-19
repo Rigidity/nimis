@@ -1,7 +1,7 @@
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
-import { createContext, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent } from "@shared/types";
@@ -43,11 +43,13 @@ import {
   compactedLabel,
   currentTurnStart,
   hasQuestion,
-  hiddenReviewerApprovals,
+  lastLine,
+  unmountedApprovals,
   isAgentTool,
   type Item,
   newlyRevealedTools,
   placeApprovals,
+  progressStatus,
   resumedLabel,
   type Subagent,
   type SubagentStatus,
@@ -538,8 +540,9 @@ export const Timeline = memo(function Timeline({
   if (loaded && focus !== shownFocus && (!focus || focusRow >= 0)) {
     setShownFocus(focus);
     if (focus && intermediateText !== "show") {
-      const matches = timeline.items.filter((item) => item.kind === "assistant-text" && Number.parseInt(item.key, 10) === focus.seq);
-      if (matches.length) ctx.reveal(matches.map((item) => `message:${item.key}`), true);
+      const ids = timeline.items.flatMap((item) =>
+        item.kind === "assistant-text" && Number.parseInt(item.key, 10) === focus.seq ? [disclosureId(item)] : []);
+      if (ids.length) ctx.reveal(ids, true);
     }
   }
   const windowFrom = pinnedFrom ?? firstShownRow(timeline.items.length, savedScroll.get(threadId));
@@ -591,17 +594,18 @@ export const Timeline = memo(function Timeline({
         <Conversation className="min-h-0">
           <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
-            <TimelineStream compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId} working={running && approvals.length === 0} compacting={compacting}>
-              <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
-              {hiddenReviewerApprovals(timeline, approvals, from).map(({ request, who }) => (
-                <PendingApproval key={request.id} request={request} who={who && subagentName(who)} />
-              ))}
-              {ctx.orphanApprovals.map((a) => (
-                <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
-                  <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false, at: a.requestedAt }} approval={a} live ctx={ctx} />
-                </div>
-              ))}
-            </TimelineStream>
+            <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
+            {unmountedApprovals(timeline, approvals, from).map(({ request, who }) => (
+              <PendingApproval key={request.id} request={request} who={who && subagentName(who)} />
+            ))}
+            {ctx.orphanApprovals.map((a) => (
+              <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
+                <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false, at: a.requestedAt }} approval={a} live ctx={ctx} />
+              </div>
+            ))}
+            <StreamingReply compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId}
+              status={running && intermediateText === "hide" ? progressStatus(timeline.items, turnStart, revealed) : undefined}
+              working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           <ScrollMemory threadId={threadId} from={from} />
           <ScrollToMessage focus={focus} />
@@ -674,22 +678,11 @@ function ReplyActions({ at, seq, reply, ctx }: { at: number | undefined; seq: nu
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
-const Streaming = createContext(false);
-
-function TimelineStream({ remotePartial, threadId, children, ...props }: {
-  children: ReactNode; remotePartial?: string | null; threadId: string; compact: boolean; working: boolean; compacting: boolean;
+function StreamingReply({ remotePartial, threadId, working, compacting, compact, status }: {
+  remotePartial?: string | null; threadId: string; compact: boolean; working: boolean; compacting: boolean; status?: string;
 }) {
   const local = useThreadPartial(threadId);
   const partial = remotePartial === undefined ? local : remotePartial;
-  return <>
-    <Streaming.Provider value={!!partial}>{children}</Streaming.Provider>
-    <StreamingReply partial={partial} {...props} />
-  </>;
-}
-
-function StreamingReply({ partial, working, compacting, compact }: {
-  partial: string | null; compact: boolean; working: boolean; compacting: boolean;
-}) {
   if (partial && compact && !hasQuestion(partial))
     return <details className="text-sm">
       <summary className="cursor-pointer truncate text-muted-foreground">Show 1 message · {lastLine(partial)}</summary>
@@ -704,6 +697,7 @@ function StreamingReply({ partial, working, compacting, compact }: {
       </Message>
     );
   // Compacting can take a minute; it runs between requests, so it never overlaps streamed text.
+  if (status && !compacting) return <div className="truncate text-sm text-muted-foreground">{status}</div>;
   if (!working && !compacting) return null;
   return (
     <Shimmer className="text-sm" duration={1.6}>
@@ -750,13 +744,8 @@ type Ctx = {
   onOpenThread: (threadId: string) => void;
 };
 
-function lastLine(text: string) {
-  return text.trim().split("\n").at(-1);
-}
-
 function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText: (item: Exclude<Item, { kind: "tools" }>) => ReactNode }) {
-  const { live, entries, status } = row;
-  const streaming = useContext(Streaming);
+  const { live, entries } = row;
   const renderCall = (tool: ToolItem, grouped: boolean) => {
     const agent = isAgentTool(tool.name) ? ctx.timeline.agents.get(tool.id) : undefined;
     if (agent) return <SubagentCard key={tool.key} agent={agent} ctx={ctx} />;
@@ -800,9 +789,7 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
         <Timestamp at={entries[0].at} />
       </button>
     );
-    if (!open) return status && !streaming && entries.includes(status)
-      ? [toggle, <div key={status.key} className="truncate px-3 pb-1 text-xs text-muted-foreground">{lastLine(status.text)}</div>]
-      : [toggle];
+    if (!open) return [toggle];
     return [toggle, ...entries.map((entry) => "id" in entry ? renderCall(entry, true)
       : <div key={entry.key} className="border-t p-3">{renderText(entry)}</div>)];
   });
@@ -1120,6 +1107,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
 function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const status = ctx.statusOf(agent);
   const running = status === "running";
+  const progress = running && ctx.intermediateText === "hide" ? progressStatus(agent.items, agent.liveAfter ?? -1, ctx.revealed) : undefined;
   const said = agent.items.some((i) => i.kind === "assistant-text");
   return (
     <Conversation className="min-h-0">
@@ -1146,9 +1134,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
         )}
         {agent.error && !running && <ErrorRow text={agent.error} />}
         {running ? (
-          <Shimmer className="text-sm" duration={1.6}>
-            Working…
-          </Shimmer>
+          progress ? <div className="truncate text-sm text-muted-foreground">{progress}</div> : <Shimmer className="text-sm" duration={1.6}>Working…</Shimmer>
         ) : (
           <div className={cn("flex items-center gap-2.5 text-xs text-muted-foreground/70", status === "failed" && "text-destructive")}>
             <Separator className="flex-1" />

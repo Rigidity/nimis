@@ -358,6 +358,20 @@ it("keeps an interrupted paired call visible on its own", () => {
   expect(html).not.toContain("1 tool call");
 });
 
+it.each(["show", "after", "hide"] as const)("distinguishes Codex partial and final replies with %s", (intermediateText) => {
+  const events: ThreadEvent[] = [
+    { kind: "reply", phase: "partial_answer", blocks: [{ type: "text", text: "Checking example.com?q=test" }] },
+    { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "نكمل؟" }] },
+    { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text: "Final answer" }] },
+  ];
+  for (const running of [true, false]) {
+    const html = renderPairedTimeline(events, "all", { intermediateText, running });
+    expect(html.includes("Checking example")).toBe(intermediateText === "show" || (running && intermediateText === "after"));
+    expect(html).toContain("نكمل؟");
+    expect(html).toContain("Final answer");
+  }
+});
+
 it("shows only the newest status while streaming, and reveals folded search matches", () => {
   const event: ThreadEvent = { kind: "reply", blocks: [
     { type: "text", text: "Previous progress" },

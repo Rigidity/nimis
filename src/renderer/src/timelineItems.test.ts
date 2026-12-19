@@ -2,7 +2,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, type ToolItem, turnSpend } from "./timelineItems";
+import { unmountedApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, progressStatus, type ToolItem, turnSpend } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -80,7 +80,7 @@ describe("toolRuns", () => {
     if (first.kind !== "activity") throw new Error("Expected activity");
     expect(toolRuns(first.entries, new Map(), false, "all")[0].entries.map(entry => "id" in entry ? entry.id : entry.text))
       .toEqual(["a", "Progress", "b"]);
-    expect(rows.at(-1)).toMatchObject({ status: { text: "Working" } });
+    expect(progressStatus(items, currentTurnStart(items), new Set())).toBe("Working");
   });
 
   it("groups Claude blocks and sequential Codex calls across results, stopping at messages and turn ends", () => {
@@ -581,6 +581,15 @@ it("keeps the provider error alongside an unverified command warning", () => {
   });
 });
 
+it("keeps older pending calls and nested questions visible without duplicating orphans", () => {
+  const updates = Array.from({ length: 50 }, (): ThreadEvent => ({ kind: "reply", blocks: [{ type: "reasoning", text: "Update" }] }));
+  const timeline = buildTimeline(stored(toolUse("root"), toolUse("agent", "Agent"), toolUse("child", "AskUserQuestion", "agent"), ...updates));
+  const approvals = ["root", "child", "orphan"].map(id => ({ id, threadId: "t", toolUseId: id, toolName: "AskUserQuestion", input: {} }));
+  expect(unmountedApprovals(timeline, approvals, 10).map(({ request }) => request.id)).toEqual(["root", "child"]);
+  expect(placeApprovals(timeline, approvals).orphans).toEqual([approvals[2]]);
+  expect(unmountedApprovals(timeline, approvals, 0)).toEqual([]);
+});
+
 it("keeps simultaneous Codex questions with their reviewers when the original cards are outside the chat window", () => {
   const events = ["a", "b"].flatMap((id): ThreadEvent[] => [
     toolUse(id, "Agent"),
@@ -589,9 +598,9 @@ it("keeps simultaneous Codex questions with their reviewers when the original ca
   ]);
   const timeline = buildTimeline(stored(...events, ...Array.from({ length: 50 }, () => result({}))));
   const approvals = ["a", "b"].map(id => ({ id, threadId: "t", agentId: "external", toolUseId: "q" + id, toolName: "AskUserQuestion", input: {} }));
-  expect(hiddenReviewerApprovals(timeline, approvals, 10).map(({ request, who }) => [request.id, who?.toolUseId])).toEqual([["a", "a"], ["b", "b"]]);
-  expect(hiddenReviewerApprovals(timeline, approvals, 0)).toEqual([]);
-  expect(hiddenReviewerApprovals(timeline, [{ ...approvals[0], toolUseId: "pending", agentId: "a" }], 10)[0].who?.toolUseId).toBe("a");
+  expect(unmountedApprovals(timeline, approvals, 10).map(({ request, who }) => [request.id, who?.toolUseId])).toEqual([["a", "a"], ["b", "b"]]);
+  expect(unmountedApprovals(timeline, approvals, 0)).toEqual([]);
+  expect(unmountedApprovals(timeline, [{ ...approvals[0], toolUseId: "pending", agentId: "a" }], 10)[0].who?.toolUseId).toBe("a");
 });
 
 describe("turns that begin with no message of their own", () => {

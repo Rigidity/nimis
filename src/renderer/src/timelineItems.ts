@@ -623,14 +623,15 @@ function approvalChain(timeline: Timeline, request: ApprovalRequest): Subagent[]
   return !chain.length && asker ? [...agentChain(timeline, asker.toolUseId), asker] : chain;
 }
 
-/** A reused Codex reviewer's launch can be outside the mounted chat history. */
-export function hiddenReviewerApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number): AgentApproval[] {
+/** Keep decisions reachable when their own call or enclosing agent is outside the mounted history. */
+export function unmountedApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number): AgentApproval[] {
   if (!from || !approvals.length) return [];
   return approvals.flatMap(request => {
     const chain = approvalChain(timeline, request);
-    const root = chain[0];
-    if (!root?.codex) return [];
-    const mounted = timeline.items.some((item, i) => i >= from && item.kind === "tools" && item.tools.some(t => t.id === root.toolUseId));
+    // Requests with no known card already appear as orphans.
+    if (!chain.length && !timeline.agents.has(request.toolUseId) && timeline.toolOwner.get(request.toolUseId) !== null) return [];
+    const id = chain[0]?.toolUseId ?? request.toolUseId;
+    const mounted = timeline.items.some((item, i) => i >= from && item.kind === "tools" && item.tools.some(t => t.id === id));
     return mounted ? [] : [{ request, who: chain.at(-1) }];
   });
 }
@@ -675,18 +676,38 @@ export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: b
 }
 
 export function hasQuestion(text: string): boolean {
-  return /[?？؟]/.test(text);
+  // A question may be followed by instructions. Ignore URL parameters and spaced ternaries.
+  return /[？؟]|(?:^|\S)\?(?=\s|$|[”’"')*])/.test(text);
+}
+
+export function lastLine(text: string) {
+  return text.trim().split("\n").at(-1);
 }
 
 type Progress = Extract<Item, { kind: "assistant-text" | "reasoning" }>;
 type Entry = ToolItem | Progress;
-export type Activity = { kind: "activity"; key: string; at?: number; entries: Entry[]; live: boolean; status?: Progress };
+export type Activity = { kind: "activity"; key: string; at?: number; entries: Entry[]; live: boolean };
 type Row = Exclude<Item, { kind: "tools" }> | Activity;
+
+function isProgress(item: Progress, live: boolean, beforeCall: boolean): boolean {
+  return item.kind === "reasoning" || (!item.optionalQuestions?.length && !hasQuestion(item.text) &&
+    item.phase !== "final_answer" && (live || beforeCall || item.phase === "commentary" || item.phase === "partial_answer"));
+}
+
+/** While waiting for the next stream, use the last line of the most recent folded update. */
+export function progressStatus(items: Item[], liveAfter: number, revealed: ReadonlySet<string>): string | undefined {
+  for (let i = items.length - 1; i > liveAfter; i--) {
+    const item = items[i];
+    if (item.kind === "user") break;
+    if (item.kind !== "assistant-text" && item.kind !== "reasoning") continue;
+    if (!isProgress(item, true, false) || revealed.has(disclosureId(item))) break;
+    return lastLine(item.text);
+  }
+}
 
 /** Combine only adjacent calls and hidden messages. Keep original indices for history and live turn boundaries. */
 export function timelineRows(items: Item[], from: number, liveAfter: number | null, mode: Settings["intermediateText"], days: ReadonlySet<string>): Row[] {
   const rows: Row[] = [];
-  let latest: Activity | undefined;
   // A completed reply can span several text blocks. A later call marks the preceding prose as progress.
   const intermediate = new Set<string>();
   let beforeCall = false;
@@ -696,8 +717,7 @@ export function timelineRows(items: Item[], from: number, liveAfter: number | nu
     if (item.kind === "tools") beforeCall = true;
     if (item.kind === "result" || item.kind === "resumed" || item.kind === "user" || item.kind === "error" || i === liveAfter) beforeCall = false;
     if (live && mode === "after") continue;
-    if (item.kind === "reasoning" || (item.kind === "assistant-text" && !item.optionalQuestions?.length &&
-      !hasQuestion(item.text) && item.phase !== "final_answer" && (live || beforeCall || item.phase === "commentary"))) {
+    if ((item.kind === "reasoning" || item.kind === "assistant-text") && isProgress(item, live, beforeCall)) {
       intermediate.add(item.key);
     }
   }
@@ -706,7 +726,6 @@ export function timelineRows(items: Item[], from: number, liveAfter: number | nu
     const live = liveAfter !== null && i > liveAfter;
     if (item.kind !== "tools" && !((item.kind === "assistant-text" || item.kind === "reasoning") && intermediate.has(item.key))) {
       rows.push(item);
-      if (latest && (item.kind === "assistant-text" || item.kind === "user")) latest.status = undefined;
       continue;
     }
     const previous = rows.at(-1);
@@ -717,14 +736,7 @@ export function timelineRows(items: Item[], from: number, liveAfter: number | nu
       rows.push(row);
     }
     if (item.kind === "tools") row.entries.push(...item.tools);
-    else {
-      row.entries.push(item);
-      if (live) {
-        if (latest) latest.status = undefined;
-        latest = row;
-        row.status = item;
-      }
-    }
+    else row.entries.push(item);
   }
   return rows;
 }
