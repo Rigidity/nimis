@@ -411,7 +411,8 @@ describe("RemoteAccess", () => {
     const localOnly = [
       "inspectReplyMemory", "placeBrowser",
     ];
-    for (const name of [...localOnly, "privateThreads", "setAssistantIntegrationGrants", "constructor", "__proto__", "nothing"]) {
+    // Desktop-only window functions and the event subscription aren't calls either.
+    for (const name of [...localOnly, "privateThreads", "setAssistantIntegrationGrants", "onEvent", "answerServerForm", "viewLocalLink", "testWakeAlarm", "setReadingMusic", "openIncognito", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
