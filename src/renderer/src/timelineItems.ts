@@ -7,6 +7,7 @@ import {
   type LostTask,
   type MessageAttachment,
   type ReplyBlock,
+  type Settings,
   type StoredEvent,
   type TaskEvent,
   type ThreadLink,
@@ -42,7 +43,8 @@ export type ToolItem = {
 export type Item = { at?: number } & (
   /** `attachments` are what the user attached to it. `sentAt`: when it was first sent, for one delivered later from the queue. */
   | ({ kind: "user"; key: string; text: string; sentAt?: number; restored?: true; watchUpdates?: import("@shared/watchUpdate").WatchDisplay[]; attachments?: MessageAttachment[] } & Omit<InputOrigin, "text">)
-  | { kind: "assistant-text"; key: string; text: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
+  | { kind: "reasoning"; key: string; text: string }
+  | { kind: "assistant-text"; key: string; text: string; phase?: string; optionalQuestions?: Extract<ReplyBlock, { type: "text" }>["optionalQuestions"] }
   | { kind: "tools"; key: string; tools: ToolItem[] }
   | { kind: "setup"; key: string; lines: { stream: string; text: string }[]; failed: boolean }
   /** An issue, PR or ticket was linked to the thread here; `link` is how it was then. */
@@ -326,9 +328,11 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         if (agent && !agent.ended) agent.lastAt = at;
         const scope = agent ? agent.items : items;
         event.blocks.forEach((block, i) => {
-          if (block.type === "text" && (block.text.trim() || block.optionalQuestions?.length)) {
+          if (block.type === "reasoning" && block.text.trim()) {
+            scope.push({ kind: "reasoning", key: `${key}.${i}`, text: block.text });
+          } else if (block.type === "text" && (block.text.trim() || block.optionalQuestions?.length)) {
             if (agent?.codex && !event.phase) agent.report = block.text;
-            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: block.text, ...(block.optionalQuestions && { optionalQuestions: block.optionalQuestions }) });
+            scope.push({ kind: "assistant-text", key: `${key}.${i}`, text: block.text, ...(event.phase && { phase: event.phase }), ...(block.optionalQuestions && { optionalQuestions: block.optionalQuestions }) });
           } else if (block.type === "tool") {
             const id = block.id;
             const tool: ToolItem = { key: `${key}.${i}`, id, name: block.name, input: block.input, denied: denied.has(id) };
@@ -582,14 +586,15 @@ function approvalChain(timeline: Timeline, request: ApprovalRequest): Subagent[]
   return !chain.length && asker ? [...agentChain(timeline, asker.toolUseId), asker] : chain;
 }
 
-/** A reused Codex reviewer's launch can be outside the mounted chat history. */
-export function hiddenReviewerApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number): AgentApproval[] {
+/** Keep decisions reachable when their own call or enclosing agent is outside the mounted history. */
+export function unmountedApprovals(timeline: Timeline, approvals: ApprovalRequest[], from: number): AgentApproval[] {
   if (!from || !approvals.length) return [];
   return approvals.flatMap(request => {
     const chain = approvalChain(timeline, request);
-    const root = chain[0];
-    if (!root?.codex) return [];
-    const mounted = timeline.items.some((item, i) => i >= from && item.kind === "tools" && item.tools.some(t => t.id === root.toolUseId));
+    // Requests with no known card already appear as orphans.
+    if (!chain.length && !timeline.agents.has(request.toolUseId) && timeline.toolOwner.get(request.toolUseId) !== null) return [];
+    const id = chain[0]?.toolUseId ?? request.toolUseId;
+    const mounted = timeline.items.some((item, i) => i >= from && item.kind === "tools" && item.tools.some(t => t.id === id));
     return mounted ? [] : [{ request, who: chain.at(-1) }];
   });
 }
@@ -633,41 +638,121 @@ export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: b
   return tool.result.isError ? "output-error" : "output-available";
 }
 
-/** Split one timeline row into consecutive runs without reordering calls. Keep decisions, failures and agent cards directly accessible. */
-export function toolRuns(tools: ToolItem[], approvals: ReadonlyMap<string, ApprovalRequest>, live: boolean): ToolItem[][] {
-  const runs: ToolItem[][] = [];
-  let run: ToolItem[] | undefined;
-  for (const tool of tools) {
-    const state = toolCallState(tool, approvals.has(tool.id), live);
-    if (isAgentTool(tool.name) || tool.auto || tool.answeredBy || (state !== "output-available" && state !== "input-available")) {
-      runs.push([tool]);
-      run = undefined;
-    } else {
-      if (!run) {
-        run = [];
-        runs.push(run);
-      }
-      run.push(tool);
+export function hasQuestion(text: string): boolean {
+  // Prefer showing ambiguous prose. A spaced colon can introduce instructions after a question.
+  // Exclude simple identifier ternaries and URL query parameters.
+  const prose = text.replace(/\b[a-z]\w* \? [a-z]\w* : [a-z]\w*(?=$|[;,)])/gm, " ");
+  return /[？؟]|\?(?=$|[\s\p{P}])/u.test(prose);
+}
+
+export function lastLine(text: string) {
+  return text.trim().split("\n").at(-1);
+}
+
+type Progress = Extract<Item, { kind: "assistant-text" | "reasoning" }>;
+type Entry = ToolItem | Progress;
+export type Activity = { kind: "activity"; key: string; at?: number; entries: Entry[]; live: boolean };
+type Row = Exclude<Item, { kind: "tools" }> | Activity;
+
+function isProgress(item: Progress, live: boolean, beforeCall: boolean): boolean {
+  return item.kind === "reasoning" || (!item.optionalQuestions?.length && !hasQuestion(item.text) &&
+    item.phase !== "final_answer" && (live || beforeCall || item.phase === "commentary" || item.phase === "partial_answer"));
+}
+
+/** While waiting for the next stream, use the last line of the most recent folded update. */
+export function progressStatus(items: Item[], liveAfter: number, revealed: ReadonlySet<string>): string | undefined {
+  for (let i = items.length - 1; i > liveAfter; i--) {
+    const item = items[i];
+    if (item.kind === "user") break;
+    if (item.kind !== "assistant-text" && item.kind !== "reasoning") continue;
+    if (!isProgress(item, true, false) || revealed.has(disclosureId(item))) break;
+    return lastLine(item.text);
+  }
+}
+
+/** Combine only adjacent calls and hidden messages. Keep original indices for history and live turn boundaries. */
+export function timelineRows(items: Item[], from: number, liveAfter: number | null, mode: Settings["intermediateText"], days: ReadonlySet<string>): Row[] {
+  const rows: Row[] = [];
+  // A completed reply can span several text blocks. A later call marks the preceding prose as progress.
+  const intermediate = new Set<string>();
+  let beforeCall = false;
+  for (let i = items.length - 1; mode !== "show" && i >= from; i--) {
+    const item = items[i];
+    const live = liveAfter !== null && i > liveAfter;
+    if (item.kind === "tools") beforeCall = true;
+    if (item.kind === "result" || item.kind === "resumed" || item.kind === "user" || item.kind === "error" || i === liveAfter) beforeCall = false;
+    if (live && mode === "after") continue;
+    if ((item.kind === "reasoning" || item.kind === "assistant-text") && isProgress(item, live, beforeCall)) {
+      intermediate.add(item.key);
     }
+  }
+  for (let i = from; i < items.length; i++) {
+    const item = items[i];
+    const live = liveAfter !== null && i > liveAfter;
+    if (item.kind !== "tools" && !((item.kind === "assistant-text" || item.kind === "reasoning") && intermediate.has(item.key))) {
+      rows.push(item);
+      continue;
+    }
+    const previous = rows.at(-1);
+    let row: Activity;
+    if (previous?.kind === "activity" && previous.live === live && !days.has(item.key)) row = previous;
+    else {
+      row = { kind: "activity", key: item.key, at: item.at, live, entries: [] };
+      rows.push(row);
+    }
+    if (item.kind === "tools") row.entries.push(...item.tools);
+    else row.entries.push(item);
+  }
+  return rows;
+}
+
+type ToolRun = { entries: Entry[]; tools: ToolItem[]; collapsible: boolean };
+
+/** Pending decisions also keep every enclosing subagent card accessible. */
+export function toolRuns(entries: Entry[], approvals: ReadonlyMap<string, ApprovalRequest>, live: boolean,
+  mode: Settings["collapseToolCalls"] = "routine", byAgent?: ReadonlyMap<string, AgentApproval[]>): ToolRun[] {
+  const runs: ToolRun[] = [];
+  let run: ToolRun | undefined;
+  for (const entry of entries) {
+    if ("id" in entry) {
+      const state = toolCallState(entry, approvals.has(entry.id), live);
+      const routine = !isAgentTool(entry.name) && !entry.auto && !entry.answeredBy && (state === "output-available" || state === "input-available");
+      if (mode === "none" || state === "approval-requested" || byAgent?.has(entry.id) || (mode === "routine" && !routine)) {
+        runs.push({ entries: [entry], tools: [entry], collapsible: false });
+        run = undefined;
+        continue;
+      }
+    }
+    if (!run) {
+      run = { entries: [], tools: [], collapsible: true };
+      runs.push(run);
+    }
+    run.entries.push(entry);
+    if ("id" in entry) run.tools.push(entry);
   }
   return runs;
 }
 
+export function disclosureId(entry: Entry): string {
+  return "id" in entry ? entry.id : `message:${entry.key}`;
+}
+
 /** Remember new members of an expanded run before a late approval or error can split it. */
-export function newlyRevealedTools(runs: ToolItem[][], revealed: ReadonlySet<string>): string[] {
+export function newlyRevealedTools(runs: ToolRun[], revealed: ReadonlySet<string>): string[] {
   const added: string[] = [];
-  for (const run of runs) {
-    if (run.length < 2 || !run.some((tool) => revealed.has(tool.id))) continue;
-    for (const tool of run) {
-      if (!revealed.has(tool.id)) added.push(tool.id);
+  for (const { entries } of runs) {
+    if (entries.length < 2 || !entries.some((entry) => revealed.has(disclosureId(entry)))) continue;
+    for (const entry of entries) {
+      const id = disclosureId(entry);
+      if (!revealed.has(id)) added.push(id);
     }
   }
   return added;
 }
 
 /** A pending decision shows its input unless the user has already toggled this call. */
-export function toolCallOpen(id: string, view: { toolOverrides: ReadonlyMap<string, boolean>; collapseToolCalls: boolean }, needsInput: boolean): boolean {
-  return view.toolOverrides.get(id) ?? (!view.collapseToolCalls || needsInput);
+export function toolCallOpen(id: string, view: { toolOverrides: ReadonlyMap<string, boolean>; collapseToolCalls: Settings["collapseToolCalls"] }, needsInput: boolean): boolean {
+  return view.toolOverrides.get(id) ?? (view.collapseToolCalls === "none" || needsInput);
 }
 
 /** What a resumed row says about why nimis picked the thread up again. */

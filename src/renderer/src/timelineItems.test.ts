@@ -2,7 +2,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns } from "./timelineItems";
+import { hasQuestion, unmountedApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, progressStatus, type ToolItem } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -44,13 +44,54 @@ it("keeps optional replies actionable after reload without turning prose into qu
   ]);
 });
 
+it("keeps questions visible with nonbreaking spacing, emphasis or follow-up instructions", () => {
+  for (const text of [
+    "On continue ? Répondez : oui ou non.", "On continue ? Options : oui ou non.", "_Continue?_",
+    "On continue ? Répondez oui.", "On continue ?\nJe peux attendre.", "**On continue ?**", "On continue ?", "On continue ? Répondez oui.", "Continue?!",
+  ]) {
+    expect(hasQuestion(text)).toBe(true);
+  }
+  expect(hasQuestion("Checking example.com?q=test and a ? b : c")).toBe(false);
+});
+
 describe("toolRuns", () => {
   function groups(events: ThreadEvent[], live = true, pending = "") {
     const approvals = new Map([[pending, { id: "approval", threadId: "t", toolUseId: pending, toolName: "Bash", input: {} }]]);
     return buildItems(stored(...events)).flatMap((row) =>
-      row.kind === "tools" ? toolRuns(row.tools, approvals, live).map((run) => run.map((tool) => tool.id)) : [],
+      row.kind === "tools" ? toolRuns(row.tools, approvals, live).map((run) => run.tools.map((tool) => tool.id)) : [],
     );
   }
+
+  it("groups exceptions only in all mode and keeps nested decisions accessible", () => {
+    const base = { name: "Bash", input: {}, denied: false };
+    const tools: ToolItem[] = [
+      { ...base, key: "1", id: "agent", name: "Agent" },
+      { ...base, key: "2", id: "denied", denied: true },
+      { ...base, key: "3", id: "stopped", commandState: "stopped" },
+      { ...base, key: "4", id: "auto", auto: "approved" },
+      { ...base, key: "5", id: "answered", answeredBy: "thread" },
+      { ...base, key: "6", id: "interrupted" },
+    ];
+    expect(toolRuns(tools, new Map(), true, "routine").slice(0, 5).every(run => !run.collapsible)).toBe(true);
+    expect(toolRuns(tools, new Map(), false, "all")).toMatchObject([{ collapsible: true, tools }]);
+    const timeline = buildTimeline(stored(toolUse("agent", "Agent"), toolUse("child", "AskUserQuestion", "agent")));
+    const pending = { id: "a", threadId: "t", toolUseId: "child", toolName: "AskUserQuestion", input: {} };
+    const { byAgent } = placeApprovals(timeline, [pending]);
+    expect(toolRuns(tools, new Map(), true, "all", byAgent).map(run => run.collapsible)).toEqual([false, true]);
+  });
+
+  it("preserves mixed order, questions, final replies and the boundary between turns", () => {
+    const say = (text: string): ThreadEvent => ({ kind: "reply", blocks: [{ type: "text", text }] });
+    const items = buildItems(stored(toolUse("a"), say("Progress"), toolUse("b"), say("Final"), result({ subtype: "success" }),
+      say("Continue?"), toolUse("c"), say("Working")));
+    const rows = timelineRows(items, 0, currentTurnStart(items), "hide", new Set());
+    expect(rows.map(row => row.kind)).toEqual(["activity", "assistant-text", "result", "event", "assistant-text", "activity"]);
+    const first = rows[0];
+    if (first.kind !== "activity") throw new Error("Expected activity");
+    expect(toolRuns(first.entries, new Map(), false, "all")[0].entries.map(entry => "id" in entry ? entry.id : entry.text))
+      .toEqual(["a", "Progress", "b"]);
+    expect(progressStatus(items, currentTurnStart(items), new Set())).toBe("Working");
+  });
 
   it("groups Claude blocks and sequential Codex calls across results, stopping at messages and turn ends", () => {
     const claude = sdk({ type: "assistant", message: { content: ["a", "b"].map((id) => ({ type: "tool_use", id, name: "Bash", input: {} })) } });
@@ -60,6 +101,13 @@ describe("toolRuns", () => {
       codex("c"), toolResult("c", "ok"), codex("d"), { kind: "user", text: "Continue" },
       toolUse("e"), result({ subtype: "success" }), toolUse("f"),
     ])).toEqual([["a", "b"], ["c", "d"], ["e"], ["f"]]);
+  });
+
+  it("collapses single calls on either side of a standalone failure", () => {
+    const rows = buildItems(stored(toolUse("a"), toolResult("a", "ok"), toolUse("b"), toolResult("b", "failed", true), toolUse("c")));
+    const runs = rows.flatMap((row) => row.kind === "tools" ? toolRuns(row.tools, new Map(), true) : []);
+    expect(runs.map((run) => run.collapsible)).toEqual([true, false, true]);
+    expect(newlyRevealedTools(runs, new Set(["a"]))).toEqual([]);
   });
 
   it("keeps both halves of an expanded run visible when a late failure splits off newly streamed calls", () => {
@@ -73,7 +121,7 @@ describe("toolRuns", () => {
     const split = runs(toolResult("c", "failed", true));
     expect(newlyRevealedTools(split, expanded)).toEqual([]);
     const visible = new Set([...expanded, ...added]);
-    expect(split.map((run) => run.some((tool) => visible.has(tool.id)))).toEqual([true, true, true]);
+    expect(split.map((run) => run.tools.some((tool) => visible.has(tool.id)))).toEqual([true, true, true]);
     expect(newlyRevealedTools(split, visible)).toEqual([]);
     expect(newlyRevealedTools(runs(), new Set())).toEqual([]);
   });
@@ -93,7 +141,7 @@ describe("toolRuns", () => {
 
 describe("toolCallOpen", () => {
   it.each([true, false])("keeps overrides independent as results arrive (collapse %s)", (collapseToolCalls) => {
-    const view = { collapseToolCalls, toolOverrides: new Map<string, boolean>() };
+    const view = { collapseToolCalls: collapseToolCalls ? "routine" as const : "none" as const, toolOverrides: new Map<string, boolean>() };
     const states = (...events: ThreadEvent[]) => buildItems(stored(toolUse("a"), toolUse("b"), ...events))
       .flatMap((row) => row.kind === "tools" ? row.tools.map((tool) => toolCallOpen(tool.id, view, false)) : []);
     expect(states()).toEqual([!collapseToolCalls, !collapseToolCalls]);
@@ -103,7 +151,7 @@ describe("toolCallOpen", () => {
   });
 
   it("opens pending approvals temporarily and respects manual collapse", () => {
-    const view = { collapseToolCalls: true, toolOverrides: new Map<string, boolean>() };
+    const view = { collapseToolCalls: "routine" as const, toolOverrides: new Map<string, boolean>() };
     expect(toolCallOpen("a", view, true)).toBe(true);
     expect(toolCallOpen("a", view, false)).toBe(false);
     view.toolOverrides.set("a", false);
@@ -512,6 +560,15 @@ it("keeps the provider error alongside an unverified command warning", () => {
   });
 });
 
+it("keeps older pending calls and nested questions visible without duplicating orphans", () => {
+  const updates = Array.from({ length: 50 }, (): ThreadEvent => ({ kind: "reply", blocks: [{ type: "reasoning", text: "Update" }] }));
+  const timeline = buildTimeline(stored(toolUse("root"), toolUse("agent", "Agent"), toolUse("child", "AskUserQuestion", "agent"), ...updates));
+  const approvals = ["root", "child", "orphan"].map(id => ({ id, threadId: "t", toolUseId: id, toolName: "AskUserQuestion", input: {} }));
+  expect(unmountedApprovals(timeline, approvals, 10).map(({ request }) => request.id)).toEqual(["root", "child"]);
+  expect(placeApprovals(timeline, approvals).orphans).toEqual([approvals[2]]);
+  expect(unmountedApprovals(timeline, approvals, 0)).toEqual([]);
+});
+
 it("keeps simultaneous Codex questions with their reviewers when the original cards are outside the chat window", () => {
   const events = ["a", "b"].flatMap((id): ThreadEvent[] => [
     toolUse(id, "Agent"),
@@ -520,9 +577,9 @@ it("keeps simultaneous Codex questions with their reviewers when the original ca
   ]);
   const timeline = buildTimeline(stored(...events, ...Array.from({ length: 50 }, () => result({}))));
   const approvals = ["a", "b"].map(id => ({ id, threadId: "t", agentId: "external", toolUseId: "q" + id, toolName: "AskUserQuestion", input: {} }));
-  expect(hiddenReviewerApprovals(timeline, approvals, 10).map(({ request, who }) => [request.id, who?.toolUseId])).toEqual([["a", "a"], ["b", "b"]]);
-  expect(hiddenReviewerApprovals(timeline, approvals, 0)).toEqual([]);
-  expect(hiddenReviewerApprovals(timeline, [{ ...approvals[0], toolUseId: "pending", agentId: "a" }], 10)[0].who?.toolUseId).toBe("a");
+  expect(unmountedApprovals(timeline, approvals, 10).map(({ request, who }) => [request.id, who?.toolUseId])).toEqual([["a", "a"], ["b", "b"]]);
+  expect(unmountedApprovals(timeline, approvals, 0)).toEqual([]);
+  expect(unmountedApprovals(timeline, [{ ...approvals[0], toolUseId: "pending", agentId: "a" }], 10)[0].who?.toolUseId).toBe("a");
 });
 
 describe("turns that begin with no message of their own", () => {

@@ -1641,6 +1641,7 @@ export function App() {
           <QuestionDrafts.Provider value={pairedQuestions}>
             <PairedConversation key={[route.peer.trustId, route.directory.grant, view.create, view.id].join("/")}
               collapseToolCalls={settings?.collapseToolCalls}
+              intermediateText={settings?.intermediateText}
               view={view} state={route.peer} drafts={pairedDrafts} directory={route.directory} open={showPeer} error={pair.error} onStatus={setLivePeer} />
           </QuestionDrafts.Provider>
         </> : route?.kind === "limited" ? (
@@ -2343,6 +2344,7 @@ const ThreadView = memo(function ThreadView({
             agentPanel={panel === "agent" ? agentTargets : null}
             title={thread.title}
             collapseToolCalls={settings?.collapseToolCalls}
+            intermediateText={settings?.intermediateText}
             readAloud={!!settings?.readAloud}
           />
           </Profiler>
@@ -3198,6 +3200,44 @@ function Heading({ children, id }: { children: string; id?: string }) {
   return <h3 id={id} className="mt-2 scroll-mt-14 text-sm font-semibold">{children}</h3>;
 }
 
+type TimelinePreferences = Pick<Settings, "collapseToolCalls" | "intermediateText">;
+
+export function TimelineSettings({ draft, set }: {
+  draft: TimelinePreferences;
+  set: <K extends keyof TimelinePreferences>(key: K, value: Settings[K]) => void;
+}) {
+  return (
+    <Card className="gap-0 py-0">
+      <SettingRow title="Tool calls" id="collapse-tool-calls">
+        <OptionSelect label="Tool calls" id="collapse-tool-calls" value={draft.collapseToolCalls}
+          onChange={(value) => set("collapseToolCalls", value)} options={[
+            { value: "none", label: "Don’t collapse" },
+            { value: "routine", label: "Collapse routine calls" },
+            { value: "all", label: "Collapse everything" },
+          ]} />
+        <p className="mt-1 text-xs text-muted-foreground">
+          {draft.collapseToolCalls === "none" ? "Show each call with its input and output."
+            : draft.collapseToolCalls === "all" ? "Show failure counts. Keep pending decisions visible."
+            : "Keep failures, decisions and subagents visible."}
+        </p>
+      </SettingRow>
+      <SettingRow title="Intermediate text" id="intermediate-text">
+        <OptionSelect label="Intermediate text" id="intermediate-text" value={draft.intermediateText}
+          onChange={(value) => set("intermediateText", value)} options={[
+            { value: "show", label: "Always show" },
+            { value: "after", label: "Hide after the turn" },
+            { value: "hide", label: "Always hide" },
+          ]} />
+        <p className="mt-1 text-xs text-muted-foreground">
+          {draft.intermediateText === "show" ? "Show reasoning and progress messages."
+            : draft.intermediateText === "after" ? "Fold updates when the turn ends."
+            : "Keep one live status line. Expand to read more."}
+        </p>
+      </SettingRow>
+    </Card>
+  );
+}
+
 function ReReviewSettings({ threads }: { threads: Thread[] }) {
   const rules = reReviewRules(threads);
   if (!rules.length) return null;
@@ -3426,14 +3466,6 @@ function SettingsView({
                 <Checkbox id="load-remote-images" checked={draft.loadRemoteImages} onCheckedChange={(v) => set("loadRemoteImages", v === true)} />
               </SettingRow>
               <SettingRow
-                id="collapse-tool-calls"
-                title="Collapse tool calls by default"
-                description="Expand consecutive calls as a group, then select a call to see its input and output. Calls that need approval open automatically."
-                compact
-              >
-                <Checkbox id="collapse-tool-calls" checked={draft.collapseToolCalls} onCheckedChange={(v) => set("collapseToolCalls", v === true)} />
-              </SettingRow>
-              <SettingRow
                 id="resize-images"
                 title="Resize large attached images"
                 description={`Shrink images over ${fileSize(MAX_IMAGE_BYTES)} to send them inline. When off, the agent reads the original file from disk.`}
@@ -3442,6 +3474,8 @@ function SettingsView({
                 <Checkbox id="resize-images" checked={draft.resizeImages} onCheckedChange={(v) => set("resizeImages", v === true)} />
               </SettingRow>
             </Card>
+            <Heading>Timeline</Heading>
+            <TimelineSettings draft={draft} set={set} />
             <Heading>Thread names</Heading>
             <Card className="gap-0 py-0">
               <SettingRow

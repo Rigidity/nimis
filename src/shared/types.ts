@@ -977,8 +977,9 @@ export interface Settings {
   defaultEffort: EffortLevel;
   /** Name threads from what they're about, and rename them as the work moves on. */
   autoTitle: boolean;
-  /** Start tool calls with their input and output hidden. */
-  collapseToolCalls: boolean;
+  /** Which calls start grouped in the timeline. Pending decisions always stay visible. */
+  collapseToolCalls: "none" | "routine" | "all";
+  intermediateText: "show" | "after" | "hide";
   /** Fetch HTTPS images in chat without waiting for a click. */
   loadRemoteImages: boolean;
   /**

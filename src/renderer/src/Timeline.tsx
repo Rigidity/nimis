@@ -4,7 +4,7 @@ import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVert
 import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
-import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type StoredEvent } from "@shared/types";
+import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent } from "@shared/types";
 import { AssistantSettingsReview } from "./AssistantSettingsReview";
 import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
@@ -33,17 +33,23 @@ import { useLiveTasks, useThreadPartial } from "./state";
 import { EARLIER_ROWS, firstShownRow, rowOfMessage } from "./timelineWindow";
 import { SubagentControls, SubagentList, SubagentPanelHead, type SubagentPanelTargets, SubagentStats, SubagentStatusBadge, subagentKind, subagentName } from "./Subagents";
 import {
+  type Activity,
+  disclosureId,
+  timelineRows,
   type AgentApproval,
   agentChain,
   buildTimeline,
   dayStarts,
   compactedLabel,
   currentTurnStart,
-  hiddenReviewerApprovals,
+  hasQuestion,
+  lastLine,
+  unmountedApprovals,
   isAgentTool,
   type Item,
   newlyRevealedTools,
   placeApprovals,
+  progressStatus,
   resumedLabel,
   type Subagent,
   type SubagentStatus,
@@ -158,7 +164,7 @@ export function PendingApproval({ request, who }: { request: ApprovalRequest; wh
 
 const OUTPUT_LIMIT = 20_000;
 
-function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; ctx: Ctx }) {
+function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: boolean; item: ToolItem; approval?: ApprovalRequest; live: boolean; ctx: Ctx }) {
   const { threadId, setToolOpen } = ctx;
   const reviewer = approval && agentChain(ctx.timeline, item.id).at(-1);
   const who = reviewer?.codex ? subagentName(reviewer) : ctx.agent;
@@ -178,7 +184,11 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
   const open = toolCallOpen(item.id, ctx, !!approval && !questions);
   const withheld = item.input === null && item.name.startsWith("mcp__");
   return (
-    <Tool open={open} onOpenChange={(value) => setToolOpen(item.id, value)} className="rounded-none border-0 not-first:border-t">
+    <Tool open={open} onOpenChange={(value) => {
+      setToolOpen(item.id, value);
+      // Only standalone cards set the disclosure preference for a future run.
+      if (!grouped) ctx.reveal([item.id], value);
+    }} className="rounded-none border-0 not-first:border-t">
       <ToolHeader
         title={label}
         summary={questions ? questions[0]!.question : toolSummary(item.input)}
@@ -389,7 +399,8 @@ export const Timeline = memo(function Timeline({
   title,
   readAloud,
   autoReadAllowed = true,
-  collapseToolCalls = true,
+  collapseToolCalls = "routine",
+  intermediateText = "show",
 }: {
   threadId: string;
   assistantId?: string;
@@ -399,7 +410,8 @@ export const Timeline = memo(function Timeline({
   /** Whether replies can be read aloud (on in Settings). */
   readAloud: boolean;
   autoReadAllowed?: boolean;
-  collapseToolCalls: boolean | undefined;
+  collapseToolCalls: Settings["collapseToolCalls"] | undefined;
+  intermediateText?: Settings["intermediateText"];
   /** What the thread's agent is called ("Claude", "Codex"). */
   agent: string;
   /** Whether the thread's stored events have arrived yet. */
@@ -488,17 +500,15 @@ export const Timeline = memo(function Timeline({
       onError,
       timeline,
       collapseToolCalls,
+      intermediateText,
       toolOverrides,
       revealed,
       reveal,
       setToolOpen: (id, open) => {
         setToolOverrides((previous) => new Map(previous).set(id, open));
-        // Closing a standalone call clears its preference before another call arrives.
-        // In a group the other members keep the separator open.
-        reveal([id], open);
       },
       approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
-      approvalsOn: (agent) => placed.byAgent.get(agent.toolUseId) ?? [],
+      approvalsOn: placed.byAgent,
       statusOf: (agent) => statuses.get(agent) ?? "interrupted",
       open: onOpenAgent,
       openAgent,
@@ -512,7 +522,7 @@ export const Timeline = memo(function Timeline({
       onOpenThread,
       onOpenLocal,
     };
-  }, [assistantId, remote, collapseToolCalls, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -521,6 +531,16 @@ export const Timeline = memo(function Timeline({
   // (from search) reaches back to its row, so ScrollToMessage can find it.
   const [pinnedFrom, setPinnedFrom] = useState<number | null>(null);
   const focusRow = useMemo(() => (focus ? rowOfMessage(timeline.items, focus.seq) : -1), [focus, timeline.items]);
+  // Mount search matches before ScrollToMessage runs, but allow closing the group afterwards.
+  const [shownFocus, setShownFocus] = useState<MessageFocus>();
+  if (loaded && focus !== shownFocus && (!focus || focusRow >= 0)) {
+    setShownFocus(focus);
+    if (focus && intermediateText !== "show") {
+      const ids = timeline.items.flatMap((item) =>
+        item.kind === "assistant-text" && Number.parseInt(item.key, 10) === focus.seq ? [disclosureId(item)] : []);
+      if (ids.length) ctx.reveal(ids, true);
+    }
+  }
   const windowFrom = pinnedFrom ?? firstShownRow(timeline.items.length, savedScroll.get(threadId));
   const from = focusRow >= 0 ? Math.min(windowFrom, focusRow) : windowFrom;
   if (loaded && pinnedFrom !== from) setPinnedFrom(from);
@@ -571,15 +591,17 @@ export const Timeline = memo(function Timeline({
           <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
             <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
-            {hiddenReviewerApprovals(timeline, approvals, from).map(({ request, who }) => (
-              <PendingApproval key={request.id} request={request} who={who && subagentName(who)} />
+            {unmountedApprovals(timeline, approvals, from).map(({ request, who }) => (
+              <PendingApproval key={request.id} request={request} who={who ? subagentName(who) : ctx.agent} />
             ))}
             {ctx.orphanApprovals.map((a) => (
               <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
                 <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false, at: a.requestedAt }} approval={a} live ctx={ctx} />
               </div>
             ))}
-            <StreamingReply remotePartial={paired?.partial} threadId={threadId} working={running && approvals.length === 0} compacting={compacting} />
+            <StreamingReply compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId}
+              status={running && intermediateText === "hide" ? progressStatus(timeline.items, turnStart, revealed) : undefined}
+              working={running && approvals.length === 0} compacting={compacting} />
           </ConversationContent>
           <ScrollMemory threadId={threadId} from={from} />
           <ScrollToMessage focus={focus} />
@@ -652,9 +674,16 @@ function ReplyActions({ at, seq, reply, ctx }: { at: number | undefined; seq: nu
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
-function StreamingReply({ remotePartial, threadId, working, compacting }: { remotePartial?: string | null; threadId: string; working: boolean; compacting: boolean }) {
+function StreamingReply({ remotePartial, threadId, working, compacting, compact, status }: {
+  remotePartial?: string | null; threadId: string; compact: boolean; working: boolean; compacting: boolean; status?: string;
+}) {
   const local = useThreadPartial(threadId);
   const partial = remotePartial === undefined ? local : remotePartial;
+  if (partial && compact && !hasQuestion(partial))
+    return <details className="text-sm">
+      <summary className="cursor-pointer truncate text-muted-foreground">Show 1 message · {lastLine(partial)}</summary>
+      <div className="whitespace-pre-wrap wrap-anywhere">{partial}</div>
+    </details>;
   if (partial)
     return (
       <Message from="assistant" className="max-w-full">
@@ -664,6 +693,7 @@ function StreamingReply({ remotePartial, threadId, working, compacting }: { remo
       </Message>
     );
   // Compacting can take a minute; it runs between requests, so it never overlaps streamed text.
+  if (status && !compacting) return <div className="truncate text-sm text-muted-foreground">{status}</div>;
   if (!working && !compacting) return null;
   return (
     <Shimmer className="text-sm" duration={1.6}>
@@ -681,14 +711,15 @@ type Ctx = {
   agent: string;
   onError: (err: unknown) => void;
   timeline: TimelineData;
-  collapseToolCalls: boolean;
+  collapseToolCalls: Settings["collapseToolCalls"];
+  intermediateText: Settings["intermediateText"];
   toolOverrides: ReadonlyMap<string, boolean>;
   revealed: ReadonlySet<string>;
   reveal: (ids: string[], open: boolean) => void;
   setToolOpen: (id: string, open: boolean) => void;
   approvalFor: Map<string, ApprovalRequest>;
   /** Approvals to show on this sub-agent's card (see placeApprovals). */
-  approvalsOn: (agent: Subagent) => AgentApproval[];
+  approvalsOn: Map<string, AgentApproval[]>;
   statusOf: (agent: Subagent) => SubagentStatus;
   open: (toolUseId: string) => void;
   /** The sub-agent open in its panel, if any. */
@@ -709,42 +740,56 @@ type Ctx = {
   onOpenThread: (threadId: string) => void;
 };
 
-function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: Ctx }) {
-  const renderCall = (tool: ToolItem) => {
+function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText: (item: Exclude<Item, { kind: "tools" }>) => ReactNode }) {
+  const { live, entries } = row;
+  const renderCall = (tool: ToolItem, grouped: boolean) => {
     const agent = isAgentTool(tool.name) ? ctx.timeline.agents.get(tool.id) : undefined;
     if (agent) return <SubagentCard key={tool.key} agent={agent} ctx={ctx} />;
-    return <ToolCall key={tool.key} item={tool} approval={ctx.approvalFor.get(tool.id)} live={live} ctx={ctx} />;
+    return <ToolCall key={tool.key} grouped={grouped} item={tool} approval={ctx.approvalFor.get(tool.id)} live={live} ctx={ctx} />;
   };
-  const runs = ctx.collapseToolCalls && tools.length > 1 ? toolRuns(tools, ctx.approvalFor, live) : null;
+  const runs = toolRuns(entries, ctx.approvalFor, live, ctx.collapseToolCalls, ctx.approvalsOn);
   useEffect(() => {
-    if (!runs || !ctx.revealed.size) return;
+    if (!ctx.revealed.size) return;
     const added = newlyRevealedTools(runs, ctx.revealed);
     if (added.length) ctx.reveal(added, true);
   }, [runs, ctx]);
-  const rows = runs ? runs.flatMap((run) => {
-    if (run.length === 1) return [renderCall(run[0])];
-    const open = run.some((tool) => ctx.revealed.has(tool.id));
-    const running = run.filter((tool) => toolCallState(tool, false, live) === "input-available").length;
+  let divider = false;
+  const rows = runs.flatMap(({ tools, entries, collapsible }): ReactNode[] => {
+    if (!collapsible) return [renderCall(tools[0], false)];
+    const ids = entries.map(disclosureId);
+    const open = ids.some((id) => ctx.revealed.has(id));
+    if (runs.length === 1 && !open) divider = true;
+    let running = 0;
+    let failed = 0;
+    for (const tool of tools) {
+      const agent = ctx.timeline.agents.get(tool.id);
+      const state = agent ? ctx.statusOf(agent) : toolCallState(tool, false, live);
+      if (state === "running" || state === "input-available") running++;
+      if (state === "failed" || state === "output-error") failed++;
+    }
+    const messages = entries.length - tools.length;
     const toggle = (
       <button
-        key={`run-${run[0].key}`}
+        key={`run-${entries[0].key}`}
         type="button"
         aria-expanded={open}
-        className="flex min-h-8 w-full items-center gap-2 px-3 text-xs font-medium text-muted-foreground not-first:border-t hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11"
-        onClick={() => ctx.reveal(run.map((tool) => tool.id), !open)}
+        className="flex min-h-8 w-full flex-wrap items-center gap-2 px-3 text-xs font-medium text-muted-foreground not-first:border-t hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11"
+        onClick={() => ctx.reveal(ids, !open)}
       >
         <ChevronRight aria-hidden className={cn("size-3.5", open && "rotate-90")} />
-        {run.length} tool calls
+        {tools.length > 0 && <span>{tools.length} {tools.length === 1 ? "tool call" : "tool calls"}</span>}
+        {messages > 0 && <span>{!tools.length && (open ? "Hide " : "Show ")}{messages} {messages === 1 ? "message" : "messages"}</span>}
+        {failed > 0 && <span className="text-destructive">{failed} failed</span>}
         {running > 0 && <span className="text-info">{running} running</span>}
         <span className="h-px flex-1 bg-border" />
-        <Timestamp at={run[0].at} />
+        <Timestamp at={entries[0].at} />
       </button>
     );
-    return open ? [toggle, ...run.map(renderCall)] : [toggle];
-  }) : tools.map(renderCall);
+    if (!open) return [toggle];
+    return [toggle, ...entries.map((entry) => "id" in entry ? renderCall(entry, true)
+      : <div key={entry.key} className="border-t p-3">{renderText(entry)}</div>)];
+  });
 
-  // A lone disclosure is a divider. Keep the card around individual calls.
-  const divider = runs?.length === 1 && rows.length === 1;
   return <div className={cn("overflow-hidden rounded-lg", !divider && "border bg-card")}>{rows}</div>;
 }
 
@@ -774,12 +819,12 @@ const ItemList = memo(function ItemList({
   const codexModels = useCodexModels();
   // A day separator starts the list and each new day.
   const starts = useMemo(() => (days ? dayStarts(items, from) : new Set<string>()), [days, items, from]);
-  return items.slice(from).flatMap((item, i) => {
-    const row = renderItem(item, from + i);
+  return timelineRows(items, from, liveAfter, ctx.intermediateText, starts).flatMap((item) => {
+    const row = item.kind === "activity" ? <ToolRow key={item.key} row={item} ctx={ctx} renderText={renderItem} /> : renderItem(item);
     return starts.has(item.key) && item.at !== undefined ? [<DaySeparator key={`day-${item.key}`} at={item.at} />, row] : [row];
   });
 
-  function renderItem(item: Item, index: number) {
+  function renderItem(item: Exclude<Item, { kind: "tools" }>): ReactNode {
     switch (item.kind) {
       case "user": {
         // Watch reports are never returned to the queue, so a restored message is never one.
@@ -848,8 +893,10 @@ const ItemList = memo(function ItemList({
           </Message>
         );
       }
-      case "tools":
-        return <ToolRow key={item.key} tools={item.tools} live={liveAfter !== null && index > liveAfter} ctx={ctx} />;
+      case "reasoning":
+        return <div key={item.key} className="text-sm whitespace-pre-wrap text-muted-foreground wrap-anywhere">
+          <span className="block text-xs font-medium">Reasoning</span>{item.text}
+        </div>;
       case "setup":
         return <SetupCard key={item.key} at={item.at} lines={item.lines} failed={item.failed} active={settingUp && item.key === lastSetupKey} />;
       case "linked":
@@ -1009,7 +1056,7 @@ function subagentActivity(agent: Subagent, status: SubagentStatus): string {
  */
 function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const status = ctx.statusOf(agent);
-  const pending = ctx.approvalsOn(agent);
+  const pending = ctx.approvalsOn.get(agent.toolUseId) ?? [];
   const open = () => ctx.open(agent.toolUseId);
   const approval = pending.length > 0 && !agent.ended;
   const activity = agent.codex && approval ? "Waiting for input" : subagentActivity(agent, status);
@@ -1054,6 +1101,7 @@ function SubagentCard({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
 function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
   const status = ctx.statusOf(agent);
   const running = status === "running";
+  const progress = running && ctx.intermediateText === "hide" ? progressStatus(agent.items, agent.liveAfter ?? -1, ctx.revealed) : undefined;
   const said = agent.items.some((i) => i.kind === "assistant-text");
   return (
     <Conversation className="min-h-0">
@@ -1080,9 +1128,7 @@ function SubagentChat({ agent, ctx }: { agent: Subagent; ctx: Ctx }) {
         )}
         {agent.error && !running && <ErrorRow text={agent.error} />}
         {running ? (
-          <Shimmer className="text-sm" duration={1.6}>
-            Working…
-          </Shimmer>
+          progress ? <div className="truncate text-sm text-muted-foreground">{progress}</div> : <Shimmer className="text-sm" duration={1.6}>Working…</Shimmer>
         ) : (
           <div className={cn("flex items-center gap-2.5 text-xs text-muted-foreground/70", status === "failed" && "text-destructive")}>
             <Separator className="flex-1" />
