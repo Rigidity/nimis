@@ -63,7 +63,7 @@ it("only registers read-only inspections and fails closed on missing or private 
   for (const input of [{ limit: 0 }, { limit: 26 }, { limit: 1.5 }, { beforeSeq: -1 }, { query: " " }, { query: "x".repeat(129) }]) {
     expect((await t.tools.call("search_thread", { threadId: t.id, query: "hi", ...input })).isError).toBe(true);
   }
-  expect((await t.tools.call("get_changes", { threadId: t.id })).isError).toBe(true);
+  expect((await t.call("get_changes")).items).toEqual([]);
 });
 
 it("uses the same recorded origin in excerpts and thread previews", async () => {
@@ -205,9 +205,9 @@ it("returns stable queue and live task IDs without drafts, descriptions or outpu
   expect((await t.call("get_queue", { offset: queue.nextOffset })).items[0].id).toBe("second");
 });
 
-it("only returns tracked, eligible worktree stats and bounded hunk coordinates", async () => {
-  const t = await fixture("worktree");
-  const cwd = t.thread(t.id)!.worktreePath!;
+it.each(["local", "worktree"] as const)("returns tracked changes and patches in %s", async workspace => {
+  const t = await fixture(workspace);
+  const cwd = t.thread(t.id)!.cwd;
   commit(cwd, "code.ts", "private body\n");
   writeFileSync(join(cwd, "code.ts"), "new private body\n");
   writeFileSync(join(cwd, ".env"), "private body");
@@ -219,20 +219,21 @@ it("only returns tracked, eligible worktree stats and bounded hunk coordinates",
   sh(cwd, "config", "diff.custom.command", "touch marker");
   const before = sh(cwd, "status", "--porcelain");
   const { items } = await t.call("get_changes");
+  const staged = items.find((item: { section: string }) => item.section === "staged");
   expect(items).toEqual([
-    { path: "code.ts", section: "committed", added: 1, removed: 0 },
+    ...(workspace === "worktree" ? [{ path: "code.ts", section: "committed", added: 1, removed: 0 }] : []),
     { path: "code.ts", section: "staged", added: 1, removed: 1 },
   ]);
-  expect(await t.call("get_diff", items[1])).toEqual({
-    ...items[1], hunks: [{ oldStart: 1, newStart: 1, added: 1, removed: 1 }], truncated: false,
+  expect(await t.call("get_diff", staged)).toEqual({
+    ...staged, patch: expect.stringContaining("+new private body"), hunks: [{ oldStart: 1, newStart: 1, added: 1, removed: 1 }], truncated: false,
   });
   for (const path of ["../code.ts", ":(glob)*", ".", ".env", "image.png", "draft", "README.md", cwd]) {
     const result = await t.tools.call("get_diff", { threadId: t.id, section: "staged", path });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe("Inspection unavailable for this thread or selection.");
+    expect(result.content[0].text).toMatch(/Inspection unavailable/);
   }
   expect(sh(cwd, "status", "--porcelain")).toBe(before);
   expect(existsSync(join(cwd, "marker"))).toBe(false);
   sh(cwd, "restore", "--staged", "code.ts");
-  expect((await t.tools.call("get_diff", { threadId: t.id, ...items[1] })).isError).toBe(true);
+  expect((await t.tools.call("get_diff", { threadId: t.id, ...staged })).isError).toBe(true);
 });
