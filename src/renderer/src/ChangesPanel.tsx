@@ -3,11 +3,12 @@
 
 import { Button } from "@/components/ui/button";
 import { ChevronRight, FileDiff, Loader2, RotateCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type ChangeTotals, type FileChange, type FileChangeStatus, isSettingUp, type Thread, type ThreadChanges } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { changeScope, fileVersion, watchChanges } from "./changeRefresh";
-import { errorText } from "./errors";
+import { reviewAnchor } from "./reviewScroll";
+import { errorText, showError } from "./errors";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
 
 import { reviewKey, type ReviewRequest, type ReviewList, type ReviewFile } from "@shared/types";
@@ -132,6 +133,16 @@ export function ChangesPanel({
   const [edit, editor] = useState(false);
 
   const list = useRef<HTMLDivElement>(null);
+  const restore = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    restore.current?.();
+    restore.current = undefined;
+  }, [overrides]);
+  function toggleAll(value: boolean) {
+    restore.current = reviewAnchor(list.current!);
+    expand(value);
+    override({});
+  }
   const mobile = !onPlacement || (viaHttp() && !["localhost", "127.0.0.1"].includes(location.hostname));
   const display = useMemo(() => ({ split: split && !mobile, wrap, dark }), [split, mobile, wrap, dark]);
 
@@ -298,22 +309,10 @@ export function ChangesPanel({
           <PanelButton label="Ignore whitespace" aria-pressed={ignore} onClick={() => spaces(!ignore)}>
             <Space />
           </PanelButton>
-          <PanelButton
-            label="Expand all"
-            onClick={() => {
-              expand(true);
-              override({});
-            }}
-          >
+          <PanelButton label="Expand all" onClick={() => toggleAll(true)}>
             <ChevronsUpDown />
           </PanelButton>
-          <PanelButton
-            label="Collapse all"
-            onClick={() => {
-              expand(false);
-              override({});
-            }}
-          >
+          <PanelButton label="Collapse all" onClick={() => toggleAll(false)}>
             <ChevronsDownUp />
           </PanelButton>
           <PanelButton label="Previous file (K) · Shift for previous hunk (P)" onClick={(e) => jump(e.shiftKey, -1)}>
@@ -337,7 +336,17 @@ export function ChangesPanel({
           )}
         </div>
         <ReviewComments {...{ id, selection, select, source, edit, editor, onQuote }} />
-        <div ref={list} className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none">
+        <div
+          ref={list}
+          className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none"
+          onScroll={({ currentTarget: root }) => {
+            const content = root.firstElementChild as HTMLElement;
+            if (content.style.minHeight && root.scrollTop + root.clientHeight < parseFloat(content.style.minHeight)) {
+              content.style.minHeight = root.scrollTop + root.clientHeight + "px";
+            }
+          }}
+        >
+          <div>
           {(problem || (!source && error)) && <p className="break-all p-3 text-destructive">{problem || error}</p>}
           {remote?.warning && <p className="p-2 text-warning">{remote.warning}</p>}
           {!source && changes && (
@@ -372,7 +381,10 @@ export function ChangesPanel({
                         marked={viewed.has(key)}
                         version={fileVersion(section.source, changes, listing, remote?.retry ?? retry, baselines.get(key))}
                         open={overrides[key] ?? all ?? !generated(file.path)}
-                        toggle={(value) => override({ ...overrides, [key]: value })}
+                        toggle={(value, article) => {
+                          if (article) restore.current = reviewAnchor(list.current!, article);
+                          override((prev) => ({ ...prev, [key]: value }));
+                        }}
                       />
                     );
                   })}
@@ -380,6 +392,7 @@ export function ChangesPanel({
               ),
           )}
           {!source && !!changes?.untrackedOmitted && <p className="p-2">{changes.untrackedOmitted} more untracked files omitted.</p>}
+          </div>
         </div>
       </div>
     </SidePanel>
@@ -407,7 +420,7 @@ function FileRow({
   id: string;
   version: string;
   open: boolean;
-  toggle: (v: boolean) => void;
+  toggle: (v: boolean, article?: HTMLElement) => void;
   marked: boolean;
   ignore: boolean;
   since: boolean;
@@ -422,8 +435,9 @@ function FileRow({
     if (near) visit(true);
   }, [near]);
   const [error, fail] = useState("");
-  const [saving, save] = useState(false);
-  const [saveError, setSaveError] = useState("");
+  const [pending, save] = useState<boolean>();
+  const saving = pending !== undefined;
+  const checked = pending ?? marked;
   const key = reviewKey(request);
   const effectiveSince = since && data?.viewed != null;
   const input = useMemo(() => data && { ...data, ignore, since: effectiveSince }, [data, ignore, effectiveSince]);
@@ -496,7 +510,7 @@ function FileRow({
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
           aria-expanded={open}
           title={file.oldPath ? file.oldPath + " → " + file.path : file.path}
-          onClick={() => toggle(!open)}
+          onClick={() => toggle(!open, ref.current!.parentElement!)}
         >
           <ChevronRight className={cn("size-3.5 shrink-0", open && "rotate-90")} />
           <span aria-label={file.untracked ? "Untracked" : status.label} className={status.className}>
@@ -508,6 +522,7 @@ function FileRow({
           </span>
           {file.added !== null && <ChangeCounts totals={{ added: file.added, removed: file.removed ?? 0 }} />}
         </button>
+        {data?.binary && <span>Binary</span>}
         {changed && !data.binary && (
           <button disabled={saving || !!error} className="text-info" onClick={() => void update(true)}>
             Mark new viewed
@@ -517,13 +532,12 @@ function FileRow({
           <input
             type="checkbox"
             disabled={saving || (!marked && (!data || data.binary || !!error))}
-            checked={marked}
+            checked={checked}
             onChange={() => void update(!marked)}
           />{" "}
           Viewed
         </label>
       </div>
-      {saveError && <p role="alert" className="break-all p-2 text-destructive">{saveError}</p>}
       {open && oldMode && data?.mode && oldMode !== data.mode && (
         <p className="px-3 pt-2 font-mono">
           Mode {oldMode} → {data.mode}
@@ -537,9 +551,7 @@ function FileRow({
         !(only && same) &&
         (!visible ? (
           <p className="p-2">Loading…</p>
-        ) : visible.binary ? (
-          <p className="p-2">Binary file</p>
-        ) : (
+        ) : visible.binary ? null : (
           <ReviewDiff input={visible} path={file.path} previousPath={file.oldPath} display={display} select={select} />
         ))
       )}
@@ -547,17 +559,20 @@ function FileRow({
   );
   async function update(value: boolean) {
     if (value && (!data || data.binary)) return;
-    save(true);
-    setSaveError("");
     const viewed = value ? data!.after : null;
+    save(value);
+    toggle(!value, ref.current!.parentElement!);
+    if (data) set({ ...data, viewed, viewedMode: value ? data.mode : undefined });
     try {
       // The ordered event stream owns membership. A late acknowledgement can
       // arrive after another device has already replaced this baseline.
       await window.nimis.setViewed(id, key, viewed, data?.mode);
     } catch (e) {
-      setSaveError(errorText(e));
+      set(data);
+      if (ref.current) toggle(open);
+      showError(e);
     } finally {
-      save(false);
+      save(undefined);
     }
   }
 }
