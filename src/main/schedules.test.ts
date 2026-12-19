@@ -4,7 +4,7 @@ import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
-import { Store } from "./db";
+import { MIGRATIONS, Store } from "./db";
 import { readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 
 const MINUTE = 60_000;
@@ -464,6 +464,25 @@ describe("schedules", () => {
       delivery: "assistant", condition: "ready", workspace: t.task.workspace, primaryId: t.owner.id } as const;
     expect(() => t.backend.scheduleTools.updateFor(t.first.id, s.id, s.updatedAt, request, true)).toThrow(/exceeds delegated permissions/);
     expect(() => t.backend.scheduleTools.pauseFor(t.first.id, "missing", 0, true, true)).toThrow(/No schedule with that id/);
+    t.backend.shutdown();
+  });
+
+  it.each([false, true])("requires user direction for previously over-limit schedules (paused=%s)", async paused => {
+    const t = await scheduling();
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "lead", workspace: "local", permissionMode: "auto" });
+    await waitFor(() => t.statusOf(id) === "idle", "lead ready");
+    const tools = t.backend.scheduleTools;
+    const task = await tools.createFor(id, "new", t.input());
+    if (paused) tools.pauseFor(id, task.id, task.updatedAt, true);
+    // Reopen the same database as an installation where the owner lowered its limit.
+    t.store["db"].prepare("UPDATE threads SET permission_mode='default' WHERE id=?").run(id);
+    t.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+    new Store(t.store.file)["db"].close();
+    const [saved] = tools.listFor(id, t.project.id);
+    expect(saved).toMatchObject({ paused: true, managed: false, user: true });
+    await expect(tools.runFor(id, task.id, saved.updatedAt)).rejects.toThrow(/cannot manage/);
+    expect(() => tools.pauseFor(id, task.id, saved.updatedAt, false)).toThrow(/cannot manage/);
+    expect(tools.pauseFor(id, task.id, saved.updatedAt, false, true).paused).toBe(false);
     t.backend.shutdown();
   });
 

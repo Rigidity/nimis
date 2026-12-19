@@ -458,15 +458,9 @@ const UPGRADE_PERMISSIONS = `-- Permission modes v1 (data step: upgradeThreadPer
 
    -- Preserve failed permission checks before distinct limits become equal.
    -- Only these three levels collapse. Plan and Bypass keep their relative order.
+   CREATE TEMP TABLE permission_review AS
    WITH modes(mode, rank) AS (VALUES ('default', 1), ('acceptEdits', 2), ('auto', 3)),
         levels AS (SELECT id, rank FROM threads JOIN modes ON permission_mode = mode)
-   UPDATE schedules SET paused = 1, updated_at = updated_at + 1, last_error = 'Permissions changed before the Auto upgrade. Review this schedule before resuming.',
-     next_run_at = NULL, delegated_next_run_at = NULL, assistant_check_at = NULL,
-     idle_check_at = CASE WHEN idle_check_at IS NOT NULL THEN -1 END,
-     delegated_check_at = CASE WHEN delegated_check_at IS NOT NULL THEN -1 END
-   WHERE paused = 0 AND COALESCE(NULLIF(delegated_check_at, -1), assistant_check_at,
-     NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) IS NOT NULL
-   AND id IN (
      SELECT s.id FROM schedules s
      LEFT JOIN schedule_delegations d ON d.schedule_id = s.id
      LEFT JOIN modes selected ON selected.mode = s.permission_mode
@@ -480,8 +474,19 @@ const UPGRADE_PERMISSIONS = `-- Permission modes v1 (data step: upgradeThreadPer
      WHERE selected.rank > cap.rank OR selected.rank > creator.rank OR selected.rank > preset.rank
         OR assistant.rank <> selected.rank OR target.rank <> pinned.rank
         OR ((d.schedule_id IS NOT NULL OR s.idle_check_at IS NOT NULL OR s.assistant_home IS NOT NULL)
-            AND target.rank > selected.rank)
-   );
+            AND target.rank > selected.rank);
+   -- A delegated run can be requested even while paused. Require a user
+   -- decision before the creator can resume or change these schedules.
+   UPDATE schedule_delegations SET edited = 1 WHERE schedule_id IN (SELECT id FROM permission_review);
+   UPDATE schedules SET updated_at = updated_at + 1 WHERE id IN (SELECT id FROM permission_review);
+   UPDATE schedules SET paused = 1, last_error = 'Permissions changed before the Auto upgrade. Review this schedule before resuming.',
+     next_run_at = NULL, delegated_next_run_at = NULL, assistant_check_at = NULL,
+     idle_check_at = CASE WHEN idle_check_at IS NOT NULL THEN -1 END,
+     delegated_check_at = CASE WHEN delegated_check_at IS NOT NULL THEN -1 END
+   WHERE paused = 0 AND COALESCE(NULLIF(delegated_check_at, -1), assistant_check_at,
+     NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) IS NOT NULL
+   AND id IN (SELECT id FROM permission_review);
+   DROP TABLE permission_review;
    -- A linked worker above its parent's limit cannot start automatic conflict repair.
    INSERT INTO conflict_resolution(pr, paused)
      SELECT pr_key(l.ref), 1 FROM thread_links l
