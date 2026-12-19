@@ -377,6 +377,8 @@ it.each(["show", "after", "hide"] as const)("distinguishes Codex partial and fin
     { kind: "reply", phase: "partial_answer", blocks: [{ type: "text", text: "Checking example.com?q=test" }] },
     { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "نكمل؟" }] },
     { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "**On continue ?** Répondez oui." }] },
+    { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "On continue ? Répondez : oui ou non." }] },
+    { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "_Continue?_" }] },
     { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "Checking a ? b : c" }] },
     { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text: "Final answer" }] },
   ];
@@ -385,6 +387,8 @@ it.each(["show", "after", "hide"] as const)("distinguishes Codex partial and fin
     expect(html.includes("Checking example")).toBe(intermediateText === "show" || (running && intermediateText === "after"));
     expect(html).toContain("نكمل؟");
     expect(html).toContain("On continue ?");
+    expect(html).toContain("On continue ? Répondez : oui ou non.");
+    expect(html).toContain("Continue?");
     expect(html.includes("Checking a ? b : c")).toBe(intermediateText === "show" || (running && intermediateText === "after"));
     expect(html).toContain("Final answer");
   }

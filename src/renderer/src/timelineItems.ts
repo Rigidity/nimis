@@ -639,9 +639,10 @@ export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: b
 }
 
 export function hasQuestion(text: string): boolean {
-  // A question may be followed by instructions. Ignore URL parameters and spaced ternaries.
-  const prose = text.replace(/ \? [^?:\n]+ : /g, " ");
-  return /[？؟]|\?(?=$|[\s!?….”’"»')*])/.test(prose);
+  // Prefer showing ambiguous prose. A spaced colon can introduce instructions after a question.
+  // Exclude simple identifier ternaries and URL query parameters.
+  const prose = text.replace(/\b[a-z]\w* \? [a-z]\w* : [a-z]\w*(?=$|[;,)])/gm, " ");
+  return /[？؟]|\?(?=$|[\s\p{P}])/u.test(prose);
 }
 
 export function lastLine(text: string) {
