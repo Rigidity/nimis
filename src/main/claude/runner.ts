@@ -21,6 +21,7 @@ import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
 import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
+import { settingsChangeRequest } from "../settingsTool";
 import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
 
@@ -282,14 +283,15 @@ export class ClaudeRunner implements AgentRunner {
         // Subagents share the MCP server. Bypass and allow rules can skip canUseTool.
         hooks: {
           PreToolUse: [{
-            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|create_schedule|update_schedule)$`,
+            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|create_schedule|update_schedule|change_settings)$`,
             hooks: [async input => {
               if (input.hook_event_name !== "PreToolUse") return {};
               const name = input.tool_name.replace(/^mcp__nimis__/, "");
               // Check before the SDK can strip unsupported top-level fields.
               const invalidSchedule = scheduleRequestSchema(name)?.safeParse(input.tool_input).success === false;
               const invalid = name === "propose_assistant_settings" && !settingsProposal.safeParse(input.tool_input).success;
-              if (!invalidSchedule && !invalid && (input.agent_id === undefined || !needsCurrentTurn(name, input.tool_input))) return {};
+              const invalidSettings = name === "change_settings" && !settingsChangeRequest.safeParse(input.tool_input).success;
+              if (!invalidSchedule && !invalid && !invalidSettings && (input.agent_id === undefined || !needsCurrentTurn(name, input.tool_input))) return {};
               return {
                 hookSpecificOutput: {
                   hookEventName: "PreToolUse",
@@ -297,6 +299,7 @@ export class ClaudeRunner implements AgentRunner {
                   // @prompt Claude subagent delivery restriction
                   permissionDecisionReason: invalidSchedule ? "Invalid schedule request. Check the destination inside input."
                     : invalid ? "Provide one supported assistant settings change."
+                    : invalidSettings ? "Change only the settings change_settings lists. The usage stop and relaunch policy stay in Settings."
                     : "Only the main agent can request explicit message delivery, manage desktop work, propose assistant settings or change a thread’s snooze.",
                   // @endprompt
                 },

@@ -158,6 +158,7 @@ import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNt
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, profileValue, readPreferences, type SettingsChange } from "./assistantPreferences";
+import type { SettingsToolChange } from "./settingsTool";
 import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantProfileChange, type AssistantProfilePreview, type AssistantSettingsPreview, type FollowUpPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
@@ -6887,6 +6888,53 @@ export class Backend {
   }
 
   /**
+   * The settings change_settings shows and, on the user's request, changes for `self`: attention mode,
+   * phone quiet hours, wake alarms, auto-settle (the default and a thread's), conflict resolution (the
+   * default and a PR's), a project's Beads access and which providers are on. Never the usage stop or
+   * the relaunch policy.
+   */
+  async changeSettingsFor(self: string, change: SettingsToolChange, userRequested = false, signal?: AbortSignal) {
+    const { attentionMode, quietHours, wakeAlarms, autoSettleMerged, resolveConflicts, providers, projectId, beads, threadId, autoSettle, pr, prConflicts } = change;
+    // projectId, threadId and pr only choose what to show or change.
+    const changing = [attentionMode, quietHours, wakeAlarms, autoSettleMerged, resolveConflicts, providers, beads, autoSettle, prConflicts].some(v => v !== undefined);
+    this.activeCaller(self, changing);
+    if (changing && !userRequested) throw new Error("Change settings only when the user asked you to, with userRequested.");
+    // In a turn and not cancelled, as for other shared changes; the user's request is the decision.
+    if (changing) await this.confirmSharedChange(self, "change_settings", change, signal, undefined, true);
+    if (beads !== undefined && projectId === undefined) throw new Error("Give projectId for beads.");
+    if (threadId === undefined && (autoSettle !== undefined || pr !== undefined)) throw new Error("Give threadId for a thread's auto-settle or a PR's conflict resolution.");
+    if (prConflicts !== undefined && pr === undefined) throw new Error("Give pr for prConflicts.");
+    const target = threadId === undefined ? undefined
+      : autoSettle !== undefined || prConflicts !== undefined ? this.controlTarget(self, threadId, true, { anyPermission: true, settledTarget: true }) : this.mustThread(threadId);
+    // Only PRs it implements have conflict resolution: checked here so nothing is saved before a refusal.
+    const link = pr === undefined ? undefined : target?.links.find(l => l.kind === "github-pr" && l.role === "implementing" && l.ref.toLowerCase() === pr.toLowerCase());
+    if (pr !== undefined && !link) throw new Error("Choose a PR that thread implements, by owner/repo#number.");
+    const current = this.getSettings();
+    if (prConflicts === true && !(resolveConflicts ?? current.resolveConflicts)) throw new Error("Turn on resolveConflicts first: a PR's prConflicts only pauses or resumes it.");
+    const patch: Partial<Settings> = {
+      ...(attentionMode !== undefined && { attentionMode }),
+      ...(quietHours !== undefined && { phoneQuietHours: { ...current.phoneQuietHours, ...quietHours } }),
+      ...(wakeAlarms !== undefined && { wakeAlarms }),
+      ...(autoSettleMerged !== undefined && { autoSettleMerged }),
+      ...(resolveConflicts !== undefined && { resolveConflicts }),
+      ...(providers !== undefined && { providers: PROVIDER_IDS.filter(id => providers[id] ?? current.providers.includes(id)) }),
+    };
+    if (Object.keys(patch).length) await this.updateSettings(patch);
+    if (projectId !== undefined && beads !== undefined) this.updateProject(projectId, { beads });
+    if (target && autoSettle !== undefined) this.setAutoSettle(target.id, autoSettle);
+    if (target && link && prConflicts !== undefined) await this.setConflictResolution(target.id, link.id, prConflicts);
+    const settings = this.getSettings();
+    const thread = target && this.mustThread(target.id);
+    return {
+      attentionMode: settings.attentionMode, quietHours: settings.phoneQuietHours, wakeAlarms: settings.wakeAlarms,
+      autoSettleMerged: settings.autoSettleMerged, resolveConflicts: settings.resolveConflicts, providers: settings.providers,
+      ...(projectId !== undefined && { beads: this.store.getProject(projectId)?.beads ?? "off" }),
+      ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings),
+        ...(link && prConflictState(settings.resolveConflicts, link.ref, thread.links.find(l => l.id === link.id)?.conflictResolution)) } }),
+    };
+  }
+
+  /**
    * Turns settling on its own once the PRs it's implementing are done on or off for the thread. Matching
    * the setting stores no choice, so the thread follows the setting again. Only PRs seen being merged or
    * closed from now on settle it.
@@ -10401,4 +10449,13 @@ export function threadModel(input: Pick<CreateThreadInput, "provider" | "model">
   const model = input.model || fallback;
   if (!modelFits(model, provider)) throw new Error(`${modelLabel(model)} isn't one of ${providerLabel(provider)}'s models.`);
   return { provider, model };
+}
+
+/**
+ * A PR's conflict resolution as change_settings reports it: on only while it would run. A blocked
+ * resolution, or one out of attempts, waits for the user (a resume clears it), so it says why.
+ */
+function prConflictState(defaultOn: boolean, pr: string, state: ThreadLink["conflictResolution"]) {
+  const stopped = state?.blocked ? "blocked" : state?.attempts === 3 ? "out of attempts" : undefined;
+  return { pr, prConflicts: defaultOn && !state?.paused && !stopped, ...(stopped && { prConflictsStopped: stopped }) };
 }

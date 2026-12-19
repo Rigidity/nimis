@@ -21,6 +21,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
 import { slotTools } from "./mcpSlots";
+import { settingsChangeShape } from "./settingsTool";
 import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINES } from "./codeLookup";
 import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
@@ -470,6 +471,16 @@ const TOOLS = {
     },
     run: ({ backend, self, call }, { minutes, userRequested }) => backend.quietUpdates(self, minutes, call.signal, userRequested),
   }),
+  change_settings: def({
+    description:
+      "Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle (the default or a thread's), conflict resolution (the default or a PR's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
+    shape: {
+      ...settingsChangeShape,
+      userRequested: userAsked("Required to change anything."),
+    },
+    run: ({ backend, self, call }, { userRequested, projectId, ...change }) =>
+      backend.changeSettingsFor(self, { ...change, ...(projectId !== undefined && { projectId: mustProject(backend, projectId).id }) }, userRequested, call.signal),
+  }),
   answer_question: def({
     description:
       'Answer all questions from a needs-input watch using the user’s instructions. Check get_thread waitingFor, canAllow and whyNot. Use option labels (comma-separated for multiple selections) or free text.',
@@ -711,7 +722,7 @@ const TOOLS = {
 
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
   TOOLS.manage_desktop_work, TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
-  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.notify_user, TOOLS.quiet_updates, ...Object.values(slots), ...Object.values(beads),
+  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.notify_user, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots), ...Object.values(beads),
 ]);
 const scheduleDefinitions = new Set<ToolDef<z.ZodRawShape>>(Object.values(schedules));
 
@@ -762,8 +773,8 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       const d: ToolDef<z.ZodRawShape> | undefined = TOOLS[name];
       // A session resumed from before a tool was removed (Codex keeps its original tool set) may still call it.
       if (!d) return errorResult(`Nimis has no tool named ${name}.`);
-      // Let the strict proposal parser see the original input, including unsupported settings.
-      if (d === TOOLS.propose_assistant_settings || scheduleDefinitions.has(d)) return runTool(d, caller(call), input);
+      // Let the strict parsers see the original input, including unsupported settings.
+      if (d === TOOLS.propose_assistant_settings || d === TOOLS.change_settings || scheduleDefinitions.has(d)) return runTool(d, caller(call), input);
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller(call), parsed.data);

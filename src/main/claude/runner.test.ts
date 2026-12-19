@@ -110,6 +110,13 @@ describe("ClaudeRunner", () => {
         expect(await check({ input: { ...task, ...destination } })).toEqual({});
       }
     }
+    // change_settings is checked whole before the SDK can drop a setting it doesn't list, like the usage stop.
+    expect(matcher.test("mcp__nimis__change_settings")).toBe(true);
+    for (const agent_id of [undefined, "child"]) {
+      const settings = (tool_input: object) => guard.hooks[0]({ ...parent, agent_id, tool_name: "mcp__nimis__change_settings", tool_input });
+      expect(await settings({ usageStopPercent: 50, userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await settings({ wakeAlarms: true, userRequested: true })).toEqual({});
+    }
     const proposal = { primaryId: "target", change: { action: "instructions", text: "Draft" } };
     expect(await guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__propose_assistant_settings",
       tool_input: { ...proposal, browserProfile: "alternate" } })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
