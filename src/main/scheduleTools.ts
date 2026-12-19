@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PROVIDER_PERMISSION_HELP, type Schedule } from "@shared/types";
+import { PERMISSION_VALUES, PROVIDER_PERMISSION_HELP, type Schedule } from "@shared/types";
 import type { def as define } from "./mcp";
 
 const once = z.strictObject({ kind: z.literal("once"), at: z.number().int().positive().max(8640000000000000).describe("Unix milliseconds.") });
@@ -14,7 +14,7 @@ const regular = z.strictObject({
   threadId: z.string().min(1).nullable().describe("An active thread in the destination project, including your own thread ID to continue here. Use null for a new thread each run."),
   workspace: z.enum(["worktree", "local"]),
   model: z.string().trim().min(1).max(200),
-  permissionMode: z.enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"]).describe("Capped by the creator’s mode. Also caps the target’s mode. " + PROVIDER_PERMISSION_HELP),
+  permissionMode: z.enum(PERMISSION_VALUES).describe("Capped by the creator’s mode. Also caps the target’s mode. " + PROVIDER_PERMISSION_HELP),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
 });
 // Drafts and direct requests share fields. Only the backend builds a trusted route.

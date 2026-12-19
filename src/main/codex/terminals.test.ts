@@ -95,13 +95,13 @@ it.each([
   }
 });
 
-async function session(assistant = false) {
+async function session(assistant = false, permissionMode: "auto" | "bypassPermissions" = "auto") {
   const server = new FakeCodexServer({ [list]: () => page(build, dev), [terminate]: () => ({ terminated: true }) });
   const t = await makeProject({ runner: (th, hooks) => th.provider === "codex"
     ? new CodexRunner(th, hooks, () => server, async () => []) : new FakeRunner(th, hooks, { timeScale: 0.02 }),
     backend: { findAgent: () => "/opt/codex", watchBatchMs: 5 } });
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
-  const options = { provider: "codex", permissionMode: "auto" } as const;
+  const options = { provider: "codex", permissionMode } as const;
   const { id } = assistant ? await t.backend.createAssistant(options)
     : await t.backend.createThread({ ...options, projectId: t.project.id, prompt: "hello", workspace: "local" });
   if (assistant) t.backend.sendMessage(id, "hello");
@@ -198,7 +198,7 @@ it("holds finished news until natural exit and reports running work in a briefin
     await t.finish();
     const schedule = t.backend.createSchedule({
       projectId: t.project.id, name: "Briefing", prompt: "Brief me.", when: { kind: "cron", cron: "0 9 * * *" },
-      threadId: null, workspace: "local", model: "claude-haiku-5-5", permissionMode: "acceptEdits", effort: "low", briefing: true,
+      threadId: null, workspace: "local", model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", briefing: true,
     });
     const briefing = await t.backend.runScheduleNow(schedule.id);
     expect(JSON.stringify(t.backend.getEvents(briefing.id))).toContain(`(thread ${t.id}): running`);
@@ -283,14 +283,14 @@ it("warns about unverifiable survivors on interruption and recovers without anot
 
 
 it.each([false, true])("rechecks stop authority after tightening permissions (assistant %s)", async assistant => {
-  const { backend, server, id, start, finish } = await session(assistant);
+  const { backend, server, id, start, finish } = await session(assistant, "bypassPermissions");
   try {
     await finish();
     const [task, persistent] = backend.inspectTasks(id, 20, 0);
     backend.sendMessage(id, "stop the build");
     await waitFor(() => server.count("turn/start") === 2, "follow-up");
     start();
-    for (const mode of ["default", "plan"] as const) {
+    for (const mode of ["auto", "plan"] as const) {
       let release!: () => void;
       server.handle(list, () => new Promise(resolve => { release = () => resolve(page(build, dev)); }));
       const attempt = backend.stopOwnBackgroundTask(id, id, task.taskId, build.itemId);
@@ -299,7 +299,7 @@ it.each([false, true])("rechecks stop authority after tightening permissions (as
       release();
       await expect(attempt).rejects.toThrow(/Permission mode changed|unavailable/);
       expect(backend.liveTasks()[id].taskIds).toEqual([task.taskId, persistent.taskId]);
-      await expect(backend.setPermissionMode(id, "auto")).rejects.toThrow(/increasing permissions/);
+      await expect(backend.setPermissionMode(id, "bypassPermissions")).rejects.toThrow(/increasing permissions/);
     }
     expect(server.count(terminate)).toBe(0);
   } finally { backend.shutdown(); }

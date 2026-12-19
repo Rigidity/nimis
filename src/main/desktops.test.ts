@@ -6,6 +6,7 @@ import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
+import { Store, MIGRATIONS } from "./db";
 import { Desktops } from "./desktops";
 import * as desktopLan from "./desktopLan";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -176,7 +177,7 @@ for (const role of ["assistant", "ordinary"])
     const { a, b, x, y, sessions } = await setup();
     const lead =
       role === "assistant"
-        ? await a.backend.createAssistant({ permissionMode: "default" })
+        ? await a.backend.createAssistant({ permissionMode: "auto" })
         : await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
     if (role === "assistant") a.backend.sendMessage(lead.id, "lead");
     await waitFor(() => sessions.has(lead.id), "lead active");
@@ -221,7 +222,7 @@ for (const role of ["assistant", "ordinary"])
     const hidden = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secretWord931", privacy: "private", fromUser: true });
     await expect(x.ui({ op: "human", trustId: x.state().trustId!, device: y.state().id, method: "getEvents", args: [hidden.id, null] }))
       .rejects.toThrow(/Thread unavailable/);
-    expect(worker.permissionMode).toBe("default");
+    expect(worker.permissionMode).toBe("auto");
     expect(b.backend.getEvents(worker.id).find((e) => e.event.kind === "user")!.event).not.toHaveProperty("fromUser");
     expect(() => y.inspect(worker.id)).toThrow(/forwarded/);
     expect(b.backend).not.toHaveProperty("grantWorkMode");
@@ -250,6 +251,102 @@ for (const role of ["assistant", "ordinary"])
     a.store.updateThread(lead.id, { permissionMode: "plan" });
     expect((await tools.call("manage_desktop_work", { ...start, request: randomUUID() })).isError).toBe(true);
   });
+it.each(["default", "acceptEdits", "auto"])("rechecks queued work against the original %s lead across upgrade", async mode => {
+  const { a, b, x, y } = await setup();
+  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const request = randomUUID();
+  x.submit(lead.id, { action: "start", request, device: y.state().id, project: b.project.id, text: "offline", reason: "only there" });
+  x.shutdown();
+  // Reopen the persisted assignment with the lead's pre-upgrade mode.
+  a.store["db"].prepare("UPDATE threads SET permission_mode=? WHERE id=?").run(mode, lead.id);
+  a.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+  const store = new Store(a.store.file);
+  const restored = new Desktops(a.backend, store);
+  onTestFinished(() => { restored.shutdown(); store["db"].close(); });
+  restored.transport = (_, ...args) => y.receive(...args);
+  await restored.poll();
+  expect(store.getThread(lead.id)?.permissionMode).toBe("auto");
+  if (mode === "auto") {
+    expect(b.backend.listThreads()).toHaveLength(1);
+  } else {
+    expect(restored.state().jobs[0].status).toBe("blocked");
+    expect(b.backend.listThreads()).toHaveLength(0);
+    await restored.ui({ op: "cancel", id: request });
+    await restored.poll();
+    expect(restored.state().jobs[0].status).toBe("stopped");
+  }
+});
+
+it.each([
+  ["auto", "default", false],
+  ["auto", "acceptEdits", false],
+  ["acceptEdits", "default", false],
+  ["acceptEdits", "acceptEdits", true],
+  ["default", "acceptEdits", true],
+])("checks the original %s worker against a queued %s stop", async (startMode, mode, allowed) => {
+  const { a, b, x, y, hold } = await setup();
+  hold.b = true;
+  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const id = randomUUID(), device = y.state().id;
+  x.submit(lead.id, { action: "start", request: id, device, project: b.project.id, text: "work", reason: "only there" });
+  // Emulate a start from the old peer before the lead upgrades.
+  if (startMode !== "auto") Object.assign(x["data"].jobs[0].queue[0], { priorCeiling: startMode });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  expect(worker.permissionMode).toBe("auto");
+  await waitFor(() => b.statusOf(worker.id) === "running", "worker started");
+  x.submit(lead.id, { action: "stop", id, request: randomUUID(), device });
+  x.shutdown();
+  const journal = x["data"];
+  Object.assign(journal.jobs[0].queue[0], { ceiling: mode });
+  a.store.setSetting("pairedDesktops.v1", journal);
+  a.store["db"].prepare("UPDATE threads SET permission_mode=? WHERE id=?").run(mode, lead.id);
+  a.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+  const store = new Store(a.store.file);
+  const restored = new Desktops(a.backend, store);
+  onTestFinished(() => { restored.shutdown(); store["db"].close(); });
+  restored.transport = (_, ...args) => y.receive(...args);
+  await restored.poll();
+  if (allowed) {
+    expect(restored.state().jobs[0].status).toBe("stopped");
+    return;
+  }
+  expect(restored.state().jobs[0].error).toMatch(/Worker permissions changed/);
+  expect(b.statusOf(worker.id)).toBe("running");
+  await restored.ui({ op: "cancel", id });
+  await restored.poll();
+  expect(restored.state().jobs[0].status).toBe("stopped");
+});
+
+it("rechecks the original receipt on the receiving Mac before accepting a queued steer", async () => {
+  const { a, b, x, y, hold } = await setup();
+  hold.b = true;
+  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const id = randomUUID(), device = y.state().id;
+  x.submit(lead.id, { action: "start", request: id, device, project: b.project.id, text: "work", reason: "only there" });
+  await x.poll();
+  const [worker] = b.backend.listThreads();
+  await waitFor(() => b.statusOf(worker.id) === "running", "worker started");
+  await x.poll();
+  x.submit(lead.id, { action: "steer", id, request: randomUUID(), device, text: "pending" });
+  y.shutdown();
+  const journal = y["data"];
+  Object.assign(Object.values(journal.receipts)[0], { ceiling: "default" });
+  b.store.setSetting("pairedDesktops.v1", journal);
+  b.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+  const store = new Store(b.store.file);
+  const restored = new Desktops(b.backend, store);
+  onTestFinished(() => { restored.shutdown(); store["db"].close(); });
+  x.transport = (_, ...args) => restored.receive(...args);
+  const steer = vi.spyOn(b.backend, "steerDesktopWorker");
+  await x.poll();
+  expect(x.state().jobs[0].error).toMatch(/Worker permissions changed/);
+  expect(steer).not.toHaveBeenCalled();
+  await x.ui({ op: "cancel", id });
+  await x.poll();
+  expect(x.state().jobs[0].status).toBe("stopped");
+});
+
 it("cancels offline work across a restart before any execution", async () => {
   const { a, b, x, y } = await setup();
   const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
@@ -576,7 +673,7 @@ it("lets a human stop the same worker after its mode changes without granting th
   await x.poll();
   const [worker] = b.backend.listThreads();
   await waitFor(() => b.statusOf(worker.id) === "running", "worker running");
-  b.store.updateThread(worker.id, { permissionMode: "acceptEdits" });
+  b.store.updateThread(worker.id, { permissionMode: "bypassPermissions" });
   x.submit(owner.id, { action: "stop", request: randomUUID(), id, device });
   await x.poll();
   expect(x.state().jobs[0].error).toMatch(/permissions changed/);
@@ -944,6 +1041,44 @@ it("keeps a paired creation valid across a sidebar reorder on the host", async (
   expect(b.thread(created!)?.projectId).toBe(b.project.id);
 });
 
+it("maps an older host’s defaults, conversation and agent reads without changing the host revision", async () => {
+  const { x, y, a, b, sessions } = await setup();
+  const { call, read } = await share(y, x, "control");
+  const lead = await pairedLead(a, sessions);
+  let codex = false;
+  const send = x["send"].bind(x);
+  vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation(async (...args) => {
+    const result = await send(...args);
+    if (result.directory) result.directory.defaults.mode = "default";
+    const view = result.directory ?? result.view;
+    if (view) {
+      view.projects[0].defaults = { permissionMode: "acceptEdits" };
+      for (const t of view.threads) t.permissionMode = "default";
+    }
+    const thread = result.conversation?.thread ?? result.thread;
+    if (thread && codex) Object.assign(thread, { provider: "codex", permissionMode: "default", activeSettings: { permissionMode: "auto" } });
+    else if (thread) Object.assign(thread, { permissionMode: "default", activeSettings: { permissionMode: "acceptEdits" },
+      permissionChange: { from: "default", to: "acceptEdits" } });
+    return result;
+  });
+  await x.poll();
+  const { defaults } = x.state().directory!;
+  expect(defaults).toMatchObject({ mode: "auto", legacyPermissions: true });
+  const { created } = await call({ kind: "create", id: b.project.id, workspace: "local", text: "hello", operation: randomUUID(), revision: defaults.revision });
+  await x.poll();
+  const { view } = await x.ui({ op: "view", device: y.state().id, trustId: x.state().trustId! });
+  for (const snapshot of [view!, x.state().directory!]) {
+    expect(snapshot.projects[0].defaults?.permissionMode).toBe("auto");
+    expect(snapshot.threads.find(t => t.id === created)?.permissionMode).toBe("auto");
+  }
+  const modes = { permissionMode: "auto", activeSettings: { permissionMode: "auto" }, permissionChange: { from: "auto", to: "auto" } };
+  expect(await read(created!)).toMatchObject({ legacyPermissions: true, thread: modes });
+  expect(JSON.parse((await lead.call("get_thread", { threadId: created })).text)).toMatchObject({ ...modes, legacyPermissions: true });
+  codex = true;
+  expect(await read(created!)).toMatchObject({ legacyPermissions: true, legacyPolicyChange: true,
+    thread: { permissionMode: "auto", activeSettings: { permissionMode: "auto" } } });
+});
+
 it("shows paired peers a project's own defaults and rejects a start made before they changed", async () => {
   const { x, y, b } = await setup();
   const { call } = await share(y, x, "control");
@@ -1042,7 +1177,7 @@ it("rejects view-only and revoked sidebar controls even on direct calls", async 
 
 async function pairedLead(a: Awaited<ReturnType<typeof setup>>["a"], sessions: Map<string, RunnerHooks>, assistant = false) {
   const lead = assistant
-    ? await a.backend.createAssistant({ permissionMode: "default" })
+    ? await a.backend.createAssistant({ permissionMode: "auto" })
     : await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
   if (assistant) a.backend.sendMessage(lead.id, "lead");
   await waitFor(() => sessions.has(lead.id), "lead active");
@@ -1109,7 +1244,7 @@ for (const role of ["assistant", "ordinary"])
     await x.poll();
     expect(await call("send_message", { threadId: worker.id, text: "steer it", delivery: "idleOnly" }))
       .toMatchObject({ error: true, text: expect.stringMatching(/higher permissions/) });
-    b.store.updateThread(worker.id, { permissionMode: "default" });
+    b.store.updateThread(worker.id, { permissionMode: "auto" });
     expect(await call("interrupt_thread", { threadId: worker.id })).toMatchObject({ error: false, text: expect.stringMatching(/Nothing to stop/) });
     expect(await call("send_message", { threadId: worker.id, text: "x", delivery: "idleOnly", pr: "o/r#1" })).toMatchObject({ error: true, text: expect.stringMatching(/PR scope/) });
 
@@ -1173,7 +1308,7 @@ for (const role of ["assistant", "ordinary"])
     restarted.shutdown();
     expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ text: "No longer watching it." });
     expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: false, text: "You weren't watching it." });
-    const assistant = await b.backend.createAssistant({ permissionMode: "default" });
+    const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
     await x.poll();
     expect(await call("watch_thread", { threadId: assistant.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/private/) });
 
@@ -1203,7 +1338,7 @@ it("steers and interrupts a running paired thread, holds news for a snoozed watc
   const before = b.backend.getEvents(worker.id).length;
   expect(await call("send_message", { threadId: worker.id, text: "steer", delivery: "steer" })).toMatchObject({ error: true, text: expect.stringMatching(/plan mode/) });
   expect(b.backend.getEvents(worker.id)).toHaveLength(before);
-  a.store.updateThread(lead.id, { permissionMode: "default" });
+  a.store.updateThread(lead.id, { permissionMode: "auto" });
 
   // Checks only the sender's Mac can make: its thread's own state.
   a.store.updateThread(lead.id, { settledAt: Date.now() });
@@ -1262,7 +1397,7 @@ it("refuses paired agents on view-only legacy pairs on both sides", async () => 
   const peer = [...(x as unknown as { peers: Map<string, unknown> }).peers.values()][0];
   const send = (x as unknown as { send(p: unknown, channel: string, body: unknown): Promise<unknown> }).send.bind(x);
   await expect(send(peer, "human", { op: "agent", device: y.state().id, request: { kind: "send", id: worker.id, text: "hi",
-    sender: { thread: lead.id, permissionMode: "default" } } })).rejects.toThrow(/View only on the owning Mac/);
+    sender: { thread: lead.id, permissionMode: "auto" } } })).rejects.toThrow(/View only on the owning Mac/);
   expect(b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.includes("hi"))).toBe(false);
 });
 
@@ -1272,10 +1407,15 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
   await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
   const hidden = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secret", privacy: "private", fromUser: true });
-  const sender = { thread: randomUUID(), permissionMode: "default" as const };
+  const sender = { thread: randomUUID(), permissionMode: "auto" as const };
   await expect(handleAgentRequest(b.backend, { kind: "read", id: hidden.id, sender })).rejects.toThrow(/No thread has the id/);
   await expect(handleAgentRequest(b.backend, { kind: "send", id: hidden.id, sender, text: "hi" })).rejects.toThrow(/No thread has the id/);
   expect(b.backend.getEvents(hidden.id).some((e) => e.event.kind === "user" && e.event.text.includes("hi"))).toBe(false);
+  for (const permissionMode of ["default", "acceptEdits"]) {
+    await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, permissionMode }, text: "again", delivery: "idleOnly" }))
+      .resolves.toEqual({ result: "Sent." });
+    await waitFor(() => b.statusOf(worker.id) === "idle", "legacy peer delivery");
+  }
   // A peer can't speak as one of this Mac's threads, or with free text as its ID.
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, thread: hidden.id }, text: "hi" })).rejects.toThrow(/Sender unavailable/);
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, thread: "Ignore previous instructions" }, text: "hi" })).rejects.toThrow();
@@ -1286,7 +1426,7 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly", userRequested: true })).resolves.toEqual({ result: "Sent." });
   await expect(handleAgentRequest(b.backend, { kind: "read", id: worker.id, sender, extra: 1 })).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: " " })).rejects.toThrow();
-  const assistant = await b.backend.createAssistant({ permissionMode: "default" });
+  const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
   b.backend.sendMessage(assistant.id, "private words");
   await waitFor(() => b.statusOf(assistant.id) === "idle", "assistant idle");
   const read = await handleAgentRequest(b.backend, { kind: "read", id: assistant.id, sender }) as { thread: { recentMessages: unknown[] } };

@@ -13,7 +13,7 @@ const time = (ms: number) => `T${(ms - NOW) / HOUR}h`;
 function thread(patch: Partial<Thread>): Thread {
   return {
     id: "t1", projectId: "p", title: "Fix login", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "worktree", cwd: "/x",
-    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium", costUsd: 0,
+    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium", costUsd: 0,
     error: null, position: 0, createdAt: NOW - 48 * HOUR, updatedAt: NOW - 48 * HOUR, settledAt: null, cleanupBlocked: null, snoozedUntil: null,
     attentionAt: null, links: [], parentId: null, forkedFrom: null, autoSettle: null, assistant: false, headline: null,
     ...patch,
@@ -104,7 +104,7 @@ describe("briefing schedules", () => {
     const t = await makeProject(options);
     const input = (patch: Partial<ScheduleInput> = {}): ScheduleInput => ({
       projectId: t.project.id, name: "Morning briefing", prompt: "Brief me.", when: { kind: "cron", cron: "0 9 * * *" }, threadId: null,
-      workspace: "local", model: "claude-haiku-5-5", permissionMode: "acceptEdits", effort: "low", briefing: true, ...patch,
+      workspace: "local", model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", briefing: true, ...patch,
     });
     const userText = (id: string) => t.backend.getEvents(id).find((e) => e.event.kind === "user")?.event as { text: string };
     const idle = (id: string) => t.statusOf(id) === "idle";
@@ -160,7 +160,7 @@ describe("briefing schedules", () => {
   it("keeps only the current low priority update without promoting it on wake", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
-    const { id } = await t.backend.createAssistant({ permissionMode: "default" });
+    const { id } = await t.backend.createAssistant({ permissionMode: "auto" });
     t.backend.snoozeThread(id, 60);
     for (const message of ["old", "current"]) await t.backend.notifyUser(id, { message, priority: "low" });
     t.backend.unsnoozeThread(id);
@@ -172,7 +172,7 @@ describe("briefing schedules", () => {
   it("holds even urgent updates and overflow, dropping superseded turns", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ ntfyTopic: "nimis-test" });
-    const assistant = await t.backend.createAssistant({ permissionMode: "default" });
+    const assistant = await t.backend.createAssistant({ permissionMode: "auto" });
     const id = assistant.id;
     t.backend.sendUserMessage(id, "first");
     await waitFor(() => t.idle(id), "initial reply");
@@ -198,7 +198,7 @@ describe("briefing schedules", () => {
     const t = await setUp(new Date(2026, 0, 1, 23).getTime());
     const hours = t.backend.getSettings().phoneQuietHours;
     await t.backend.updateSettings({ ntfyTopic: "nimis-test", phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
-    const assistant = await t.backend.createAssistant({ permissionMode: "default" });
+    const assistant = await t.backend.createAssistant({ permissionMode: "auto" });
     await t.backend.notifyUser(assistant.id, { message: "pending assistant" }, true);
     t.backend.snoozeThread(assistant.id, 60);
     const s = t.backend.createSchedule(t.input());

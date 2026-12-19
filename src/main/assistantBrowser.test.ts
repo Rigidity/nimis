@@ -6,7 +6,7 @@ import { feedSdk } from "../test/sdkEvents";
 import { browserAccess } from "./assistantBrowser";
 import { browserPartition } from "./browser";
 
-async function setup(permissionMode: "default" | "bypassPermissions" = "bypassPermissions") {
+async function setup(permissionMode: "auto" | "bypassPermissions" = "bypassPermissions") {
   const browser = new FakeBrowserHost(() => {}, { fetch: async () => ({ ok: true, status: 200, text: async () => "<title>Demo</title>" }) });
   const t = await makeProject({ backend: { browser } });
   const primary = await t.backend.createAssistant({ permissionMode });
@@ -111,7 +111,7 @@ it("does not revive a previous handler when switching back before the next messa
 });
 
 it("cannot approve a pending navigation into either profile after a switch", async () => {
-  const { backend, browser, select, id, statusOf } = await setup("default");
+  const { backend, browser, select, id, statusOf } = await setup("auto");
   const open = vi.spyOn(browser, "open");
   const navigate = vi.spyOn(browser, "navigate");
   const approveTurn = () => waitFor(() => {

@@ -645,7 +645,7 @@ describe("restarts", () => {
       sessionId: "s",
       provider: "claude",
       model: null,
-      permissionMode: "default",
+      permissionMode: "auto",
       effort: "medium",
       costUsd: 0,
       error: null,
@@ -1630,7 +1630,7 @@ function threadBase(dir: string): Omit<Thread, "id" | "status" | "position"> {
     sessionId: "s",
     provider: "claude",
     model: null,
-    permissionMode: "default",
+    permissionMode: "auto",
     effort: "medium",
     costUsd: 0,
     error: null,
@@ -2511,16 +2511,39 @@ describe("reasoning effort", () => {
     expect(t.thread(thread.id)!.effort).toBe("medium");
   });
 
+  it.each(["default", "acceptEdits"])("normalizes legacy %s before creating or changing a session", async legacy => {
+    const t = await makeProject();
+    const permissionMode = legacy as never;
+    await t.backend.updateSettings({ defaultPermissionMode: permissionMode });
+    expect(t.backend.getSettings().defaultPermissionMode).toBe("auto");
+    const projectId = t.project.id;
+    expect(t.backend.updateProject(projectId, { defaults: { permissionMode } }).defaults?.permissionMode).toBe("auto");
+    const role = t.backend.createTemplate({ kind: "role", projectId, name: "Role", text: "Work", permissionMode, workspace: null, effort: null, model: null });
+    expect(role.permissionMode).toBe("auto");
+    const input = { projectId, prompt: "hello", workspace: "local" } as const;
+    const { id } = await t.backend.createThread({ ...input, permissionMode });
+    await waitFor(() => t.statusOf(id) === "idle", "ready");
+    expect(t.runnerThreads[0].permissionMode).toBe("auto");
+    await t.backend.setPermissionMode(id, "plan");
+    const change = vi.spyOn(t.runners[0], "setPermissionMode");
+    await t.backend.setPermissionMode(id, permissionMode);
+    expect(change).toHaveBeenCalledWith("auto");
+    await expect(t.backend.setPermissionMode(id, "unknown" as never)).rejects.toThrow(/permission mode/);
+    await expect(t.backend.createThread({ ...input, permissionMode: "unknown" as never })).rejects.toThrow(/permission mode/);
+    expect(t.backend.listThreads()).toHaveLength(1);
+    t.backend.shutdown();
+  });
+
   it("keeps the thread's permission mode when the live session refuses a change", async () => {
     const t = await makeProject();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     t.runners[0].setPermissionMode = async () => {
       throw new Error("refused");
     };
     // The stored mode decides whether the bypassAsks setting answers safety checks, so it mustn't claim bypass.
     await expect(t.backend.setPermissionMode(thread.id, "bypassPermissions")).rejects.toThrow(/refused/);
-    expect(t.thread(thread.id)!.permissionMode).toBe("default");
+    expect(t.thread(thread.id)!.permissionMode).toBe("auto");
   });
 
   it("keeps concurrent edits and unexpected provider modes within the requested ceiling", async () => {
@@ -2529,18 +2552,18 @@ describe("reasoning effort", () => {
     await waitFor(() => t.statusOf(id) === "idle", "first turn");
     const runner: AgentRunner = t.runners[0];
     let release!: () => void;
-    runner.setPermissionMode = vi.fn(() => new Promise<"default">(resolve => { release = () => resolve("default"); }));
+    runner.setPermissionMode = vi.fn(() => new Promise<"auto">(resolve => { release = () => resolve("auto"); }));
     const published = () => t.events.flatMap(e => e.type === "thread-updated" && e.thread.id === id ? [e.thread] : []).at(-1);
-    const first = t.backend.setPermissionMode(id, "auto");
+    const first = t.backend.setPermissionMode(id, "bypassPermissions");
     await expect(t.backend.setPermissionMode(id, "bypassPermissions")).rejects.toThrow(/in progress/);
     expect(runner.setPermissionMode).toHaveBeenCalledTimes(1);
     expect(t.thread(id)!.permissionMode).toBe("plan");
-    expect(t.backend.getThread(id)?.permissionChange).toEqual({ from: "plan", to: "auto" });
+    expect(t.backend.getThread(id)?.permissionChange).toEqual({ from: "plan", to: "bypassPermissions" });
     expect(published()).toEqual(t.backend.getThread(id));
     release();
-    await expect(first).rejects.toThrow(/Ask before tools/);
+    await expect(first).rejects.toThrow(/Auto/);
     expect(published()).toEqual(t.backend.getThread(id));
-    expect(t.thread(id)!.permissionMode).toBe("default");
+    expect(t.thread(id)!.permissionMode).toBe("auto");
     expect(t.backend.getThread(id)?.permissionChange).toBeUndefined();
     runner.setPermissionMode = async () => "plan" as const;
     await t.backend.setPermissionMode(id, "plan");
@@ -2554,14 +2577,14 @@ describe("reasoning effort", () => {
     const runner: AgentRunner = t.runners[0];
     const stop = vi.spyOn(runner, "stop");
     runner.setPermissionMode = async () => reported;
-    await expect(t.backend.setPermissionMode(id, "default")).rejects.toThrow(/stopped/);
+    await expect(t.backend.setPermissionMode(id, "auto")).rejects.toThrow(/stopped/);
     expect(stop).toHaveBeenCalledOnce();
     expect(t.thread(id)!.permissionMode).toBe("plan");
   });
 
   it("ignores a replaced session's outstanding model and permission acknowledgements", async () => {
     const t = await makeProject();
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(id) === "idle", "first turn");
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -2595,10 +2618,10 @@ describe("reasoning effort", () => {
       pending = t.backend.listThreads().find(th => th.id === thread.id)?.permissionChange;
       throw new Error("refused");
     };
-    await expect(t.backend.setPermissionMode(thread.id, "default")).rejects.toThrow(/refused/);
+    await expect(t.backend.setPermissionMode(thread.id, "auto")).rejects.toThrow(/refused/);
     // A safety check arriving mid-switch already sees the less permissive mode.
-    expect(storedWhileSwitching).toBe("default");
-    expect(pending).toEqual({ from: "bypassPermissions", to: "default" });
+    expect(storedWhileSwitching).toBe("auto");
+    expect(pending).toEqual({ from: "bypassPermissions", to: "auto" });
     const last = t.events.findLast(e => e.type === "thread-updated" && e.thread.id === thread.id);
     expect(last?.type === "thread-updated" && last.thread).toEqual(t.backend.getThread(thread.id));
     expect(t.backend.getThread(thread.id)?.permissionChange).toBeUndefined();
@@ -3553,7 +3576,7 @@ describe("links", () => {
 
   it("doesn't link from a denied tool call", async () => {
     const t = await makeProject();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "link", workspace: "local", permissionMode: "default" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "link", workspace: "local", permissionMode: "auto" });
     for (let i = 0; i < 3; i++) {
       await waitFor(() => t.backend.pendingApprovals().length === 1, "an approval");
       const [approval] = t.backend.pendingApprovals();
@@ -4431,7 +4454,7 @@ describe("link status and auto-settle", () => {
     const t = await ghProject();
     const id = await t.start("openpr");
     // An approval holds the turn open however long the setup below takes; a timed one can end first.
-    await t.backend.setPermissionMode(id, "default");
+    await t.backend.setPermissionMode(id, "auto");
     t.backend.sendMessage(id, "use a tool");
     await waitFor(() => t.statusOf(id) === "awaiting-approval", "the turn to wait on an approval");
     // A locked worktree is clean, so the delete stops the session, but git refuses to remove it.
@@ -4488,7 +4511,7 @@ describe("link status and auto-settle", () => {
   it("waits for a busy thread's turn, or an approval, to end before settling it", async () => {
     const t = await ghProject();
     t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
-    const id = await t.start("fix PR #1", "local", "default");
+    const id = await t.start("fix PR #1", "local", "auto");
     await t.backend.refreshLinks();
     // A turn waiting for an approval.
     t.backend.sendMessage(id, "tool");
@@ -5050,7 +5073,7 @@ describe("link status and auto-settle", () => {
 
   it("keeps a note Nimis queued for a busy thread marked as its own, across a restart", async () => {
     const t = await makeProject();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
     const text = "From Nimis: Desktop work on the paired desktop finished.\nIts report follows.";
     t.backend["sendNimisNote"](thread.id, text);
@@ -5254,7 +5277,7 @@ describe("link status and auto-settle", () => {
     expect(state()).toBeUndefined();
     const other = await t.start();
     const duplicate = await t.backend.addLink(other, ref, "implementing");
-    await t.backend.setPermissionMode(id, "default");
+    await t.backend.setPermissionMode(id, "auto");
     await refresh();
     expect(state()).toMatchObject({ paused: true, attempts: 0 });
     t.backend.removeLink(other, duplicate.id);
@@ -5281,7 +5304,7 @@ describe("link status and auto-settle", () => {
     await t.send(id, "pause conflict resolution");
     await t.backend.addLink(id, ref, "implementing");
     expect(link().conflictResolution?.paused).toBe(true);
-    const other = await t.start("hello", "local", "default");
+    const other = await t.start("hello", "local", "auto");
     const head = sh(t.clone, "rev-parse", "HEAD");
     t.github.setStatus("acme/app", number, { head, conflicts: true, target: {
       branch: sh(t.clone, "branch", "--show-current"), repo: "acme/app", base: "release", baseHead: "base",
@@ -5387,7 +5410,7 @@ describe("link status and auto-settle", () => {
         case "paused": await t.backend.setConflictResolution(id, link().id, false); break;
         case "interrupted": before.push(t.store.appendEvent(parent, { kind: "interrupted" })); break;
         case "settled worker": await t.backend.settleThread(id); break;
-        case "permission": t.store.updateThread(parent, { permissionMode: "default" }); break;
+        case "permission": t.store.updateThread(parent, { permissionMode: "auto" }); break;
         case "provider":
           await t.backend.updateSettings({ providers: ["codex"] });
           expect(t.thread(id)?.provider).toBe("codex");
@@ -5500,7 +5523,7 @@ describe("link status and auto-settle", () => {
 
   async function reviewProject() {
     const t = await ghProject({ watchBatchMs: 20 });
-    const id = await t.start("hello", "local", "default");
+    const id = await t.start("hello", "local", "auto");
     const refs = ["acme/app#5", "acme/app#6", "acme/app#7"];
     for (const [i, ref] of refs.entries()) {
       t.github.put("acme/app", { kind: "github-pr", number: i + 5, title: "Change", state: "open" });
@@ -5639,7 +5662,7 @@ describe("link status and auto-settle", () => {
     expect(t.notes()[0]).toContain("Verify heads and prior findings");
     expect(t.notes()[0]).toContain("Report here.");
     expect(t.notes()[0]).toContain("under 300 characters");
-    expect(t.thread(t.id)?.permissionMode).toBe("default");
+    expect(t.thread(t.id)?.permissionMode).toBe("auto");
     await t.refresh();
     expect(t.notes()).toHaveLength(1);
     t.backend.shutdown();

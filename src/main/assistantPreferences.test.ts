@@ -8,7 +8,7 @@ import { ASSISTANT_INSTRUCTIONS } from "./assistant";
 
 it("keeps personal preferences separate from permissions, unrelated settings and mixed notes", async () => {
   const { backend, store } = await makeBackend(tempDir());
-  const assistant = await backend.createAssistant({ permissionMode: "default" });
+  const assistant = await backend.createAssistant({ permissionMode: "auto" });
   const path = join(assistant.cwd, "notes", "work.md");
   mkdirSync(join(assistant.cwd, "notes"));
   const original = "Keep it brief. Ship this time only. Worker 3 is waiting.";

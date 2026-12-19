@@ -22,7 +22,7 @@ function addThread(store: Store, title: string, projectId = "p1"): Thread {
   const now = ++n;
   return store.insertThread({
     id: `t${now}`, projectId, title, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
-    branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: now, updatedAt: now,
+    branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: now, updatedAt: now,
   });
 }
 

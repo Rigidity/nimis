@@ -14,7 +14,7 @@ type T = Awaited<ReturnType<typeof makeProject>>;
 // Slower than the default test pace, so the turn reliably ends before the background agent does.
 const project = () => makeProject({ fake: { timeScale: 0.05 } });
 
-const start = (t: T, prompt: string, permissionMode: "default" | "bypassPermissions" = "bypassPermissions") =>
+const start = (t: T, prompt: string, permissionMode: "auto" | "bypassPermissions" = "bypassPermissions") =>
   t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode });
 
 const timeline = (t: T, threadId: string) => buildTimeline(t.backend.getEvents(threadId));
@@ -65,7 +65,7 @@ describe("sub-agents", () => {
 
   it("asks for a sub-agent's tool call with its task id, and an approval after the turn leaves the thread idle", async () => {
     const t = await project();
-    const thread = await start(t, "run an agent", "default");
+    const thread = await start(t, "run an agent", "auto");
     await waitFor(() => t.backend.pendingApprovals().length === 1 && t.results(thread.id).length === 1, "the background agent's approval");
     const [request] = t.backend.pendingApprovals();
     expect(request).toMatchObject({ toolName: "Bash", agentId: agent(t, thread.id, "Check the test setup")!.taskId });
@@ -85,7 +85,7 @@ describe("sub-agents", () => {
 
   it("keeps a failed turn's error once a background agent's approval is answered", async () => {
     const t = await project();
-    const thread = await start(t, "run an agent and fail", "default");
+    const thread = await start(t, "run an agent and fail", "auto");
     await waitFor(() => t.backend.pendingApprovals().length === 1 && t.results(thread.id).length === 1, "the failed turn and the approval");
     expect(t.statusOf(thread.id)).toBe("awaiting-approval");
     const requested = t.thread(thread.id)!.activityAt!;
@@ -97,7 +97,7 @@ describe("sub-agents", () => {
 
   it("Stop while only a background agent's approval is open ends it, and leaves no mark on the next turn", async () => {
     const t = await project();
-    const thread = await start(t, "run an agent", "default");
+    const thread = await start(t, "run an agent", "auto");
     await waitFor(() => t.backend.pendingApprovals().length === 1 && t.results(thread.id).length === 1, "the background agent's approval");
     expect(t.statusOf(thread.id)).toBe("awaiting-approval");
 

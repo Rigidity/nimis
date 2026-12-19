@@ -30,7 +30,7 @@ const settingsChange = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("profile"),
     field: z.enum(["browserProfile", "name", "model", "effort", "permissionMode"]),
-    value: profileValue.describe("Embedded browser profile (home, alternate, off), name, enabled model ID (selects its provider), effort (low, medium, high, xhigh, max) or permission mode (plan, default, acceptEdits, auto, bypassPermissions)."),
+    value: profileValue.describe("Embedded browser profile (home, alternate, off), name, enabled model ID (selects its provider), effort (low, medium, high, xhigh, max) or permission mode (plan, auto, bypassPermissions)."),
   }),
   z.strictObject({ action: z.literal("instructions"), text: z.string().max(MAX_INSTRUCTIONS) }),
   followUp,

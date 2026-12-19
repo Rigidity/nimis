@@ -43,7 +43,7 @@ it("keeps explicit Plan and Worktree overrides with the saved role revision afte
   const key = "role:" + newThreadDraftKey("project", "bead");
   const role = { kind: "role", id: "r", projectId: null, name: "Read", text: "Read", workspace: "local",
     permissionMode: "bypassPermissions", model: null, effort: "high", createdAt: 1, updatedAt: 2 } as const;
-  const manual = { workspace: "worktree", permissionMode: "default", model: "model", effort: "low" } as const;
+  const manual = { workspace: "worktree", permissionMode: "auto", model: "model", effort: "low" } as const;
   const overrides = { permissionMode: "plan", workspace: "worktree" } as const;
   new DraftStore(() => storage).set(key, roleDraft(roleKey(role), overrides));
   const saved = readRoleDraft(new DraftStore(() => storage).get(key))!;
@@ -51,6 +51,9 @@ it("keeps explicit Plan and Worktree overrides with the saved role revision afte
   expect(saved.key).not.toBe(roleKey({ ...role, updatedAt: 3 }));
   expect(draftChoices({ manual, overrides: saved.overrides }, role)).toEqual({ ...manual, ...overrides, effort: "high" });
   expect(readRoleDraft(roleDraft(roleKey(role)))?.overrides).toEqual({});
+  for (const permissionMode of ["default", "acceptEdits"]) {
+    expect(readRoleDraft(JSON.stringify({ key: roleKey(role), overrides: { permissionMode } }))?.overrides).toEqual({ permissionMode: "auto" });
+  }
   expect(readRoleDraft("bad")).toBeUndefined();
   expect(readRoleDraft(JSON.stringify({ key: roleKey(role), overrides: { permissionMode: "unknown" } }))).toBeUndefined();
 });

@@ -1,5 +1,5 @@
 import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
-import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES } from "@shared/types";
+import { EFFORT_LEVELS, NO_PROJECT, upgradePermissionMode, PERMISSION_MODES } from "@shared/types";
 import { useCallback, useSyncExternalStore } from "react";
 
 /**
@@ -48,6 +48,7 @@ export function readRoleDraft(raw: string): { key: string; overrides: Partial<Co
   try {
     const { key, overrides } = JSON.parse(raw);
     if (typeof key !== "string" || !overrides || typeof overrides !== "object" || Array.isArray(overrides)) return;
+    if ("permissionMode" in overrides) overrides.permissionMode = upgradePermissionMode(overrides.permissionMode);
     for (const [field, value] of Object.entries(overrides)) {
       if (field === "workspace" && (value === "local" || value === "worktree")) continue;
       if (field === "permissionMode" && PERMISSION_MODES.some(mode => mode.value === value)) continue;

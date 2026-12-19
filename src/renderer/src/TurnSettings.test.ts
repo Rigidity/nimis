@@ -33,4 +33,9 @@ it("explains paired permission changes without offering a local interrupt", () =
     ...selected, provider: "claude", permissionChange: { from: "bypassPermissions", to: "plan" },
   } }));
   expect(claude).toMatch(/Waiting for Claude.*Bypass permissions.*Plan/);
+  const legacy = renderToStaticMarkup(createElement(TurnSettings, { paired: true, thread: {
+    ...selected, provider: "claude", permissionChange: { from: "auto", to: "auto" },
+  } }));
+  expect(legacy).toContain("confirm a permission change");
+  expect(legacy).not.toContain("→");
 });

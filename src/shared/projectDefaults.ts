@@ -1,5 +1,5 @@
 import { enabledProviders, providerOfModel } from "./providers";
-import { EFFORT_LEVELS, PERMISSION_MODES, type Project, type ProjectDefaults, type Settings, type Workspace, WORKSPACES } from "./types";
+import { EFFORT_LEVELS, upgradePermissionMode, PERMISSION_MODES, type Project, type ProjectDefaults, type Settings, type Workspace, WORKSPACES } from "./types";
 
 /** What a new thread in a project starts with, before a template, role or explicit choice changes it. */
 export type NewThreadDefaults = Pick<Settings, "defaultModel" | "defaultEffort" | "defaultPermissionMode"> & { workspace: Workspace };
@@ -10,7 +10,8 @@ export function cleanProjectDefaults(value: unknown): ProjectDefaults {
   const out: ProjectDefaults = {};
   if (typeof given.model === "string" && given.model.trim() && given.model.length <= 200) out.model = given.model.trim();
   if (EFFORT_LEVELS.some(e => e.value === given.effort)) out.effort = given.effort as ProjectDefaults["effort"];
-  if (PERMISSION_MODES.some(m => m.value === given.permissionMode)) out.permissionMode = given.permissionMode as ProjectDefaults["permissionMode"];
+  const mode = PERMISSION_MODES.find(m => m.value === upgradePermissionMode(given.permissionMode));
+  if (mode) out.permissionMode = mode.value;
   if (WORKSPACES.some(w => w.value === given.workspace)) out.workspace = given.workspace as Workspace;
   return out;
 }

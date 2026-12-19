@@ -234,8 +234,8 @@ describe("the assistant", () => {
 
   it("keeps three assistants separate through messages, instruction changes and restart", async () => {
     const t = await setUp();
-    const first = await t.backend.createAssistant({ model: "sonnet", permissionMode: "default" });
-    const blank = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" }, model: "sonnet", permissionMode: "default" });
+    const first = await t.backend.createAssistant({ model: "sonnet", permissionMode: "auto" });
+    const blank = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" }, model: "sonnet", permissionMode: "auto" });
     const coding = await t.backend.createAssistant({ profile: { name: "Builder", instructions: ASSISTANT_INSTRUCTIONS + "\nPrefer small changes." }, model: "opus", permissionMode: "plan" });
     expect(new Set([first.cwd, blank.cwd, coding.cwd]).size).toBe(3);
     for (const home of [first, blank, coding]) writeFileSync(join(home.cwd, "sample"), "a".repeat(1000000));
@@ -294,7 +294,7 @@ describe("the assistant", () => {
     const t = await setUp();
     const folder = t.backend.assistantFolder();
     expect(folder).toBe(join(t.dir, "assistant"));
-    const assistant = await t.backend.createAssistant({ model: "sonnet", permissionMode: "acceptEdits" });
+    const assistant = await t.backend.createAssistant({ model: "sonnet", permissionMode: "auto" });
 
     // Its home: a git repository of its own, with its briefing for either agent.
     expect(existsSync(join(folder, ".git"))).toBe(true);
@@ -303,7 +303,7 @@ describe("the assistant", () => {
 
     const project = t.backend.listProjects().find((p) => p.id === assistant.projectId)!;
     expect(project).toMatchObject({ name: "Assistant", path: folder, assistant: true });
-    expect(assistant).toMatchObject({ assistant: true, title: "Assistant", workspace: "local", cwd: folder, status: "idle", permissionMode: "acceptEdits", provider: "claude" });
+    expect(assistant).toMatchObject({ assistant: true, title: "Assistant", workspace: "local", cwd: folder, status: "idle", permissionMode: "auto", provider: "claude" });
     // Nothing runs until the user writes to it.
     expect(t.backend.getEvents(assistant.id)).toEqual([]);
     expect(t.runnersCreated()).toBe(0);
@@ -933,7 +933,7 @@ describe("Settings assistant lifecycle", () => {
 
   it.each(["reset", "delete"] as const)("%s isolates old notes, history and preferences but preserves files, holds and worker data", async action => {
     const t = await setUp();
-    const a = await t.backend.createAssistant({ permissionMode: "default" });
+    const a = await t.backend.createAssistant({ permissionMode: "auto" });
     const worker = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello" });
     t.backend.editChecklist(worker.id, ["worker"], []);
     t.backend.editChecklist(a.id, ["private"], []);

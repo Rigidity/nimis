@@ -15,7 +15,7 @@ function insertLegacySchedule(store: Store, id: "timed" | "delegated" | "follow-
   store["db"].prepare(`INSERT INTO schedules (id, project_id, thread_id, name, prompt, run_at, workspace, model, permission_mode,
     effort, paused, next_run_at, delegated_next_run_at, idle_check_at, briefing, created_at, updated_at)
     VALUES (?, 'repo', ?, 'Check', 'Check progress', ?, 'local', 'sonnet', ?, 'medium', 0, ?, ?, ?, 0, 1, 1)`)
-    .run(id, idle ? "worker" : null, idle ? null : 60_000, idle ? "plan" : "default",
+    .run(id, idle ? "worker" : null, idle ? null : 60_000, idle ? "plan" : "auto",
       id === "timed" ? 60_000 : null, id === "delegated" ? 60_000 : null, idle ? 60_000 : null);
 }
 
@@ -39,6 +39,110 @@ describe("Store", () => {
       expect(store.getValue("relaunchPolicy")).toBe(nextPolicy);
       store["db"].close();
     });
+
+  it.each(["default", "acceptEdits"])("upgrades %s once, including saved delegation limits", mode => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("askNimisTools"))));
+    old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+    old.setSetting("defaultPermissionMode", mode);
+    old.setSetting("askNimisTools", false);
+    old.setSetting("pairedDesktops.v1", { jobs: [{ owner: "worker", queue: [{ ceiling: "acceptEdits", instruction: 7 }] }],
+      receipts: { pending: { thread: "worker", ceiling: "default" } } });
+    insertLegacySchedule(old, "delegated");
+    old["db"].prepare("UPDATE projects SET thread_defaults=?").run(JSON.stringify({ permissionMode: mode, effort: "high" }));
+    old["db"].prepare("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('worker','repo','Work','idle','/repo',?,0,1)").run(mode);
+    old["db"].prepare("INSERT INTO templates (id, kind, name, text, permission_mode, created_at, updated_at) VALUES ('role','role','Role','Work',?,0,1)").run(mode);
+    old["db"].prepare("UPDATE schedules SET permission_mode=?, assistant_target_mode=?").run(mode, mode);
+    old.delegateSchedule("delegated", "worker", mode as never, "request");
+    old["db"].close();
+    const store = new Store(file);
+    expect(store.getValue("defaultPermissionMode")).toBe("auto");
+    expect(store.getValue("askNimisTools")).toBeNull();
+    expect(store.getValue("pairedDesktops.v1")).toEqual({
+      jobs: [{ owner: "worker", queue: [{ ceiling: "auto", priorCeiling: "acceptEdits", ...(mode === "acceptEdits" && { instruction: 7 }) }] }],
+      receipts: { pending: { thread: "worker", ceiling: "auto", priorWorkerMode: mode, ...(mode === "acceptEdits" && { permissionsChanged: true }) } },
+    });
+    expect(store.getProject("repo")?.defaults).toEqual({ permissionMode: "auto", effort: "high" });
+    expect(store.getThread("worker")?.permissionMode).toBe("auto");
+    expect(store.getTemplate("role")?.permissionMode).toBe("auto");
+    expect(store["db"].prepare("SELECT permission_mode, assistant_target_mode FROM schedules").get())
+      .toMatchObject({ permission_mode: "auto", assistant_target_mode: "auto" });
+    expect(store["db"].prepare("SELECT ceiling FROM schedule_delegations").get()).toMatchObject({ ceiling: "auto" });
+    store.setSetting("defaultPermissionMode", "plan");
+    const journal = store.getValue("pairedDesktops.v1");
+    store.updateThread("worker", { permissionMode: "bypassPermissions" });
+    store["db"].close();
+    const reopened = new Store(file);
+    expect(reopened.getValue("pairedDesktops.v1")).toEqual(journal);
+    expect(reopened.getValue("defaultPermissionMode")).toBe("plan");
+    expect(reopened.getThread("worker")?.permissionMode).toBe("bypassPermissions");
+    reopened["db"].close();
+  });
+
+  it("keeps automatic conflict repair paused only where the upgrade would lift the parent limit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("askNimisTools"))));
+    old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+    const db = old["db"];
+    const thread = db.prepare(`INSERT INTO threads (id, parent_id, project_id, title, status, cwd, permission_mode, created_at, updated_at)
+      VALUES (?, ?, 'repo', 'Work', 'idle', '/repo', ?, 0, 1)`);
+    thread.run("parent", null, "default");
+    for (const [id, mode] of [["1", "auto"], ["2", "acceptEdits"], ["3", "default"]]) {
+      thread.run(id, "parent", mode);
+      db.prepare(`INSERT INTO thread_links(id, thread_id, kind, ref, role, source, state, created_at, updated_at)
+        VALUES (?, ?, 'github-pr', ?, 'implementing', 'manual', 'open', 0, 1)`).run(id, id, "org/repo#" + id);
+    }
+    db.exec("INSERT INTO conflict_resolution(pr, attempts, blocked) VALUES (pr_key('org/repo#1'), 2, 1)");
+    db.close();
+    const store = new Store(file);
+    expect(store["db"].prepare("SELECT paused, attempts, blocked FROM conflict_resolution ORDER BY pr").all()).toEqual([
+      { paused: 1, attempts: 2, blocked: 1 }, { paused: 1, attempts: 0, blocked: 0 },
+    ]);
+    expect(store.getThread("3")?.links[0].conflictResolution).toBeFalsy();
+    store["db"].close();
+  });
+
+  it.each([
+    ["valid delegation", "default", "acceptEdits", "auto", false],
+    ["wider target", "auto", "acceptEdits", "auto", true],
+    ["lower creator", "default", "auto", "acceptEdits", true],
+    ["lower ceiling", "default", "auto", "auto", true],
+    ["valid follow-up", "default", "auto", "auto", false],
+    ["changed target pin", "acceptEdits", "auto", "auto", true],
+    ["changed assistant", "default", "acceptEdits", "auto", true],
+    ["lower role", "default", "auto", "auto", true],
+  ] as const)("preserves the schedule check for %s across the upgrade", (reason, target, mode, owner, paused) => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("askNimisTools"))));
+    old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+    const db = old["db"];
+    const insert = db.prepare("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES (?,'repo','Work','idle','/repo',?,0,1)");
+    insert.run("worker", target);
+    insert.run("owner", owner);
+    insert.run("assistant", owner);
+    insertLegacySchedule(old, "delegated");
+    db.prepare("UPDATE schedules SET thread_id='worker', permission_mode=?").run(mode);
+    old.delegateSchedule("delegated", "owner", reason === "lower ceiling" ? "default" as never : "auto", "request");
+    if (["valid follow-up", "changed target pin", "changed assistant", "lower role"].includes(reason)) {
+      db.exec(`UPDATE schedules SET assistant_home='home', assistant_primary='assistant', assistant_delivery='thread',
+        assistant_condition='ready', assistant_provider='claude', assistant_access_revision='0:3:alternate',
+        assistant_target_mode='default', delegated_check_at=delegated_next_run_at, delegated_next_run_at=NULL`);
+      if (reason === "lower role") db.exec(`INSERT INTO templates (id, kind, name, text, permission_mode, created_at, updated_at)
+        VALUES ('role','role','Role','Work','default',0,1);
+        UPDATE schedules SET assistant_delivery='worker', assistant_role_id='role'`);
+    }
+    db.close();
+    const store = new Store(file);
+    expect(store.getSchedule("delegated")).toMatchObject({ permissionMode: "auto", paused, updatedAt: paused ? 2 : 1,
+      nextRunAt: paused ? null : 60_000, lastError: paused ? expect.stringMatching(/Review this schedule/) : null });
+    store["db"].close();
+  });
 
   it("preserves existing assistant delivery and browser bindings when adding role targets", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
@@ -93,7 +197,7 @@ describe("Store", () => {
     expect(index).toBeGreaterThan(MIGRATIONS.findIndex(m => m.includes("ADD COLUMN private_home")));
     const old = new Store(file, MIGRATIONS.slice(0, index));
     old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
-    old.delegateSchedule("delegated", "worker", "default", "request");
+    old.delegateSchedule("delegated", "worker", "auto", "request");
     insertLegacySchedule(old, "timed");
     insertLegacySchedule(old, "delegated");
     old["db"].close();
@@ -185,7 +289,7 @@ describe("Store", () => {
       old.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
       old.insertThread({
         id: "t", projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
-        branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+        branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
       });
       old.setSetting("decisionShip:x", "old");
       old.setSetting("decisionFeedback:x", "keep");
@@ -214,7 +318,7 @@ describe("Store", () => {
     old.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
     const parent = old.insertThread({
       id: "t", projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
-      branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+      branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
     });
     old.insertThread({ ...parent, id: "child", parentId: "t" });
     old.insertThread({ ...parent, id: "later", parentId: "t", createdAt: Date.now() + 60_000 });
@@ -415,7 +519,7 @@ describe("Store", () => {
       before.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
       before.insertThread({
         id: "t", projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
-        branch: null, sessionId: "s", provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+        branch: null, sessionId: "s", provider: "claude", model: "claude-opus-5-5", permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
       });
       const sdk = (message: Record<string, unknown>) => before.appendEvent("t", { kind: "sdk", message: { parent_tool_use_id: null, ...message } } as unknown as ThreadEvent);
       insertLegacyEvent(before, "t", { kind: "user", text: "hi there" });
@@ -532,7 +636,7 @@ describe("Store", () => {
       for (const [id, prompt] of Object.entries(prompts)) {
         before.insertThread({
           id, projectId: "p", title: id, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
-          branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+          branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
         });
         // What setup reported comes before the prompt in a thread's events; later messages don't count.
         before.appendEvent(id, { kind: "setup", stream: "info", text: "Creating worktree, see https://github.com/o/r/pull/99" });
@@ -638,7 +742,7 @@ describe("Store", () => {
       if (!store.getProject("p1")) store.insertProject({ id: "p1", name: "Project", path: "/tmp/p1", setupScript: "", createdAt: 1 });
       store.insertThread({
         id, projectId: "p1", title, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp", worktreePath: null,
-        branch: null, sessionId: null, provider, assistant, model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
+        branch: null, sessionId: null, provider, assistant, model: null, permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
       });
     }
     it("cleans only untouched legacy corrections once, preserving user text and queue order", () => {
@@ -797,7 +901,7 @@ it("keeps where an automated message came from when an interrupted turn puts it 
   store.insertThread({
     id: "t", projectId: "p", title: "T", titleSource: "user", titledAtTurn: 0, status: "idle",
     workspace: "local", cwd: "/p", worktreePath: null, branch: null, sessionId: null, provider: "codex",
-    model: null, permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
+    model: null, permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
   });
   const origin = { scheduled: { id: "s", name: "Nightly" }, fromNimis: true as const };
   const scheduled = store.appendEvent("t", { kind: "user", text: "scheduled" });

@@ -50,11 +50,11 @@ async function fixture() {
     return { status: res.status, body: await res.json() as unknown };
   };
   const start = async () => {
-    const { id } = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    const { id } = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", permissionMode: "auto" });
     await waitFor(() => sessions.has(id), "session ready");
     return id;
   };
-  const assistant = await backend.createAssistant({ permissionMode: "default" });
+  const assistant = await backend.createAssistant({ permissionMode: "auto" });
   backend.sendMessage(assistant.id, "hello");
   await waitFor(() => sessions.has(assistant.id), "assistant session ready");
   const ordinary = await start();
@@ -67,6 +67,20 @@ async function fixture() {
   };
   return { ...t, fetch, phone, cookie, request, sessions, start, assistant: assistant.id, home: assistant.projectId, ordinary, ask, propose };
 }
+
+it("upgrades permission selections from an older paired phone and rejects unknown modes", async () => {
+  const t = await fixture();
+  for (const mode of ["default", "acceptEdits"]) {
+    await t.backend.updateSettings({ defaultPermissionMode: "plan" });
+    expect(await t.request("updateSettings", { defaultPermissionMode: mode }, { defaultPermissionMode: "plan" }))
+      .toMatchObject({ status: 200, body: { defaultPermissionMode: "auto" } });
+    await t.backend.setPermissionMode(t.ordinary, "plan");
+    expect((await t.request("setPermissionMode", t.ordinary, mode)).status).toBe(200);
+    expect(t.thread(t.ordinary)?.permissionMode).toBe("auto");
+  }
+  expect((await t.request("setPermissionMode", t.ordinary, "unknown")).status).not.toBe(200);
+  expect(t.thread(t.ordinary)?.permissionMode).toBe("auto");
+});
 
 it("applies a paired Reject selection to bypass safety and sandbox requests", async () => {
   const t = await fixture();

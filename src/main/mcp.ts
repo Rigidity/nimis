@@ -1,6 +1,6 @@
 import { agentTime, eventSentAt } from "./agentTime";
 import { ROLE_CONTEXT } from "@shared/templates";
-import { EFFORT_LEVELS, NO_PROJECT, PERMISSION_MODES, WORKSPACES, generalTasks } from "@shared/types";
+import { EFFORT_LEVELS, NO_PROJECT, WORKSPACES, generalTasks } from "@shared/types";
 // nimis's own tools, given to every thread's session so its agent can see and steer other threads
 // and link what it works on. Timelines name them `mcp__nimis__<name>`, as Claude Code does.
 //
@@ -14,7 +14,7 @@ import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { type EffortLevel, formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
+import { type EffortLevel, formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PERMISSION_VALUES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import type { TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
@@ -163,7 +163,7 @@ const TOOLS = {
         name: z.string(),
         text: z.string().describe("Literal shared instructions. Keep secrets out."),
         workspace: z.enum(WORKSPACES.map(w => w.value)).optional(),
-        permissionMode: z.enum(PERMISSION_MODES.map(m => m.value)).optional(),
+        permissionMode: z.enum(PERMISSION_VALUES).optional(),
         model: z.enum(allModels().map(m => m.value)).optional(),
         effort: z.enum(EFFORT_LEVELS.map(e => e.value)).optional(),
       }),
@@ -321,10 +321,10 @@ const TOOLS = {
         ),
       reason: z.string().optional().describe("Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override."),
       permissionMode: z
-        .enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"])
+        .enum(PERMISSION_VALUES)
         .optional()
         .describe(
-          'From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions: Ask by default, Approve or Reject). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
+          'From least to most allowed: "plan", "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions: Ask by default, Approve or Reject). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
         ),
     },
     run: async ({ backend, self }, args) => {

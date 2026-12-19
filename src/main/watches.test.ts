@@ -388,7 +388,7 @@ describe("direct turns on watched threads", () => {
   });
 
   it("keeps direct approvals and terminal events visible to the user and other watchers only", async () => {
-    const t = await watchedWorker(undefined, "default");
+    const t = await watchedWorker(undefined, "auto");
     const { worker, assistant } = t;
     const before = t.events.length;
     t.backend.sendUserMessage(worker, "tool");
@@ -889,7 +889,7 @@ describe("delegated PR follow-up", () => {
 
   it.each(["slow work", "run a tool"])("keeps the coordinator active during a watched assignment (%s)", async prompt => {
     const t = await setUp();
-    const worker = await t.child(prompt, "default");
+    const worker = await t.child(prompt, "auto");
     await waitFor(() => t.statusOf(worker) === (prompt === "slow work" ? "running" : "awaiting-approval"), "child");
     await expect(t.backend.settleWhenTurnEnds(t.self)).rejects.toThrow(/Pending work/);
     expect(t.thread(t.self)?.settledAt).toBeNull();
@@ -1463,7 +1463,7 @@ describe("suspended watches", () => {
 
   it("suspends approval authority until the watcher reopens", async () => {
     const t = await setUp();
-    const worker = await t.start("hello", "default");
+    const worker = await t.start("hello", "auto");
     t.backend.watchThread(t.self, worker, ["needs-input"]);
     await t.backend.settleThread(t.self);
     t.backend.sendMessage(worker, "run a tool");
@@ -2036,7 +2036,7 @@ describe("thread watches", () => {
     const failing = await t.child("fail now");
     await waitFor(() => t.notes(t.self).some((n) => n.includes(`(${failing}) failed`)), "the failure note");
 
-    const asking = await t.child("run a tool", "default");
+    const asking = await t.child("run a tool", "auto");
     await waitFor(() => t.notes(t.self).some((n) => /is waiting for approval \S+ to use Bash: "/.test(n) && n.includes(`(${asking})`)), "the approval note");
 
     const questioning = await t.child("ask a question");
@@ -2095,7 +2095,7 @@ describe("thread watches", () => {
     const [a, b] = [await t.start("one"), await t.start("two")];
     await t.call("watch_thread", { threadId: a, events: ALL });
     await t.call("watch_thread", { threadId: b, events: ALL });
-    await t.backend.setPermissionMode(t.self, "default");
+    await t.backend.setPermissionMode(t.self, "auto");
     t.backend.sendMessage(t.self, "use a tool");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the watcher's approval");
     t.backend.sendMessage(a, "more");
@@ -2249,7 +2249,7 @@ describe("thread watches", () => {
   it("tells watchers nothing about what nimis cut off by quitting, and starts no session at launch", async () => {
     const t = await setUp();
     // Not watched for approvals, so the fake coordinator leaves its approval waiting.
-    const child = await t.child("run a tool", "default", ["finished", "failed", "stopped"]);
+    const child = await t.child("run a tool", "auto", ["finished", "failed", "stopped"]);
     await waitFor(() => t.backend.pendingApprovals().length === 1 && t.idle(t.self), "the child's approval");
     // Not resumed at launch: the child is cut off as nimis starts.
     await t.backend.updateSettings({ resumeOnLaunch: false });
@@ -2520,10 +2520,10 @@ describe("answering a watched thread's approvals and questions", () => {
     const t = await setUp();
     // Watched for approvals by `other`, not the fake coordinator (which would answer itself).
     const other = await t.start("hello");
-    const worker = await t.start("hello", "default");
+    const worker = await t.start("hello", "auto");
     await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
     // Another thread waiting too, which isn't the worker's.
-    const bystander = await t.start("hello", "default");
+    const bystander = await t.start("hello", "auto");
     t.backend.sendMessage(bystander, "run a tool");
     t.backend.sendMessage(worker, "run a tool");
     await waitFor(() => !!waiting(t, worker) && !!waiting(t, bystander), "the approvals");
@@ -2579,7 +2579,7 @@ describe("answering a watched thread's approvals and questions", () => {
   it("answers only for a thread watching for needs-input, never its own, and leaves wide removals outside bypass to the user", async () => {
     const t = await setUp();
     const other = await t.start("hello");
-    const worker = await t.start("hello", "default");
+    const worker = await t.start("hello", "auto");
     await t.call("watch_thread", { threadId: worker, events: ["finished"] }, other);
     t.backend.sendMessage(worker, "run a tool");
     await waitFor(() => !!waiting(t, worker), "the approval");
@@ -2600,7 +2600,7 @@ describe("answering a watched thread's approvals and questions", () => {
     await waitFor(() => t.idle(worker), "the turn to finish");
 
     // Only bypass peers may approve safety checks.
-    for (const mode of ["default", "bypassPermissions"] as const) {
+    for (const mode of ["auto", "bypassPermissions"] as const) {
       await t.backend.setPermissionMode(worker, mode);
       t.backend.sendMessage(worker, "safety");
       await waitFor(() => !!waiting(t, worker), `the hook write's check in ${mode}`);
@@ -2633,7 +2633,7 @@ describe("answering a watched thread's approvals and questions", () => {
   it("leaves to the user what a runner marked as theirs and a safety check, allows their own rules only on request, and checks whose approval it is", async () => {
     const t = await setUp();
     const other = await t.start("hello");
-    const worker = await t.start("hello", "default");
+    const worker = await t.start("hello", "auto");
     await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
     const backend = t.backend as unknown as {
       requestApproval(id: string, tool: string, input: Record<string, unknown>, toolUseId: string, reason: string | undefined, signal: AbortSignal, agentId?: string, safetyCheck?: string | null, userOnly?: boolean | "rule"): Promise<unknown>;
@@ -2674,7 +2674,7 @@ describe("answering a watched thread's approvals and questions", () => {
 
   it("has the fake coordinator approve its child's call, from the news", async () => {
     const t = await setUp();
-    const child = await t.child("run a tool", "default", ["needs-input"]);
+    const child = await t.child("run a tool", "auto", ["needs-input"]);
     await waitFor(() => answers(t, child).length === 1 && t.idle(child), "the coordinator's answer");
     expect(answers(t, child)[0]).toMatchObject({ allowed: true, byThread: t.self });
     t.backend.shutdown();

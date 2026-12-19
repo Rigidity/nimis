@@ -13,7 +13,7 @@ import { PairedThreads } from "./pairedThreads";
 const secret = "sentinelBlueHeron490";
 const row = {
   id: "ordinary", projectId: "p", title: "public", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
-  worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium",
+  worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
   costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
 } as const;
 

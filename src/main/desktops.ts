@@ -14,7 +14,7 @@ import type { DesktopAction, DesktopJob, DesktopResponse, DesktopState, DesktopU
 import { desktopRoute, type RouteQuery } from "@shared/desktopRoute";
 import { isolatedTest } from "./testIsolation";
 import { Lan, lanPost, endpoint } from "./desktopLan";
-import { leastPermissive, permissionWithin, replyText, type PermissionMode } from "@shared/types";
+import { upgradePermissionMode, leastPermissive, permissionWithin, replyText, type PermissionMode } from "@shared/types";
 
 import { hostname } from "node:os";
 import { checkMember, digest, parseGroup, removalProof, member, members, mergeGroup, newKeys, open, seal, serveOrigin as address,
@@ -44,9 +44,15 @@ const command = z.strictObject({
   action: z.enum(["start", "steer", "stop"]),
   operation: uuid,
   text: z.string().max(32000),
-  ceiling: z.enum(["default", "acceptEdits", "auto", "bypassPermissions"]),
+  ceiling: z.preprocess(upgradePermissionMode, z.enum(["auto", "bypassPermissions"])),
 });
-type Command = z.infer<typeof command>;
+type LegacyLimit = "default" | "acceptEdits";
+type Command = z.infer<typeof command> & { priorCeiling?: LegacyLimit };
+
+// A queued operation must reach even an older peer with its original limit.
+function wireCommand({ priorCeiling, ...c }: Command) {
+  return { ...c, ceiling: priorCeiling ?? c.ceiling };
+}
 type Job = DesktopJob & {
   device: string;
   key: string;
@@ -68,6 +74,8 @@ type Receipt = {
   owner: string;
   project: string;
   ceiling: PermissionMode;
+  permissionsChanged?: boolean;
+  priorWorkerMode?: LegacyLimit;
   stopped?: boolean;
   hashes?: Record<string, string>;
   seen: Record<string, string>;
@@ -187,6 +195,31 @@ function pairingFailure(error: unknown) {
   )
     return "Last attempt timed out.";
   return "No valid response. Check the LAN address selected on each Mac.";
+}
+
+// A remote host can still enforce an earlier policy. Keep that distinction visible
+// while representing its modes consistently in local views and tool responses.
+function upgradeRemoteThread(thread: Pick<Thread, "permissionMode" | "activeSettings" | "permissionChange">): boolean {
+  let legacy = false;
+  const mode = (value: PermissionMode) => {
+    if (upgradePermissionMode(value) === value) return value;
+    legacy = true;
+    return "auto";
+  };
+  thread.permissionMode = mode(thread.permissionMode);
+  if (thread.activeSettings) thread.activeSettings.permissionMode = mode(thread.activeSettings.permissionMode);
+  if (thread.permissionChange) {
+    thread.permissionChange.from = mode(thread.permissionChange.from);
+    thread.permissionChange.to = mode(thread.permissionChange.to);
+  }
+  return legacy;
+}
+
+function upgradeRemoteView(view: Pick<DesktopDirectory, "projects" | "threads">) {
+  for (const thread of view.threads) upgradeRemoteThread(thread);
+  for (const { defaults } of view.projects) {
+    if (defaults && upgradePermissionMode(defaults.permissionMode) !== defaults.permissionMode) defaults.permissionMode = "auto";
+  }
 }
 
 export class Desktops {
@@ -431,6 +464,15 @@ export class Desktops {
   }
 
   private setDirectory(p: Peer, next: DesktopDirectory | undefined, collect?: AlertMembers) {
+    if (next) {
+      for (const defaults of [next.defaults, ...Object.values(next.defaults.projects ?? {})]) {
+        if (upgradePermissionMode(defaults.mode) !== defaults.mode) {
+          defaults.mode = "auto";
+          defaults.legacyPermissions = true;
+        }
+      }
+      upgradeRemoteView(next);
+    }
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     p.directory = next;
     const alerts = new Map<string, string>();
@@ -607,10 +649,11 @@ export class Desktops {
       (channel === "human" && (request.op === "view" || request.op === "directory" ||
         (request.op === "thread" && ["read", "changes", "diff"].includes(request.request?.kind ?? "")) ||
         (request.op === "agent" && request.request?.kind === "read")));
+    const payload = channel === "work" ? wireCommand(body as Command) : body;
     const wire = group ? {
       from: this.data.id, exchange: this.keys().exchange.public,
-      box: seal(p.secret, context, { nonce, boot: p.boot, body }),
-    } : body;
+      box: seal(p.secret, context, { nonce, boot: p.boot, body: payload }),
+    } : payload;
     const result = await this.route(p.url, p.device, p.cert, p.manual, channel, token(p.secret, channel, p.device), wire, () => {
       if (channel !== "revoke" && !removal) this.check(p);
       const humanStop = channel === "human" && (body as { op: string }).op === "stopAssignment";
@@ -688,6 +731,15 @@ export class Desktops {
           "Offline or access changed. Reopen the paired thread.");
         const result = await this.send(p, "human", a);
         requireThat(p.directory?.grant === a.grant, "Access changed. Check the owning Mac.");
+        const thread: Thread | undefined = result.conversation?.thread;
+        if (thread) {
+          const changing = thread.provider === "codex" && thread.activeSettings && thread.activeSettings.permissionMode !== thread.permissionMode;
+          if (upgradeRemoteThread(thread)) {
+            result.conversation.legacyPermissions = true;
+            // Different policies on the host can both display as Auto here.
+            if (changing && thread.activeSettings?.permissionMode === thread.permissionMode) result.conversation.legacyPolicyChange = true;
+          }
+        }
         if (a.request.kind === "create" && result.created) {
           const project = a.request.id;
           this.remember(p.projects.find(t => t.id === project)?.githubRepo, p.device);
@@ -826,7 +878,9 @@ export class Desktops {
         this.check(p);
         const channel = a.op === "update" ? "management" : "human";
         requireThat(p.online && p.features.includes(channel === "human" ? "decisions/1" : "management/1"), "Waiting for compatible desktop.");
-        return this.send(p, channel, a);
+        const result = await this.send(p, channel, a);
+        if (a.op === "view" && result.view) upgradeRemoteView(result.view);
+        return result;
       }
       default:
         throw new Error("Unknown desktop action.");
@@ -1013,8 +1067,11 @@ export class Desktops {
         if (p.sharing === "view")
           requireThat(body.op === "view" || body.method === "getEvents", "View only on the owning Mac.");
         return this.human(body);
-      case "work":
-        return this.execute(command.parse(body), p);
+      case "work": {
+        const c: Command = command.parse(body);
+        if (body.ceiling === "default" || body.ceiling === "acceptEdits") c.priorCeiling = body.ceiling;
+        return this.execute(c, p);
+      }
       case "sync":
         return {
           projects: this.catalog(),
@@ -1387,13 +1444,13 @@ export class Desktops {
     let r = this.data.receipts[k];
     if (!r) {
       requireThat(c.action !== "steer");
-      r = this.data.receipts[k] = { thread: randomUUID(), owner: c.owner, project: c.project, ceiling: c.ceiling, seen: {} };
+      r = this.data.receipts[k] = { thread: randomUUID(), owner: c.owner, project: c.project, ceiling: c.ceiling, priorWorkerMode: c.priorCeiling, seen: {} };
       this.save();
     }
     requireThat(r.owner === c.owner && r.project === c.project);
     if (this.active.has(k)) return { busy: true };
     const hashes = (r.hashes ??= {});
-    const hash = createHash("sha256").update(JSON.stringify(c)).digest("hex");
+    const hash = createHash("sha256").update(JSON.stringify(wireCommand(c))).digest("hex");
     requireThat(!hashes[c.operation] || hashes[c.operation] === hash, "Operation changed.");
     hashes[c.operation] = hash;
     const previous = r.seen[c.operation];
@@ -1440,12 +1497,17 @@ export class Desktops {
         requireThat(first?.kind === "user" && first.uuid, "Missing assignment message.");
         r.messages = [first.uuid];
       } else {
+        // With an older sender, compare the worker and this operation before
+        // mapping both to Auto. The receipt alone only limits the original start.
+        const withinOriginalLimit = !c.priorCeiling || thread?.permissionMode !== "auto" ||
+          r.priorWorkerMode === "default" || r.priorWorkerMode === c.priorCeiling;
         if (thread)
           requireThat(
             this.ownsTurn(r) &&
               !thread.assistant &&
               thread.projectId === c.project &&
-              (humanStop || permissionWithin(thread.permissionMode, leastPermissive(c.ceiling, r.ceiling))),
+              (humanStop || (!r.permissionsChanged && withinOriginalLimit &&
+                permissionWithin(thread.permissionMode, leastPermissive(c.ceiling, r.ceiling)))),
             "Worker permissions changed.",
           );
         if (c.action === "stop") {
@@ -1571,6 +1633,7 @@ export class Desktops {
     };
     try {
       const reply: AgentReply = await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
+      if (reply.thread && upgradeRemoteThread(reply.thread)) reply.thread.legacyPermissions = true;
       if (reply.stopped === false) unmark();
       return reply;
     } catch (error) {

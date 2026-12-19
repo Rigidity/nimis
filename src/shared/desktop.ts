@@ -139,9 +139,11 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
   hidePreviews?: boolean;
   wakes?: Record<string, string>;
   /** `projects` holds the resolved defaults of projects with their own (see newThreadDefaults). Older desktops omit it. */
-  defaults: { model: string; mode: string; effort: string; revision: string; projects?: Record<string, { model: string; mode: string; effort: string; workspace: "worktree" | "local" }> };
+  defaults: { model: string; mode: string; legacyPermissions?: boolean; effort: string; revision: string; projects?: Record<string, { model: string; mode: string; legacyPermissions?: boolean; effort: string; workspace: "worktree" | "local" }> };
 }
 export interface DesktopConversation {
+  legacyPermissions?: boolean;
+  legacyPolicyChange?: boolean;
   /** Owner-issued read receipt for a completed assistant reply without an inbox timestamp. */
   replyReceipt?: string;
   thread: Thread;

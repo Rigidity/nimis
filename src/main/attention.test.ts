@@ -33,14 +33,14 @@ function ownResult(t: Project, threadId: string): void {
   feed(t, threadId, { type: "result", subtype: "success", is_error: false, result: "", total_cost_usd: 0 });
 }
 
-async function local(t: Project, prompt: string, extra: { permissionMode?: "default" | "bypassPermissions" } = {}) {
+async function local(t: Project, prompt: string, extra: { permissionMode?: "auto" | "bypassPermissions" } = {}) {
   return t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode: extra.permissionMode ?? "bypassPermissions" });
 }
 
 describe("attention", () => {
   it("keeps approvals interactive and emits one current attention event after a timed wake", async () => {
     const t = await makeProject();
-    const a = await local(t, "slow use a tool", { permissionMode: "default" });
+    const a = await local(t, "slow use a tool", { permissionMode: "auto" });
     t.backend.snoozeThread(a.id, 60);
     await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
     expect(alerts(t, a.id)).toEqual([]);
@@ -129,7 +129,7 @@ describe("attention", () => {
 
   it("alerts for each tool call waiting for approval, and again when the turn finishes", async () => {
     const t = await makeProject();
-    const thread = await local(t, "tools", { permissionMode: "default" });
+    const thread = await local(t, "tools", { permissionMode: "auto" });
     for (let i = 1; i <= 2; i++) {
       await waitFor(() => t.backend.pendingApprovals().length === 1, `approval ${i}`);
       expect(alerts(t, thread.id)).toHaveLength(i);
@@ -141,7 +141,7 @@ describe("attention", () => {
 
   it("alerts when the user denies a tool call too, once the turn ends", async () => {
     const t = await makeProject();
-    const thread = await local(t, "tool", { permissionMode: "default" });
+    const thread = await local(t, "tool", { permissionMode: "auto" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
     t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
     await waitFor(() => alerts(t, thread.id).length === 2, "the turn to finish");
@@ -268,7 +268,7 @@ describe("attention", () => {
 
   it("answers safety checks in bypass mode as the setting says, and asks about everything else", async () => {
     const t = await makeProject();
-    const thread = await local(t, "hello", { permissionMode: "default" });
+    const thread = await local(t, "hello", { permissionMode: "auto" });
     await waitFor(() => t.statusOf(thread.id) === "idle", "the first turn");
     // Typed from the real method, so a change to its parameters breaks this test rather than fooling it.
     const backend = t.backend as unknown as { requestApproval(...args: Parameters<Backend["requestApproval"]>): ReturnType<Backend["requestApproval"]> };

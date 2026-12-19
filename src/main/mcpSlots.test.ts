@@ -218,7 +218,7 @@ describe("build slot tools", () => {
 
     expect(t.names(assistant.id)).toContain("prioritize_slot");
     const id = (thread: string) => t.backend.slots.state().waiting.find((w) => w.threadId === thread)!.slotId;
-    await t.backend.setPermissionMode(holder, "default");
+    await t.backend.setPermissionMode(holder, "auto");
     t.backend.sendUserMessage(holder, "slow");
     for (const thread of [worker, assistant.id]) {
       const moved = t.call(holder, "prioritize_slot", { slotId: id(thread) });
@@ -301,7 +301,7 @@ describe("user-requested slot changes", () => {
     await waitFor(() => t.backend.slots.state().waiting.length === 2, "both requests to wait");
     const waiting = t.backend.slots.state().waiting.find((w) => w.threadId === c)!.slotId;
 
-    if (userRequested) await t.backend.setPermissionMode(caller, "default");
+    if (userRequested) await t.backend.setPermissionMode(caller, "auto");
     t.backend.sendMessage(caller, "slow", a);
     await waitFor(() => t.statusOf(caller) === "running", "the agent-sent turn");
     expect(await t.call(caller, "prioritize_slot", { slotId: waiting, userRequested })).toBe("Moved to the front.");

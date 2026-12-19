@@ -12,7 +12,7 @@ function thread(id: string, patch: Partial<Thread> = {}): Thread {
     settledAt: null,
     snoozedUntil: null,
     updatedAt: 0,
-    permissionMode: "default",
+    permissionMode: "auto",
     effort: "medium",
     provider: "claude",
     model: "claude-opus-5-5",
@@ -150,8 +150,8 @@ describe("the thread on screen's commands", () => {
   });
 
   it("show the current settings as hints, and the browser's state", () => {
-    const i = input({ currentThread: thread("a", { permissionMode: "acceptEdits", effort: "high" }), view: view("a", "hide") });
-    expect(item(i, "mode")?.hint).toBe("Accept edits");
+    const i = input({ currentThread: thread("a", { permissionMode: "auto", effort: "high" }), view: view("a", "hide") });
+    expect(item(i, "mode")?.hint).toBe("Auto (classifier)");
     expect(item(i, "effort")?.hint).toBe("High");
     expect(item(i, "model")?.hint).toBe("Opus 5.5");
     expect(item(i, "browser")?.label).toBe("Hide browser");
@@ -170,7 +170,7 @@ describe("pages", () => {
   it("list the choices with the current one checked, filtered by what's typed", () => {
     const t = thread("a", { permissionMode: "plan" });
     const modes = group(input({ currentThread: t, page: "mode" }), "Permission mode");
-    expect(modes.map((m) => m.label)).toEqual(["Ask before tools", "Accept edits", "Auto (classifier)", "Plan (read-only exploration)", "Bypass permissions"]);
+    expect(modes.map((m) => m.label)).toEqual(["Auto (classifier)", "Plan (read-only exploration)", "Bypass permissions"]);
     const codex = group(input({ currentThread: { ...t, provider: "codex" }, page: "mode" }), "Permission mode");
     expect(codex.map(m => m.label)).toContain("Auto (workspace writes + network)");
     expect(codex.find(m => m.checked)?.label).toContain("read-only + network");

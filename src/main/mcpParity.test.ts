@@ -37,11 +37,11 @@ async function fixture(now?: () => number, installedProviders = false, relaunche
   const { backend, project } = t;
   onTestFinished(() => backend.shutdown());
   const start = async (projectId: string) => {
-    const { id } = await backend.createThread({ projectId, prompt: "hello", workspace: "local", permissionMode: "default" });
+    const { id } = await backend.createThread({ projectId, prompt: "hello", workspace: "local", permissionMode: "auto" });
     await waitFor(() => sessions.has(id), "session ready");
     return id;
   };
-  const assistant = await backend.createAssistant({ permissionMode: "default" });
+  const assistant = await backend.createAssistant({ permissionMode: "auto" });
   const ordinary = await start(project.id);
   backend.sendMessage(assistant.id, "hello");
   await waitFor(() => sessions.has(assistant.id), "assistant session ready");
@@ -143,17 +143,13 @@ it("offers the entire registry with identical schemas and safety hints for equiv
   expect(describe(t.assistant).map(tool => tool.name).sort()).toEqual(NIMIS_TOOL_NAMES.filter(n => !beads.includes(n)).sort());
 });
 
-it.each(["ordinary", "assistant"] as const)("keeps one informed decision for shared changes by %s", async role => {
+it.each(["ordinary", "assistant"] as const)("preserves provider prompts for shared changes by %s", async role => {
   const t = await fixture();
   const self = t[role];
   const hooks = t.sessions.get(self)!;
   const signal = new AbortController().signal;
   const ask = (name: string, args = {}, userOnly = false, safety: "check" | null = null, reason?: string) =>
     hooks.requestApproval("mcp__nimis__" + name, args, "call", reason, signal, undefined, safety, userOnly);
-  async function deferred(call: ReturnType<typeof ask>) {
-    expect(t.backend.pendingApprovals()).toHaveLength(0);
-    expect(await call).toMatchObject({ allow: true });
-  }
   async function prompted(call: ReturnType<typeof ask>) {
     const [card] = t.backend.pendingApprovals();
     expect(card).toBeDefined();
@@ -174,10 +170,10 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   expect(t.thread(args.threadId)?.snoozedUntil).toEqual(expect.any(Number));
   expect(t.backend.pendingApprovals()).toHaveLength(0);
   t.backend.unsnoozeThread(args.threadId);
-  await deferred(ask("quiet_updates", { minutes: 5 }));
-  await deferred(ask("propose_assistant_settings"));
+  await prompted(ask("quiet_updates", { minutes: 5 }));
+  await prompted(ask("propose_assistant_settings"));
   await prompted(ask("propose_assistant_settings", {}, true));
-  await deferred(ask("propose_worker_role"));
+  await prompted(ask("propose_worker_role"));
   await prompted(ask("propose_worker_role", {}, true));
   await prompted(ask("snooze_thread", args, true));
   await prompted(ask("snooze_thread", args, false, "check"));
@@ -189,13 +185,12 @@ it.each(["ordinary", "assistant"] as const)("keeps one informed decision for sha
   await prompted(ask("run_schedule_now"));
   await t.backend.updateSettings({ buildSlots: 1 });
   const slotId = await t.backend.requestSlot(args.threadId, "build", null, signal);
-  await deferred(ask("release_slot", { slotId }));
-  await deferred(ask("prioritize_slot", { slotId }));
+  await prompted(ask("release_slot", { slotId }));
+  await prompted(ask("prioritize_slot", { slotId }));
   t.backend.slots.release(args.threadId, slotId);
   const own = await t.backend.requestSlot(self, "test", null, signal);
   await prompted(ask("release_slot", { slotId: own }));
-  t.store.updateThread(self, { permissionMode: "acceptEdits" });
-  await deferred(ask("quiet_updates", { minutes: 5 }));
+
   await prompted(hooks.requestApproval("mcp__nimis__quiet_updates", { minutes: 5 }, "call", undefined, signal, "helper"));
   await prompted(ask("snooze_thread", args));
   await prompted(ask("unsnooze_thread", args));
@@ -250,7 +245,7 @@ it("keeps existing notes out of first creation", async () => {
   } });
   const { backend, store } = t;
   onTestFinished(() => backend.shutdown());
-  const caller = await backend.createThread({ projectId: t.project.id, prompt: "Hello", workspace: "local", permissionMode: "default" });
+  const caller = await backend.createThread({ projectId: t.project.id, prompt: "Hello", workspace: "local", permissionMode: "auto" });
   await waitFor(() => t.runnerThreads.some(thread => thread.id === caller.id), "active caller");
   const old = backend.assistantFolder();
   mkdirSync(old);
@@ -313,7 +308,7 @@ it("invalidates even transient defaults, caller changes, cancellation and folder
       store.setSetting("defaultEffort", effort);
     } else if (race === "permission") {
       store.updateThread(ordinary, { permissionMode: "plan" });
-      store.updateThread(ordinary, { permissionMode: "default" });
+      store.updateThread(ordinary, { permissionMode: "auto" });
     } else if (race === "cancel") backend.cancelAssistantSettings(id);
     else if (race === "folder") {
       mkdirSync(folder);
@@ -357,8 +352,8 @@ it("pins the reviewed assistant profile across transient changes and replacement
   for (const invalidate of [
     async () => { await backend.setEffort(primary, "high"); await backend.setEffort(primary, target.effort); },
     async () => { await backend.renameThread(primary, "Changed"); await backend.renameThread(primary, target.title); },
-    async () => { await backend.setPermissionMode(ordinary, "plan"); await backend.setPermissionMode(ordinary, "default"); },
-    async () => { await backend.setPermissionMode(primary, "auto"); await backend.setPermissionMode(primary, target.permissionMode); },
+    async () => { await backend.setPermissionMode(ordinary, "plan"); await backend.setPermissionMode(ordinary, "auto"); },
+    async () => { await backend.setPermissionMode(primary, "plan"); await backend.setPermissionMode(primary, target.permissionMode); },
     async () => { await backend.updateSettings({ providers: ["claude", "codex"] }); await backend.updateSettings({ providers: ["claude"] }); },
     async () => { await backend.updateSettings({ bypassAsks: "approve" }); await backend.updateSettings({ bypassAsks: "ask" }); },
     async () => { await backend.setModel(primary, PROVIDERS.claude.models[2].value); await backend.setModel(primary, target.model!); },
@@ -375,7 +370,7 @@ it("pins the reviewed assistant profile across transient changes and replacement
     expect(() => backend.approveAssistantSettings(id, "bypassPermissions")).toThrow();
     backend.cancelAssistantSettings(id);
     expect((await call).isError).toBe(true);
-    expect(store.getThread(assistant)?.permissionMode).toBe("default");
+    expect(store.getThread(assistant)?.permissionMode).toBe("auto");
     expect(store.getAssistantThread(target.projectId)?.permissionMode).toBe(target.permissionMode);
   }
 });
@@ -444,7 +439,7 @@ it("uses live provider acknowledgements and keeps profile changes out of the pro
   };
   const mode = request("permissionMode", "bypassPermissions");
   vi.spyOn(live, "setPermissionMode").mockResolvedValueOnce("plan");
-  await expect(backend.approveAssistantSettings(mode.id, "auto")).rejects.toThrow(/stricter/);
+  await expect(backend.approveAssistantSettings(mode.id, "bypassPermissions")).rejects.toThrow(/stricter/);
   expect(store.getThread(assistant)?.permissionMode).toBe("plan");
   backend.cancelAssistantSettings(mode.id);
   expect((await mode.call).isError).toBe(true);
@@ -551,7 +546,7 @@ it.each(["permissions", "removed edit", "label"])("revalidates the approved prov
   await backend.approveAssistantSettings(id, selected);
   expect((await call).isError).toBeFalsy();
   expect(store.getThread(assistant)?.provider).toBe("claude");
-  if (change === "permissions") await backend.setPermissionMode(assistant, "auto");
+  if (change === "permissions") await backend.setPermissionMode(assistant, "plan");
   else backend.discoveredCodexModels = () => [{ value: PROVIDERS.codex.defaultModel, label: "Refreshed" }];
   const note = backend.getEvents(assistant).map(row => row.event).findLast(event => event.kind === "user");
   if (note?.kind !== "user") throw new Error("Expected notes turn");
@@ -598,8 +593,8 @@ for (const path of ["server", "direct"] as const) {
       () => backend.renameThread(target.id, "Changed"),
       () => backend.startNewSession(target.id),
       () => { store.updateThread(target.id, { model: "different" }); store.updateThread(target.id, { model: target.model }); },
-      () => { store.updateThread(self, { permissionMode: "plan" }); store.updateThread(self, { permissionMode: "default" }); },
-      async () => { await backend.setPermissionMode(target.id, "plan"); await backend.setPermissionMode(target.id, "default"); },
+      () => { store.updateThread(self, { permissionMode: "plan" }); store.updateThread(self, { permissionMode: "auto" }); },
+      async () => { await backend.setPermissionMode(target.id, "plan"); await backend.setPermissionMode(target.id, "auto"); },
       async () => { await backend.manageAssistant(target.id, "disable"); await backend.manageAssistant(target.id, "enable"); },
       () => { store.setAssistantInstructions(home, "Other"); store.setAssistantInstructions(home, "Edited"); },
       () => backend.changeAssistantPreference(0, { action: "add", text: "New" }, home),
@@ -763,7 +758,7 @@ for (const path of ["server", "direct"] as const) {
     expect(store.getThread(primary)?.permissionMode).toBe("plan");
     await backend.updateSettings({ providers: ["claude", "codex"] });
     for (const [field, value, edit] of [
-      ["name", "Proposed", "Local edit"], ["effort", "low", "high"], ["permissionMode", "bypassPermissions", "acceptEdits"],
+      ["name", "Proposed", "Local edit"], ["effort", "low", "high"], ["permissionMode", "bypassPermissions", "auto"],
       ["model", PROVIDERS.claude.models[1].value, PROVIDERS.claude.models[2].value],
       ["model", PROVIDERS.claude.defaultModel, PROVIDERS.codex.defaultModel],
     ]) {
@@ -778,7 +773,7 @@ for (const path of ["server", "direct"] as const) {
       expect(() => backend.approveAssistantSettings(id, value)).toThrow(/pending/);
       expect(store.getThread(primary)).toMatchObject({ [field === "name" ? "title" : field]: edit });
     }
-    expect(store.getThread(primary)).toMatchObject({ provider: "codex", effort: "high", title: "Local edit", permissionMode: "acceptEdits" });
+    expect(store.getThread(primary)).toMatchObject({ provider: "codex", effort: "high", title: "Local edit", permissionMode: "auto" });
     expect(t.sessions.has(primary)).toBe(false);
     const browser = request("browserProfile", "off");
     const [change] = backend.pendingApprovals();
@@ -876,7 +871,7 @@ for (const path of ["server", "direct"] as const) {
     for (const invalidate of [
       () => { change(false); change(true); },
       () => backend.startNewSession(primary),
-      () => backend.setPermissionMode(caller, "auto"),
+      async () => { await backend.setPermissionMode(caller, "plan"); await backend.setPermissionMode(caller, "auto"); },
       () => { store.deleteThread(primary); store.insertThread({ ...target, privacy: "private" }); },
     ]) {
       const pending = request(false);
@@ -1126,7 +1121,7 @@ for (const path of ["server", "direct"] as const) {
       expect((await allow()).isError).toBeFalsy();
       expect(await decision).toMatchObject({ allow: true });
     }
-    t.store.updateThread(worker, { permissionMode: "default" });
+    t.store.updateThread(worker, { permissionMode: "auto" });
     const linked = t.sessions.get(worker)!.requestApproval("mcp__linked_mcp__call_tool", {}, "outside", undefined,
       controller.signal, undefined, null, "classifier");
     const [outside] = t.backend.pendingApprovals();
@@ -1258,7 +1253,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("get_changes", target, /Inspection unavailable/);
     await invoke("get_diff", { threadId, section: "staged", path: "a" }, /Inspection unavailable/);
     await invoke("read_message", { threadId, seq: 1, offset: 0, proof: "forged" }, /Inspection unavailable/);
-    const workerTree = await backend.createThread({ projectId: project, prompt: "inspect", workspace: "worktree", permissionMode: "default" });
+    const workerTree = await backend.createThread({ projectId: project, prompt: "inspect", workspace: "worktree", permissionMode: "auto" });
     const tree = { threadId: workerTree.id };
     await waitFor(() => t.sessions.has(workerTree.id), "worktree ready");
     const report = "Inspection result. ".repeat(50);
@@ -1299,19 +1294,19 @@ for (const path of ["server", "direct"] as const) {
     const create = { project, workspace: "local", prompt: "ship docs", watch: [], permissionMode: "bypassPermissions" };
     await invoke("create_thread", create, /allows more/);
     const count = backend.listThreads().length;
-    const starting = invoke("create_thread", { ...create, permissionMode: "default" }, /permissions changed/);
+    const starting = invoke("create_thread", { ...create, permissionMode: "auto" }, /permissions changed/);
     t.store.updateThread(self, { permissionMode: "plan" });
     await starting;
     expect(backend.listThreads()).toHaveLength(count);
-    t.store.updateThread(self, { permissionMode: "default" });
-    const child = JSON.parse(await invoke("create_thread", { ...create, permissionMode: "default" }));
-    expect(t.thread(child.id)?.permissionMode).toBe("default");
+    t.store.updateThread(self, { permissionMode: "auto" });
+    const child = JSON.parse(await invoke("create_thread", { ...create, permissionMode: "auto" }));
+    expect(t.thread(child.id)?.permissionMode).toBe("auto");
     await checkPrompt(child.id, create.prompt);
 
     const preset = backend.createTemplate({ kind: "role", projectId: project, name: "Research", text: "Cite sources like https://github.com/example/docs/pull/1",
       workspace: "local", permissionMode: "bypassPermissions", model: "claude-haiku-5-5", effort: "high" });
     const discover = await invoke("current_thread", { roleProject: project });
-    expect(JSON.parse(discover).roles).toMatchObject([{ roleId: preset.id, name: "Research", projectId: project, permissionMode: "default" }]);
+    expect(JSON.parse(discover).roles).toMatchObject([{ roleId: preset.id, name: "Research", projectId: project, permissionMode: "auto" }]);
     expect(discover).not.toContain(preset.text);
     const useRole = { project, prompt: "Review https://github.com/example/app/pull/2", watch: [], roleId: preset.id };
     const beforeRoles = backend.listThreads().length;
@@ -1335,9 +1330,9 @@ for (const path of ["server", "direct"] as const) {
     await invoke("create_thread", { ...useRole, workspace: "worktree" }, /Conflicting/);
     await invoke("create_thread", { ...useRole, model: "claude-sonnet-5-5" }, /Conflicting role model/);
     await invoke("create_thread", { ...useRole, effort: "low" }, /Conflicting role effort/);
-    await invoke("create_thread", { ...useRole, permissionMode: "auto" }, /allows more/);
+    await invoke("create_thread", { ...useRole, permissionMode: "bypassPermissions" }, /allows more/);
     const firstRole = JSON.parse(await invoke("create_thread", useRole));
-    expect(firstRole).toMatchObject({ roleId: preset.id, model: preset.model, permissionMode: "default", workspace: "local", effort: "high" });
+    expect(firstRole).toMatchObject({ roleId: preset.id, model: preset.model, permissionMode: "auto", workspace: "local", effort: "high" });
     expect(backend.getEvents(firstRole.id).some(({ event }) => event.kind === "user" && !event.fromUser && event.text.startsWith(`${preset.text}\n\n${useRole.prompt}`))).toBe(true);
     await waitFor(() => !!t.thread(firstRole.id)?.links.length, "role assignment link");
     expect(t.thread(firstRole.id)?.links).toMatchObject([{ ref: "example/app#2", role: "reviewing" }]);
@@ -1345,7 +1340,7 @@ for (const path of ["server", "direct"] as const) {
       links: [{ target: "https://github.com/example/app/pull/3", role: "implementing" }] }));
     expect(t.thread(paused.id)?.links).toMatchObject([{ ref: "example/app#3", conflictResolution: { paused: true } }]);
     backend.updateTemplate(preset.id, { permissionMode: "plan" });
-    await invoke("create_thread", { ...useRole, permissionMode: "default" }, /role limit/);
+    await invoke("create_thread", { ...useRole, permissionMode: "auto" }, /role limit/);
     const secondRole = JSON.parse(await invoke("create_thread", useRole));
     expect(secondRole.id).not.toBe(firstRole.id);
     expect(secondRole.permissionMode).toBe("plan");
@@ -1355,7 +1350,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("create_thread", useRole, /unavailable/);
     // Worker model rules refuse and choose alike for both roles and both call paths, never touching permissions.
     await backend.updateSettings({ workerModels: { ...DEFAULT_WORKER_MODELS, enabled: true, allowedModels: ["claude-sonnet-5-5", "claude-opus-5-5"] } });
-    const ruled = { ...create, permissionMode: "default" };
+    const ruled = { ...create, permissionMode: "auto" };
     const beforeRules = backend.listThreads().length;
     await invoke("create_thread", ruled, /pass complexity/);
     await invoke("create_thread", { ...ruled, complexity: "complex", reason: "x", model: "claude-haiku-5-5" }, /isn't one of the models/);
@@ -1365,8 +1360,8 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.listThreads()).toHaveLength(beforeRules);
     // These sessions report no plan usage, so even a complex task gets the simple choice.
     const ruledChild = JSON.parse(await invoke("create_thread", { ...ruled, complexity: "complex", reason: "A refactor." }));
-    expect(ruledChild).toMatchObject({ model: "claude-sonnet-5-5", effort: "medium", permissionMode: "default", modelChoice: { complexity: "complex", reason: "A refactor.", decision: expect.stringMatching(/the fallback/) } });
-    expect(t.thread(ruledChild.id)?.permissionMode).toBe("default");
+    expect(ruledChild).toMatchObject({ model: "claude-sonnet-5-5", effort: "medium", permissionMode: "auto", modelChoice: { complexity: "complex", reason: "A refactor.", decision: expect.stringMatching(/the fallback/) } });
+    expect(t.thread(ruledChild.id)?.permissionMode).toBe("auto");
     expect(JSON.parse(await invoke("get_usage")).workerModels).toMatchObject({ nowForComplex: expect.stringMatching(/the fallback/) });
     await backend.updateSettings({ workerModels: DEFAULT_WORKER_MODELS });
     await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
@@ -1428,7 +1423,7 @@ for (const path of ["server", "direct"] as const) {
     await invoke("snooze_thread", { threadId, minutes: 1 }, /unavailable/);
     await invoke("unsnooze_thread", target, /unavailable/);
     await invoke("notify_user", { message: "test" }, /unavailable/);
-    t.store.updateThread(self, { permissionMode: "default" });
+    t.store.updateThread(self, { permissionMode: "auto" });
     await invoke("notify_user", { message: "test" }, /phone notifications/);
     await backend.updateSettings({ ntfyTopic: "https://example.invalid/parity" });
     expect(await invoke("notify_user", { message: "test" })).toBe("Sent.");
@@ -1451,7 +1446,7 @@ for (const path of ["server", "direct"] as const) {
     t.store.updateThread(self, { permissionMode: "plan" });
     await suggest(/unavailable/);
     await invoke("propose_assistant_settings", creation, /unavailable/);
-    t.store.updateThread(self, { permissionMode: "default" });
+    t.store.updateThread(self, { permissionMode: "auto" });
     for (const scope of restrictions) {
       const restricted = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
@@ -1514,7 +1509,7 @@ for (const path of ["server", "direct"] as const) {
     t.store.updateThread(self, { permissionMode: "plan" });
     expect(() => backend.approveWorkerRole(card.id, draft)).toThrow(/unavailable/);
     await propose(/unavailable/);
-    t.store.updateThread(self, { permissionMode: "default" });
+    t.store.updateThread(self, { permissionMode: "auto" });
     for (const scope of restrictions) {
       const spy = vi.spyOn(t.store, "getThread").mockImplementation(id => id === self ? { ...readThread(id)!, ...scope } : readThread(id));
       try {
@@ -1628,7 +1623,7 @@ for (const path of ["server", "direct"] as const) {
 
     const when = { kind: "cron", cron: "@daily" } as const;
     const input = { projectId: project, name: "test", prompt: "report", threadId: null, workspace: "local",
-      model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when } as const;
+      model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when } as const;
     const schedule = { input, requestId: "request" };
     await invoke("preview_schedule", { when });
     backend.updateProject(project, { name: NO_PROJECT });
@@ -1658,7 +1653,7 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.scheduleTools.listFor(childTask.id, NO_PROJECT)).toEqual([expect.objectContaining({ id: saved.id, managed: false, user: false, prompt: input.prompt })]);
     expect(backend.scheduleTools.listFor(self, NO_PROJECT)[0].managed).toBe(true);
     backend.scheduleTools.deleteFor(self, saved.id, backend.listSchedules()[0].updatedAt);
-    await invoke("create_schedule", { ...schedule, input: { ...input, permissionMode: "auto" } }, /permissions/);
+    await invoke("create_schedule", { ...schedule, input: { ...input, permissionMode: "bypassPermissions" } }, /permissions/);
     expect(backend.listSchedules()).toEqual([]);
     // The assistant's home is never a schedule destination.
     await invoke("create_schedule", { ...schedule, requestId: "home", input: { ...input, projectId: t.home } }, /accessible repository/);
@@ -1686,7 +1681,7 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.scheduleTools.listFor(other, project)).toEqual([expect.objectContaining({ id: created.id, managed: false, user: false, prompt: input.prompt })]);
     expect(() => backend.scheduleTools.deleteFor(other, created.id, created.updatedAt)).toThrow(/manage/);
     const replacement = { ...input, name: "changed", prompt: "updated report" };
-    await invoke("update_schedule", { ...revision(), input: { ...replacement, permissionMode: "auto" } }, /permissions/);
+    await invoke("update_schedule", { ...revision(), input: { ...replacement, permissionMode: "bypassPermissions" } }, /permissions/);
     expect(backend.listSchedules()[0]).toMatchObject({ prompt: input.prompt, updatedAt: created.updatedAt });
     await invoke("update_schedule", { ...revision(), input: replacement });
     expect(backend.pendingApprovals()).toEqual([]);
@@ -1714,14 +1709,14 @@ for (const path of ["server", "direct"] as const) {
     let confirmMode!: () => void;
     vi.spyOn(targetRunner, "setPermissionMode").mockImplementationOnce(mode =>
       new Promise<typeof mode>(resolve => { confirmMode = () => resolve(mode); }));
-    const changingMode = backend.setPermissionMode(existing, "auto");
+    const changingMode = backend.setPermissionMode(existing, "bypassPermissions");
     await invoke("run_schedule_now", revision(targetSchedule.id), /changing permissions/);
     expect(sent).not.toHaveBeenCalled();
     expect(backend.getQueue(existing).items).toHaveLength(0);
     confirmMode();
     await changingMode;
     await invoke("run_schedule_now", revision(targetSchedule.id), /exceeds delegated permissions/);
-    await backend.setPermissionMode(existing, "default");
+    await backend.setPermissionMode(existing, "auto");
     await invoke("run_schedule_now", revision(targetSchedule.id));
     await checkPrompt(existing, input.prompt);
     await invoke("delete_schedule", revision(targetSchedule.id));
@@ -1870,7 +1865,7 @@ it.each(["ordinary", "assistant"] as const)("applies requested %s snooze timing 
   expect((await tools.call("unsnooze_thread", target)).isError).toBe(true);
   expect(t.thread(threadId)?.snoozedUntil).not.toBeNull();
   backend.unsnoozeThread(threadId);
-  t.store.updateThread(threadId, { permissionMode: "default" });
+  t.store.updateThread(threadId, { permissionMode: "auto" });
 
   // Waiting approvals stay with the user, and a wake can resume held work.
   const pending = t.sessions.get(threadId)!.requestApproval("Bash", {}, "test", undefined, new AbortController().signal);
@@ -1997,9 +1992,9 @@ for (const path of ["server", "direct"] as const)
       const tool = session.server().tools.find(tool => tool.name === name)!;
       return path === "direct" ? session.call(name, args) : tool.run(z.object(tool.shape).parse(args));
     };
-    for (const mode of ["default", "acceptEdits", "auto", "bypassPermissions"] as const) {
+    for (const mode of ["auto", "bypassPermissions"] as const) {
       t.store.updateThread(self, { permissionMode: mode });
-      t.store.updateThread(threadId, { permissionMode: "default" });
+      t.store.updateThread(threadId, { permissionMode: "auto" });
       const snoozed = await call("snooze_thread", { threadId, minutes: 10 });
       expect(snoozed.isError, JSON.stringify(snoozed.content)).toBeFalsy();
       expect(t.thread(threadId)?.snoozedUntil).toEqual(expect.any(Number));
@@ -2018,7 +2013,7 @@ for (const path of ["server", "direct"] as const)
     interrupted.delete(self);
     t.backend.unsnoozeThread(threadId);
     // A delegated worker snoozes and wakes a sibling the same way.
-    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "Help", workspace: "local", permissionMode: "default" }, self);
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "Help", workspace: "local", permissionMode: "auto" }, self);
     await waitFor(() => t.sessions.has(worker.id), "worker");
     const delegated = t.session(worker.id);
     const workerCall = async (name: "snooze_thread" | "unsnooze_thread", args: Record<string, unknown>) => {
@@ -2082,12 +2077,12 @@ for (const dispatch of ["direct", "server"])
       const start = { request: id, text: "Check behavior", reason: "Explicit desktop", project: other.project.id };
       t.store.updateThread(owner, { permissionMode: "plan" });
       expect(await send("start", start)).toBe(true);
-      t.store.updateThread(owner, { permissionMode: "default" });
+      t.store.updateThread(owner, { permissionMode: "auto" });
       expect(await send("start", start)).toBe(false);
       t.store.updateThread(owner, { permissionMode: "plan" });
       await a.poll();
       expect(a.state().jobs[0].status).toBe("blocked");
-      t.store.updateThread(owner, { permissionMode: "default" });
+      t.store.updateThread(owner, { permissionMode: "auto" });
       expect(await send("start", { ...start, request: crypto.randomUUID() })).toBe(false);
       expect(a.state().jobs).toHaveLength(1);
       await a.poll();
@@ -2142,9 +2137,9 @@ for (const dispatch of ["direct", "server"])
       expect(await send("steer", { id, text: "No queued fallback" })).toBe(false);
       await a.poll();
       expect(a.state().jobs[0].error).toMatch(/immediate steering/);
-      other.store.updateThread(worker.id, { permissionMode: "acceptEdits" });
+      other.store.updateThread(worker.id, { permissionMode: "bypassPermissions" });
       expect(other.store.listQueue(worker.id)).toHaveLength(0);
-      other.store.updateThread(worker.id, { permissionMode: "default" });
+      other.store.updateThread(worker.id, { permissionMode: "auto" });
       Object.assign(agent, { canSteer: true });
       const correction = { id, text: "Inspect the new case", request: crypto.randomUUID() };
       expect(await send("steer", correction)).toBe(false);
@@ -2164,13 +2159,13 @@ for (const dispatch of ["direct", "server"])
       t.store.updateThread(owner, { permissionMode: "plan" });
       expect(await send("steer", { id, text: "Invalid" })).toBe(true);
       expect(await send("stop", { id })).toBe(true);
-      t.store.updateThread(owner, { permissionMode: "default" });
+      t.store.updateThread(owner, { permissionMode: "auto" });
       expect(await send("stop", { id })).toBe(false);
       t.store.updateThread(owner, { permissionMode: "plan" });
       await a.poll();
       expect(a.state().jobs[0].status).toBe("blocked");
       expect(other.backend.getThread(worker.id)?.status).toBe("running");
-      t.store.updateThread(owner, { permissionMode: "default" });
+      t.store.updateThread(owner, { permissionMode: "auto" });
       await a.poll();
       expect(a.state().jobs[0].status).toBe("stopped");
       expect(other.backend.getThread(worker.id)?.status).toBe("idle");
@@ -2234,10 +2229,10 @@ it("lets a running general Codex task schedule itself and skips busy runs", asyn
   let now = Date.now();
   const t = await fixture(() => now);
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
-  const { id } = await t.backend.createThread({ projectId: NO_PROJECT, provider: "codex", prompt: "hello", workspace: "local", permissionMode: "default" });
+  const { id } = await t.backend.createThread({ projectId: NO_PROJECT, provider: "codex", prompt: "hello", workspace: "local", permissionMode: "auto" });
   await waitFor(() => t.sessions.has(id), "Codex session");
   const input = { projectId: NO_PROJECT, name: "task", prompt: "report", threadId: id, workspace: "local",
-    model: t.thread(id)!.model, permissionMode: "default", effort: "low", when: { kind: "cron", cron: "@daily" } };
+    model: t.thread(id)!.model, permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" } };
   const result = await t.session(id).call("create_schedule", { requestId: "self", input });
   expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
   expect(t.backend.pendingApprovals()).toEqual([]);
@@ -2262,7 +2257,7 @@ it("inherits a general task destination and applies requested general schedules 
   expect(t.thread(JSON.parse((await create(t.ordinary)).content[0].text).id)?.projectId).toBe(t.project.id);
   expect(t.thread(JSON.parse((await create(self)).content[0].text).id)?.projectId).toBe(NO_PROJECT);
   const input = { projectId: NO_PROJECT, name: "task", prompt: "report", threadId: null, workspace: "worktree",
-    model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when: { kind: "cron", cron: "@daily" } } as const;
+    model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" } } as const;
   for (const action of ["create_schedule", "update_schedule"] as const) {
     const previous = t.backend.listSchedules()[0];
     const args = previous ? { id: previous.id, expectedUpdatedAt: previous.updatedAt, input: { ...input, name: "changed" } } : { requestId: "first", input };
@@ -2342,7 +2337,7 @@ for (const path of ["server", "direct"] as const) {
     const t = await fixture(() => now);
     const { backend, project, store } = t;
     const self = t[role];
-    const owner = await backend.createAssistant({ permissionMode: "default", profile: { name: "Owner", instructions: "" } });
+    const owner = await backend.createAssistant({ permissionMode: "auto", profile: { name: "Owner", instructions: "" } });
     const worker = backend.createTemplate({ kind: "role", projectId: project.id, name: "Summary", text: "Summarize changes.",
       workspace: null, permissionMode: null, effort: null, model: null });
     const mcp = t.session(self);
@@ -2424,7 +2419,7 @@ it("delivers a locally edited idle follow-up to the watched thread once", async 
   const t = await fixture(() => now, true);
   const { backend, project, ordinary } = t;
   await backend.updateSettings({ providers: ["claude", "codex"] });
-  const owner = await backend.createAssistant({ provider: "codex", permissionMode: "default", profile: { name: "Owner", instructions: "" } });
+  const owner = await backend.createAssistant({ provider: "codex", permissionMode: "auto", profile: { name: "Owner", instructions: "" } });
   const target = await t.start(project.id);
   feedSdk(backend, target, { type: "result", subtype: "success", is_error: false });
   const draft = { name: "When ready", prompt: "Original", when: { kind: "idle" } };
@@ -2437,7 +2432,7 @@ it("delivers a locally edited idle follow-up to the watched thread once", async 
   expect((await pending).isError).toBeFalsy();
   const [saved] = backend.listSchedules();
   expect(saved).toMatchObject({ threadId: target, route: { primaryId: owner.id, provider: "codex",
-    delivery: "thread", targetMode: "default", condition: "ready" } });
+    delivery: "thread", targetMode: "auto", condition: "ready" } });
   now = saved.nextRunAt!;
   await backend.runDueSchedules();
   now += 60000;
@@ -2560,8 +2555,8 @@ for (const path of ["server", "direct"] as const) {
     const call = (args: Record<string, unknown>) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
     const { backend, project, assistant } = t;
     await backend.updateSettings({ providers: ["claude", "codex"] });
-    const owner = await backend.createAssistant({ provider: "codex", permissionMode: "default", profile: { name: "Other", instructions: "" } });
-    const target = await backend.createThread({ projectId: project.id, prompt: "Hello", workspace: "local", provider: "codex", permissionMode: "default" });
+    const owner = await backend.createAssistant({ provider: "codex", permissionMode: "auto", profile: { name: "Other", instructions: "" } });
+    const target = await backend.createThread({ projectId: project.id, prompt: "Hello", workspace: "local", provider: "codex", permissionMode: "auto" });
     const propose = (primaryId: string, threadId: string | null) => call({
       primaryId, change: { action: "followUp", projectId: project.id, threadId, condition: "ready", delivery: "assistant",
         prompt: "Review", name: "Later", when: { kind: "cron", cron: "@daily" }, workspace: "local" },
@@ -2602,7 +2597,7 @@ for (const path of ["server", "direct"] as const) {
       () => backend.setAssistantBrowserProfile(t.home, assistant, 0, "off"),
       () => backend.setEffort(assistant, "high"),
       () => backend.setPermissionMode(target, "plan"),
-      () => backend.setPermissionMode(t[role], "auto"),
+      async () => { await backend.setPermissionMode(t[role], "plan"); await backend.setPermissionMode(t[role], "auto"); },
       () => { const row = store.getThread(target)!; store.deleteThread(target); store.insertThread({ ...row, privacy: "private", title: "Hidden" }); },
     ]) {
       const pending = propose();
@@ -2627,7 +2622,7 @@ it.each(["server", "direct"])("%s keeps coordination available to delegated work
   const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Research", text: "Prefer lookups.",
     workspace: "local", permissionMode: null, effort: null, model: null });
   const worker = await backend.createThread({
-    projectId: project.id, prompt: "Compare", workspace: "local", permissionMode: "default",
+    projectId: project.id, prompt: "Compare", workspace: "local", permissionMode: "auto",
     workerRole: { id: role.id, updatedAt: role.updatedAt },
   }, t.ordinary);
   await waitFor(() => t.sessions.has(worker.id), "role worker");
@@ -2733,7 +2728,7 @@ for (const path of ["server", "direct"] as const) {
     const t = await fixture(() => now);
     const { backend, project, store } = t;
     const self = t[caller];
-    const owner = await backend.createAssistant({ permissionMode: "default", profile: { name: "Owner", instructions: "" } });
+    const owner = await backend.createAssistant({ permissionMode: "auto", profile: { name: "Owner", instructions: "" } });
     const role = backend.createTemplate({ kind: "role", projectId: project.id, name: "Summary", text: "Summarize changes.",
       workspace: null, permissionMode: null, effort: null, model: null });
     const mcp = t.session(self);
@@ -2754,11 +2749,11 @@ for (const path of ["server", "direct"] as const) {
     }
     const { primaryId, delivery, condition, ...base } = input;
     await invoke("create_schedule", { primaryId, delivery, condition, requestId: "one",
-      input: { ...base, model: "claude-haiku-5-5", effort: "low", permissionMode: "default" } }, true);
+      input: { ...base, model: "claude-haiku-5-5", effort: "low", permissionMode: "auto" } }, true);
     expect(backend.listSchedules()).toEqual([]);
     store.updateThread(self, { permissionMode: "plan" });
     await invoke("create_schedule", { requestId: "one", input }, true);
-    store.updateThread(self, { permissionMode: "default" });
+    store.updateThread(self, { permissionMode: "auto" });
     backend.updateTemplate(role.id, { permissionMode: "plan" });
     await invoke("create_schedule", { requestId: "one", input: { ...input, delivery: "worker", roleId: role.id } }, true);
     backend.updateTemplate(role.id, { permissionMode: null });

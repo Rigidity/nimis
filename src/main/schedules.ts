@@ -3,10 +3,10 @@ import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
 import { checkCommand, NO_PROJECT, needsAttention } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
-import { isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
+import { upgradePermissionMode, parsePermissionMode, isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
 import { randomUUID } from "node:crypto";
 import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from "@shared/schedule";
-import { EFFORT_LEVELS, PERMISSION_MODES, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type ScheduledInput, type Thread } from "@shared/types";
+import { EFFORT_LEVELS, type BackendEvent, type CreateThreadInput, type Schedule, type ScheduleInput, type ScheduledInput, type Thread } from "@shared/types";
 import { rolePrompt, type PromptTemplate } from "@shared/templates";
 import type { Store } from "./db";
 
@@ -355,7 +355,7 @@ export class Scheduler {
     if (delivery === "worker" && !role) throw new Error("Worker role unavailable. Choose a role for this project.");
     const target = input.threadId === null ? null : this.idleTarget(input);
     const targetMode = target?.permissionMode ?? null;
-    if (route.targetMode !== targetMode) throw new Error("Thread permissions changed. Restore the original mode, ask an agent to rebind the follow-up, or create a new schedule.");
+    if (upgradePermissionMode(route.targetMode) !== targetMode) throw new Error("Thread permissions changed. Restore the original mode, ask an agent to rebind the follow-up, or create a new schedule.");
     if (delegation) {
       const creator = this.owner(delegation.owner, input.projectId);
       this.host.checkParticipants(creator, owner, target);
@@ -408,7 +408,7 @@ export class Scheduler {
       if (!thread || thread.assistant || !isOrdinary(thread) || thread.projectId !== input.projectId) throw new Error("That thread isn't in this project any more. Pick another, or start a new thread each time.");
     }
     if (input.workspace !== "worktree" && input.workspace !== "local") throw new Error(`"${input.workspace}" isn't a place a thread can run.`);
-    if (!PERMISSION_MODES.some((m) => m.value === input.permissionMode)) throw new Error(`"${input.permissionMode}" isn't a permission mode.`);
+    input = { ...input, permissionMode: parsePermissionMode(input.permissionMode) };
     if (!EFFORT_LEVELS.some((e) => e.value === input.effort)) throw new Error(`"${input.effort}" isn't a reasoning effort.`);
     if (!input.model.trim()) throw new Error("Pick a model.");
     if (!["idle", "cron", "once"].includes(input.when.kind)) throw new Error("Unknown schedule trigger.");

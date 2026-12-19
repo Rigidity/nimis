@@ -8,7 +8,7 @@ it("runs general tasks with no projects, queues at approval and resumes in the s
   const dir = tempDir();
   const t = await makeBackend(dir);
   const first = await t.backend.createThread({
-    projectId: NO_PROJECT, workspace: "worktree", prompt: "tool https://github.com/example/demo/pull/5", permissionMode: "default",
+    projectId: NO_PROJECT, workspace: "worktree", prompt: "tool https://github.com/example/demo/pull/5", permissionMode: "auto",
   });
   expect(first).toMatchObject({ assistant: false, branch: null, workspace: "local", worktreePath: null });
   expect(existsSync(join(first.cwd, ".git"))).toBe(false);
@@ -51,7 +51,7 @@ it("fires recurring and one-off schedules without registering a repository", asy
   const input: ScheduleInput = {
     projectId: NO_PROJECT, prompt: "report", name: "daily", threadId: null,
     when: { kind: "cron", cron: "@daily" }, workspace: "worktree", model: "claude-haiku-5-5",
-    effort: "low", permissionMode: "default",
+    effort: "low", permissionMode: "auto",
   };
   const daily = first.backend.createSchedule(input);
   expect(daily.workspace).toBe("local");
@@ -104,7 +104,7 @@ it("delivers the destination in a general task's completion report", async () =>
 it("leaves interrupted work and its queue stopped if the task folder became a checkout", async () => {
   const dir = tempDir();
   const first = await makeBackend(dir);
-  const thread = await first.backend.createThread({ projectId: NO_PROJECT, workspace: "local", prompt: "tool", permissionMode: "default" });
+  const thread = await first.backend.createThread({ projectId: NO_PROJECT, workspace: "local", prompt: "tool", permissionMode: "auto" });
   await waitFor(() => first.backend.pendingApprovals().length === 1, "approval");
   expect(first.thread(thread.id)?.sessionId).toBeTruthy();
   first.backend.sendMessage(thread.id, "later");

@@ -379,7 +379,7 @@ describe("steering threads", () => {
     const thread = t.thread(created.id)!;
     // The fake agent reports its own model once it starts, so check the one it was started with.
     expect(t.runnerThreads.at(-1)).toMatchObject({ id: created.id, model: "claude-sonnet-5-5" });
-    expect(thread).toMatchObject({ workspace: "worktree", permissionMode: "default", effort: "low", titleSource: "auto" });
+    expect(thread).toMatchObject({ workspace: "worktree", permissionMode: "auto", effort: "low", titleSource: "auto" });
     expect(thread.worktreePath).toBeTruthy();
     // It says who sent it, so the new thread (and the user) can tell it isn't the user's.
     expect(t.userTexts(created.id)).toEqual([`Fix the flaky test\n\n(Sent by another Nimis thread, id ${t.self}.)`]);
@@ -435,33 +435,34 @@ describe("steering threads", () => {
 
   it("lets an agent pick a new thread's permission mode, up to its own", async () => {
     const t = await setUp();
-    await t.backend.setPermissionMode(t.self, "acceptEdits");
+    await t.backend.setPermissionMode(t.self, "auto");
     // Its own mode and anything below it are allowed.
-    for (const mode of ["acceptEdits", "default", "plan"] as const) {
+    for (const mode of ["auto", "plan"] as const) {
       const created = await t.json("create_thread", { watch: [], prompt: `in ${mode}`, workspace: "local", permissionMode: mode });
       expect(created.permissionMode).toBe(mode);
       expect(t.thread(created.id)!.permissionMode).toBe(mode);
     }
     // Anything above it is refused, and nothing is started.
     const before = t.backend.listThreads().length;
-    for (const mode of ["auto", "bypassPermissions"]) {
-      expect(await t.fails("create_thread", { watch: [], prompt: "more", workspace: "local", permissionMode: mode })).toMatch(/"Accept edits" mode.*allows more/);
+    expect(await t.fails("create_thread", { watch: [], prompt: "more", workspace: "local", permissionMode: "bypassPermissions" })).toMatch(/"Auto .*" mode.*allows more/);
+    for (const permissionMode of ["default", "acceptEdits"]) {
+      expect(await t.fails("create_thread", { watch: [], prompt: "legacy", workspace: "local", permissionMode })).toMatch(/permissionMode/);
     }
     expect(t.backend.listThreads()).toHaveLength(before);
     // Without one, the user's default, lowered to the agent's own when the default allows more.
     await t.backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
-    expect((await t.json("create_thread", { watch: [], prompt: "lowered", workspace: "local" })).permissionMode).toBe("acceptEdits");
+    expect((await t.json("create_thread", { watch: [], prompt: "lowered", workspace: "local" })).permissionMode).toBe("auto");
     await t.backend.updateSettings({ defaultPermissionMode: "plan" });
     expect((await t.json("create_thread", { watch: [], prompt: "kept", workspace: "local" })).permissionMode).toBe("plan");
     // The thread's mode now, not the one it started with, is the limit.
     await t.backend.setPermissionMode(t.self, "plan");
-    expect(await t.fails("create_thread", { watch: [], prompt: "edits", workspace: "local", permissionMode: "default" })).toMatch(/"Plan .*read-only.*" mode/);
+    expect(await t.fails("create_thread", { watch: [], prompt: "edits", workspace: "local", permissionMode: "auto" })).toMatch(/"Plan .*read-only.*" mode/);
   });
 
   it("starts threads from the project's defaults: explicit > role > project > global, capped at the agent's own mode", async () => {
     const t = await setUp();
-    await t.backend.setPermissionMode(t.self, "acceptEdits");
-    await t.backend.updateSettings({ defaultModel: "claude-opus-5-5", defaultEffort: "medium", defaultPermissionMode: "default" });
+    await t.backend.setPermissionMode(t.self, "auto");
+    await t.backend.updateSettings({ defaultModel: "claude-opus-5-5", defaultEffort: "medium", defaultPermissionMode: "auto" });
     const run = (id: string) => t.runnerThreads.find(r => r.id === id);
     // The fake agent reports its own model once it starts, so the model it was started with.
     const started = async (id: string) => {
@@ -471,8 +472,8 @@ describe("steering threads", () => {
     };
     // Unset project fields use the global defaults, as before.
     const global = await t.json("create_thread", { watch: [], prompt: "global", workspace: "local" });
-    expect(global).toMatchObject({ workspace: "local", effort: "medium", permissionMode: "default" });
-    expect(await started(global.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", permissionMode: "default" });
+    expect(global).toMatchObject({ workspace: "local", effort: "medium", permissionMode: "auto" });
+    expect(await started(global.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", permissionMode: "auto" });
 
     t.backend.updateProject(t.project.id, { defaults: { model: "claude-sonnet-5-5", effort: "high", permissionMode: "plan", workspace: "local" } });
     // No workspace given: the project's "local", so no worktree.
@@ -480,18 +481,18 @@ describe("steering threads", () => {
     expect(await started(project.id)).toMatchObject({ workspace: "local", model: "claude-sonnet-5-5", effort: "high", permissionMode: "plan" });
     expect((await started(project.id)).cwd).toBe(t.repo);
     // Explicit arguments win.
-    const explicit = await t.json("create_thread", { watch: [], prompt: "explicit", workspace: "local", model: "claude-haiku-5-5", effort: "low", permissionMode: "default" });
-    expect(await started(explicit.id)).toMatchObject({ model: "claude-haiku-5-5", effort: "low", permissionMode: "default" });
+    const explicit = await t.json("create_thread", { watch: [], prompt: "explicit", workspace: "local", model: "claude-haiku-5-5", effort: "low", permissionMode: "auto" });
+    expect(await started(explicit.id)).toMatchObject({ model: "claude-haiku-5-5", effort: "low", permissionMode: "auto" });
     // A project default above the agent's own mode is lowered to it.
     t.backend.updateProject(t.project.id, { defaults: { permissionMode: "bypassPermissions", workspace: "local" } });
-    expect((await t.json("create_thread", { watch: [], prompt: "capped" })).permissionMode).toBe("acceptEdits");
+    expect((await t.json("create_thread", { watch: [], prompt: "capped" })).permissionMode).toBe("auto");
     // A role's presets win over the project's; its unset ones fall back to the project's.
     t.backend.updateProject(t.project.id, { defaults: { model: "claude-sonnet-5-5", effort: "high", permissionMode: "plan", workspace: "local" } });
-    const role = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Fixer", text: "Fix it.", workspace: null, permissionMode: "default", model: "claude-haiku-5-5", effort: null });
+    const role = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Fixer", text: "Fix it.", workspace: null, permissionMode: "auto", model: "claude-haiku-5-5", effort: null });
     const preview = (await t.json("current_thread", { roleProject: t.project.id })).roles[0];
-    expect(preview).toMatchObject({ roleId: role.id, workspace: "local", model: "claude-haiku-5-5", effort: "high", permissionMode: "default" });
+    expect(preview).toMatchObject({ roleId: role.id, workspace: "local", model: "claude-haiku-5-5", effort: "high", permissionMode: "auto" });
     const worker = await t.json("create_thread", { watch: [], prompt: "role", roleId: role.id });
-    expect(await started(worker.id)).toMatchObject({ workspace: "local", model: "claude-haiku-5-5", effort: "high", permissionMode: "default" });
+    expect(await started(worker.id)).toMatchObject({ workspace: "local", model: "claude-haiku-5-5", effort: "high", permissionMode: "auto" });
     // The user's own new thread follows the same order.
     const user = await t.backend.createThread({ projectId: t.project.id, prompt: "mine" });
     expect(await started(user.id)).toMatchObject({ workspace: "local", model: "claude-sonnet-5-5", effort: "high", permissionMode: "plan" });
@@ -513,19 +514,19 @@ describe("steering threads", () => {
     t.backend.updateProject(t.project.id, { defaults: {} });
     expect(t.backend.listProjects().find(p => p.id === t.project.id)!.defaults).toBeUndefined();
     const cleared = await t.json("create_thread", { watch: [], prompt: "cleared", workspace: "local" });
-    expect(await started(cleared.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", permissionMode: "default" });
+    expect(await started(cleared.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", permissionMode: "auto" });
   });
 
   it("orders permission modes from plan to bypass", () => {
-    const order = ["plan", "default", "acceptEdits", "auto", "bypassPermissions"] as const;
+    const order = ["plan", "auto", "bypassPermissions"] as const;
     order.forEach((parent, p) =>
       order.forEach((child, c) => {
-        if (c <= p) expect(childPermissionMode(child, parent, "default")).toBe(child);
-        else expect(() => childPermissionMode(child, parent, "default")).toThrow(/allows more/);
+        if (c <= p) expect(childPermissionMode(child, parent, "auto")).toBe(child);
+        else expect(() => childPermissionMode(child, parent, "auto")).toThrow(/allows more/);
       }),
     );
     expect(childPermissionMode(undefined, "auto", "bypassPermissions")).toBe("auto");
-    expect(childPermissionMode(undefined, "auto", "acceptEdits")).toBe("acceptEdits");
+    expect(childPermissionMode(undefined, "auto", "plan")).toBe("plan");
   });
 
   it("sends messages to other threads, not itself, queueing behind a running turn and taking a settled one back", async () => {
@@ -590,7 +591,7 @@ describe("steering threads", () => {
     expect(t.thread(second)!.settledAt).toBeNull();
     await t.call("interrupt_thread", { threadId: second });
     await waitFor(() => t.statusOf(second) === "idle", "the stopped turn");
-    const asking = await t.backend.createThread({ projectId: t.project.id, prompt: "run a tool", workspace: "local", permissionMode: "default" });
+    const asking = await t.backend.createThread({ projectId: t.project.id, prompt: "run a tool", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(asking.id) === "awaiting-approval", "the approval");
     expect(await t.fails("settle_thread", { threadId: asking.id, userRequested: true })).toMatch(/It's working/);
     expect(t.thread(asking.id)!.settledAt).toBeNull();
@@ -797,9 +798,9 @@ describe("linking", () => {
 });
 
 describe("the fake agent's mcp trigger", () => {
-  it("calls the link and list_threads tools through the same handlers, each with an approval in Ask mode", async () => {
+  it("calls the link and list_threads tools through the same handlers, each with an approval in simulated Auto", async () => {
     const t = await makeProject();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "mcp", workspace: "local", permissionMode: "default" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "mcp", workspace: "local", permissionMode: "auto" });
     for (const tool of ["mcp__nimis__link", "mcp__nimis__list_threads"]) {
       await waitFor(() => t.backend.pendingApprovals().length === 1, `the ${tool} approval`);
       const [approval] = t.backend.pendingApprovals();
@@ -816,7 +817,7 @@ describe("the fake agent's mcp trigger", () => {
 
   it("runs nothing for a denied call", async () => {
     const t = await makeProject();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "mcp", workspace: "local", permissionMode: "default" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "mcp", workspace: "local", permissionMode: "auto" });
     for (const allow of [false, true]) {
       await waitFor(() => t.backend.pendingApprovals().length === 1, "an approval");
       t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, allow);
@@ -917,7 +918,7 @@ describe("user-requested overrides", () => {
 
   it("controls a thread with higher permissions only with userRequested, and says why control is refused", async () => {
     const t = await setUp();
-    const low = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "acceptEdits" });
+    const low = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(low.id) === "idle", "the lower thread's first turn");
     const tools = nimisMcp(t.backend, low.id);
     const text = async (name: NimisToolName, input: Record<string, unknown>) => (await tools.call(name, input)).content[0].text;
@@ -963,7 +964,7 @@ describe("user-requested overrides", () => {
 
   it("adds needs-input to answer an approval the user asked about, keeping an existing watch's events", async () => {
     const t = await setUp();
-    const asking = await t.backend.createThread({ projectId: t.project.id, prompt: "run a tool", workspace: "local", permissionMode: "default" });
+    const asking = await t.backend.createThread({ projectId: t.project.id, prompt: "run a tool", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
     const [approval] = t.backend.pendingApprovals();
     const answer = { threadId: asking.id, approvalId: approval.id, allow: false, message: "not now" };

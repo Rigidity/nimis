@@ -10,7 +10,7 @@ const note = { category: "Holds" as const, text: "Release deferred", projectId: 
 
 it("guards whole file corrections against stale edits, preserves sources and allows restoring", async () => {
   const { backend, store } = await makeBackend(tempDir());
-  const a = await backend.createAssistant({ permissionMode: "default" });
+  const a = await backend.createAssistant({ permissionMode: "auto" });
   const dir = join(a.cwd, "notes", "project");
   mkdirSync(dir, { recursive: true });
   const path = join(dir, "task.md");
@@ -57,7 +57,7 @@ it("guards whole file corrections against stale edits, preserves sources and all
 
 it("rejects grants, bogus references and stale clients without touching live state", async () => {
   const { backend, store } = await makeBackend(tempDir());
-  const a = await backend.createAssistant({ permissionMode: "default" });
+  const a = await backend.createAssistant({ permissionMode: "auto" });
   const { version } = backend.getAssistantMemory();
   const add = (extra: object) => backend.changeAssistantMemory(version, { action: "save", id: null, note: { ...note, ...extra } });
   for (const data of [{ grant: true }, { category: "Decisions" }, { threadId: "missing" }, { projectId: a.projectId }])

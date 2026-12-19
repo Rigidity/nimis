@@ -39,6 +39,8 @@ import {
   checkCommand,
   isCompactCommand,
   isSlashCommand,
+  parsePermissionMode,
+  upgradePermissionMode,
   PERMISSION_MODES,
   permissionModeLabel,
   permissionModes,
@@ -170,7 +172,7 @@ import { briefingContext, withoutBriefingContext } from "./briefing";
 import { newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
-import { COMPLETE_WORKER_TOOL, isScheduleMutation, NIMIS_SERVER, nimisMcp, RELAUNCH_TOOL } from "./mcp";
+import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
 import { CUSTOM_APP, EDITORS, openPresets, TERMINALS } from "@shared/openIn";
 import { rolePrompt, templatesFor, type PromptTemplate, type TemplateInput } from "@shared/templates";
 import { type BrowserNavigation, type BrowserRect, type BrowserState, type BrowserViewport, type BulkTitleResult, isBrowserViewport, type LiveTasks, type LostTask, MAX_VIEWPORT_WIDTH, type ProviderUsage, SESSION_OUTLIVED_QUIT, type TaskEvent, type TaskType, MIN_VIEWPORT_WIDTH } from "@shared/types";
@@ -585,7 +587,7 @@ export const DEFAULT_SETTINGS: Settings = {
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
   defaultModel: PROVIDERS[DEFAULT_PROVIDER].defaultModel,
   utilityModel: PROVIDERS[DEFAULT_PROVIDER].utilityModel,
-  defaultPermissionMode: "default",
+  defaultPermissionMode: "auto",
   bypassAsks: "ask",
   relaunchPolicy: "ask",
   defaultEffort: "medium",
@@ -610,7 +612,6 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyPrActivity: false,
   resolveConflicts: true,
   postReReviews: false,
-  askNimisTools: true,
   snoozeMinutes: [...DEFAULT_SNOOZE_MINUTES],
   attentionMode: "normal",
   attentionRules: {},
@@ -2347,11 +2348,12 @@ export class Backend {
   }
 
   async updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings> {
+    if (patch.defaultPermissionMode !== undefined) patch = { ...patch, defaultPermissionMode: parsePermissionMode(patch.defaultPermissionMode) };
     const rotation = patch.assistantRotationPercent;
     if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= MAX_HANDOFF_PERCENT)) {
       throw new Error(`Automatic handoff must be a whole percentage from 1 to ${MAX_HANDOFF_PERCENT}, or off.`);
     }
-    for (const key of ["resolveConflicts", "postReReviews", "askNimisTools"] as const) {
+    for (const key of ["resolveConflicts", "postReReviews"] as const) {
       if (patch[key] !== undefined && typeof patch[key] !== "boolean") throw new Error("Choose on or off.");
     }
     if (patch.commitInstructions !== undefined && !(typeof patch.commitInstructions === "string" && patch.commitInstructions.length <= MAX_COMMIT_INSTRUCTIONS)) {
@@ -2638,7 +2640,7 @@ export class Backend {
       name,
       text: input.text,
       workspace: oneOf(input.workspace, WORKSPACES.map((w) => w.value), "workspace"),
-      permissionMode: oneOf(input.permissionMode, PERMISSION_MODES.map((m) => m.value), "permission mode"),
+      permissionMode: input.permissionMode == null ? null : parsePermissionMode(input.permissionMode),
       model,
       effort: oneOf(input.effort, EFFORT_LEVELS.map((e) => e.value), "reasoning effort"),
     };
@@ -2920,7 +2922,7 @@ export class Backend {
       const { options: available, ...live } = this.profileState(thread, field);
       return isDeepStrictEqual(live, state) && (field === "name" || available.some(option => option.value === value));
     };
-    const validate = (text: string) => {
+    const validate = (text: unknown) => {
       const parsed = profileValue.safeParse(text);
       if (!parsed.success || (field !== "name" && !options.some(option => option.value === parsed.data))) {
         throw new Error("Unsupported assistant profile value.");
@@ -2946,7 +2948,7 @@ export class Backend {
       };
     };
     const apply = (text: string) => {
-      const value = validate(text);
+      const value = validate(field === "permissionMode" ? upgradePermissionMode(text) : text);
       const preview = review(value);
       if (value === preview[field]) throw new Error("Choose a different value.");
       switch (field) {
@@ -3406,6 +3408,7 @@ export class Backend {
    * another (see prepareFork), in that thread's project.
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
+    if (input.permissionMode !== undefined) input = { ...input, permissionMode: parsePermissionMode(input.permissionMode) };
     // Only the user starts a private thread, and nothing links it to other work (see CreateThreadInput.privacy).
     const local = input.privacy === "private" && input.fromUser === true && fromThread === undefined && !input.fork &&
       !input.links?.length && !recheckSchedule && reservedId === undefined;
@@ -4245,7 +4248,7 @@ export class Backend {
       throw new Error("The assistant is already set up.");
     }
     const thread = this.saveAssistant({ id: randomUUID(), projectId: project?.id ?? randomUUID(), title, cwd: folder,
-      provider, model, permissionMode: input.permissionMode ?? settings.defaultPermissionMode, effort: settings.defaultEffort },
+      provider, model, permissionMode: input.permissionMode === undefined ? settings.defaultPermissionMode : parsePermissionMode(input.permissionMode), effort: settings.defaultEffort },
       project ? undefined : { defaultAssistant: !additional }, profile?.instructions);
     this.announceAssistant(thread, !project);
     return thread;
@@ -5328,29 +5331,6 @@ export class Backend {
     this.forcing.delete(threadId);
   }
 
-  // Only defer a routine provider prompt when the mutation itself must pass
-  // confirmSharedChange. Returning one's own slot doesn't.
-  private confirmsSharedChange(self: string, name: string, args: Record<string, unknown>): boolean {
-    const caller = this.store.getThread(self);
-    if (!caller || (caller.permissionMode !== "default" && caller.permissionMode !== "acceptEdits")) return false;
-    switch (name) {
-      case "mcp__nimis__propose_assistant_settings":
-      case "mcp__nimis__propose_worker_role":
-      case "mcp__nimis__quiet_updates":
-      case "mcp__nimis__prioritize_slot":
-        return true;
-      case "mcp__nimis__release_slot": {
-        if (typeof args.slotId !== "string") return false;
-        const id = args.slotId.trim();
-        const { held, waiting } = this.slots.state();
-        const slot = [...held, ...waiting].find(s => s.slotId === id);
-        return !!slot && slot.threadId !== self;
-      }
-      default:
-        return false;
-    }
-  }
-
   /** Creating fails on an existing folder, so a new thread never shares one; "if-missing" is for retries. */
   private generalFolder(id: string, create: boolean | "if-missing" = false): string {
     const root = join(dirname(resolve(this.store.file)), "general");
@@ -5455,18 +5435,7 @@ export class Backend {
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
           // Only a guarded completion request can run without an ordinary cleanup prompt.
           (toolName === RELAUNCH_TOOL && !safetyCheck && !userOnly) ||
-          (!agentId && !safetyCheck && !userOnly && !reason && !signal.aborted && this.confirmsSharedChange(threadId, toolName, input)) ||
-          (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan") ||
-          // The user chose not to be asked before Nimis's own tools in these modes, sub-agents' calls included.
-          // Their own rules still ask, and so do schedule changes, which commit future usage, and allowing
-          // another thread's approval or answering its question for the user, which their rules may reserve,
-          // and a sub-agent completing a worker.
-          (toolName.startsWith(`mcp__${NIMIS_SERVER}__`) && !safetyCheck && !userOnly && !signal.aborted && !isScheduleMutation(toolName)
-            && !(toolName === `mcp__${NIMIS_SERVER}__answer_approval` && input.allow !== false)
-            && !(toolName === `mcp__${NIMIS_SERVER}__answer_question` && input.userRequested === true)
-            // A sub-agent completing a worker is never let through above, so it still asks here.
-            && !(toolName === COMPLETE_WORKER_TOOL && agentId)
-            && !this.getSettings().askNimisTools && ["default", "acceptEdits"].includes(this.store.getThread(threadId)?.permissionMode ?? "plan"))
+          (toolName === COMPLETE_WORKER_TOOL && !agentId && !safetyCheck && !userOnly && this.store.getThread(threadId)?.permissionMode !== "plan")
             ? Promise.resolve({ allow: true, input })
             : this.requestApproval(threadId, toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly),
         linked: this.integrations.server(threadId, () => this.runners.get(threadId) === created),
@@ -6305,6 +6274,7 @@ export class Backend {
   private changingPermissions = new Map<string, { pending: Thread["permissionChange"] }>();
 
   async setPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+    mode = parsePermissionMode(mode);
     this.conflictRevision++;
     this.cancelPrRoutes(threadId);
     const thread = this.mustThread(threadId);
