@@ -1,3 +1,4 @@
+import { RELAUNCH_TOOL } from "../mcp";
 import { scheduleRequestSchema } from "../scheduleTools";
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
@@ -716,9 +717,8 @@ export class CodexRunner implements AgentRunner {
     // Cancelled when Codex says the request was settled some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
-    // In Auto and Plan, Codex only asks to go beyond its sandbox (out of the worktree, or writing in a
-    // read-only plan), and widening the sandbox is always asked: only the user may allow those. A question
-    // is no sandbox change: like Claude Code's AskUserQuestion, a watching thread may answer it.
+    // Auto and Plan sandbox asks stay user-only. In bypass an explicit
+    // permission request follows the safety setting. Questions stay watchable.
     const external = (typeof p.threadId === "string" && p.threadId !== this.threadId) ||
       (name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId));
     // A queued follow-up can change the assignment before this decision.
@@ -810,7 +810,7 @@ export class CodexRunner implements AgentRunner {
     const fullName = mcpName(server.name, tool.name);
     // As Claude Code asks before MCP tools in these modes; Auto and Bypass don't ask.
     // Relaunch has its own policy after preparation, including in Plan.
-    if (fullName !== "mcp__nimis__relaunch_nimis" && server !== this.hooks.linked && !tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
+    if (fullName !== RELAUNCH_TOOL && server !== this.hooks.linked && !tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
       const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");

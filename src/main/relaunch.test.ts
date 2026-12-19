@@ -626,6 +626,19 @@ describe("relaunching from the command line", () => {
     expect(t.launches).toHaveLength(1);
   });
 
+  it("logs an automatic mismatch without force and rechecks approval before handoff", async () => {
+    const t = cli({ build: async () => ({ dir: "/slot", branch: "main", commit: "c0ffee1234", subject: "Update", migrations: [] }) });
+    const store = new Store(t.options.database);
+    store.setSetting("relaunchPolicy", "approve");
+    await t.run();
+    expect(t.log.join(" ")).toMatch(/older than Nimis/);
+    expect(t.launches).toHaveLength(1);
+    t.options.verify = async () => { store.setSetting("relaunchPolicy", "ask"); };
+    await expect(t.run()).rejects.toThrow(/policy changed/);
+    expect(t.launches).toHaveLength(1);
+    expect(confirmCliRelaunch).not.toHaveBeenCalled();
+  });
+
   it.each(["ask", "never"])("enforces %s on main even with --force", async policy => {
     const t = cli({ force: true });
     vi.mocked(confirmCliRelaunch).mockResolvedValue(false);

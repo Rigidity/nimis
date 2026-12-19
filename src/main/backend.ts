@@ -185,7 +185,7 @@ import { ChangeTracker } from "./changes";
 import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { answers as formAnswers, type Form, type Reply as FormReply } from "@shared/elicitation";
-import { checkAnswers, DISMISSED_BY_THREAD, questionsIn, type QuestionAnswers } from "@shared/questions";
+import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader, type UserOnly } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
@@ -7787,7 +7787,7 @@ export class Backend {
     desktop: (signal: AbortSignal) => Promise<FormReply | undefined> | undefined): Promise<FormReply> {
     const id = randomUUID();
     const controller = new AbortController();
-    const request = { id, threadId, toolUseId: id, toolName: "AskUserQuestion", requestedAt: Date.now(),
+    const request = { id, threadId, toolUseId: id, toolName: QUESTION_TOOL, requestedAt: Date.now(),
       input: { questions: [{ question: "Codex MCP form pending. Read get_thread for fields.", options: [] }] } };
     const watcher = new Promise<FormReply>(resolve => {
       this.approvals.set(id, { request, form, safetyCheck: null, userOnly: false, resolve: decision =>
@@ -8362,6 +8362,9 @@ export class Backend {
     const settings = this.getSettings();
     if (settings.relaunchPolicy === "never") return blocked;
     const automatic = settings.relaunchPolicy === "approve";
+    const signing = prepared.built?.macSeal
+      ? `This signs commit ${prepared.built.commit.slice(0, 7)} with your local Nimis identity. Only approve code you trust with Nimis’s permissions.`
+      : "";
     if (!automatic) {
       // The approval is shared with paired devices and watching agents, so it doesn't count private threads.
       const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
@@ -8380,10 +8383,7 @@ export class Backend {
         RELAUNCH_TOOL,
         { relaunchInto: prepared.label, effect, ...(prepared.warning ? { warning: prepared.warning } : {}) },
         toolUseId,
-        "Relaunching Nimis stops every thread's session." +
-          (prepared.built?.macSeal
-            ? ` This signs commit ${prepared.built.commit.slice(0, 7)} with your local Nimis identity. Only approve code you trust with Nimis’s permissions.`
-            : ""),
+        "Relaunching Nimis stops every thread's session." + (signing ? " " + signing : ""),
         signal,
       );
       if (!decision.allow) return "Not relaunched: the user didn't approve it. Nothing changed.";
@@ -8393,7 +8393,13 @@ export class Backend {
     if (this.quitting || !this.store.getThread(threadId)) return "Not relaunched: Nimis is already quitting.";
     // Kept before quitting, so the resumed thread hears what happened.
     const id = randomUUID();
-    const warning = [prepared.warning, prepared.migrates && `Database changes on startup: ${prepared.migrates}. These persist after rollback.`].filter(Boolean).join(" ");
+    const warning = [prepared.warning, signing,
+      prepared.migrates && `Database changes on startup: ${prepared.migrates}. These persist after rollback.`].filter(Boolean).join(" ");
+    // The desktop quits before the provider can record the tool reply. Keep
+    // the warning on the call even when interrupted sessions won't resume.
+    if (automatic && warning) this.appendEvent(threadId, {
+      kind: "tool-results", results: [{ toolId: toolUseId, text: `Automatic relaunch requested. ${warning}`, isError: false }],
+    });
     this.store.setSetting(RELAUNCH_KEY, { id, threadId, label: prepared.label, log: prepared.log, automatic, warning } satisfies RelaunchRecord);
     try {
       await relauncher.relaunchInto(prepared, id);

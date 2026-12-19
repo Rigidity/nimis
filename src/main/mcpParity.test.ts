@@ -1020,6 +1020,33 @@ for (const path of ["server", "direct"] as const) {
     expect(t.backend.pendingApprovals()).toEqual([]);
   });
 
+  it.each(["ordinary", "assistant"] as const)(`${path} applies validated bypass profiles and follow-ups for %s`, async caller => {
+    const t = await fixture();
+    const { backend, project, assistant, home } = t;
+    const self = t[caller];
+    t.store.updateThread(self, { permissionMode: "bypassPermissions" });
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
+    const propose = (args: Record<string, unknown>) => path === "direct" ? mcp.call("propose_assistant_settings", args) : tool.run(args);
+    expect((await propose(profile(assistant, "browserProfile", "shared"))).isError).toBe(true);
+    expect(backend.getAssistantBrowserProfile(home, assistant)).toMatchObject({ profile: "home", revision: 0 });
+    expect((await propose(profile(assistant, "browserProfile", "alternate"))).isError).toBeFalsy();
+    expect(backend.getAssistantBrowserProfile(home, assistant)).toMatchObject({ profile: "alternate", revision: 1 });
+    expect((await propose({ primaryId: assistant, change: { action: "automaticSaving", enabled: false } })).isError).toBeFalsy();
+    expect(backend.getAssistantMemory(home).automaticSaving).toBe(false);
+    expect((await propose(creation)).isError).toBeFalsy();
+    const owner = backend.listThreads().find(thread => thread.assistant && thread.title === "Suggested")!;
+    expect(owner.permissionMode).toBe("plan");
+    const change = { action: "followUp", name: "Report", prompt: "Summarize", projectId: project.id,
+      when: { kind: "cron", cron: "@daily" }, workspace: "local", delivery: "assistant", threadId: null, condition: "ready" };
+    expect((await propose({ primaryId: owner.id, change: { ...change, projectId: home } })).isError).toBe(true);
+    expect(backend.listSchedules()).toEqual([]);
+    expect((await propose({ primaryId: owner.id, change })).isError).toBeFalsy();
+    expect(backend.listSchedules()).toMatchObject([{ name: change.name, prompt: change.prompt, when: change.when,
+      route: { primaryId: owner.id, delivery: "assistant" } }]);
+    expect(backend.pendingApprovals()).toEqual([]);
+  });
+
   it.each(["ordinary", "assistant"] as const)(`${path} applies shared changes and checks bypass authority for %s`, async caller => {
     const t = await fixture();
     const self = t[caller];
@@ -1031,7 +1058,10 @@ for (const path of ["server", "direct"] as const) {
     t.store.updateThread(worker, { permissionMode: "bypassPermissions" });
     const role = { projectId: null, name: "Docs", text: "Review" };
     expect((await invoke("propose_worker_role", { role })).isError).toBeFalsy();
-    expect(t.backend.listTemplates()).toContainEqual(expect.objectContaining(role));
+    const saved = t.backend.listTemplates().find(template => template.name === role.name)!;
+    expect(saved).toMatchObject(role);
+    expect((await invoke("propose_worker_role", { role: { ...role, replaceRoleId: saved.id, text: "Revise" } })).isError).toBeFalsy();
+    expect(t.store.getTemplate(saved.id)?.text).toBe("Revise");
     expect((await invoke("propose_assistant_settings", { primaryId: t.assistant, change: { action: "add", text: "Concise" } })).isError).toBeFalsy();
     expect(t.backend.getAssistantPreferences(t.home).items).toEqual(["Concise"]);
     expect((await invoke("quiet_updates", { minutes: 5 })).isError).toBeFalsy();

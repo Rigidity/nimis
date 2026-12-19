@@ -122,6 +122,20 @@ describe("relaunching nimis from a thread", () => {
     expect(t.events.some(e => e.type === "approval-requested")).toBe(false);
   });
 
+  it("keeps automatic build warnings on the call without session resumption", async () => {
+    const t = await setUp("bypassPermissions", { warning: "Older database", migrates: 1,
+      built: { branch: "main", commit: "c0ffee1234", subject: "Update", dir: "/slot", migrations: [], macSeal: "seal" } });
+    await t.backend.updateSettings({ relaunchPolicy: "approve", resumeOnLaunch: false });
+    t.backend.sendMessage(t.id, "relaunch main");
+    await waitFor(() => t.relaunched.length === 1, "automatic launch");
+    const events = t.backend.getEvents(t.id).map(e => e.event);
+    const tool = events.flatMap(e => e.kind === "reply" ? e.blocks : []).find(b => b.type === "tool" && b.name === RELAUNCH_TOOL);
+    if (tool?.type !== "tool") throw new Error("Missing relaunch call");
+    expect(events.flatMap(e => e.kind === "tool-results" ? e.results : [])).toContainEqual(expect.objectContaining({
+      toolId: tool.id, text: expect.stringMatching(/Older database.*signs commit c0ffee1.*startup: 1/),
+    }));
+  });
+
   it("carries automatic approval and the warning into the resumed session", async () => {
     const t = await setUp("bypassPermissions", { warning: "Database mismatch" });
     await t.backend.updateSettings({ relaunchPolicy: "approve" });
