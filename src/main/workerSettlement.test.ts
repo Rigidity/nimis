@@ -63,8 +63,10 @@ it.each([true, false])("requires full inspection and explicit resolution, waits 
   expect(sh(t.current().cwd, "branch", "--show-current")).toBe(t.current().branch);
 });
 
-it.each(["direct", "server"])("allows requested completion in a later turn for the same assignment via %s", async path => {
-  const t = await setup();
+it.each([
+  ["direct", true], ["direct", false], ["server", true], ["server", false],
+] as const)("allows requested completion in a later turn via %s (ordinary %s)", async (path, ordinary) => {
+  const t = await setup(false, ordinary);
   t.backend.sendMessage(t.id, "slow report");
   const token = await t.inspect();
   await waitFor(() => t.results(t.id).length === 2, "reviewed");

@@ -74,6 +74,7 @@ export function inspectionTools(def: DefineTool) {
     return def<S>({
       description, shape, readOnly: true,
       run: async ({ backend, self }, args) => {
+        if (changes) args = z.object(shape).parse(args);
         const params = args as ChangeQuery & { threadId: string };
         const paired = changes && backend.desktops.pairedTarget(params.threadId);
         if (paired) return (await backend.desktops.agent(self, paired, {
