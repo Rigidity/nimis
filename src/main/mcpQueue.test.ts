@@ -220,6 +220,17 @@ it.each(["/tmp/file.ts needs work", "From Nimis: PR a/b#1"])("keeps quoted steer
   expect(t.queue().items[1].text).toBe(withSenderNote("Correction: " + body, t.senderId));
 });
 
+it.each(["assistant", "worker"] as const)("queues requested %s messages during snooze", async sender => {
+  const t = await steeringFixture(sender);
+  t.backend.snoozeThread(t.threadId, 60);
+  for (const delivery of ["steer", "idleOnly"]) {
+    const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery, userRequested: true });
+    expect(result.content[0].text).toContain("Queued");
+  }
+  expect(t.queue().items).toHaveLength(2);
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
 it("keeps steering out of a snoozed worker", async () => {
   const t = await steeringFixture();
   t.backend.snoozeThread(t.threadId, 60);

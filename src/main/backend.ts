@@ -4834,6 +4834,11 @@ export class Backend {
     if (delivery === "idleOnly") this.checkIdleSender(self, worker);
   }
 
+  checkManagementCaller(self: string) {
+    this.checkActiveSender(self);
+    return this.controlCaller(self);
+  }
+
   private checkActiveSender(self: string) {
     if (!this.inTurn(self) || this.interrupted.has(self)) throw new Error("Delivery requires an active sender and another worker.");
   }

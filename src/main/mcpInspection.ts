@@ -85,7 +85,7 @@ export function inspectionTools(def: DefineTool) {
           return await run(backend, args);
         } catch (error) {
           if (error instanceof InspectionError) throw error;
-          throw new Error("Inspection unavailable for this thread or selection.");
+          throw new Error(changes ? "Inspection unavailable. Check thread access, Git checkout and diff size (1 MiB limit)." : "Inspection unavailable for this thread or selection.");
         }
       },
     });

@@ -9,6 +9,7 @@ import { EFFORT_LEVELS, NO_PROJECT, WORKSPACES, generalTasks } from "@shared/typ
 
 import { settingsProposal } from "./assistantPreferences";
 import { beadTools } from "./beads";
+import { managementTools } from "./mcpManagement";
 import { createRequest, scheduleTools, updateRequest } from "./scheduleTools";
 import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
@@ -284,6 +285,7 @@ const TOOLS = {
   }),
 
   ...inspectionTools(def),
+  ...managementTools(def),
 
   create_thread: def({
     description:
@@ -786,6 +788,7 @@ const TOOLS = {
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
+  TOOLS.manage_thread, TOOLS.manage_project, TOOLS.create_thread, TOOLS.send_message, TOOLS.watch_thread,
   TOOLS.manage_desktop_work, TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
   TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.notify_user, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots), ...Object.values(beads),
 ]);

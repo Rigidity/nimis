@@ -7,6 +7,7 @@ import { z } from "zod";
 import { isOrdinary } from "@shared/privacy";
 import { isBusy, PERMISSION_VALUES, upgradePermissionMode } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
+import { applyThreadChange, threadChange } from "./mcpManagement";
 import { inspectChanges, InspectionError } from "./mcpChanges";
 import { pairedThreadDetails } from "./mcp";
 import type { Backend } from "./backend";
@@ -26,6 +27,7 @@ const agentRequest = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("changes"), id, sender, section: z.enum(["committed", "staged"]).optional(),
     path: z.string().min(1).max(256).optional(), limit: z.number().int().min(1).max(25).optional(), offset: z.number().int().nonnegative().optional() }),
+  z.strictObject({ kind: z.literal("manage"), id, sender, change: threadChange, userRequested: z.literal(true) }),
   z.strictObject({ kind: z.literal("interrupt"), id, sender }),
 ]);
 /** A request as the sender's Mac builds it, before adding the target and sender. */
@@ -33,6 +35,7 @@ export type AgentCall =
   | { kind: "read"; compact?: boolean; inputs?: boolean }
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
   | { kind: "changes"; section?: "committed" | "staged"; path?: string; limit?: number; offset?: number }
+  | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: true }
   | { kind: "interrupt" };
 
 export const AGENT_FEATURE = "agents/1";
@@ -64,6 +67,7 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
   // give it their queue ownership and attribution.
   if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
   switch (a.kind) {
+    case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.sender.permissionMode) };
     case "changes": {
       if (thread.assistant) throw new Error("Thread unavailable.");
       try {

@@ -1251,6 +1251,14 @@ for (const path of ["server", "direct"] as const) {
     await invoke("get_queue", target);
     await invoke("list_tasks", target);
     await invoke("get_changes", target);
+    const manage = { userRequested: true, threadId, change: { action: "effort", effort: "high" } };
+    await invoke("manage_thread", { ...manage, change: { action: "permission", permissionMode: "bypassPermissions" } }, /permission/);
+    await invoke("manage_thread", manage);
+    expect(t.thread(threadId)?.effort).toBe("high");
+    const repoEdit = { userRequested: true, projectId: project, change: { action: "update", name: "Renamed" } };
+    await invoke("manage_project", { ...repoEdit, change: { action: "update", defaults: { permissionMode: "bypassPermissions" } } }, /permission/);
+    await invoke("manage_project", repoEdit);
+    expect(backend.listProjects().find(p => p.id === project)?.name).toBe("Renamed");
     await invoke("get_diff", { threadId, section: "staged", path: "a" }, /Inspection unavailable/);
     await invoke("read_message", { threadId, seq: 1, offset: 0, proof: "forged" }, /Inspection unavailable/);
     const workerTree = await backend.createThread({ projectId: project, prompt: "inspect", workspace: "worktree", permissionMode: "auto" });
