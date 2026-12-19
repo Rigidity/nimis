@@ -7,6 +7,12 @@ export function TurnSettings({ thread, paired }: { paired?: boolean; thread: Pic
   const models = useCodexModels();
   if (thread.permissionChange) {
     const { from, to } = thread.permissionChange;
+    // Two distinct modes on an older desktop can both map to Auto here.
+    if (paired && from === to) return (
+      <p role="status" className="mb-2 text-xs wrap-anywhere text-warning">
+        Waiting for Claude to confirm a permission change. Previous access may still apply.
+      </p>
+    );
     return (
       <p role="status" className="mb-2 text-xs wrap-anywhere text-warning">
         Waiting for Claude to confirm {permissionModeLabel(from, "claude")} → {permissionModeLabel(to, "claude")}. Previous access may still apply.

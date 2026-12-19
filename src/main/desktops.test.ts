@@ -944,6 +944,21 @@ it("keeps a paired creation valid across a sidebar reorder on the host", async (
   expect(b.thread(created!)?.projectId).toBe(b.project.id);
 });
 
+it("upgrades stored desktop commands and receipts once without changing other limits", async () => {
+  const t = await makeProject();
+  const key = "pairedDesktops.v1";
+  const journal = { id: randomUUID(), projects: [], jobs: [{ queue: [{ ceiling: "default" }, { ceiling: "bypassPermissions" }] }],
+    receipts: { job: { ceiling: "acceptEdits" } } };
+  t.store.setSetting(key, journal);
+  const write = vi.spyOn(t.store, "setSetting");
+  new Desktops(t.backend, t.store).shutdown();
+  new Desktops(t.backend, t.store).shutdown();
+  expect(write.mock.calls.filter(([name]) => name === key)).toHaveLength(1);
+  expect(t.store.getValue(key)).toEqual({ ...journal, jobs: [{ queue: [{ ceiling: "auto" }, { ceiling: "bypassPermissions" }] }],
+    receipts: { job: { ceiling: "auto" } } });
+  t.backend.shutdown();
+});
+
 it("maps an older host’s defaults, conversation and agent reads without changing the host revision", async () => {
   const { x, y, a, b, sessions } = await setup();
   const { call, read } = await share(y, x, "control");

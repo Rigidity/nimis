@@ -2324,7 +2324,7 @@ it("does not reuse a delegated reviewer's origin while a follow-up is queued beh
 
 it.each([null, "parent"])("routes linked tools without extra approvals for parent %s", async parentId => {
   const { linked, sent, destinations, accounts, checkTraffic } = linkedFixture();
-  const { runner, server, approvals } = setup({ thread: { parentId, permissionMode: "auto" }, linked });
+  const { runner, server, approvals } = setup({ thread: { parentId, permissionMode: "plan" }, linked });
   try {
     runner.send({ text: "Use the linked service", images: [] }, "msg");
     await tick();

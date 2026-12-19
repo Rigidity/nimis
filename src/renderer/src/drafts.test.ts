@@ -51,6 +51,9 @@ it("keeps explicit Plan and Worktree overrides with the saved role revision afte
   expect(saved.key).not.toBe(roleKey({ ...role, updatedAt: 3 }));
   expect(draftChoices({ manual, overrides: saved.overrides }, role)).toEqual({ ...manual, ...overrides, effort: "high" });
   expect(readRoleDraft(roleDraft(roleKey(role)))?.overrides).toEqual({});
+  for (const permissionMode of ["default", "acceptEdits"]) {
+    expect(readRoleDraft(JSON.stringify({ key: roleKey(role), overrides: { permissionMode } }))?.overrides).toEqual({ permissionMode: "auto" });
+  }
   expect(readRoleDraft("bad")).toBeUndefined();
   expect(readRoleDraft(JSON.stringify({ key: roleKey(role), overrides: { permissionMode: "unknown" } }))).toBeUndefined();
 });

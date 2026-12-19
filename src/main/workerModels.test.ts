@@ -15,7 +15,7 @@ const RULES: WorkerModels = {
   budgetPercent: 70,
 };
 
-/** A project with one local thread (the starter) at `permissionMode`; with `report`, its first turn has reported plan usage. */
+/** A project with one local thread (the starter) in Bypass; with `report`, its first turn has reported plan usage. */
 async function setUp({ report = true, options = {} }: { report?: boolean; options?: BackendTestOptions } = {}) {
   const t = await makeProject(options);
   // "quiet" keeps the fake agent from reporting usage.
@@ -23,7 +23,7 @@ async function setUp({ report = true, options = {} }: { report?: boolean; option
     projectId: t.project.id,
     prompt: report ? "hello" : "quiet hello",
     workspace: "local",
-    permissionMode: "auto",
+    permissionMode: "bypassPermissions",
   });
   await waitFor(() => t.statusOf(self.id) === "idle", "the first turn");
   const tools = nimisMcp(t.backend, self.id);
