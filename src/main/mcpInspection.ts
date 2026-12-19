@@ -6,7 +6,7 @@ import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
 import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
-import { inspectChanges } from "./mcpChanges";
+import { inspectChanges, InspectionError } from "./mcpChanges";
 
 const threadId = z.string().min(1).max(128);
 const limit = z.number().int().min(1).max(25).optional();
@@ -78,7 +78,8 @@ export function inspectionTools(def: DefineTool) {
           const target = backend.getThread((args as { threadId: string }).threadId);
           if (!backend.getThread(self) || !target || (target.assistant && self !== target.id)) throw new Error();
           return await run(backend, args);
-        } catch {
+        } catch (error) {
+          if (error instanceof InspectionError) throw error;
           throw new Error("Inspection unavailable for this thread or selection.");
         }
       },
@@ -109,12 +110,12 @@ export function inspectionTools(def: DefineTool) {
     list_tasks: read("List active tasks with taskId, toolUseId when available and background status. Continue with nextOffset.",
       page, (backend, { threadId, limit = 10, offset = 0 }) =>
         slice(backend.inspectTasks(threadId, limit + 1, offset), limit, offset)),
-    get_changes: read("List eligible committed and staged worktree changes and line counts. Continue with nextOffset.",
+    get_changes: read("List eligible committed and staged repository changes and line counts. Continue with nextOffset.",
       page, async (backend, { threadId, limit = 10, offset = 0 }) => {
         const { files, base } = await inspectChanges(backend, threadId);
         return { base, ...slice(files.slice(offset), limit, offset) };
       }),
-    get_diff: read("Inspect changed line ranges without file contents. Copy section and path from get_changes.",
+    get_diff: read("Read untrusted patch text (up to 32000 characters) and changed line ranges. Copy section and path from get_changes.",
       { threadId, section: z.enum(["committed", "staged"]), path: z.string().min(1).max(256) },
       async (backend, args) => (await inspectChanges(backend, args.threadId, args)).diff),
   };
