@@ -159,7 +159,7 @@ export function PendingApproval({ request, who }: { request: ApprovalRequest; wh
 
 const OUTPUT_LIMIT = 20_000;
 
-function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: ApprovalRequest; live: boolean; ctx: Ctx }) {
+function ToolCall({ item, approval, live, ctx, grouped = false }: { grouped?: boolean; item: ToolItem; approval?: ApprovalRequest; live: boolean; ctx: Ctx }) {
   const { threadId, setToolOpen } = ctx;
   const reviewer = approval && agentChain(ctx.timeline, item.id).at(-1);
   const who = reviewer?.codex ? subagentName(reviewer) : ctx.agent;
@@ -179,7 +179,11 @@ function ToolCall({ item, approval, live, ctx }: { item: ToolItem; approval?: Ap
   const open = toolCallOpen(item.id, ctx, !!approval && !questions);
   const withheld = item.input === null && item.name.startsWith("mcp__");
   return (
-    <Tool open={open} onOpenChange={(value) => setToolOpen(item.id, value)} className="rounded-none border-0 not-first:border-t">
+    <Tool open={open} onOpenChange={(value) => {
+      setToolOpen(item.id, value);
+      // Only standalone cards set the disclosure preference for a future run.
+      if (!grouped) ctx.reveal([item.id], value);
+    }} className="rounded-none border-0 not-first:border-t">
       <ToolHeader
         title={label}
         summary={questions ? questions[0]!.question : toolSummary(item.input)}
@@ -497,9 +501,6 @@ export const Timeline = memo(function Timeline({
       reveal,
       setToolOpen: (id, open) => {
         setToolOverrides((previous) => new Map(previous).set(id, open));
-        // Closing a standalone call clears its preference before another call arrives.
-        // In a group the other members keep the separator open.
-        reveal([id], open);
       },
       approvalFor: new Map(approvals.map((a) => [a.toolUseId, a])),
       approvalsOn: (agent) => placed.byAgent.get(agent.toolUseId) ?? [],
@@ -714,10 +715,10 @@ type Ctx = {
 };
 
 function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: Ctx }) {
-  const renderCall = (tool: ToolItem) => {
+  const renderCall = (tool: ToolItem, grouped: boolean) => {
     const agent = isAgentTool(tool.name) ? ctx.timeline.agents.get(tool.id) : undefined;
     if (agent) return <SubagentCard key={tool.key} agent={agent} ctx={ctx} />;
-    return <ToolCall key={tool.key} item={tool} approval={ctx.approvalFor.get(tool.id)} live={live} ctx={ctx} />;
+    return <ToolCall key={tool.key} grouped={grouped} item={tool} approval={ctx.approvalFor.get(tool.id)} live={live} ctx={ctx} />;
   };
   const runs = ctx.collapseToolCalls ? toolRuns(tools, ctx.approvalFor, live) : null;
   useEffect(() => {
@@ -726,7 +727,7 @@ function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: 
     if (added.length) ctx.reveal(added, true);
   }, [runs, ctx]);
   const rows = runs ? runs.flatMap(({ tools: run, collapsible }) => {
-    if (!collapsible) return [renderCall(run[0])];
+    if (!collapsible) return [renderCall(run[0], false)];
     const open = run.some((tool) => ctx.revealed.has(tool.id));
     const running = run.filter((tool) => toolCallState(tool, false, live) === "input-available").length;
     const toggle = (
@@ -744,8 +745,8 @@ function ToolRow({ tools, live, ctx }: { tools: ToolItem[]; live: boolean; ctx: 
         <Timestamp at={run[0].at} />
       </button>
     );
-    return open ? [toggle, ...run.map(renderCall)] : [toggle];
-  }) : tools.map(renderCall);
+    return open ? [toggle, ...run.map((tool) => renderCall(tool, true))] : [toggle];
+  }) : tools.map((tool) => renderCall(tool, false));
 
   // A lone disclosure is a divider. Keep the card around individual calls.
   const divider = runs?.length === 1 && runs[0].collapsible && rows.length === 1;
