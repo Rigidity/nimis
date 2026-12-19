@@ -1260,6 +1260,23 @@ for (const path of ["server", "direct"] as const) {
     await invoke("manage_project", repoEdit);
     expect(backend.listProjects().find(p => p.id === project)?.name).toBe("Renamed");
     const disposable = await backend.addProject(makeClone(tempDir()).clone);
+    const previousMode = backend.getSettings().defaultPermissionMode;
+    backend.updateProject(disposable.id, { defaults: { permissionMode: "plan" } });
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
+    await invoke("manage_project", { ...repoEdit, projectId: disposable.id, change: { action: "update", defaults: { effort: "high" } } }, /permission/);
+    expect(backend.newThreadDefaults(disposable.id).defaultPermissionMode).toBe("plan");
+    await backend.updateSettings({ defaultPermissionMode: previousMode });
+    for (const [name, args] of [
+      ["send_message", { threadId, text: "skip", overrideUsageStop: true }],
+      ["watch_thread", { threadId, events: ["finished"] }],
+      ["create_thread", { prompt: "skip", watch: [] }],
+    ] as const) {
+      const malformed = { ...args, delivry: "idleOnly" };
+      const tool = tools.server().tools.find(d => d.name === name)!;
+      const result = path === "direct" ? await tools.call(name, malformed) : await tool.run(malformed);
+      expect(result.isError).toBe(true);
+      expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("delivry") });
+    }
     const remove = { projectId: disposable.id, userRequested: true, change: { action: "remove" } };
     const management = tools.server().tools.find(d => d.name === "manage_project")!;
     for (const malformed of [{ ...remove, userRequested: false }, { ...remove, keepThreads: true }]) {

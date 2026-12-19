@@ -905,7 +905,7 @@ describe("CodexRunner", () => {
     t.backend.shutdown();
   });
 
-  it.each(["manage_desktop_work", "propose_assistant_settings", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
+  it.each(["manage_project", "manage_thread", "manage_desktop_work", "propose_assistant_settings", "snooze_thread", "unsnooze_thread"])("binds %s to the current main turn through approval", async name => {
     let changeTurn = false;
     const { runner, server, tools, approvals } = setup({ thread: { permissionMode: "plan" }, approve: async (_, input) => {
       if (changeTurn) server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });
@@ -917,7 +917,7 @@ describe("CodexRunner", () => {
     runner.send({ text: "ship it", images: [] }, "msg");
     await tick();
     const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: action.name, arguments: {} };
-    if (name === "propose_assistant_settings") {
+    if (name === "propose_assistant_settings" || name === "manage_thread" || name === "manage_project") {
       expect(await server.request("item/tool/call", { ...call, callId: "extra", arguments: { browserProfile: "alternate" } }).answer)
         .toMatchObject({ result: { success: false } });
     }

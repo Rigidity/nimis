@@ -21,6 +21,7 @@ import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
 import { type AgentInput, type AgentRunner, type AgentToolCall, type ApprovalDecision, type RunnerHooks, sessionServers, sessionPrompt, TURN_BOUND_TOOLS, needsCurrentTurn, type SafetyCheck, type ToolServer, type UserOnly } from "../runner";
 import { settingsProposal } from "../assistantPreferences";
+import { unsupportedActionField } from "../mcp";
 import { settingsChangeRequest } from "../settingsTool";
 import { liveClaudeEvents } from "./events";
 import { LOOKUP_AGENT, lookupAgent } from "../assistant";
@@ -294,16 +295,18 @@ export class ClaudeRunner implements AgentRunner {
               const invalidSchedule = scheduleRequestSchema(name)?.safeParse(input.tool_input).success === false;
               const invalid = name === "propose_assistant_settings" && !settingsProposal.safeParse(input.tool_input).success;
               const invalidSettings = name === "change_settings" && !settingsChangeRequest.safeParse(input.tool_input).success;
-              if (!invalidSchedule && !invalid && !invalidSettings && (input.agent_id === undefined || !needsCurrentTurn(name, input.tool_input))) return {};
+              const unsupported = unsupportedActionField(name, input.tool_input);
+              if (!unsupported && !invalidSchedule && !invalid && !invalidSettings && (input.agent_id === undefined || !needsCurrentTurn(name, input.tool_input))) return {};
               return {
                 hookSpecificOutput: {
                   hookEventName: "PreToolUse",
                   permissionDecision: "deny",
                   // @prompt Claude subagent delivery restriction
-                  permissionDecisionReason: invalidSchedule ? "Invalid schedule request. Check the destination inside input."
+                  permissionDecisionReason: unsupported ? "Unsupported field. Check the tool arguments."
+                    : invalidSchedule ? "Invalid schedule request. Check the destination inside input."
                     : invalid ? "Provide one supported assistant settings change."
                     : invalidSettings ? "Change only the settings change_settings lists. The usage stop and relaunch policy stay in Settings."
-                    : "Only the main agent can request explicit message delivery, manage desktop work, propose assistant settings or change a thread’s snooze.",
+                    : "Only the main agent can request this action for the current turn.",
                   // @endprompt
                 },
               };

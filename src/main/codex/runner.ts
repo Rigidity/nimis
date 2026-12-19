@@ -1,4 +1,4 @@
-import { RELAUNCH_TOOL } from "../mcp";
+import { RELAUNCH_TOOL, strictAction } from "../mcp";
 import { scheduleRequestSchema } from "../scheduleTools";
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
@@ -783,7 +783,7 @@ export class CodexRunner implements AgentRunner {
     if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
     // @endprompt
     const schedule = server.name === "nimis" ? scheduleRequestSchema(name) : undefined;
-    const schema = schedule ?? (server.name === "nimis" && (name === "propose_assistant_settings" || name === "change_settings") ? z.strictObject(tool.shape) : z.object(tool.shape));
+    const schema = schedule ?? (server.name === "nimis" && (strictAction(name) || name === "propose_assistant_settings" || name === "change_settings") ? z.strictObject(tool.shape) : z.object(tool.shape));
     const parsed = schema.safeParse(p.arguments ?? {});
     if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);
     let args = parsed.data as Json;

@@ -787,6 +787,16 @@ const TOOLS = {
   }),
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
+// Check these before provider adapters can strip an unsupported constraint.
+export const strictAction = (name: string) =>
+  ["manage_thread", "manage_project", "create_thread", "send_message", "watch_thread"].includes(name);
+
+export function unsupportedActionField(name: string, input: unknown) {
+  if (!strictAction(name) || !input || typeof input !== "object") return false;
+  const shape = TOOLS[name as NimisToolName].shape;
+  return Object.keys(input).some(key => !Object.hasOwn(shape, key));
+}
+
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
   TOOLS.manage_thread, TOOLS.manage_project, TOOLS.create_thread, TOOLS.send_message, TOOLS.watch_thread,
   TOOLS.manage_desktop_work, TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
@@ -842,7 +852,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       // A session resumed from before a tool was removed (Codex keeps its original tool set) may still call it.
       if (!d) return errorResult(`Nimis has no tool named ${name}.`);
       // Let the strict parsers see the original input, including unsupported settings.
-      if (d === TOOLS.manage_project || d === TOOLS.manage_thread || d === TOOLS.propose_assistant_settings || d === TOOLS.change_settings || scheduleDefinitions.has(d)) return runTool(d, caller(call), input);
+      if (strictAction(name) || d === TOOLS.propose_assistant_settings || d === TOOLS.change_settings || scheduleDefinitions.has(d)) return runTool(d, caller(call), input);
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller(call), parsed.data);

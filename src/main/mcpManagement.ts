@@ -86,7 +86,7 @@ export function managementTools(def: DefineTool) {
           return { removed: projectId };
         }
         const { action, ...patch } = change;
-        if (patch.defaults?.permissionMode && !permissionWithin(patch.defaults.permissionMode, caller.permissionMode))
+        if (patch.defaults && !permissionWithin(patch.defaults.permissionMode ?? backend.getSettings().defaultPermissionMode, caller.permissionMode))
           throw new Error("Project defaults exceed caller permissions.");
         backend.updateProject(projectId, patch);
         return { projectId, action };

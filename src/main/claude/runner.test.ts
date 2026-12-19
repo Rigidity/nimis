@@ -128,6 +128,18 @@ describe("ClaudeRunner", () => {
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" },
       });
     }
+    for (const name of ["manage_project", "manage_thread"]) {
+      const tool_name = "mcp__nimis__" + name;
+      expect(matcher.test(tool_name)).toBe(true);
+      const tool_input = name === "manage_project"
+        ? { projectId: "p", change: { action: "remove" }, userRequested: true }
+        : { threadId: "t", change: { action: "delete", removeWorktree: false }, userRequested: true };
+      expect(await guard.hooks[0]({ ...parent, tool_name, tool_input })).toEqual({});
+      for (const extra of [{ agent_id: "child" }, { tool_input: { ...tool_input, keepThreads: true } }]) {
+        expect(await guard.hooks[0]({ ...parent, tool_name, tool_input, ...extra }))
+          .toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      }
+    }
     const child = { ...parent, tool_name: "mcp__nimis__send_message", agent_id: "child" };
     expect(matcher.test(child.tool_name)).toBe(true);
     for (const tool_name of ["mcp__nimis__send_message", "mcp__nimis__create_thread"]) {
