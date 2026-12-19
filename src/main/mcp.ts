@@ -790,7 +790,7 @@ const TOOLS = {
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 // Check these before provider adapters can strip an unsupported constraint.
-const strictActions = ["manage_thread", "manage_project", "create_thread", "send_message", "watch_thread"] as const satisfies readonly NimisToolName[];
+const strictActions = ["complete_worker", "notify_user", "manage_thread", "manage_project", "create_thread", "send_message", "watch_thread"] as const satisfies readonly NimisToolName[];
 export const strictAction = (name: string) => strictActions.some(action => action === name);
 
 export function unsupportedActionField(name: string, input: unknown) {
@@ -802,7 +802,7 @@ export function unsupportedActionField(name: string, input: unknown) {
 const strictTools = new Set<ToolDef<z.ZodRawShape>>([
   ...strictActions.map(name => TOOLS[name]),
   TOOLS.manage_desktop_work, TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
-  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.notify_user, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots), ...Object.values(beads),
+  TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots), ...Object.values(beads),
 ]);
 const scheduleDefinitions = new Set<ToolDef<z.ZodRawShape>>(Object.values(schedules));
 

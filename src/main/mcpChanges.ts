@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { execFile } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
@@ -8,7 +9,16 @@ import { command } from "./commands";
 import { changesBase } from "./git";
 
 const execute = promisify(execFile);
-type Selection = { section: "committed" | "staged"; path: string };
+export const pagination = {
+  limit: z.number().int().min(1).max(25).optional(),
+  offset: z.number().int().min(0).max(1_000_000).optional(),
+};
+export const selectedChange = z.strictObject({
+  section: z.enum(["committed", "staged"]), path: z.string().min(1).max(256),
+});
+export const changeQuery = selectedChange.partial().extend(pagination);
+export type ChangeQuery = z.infer<typeof changeQuery>;
+type Selection = z.infer<typeof selectedChange>;
 
 export class InspectionError extends Error {}
 
@@ -75,7 +85,7 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
   return { files, base };
 }
 
-export async function changeResult(backend: Backend, id: string, args: Partial<Selection> & { limit?: number; offset?: number }) {
+export async function changeResult(backend: Backend, id: string, args: ChangeQuery) {
   try {
     const selection = args.section && args.path ? { section: args.section, path: args.path } : undefined;
     const { base, files, diff } = await inspectChanges(backend, id, selection);

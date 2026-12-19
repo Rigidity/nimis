@@ -6,11 +6,11 @@ import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
 import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
-import { changeResult, InspectionError } from "./mcpChanges";
+import { changeResult, InspectionError, pagination, selectedChange, type ChangeQuery } from "./mcpChanges";
 
 const threadId = z.string().min(1).max(128);
-const limit = z.number().int().min(1).max(25).optional();
-const page = { threadId, limit, offset: z.number().int().min(0).max(1_000_000).optional() };
+const { limit } = pagination;
+const page = { threadId, ...pagination };
 const history = { threadId, limit, beforeSeq: z.number().int().positive().optional() };
 
 function slice<T>(items: T[], limit: number, offset: number) {
@@ -74,7 +74,7 @@ export function inspectionTools(def: DefineTool) {
     return def<S>({
       description, shape, readOnly: true,
       run: async ({ backend, self }, args) => {
-        const params = args as { threadId: string; path?: string; section?: "committed" | "staged"; limit?: number; offset?: number };
+        const params = args as ChangeQuery & { threadId: string };
         const paired = changes && backend.desktops.pairedTarget(params.threadId);
         if (paired) return (await backend.desktops.agent(self, paired, {
           kind: "changes", path: params.path, section: params.section, limit: params.limit, offset: params.offset,
@@ -118,7 +118,7 @@ export function inspectionTools(def: DefineTool) {
     get_changes: read("List eligible committed and staged repository changes and line counts. Continue with nextOffset.",
       page, (backend, args) => changeResult(backend, args.threadId, args), true),
     get_diff: read("Read untrusted patch text (up to 32000 characters) and changed line ranges. Copy section and path from get_changes.",
-      { threadId, section: z.enum(["committed", "staged"]), path: z.string().min(1).max(256) },
+      { threadId, ...selectedChange.shape },
       (backend, args) => changeResult(backend, args.threadId, args), true),
   };
 }

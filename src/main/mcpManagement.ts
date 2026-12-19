@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { PERMISSION_VALUES, permissionWithin, type PermissionMode } from "@shared/types";
+import { EFFORT_LEVELS, PERMISSION_VALUES, permissionWithin, type PermissionMode } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
 
-const effort = z.enum(["low", "medium", "high", "xhigh", "max"]);
+const effort = z.enum(EFFORT_LEVELS.map(e => e.value));
 const mode = z.enum(PERMISSION_VALUES);
 const text = z.string().trim().min(1);
 export const threadChange = z.discriminatedUnion("action", [

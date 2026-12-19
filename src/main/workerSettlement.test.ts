@@ -63,16 +63,21 @@ it.each([true, false])("requires full inspection and explicit resolution, waits 
   expect(sh(t.current().cwd, "branch", "--show-current")).toBe(t.current().branch);
 });
 
-it("allows requested completion in a later turn for the same assignment", async () => {
+it.each(["direct", "server"])("allows requested completion in a later turn for the same assignment via %s", async path => {
   const t = await setup();
   t.backend.sendMessage(t.id, "slow report");
   const token = await t.inspect();
   await waitFor(() => t.results(t.id).length === 2, "reviewed");
   t.backend.sendMessage(t.id, "slow report");
   expect((await t.confirm(token)).isError).toBe(true);
-  expect((await nimisMcp(t.backend, t.id).call("complete_worker", {
-    threadId: t.threadId, completionToken: token, fullyResolved: true, userRequested: true,
-  })).isError).toBeFalsy();
+  const mcp = nimisMcp(t.backend, t.id);
+  const tool = mcp.server().tools.find(d => d.name === "complete_worker")!;
+  const complete = (userRequested: unknown) => {
+    const args = { threadId: t.threadId, completionToken: token, fullyResolved: true, userRequested };
+    return path === "direct" ? mcp.call("complete_worker", args) : tool.run(args);
+  };
+  expect((await complete("false")).isError).toBe(true);
+  expect((await complete(true)).isError).toBeFalsy();
   await waitFor(() => !!t.current().settledAt, "settled");
 });
 

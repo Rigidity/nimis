@@ -8,7 +8,7 @@ import { isOrdinary } from "@shared/privacy";
 import { isBusy, PERMISSION_VALUES, upgradePermissionMode } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import { applyThreadChange, threadChange } from "./mcpManagement";
-import { changeResult } from "./mcpChanges";
+import { changeQuery, changeResult, type ChangeQuery } from "./mcpChanges";
 import { pairedThreadDetails } from "./mcp";
 import type { Backend } from "./backend";
 
@@ -25,8 +25,7 @@ const agentRequest = z.discriminatedUnion("kind", [
     delivery: z.enum(["steer", "idleOnly"]).optional(),
     userRequested: z.boolean().optional(), overrideUsageStop: z.boolean().optional(),
   }),
-  z.strictObject({ kind: z.literal("changes"), id, sender, section: z.enum(["committed", "staged"]).optional(),
-    path: z.string().min(1).max(256).optional(), limit: z.number().int().min(1).max(25).optional(), offset: z.number().int().nonnegative().optional() }),
+  z.strictObject({ kind: z.literal("changes"), id, sender, ...changeQuery.shape }),
   z.strictObject({ kind: z.literal("manage"), id, sender, change: threadChange, userRequested: z.literal(true) }),
   z.strictObject({ kind: z.literal("interrupt"), id, sender }),
 ]);
@@ -34,7 +33,7 @@ const agentRequest = z.discriminatedUnion("kind", [
 export type AgentCall =
   | { kind: "read"; compact?: boolean; inputs?: boolean }
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
-  | { kind: "changes"; section?: "committed" | "staged"; path?: string; limit?: number; offset?: number }
+  | ({ kind: "changes" } & ChangeQuery)
   | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: true }
   | { kind: "interrupt" };
 

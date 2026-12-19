@@ -147,6 +147,13 @@ describe("ClaudeRunner", () => {
       expect(await guard.hooks[0]({ ...child, tool_name, tool_input: { overrideUsageStop: true } }))
         .toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     }
+    for (const name of ["notify_user", "complete_worker", "watch_thread"]) {
+      const tool_name = "mcp__nimis__" + name;
+      const tool_input = name === "watch_thread" ? { followPr: "owner/repo#1" } : { userRequested: true };
+      expect(matcher.test(tool_name)).toBe(true);
+      expect(await guard.hooks[0]({ ...child, tool_name, tool_input }))
+        .toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    }
     expect(await guard.hooks[0]({ ...child, tool_input: { text: "ordinary" } })).toEqual({});
     for (const delivery of ["steer", "idleOnly"]) {
       expect(await guard.hooks[0]({ ...child, tool_input: { delivery } })).toMatchObject({

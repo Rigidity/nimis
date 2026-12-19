@@ -1193,6 +1193,20 @@ async function pairedLead(a: Awaited<ReturnType<typeof setup>>["a"], sessions: M
   return { lead, call, inbox };
 }
 
+it("applies a requested usage exception to one paid turn on the paired host", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "first turn", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "worker idle");
+  await x.poll();
+  await b.backend.updateSettings({ usageStopPercent: 10 });
+  const send = { threadId: worker.id, text: "continue" };
+  expect((await call("send_message", send)).error).toBe(true);
+  expect((await call("send_message", { ...send, overrideUsageStop: true })).error).toBe(false);
+  await waitFor(() => b.results(worker.id).length === 2 && b.statusOf(worker.id) === "idle", "requested turn");
+  expect((await call("send_message", send)).error).toBe(true);
+});
+
 for (const role of ["assistant", "ordinary"])
   it("lets an " + role + " lead list, read, message and watch paired threads with the host's checks", async () => {
     const { a, b, x, y, sessions } = await setup();
