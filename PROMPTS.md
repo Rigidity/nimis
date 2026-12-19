@@ -1261,7 +1261,7 @@ Register or return a local git repository when requested.
 
 ### answer_approval
 
-Answer a watched needs-input request using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Bypass watchers may allow linked classifier asks from bypass threads. For safety and sandbox checks in bypass, Ask lets bypass watchers approve. Approve and Reject answer immediately. Schedule changes, relaunches, organization limits and in-person requests can only be denied. Deny to dismiss questions.
+Answer a watched needs-input request, on this or a paired desktop, using the user’s instructions. Check get_thread for canAllow and whyNot. Only the user can approve or cancel assistant settings proposals. Allow a request raised by the user’s own ask rules or hooks only when the user asked (userRequested). Bypass watchers may allow linked classifier asks from bypass threads. For safety and sandbox checks in bypass, Ask lets bypass watchers approve. Approve and Reject answer immediately. Schedule changes, relaunches, organization limits and in-person requests can only be denied. Deny to dismiss questions.
 
 - `threadId` — The id of the thread whose approval it is.
 - `approvalId` — The approval's id, from the news about it or get_thread's waitingFor.
@@ -1271,7 +1271,7 @@ Answer a watched needs-input request using the user’s instructions. Check get_
 
 ### answer_question
 
-Answer all questions from a needs-input watch using the user’s instructions. Check get_thread waitingFor, canAllow and whyNot. Use option labels (comma-separated for multiple selections) or free text. For Codex MCP forms map field names to string values, omitting unused optional fields. Never supply secrets.
+Answer all questions from a needs-input watch, on this or a paired desktop, using the user’s instructions. Check get_thread waitingFor, canAllow and whyNot. Use option labels (comma-separated for multiple selections) or free text. For Codex MCP forms map field names to string values, omitting unused optional fields. Never supply secrets.
 
 - `threadId` — The id of the thread that asked.
 - `approvalId` — The question's id, from the news about it or get_thread's waitingFor.
