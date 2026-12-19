@@ -5,8 +5,8 @@ import { Dialog } from "@/components/ui/dialog";
 import { ServerForm, formInbox } from "./ServerForms";
 import { answers, parseForm, type Form } from "@shared/elicitation";
 
-function render(form: Form) {
-  const prompt = { ...form, title: "Worker title", thread: "worker-id", delegated: true, id: "fixture" };
+function render(form: Form, watchable = false) {
+  const prompt = { ...form, watchable, title: "Worker title", thread: "worker-id", delegated: true, id: "fixture" };
   return renderToStaticMarkup(createElement(Dialog, {}, createElement(ServerForm, { prompt, reply: () => { throw new Error("Unexpected reply"); } })));
 }
 const request = { serverName: "test-service", mode: "form", message: "Choose a location" };
@@ -22,6 +22,8 @@ const schema = { type: "object", properties: {
 it.each(["form", "openai/form", "openaiForm"])("validates complete %s answers without defaults", mode => {
   const form = parseForm({ ...request, mode, requestedSchema: schema })!;
   const html = render(form);
+  expect(html).not.toContain("watching thread");
+  expect(render(form, true)).toContain("watching thread");
   for (const text of ["worker-id", "Worker title", "Delegated worker", "test-service", "Cancel", "Decline", "Send to server", "Never enter passwords"]) expect(html).toContain(text);
   expect(JSON.stringify(form)).not.toContain("ignored-prefill");
   const valid = { place: "Brooklyn", count: "2" };

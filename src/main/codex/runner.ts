@@ -1,3 +1,4 @@
+import { RELAUNCH_TOOL } from "../mcp";
 import { scheduleRequestSchema } from "../scheduleTools";
 // Runs a thread's Codex session through Codex's app server (`codex app-server`), one server process
 // per thread, signed in the way the user's Codex CLI is.
@@ -716,19 +717,19 @@ export class CodexRunner implements AgentRunner {
     // Cancelled when Codex says the request was settled some other way, the turn ends or the session stops.
     const controller = new AbortController();
     this.approvals.set(requestId, controller);
-    // In Auto and Plan, Codex only asks to go beyond its sandbox (out of the worktree, or writing in a
-    // read-only plan), and widening the sandbox is always asked: only the user may allow those. A question
-    // is no sandbox change: like Claude Code's AskUserQuestion, a watching thread may answer it.
+    // Auto and Plan sandbox asks stay user-only. In bypass an explicit
+    // permission request follows the safety setting. Questions stay watchable.
     const external = (typeof p.threadId === "string" && p.threadId !== this.threadId) ||
       (name === QUESTION_TOOL && (!this.turnId || p.threadId !== this.threadId || p.turnId !== this.turnId));
     // A queued follow-up can change the assignment before this decision.
     // Never forward its input using the previous assignment's authority.
     const reviewer = this.held && this.deferredTraffic.length ? undefined : this.events.reviewerId(p.threadId);
-    const userOnly = name !== QUESTION_TOOL && (name === "RequestPermissions" ||
+    const sandbox = name === "RequestPermissions" && this.mode === "bypassPermissions";
+    const userOnly = !sandbox && name !== QUESTION_TOOL && (name === "RequestPermissions" ||
       this.mode === "auto" || this.mode === "plan" || (this.turnId !== null && (this.turnMode === "auto" || this.turnMode === "plan")));
     return this.hooks
       .requestApproval(name, input, toolUseId, typeof p.reason === "string" ? p.reason : undefined, controller.signal,
-        external ? reviewer ?? "external" : undefined, null, userOnly)
+        external ? reviewer ?? "external" : undefined, sandbox ? "sandbox" : null, userOnly)
       .then((decision) => {
         if (typeof p.threadId === "string" && p.threadId !== this.threadId) {
           // Standalone permission requests have no item completion. A withdrawn
@@ -741,10 +742,11 @@ export class CodexRunner implements AgentRunner {
         }
         // Native approval replies have no reason field. Send it while the tool is still
         // waiting, without delaying the decline or retrying in a later turn via send().
-        if (!decision.allow && decision.userReason && name !== QUESTION_TOOL && !controller.signal.aborted &&
+        if (!decision.allow && (decision.userReason || decision.bypassDenied) && name !== QUESTION_TOOL && !controller.signal.aborted &&
             this.turnId && p.turnId === this.turnId && p.threadId === this.threadId && !this.held) {
-          // @prompt Codex denial with a user reason
-          const input = codexInput({ text: `Denied ${name}: ${decision.userReason}`, images: [] });
+          // @prompt Codex denial with a reason
+          const text = decision.userReason ? `Denied ${name}: ${decision.userReason}` : decision.message;
+          const input = codexInput({ text, images: [] });
           // @endprompt
           void this.conn?.request("turn/steer", { threadId: this.threadId, expectedTurnId: this.turnId, input }).catch(() => {});
         }
@@ -808,7 +810,8 @@ export class CodexRunner implements AgentRunner {
     let args = parsed.data as Json;
     const fullName = mcpName(server.name, tool.name);
     // As Claude Code asks before MCP tools in these modes; Auto and Bypass don't ask.
-    if (server !== this.hooks.linked && !tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
+    // Relaunch has its own policy after preparation, including in Plan.
+    if (fullName !== RELAUNCH_TOOL && server !== this.hooks.linked && !tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
       const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");

@@ -25,6 +25,21 @@ describe("Store", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  it.each([["reject", "assistant", "approve"], ["ask", "never", "never"], ["approve", "ask", "ask"]])(
+    "preserves safety %s and migrates relaunch %s", (safety, policy, nextPolicy) => {
+      const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+      dirs.push(dir);
+      const file = join(dir, "nimis.db");
+      const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("relaunchPolicy"))));
+      old.setSetting("bypassAsks", safety);
+      old.setSetting("relaunchPolicy", policy);
+      old["db"].close();
+      const store = new Store(file);
+      expect(store.getValue("bypassAsks")).toBe(safety);
+      expect(store.getValue("relaunchPolicy")).toBe(nextPolicy);
+      store["db"].close();
+    });
+
   it("preserves existing assistant delivery and browser bindings when adding role targets", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

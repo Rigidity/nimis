@@ -148,8 +148,11 @@ it("shows the edited model’s actual provider, session transition, data and cos
 
 it("shows provider-specific widening, effective permissions and the active Codex restriction", () => {
   const edit = { field: "permissionMode", bypassAsks: "approve" } as const;
+  for (const provider of ["claude", "codex"] as const) {
+    expect(profileMarkup({ ...edit, provider, bypassAsks: "reject" }, "bypassPermissions")).toContain("Settings · Reject");
+  }
   const html = profileMarkup(edit, "bypassPermissions");
-  for (const text of ["Increases permissions", "Approve them", "still denies requests to remove", "Approve increased permissions", "Linked MCP tools remain available", "including Plan, without a separate Nimis prompt", "Schedules tied"]) {
+  for (const text of ["Increases permissions", "Approve", "allows deletion of the home folder", "Approve increased permissions", "Linked MCP tools remain available", "including Plan, without a separate Nimis prompt", "Schedules tied"]) {
     expect(html).toContain(text);
   }
   const codex = profileMarkup({ ...edit, provider: "codex", activeTurn: true }, "bypassPermissions");

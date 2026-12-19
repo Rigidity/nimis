@@ -41,7 +41,7 @@ it("keeps forms on the issuing desktop port through mount, withdrawal and replay
   expect(seen.at(-1)).toEqual([id, undefined]);
   const next = ask();
   const second = connect();
-  expect(await next).toEqual({ action: "cancel" });
+  expect(await next).toBeUndefined(); // Losing the port leaves a watcher free to answer.
   const count = seen.length;
   first.rpc.emit("serverForm", id, prompt);
   expect(seen).toHaveLength(count);

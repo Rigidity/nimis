@@ -38,6 +38,8 @@ export const LEFTOVER_NOTE =
 
 /** A relaunch a thread asked for with nimis's relaunch tool, kept across the restart (see Backend.relaunchApp). */
 export interface RelaunchRecord {
+  automatic?: boolean;
+  warning?: string;
   /** Passed by the launcher to the app it starts, so a start can tell it's this relaunch (see launchedFor). */
   id: string;
   threadId: string;
@@ -52,7 +54,8 @@ export interface RelaunchRecord {
  * the new code didn't start, and the launcher started the code before it again.
  */
 export function relaunchedNote(r: RelaunchRecord, fellBack: boolean): string {
-  const intro = "The restart was the relaunch you asked for with relaunch_nimis, which the user approved.";
+  const approval = r.automatic ? "approved automatically in Settings" : "which the user approved";
+  const intro = `The restart was the relaunch you asked for with relaunch_nimis, ${approval}.${r.warning ? " " + r.warning : ""}`;
   if (!fellBack) return `${intro} Nimis is now running ${r.label}.`;
   return `${intro} But ${r.label} didn't start, so Nimis started the code it ran before again; the launcher's output is in ${r.log}. Tell the user, and don't relaunch again before finding out why.`;
 }

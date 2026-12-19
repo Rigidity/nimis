@@ -11,7 +11,7 @@ An assistant is a thread with specialized instructions and UX. Equivalent owners
 - Check worker completion with real temporary worktrees in `workerSettlement.test.ts`. Other suites cover restart, handoff, schedules, provider behavior and edited messages. A probe reaching one rejection path doesn't prove every branch. Inspect new authorization logic independently.
 - Check both delivery options in `mcpQueue.test.ts`. Exercise cross-project steering and idle-only delivery to reused local workers without a separate delivery prompt for either role. Keep provider permissions, private targets and queue ownership intact. Recheck queue and turn state.
 
-There is no role exception list. Private targets, project membership, ownership and enabled features matter. Keep existing explicit user choices scoped. For example, the optional setting for automatic relaunch from a direct assistant request covers only its named channel and a qualifying current-build restart. It gives no other thread consent. See `relaunchTool.test.ts`. Dedicated instructions, helper, memory and proactive nudges do not grant tools.
+There is no role exception list. Private targets, project membership, ownership and enabled features matter. Keep existing explicit user choices scoped. Automatic relaunch policy covers all thread and CLI requests, including builds. See `relaunchTool.test.ts`. Dedicated instructions, helper, memory and proactive nudges do not grant tools.
 
 ## Before adopting a change
 

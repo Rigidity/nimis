@@ -618,7 +618,28 @@ describe("relaunching from the command line", () => {
     expect(launchedSlot(t.root)).toBeNull();
   });
 
-  it.each(["ask", "assistant", "never"])("enforces %s on main even with --force", async policy => {
+  it.each(["assistant", "approve"])("skips confirmation with %s", async policy => {
+    const t = cli();
+    new Store(t.options.database).setSetting("relaunchPolicy", policy);
+    await t.run();
+    expect(confirmCliRelaunch).not.toHaveBeenCalled();
+    expect(t.launches).toHaveLength(1);
+  });
+
+  it("logs an automatic mismatch without force and rechecks approval before handoff", async () => {
+    const t = cli({ build: async () => ({ dir: "/slot", branch: "main", commit: "c0ffee1234", subject: "Update", migrations: [] }) });
+    const store = new Store(t.options.database);
+    store.setSetting("relaunchPolicy", "approve");
+    await t.run();
+    expect(t.log.join(" ")).toMatch(/older than Nimis/);
+    expect(t.launches).toHaveLength(1);
+    t.options.verify = async () => { store.setSetting("relaunchPolicy", "ask"); };
+    await expect(t.run()).rejects.toThrow(/policy changed/);
+    expect(t.launches).toHaveLength(1);
+    expect(confirmCliRelaunch).not.toHaveBeenCalled();
+  });
+
+  it.each(["ask", "never"])("enforces %s on main even with --force", async policy => {
     const t = cli({ force: true });
     vi.mocked(confirmCliRelaunch).mockResolvedValue(false);
     const store = new Store(t.options.database);
@@ -1109,6 +1130,20 @@ describe("the app's relauncher", () => {
     await expect(t.r.relaunchInto(prepared, "r1")).rejects.toThrow("Nimis is building other. Try again once that's done.");
     expect(t.launched).toEqual([]);
     release();
+  });
+
+  it("checks authorization after asynchronous verification and before launching", async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const t = relauncher(async options => built(options), undefined, { verify: () => gate });
+    const prepared = await t.r.prepare({ kind: "branch", branch: "main" });
+    let revoked = false;
+    const call = t.r.relaunchInto(prepared, "r1", () => { if (revoked) throw new Error("revoked"); });
+    revoked = true;
+    finish();
+    await expect(call).rejects.toThrow(/revoked/);
+    expect(t.launched).toEqual([]);
+    expect(t.quits()).toBe(0);
   });
 
   it("relaunches a prepared build only with the warning the user agreed to", async () => {

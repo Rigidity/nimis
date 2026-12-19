@@ -176,7 +176,7 @@ export function renderPrompts(): string {
   sessions.push(entry("Lost background work", "main/resume", lostTasksNote(lost, true), lostTasksNote(lost, false)));
   sessions.push(entry("Build slots after restart", "main/slots", SLOTS_RESUME_NOTE));
   const relaunch = { label: "<build>", log: "<log>", id: "id", threadId: "thread" };
-  sessions.push(entry("Relaunch and fallback", "main/resume", relaunchedNote(relaunch, false), relaunchedNote(relaunch, true)));
+  sessions.push(entry("Relaunch and fallback", "main/resume", relaunchedNote(relaunch, false), relaunchedNote({ ...relaunch, automatic: true, warning: "<warning>" }, false), relaunchedNote(relaunch, true)));
 
   const automation = section("Automation");
   automation.push(entry("GitHub updates", "main/proactive", githubUpdates()));

@@ -65,8 +65,22 @@ async function fixture() {
     if (!card) throw new Error(`No proposal from ${from}`);
     return { result, id: card.id, card };
   };
-  return { ...t, fetch, phone, cookie, request, start, assistant: assistant.id, home: assistant.projectId, ordinary, ask, propose };
+  return { ...t, fetch, phone, cookie, request, sessions, start, assistant: assistant.id, home: assistant.projectId, ordinary, ask, propose };
 }
+
+it("applies a paired Reject selection to bypass safety and sandbox requests", async () => {
+  const t = await fixture();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
+  await waitFor(() => t.sessions.has(id), "bypass session ready");
+  expect(await t.request("updateSettings", { bypassAsks: "reject" }, { bypassAsks: "ask" }))
+    .toMatchObject({ status: 200, body: { bypassAsks: "reject" } });
+  expect(t.backend.getSettings().bypassAsks).toBe("reject");
+  for (const check of ["check", "wide-removal", "sandbox"] as const) {
+    const decision = t.sessions.get(id)!.requestApproval("Bash", {}, check, undefined, new AbortController().signal, undefined, check);
+    expect(t.backend.pendingApprovals()).toEqual([]);
+    expect(await decision).toMatchObject({ allow: false, message: expect.stringMatching(/^Denied by Nimis:/) });
+  }
+});
 
 it("reviews, edits and applies assistant settings from a paired phone, and tells the phone it's waiting", async () => {
   const t = await fixture();

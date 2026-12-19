@@ -28,8 +28,10 @@ it("reviews recipient, scope, timing and unattended activity before creating a s
     "linked accounts", "Cancel proposal", "Create recurring follow-up", "@daily"]) expect(html).toContain(text);
   const { input } = preview;
   expect(markup({ ...preview, input: { ...input, permissionMode: "default" } })).toContain("Workspace writes and network access");
-  expect(markup({ ...preview, bypassAsks: "reject", input: { ...input, permissionMode: "bypassPermissions",
-    route: { ...input.route, provider: "claude" } } })).toContain("Reject them");
+  for (const [bypassAsks, label] of [["ask", "Ask"], ["approve", "Approve"], ["reject", "Reject"]] as const) {
+    expect(markup({ ...preview, bypassAsks, input: { ...input, permissionMode: "bypassPermissions",
+      route: { ...input.route, provider: "claude" } } })).toContain(`Settings · ${label}`);
+  }
   const idle = markup({ ...preview, watched: { title: "Destination", workspace: "worktree", cwd: "/fixture/checkout", provider: "claude", model: "test", permissionMode: "plan", effort: "low" },
     input: { ...input, threadId: "watched-id", when: { kind: "idle" },
       route: { ...input.route, targetMode: "plan", delivery: "thread", condition: "attention" } } });
