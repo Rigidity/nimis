@@ -1110,8 +1110,11 @@ for (const path of ["server", "direct"] as const) {
     expect(await pending).toEqual({ action: "accept", values: { count: "2" } });
     expect((await answer("3")).isError).toBe(true);
     expect(t.backend.pendingForms(self, worker)).toEqual([]);
-    for (const check of ["check", "wide-removal", "sandbox", "classifier"] as const) {
-      if (check === "classifier") await t.backend.updateSettings({ bypassAsks: "approve" });
+    for (const [check, bypassAsks] of [
+      ["check", "ask"], ["wide-removal", "ask"], ["sandbox", "ask"],
+      ["classifier", "ask"], ["classifier", "approve"], ["classifier", "reject"],
+    ] as const) {
+      await t.backend.updateSettings({ bypassAsks });
       const decision = t.sessions.get(worker)!.requestApproval("Read", {}, check, undefined, new AbortController().signal,
         undefined, check === "classifier" ? null : check, check === "classifier" ? "classifier" : false);
       const [{ id: approvalId }] = t.backend.pendingApprovals();
