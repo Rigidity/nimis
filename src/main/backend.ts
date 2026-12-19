@@ -4813,7 +4813,7 @@ export class Backend {
     this.checkCanSend(target);
     this.prInput(threadId, text, {});
     this.cancelSettleAfterTurn(threadId);
-    this.sendNow(threadId, text, [], { delegatedBy: self, source: "One turn requested despite the usage stop.", overrideUsageStop: true });
+    this.sendNow(threadId, text, [], { delegatedBy: self, source: `Message from thread ${self}. One turn requested despite the usage stop.`, overrideUsageStop: true });
     return "Sent with a one-turn usage stop override. Settings unchanged.";
   }
 
@@ -5043,9 +5043,9 @@ export class Backend {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
       const item = queue.items[index];
-      // An edit drops where it came from, but not when it was first sent.
-      const sentAt = this.store.getQueued(messageId)?.origin?.sentAt;
-      this.store.setQueuedOrigin(messageId, sentAt !== undefined ? { sentAt } : null);
+      // Drop attribution but retain delivery timing, including a snooze hold.
+      const { sentAt, waitForWake } = this.store.getQueued(messageId)?.origin ?? {};
+      this.store.setQueuedOrigin(messageId, sentAt !== undefined || waitForWake ? { sentAt, waitForWake } : null);
       if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
       else if (!this.queueAuthors.has(messageId)) {
         // The user's own message stays theirs, attachments included, edited as they asked.
@@ -7225,7 +7225,8 @@ export class Backend {
     if (this.launching) return;
     const waking = this.resumingNews;
     this.resumingNews = new Set();
-    for (const id of waking) if (this.store.listQueue(id)[0]?.origin?.waitForWake) this.drainQueue(id);
+    // A held item may have moved or been removed while snoozed.
+    for (const id of waking) this.drainQueue(id);
     this.attention.resume(waking);
     this.phoneDigest.refresh();
     const refresh = new Set<string>();
@@ -10018,8 +10019,8 @@ export class Backend {
       throw new Error("Wait for a successful PR refresh after reopening before assigning follow-up.");
     // On the user's request, any implementing worker, not just the watcher's own child.
     // A thread that took it over that way keeps managing it without asserting the request again.
-    const kept = this.prRoutes.get(watchedId);
-    const requested = !!follow && worker.parentId !== watcherId && (!!options.userRequested || (!!kept?.requested && kept.parent === watcherId));
+    const previous = this.prRoutes.get(watchedId);
+    const requested = !!follow && worker.parentId !== watcherId && (!!options.userRequested || (!!previous?.requested && previous.parent === watcherId));
     if (follow) {
       const problem = this.followProblem(parent, worker, requested);
       if (problem) throw new Error(problem);
@@ -10039,13 +10040,12 @@ export class Backend {
       if (!follow.pr?.head) throw new Error("Refresh the PR to verify its head.");
       if (follow.role !== "implementing") throw new Error("The worker must implement this PR.");
       if (!coversFollowUp(events)) throw new Error("Watch finished, failed, stopped, needs-input and pr.");
+      // Follow-up the user handed to another thread stays there until they ask otherwise, even for the worker's parent.
+      if (previous?.requested && previous.parent !== watcherId && !options.userRequested)
+        throw new Error("Another thread follows this worker's PR because the user asked it to. Pass userRequested only if the user asked you to take it back.");
       if (worker.status === "awaiting-approval") throw new Error("Worker needs input. Resolve the pending request first.");
       if (worker.status !== "idle" || this.hasActiveTasks(watchedId)) throw new WorkerBusy("Waiting for the worker to finish.");
     }
-    const previous = this.prRoutes.get(watchedId);
-    // Follow-up the user handed to another thread stays there until they ask otherwise, even for the worker's parent.
-    if (follow && previous?.requested && previous.parent !== watcherId && !options.userRequested)
-      throw new Error("Another thread follows this worker's PR because the user asked it to. Pass userRequested only if the user asked you to take it back.");
     this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
     if (worker.parentId === watcherId || requested || previous?.parent === watcherId) {
       if (follow) {
