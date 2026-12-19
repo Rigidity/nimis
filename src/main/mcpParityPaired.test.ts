@@ -8,7 +8,9 @@ import type { RunnerHooks } from "./runner";
 import type { NimisToolName } from "./mcp";
 import { parseForm } from "@shared/elicitation";
 import type { Store } from "./db";
-import { waitFor } from "../test/helpers";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { commit, sh, waitFor } from "../test/helpers";
 import { setup } from "../test/pairedDesktops";
 
 type Side = { name: "local" | "paired"; backend: Backend; store: Store; worker: string; hooks: RunnerHooks; sync: () => Promise<void> };
@@ -46,7 +48,9 @@ async function pairedFixture(role: "ordinary" | "assistant", path: "server" | "d
 function normalize(value: unknown, ids: Map<string, string>) {
   let text = JSON.stringify(value);
   for (const [id, name] of ids) text = text.split(id).join(name);
-  return JSON.parse(text);
+  // Cursor proofs sign the thread's id, so they differ too, and the minute can turn between the sides.
+  return JSON.parse(text.replace(/proof(\\*)":(\\*)"[\w-]+/g, 'proof$1":$2"<proof>')
+    .replace(/"at(\\*)":(\\*)"[^"\\]*/g, '"at$1":$2"<at>'));
 }
 
 for (const path of ["server", "direct"] as const)
@@ -174,6 +178,84 @@ for (const path of ["server", "direct"] as const)
       expect(await record("answer_question", { approvalId: formId, answers: { count: "2" } })).toMatchObject({ error: false, text: "Answered." });
       expect(await form).toEqual({ action: "accept", values: { count: "2" } });
       expect(await record("unwatch_thread", {})).toMatchObject({ error: false, text: "No longer watching it." });
+      transcripts.push(normalize(log, ids));
+    }
+    expect(transcripts[1]).toEqual(transcripts[0]);
+  });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s lead reads a paired thread's history, queue, tasks and changes as a local one's`, async (role) => {
+    const { lead, call, sides } = await pairedFixture(role, path);
+    const transcripts: unknown[] = [];
+    for (const { backend, store, worker, hooks, sync } of sides) {
+      const ids = new Map([[worker, "<worker>"]]);
+      const log: unknown[] = [];
+      const record = async (name: NimisToolName, args: Record<string, unknown>, threadId = worker) => {
+        await sync();
+        const result = await call(name, { ...args, threadId });
+        log.push([name, args, result]);
+        return result.error ? result : JSON.parse(result.text);
+      };
+
+      store.appendEvent(worker, { kind: "user", text: "needle question", fromUser: true });
+      const long = "word ".repeat(1500) + "needle ending";
+      hooks.onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text: long }] } });
+      await waitFor(() => backend.recentMessageEvents(worker, 5).length >= 3, "reply recorded");
+      const events = await record("get_events", { limit: 2 });
+      await record("get_events", { beforeSeq: events.nextBeforeSeq, limit: 1 });
+      const found = await record("search_thread", { query: "NEEDLE" });
+      // Cursors from get_thread, get_events and search_thread all lead to the rest of the reply.
+      // The rest of get_thread differs on purpose (see desktops.test.ts); its messages match.
+      await sync();
+      const recent = JSON.parse((await call("get_thread", { threadId: worker })).text);
+      log.push(["recentMessages", recent.recentMessages]);
+      const cursors = [recent.recentMessages.at(-1).read_message, events.items[0].read_message, found.items[0].read_message];
+      for (const cursor of cursors) expect(cursor).toBeDefined();
+      let page = await record("read_message", cursors[0]);
+      while (page.read_message) page = await record("read_message", page.read_message);
+      expect(page.text).toContain("needle ending");
+      for (const cursor of cursors.slice(1)) await record("read_message", cursor);
+      await record("read_message", { ...cursors[0], proof: "forged" });
+      await record("read_message", { ...cursors[0], offset: cursors[0].offset + 1 });
+      // Arguments a direct call checks itself; the server's client checks them before calling.
+      if (path === "direct") for (const input of [{ limit: 0 }, { query: " " }]) await record("search_thread", { query: "needle", ...input });
+      await record("search_thread", { query: "  needle ending " });
+
+      store.enqueue({ threadId: worker, id: "first", text: "draft", createdAt: 1, attachments: [] });
+      store.enqueue({ threadId: worker, id: "second", text: "draft", createdAt: 2, attachments: [] });
+      const queue = await record("get_queue", { limit: 1 });
+      expect(queue.items).toHaveLength(1);
+      await record("get_queue", { offset: queue.nextOffset });
+      await record("list_tasks", {});
+      // A thread working in the project's own checkout shows no changes.
+      await record("get_changes", {});
+
+      const isolated = await backend.createThread({ projectId: store.listProjects()[0].id, workspace: "worktree", prompt: "edit" });
+      ids.set(isolated.id, "<isolated>");
+      await waitFor(() => !!backend.getThread(isolated.id)?.worktreePath, "worktree");
+      const cwd = backend.getThread(isolated.id)!.worktreePath!;
+      commit(cwd, "code.ts", "first\n");
+      writeFileSync(join(cwd, "code.ts"), "second\n");
+      sh(cwd, "add", ".");
+      const changes = await record("get_changes", {}, isolated.id);
+      // Commit times, and so ids, can differ between the two repositories.
+      expect(changes.base).toBe(sh(cwd, "rev-parse", "HEAD~1"));
+      ids.set(changes.base, "<base>");
+      expect(changes.items).toHaveLength(2);
+      for (const item of changes.items) expect((await record("get_diff", item, isolated.id)).hunks).toHaveLength(1);
+      for (const target of ["../code.ts", ".env"]) await record("get_diff", { section: "staged", path: target }, isolated.id);
+
+      // Missing threads and another thread's assistant read as unavailable, wherever they'd be. An
+      // assistant lead may read its own history, which only exists locally.
+      const unavailable = (name: string) => ({ error: true, text: name === "get_diff"
+        ? "Inspection unavailable. Check thread access, Git checkout and diff size (1 MiB limit)." : "Inspection unavailable for this thread or selection." });
+      const assistant = store.getAssistantThread() ?? await backend.createAssistant({});
+      await sync();
+      for (const name of ["get_events", "read_message", "get_diff"] as const) {
+        const args = { ...cursors[0], section: "staged", path: "code.ts" };
+        await record(name, args, "missing");
+        if (assistant.id !== lead) expect(await call(name, { ...args, threadId: assistant.id })).toEqual(unavailable(name));
+      }
       transcripts.push(normalize(log, ids));
     }
     expect(transcripts[1]).toEqual(transcripts[0]);

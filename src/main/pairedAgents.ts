@@ -1,5 +1,6 @@
 // An agent on a paired desktop reaching one of this Mac's threads through Nimis's tools
-// (get_thread, send_message, interrupt_thread, answer_approval, answer_question). Linked desktops act as one device for permissions:
+// (get_thread, send_message, interrupt_thread, answer_approval, answer_question and the
+// inspection tools in mcpInspection.ts). Linked desktops act as one device for permissions:
 // the sender's Mac checks its own thread (see Backend.checkPairedSender), and this Mac checks the
 // target exactly as for a local sender. Private and Incognito threads stay unreachable.
 
@@ -9,8 +10,9 @@ import { isBusy, PERMISSION_VALUES, upgradePermissionMode, type Thread } from "@
 import { withSenderNote } from "@shared/threadRefs";
 import { PAIRED_TEXT_MAX } from "@shared/desktop";
 import { applyThreadChange, threadChange } from "./mcpManagement";
-import { changeQuery, changeResult, type ChangeQuery } from "./mcpChanges";
+import { changeQuery, type ChangeQuery } from "./mcpChanges";
 import { answerResult, pairedThreadDetails } from "./mcp";
+import { CHANGES_UNAVAILABLE, inspect, INSPECTION_UNAVAILABLE, PAIRED_INSPECTIONS } from "./mcpInspection";
 import type { Backend } from "./backend";
 
 const id = z.string().min(1).max(128);
@@ -19,7 +21,10 @@ const sender = z.strictObject({
   permissionMode: z.preprocess(upgradePermissionMode, z.enum(PERMISSION_VALUES)),
 });
 const agentRequest = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional(), reasons: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional(), reasons: z.boolean().optional(),
+    cursors: z.boolean().optional() }),
+  // The inspection checks its own arguments, as for a local caller.
+  z.strictObject({ kind: z.literal("inspect"), id, sender, tool: z.enum(PAIRED_INSPECTIONS), args: z.record(z.string(), z.unknown()) }),
   z.strictObject({
     kind: z.literal("send"), id, sender,
     text: z.string().trim().min(1).max(PAIRED_TEXT_MAX),
@@ -40,9 +45,11 @@ const agentRequest = z.discriminatedUnion("kind", [
     callerBlocked: z.string().min(1).max(2000).optional(),
   }),
 ]);
+type PairedInspection = (typeof PAIRED_INSPECTIONS)[number];
 /** A request as the sender's Mac builds it, before adding the target and sender. */
 export type AgentCall =
-  | { kind: "read"; compact?: boolean; inputs?: boolean; reasons?: boolean }
+  | { kind: "read"; compact?: boolean; inputs?: boolean; reasons?: boolean; cursors?: boolean }
+  | { kind: "inspect"; tool: PairedInspection; args: Record<string, unknown> }
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
   | ({ kind: "changes" } & ChangeQuery)
   | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: true }
@@ -52,6 +59,14 @@ export type AgentCall =
 export const AGENT_FEATURE = "agents/1";
 /** Answering approvals and questions (answer_approval, answer_question). */
 export const ANSWER_FEATURE = "agent-answers/1";
+/**
+ * The inspection tools (get_events, search_thread, read_message, get_queue, list_tasks). get_changes and get_diff
+ * have their own `changes` request.
+ * Owners refuse arguments they don't know, so bump it when a tool or argument is added, removed or changed.
+ */
+export const INSPECT_FEATURE = "agent-inspect/1";
+/** Agent requests that change nothing, so a lost reply can be retried and replayed. */
+export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
 
 /** What a paired watcher needs to tell a turn on watch news from others (see Desktops.pairedWatchNews). */
 export type WatchInputs = { latest?: number; onWatchNews: boolean };
@@ -81,18 +96,19 @@ function reachable(b: Backend, threadId: string) {
 export async function handleAgentRequest(b: Backend, input: unknown): Promise<AgentReply> {
   const a = agentRequest.parse(input);
   const thread = reachable(b, a.id);
-  if (!thread) throw new Error(`No thread has the id "${a.id}" on that desktop.`);
+  if (!thread) throw new Error(a.kind === "inspect" ? INSPECTION_UNAVAILABLE : a.kind === "changes" ? CHANGES_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
   // The sender is on the other Mac. Never let it speak as one of this Mac's threads, which would
   // give it their queue ownership and attribution.
   if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
   switch (a.kind) {
     case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.sender.permissionMode) };
     case "changes": {
-      if (thread.assistant) throw new Error("Thread unavailable.");
-      return { result: await changeResult(b, thread.id, a) };
+      // As get_changes or get_diff runs for a local caller, with the same checks and errors.
+      const { id: _, kind: __, sender: ___, ...query } = a;
+      return { result: await inspect(b, query.path === undefined && query.section === undefined ? "get_changes" : "get_diff", { ...query, threadId: thread.id }) };
     }
     case "read":
-      return { thread: pairedThreadDetails(b, thread, a.compact, a.reasons ? a.sender : undefined), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
+      return { thread: pairedThreadDetails(b, thread, a.compact, a.reasons ? a.sender : undefined, a.cursors), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
     case "send": {
       const text = withSenderNote(a.text, a.sender.thread);
       if (a.overrideUsageStop && !a.delivery) return { result: b.sendDespiteStop(thread.id, text, a.sender.thread, a.sender.permissionMode) };
@@ -105,6 +121,8 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
       if (!isBusy(thread.status)) return { result: `Nothing to stop: the thread is ${thread.status}.`, stopped: false };
       await b.interruptThread(thread.id, a.sender.thread);
       return { result: "Stopped its current turn.", stopped: true };
+    case "inspect":
+      return { result: await inspect(b, a.tool, { ...a.args, threadId: thread.id }) };
     case "answer": {
       // As answer_question and answer_approval build it, whatever else the request holds.
       const decision = a.answers ? { allow: true, answers: a.answers } : { allow: a.allow, message: a.message };

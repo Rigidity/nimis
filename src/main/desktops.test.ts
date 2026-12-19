@@ -10,6 +10,7 @@ import { makeBackend, makeProject, makeRepo, sh, waitFor } from "../test/helpers
 import { Store, MIGRATIONS } from "./db";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
+import { replyCursor } from "./replyPage";
 import { Desktops } from "./desktops";
 import * as desktopLan from "./desktopLan";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -784,6 +785,30 @@ it("retries a lost encrypted preview and health check over the configured fallba
   }
 });
 
+it("retries a lost inspection over the configured fallback, as reads change nothing", async () => {
+  const { a, b, x, sessions } = await setup(true, true);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
+  await x.poll();
+  // Over LAN this fixture's desktops aren't the backends' own, so the lead's request goes through x.
+  const { lead } = await pairedLead(a, sessions);
+  const fallback = x.transport = vi.fn(x.transport);
+  const original = desktopLan.lanPost;
+  const post = vi.spyOn(desktopLan, "lanPost").mockImplementation(async (...args) => {
+    await original(...args);
+    throw new Error("lost reply");
+  });
+  try {
+    const result = await x.inspectPaired(lead.id, x.pairedTarget(worker.id)!, "get_events", { threadId: worker.id });
+    expect((result as { items: unknown[] }).items).toContainEqual(expect.objectContaining({ text: "work" }));
+    // The owning Mac took the same request twice.
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(fallback.mock.calls.map(call => call[1])).toEqual(["human"]);
+  } finally {
+    post.mockRestore();
+  }
+});
+
 it("does not fail over or replay a lost create response, and invalidates old grants on restart", async () => {
   const { x, y, b } = await setup(true, true);
   const { call } = await share(y, x, "control");
@@ -1406,6 +1431,21 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly", userRequested: true })).resolves.toEqual({ result: "Sent." });
   await expect(handleAgentRequest(b.backend, { kind: "read", id: worker.id, sender, extra: 1 })).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: " " })).rejects.toThrow();
+  // Inspections stay on the thread the host checked, and take only the arguments a local call does.
+  const unavailable = "Inspection unavailable for this thread or selection.";
+  const inspect = (id: string, tool: string, args: Record<string, unknown>, extra = {}) =>
+    handleAgentRequest(b.backend, { kind: "inspect", id, sender, tool, args, ...extra });
+  await expect(inspect(hidden.id, "get_events", {})).rejects.toThrow(unavailable);
+  const events = JSON.stringify(await inspect(worker.id, "get_events", { threadId: hidden.id }));
+  expect(events).toContain("work");
+  expect(events).not.toContain("secret");
+  const [hiddenReply] = b.backend.getEvents(hidden.id).filter((e) => e.event.kind === "reply");
+  await expect(inspect(worker.id, "read_message", { threadId: hidden.id, ...replyCursor(hidden.id, hiddenReply.seq, 0) })).rejects.toThrow(unavailable);
+  for (const args of [{ limit: 0 }, { limit: 1, after: 2 }]) await expect(inspect(worker.id, "get_events", args)).rejects.toThrow(unavailable);
+  await expect(inspect(worker.id, "read_code", {})).rejects.toThrow();
+  await expect(inspect(worker.id, "get_events", {}, { extra: 1 })).rejects.toThrow();
+  await expect(handleAgentRequest(b.backend, { kind: "inspect", id: worker.id, sender: { ...sender, thread: hidden.id }, tool: "get_events", args: {} }))
+    .rejects.toThrow(/Sender unavailable/);
   const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
   b.backend.sendMessage(assistant.id, "private words");
   await waitFor(() => b.statusOf(assistant.id) === "idle", "assistant idle");
@@ -1413,6 +1453,7 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   expect(read.thread.recentMessages).toEqual([]);
   expect(JSON.stringify(read)).not.toContain("private words");
   await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/assistant conversation is private/);
+  await expect(inspect(assistant.id, "get_events", {})).rejects.toThrow(unavailable);
 });
 
 it("tells paired watchers about turns unless watch news started them with nothing new since", async () => {
@@ -1488,7 +1529,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // An older owner shows what waits but takes no answers, and nothing reaches it. Its reads
   // refuse fields they don't know, so none are sent.
   for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values())
-    peer.features = peer.features.filter((f) => f !== "agent-answers/1");
+    peer.features = peer.features.filter((f) => f !== "agent-answers/1" && f !== "agent-inspect/1");
   const sent: Record<string, unknown>[] = [];
   const send = (x as unknown as { send: (...args: unknown[]) => Promise<unknown> }).send.bind(x);
   vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation((p, channel, body) => {
@@ -1503,11 +1544,25 @@ it("answers paired approvals only where the owning desktop takes them, never the
     .toMatchObject({ error: true, text: expect.stringMatching(/older Nimis/) });
   expect(b.backend.pendingApprovals().map((r) => r.id)).toEqual([plain.id, secret.id]);
   expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+  // Nor does it take inspections.
+  for (const name of ["get_events", "get_queue", "list_tasks"] as const)
+    expect(await call(name, { threadId: worker.id })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*inspect/) });
   expect(sent.map((r) => r.kind)).toEqual(["read"]);
   // As sent: JSON drops undefined fields.
   expect(Object.keys(JSON.parse(JSON.stringify(sent[0]))).sort()).toEqual(["id", "kind", "sender"]);
   vi.restoreAllMocks();
-  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-answers/1");
+  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-answers/1", "agent-inspect/1");
+  // As locally, a caller that's gone can't inspect.
+  await expect(x.inspectPaired(randomUUID(), x.pairedTarget(worker.id)!, "get_events", { threadId: worker.id }))
+    .rejects.toThrow("Inspection unavailable for this thread or selection.");
+  // Inspections change nothing, so a lost reply is just an error, safe to repeat.
+  x.transport = async (...args) => {
+    await wire(...args);
+    throw new Error("Connection reset.");
+  };
+  expect(await call("get_events", { threadId: worker.id })).toEqual({ error: true, text: "Connection reset." });
+  x.transport = wire;
+  expect(JSON.parse((await call("get_events", { threadId: worker.id })).text).items).toEqual([expect.objectContaining({ text: "hello" })]);
 
   // A cancelled call sends nothing and sets up no watch.
   const cancelled = new AbortController();
