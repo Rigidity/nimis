@@ -192,14 +192,15 @@ export type WorkerDecision =
 
 /**
  * Whether a plan limit counts against `model`: the provider's general limits do, and a Claude
- * model's own weekly limit ("seven_day_opus") only for that model. Extra usage ("overage") is spent
- * only once the plan is, so it doesn't; nor, as with the usage stop, do Codex's extra buckets
- * ("seven_day:spark"), whose ids don't name the models they cover.
+ * model's own weekly limit only for that model ("seven_day_opus", or "seven_day_overage_included",
+ * which Claude Code calls the Fable limit). Usage credits ("overage") are spent only once the plan
+ * is, so they don't; nor, as with the usage stop, do Codex's extra buckets ("seven_day:spark"),
+ * whose ids don't name the models they cover.
  */
 export function windowCountsFor(windowId: string, model: string): boolean {
   const { duration, limitId } = usageWindowParts(windowId);
-  if (limitId || duration.includes("overage")) return false;
-  const family = /^seven_day_(opus|sonnet|haiku)$/.exec(duration)?.[1];
+  if (limitId || duration === "overage") return false;
+  const family = duration === "seven_day_overage_included" ? "fable" : /^seven_day_(opus|sonnet|haiku)$/.exec(duration)?.[1];
   return !family || model.includes(family);
 }
 

@@ -162,8 +162,11 @@ describe("limits that apply to a model", () => {
 
   it("counts a model's own limit only for that model", () => {
     expect(["five_hour", "seven_day"].every((id) => windowCountsFor(id, "claude-opus-5-5"))).toBe(true);
-    // Extra usage is spent once the plan is, and Codex's extra buckets don't name their models.
-    expect(["overage", "seven_day_overage_included", "seven_day:spark"].some((id) => windowCountsFor(id, "claude-opus-5-5") || windowCountsFor(id, "gpt-6.3-astra"))).toBe(false);
+    // Claude Code's Fable limit counts only for Fable.
+    expect(windowCountsFor("seven_day_overage_included", "claude-fable-5-2")).toBe(true);
+    expect(windowCountsFor("seven_day_overage_included", "claude-opus-5-5")).toBe(false);
+    // Usage credits are spent once the plan is, and Codex's extra buckets don't name their models.
+    expect(["overage", "seven_day:spark"].some((id) => windowCountsFor(id, "claude-opus-5-5") || windowCountsFor(id, "gpt-6.3-astra"))).toBe(false);
     expect(windowCountsFor("seven_day_opus", "claude-opus-5-5")).toBe(true);
     expect(windowCountsFor("seven_day_opus", "claude-sonnet-5-5")).toBe(false);
     expect(windowCountsFor("seven_day_sonnet", "claude-opus-5-5")).toBe(false);
@@ -182,6 +185,10 @@ describe("limits that apply to a model", () => {
     });
     // Extra usage used up or refused doesn't stop work the plan still covers.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["overage", 1, "rejected"]) }))).toMatchObject({ ok: true, model: "claude-opus-5-5" });
+    // The Fable limit used up refuses a Fable override, and leaves Opus alone.
+    const fableOut = at({ claude: windows(["five_hour", 0.2], ["seven_day_overage_included", 1, "rejected"]) });
+    expect(chooseWorkerModel({ ...rules, allowedModels: [] }, { complexity: "complex", model: "claude-fable-5-2" }, fableOut)).toMatchObject({ ok: true, model: "claude-sonnet-5-5", fellBack: true });
+    expect(chooseWorkerModel(rules, { complexity: "complex" }, fableOut)).toMatchObject({ ok: true, model: "claude-opus-5-5", fellBack: false });
     // Weekly Opus past the budget or used up sends Opus work to Sonnet.
     for (const opus of [0.8, 1]) {
       expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["seven_day_opus", opus]) }))).toMatchObject({
