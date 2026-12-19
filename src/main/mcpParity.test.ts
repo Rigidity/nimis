@@ -1185,6 +1185,30 @@ for (const path of ["server", "direct"] as const) {
     }
   });
 
+  it.each(["ordinary", "assistant"] as const)(path + " binds requested worker creation to the current %s turn", async role => {
+    const t = await fixture();
+    const self = t[role];
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(d => d.name === "create_thread")!;
+    const args = { project: t.project.id, prompt: "one", workspace: "local", watch: [], overrideUsageStop: true };
+    const start = (signal?: AbortSignal) => path === "direct" ? mcp.call("create_thread", args, { signal }) : tool.run(args, { signal });
+    const count = t.backend.listThreads().length;
+    const controller = new AbortController();
+    const lookup = vi.spyOn(t.backend as any, "lookUpGitHubRepo").mockImplementationOnce(async () => {
+      controller.abort();
+      return null;
+    });
+    try {
+      expect((await start(controller.signal)).isError).toBe(true);
+      expect(lookup).toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+    }
+    feedSdk(t.backend, self, { type: "result", subtype: "success", is_error: false });
+    expect((await start()).isError).toBe(true);
+    expect(t.backend.listThreads()).toHaveLength(count);
+  });
+
   it.each(["ordinary", "assistant"] as const)(`${path} enforces equivalent authority for %s`, async role => {
     const t = await fixture();
     const { backend, session } = t;
@@ -1261,7 +1285,11 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.listProjects().find(p => p.id === project)?.name).toBe("Renamed");
     const disposable = await backend.addProject(makeClone(tempDir()).clone);
     const previousMode = backend.getSettings().defaultPermissionMode;
-    backend.updateProject(disposable.id, { defaults: { permissionMode: "plan" } });
+    backend.updateProject(disposable.id, { defaults: { permissionMode: "plan", model: "claude-sonnet-5-5" } });
+    const modelEdit = { ...repoEdit, projectId: disposable.id, change: { action: "update", defaults: { model: "x".repeat(201) } } };
+    const updateTool = tools.server().tools.find(d => d.name === "manage_project")!;
+    expect((path === "direct" ? await tools.call("manage_project", modelEdit) : await updateTool.run(modelEdit)).isError).toBe(true);
+    expect(backend.newThreadDefaults(disposable.id).defaultModel).toBe("claude-sonnet-5-5");
     await backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
     await invoke("manage_project", { ...repoEdit, projectId: disposable.id, change: { action: "update", defaults: { effort: "high" } } }, /permission/);
     expect(backend.newThreadDefaults(disposable.id).defaultPermissionMode).toBe("plan");
@@ -2131,7 +2159,7 @@ for (const dispatch of ["direct", "server"])
       const worker = other.backend.listThreads().find((w) => w.workspace === "worktree")!;
       await waitFor(() => other.sessions.has(worker.id), "remote worker");
       const nested = other.session(worker.id);
-      const child = { projectId: other.project.id, prompt: "nested", workspace: "worktree", watch: ["finished"] };
+      const child = { project: other.project.id, prompt: "nested", workspace: "worktree", watch: ["finished"] };
       const create = nested.server().tools.find((tool) => tool.name === "create_thread")!;
       const denied =
         dispatch === "direct" ? await nested.call("create_thread", child) : await create.run(z.object(create.shape).parse(child));

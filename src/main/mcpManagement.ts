@@ -17,7 +17,7 @@ export const threadChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("autoReview"), pr: text, enabled: z.boolean() }),
 ]);
 
-export async function applyThreadChange(b: Backend, self: string, id: string, change: z.infer<typeof threadChange>, paired?: PermissionMode) {
+export async function applyThreadChange(b: Backend, self: string, id: string, change: z.infer<typeof threadChange>, paired?: PermissionMode, signal?: AbortSignal) {
   const ceiling = paired ?? b.activeCaller(self, true).permissionMode;
   const t = b.getThread(id);
   if (!t || t.assistant || ceiling === "plan" || (self === id && change.action === "delete")) throw new Error("Thread unavailable.");
@@ -34,7 +34,7 @@ export async function applyThreadChange(b: Backend, self: string, id: string, ch
     case "fork": {
       if (paired) throw new Error("Fork on the owning desktop. A fork requires a local parent session.");
       const child = await b.createThread({ projectId: t.projectId, fork: { threadId: id, seq: change.seq },
-        permissionMode: t.permissionMode, prompt: withSenderNote(change.prompt, self) }, self);
+        permissionMode: t.permissionMode, prompt: withSenderNote(change.prompt, self) }, self, [], undefined, undefined, { recheck: b.creationGuard(self, signal) });
       return { id: child.id, status: child.status };
     }
     case "autoReview": {
@@ -50,7 +50,7 @@ export async function applyThreadChange(b: Backend, self: string, id: string, ch
 const projectChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("remove") }),
   z.strictObject({ action: z.literal("update"), name: text.optional(), setupScript: z.string().optional(),
-    defaults: z.strictObject({ model: text.optional(), effort: effort.optional(), permissionMode: mode.optional(),
+    defaults: z.strictObject({ model: text.max(200).optional(), effort: effort.optional(), permissionMode: mode.optional(),
       workspace: z.enum(["worktree", "local"]).optional() }).optional() }),
 ]);
 
@@ -60,11 +60,11 @@ export function managementTools(def: DefineTool) {
       description: "Only on explicit request. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.",
       destructive: true,
       shape: { threadId: text, change: threadChange, userRequested: z.literal(true) },
-      run: async ({ backend, self }, { threadId, change }) => {
+      run: async ({ backend, self, call }, { threadId, change }) => {
         backend.checkManagementCaller(self);
         const paired = backend.desktops.pairedTarget(threadId);
         if (paired) return (await backend.desktops.agent(self, paired, { kind: "manage", change, userRequested: true })).result;
-        return applyThreadChange(backend, self, threadId, change);
+        return applyThreadChange(backend, self, threadId, change, undefined, call.signal);
       },
     }),
     manage_project: def({

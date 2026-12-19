@@ -2197,7 +2197,7 @@ export class Backend {
    * The model and effort a worker that `request` asks for runs with under the user's worker model
    * rules, or why none can start (see chooseWorkerModel). The caller checks that the rules are on.
    */
-  workerModel(request: WorkerRequest): WorkerDecision {
+  workerModel(request: WorkerRequest, overrideUsageStop = false): WorkerDecision {
     const settings = this.getSettings();
     const status = this.providerStatus();
     return chooseWorkerModel(settings.workerModels, request, {
@@ -2206,7 +2206,7 @@ export class Backend {
       unavailable: (provider) =>
         providerUnavailable(provider, {
           providers: settings.providers,
-          stopped: (p) => this.stopped(p) !== null,
+          stopped: (p) => !overrideUsageStop && this.stopped(p) !== null,
           installed: (p) => status.some((s) => s.provider === p && s.installed),
         }),
     });
@@ -3413,7 +3413,9 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string, overrideUsageStop = false): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
+    request?: { recheck: () => void; overrideUsageStop?: boolean }): Promise<Thread> {
+    const overrideUsageStop = request?.overrideUsageStop === true;
     if (input.permissionMode !== undefined) input = { ...input, permissionMode: parsePermissionMode(input.permissionMode) };
     // Only the user starts a private thread, and nothing links it to other work (see CreateThreadInput.privacy).
     const local = input.privacy === "private" && input.fromUser === true && fromThread === undefined && !input.fork &&
@@ -3460,6 +3462,7 @@ export class Backend {
     // A schedule may outlive its owner's runner. Check durable authority after
     // lookup and role validation, before any worker or workspace is created.
     recheckSchedule?.();
+    request?.recheck();
     if (fromThread && input.permissionMode && (!permissionWithin(input.permissionMode, this.mustThread(fromThread).permissionMode)
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
     if (fromThread !== undefined && ((!recheckSchedule && !this.runners.has(fromThread)) || this.deleting.has(fromThread))) {
@@ -4832,6 +4835,19 @@ export class Backend {
     this.checkActiveSender(self);
     this.controlCaller(self);
     if (delivery === "idleOnly") this.checkIdleSender(self, worker);
+  }
+
+  // The runner may survive a cancelled turn or start a new one during repository lookup.
+  creationGuard(self: string, signal?: AbortSignal) {
+    this.checkManagementCaller(self);
+    const input = this.pending.get(self)?.[0];
+    const turn = this.deliveryLimits.get(self);
+    return () => {
+      signal?.throwIfAborted();
+      this.checkManagementCaller(self);
+      if (this.pending.get(self)?.[0] !== input || this.deliveryLimits.get(self) !== turn)
+        throw new Error("The requesting turn changed during setup.");
+    };
   }
 
   checkManagementCaller(self: string) {

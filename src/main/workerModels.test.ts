@@ -145,6 +145,18 @@ describe("worker model rules in create_thread", () => {
     expect(t.backend.listThreads()).toHaveLength(before);
   });
 
+  it("applies the requested usage exception only to that worker under model rules", async () => {
+    const t = await setUp({ options: { backend: { findAgent: () => "/fake/agent" }, fake: { timeScale: 0.2 } } });
+    await t.backend.updateSettings({ providers: ["claude", "codex"], workerModels: RULES, usageStopPercent: 10 });
+    const lead = await t.backend.createThread({ projectId: t.project.id, provider: "codex", workspace: "local", prompt: "quiet slow" });
+    const mcp = nimisMcp(t.backend, lead.id);
+    const args = { prompt: "one", workspace: "local", watch: [], complexity: "simple", reason: "Small." };
+    const once = await mcp.call("create_thread", { ...args, overrideUsageStop: true });
+    expect(once.isError, once.content[0].text).toBeFalsy();
+    expect(JSON.parse(once.content[0].text).model).toBe(RULES.simple.model);
+    expect((await mcp.call("create_thread", args)).content[0].text).toMatch(/stopped at its usage limit/);
+  });
+
   it("never gets around the provider's usage stop", async () => {
     const t = await setUp();
     await t.backend.updateSettings({

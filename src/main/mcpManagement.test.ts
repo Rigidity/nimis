@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 
@@ -29,6 +29,21 @@ it.each(["assistant", "worker"])("requires explicit direction and manages ordina
   expect(t.thread(target.id)?.links[0].reviewHead).toBeDefined();
   // An inbound worker stays on this desktop, even when a local coordinator forks it.
   backend.desktops["data"].inherited = [target.id];
+  const before = backend.listThreads().length;
+  const controller = new AbortController();
+  const lookup = vi.spyOn(backend as any, "lookUpGitHubRepo").mockImplementationOnce(async () => {
+    controller.abort();
+    return null;
+  });
+  try {
+    const cancelled = await mcp.call("manage_thread", { threadId: target.id, userRequested: true,
+      change: { action: "fork", seq, prompt: "continue" } }, { signal: controller.signal });
+    expect(cancelled.isError).toBe(true);
+    expect(lookup).toHaveBeenCalled();
+    expect(backend.listThreads()).toHaveLength(before);
+  } finally {
+    lookup.mockRestore();
+  }
   const fork = await change("fork", { seq, prompt: "continue" });
   expect(fork.isError, fork.content[0].text).toBeFalsy();
   const child = JSON.parse(fork.content[0].text).id;

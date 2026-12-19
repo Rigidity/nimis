@@ -19,7 +19,7 @@ function eligible(path: string) {
 
 // Only compare Git objects. Working files can trigger clean filters and untracked files can
 // contain unrelated user data. Never run external diff drivers.
-export async function inspectChanges(backend: Backend, id: string, selection?: Selection) {
+async function inspectChanges(backend: Backend, id: string, selection?: Selection) {
   const thread = backend.getThread(id);
   const cwd = thread?.cwd;
   const project = backend.listProjects().find((p) => p.id === thread?.projectId);
@@ -73,4 +73,17 @@ export async function inspectChanges(backend: Backend, id: string, selection?: S
   }
   if (selection) throw new InspectionError("Inspection unavailable. No eligible text change at that path and section. Refresh get_changes.");
   return { files, base };
+}
+
+export async function changeResult(backend: Backend, id: string, args: Partial<Selection> & { limit?: number; offset?: number }) {
+  try {
+    const selection = args.section && args.path ? { section: args.section, path: args.path } : undefined;
+    const { base, files, diff } = await inspectChanges(backend, id, selection);
+    const start = args.offset ?? 0;
+    const end = start + (args.limit ?? 10);
+    return diff ?? { base, items: files.slice(start, end), nextOffset: files.length > end ? end : null };
+  } catch (error) {
+    if (error instanceof InspectionError) throw error;
+    throw new InspectionError("Inspection unavailable. Check thread access, Git checkout and diff size (1 MiB limit).");
+  }
 }

@@ -331,10 +331,12 @@ const TOOLS = {
           'From least to most allowed: "plan", "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions: Ask by default, Approve or Reject). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
         ),
     },
-    run: async ({ backend, self }, args) => {
+    run: async ({ backend, self, call }, args) => {
       // Server calls can arrive with replacement arguments after validation.
       if (args.privacy !== undefined && args.privacy !== "ordinary") throw new Error("Thread unavailable.");
-      const parent = args.overrideUsageStop === true ? backend.activeCaller(self, true) : mustThread(backend, self);
+      const request = args.overrideUsageStop === true
+        ? { overrideUsageStop: true, recheck: backend.creationGuard(self, call.signal) } : undefined;
+      const parent = mustThread(backend, self);
       const destination = args.project ?? parent.projectId;
       const project = destination === NO_PROJECT ? generalTasks : mustProject(backend, destination);
       const workerRole = args.roleId === undefined ? undefined : backend.workerRoles(self, project.id).find(t => t.id === args.roleId);
@@ -369,7 +371,7 @@ const TOOLS = {
           links: args.links,
         },
         self,
-        args.watch, undefined, undefined, args.overrideUsageStop === true,
+        args.watch, undefined, undefined, request,
       );
       return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
         workspace: thread.workspace, effort: thread.effort, ...(args.overrideUsageStop === true && { usage: "First turn only overrides the usage stop. Settings unchanged." }), ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }),
@@ -1098,13 +1100,13 @@ function workerModelRules(backend: Backend) {
  */
 async function workerModel(
   backend: Backend,
-  args: { complexity?: TaskComplexity; reason?: string },
+  args: { complexity?: TaskComplexity; reason?: string; overrideUsageStop?: boolean },
   requested: { provider?: ProviderId; model?: string; effort?: EffortLevel; from?: string },
 ): Promise<{ provider?: ProviderId; model?: string; effort?: EffortLevel; modelChoice?: { complexity: TaskComplexity; reason: string; decision: string } }> {
   if (!backend.getSettings().workerModels.enabled) return { provider: requested.provider, model: requested.model, effort: requested.effort };
   if (!args.complexity || !args.reason?.trim()) throw new Error("The user's worker model rules are on: pass complexity (simple or complex) and a one-sentence reason.");
   await backend.freshUsage();
-  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, from: requested.from });
+  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, from: requested.from }, args.overrideUsageStop === true);
   if (!choice.ok) throw new Error(`${choice.why} Don't work around the rules: end your turn and tell the user.`);
   if (requested.provider !== undefined && requested.provider !== choice.provider && !choice.fellBack) {
     throw new Error(`The worker model rules chose ${providerLabel(choice.provider)}; to run on ${providerLabel(requested.provider)}, pass one of its models.`);

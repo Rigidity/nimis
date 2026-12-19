@@ -8,7 +8,7 @@ import { isOrdinary } from "@shared/privacy";
 import { isBusy, PERMISSION_VALUES, upgradePermissionMode } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import { applyThreadChange, threadChange } from "./mcpManagement";
-import { inspectChanges, InspectionError } from "./mcpChanges";
+import { changeResult } from "./mcpChanges";
 import { pairedThreadDetails } from "./mcp";
 import type { Backend } from "./backend";
 
@@ -70,15 +70,7 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
     case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.sender.permissionMode) };
     case "changes": {
       if (thread.assistant) throw new Error("Thread unavailable.");
-      try {
-        const { base, files, diff } = await inspectChanges(b, thread.id, a.section && a.path ? { section: a.section, path: a.path } : undefined);
-        const start = a.offset ?? 0;
-        const end = start + (a.limit ?? 10);
-        return { result: diff ?? { base, items: files.slice(start, end), nextOffset: files.length > end ? end : null } };
-      } catch (error) {
-        if (error instanceof InspectionError) throw error;
-        throw new Error("Inspection unavailable. Check the repository and Git checkout.");
-      }
+      return { result: await changeResult(b, thread.id, a) };
     }
     case "read":
       return { thread: pairedThreadDetails(b, thread, a.compact), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
