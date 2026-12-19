@@ -2309,3 +2309,81 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
   y["detach"](peer as never);
   for (const field of ["prWatches", "prApplied", "prNews", "prSent", "prAcks"]) expect(owner.data[field][peer.device]).toBeUndefined();
 });
+
+it("starts threads on a paired desktop by its name or ID, checks the caller here first, and watches them from the start", async () => {
+  const { a, b, x, y, sessions } = await setup();
+  const { call, inbox } = await pairedLead(a, sessions);
+  const listedOn = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "listed", fromUser: true });
+  await waitFor(() => b.statusOf(listedOn.id) === "idle", "idle");
+  await x.poll();
+  const device = (JSON.parse((await call("list_threads", {})).text) as { id: string; device?: string }[]).find((t) => t.id === listedOn.id)!.device!;
+  const create = (args: Record<string, unknown>) => call("create_thread", { watch: [], prompt: "Work", workspace: "local", ...args });
+  expect(await create({ device: "Nowhere" })).toEqual({ error: true, text: 'No paired desktop is "Nowhere". list_threads shows them by device.' });
+  // The project named as the caller's, there; by default, and by its ID here.
+  const started = JSON.parse((await create({ device, watch: ["finished"] })).text);
+  expect(started).toMatchObject({ device, project: b.project.name, status: "idle" });
+  expect(b.backend.getThread(started.id)).toMatchObject({ projectId: b.project.id, parentId: null });
+  const byId = JSON.parse((await create({ device: y.state().id, project: a.project.id, prompt: "Again" })).text);
+  expect(b.backend.getThread(byId.id)!.projectId).toBe(b.project.id);
+  // Listed at once, and watched from its first turn, which can end before any poll.
+  expect(JSON.parse((await call("get_thread", { threadId: started.id })).text)).toMatchObject({ device });
+  await waitFor(() => b.statusOf(started.id) === "idle", "worker idle");
+  await x.poll();
+  await waitFor(() => inbox().some((line) => line.includes(`Watched thread ${started.id} on ${device} finished`)), "watch news");
+  // It can delegate there, as a local worker can.
+  expect(y.inbound(started.id)).toBe(false);
+
+  // This Mac checks its own caller before anything is sent.
+  const asked = vi.spyOn(x as unknown as { send(...args: unknown[]): Promise<unknown> }, "send");
+  const inbound = vi.spyOn(x, "inbound").mockReturnValueOnce(true);
+  expect(await create({ device })).toEqual({ error: true, text: "Paired workers cannot delegate again. Ask the lead to create any additional threads." });
+  inbound.mockRestore();
+  expect(asked.mock.calls.filter(([, , body]) => (body as { op: string }).op === "agent")).toEqual([]);
+  // An older desktop, or one offline, refuses before anything is sent.
+  const peer = [...(x as unknown as { peers: Map<string, { features: string[]; online: boolean }> }).peers.values()][0];
+  peer.features = peer.features.filter((f) => f !== "agent-create/1");
+  expect(await create({ device })).toEqual({ error: true, text: `${device} runs an older Nimis or shares view only. Update Nimis there to start threads on it from agents.` });
+  peer.features.push("agent-create/1");
+  peer.online = false;
+  expect(await create({ device })).toEqual({ error: true, text: `${device} is offline. Try again once it reconnects.` });
+  peer.online = true;
+  expect(asked.mock.calls.filter(([, , body]) => (body as { op: string }).op === "agent")).toEqual([]);
+  asked.mockRestore();
+
+  // A lost reply points at list_threads, which shows whether it started.
+  const before = b.backend.listThreads().length;
+  const wire = x.transport;
+  x.transport = async (...args) => {
+    await wire(...args);
+    throw new Error("Connection reset.");
+  };
+  expect(await create({ device })).toEqual({ error: true, text: "Connection reset. The outcome is unknown: check list_threads before trying again." });
+  x.transport = wire;
+  expect(b.backend.listThreads().length).toBe(before + 1);
+
+  // A watch that fails once the thread has started is reported, not thrown, so it isn't started twice.
+  const watching = vi.spyOn(x, "watchPaired").mockRejectedValueOnce(new Error("Paired desktop busy. Try again."));
+  expect(JSON.parse((await create({ device, watch: ["pr"] })).text)).toMatchObject({ device, watch: "Not watching it: Paired desktop busy. Try again. Use watch_thread." });
+  watching.mockRestore();
+  expect(b.backend.listThreads().length).toBe(before + 2);
+});
+
+it("checks paired create requests on the owning desktop as for a local caller", async () => {
+  const { b } = await setup();
+  const sender = { thread: randomUUID(), permissionMode: "auto" as const };
+  const args = { prompt: "Work", workspace: "local" };
+  const start = (request: Record<string, unknown>) => handleAgentRequest(b.backend, { kind: "create", id: b.project.name, sender, args, ...request });
+  const { result } = await start({});
+  const created = b.backend.getThread((result as { id: string }).id)!;
+  expect(created).toMatchObject({ projectId: b.project.id, parentId: null, permissionMode: "auto" });
+  expect(b.backend.getEvents(created.id).find((e) => e.event.kind === "user")!.event).toMatchObject({ delegatedBy: sender.thread });
+  // The sender's mode caps the new thread's, and only this Mac's projects and roles count.
+  await expect(start({ args: { ...args, permissionMode: "bypassPermissions" } })).rejects.toThrow(/can't start a thread in "Bypass permissions" mode/);
+  await expect(start({ id: "missing" })).rejects.toThrow('No project is "missing" on that desktop.');
+  await expect(start({ args: { ...args, roleId: "role" } })).rejects.toThrow("Worker role unavailable for this project.");
+  // Never as one of this Mac's threads, and never with arguments it doesn't know.
+  await expect(start({ sender: { ...sender, thread: created.id } })).rejects.toThrow("Sender unavailable.");
+  await expect(start({ args: { ...args, watch: ["finished"] } })).rejects.toThrow(/Unrecognized key/);
+  await expect(start({ args: { ...args, privacy: "private" } })).rejects.toThrow(/Unrecognized key/);
+  await expect(start({ args: { ...args, device: "x" } })).rejects.toThrow(/Unrecognized key/);
+});

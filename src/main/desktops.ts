@@ -5,7 +5,7 @@ import { desktopName, PAIRED_TEXT_MAX, type DesktopDirectory, type ThreadAccess 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { AGENT_FEATURE, ANSWER_FEATURE, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import { newsEvent, type WatchNews } from "./watches";
 import { isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
@@ -179,7 +179,7 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_ANSWER_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -1669,10 +1669,7 @@ export class Desktops {
   }
   /** Sends an agent's request to the paired desktop holding the target. */
   async agent(self: string, target: PairedTarget, request: AgentCall): Promise<AgentReply> {
-    const caller = this.backend.getThread(self);
-    requireThat(caller, "Thread unavailable.");
-    const p = this.check(target.p);
-    const sender = { thread: self, permissionMode: caller.permissionMode };
+    const sender = this.sender(self, target.p);
     // As locally, a thread isn't told about a stop it made itself. Marked first, since the stop
     // can show in a poll before the reply arrives.
     const stopping = request.kind === "interrupt"
@@ -1683,19 +1680,71 @@ export class Desktops {
       for (const w of this.data.pairedWatches ?? []) if (w.watcher === self && w.thread === target.thread.id) delete w.stoppedByWatcher;
     };
     try {
-      const reply: AgentReply = await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
+      const reply = await this.ask(sender, target.p, target.thread.id, request);
       if (reply.thread && upgradeRemoteThread(reply.thread)) reply.thread.legacyPermissions = true;
       if (reply.stopped === false) unmark();
       return reply;
     } catch (error) {
       if (error instanceof PeerRefusal) unmark();
+      throw error;
+    } finally {
+      if (stopping.length) this.save();
+    }
+  }
+  /** Who sends an agent's request to `p`, if it can. */
+  private sender(self: string, p: Peer) {
+    const caller = this.backend.getThread(self);
+    requireThat(caller, "Thread unavailable.");
+    this.check(p);
+    return { thread: self, permissionMode: caller.permissionMode };
+  }
+  private async ask(sender: { thread: string; permissionMode: PermissionMode }, p: Peer, id: string, request: AgentCall | CreateCall): Promise<AgentReply> {
+    try {
+      return await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, id, sender } });
+    } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
       if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal)) {
         throw new Error(message(error) + ` The outcome is unknown: check ${OUTCOME_CHECKS[request.kind] ?? "get_thread"} before trying again.`);
       }
       throw error;
-    } finally {
-      if (stopping.length) this.save();
+    }
+  }
+  /**
+   * The paired desktop an agent named for create_thread, by its name or ID as list_threads shows
+   * it. Throws when it can't take an agent's request now, so nothing falls back to this Mac.
+   */
+  pairedDesktop(name: string): Peer {
+    const key = name.trim().toLowerCase();
+    const named = [...this.peers.values()];
+    const exact = named.filter(p => p.device.toLowerCase() === key || desktopName(p).toLowerCase() === key);
+    const matches = exact.length ? exact : named.filter(p => p.name?.trim().toLowerCase() === key);
+    requireThat(matches.length, `No paired desktop is "${name}". list_threads shows them by device.`);
+    requireThat(matches.length === 1, `Several paired desktops are named "${name}". Use the device list_threads shows.`);
+    const [p] = matches;
+    requireThat(this.enabled() && p.online, `${desktopName(p)} is offline. Try again once it reconnects.`);
+    requireThat(this.agentReady(p) && p.features.includes(CREATE_FEATURE),
+      `${desktopName(p)} runs an older Nimis or shares view only. Update Nimis there to start threads on it from agents.`);
+    return p;
+  }
+  /**
+   * create_thread on `p`, once this Mac has checked the caller (see Backend.checkPairedCreator).
+   * The thread starts as a local one would, without a parent there, and the watch is kept here.
+   */
+  async createPaired(self: string, p: Peer, project: string, args: CreateCall["args"], watch: string[]) {
+    const { result } = await this.ask(this.sender(self, p), p, project, { kind: "create", args });
+    const created = result as { id: string };
+    const device = desktopName(p);
+    // So get_thread and list_threads find it at once.
+    await this.refreshDirectory(p).catch(() => {});
+    if (!watch.length) return { ...created, device };
+    try {
+      // Watched from the start, so no news is missed, whatever the directory shows by now.
+      const thread = p.directory?.threads.find(t => t.id === created.id) ?? { id: created.id } as Thread;
+      await this.watchPaired(self, { p, thread, device }, watch, undefined, true);
+      return { ...created, device };
+    } catch (error) {
+      // The thread started all the same: a retry would start another.
+      return { ...created, device, watch: `Not watching it: ${message(error)} Use watch_thread.` };
     }
   }
   /** Whether the desktop holding `target` takes answers to its approvals and questions. */
@@ -1821,7 +1870,7 @@ export class Desktops {
     this.data.pairedWatches = [...(this.data.pairedWatches ?? []).filter(w => w !== previous), watch];
     this.save();
   }
-  async watchPaired(watcher: string, target: PairedTarget, events: string[], verbosePr?: string) {
+  async watchPaired(watcher: string, target: PairedTarget, events: string[], verbosePr?: string, created = false) {
     requireThat(this.backend.getThread(watcher), "Thread unavailable.");
     requireThat(!target.thread.assistant, "The assistant conversation is private.");
     const pr = [...new Set(events.filter(isPrEvent))];
@@ -1829,13 +1878,15 @@ export class Desktops {
     const hadPr = !!previous?.events.some(isPrEvent);
     if (pr.length || verbosePr !== undefined) requireThat(target.p.features.includes(PR_FEATURE), this.olderOwner(target, "watch its PRs"));
     let input: number | undefined;
-    if (!previous) {
+    // A thread just created has no old news to skip.
+    const seen = created ? "created" : undefined;
+    if (!previous && !created) {
       const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true });
       // Only from the same state as the listed row.
       if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;
     }
     if (!pr.length && verbosePr === undefined) {
-      this.putPairedWatch(watcher, target, events, input, undefined, null);
+      this.putPairedWatch(watcher, target, events, input, seen, null);
       // The owning Mac stops keeping PR news for it at once.
       if (hadPr) await this.restatePr(target.p).catch(() => {});
       return;
@@ -1847,7 +1898,7 @@ export class Desktops {
     const reply = await this.restatePr(target.p, { check, commit: verbose => {
       // Not over an unwatch or another change made meanwhile.
       if (this.pairedWatch(watcher, target.thread.id) !== previous) return;
-      this.putPairedWatch(watcher, target, events, input, undefined, verbose ?? null, check.key);
+      this.putPairedWatch(watcher, target, events, input, seen, verbose ?? null, check.key);
       committed = true;
     } });
     requireThat(reply, `That thread is on ${target.device}, which is offline. Try again once it reconnects.`);

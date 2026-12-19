@@ -777,7 +777,7 @@ if (!bypass && [...this.approvals.values()].some(a => a.assistantProposal)) thro
 const source = paired
   ? "Assignment from the paired desktop lead."
   : recheckSchedule && !input.fromUser ? "Scheduled input."
-  : fromThread ? `Assignment from thread ${fromThread}.` : undefined;
+  : lead ? `Assignment from thread ${lead}.` : undefined;
 ~~~~
 
 ### Missing, suppressed or deferred phone delivery
@@ -1366,7 +1366,8 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `roleId` — Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings.
 - `prompt` — Include the requested outcome, target and relevant instructions. Workers cannot see this conversation.
 - `watch` — Events to receive after your turn. [] disables watching. Options: "finished" (it finished its turn (and any background work), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).
-- `project` — Project ID or name, inherited by default. Use @no-project for isolated general work.
+- `project` — Project ID or name, inherited by default. Use @no-project for isolated general work. On another desktop, one of its projects, by default the one named as yours.
+- `device` — Start it on a paired desktop instead: its name or ID, as list_threads shows it.
 - `title` — Short initial name. Nimis can refresh it.
 - `links` — Exact implementation or review links. Defaults to first GitHub or Jira URL in prompt. Omit for @no-project.
 - `links.items.target` — A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123.

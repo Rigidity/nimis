@@ -35,7 +35,7 @@ import { truncate } from "./titler";
 import { WAKE_REASONS } from "./wake";
 import { NOTIFY_PRIORITIES } from "./ntfy";
 import { MAX_QUIET_MS } from "./proactive";
-import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS } from "./watches";
+import { WATCH_EVENT_DESCRIPTIONS, WATCH_EVENTS, type WatchEvent } from "./watches";
 
 /** The server's name in `mcpServers`, and so the middle of its tools' names. */
 export const NIMIS_SERVER = "nimis";
@@ -302,7 +302,8 @@ const TOOLS = {
       watch: watchEvents.describe(
         `Events to receive after your turn. [] disables watching. Options: ${watchKinds}.`,
       ),
-      project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work."),
+      project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work. On another desktop, one of its projects, by default the one named as yours."),
+      device: z.string().optional().describe("Start it on a paired desktop instead: its name or ID, as list_threads shows it."),
       title: z.string().optional().describe("Short initial name. Nimis can refresh it."),
       links: z
         .array(z.object({ target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123."), role: role.optional().describe("Default implementing.") }))
@@ -338,48 +339,22 @@ const TOOLS = {
     run: async ({ backend, self, call }, args) => {
       // Server calls can arrive with replacement arguments after validation.
       if (args.privacy !== undefined && args.privacy !== "ordinary") throw new Error("Thread unavailable.");
-      const request = args.overrideUsageStop === true
-        ? { overrideUsageStop: true, recheck: backend.turnGuard(self, call.signal) } : undefined;
+      const recheck = args.overrideUsageStop === true ? backend.turnGuard(self, call.signal) : undefined;
       const parent = mustThread(backend, self);
-      const destination = args.project ?? parent.projectId;
-      const project = destination === NO_PROJECT ? generalTasks : mustProject(backend, destination);
-      const workerRole = args.roleId === undefined ? undefined : backend.workerRoles(self, project.id).find(t => t.id === args.roleId);
-      if (args.roleId !== undefined && !workerRole) throw new Error("Worker role unavailable for this project.");
-      if (workerRole) {
-        for (const key of ["model", "workspace", "effort"] as const) {
-          const preset = key === "workspace" && project.id === NO_PROJECT ? "local" : workerRole[key];
-          if (preset !== null && args[key] !== undefined && args[key] !== preset) throw new Error(`Conflicting role ${key}.`);
-        }
+      const { device, watch, project: _, privacy: __, ...worker } = args;
+      if (device !== undefined) {
+        // This Mac checks its own thread; the paired desktop checks the rest, as for a local thread.
+        backend.checkPairedCreator(self);
+        const desktop = backend.desktops.pairedDesktop(device);
+        if (args.prompt.trim().length > PAIRED_TEXT_MAX) throw new Error("Messages to a paired desktop are limited to 32,000 characters.");
+        // Project IDs differ per desktop: a project here goes by its name, as list_threads matches them.
+        const named = args.project ?? parent.projectId;
+        const destination = backend.listProjects().find((p) => p.id === named)?.name ?? named;
+        recheck?.();
+        return backend.desktops.createPaired(self, desktop, destination, worker, watch);
       }
-      // Role presets win over the destination project's defaults, which win over the global ones.
-      const defaults = backend.newThreadDefaults(project.id);
-      const permissionMode = childPermissionMode(args.permissionMode, parent.permissionMode, workerRole?.permissionMode ?? defaults.defaultPermissionMode);
-      if (workerRole?.permissionMode && !permissionWithin(permissionMode, workerRole.permissionMode)) throw new Error("Permission mode exceeds the role limit.");
-      const worker = await workerModel(backend, args, {
-        provider: args.provider,
-        model: workerRole?.model ?? args.model,
-        effort: workerRole?.effort ?? args.effort,
-        from: workerRole?.model || workerRole?.effort ? `as the ${workerRole.name} role sets` : undefined,
-      });
-      const thread = await backend.createThread(
-        {
-          projectId: project.id,
-          prompt: withSender(args.prompt, self),
-          workerRole: workerRole && { id: workerRole.id, updatedAt: workerRole.updatedAt },
-          ...(args.exactTitle ? { title: args.title } : { suggestedTitle: args.title }),
-          workspace: workerRole?.workspace ?? args.workspace,
-          provider: worker.provider,
-          model: worker.model,
-          effort: worker.effort,
-          permissionMode,
-          links: args.links,
-        },
-        self,
-        args.watch, undefined, undefined, request,
-      );
-      return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
-        workspace: thread.workspace, effort: thread.effort, ...(args.overrideUsageStop === true && { usage: "First turn only overrides the usage stop. Settings unchanged." }), ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }),
-        ...(worker.modelChoice && { modelChoice: worker.modelChoice }) };
+      const request = recheck && { overrideUsageStop: true, recheck };
+      return startWorker(backend, { thread: self, permissionMode: parent.permissionMode, local: true }, args.project ?? parent.projectId, worker, watch, request);
     },
   }),
 
@@ -1144,6 +1119,67 @@ function workerModelRules(backend: Backend) {
       nowForComplex: now("complex"),
     },
   };
+}
+
+/** create_thread's arguments for the new thread, which a paired desktop takes too (see pairedAgents.ts). */
+export type WorkerArgs = {
+  prompt: string; title?: string; exactTitle?: boolean; roleId?: string; links?: { target: string; role?: "implementing" | "reviewing" }[];
+  workspace?: "worktree" | "local"; provider?: ProviderId; model?: string; effort?: EffortLevel; complexity?: TaskComplexity; reason?: string;
+  permissionMode?: PermissionMode; overrideUsageStop?: boolean;
+};
+
+/**
+ * Starts create_thread's thread on this Mac, for `lead`: a thread here, or one on a paired desktop
+ * with the permission mode its Mac checked it with. `destination` is a project's id or name here,
+ * or @no-project.
+ */
+export async function startWorker(backend: Backend, lead: { thread: string; permissionMode: PermissionMode; local: boolean }, destination: string,
+  args: WorkerArgs, watch: WatchEvent[], request?: { recheck: () => void; overrideUsageStop?: boolean }) {
+  const project = destination === NO_PROJECT ? generalTasks
+    : lead.local ? mustProject(backend, destination)
+    : findProject(backend, destination) ?? missing(`No project is "${destination}" on that desktop.`);
+  const roles = () => lead.local ? backend.workerRoles(lead.thread, project.id) : backend.sharedRoles(project.id);
+  const workerRole = args.roleId === undefined ? undefined : roles().find(t => t.id === args.roleId);
+  if (args.roleId !== undefined && !workerRole) throw new Error("Worker role unavailable for this project.");
+  if (workerRole) {
+    for (const key of ["model", "workspace", "effort"] as const) {
+      const preset = key === "workspace" && project.id === NO_PROJECT ? "local" : workerRole[key];
+      if (preset !== null && args[key] !== undefined && args[key] !== preset) throw new Error(`Conflicting role ${key}.`);
+    }
+  }
+  // Role presets win over the destination project's defaults, which win over the global ones.
+  const defaults = backend.newThreadDefaults(project.id);
+  const permissionMode = childPermissionMode(args.permissionMode, lead.permissionMode, workerRole?.permissionMode ?? defaults.defaultPermissionMode);
+  if (workerRole?.permissionMode && !permissionWithin(permissionMode, workerRole.permissionMode)) throw new Error("Permission mode exceeds the role limit.");
+  const worker = await workerModel(backend, args, {
+    provider: args.provider,
+    model: workerRole?.model ?? args.model,
+    effort: workerRole?.effort ?? args.effort,
+    from: workerRole?.model || workerRole?.effort ? `as the ${workerRole.name} role sets` : undefined,
+  });
+  const thread = await backend.createThread(
+    {
+      projectId: project.id,
+      prompt: withSender(args.prompt, lead.thread),
+      workerRole: workerRole && { id: workerRole.id, updatedAt: workerRole.updatedAt },
+      ...(args.exactTitle ? { title: args.title } : { suggestedTitle: args.title }),
+      workspace: workerRole?.workspace ?? args.workspace,
+      provider: worker.provider,
+      model: worker.model,
+      effort: worker.effort,
+      permissionMode,
+      links: args.links,
+    },
+    lead.local ? lead.thread : undefined,
+    watch, undefined, undefined, lead.local ? request : { recheck: () => {}, ...request, pairedLead: lead.thread },
+  );
+  return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
+    workspace: thread.workspace, effort: thread.effort, ...(args.overrideUsageStop === true && { usage: "First turn only overrides the usage stop. Settings unchanged." }), ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }),
+    ...(worker.modelChoice && { modelChoice: worker.modelChoice }) };
+}
+
+function missing(text: string): never {
+  throw new Error(text);
 }
 
 /**
