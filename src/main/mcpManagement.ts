@@ -77,7 +77,12 @@ export function managementTools(def: DefineTool) {
         if (!project) throw new Error("Choose a registered repository.");
         if (change.action === "remove") {
           if (caller.projectId === projectId) throw new Error("Remove the caller's project from another project.");
-          await backend.removeProject(projectId);
+          try {
+            await backend.removeProject(projectId);
+          } catch {
+            // A project may have local-only threads, invisible to the caller.
+            throw new Error("Project cannot be removed.");
+          }
           return { removed: projectId };
         }
         const { action, ...patch } = change;

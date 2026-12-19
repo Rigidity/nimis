@@ -220,14 +220,27 @@ it.each(["/tmp/file.ts needs work", "From Nimis: PR a/b#1"])("keeps quoted steer
   expect(t.queue().items[1].text).toBe(withSenderNote("Correction: " + body, t.senderId));
 });
 
-it.each(["assistant", "worker"] as const)("queues requested %s messages during snooze", async sender => {
-  const t = await steeringFixture(sender);
-  t.backend.snoozeThread(t.threadId, 60);
-  for (const delivery of ["steer", "idleOnly"]) {
+for (const delivery of ["idleOnly", "steer"] as const) {
+  it.each(["assistant", "worker"] as const)("queues requested %s " + delivery + " until wake", async sender => {
+    const t = await steeringFixture(sender);
+    feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+    t.backend.snoozeThread(t.threadId, 60);
     const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery, userRequested: true });
     expect(result.content[0].text).toContain("Queued");
-  }
-  expect(t.queue().items).toHaveLength(2);
+    expect(t.queue().items).toHaveLength(1);
+    expect(t.dispatch).not.toHaveBeenCalled();
+    t.backend.unsnoozeThread(t.threadId);
+    await waitFor(() => t.dispatch.mock.calls.length === 1, "wake");
+  });
+}
+
+it("holds a requested fallback after a stop with an empty queue", async () => {
+  const t = await steeringFixture();
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  t.backend["lastTurnStopped"].add(t.threadId);
+  const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery: "steer", userRequested: true });
+  expect(result.content[0].text).toContain("Queued");
+  expect(t.queue().paused).toBeTruthy();
   expect(t.dispatch).not.toHaveBeenCalled();
 });
 

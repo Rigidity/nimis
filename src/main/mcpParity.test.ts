@@ -11,7 +11,7 @@ import { NO_PROJECT, type Thread } from "@shared/types";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { sessionPrompt, type RunnerHooks } from "./runner";
-import { commit, makeClone, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
+import { commit, makeClone, tempDir, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { slugify } from "./git";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -1259,6 +1259,22 @@ for (const path of ["server", "direct"] as const) {
     await invoke("manage_project", { ...repoEdit, change: { action: "update", defaults: { permissionMode: "bypassPermissions" } } }, /permission/);
     await invoke("manage_project", repoEdit);
     expect(backend.listProjects().find(p => p.id === project)?.name).toBe("Renamed");
+    const disposable = await backend.addProject(makeClone(tempDir()).clone);
+    const remove = { projectId: disposable.id, userRequested: true, change: { action: "remove" } };
+    const management = tools.server().tools.find(d => d.name === "manage_project")!;
+    for (const malformed of [{ ...remove, userRequested: false }, { ...remove, keepThreads: true }]) {
+      const result = path === "direct" ? await tools.call("manage_project", malformed) : await management.run(malformed);
+      expect(result.isError).toBe(true);
+      expect(backend.listProjects().some(p => p.id === disposable.id)).toBe(true);
+    }
+    if (role === "ordinary") await invoke("manage_project", { ...remove, projectId: t.project.id }, /another project/);
+    const hiddenThread = await backend.createThread({ projectId: disposable.id, workspace: "local", prompt: "local", privacy: "private", fromUser: true });
+    await invoke("manage_project", remove, /^Project cannot be removed\.$/);
+    expect(t.thread(hiddenThread.id)).toBeDefined();
+    await backend.deleteThread(hiddenThread.id, false);
+    await invoke("manage_project", remove);
+    expect(backend.listProjects().some(p => p.id === disposable.id)).toBe(false);
+    expect(existsSync(disposable.path)).toBe(true);
     await invoke("get_diff", { threadId, section: "staged", path: "a" }, /Inspection unavailable/);
     await invoke("read_message", { threadId, seq: 1, offset: 0, proof: "forged" }, /Inspection unavailable/);
     const workerTree = await backend.createThread({ projectId: project, prompt: "inspect", workspace: "worktree", permissionMode: "auto" });

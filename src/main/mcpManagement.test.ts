@@ -3,7 +3,7 @@ import { makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 
 it.each(["assistant", "worker"])("requires explicit direction and manages ordinary sessions from a %s", async role => {
-  const t = await makeProject();
+  const t = await makeProject({ fake: { timeScale: 0.3 } });
   const { backend, project } = t;
   onTestFinished(() => backend.shutdown());
   await backend.updateSettings({ providers: ["claude", "codex"] });
@@ -27,10 +27,14 @@ it.each(["assistant", "worker"])("requires explicit direction and manages ordina
   await backend.addLink(target.id, "https://github.com/acme/app/pull/3", "reviewing");
   expect((await change("autoReview", { pr: "acme/app#3", enabled: true })).isError).toBeFalsy();
   expect(t.thread(target.id)?.links[0].reviewHead).toBeDefined();
+  // An inbound worker stays on this desktop, even when a local coordinator forks it.
+  backend.desktops["data"].inherited = [target.id];
   const fork = await change("fork", { seq, prompt: "continue" });
   expect(fork.isError, fork.content[0].text).toBeFalsy();
   const child = JSON.parse(fork.content[0].text).id;
   expect(t.thread(child)?.forkedFrom?.seq).toBe(seq);
+  expect(backend.desktops.inbound(child)).toBe(true);
+  expect(() => backend.desktops.inspect(child)).toThrow(/forwarded/);
   expect((await change("compact")).isError).toBeFalsy();
   expect(backend.getEvents(target.id).some(e => e.event.kind === "user" && e.event.text === "/compact")).toBe(true);
   await waitFor(() => t.statusOf(child) === "idle", "fork complete");

@@ -3471,7 +3471,7 @@ export class Backend {
     const now = Date.now();
     const id = reservedId ?? randomUUID();
     // Retain the origin even after a parent has been deleted.
-    this.desktops.inherit(id, fromThread ?? fork?.origin.threadId);
+    this.desktops.inherit(id, fork?.origin.threadId ?? fromThread);
     let attachments: MessageAttachment[];
     let cwd: string;
     try {

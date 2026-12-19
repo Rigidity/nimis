@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { legacyPair } from "../test/legacyPair";
 import { feedSdk } from "../test/sdkEvents";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -5,7 +6,7 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, makeRepo, sh, waitFor } from "../test/helpers";
 import { Store, MIGRATIONS } from "./db";
 import { Desktops } from "./desktops";
 import * as desktopLan from "./desktopLan";
@@ -1222,7 +1223,21 @@ for (const role of ["assistant", "ordinary"])
     expect(JSON.parse(read.text)).toMatchObject({ id: worker.id, status: "idle", device: row.device });
     expect(JSON.parse(read.text)).not.toHaveProperty("onWatchNews");
     expect(read.text).toContain("first turn");
-    expect((await call("get_changes", { threadId: worker.id })).error).toBe(false);
+    writeFileSync(join(b.project.path, "tokenizer.ts"), "export const parser = 1;\n");
+    writeFileSync(join(b.project.path, ".env"), "hidden");
+    sh(b.project.path, "add", "tokenizer.ts", ".env");
+    const changes = await call("get_changes", { threadId: worker.id });
+    expect(changes.error).toBe(false);
+    expect(changes.text).not.toContain(".env");
+    const diff = await call("get_diff", { threadId: worker.id, section: "staged", path: "tokenizer.ts" });
+    expect(diff.text).toContain("+export const parser");
+    expect((await call("get_diff", { threadId: worker.id, section: "staged", path: ".env" })).error).toBe(true);
+    const approval = vi.spyOn(a.backend as any, "hasPendingApproval").mockReturnValue(true);
+    try {
+      expect((await call("send_message", { threadId: worker.id, text: "blocked", overrideUsageStop: true })).error).toBe(true);
+    } finally {
+      approval.mockRestore();
+    }
     const manage = { threadId: worker.id, userRequested: true };
     expect((await call("manage_thread", { ...manage, change: { action: "permission", permissionMode: "bypassPermissions" } })).error).toBe(true);
     expect((await call("manage_thread", { ...manage, change: { action: "effort", effort: "high" } })).error).toBe(false);

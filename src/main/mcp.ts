@@ -391,7 +391,7 @@ const TOOLS = {
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
       if (args.overrideUsageStop === true) {
-        backend.checkPairedSender(self, args.threadId, "steer");
+        backend.checkManagementCaller(self);
         if (args.delivery || args.pr) throw new Error("Omit delivery and pr for a one-turn usage override.");
       }
       const paired = backend.desktops.pairedTarget(args.threadId);
@@ -842,7 +842,7 @@ export function nimisMcp(backend: Backend, threadId: string): NimisMcp {
       // A session resumed from before a tool was removed (Codex keeps its original tool set) may still call it.
       if (!d) return errorResult(`Nimis has no tool named ${name}.`);
       // Let the strict parsers see the original input, including unsupported settings.
-      if (d === TOOLS.propose_assistant_settings || d === TOOLS.change_settings || scheduleDefinitions.has(d)) return runTool(d, caller(call), input);
+      if (d === TOOLS.manage_project || d === TOOLS.manage_thread || d === TOOLS.propose_assistant_settings || d === TOOLS.change_settings || scheduleDefinitions.has(d)) return runTool(d, caller(call), input);
       const parsed = z.object(d.shape).safeParse(input);
       if (!parsed.success) return errorResult(z.prettifyError(parsed.error));
       return runTool(d, caller(call), parsed.data);

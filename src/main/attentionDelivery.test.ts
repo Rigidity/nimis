@@ -54,6 +54,9 @@ it("recovers one desktop catch-up and one phone recap across restart and overlap
   const b = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
   const hours = { enabled: true, start: "22:00", end: "08:00" };
   await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", phoneQuietHours: hours });
+  expect(await t.backend.notifyUser(a.id, { message: "now" }, true, true)).toBe("Sent.");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  fetch.mockClear();
   for (const thread of [a, b]) {
     t.backend.sendUserMessage(thread.id, "hello");
     await waitFor(() => !!t.thread(thread.id)?.attentionAt, "held result");

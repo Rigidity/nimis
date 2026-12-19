@@ -359,7 +359,7 @@ async function codexSetup() {
     };
     emit("turn/started", { turn: { id: uuid } });
     emit("item/started", { item: { type: "userMessage", clientId: uuid } });
-    emit("item/completed", { item: { type: "agentMessage", phase, text: phase === "final_answer" ? "Finished." : "I am still checking." } });
+    emit("item/completed", { item: { type: "agentMessage", phase, text: phase === "final_answer" ? "Finished. ".repeat(threadId === worker.id ? 500 : 1) : "I am still checking." } });
     emit("turn/completed", { turn: { id: uuid, status: "completed" } });
     expect(t.results(threadId).at(-1)?.ok).toBe(true);
   }

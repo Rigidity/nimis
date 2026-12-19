@@ -1529,6 +1529,14 @@ Remote work may spend usage and run setup. Start with project ID, reason and tex
 
 - `userRequested` — When the user asked for this. Take over an identical assignment on this checkout without starting a second worker.
 
+### manage_project
+
+Only on explicit request. Update a local repository name, setup script (runs in future worktrees) or defaults (replaces all overrides). Remove permanently deletes all its Nimis threads and schedules. Keeps repository files. For Beads use change_settings.
+
+### manage_thread
+
+Only on explicit request. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.
+
 ### move_queued
 
 Swap adjacent messages you queued, or any with userRequested.
