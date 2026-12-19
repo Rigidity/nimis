@@ -111,7 +111,10 @@ async function run() {
     for (const type of ["keyDown", "keyUp"]) {
       host.webContents.sendInputEvent({ type, keyCode: "N", modifiers: ["meta", "shift"] });
     }
-    const [, wc] = await created;
+    const [, wc] = await Promise.race([
+      created,
+      delay(10000).then(() => assert.fail("Command-Shift-N didn't open Incognito through the main page")),
+    ]);
     await Promise.race([
       once(wc, "did-finish-load"),
       once(wc, "destroyed").then(() => assert.fail("Incognito closed before its page loaded")),
@@ -170,7 +173,7 @@ async function run() {
       assert.equal(await evaluate('window.incognito.send("forbidden", [], "not-a-home")'), null);
       assert(!existsSync(join(state, "provider-started")));
       assert.equal(sessions().length, 0);
-      // Command-W closes Incognito alone, not the main window behind it.
+      // Command-W closes Incognito. (The synthetic key skips the native menu, so this doesn't prove the menu stays quiet.)
       const closed = once(wc, "destroyed");
       for (const type of ["keyDown", "keyUp"]) wc.sendInputEvent({ type, keyCode: "w", modifiers: ["meta"] });
       await closed;

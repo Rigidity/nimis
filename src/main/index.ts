@@ -304,7 +304,7 @@ function createWindow(): void {
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
   incognito?.listen(mainWindow);
-  // A page reloaded behind Incognito starts out interactive.
+  // A page reloaded behind Incognito (the menu's Reload, or a crash) starts out interactive.
   mainWindow.webContents.on("dom-ready", () => { if (incognito?.showing()) tellPageIncognito(); });
   mainWindow.webContents.on("did-start-loading", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("render-process-gone", () => wakeAlarm.stopTest());

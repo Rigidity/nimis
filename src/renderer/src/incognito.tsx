@@ -14,7 +14,7 @@ if (location.protocol === "file:") {
     root.render(
       <main className="space-y-4 p-6">
         <h1 className="text-base font-semibold">Incognito unavailable</h1>
-        <p role="alert">Incognito couldn’t connect to Nimis. No message was sent.</p>
+        <p role="alert">Incognito couldn’t connect to Nimis. No message was sent. Press {isMac ? "Command-W" : "Ctrl+W"} to return.</p>
       </main>,
     );
   } else {

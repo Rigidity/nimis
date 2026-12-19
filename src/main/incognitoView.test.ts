@@ -242,7 +242,7 @@ it("covers the main window until it closes, and follows its size and stacking", 
   win.size = [1000, 700];
   win.emit("resize");
   expect(view.setBounds).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 1000, height: 700 });
-  // The shortcut again, or the new thread button, returns to the open session.
+  // A second request while it's open returns to the open session.
   open();
   expect(create).toHaveBeenCalledTimes(1);
   // Switching back to the window, which hands its main page the keyboard, returns it to Incognito.
