@@ -1,0 +1,13 @@
+# Lets Electron run from a Nimis checkout or relaunch slot on systems that restrict unprivileged
+# user namespaces (Ubuntu 23.10+ and derivatives), so its Chromium sandbox can start.
+# Install: sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
+#          sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
+# See docs/linux.md.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile nimis-electron @{HOME}/**/node_modules/electron/dist/electron flags=(unconfined) {
+  userns,
+
+  include if exists <local/nimis-electron>
+}

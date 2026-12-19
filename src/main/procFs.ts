@@ -1,0 +1,81 @@
+// Linux stand-ins for the lsof queries nimis makes, read from /proc, for systems without lsof.
+// Like lsof run without root, they only see the current user's processes.
+import { readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+
+/** Whether an lsof call failed because lsof isn't installed, on a system with /proc to use instead. */
+export function lsofMissing(err: unknown): boolean {
+  return process.platform === "linux" && (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
+}
+
+/** Where each of the process's open file descriptors points, or none if it can't be read (gone, or another user's). */
+function descriptorTargets(pid: number, proc: string): string[] {
+  const dir = join(proc, String(pid), "fd");
+  let fds: string[];
+  try {
+    fds = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const targets: string[] = [];
+  for (const fd of fds) {
+    try {
+      targets.push(readlinkSync(join(dir, fd)));
+    } catch {
+      // Closed while listing.
+    }
+  }
+  return targets;
+}
+
+/** The processes with `file` open, like `lsof -t -- file`. */
+export function procOpeners(file: string, proc = "/proc"): number[] {
+  const target = realpathSync(file);
+  const pids: number[] = [];
+  for (const name of readdirSync(proc)) {
+    if (!/^\d+$/.test(name)) continue;
+    if (descriptorTargets(Number(name), proc).includes(target)) pids.push(Number(name));
+  }
+  return pids;
+}
+
+/** Loopback and wildcard addresses in /proc/net/tcp{,6}'s hex form: 127.0.0.1, 0.0.0.0, ::1 and ::. */
+const LOCAL_ADDRESSES = new Set(["0100007F", "00000000", "00000000000000000000000001000000", "00000000000000000000000000000000"]);
+const LISTEN = "0A";
+
+/** The local listening sockets in a /proc/net/tcp-style table, as inode → port. */
+export function parseProcNetTcp(table: string): Map<string, number> {
+  const sockets = new Map<string, number>();
+  for (const line of table.split("\n").slice(1)) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length < 10 || fields[3] !== LISTEN) continue;
+    const [address, port] = fields[1].split(":");
+    if (!LOCAL_ADDRESSES.has(address)) continue;
+    const number = parseInt(port, 16);
+    if (number >= 1 && number <= 65535 && fields[9] !== "0") sockets.set(fields[9], number);
+  }
+  return sockets;
+}
+
+/** The local TCP ports each process listens on, like lsof's listing for `lsofPorts`. */
+export function procListeningPorts(pids: number[], proc = "/proc"): Map<number, number[]> {
+  const sockets = new Map<string, number>();
+  for (const table of ["tcp", "tcp6"]) {
+    try {
+      for (const [inode, port] of parseProcNetTcp(readFileSync(join(proc, "net", table), "utf8"))) sockets.set(inode, port);
+    } catch {
+      // No IPv6, say.
+    }
+  }
+  const ports = new Map<number, number[]>();
+  for (const pid of pids) {
+    const list: number[] = [];
+    for (const target of descriptorTargets(pid, proc)) {
+      const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1];
+      const port = inode && sockets.get(inode);
+      if (port && !list.includes(port)) list.push(port);
+    }
+    if (list.length) ports.set(pid, list);
+  }
+  return ports;
+}

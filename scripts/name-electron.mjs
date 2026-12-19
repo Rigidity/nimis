@@ -3,7 +3,7 @@
 // the app switcher and Activity Monitor from that bundle's Info.plist, not from anything the app
 // can set at runtime. Runs after Electron's own postinstall downloads the bundle.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -32,5 +32,33 @@ if (process.platform === "darwin") {
     } catch {
       // A stale name in Launch Services only lasts until it notices the change itself.
     }
+  }
+}
+
+// Linux: Chromium's sandbox needs unprivileged user namespaces, or a setuid-root chrome-sandbox.
+// Ubuntu 23.10+ (and Mint 22) can block the first through AppArmor, and npm can't set up the second,
+// so Electron would refuse to start. Say how to fix it rather than leave a cryptic crash.
+if (process.platform === "linux") {
+  const sandbox = join(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "electron", "dist", "chrome-sandbox");
+  const read = (file) => {
+    try {
+      return readFileSync(file, "utf8").trim();
+    } catch {
+      return null;
+    }
+  };
+  let setuid = false;
+  try {
+    const stat = statSync(sandbox);
+    setuid = stat.uid === 0 && (stat.mode & 0o4000) !== 0;
+  } catch {
+    // No helper: userns is the only way.
+  }
+  const blocked = read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") === "1"
+    || read("/proc/sys/kernel/unprivileged_userns_clone") === "0";
+  const profiled = existsSync("/etc/apparmor.d/nimis-electron");
+  if (blocked && !setuid && !profiled) {
+    console.warn("[nimis] This system restricts unprivileged user namespaces, so Electron's sandbox can't start.");
+    console.warn("[nimis] Install the AppArmor profile in scripts/linux/nimis-electron.apparmor (see docs/linux.md).");
   }
 }

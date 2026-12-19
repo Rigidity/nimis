@@ -8,6 +8,7 @@
 // Kept free of Electron and the backend, so it can be tested with a fake port lister.
 
 import { execFile } from "node:child_process";
+import { lsofMissing, procListeningPorts } from "./procFs";
 
 /** How often the ports are looked at while a session runs. */
 export const DEV_SERVER_POLL_MS = 3_000;
@@ -55,7 +56,12 @@ export const lsofPorts: PortLister = (pids) =>
       ["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", pids.join(","), "-F", "pn"],
       { env: { ...process.env, LC_ALL: "C" }, maxBuffer: 4 * 1024 * 1024, timeout: 10_000 },
       // lsof exits 1 when any of the processes has no listening socket (or has exited), still listing the rest.
-      (err, stdout) => (err && err.code !== 1 ? reject(err) : resolve(parseLsof(stdout))),
+      // Linux without lsof: read /proc instead.
+      (err, stdout) => {
+        if (lsofMissing(err)) resolve(procListeningPorts(pids));
+        else if (err && err.code !== 1) reject(err);
+        else resolve(parseLsof(stdout));
+      },
     );
   });
 

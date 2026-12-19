@@ -1,9 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { efficiency } from "../src/main/efficiency.ts";
+import { defaultDatabasePath } from "../src/main/relaunch.ts";
 
-const path = process.argv[2] ?? join(homedir(), "Library/Application Support/nimis/nimis.db");
+const path = process.argv[2] ?? defaultDatabasePath();
 const db = new DatabaseSync(path, { readOnly: true });
 try {
   db.exec("BEGIN");
