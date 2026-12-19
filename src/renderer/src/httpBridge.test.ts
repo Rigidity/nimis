@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { BackendEvent } from "@shared/types";
+import type { BackendEvent, NimisApi } from "@shared/types";
+import { bindApiCalls } from "@shared/apiCalls";
 import { connectEvents, installHttpBridge, listenForCaptureLink, type EventStream, type EventsHost, RECONNECT_MS } from "./httpBridge";
 
 class FakeStream implements EventStream {
@@ -181,6 +182,41 @@ it("sends calendar connections, cancellations and disconnections to the paired M
     const calls = send.mock.calls as unknown as [string, RequestInit][];
     expect(calls.map(([url]) => url)).toEqual(["/api/call/connectAssistantCalendar", "/api/call/cancelAssistantCalendarConnection", "/api/call/disconnectAssistantCalendar"]);
     expect(JSON.parse(String(calls[0][1].body))).toEqual(["home", "primary", 0, attempt, input]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("prompts for browser projects, forwards every other call by its own name and propagates errors", async () => {
+  const prompt = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce("  ").mockReturnValueOnce("~/code/app");
+  const post = vi.fn(async (url: string) => Response.json(url));
+  vi.stubGlobal("window", { prompt });
+  vi.stubGlobal("fetch", post);
+  vi.stubGlobal("EventSource", FakeStream);
+  try {
+    installHttpBridge();
+    post.mockClear();
+    const api = window.nimis;
+    // The preload test checks these same shared bindings against the backend's handlers.
+    const names = Object.keys(bindApiCalls(async () => null));
+    expect(Object.keys(api).sort()).toEqual([...names, "onEvent"].sort());
+
+    expect(await api.addProject()).toBeNull();
+    expect(await api.addProject()).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    expect(await api.addProject()).toBe("/api/call/addProject");
+    expect(JSON.parse(String((post.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual(["~/code/app"]);
+
+    for (const name of names.filter((n) => n !== "addProject")) {
+      const args = ["thread", { id: 1 }];
+      expect(await Reflect.apply(api[name as keyof NimisApi], undefined, args)).toBe(`/api/call/${name}`);
+      const [url, init] = post.mock.lastCall as unknown as [string, RequestInit];
+      expect([url, JSON.parse(String(init.body))]).toEqual([`/api/call/${name}`, args]);
+    }
+
+    // Any error answer rejects the call. Which calls a device may make is tested in src/main/remote.test.ts.
+    post.mockResolvedValueOnce(Response.json({ error: "Denied" }, { status: 403 }));
+    await expect(api.listProjects()).rejects.toThrow("Denied");
   } finally {
     vi.unstubAllGlobals();
   }

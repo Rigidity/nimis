@@ -34,6 +34,6 @@ Publish safe images on the orphan branch `<branch>-screenshots`. Keep it after m
 
 ## Conventions
 
-- Keep NimisApi, main/api, preload and renderer httpBridge in sync. Keep Electron imports out of the backend. Append SQLite migrations.
+- Add each call to NimisApi, main/api, shared/apiCalls (bindings for both preload and httpBridge) and the separate REMOTE_CALLS policy in main/remote. Keep Electron imports out of the backend. Append SQLite migrations.
 - Share renderer.vite.ts across hosts. Use Tailwind, styles.css theme tokens and existing shadcn/ui and AI Elements. Move registry additions into src/renderer/src/components, preserve existing UI files and import cn from @/lib/utils.
 - Streamdown renders replies. Only completed messages persist.

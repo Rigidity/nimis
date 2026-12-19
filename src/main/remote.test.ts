@@ -411,7 +411,8 @@ describe("RemoteAccess", () => {
     const localOnly = [
       "inspectReplyMemory", "placeBrowser",
     ];
-    for (const name of [...localOnly, "privateThreads", "setAssistantIntegrationGrants", "constructor", "__proto__", "nothing"]) {
+    // Neither are the desktop-only form answer and the event subscription.
+    for (const name of [...localOnly, "privateThreads", "setAssistantIntegrationGrants", "onEvent", "answerServerForm", "constructor", "__proto__", "nothing"]) {
       const res = await call(env, name, [], cookie);
       expect(res.status, name).toBe(403);
     }
