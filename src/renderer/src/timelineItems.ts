@@ -674,6 +674,10 @@ export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: b
   return tool.result.isError ? "output-error" : "output-available";
 }
 
+export function hasQuestion(text: string): boolean {
+  return /[?？؟]/.test(text);
+}
+
 type Progress = Extract<Item, { kind: "assistant-text" | "reasoning" }>;
 type Entry = ToolItem | Progress;
 export type Activity = { kind: "activity"; key: string; at?: number; entries: Entry[]; live: boolean; status?: Progress };
@@ -693,7 +697,7 @@ export function timelineRows(items: Item[], from: number, liveAfter: number | nu
     if (item.kind === "result" || item.kind === "resumed" || item.kind === "user" || item.kind === "error" || i === liveAfter) beforeCall = false;
     if (live && mode === "after") continue;
     if (item.kind === "reasoning" || (item.kind === "assistant-text" && !item.optionalQuestions?.length &&
-      !/[?？]/.test(item.text) && item.phase !== "final_answer" && (live || beforeCall || item.phase === "commentary"))) {
+      !hasQuestion(item.text) && item.phase !== "final_answer" && (live || beforeCall || item.phase === "commentary"))) {
       intermediate.add(item.key);
     }
   }

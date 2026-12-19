@@ -1,7 +1,7 @@
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
-import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent } from "@shared/types";
@@ -42,6 +42,7 @@ import {
   dayStarts,
   compactedLabel,
   currentTurnStart,
+  hasQuestion,
   hiddenReviewerApprovals,
   isAgentTool,
   type Item,
@@ -532,6 +533,15 @@ export const Timeline = memo(function Timeline({
   // (from search) reaches back to its row, so ScrollToMessage can find it.
   const [pinnedFrom, setPinnedFrom] = useState<number | null>(null);
   const focusRow = useMemo(() => (focus ? rowOfMessage(timeline.items, focus.seq) : -1), [focus, timeline.items]);
+  // Mount search matches before ScrollToMessage runs, but allow closing the group afterwards.
+  const [shownFocus, setShownFocus] = useState<MessageFocus>();
+  if (loaded && focus !== shownFocus && (!focus || focusRow >= 0)) {
+    setShownFocus(focus);
+    if (focus && intermediateText !== "show") {
+      const matches = timeline.items.filter((item) => item.kind === "assistant-text" && Number.parseInt(item.key, 10) === focus.seq);
+      if (matches.length) ctx.reveal(matches.map((item) => `message:${item.key}`), true);
+    }
+  }
   const windowFrom = pinnedFrom ?? firstShownRow(timeline.items.length, savedScroll.get(threadId));
   const from = focusRow >= 0 ? Math.min(windowFrom, focusRow) : windowFrom;
   if (loaded && pinnedFrom !== from) setPinnedFrom(from);
@@ -581,16 +591,17 @@ export const Timeline = memo(function Timeline({
         <Conversation className="min-h-0">
           <ConversationContent className="mx-auto max-w-3xl gap-3.5 px-6 pt-6 pb-8 max-md:px-3 max-md:pt-4">
             {from > 0 && <EarlierRows from={from} onMore={showEarlier} />}
-            <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
-            {hiddenReviewerApprovals(timeline, approvals, from).map(({ request, who }) => (
-              <PendingApproval key={request.id} request={request} who={who && subagentName(who)} />
-            ))}
-            {ctx.orphanApprovals.map((a) => (
-              <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
-                <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false, at: a.requestedAt }} approval={a} live ctx={ctx} />
-              </div>
-            ))}
-            <StreamingReply compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId} working={running && approvals.length === 0} compacting={compacting} />
+            <TimelineStream compact={intermediateText === "hide"} remotePartial={paired?.partial} threadId={threadId} working={running && approvals.length === 0} compacting={compacting}>
+              <ItemList items={timeline.items} from={from} ctx={ctx} liveAfter={running ? turnStart : null} settingUp={settingUp} lastSetupKey={lastSetupKey} />
+              {hiddenReviewerApprovals(timeline, approvals, from).map(({ request, who }) => (
+                <PendingApproval key={request.id} request={request} who={who && subagentName(who)} />
+              ))}
+              {ctx.orphanApprovals.map((a) => (
+                <div key={a.id} className="overflow-hidden rounded-lg border bg-card">
+                  <ToolCall item={{ key: a.id, id: a.toolUseId, name: a.toolName, input: a.input, denied: false, at: a.requestedAt }} approval={a} live ctx={ctx} />
+                </div>
+              ))}
+            </TimelineStream>
           </ConversationContent>
           <ScrollMemory threadId={threadId} from={from} />
           <ScrollToMessage focus={focus} />
@@ -663,10 +674,23 @@ function ReplyActions({ at, seq, reply, ctx }: { at: number | undefined; seq: nu
  * The reply Claude is streaming, or "Working…" while a turn runs with nothing to stream. It follows
  * the stream itself, so each streamed update re-renders only this, not the whole timeline.
  */
-function StreamingReply({ remotePartial, threadId, working, compacting, compact }: { compact: boolean; remotePartial?: string | null; threadId: string; working: boolean; compacting: boolean }) {
+const Streaming = createContext(false);
+
+function TimelineStream({ remotePartial, threadId, children, ...props }: {
+  children: ReactNode; remotePartial?: string | null; threadId: string; compact: boolean; working: boolean; compacting: boolean;
+}) {
   const local = useThreadPartial(threadId);
   const partial = remotePartial === undefined ? local : remotePartial;
-  if (partial && compact && !/[?？]/.test(partial))
+  return <>
+    <Streaming.Provider value={!!partial}>{children}</Streaming.Provider>
+    <StreamingReply partial={partial} {...props} />
+  </>;
+}
+
+function StreamingReply({ partial, working, compacting, compact }: {
+  partial: string | null; compact: boolean; working: boolean; compacting: boolean;
+}) {
+  if (partial && compact && !hasQuestion(partial))
     return <details className="text-sm">
       <summary className="cursor-pointer truncate text-muted-foreground">Show 1 message · {lastLine(partial)}</summary>
       <div className="whitespace-pre-wrap wrap-anywhere">{partial}</div>
@@ -732,6 +756,7 @@ function lastLine(text: string) {
 
 function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText: (item: Exclude<Item, { kind: "tools" }>) => ReactNode }) {
   const { live, entries, status } = row;
+  const streaming = useContext(Streaming);
   const renderCall = (tool: ToolItem, grouped: boolean) => {
     const agent = isAgentTool(tool.name) ? ctx.timeline.agents.get(tool.id) : undefined;
     if (agent) return <SubagentCard key={tool.key} agent={agent} ctx={ctx} />;
@@ -743,10 +768,12 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
     const added = newlyRevealedTools(runs, ctx.revealed);
     if (added.length) ctx.reveal(added, true);
   }, [runs, ctx]);
+  let divider = false;
   const rows = runs.flatMap(({ tools, entries, collapsible }): ReactNode[] => {
     if (!collapsible) return [renderCall(tools[0], false)];
     const ids = entries.map(disclosureId);
     const open = ids.some((id) => ctx.revealed.has(id));
+    if (runs.length === 1 && !open) divider = true;
     let running = 0;
     let failed = 0;
     for (const tool of tools) {
@@ -773,14 +800,13 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
         <Timestamp at={entries[0].at} />
       </button>
     );
-    if (!open) return status && entries.includes(status)
+    if (!open) return status && !streaming && entries.includes(status)
       ? [toggle, <div key={status.key} className="truncate px-3 pb-1 text-xs text-muted-foreground">{lastLine(status.text)}</div>]
       : [toggle];
     return [toggle, ...entries.map((entry) => "id" in entry ? renderCall(entry, true)
       : <div key={entry.key} className="border-t p-3">{renderText(entry)}</div>)];
   });
 
-  const divider = runs.length === 1 && runs[0].collapsible && !entries.some((entry) => ctx.revealed.has(disclosureId(entry)));
   return <div className={cn("overflow-hidden rounded-lg", !divider && "border bg-card")}>{rows}</div>;
 }
 

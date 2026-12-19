@@ -315,13 +315,14 @@ it("explains offline retry without offering an ineffective refresh action", () =
 });
 
 function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCalls: Settings["collapseToolCalls"] | undefined,
-  { control = false, running = false, intermediateText, approvals = [] }: {
+  { control = false, running = false, intermediateText, approvals = [], partial = null, focus }: {
     control?: boolean; running?: boolean; intermediateText?: Settings["intermediateText"]; approvals?: ApprovalRequest[];
+    partial?: string | null; focus?: { seq: number };
   } = {}) {
   const noop = () => {};
   return renderToStaticMarkup(createElement(Timeline, {
     threadId: "paired/trust/t", title: "Demo", agent: "Codex", loaded: true, running, settingUp: false, compacting: false,
-    readAloud: false, collapseToolCalls, intermediateText, paired: { partial: null, tasks: new Set<string>() },
+    readAloud: false, collapseToolCalls, intermediateText, focus, paired: { partial, tasks: new Set<string>() },
     events: [event].flat().map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })),
     approvals, forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
     openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined,
@@ -355,6 +356,19 @@ it("keeps an interrupted paired call visible on its own", () => {
   }, "routine");
   expect(html).toContain("Bash");
   expect(html).not.toContain("1 tool call");
+});
+
+it("shows only the newest status while streaming, and reveals folded search matches", () => {
+  const event: ThreadEvent = { kind: "reply", blocks: [
+    { type: "text", text: "Previous progress" },
+    { type: "tool", id: "a", name: "Read", input: {} },
+  ] };
+  const live = renderPairedTimeline(event, "all", { intermediateText: "hide", running: true, partial: "New status" });
+  expect(live).toContain("New status");
+  expect(live).not.toContain("Previous progress");
+  expect(live).toContain("1 tool call");
+  const found = renderPairedTimeline(event, "all", { intermediateText: "after", focus: { seq: 1 } });
+  expect(found).toMatch(/data-seq="1".*Previous progress.*Read/);
 });
 
 it("shows structured optional Codex choices even without prose or interaction access", () => {
