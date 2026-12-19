@@ -954,8 +954,13 @@ export class Backend {
   watchInputs(threadId: string): WatchInputs {
     const news = (e: Extract<ThreadEvent, { kind: "user" }>) => !!e.fromNimis && !e.fromUser && !e.directEdit && !e.delegatedBy
       && !e.scheduled && !!watchNoteLines(e.text);
-    const last = this.store.lastInput(threadId);
-    return { latest: this.store.lastInputSeq(threadId, news), onWatchNews: !!last && news(last) };
+    let onWatchNews: boolean | undefined;
+    const latest = this.store.lastInputSeq(threadId, (e) => {
+      const skip = news(e);
+      onWatchNews ??= skip;
+      return skip;
+    });
+    return { latest, onWatchNews: !!onWatchNews };
   }
 
   desktopReport(id: string, text: string) {

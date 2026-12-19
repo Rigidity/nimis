@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from
 import { desktopName, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
 import { AGENT_FEATURE, handleAgentRequest, reportsTurn, type AgentCall, type AgentReply } from "./pairedAgents";
-import { isBusy, type Thread } from "@shared/types";
+import { isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
 import type { Backend } from "./backend";
@@ -98,9 +98,11 @@ type Peer = Pair & {
 type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean };
 export type PairedTarget = { p: Peer; thread: Thread; device: string };
 /** What a watcher hears about a paired thread, from its directory row. */
-function pairedNews(t: Thread) {
+function pairedNews(t: Thread, tasks?: TaskCounts) {
   if (t.status === "awaiting-approval") return { event: "needs-input", stamp: "needs-input/" + (t.activityAt ?? t.updatedAt) };
   if (isBusy(t.status) || t.status === "creating" || t.status === "setting-up") return undefined;
+  // As locally, a turn's end is news once its background work is done too.
+  if (t.status === "idle" && tasks && tasks.subagents + tasks.otherTasks > 0) return undefined;
   const event = t.status === "error" ? "failed" : "finished";
   return { event, stamp: event + "/" + (t.activityAt ?? t.updatedAt) };
 }
@@ -1563,12 +1565,16 @@ export class Desktops {
     const stopping = request.kind === "interrupt"
       ? (this.data.pairedWatches ?? []).filter(w => w.watcher === self && w.thread === target.thread.id && !w.stoppedByWatcher) : [];
     for (const w of stopping) w.stoppedByWatcher = true;
+    // The watch may have been replaced meanwhile.
+    const unmark = () => {
+      for (const w of this.data.pairedWatches ?? []) if (w.watcher === self && w.thread === target.thread.id) delete w.stoppedByWatcher;
+    };
     try {
       const reply: AgentReply = await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
-      if (reply.stopped === false) for (const w of stopping) delete w.stoppedByWatcher;
+      if (reply.stopped === false) unmark();
       return reply;
     } catch (error) {
-      if (error instanceof PeerRefusal) for (const w of stopping) delete w.stoppedByWatcher;
+      if (error instanceof PeerRefusal) unmark();
       // A lost reply can follow delivery. Never invite a blind repeat.
       if (request.kind !== "read" && !(error instanceof PeerRefusal)) throw new Error(message(error) + " The outcome is unknown: check get_thread before trying again.");
       throw error;
@@ -1586,9 +1592,15 @@ export class Desktops {
     const previous = this.data.pairedWatches?.find(same);
     // Replacing a watch keeps what it has reported, so re-arming can't reset the loop guard. A new
     // one starts from the current input and state, which are old news.
-    const input = previous ? previous.input : (await this.agent(watcher, target, { kind: "read", compact: true, inputs: true })).inputs?.latest;
-    const watch: PairedWatch = previous ? { ...previous, events } :
-      { watcher, device: target.p.device, thread: target.thread.id, events, seen: pairedNews(target.thread)?.stamp, input };
+    let input: number | undefined;
+    if (!previous) {
+      const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true });
+      // Only from the same state as the listed row. Otherwise the guard starts empty, which can
+      // cost one extra report but never hides a turn.
+      if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;
+    }
+    const watch: PairedWatch = previous ? { ...previous, events } : { watcher, device: target.p.device, thread: target.thread.id, events,
+      seen: pairedNews(target.thread, target.p.directory?.tasks[target.thread.id])?.stamp, input };
     this.data.pairedWatches = [...(this.data.pairedWatches ?? []).filter(w => !same(w)), watch];
     this.save();
   }
@@ -1629,7 +1641,7 @@ export class Desktops {
         if (this.backend.pairedWatchNote(w.watcher, text)) drop(w);
         continue;
       }
-      const news = pairedNews(thread);
+      const news = pairedNews(thread, p.directory!.tasks[thread.id]);
       if (!news || news.stamp === w.seen) continue;
       const state = this.backend.pairedWatcher(w.watcher);
       if (state === "hold") continue;
