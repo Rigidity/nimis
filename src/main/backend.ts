@@ -5913,7 +5913,7 @@ export class Backend {
 
   /**
    * Records what this turn spent in the usage history, and on a plan, plan usage as the turn left
-   * it, for the turn's summary, with an estimate of the turn's own share of each limit. Only a
+   * it, with an estimate of the turn's own share of each limit. Only a
    * session that reports usage (one on a plan) is stamped or counted toward calibration. Runs
    * before the thread's running cost is updated from this result.
    */
