@@ -12,10 +12,10 @@ import type { Backend } from "./backend";
 
 const id = z.string().min(1).max(128);
 const sender = z.strictObject({
-  thread: id,
+  thread: z.string().uuid(),
   permissionMode: z.enum(PERMISSION_MODES.map((m) => m.value) as [PermissionMode, ...PermissionMode[]]),
 });
-export const agentRequest = z.discriminatedUnion("kind", [
+const agentRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional() }),
   z.strictObject({
     kind: z.literal("send"), id, sender,
@@ -25,14 +25,16 @@ export const agentRequest = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("interrupt"), id, sender }),
 ]);
-export type AgentRequest = z.infer<typeof agentRequest>;
 /** A request as the sender's Mac builds it, before adding the target and sender. */
-export type AgentCall = AgentRequest extends infer R ? R extends AgentRequest ? Omit<R, "id" | "sender"> : never : never;
+export type AgentCall =
+  | { kind: "read"; compact?: boolean }
+  | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean }
+  | { kind: "interrupt" };
 
 export const AGENT_FEATURE = "agents/1";
 
 /** The thread an agent on a paired desktop may reach here, if any. */
-export function reachable(b: Backend, threadId: string) {
+function reachable(b: Backend, threadId: string) {
   const thread = b.getThread(threadId);
   return thread && isOrdinary(thread) && !b.isLocalOnly(thread.id) ? thread : undefined;
 }
@@ -41,7 +43,9 @@ export async function handleAgentRequest(b: Backend, input: unknown, recheck: ()
   const a = agentRequest.parse(input);
   const thread = reachable(b, a.id);
   if (!thread) throw new Error(`No thread has the id "${a.id}" on that desktop.`);
-  if (a.sender.thread === thread.id) throw new Error("A thread can't send a message to itself.");
+  // The sender is on the other Mac. Never let it speak as one of this Mac's threads, which would
+  // give it their queue ownership and attribution.
+  if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
   recheck();
   switch (a.kind) {
     case "read":

@@ -926,14 +926,18 @@ export class Backend {
   }
 
   /**
-   * News of a watched thread on a paired desktop (see Desktops.pairedWatchNews). False to retry on
-   * the next poll. A settled or departing watcher drops it, as local watches pause while settled.
+   * News of a watched thread on a paired desktop (see Desktops.pairedWatchNews), delivered as local
+   * watch news is: behind a paused queue, or added to a note already waiting. False to retry on the
+   * next poll, which holds it while the watcher is snoozed. A settled or departing watcher drops it,
+   * as local watches pause while settled.
    */
   pairedWatchNote(watcherId: string, text: string) {
     if (this.quitting) return false;
-    if (!this.eligibleWatcher(watcherId) || this.isLocalOnly(watcherId)) return true;
+    const watcher = this.eligibleWatcher(watcherId);
+    if (!watcher || this.isLocalOnly(watcherId)) return true;
+    if (watcher.snoozedUntil !== null) return false;
     try {
-      this.deliverMessage(watcherId, NIMIS_NOTE + " " + text, { unsnooze: false, note: true });
+      this.deliverWatchNews(watcherId, [text]);
       return true;
     } catch {
       return false;
@@ -4811,21 +4815,15 @@ export class Backend {
    * The sender's half of the checks for steer and idleOnly delivery, which a paired desktop's sender
    * runs on its own Mac before the target's Mac runs the other half (see deliveryTarget).
    */
-  checkPairedSender(self: string, worker: string, delivery: "steer" | "idleOnly" | undefined) {
-    const caller = this.mustThread(self);
-    const unavailable = (why: string) => new Error(`Thread unavailable for agent control: ${why}`);
-    if (delivery === undefined) return caller;
-    if (!this.inTurn(self) || this.interrupted.has(self)) throw new Error("Delivery requires an active sender and another worker.");
-    if (caller.permissionMode === "plan") throw unavailable("your thread is in plan mode. The user can switch it out of plan mode.");
-    if (caller.settledAt !== null) throw unavailable("your thread is settled.");
-    if (this.hasPendingApproval(self)) throw unavailable("your thread has an approval waiting.");
-    if (this.quitting) throw unavailable("Nimis is quitting.");
-    if (!this.runners.has(self)) throw unavailable("your thread's session isn't running.");
-    if (this.deleting.has(self) || this.changingPermissions.has(self) || this.pendingStops.has(self) || this.handoffs.has(self)) {
-      throw unavailable("one of the threads is changing state (stopping, switching sessions or permissions, or being deleted). Check get_thread and retry.");
-    }
+  checkPairedSender(self: string, worker: string, delivery: "steer" | "idleOnly"): PermissionMode {
+    this.checkActiveSender(self);
+    const caller = this.controlCaller(self);
     if (delivery === "idleOnly") this.checkIdleSender(self, worker);
-    return caller;
+    return caller.permissionMode;
+  }
+
+  private checkActiveSender(self: string) {
+    if (!this.inTurn(self) || this.interrupted.has(self)) throw new Error("Delivery requires an active sender and another worker.");
   }
 
   private checkIdleSender(self: string, threadId: string) {
@@ -4846,9 +4844,8 @@ export class Backend {
 
   private deliveryTarget(threadId: string, self: string, delivery: "steer" | "idleOnly", userRequested = false, paired?: PermissionMode) {
     const local = paired === undefined;
-    if (self === threadId || (local && (!this.inTurn(self) || this.interrupted.has(self)))) {
-      throw new Error("Delivery requires an active sender and another worker.");
-    }
+    if (self === threadId) throw new Error("Delivery requires an active sender and another worker.");
+    if (local) this.checkActiveSender(self);
     const target = this.controlTarget(self, threadId, delivery === "steer", { anyPermission: userRequested }, paired);
     if (!this.activeWatcher(target) || target.snoozedUntil !== null || this.interrupted.has(threadId)
       || this.forcing.has(threadId) || this.resumes.has(threadId)
@@ -4878,7 +4875,6 @@ export class Backend {
       if (!this.prAssignments(self).some(w => w.threadIds.includes(threadId) && prIdentity(w.pr) === pr))
         throw new Error("Not sent. Check the current assignment for this PR.");
     }
-    if (pr !== undefined && paired !== undefined) throw new Error("PR scope is not available across desktops.");
     const { target, queue } = this.deliveryTarget(threadId, self, delivery, userRequested, paired);
     if (delivery === "steer") text = checkedCorrection(text);
     signal?.throwIfAborted();
@@ -4915,25 +4911,35 @@ export class Backend {
    */
   private controlTarget(self: string, threadId: string, allowTargetApproval = false,
     { anyPermission = false, settledTarget = false } = {}, paired?: PermissionMode): Thread {
-    const local = paired === undefined;
-    const caller = local ? this.mustThread(self) : { permissionMode: paired, settledAt: null };
+    const ceiling = paired ?? this.controlCaller(self).permissionMode;
     const target = this.mustThread(threadId);
     const unavailable = (why: string) => new Error(`Thread unavailable for agent control: ${why}`);
-    if (caller.permissionMode === "plan") throw unavailable("your thread is in plan mode. The user can switch it out of plan mode.");
+    if (ceiling === "plan") throw unavailable("your thread is in plan mode. The user can switch it out of plan mode.");
     if (target.assistant && self !== threadId) throw unavailable("the assistant conversation is private.");
-    if (!anyPermission && !permissionWithin(target.permissionMode, caller.permissionMode)) throw unavailable("it has higher permissions than your thread.");
-    if (caller.settledAt !== null) throw unavailable("your thread is settled.");
+    if (!anyPermission && !permissionWithin(target.permissionMode, ceiling)) throw unavailable("it has higher permissions than your thread.");
     if (target.settledAt !== null && !settledTarget) throw unavailable("it's settled.");
-    if (local && this.hasPendingApproval(self)) throw unavailable("your thread has an approval waiting.");
     if (!allowTargetApproval && this.hasPendingApproval(threadId)) throw unavailable("it has an approval or question waiting.");
     if (this.quitting) throw unavailable("Nimis is quitting.");
-    if (local && !this.runners.has(self)) throw unavailable("your thread's session isn't running.");
-    if ((local && (this.deleting.has(self) || this.changingPermissions.has(self) || this.pendingStops.has(self) || this.handoffs.has(self)))
-      || this.deleting.has(threadId) || this.changingPermissions.has(threadId) || this.handoffs.has(threadId)) {
+    if (this.deleting.has(threadId) || this.changingPermissions.has(threadId) || this.handoffs.has(threadId)) {
       throw unavailable("one of the threads is changing state (stopping, switching sessions or permissions, or being deleted). Check get_thread and retry.");
     }
     if (this.pendingStops.has(threadId)) throw new Error("Wait for the stop to finish, then refresh with get_queue.");
     return target;
+  }
+
+  /** The calling thread's half of controlTarget, which a paired desktop's sender runs on its own Mac. */
+  private controlCaller(self: string): Thread {
+    const caller = this.mustThread(self);
+    const unavailable = (why: string) => new Error(`Thread unavailable for agent control: ${why}`);
+    if (caller.permissionMode === "plan") throw unavailable("your thread is in plan mode. The user can switch it out of plan mode.");
+    if (caller.settledAt !== null) throw unavailable("your thread is settled.");
+    if (this.hasPendingApproval(self)) throw unavailable("your thread has an approval waiting.");
+    if (this.quitting) throw unavailable("Nimis is quitting.");
+    if (!this.runners.has(self)) throw unavailable("your thread's session isn't running.");
+    if (this.deleting.has(self) || this.changingPermissions.has(self) || this.pendingStops.has(self) || this.handoffs.has(self)) {
+      throw unavailable("one of the threads is changing state (stopping, switching sessions or permissions, or being deleted). Check get_thread and retry.");
+    }
+    return caller;
   }
 
   private agentQueue(self: string, threadId: string, revision: string, userRequested = false) {

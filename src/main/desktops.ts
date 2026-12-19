@@ -93,10 +93,12 @@ type Peer = Pair & {
 };
 /** A local thread watching a paired desktop's thread (see watch_thread). `seen` is the last reported state. */
 type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string };
+export type PairedTarget = { p: Peer; thread: Thread; device: string };
 /** What a watcher hears about a paired thread, from its directory row. */
 function pairedNews(t: Thread) {
+  if (t.status === "awaiting-approval") return { event: "needs-input", stamp: "needs-input/" + (t.activityAt ?? t.updatedAt) };
   if (isBusy(t.status) || t.status === "creating" || t.status === "setting-up") return undefined;
-  const event = t.status === "error" ? "failed" : t.status === "awaiting-approval" ? "needs-input" : "finished";
+  const event = t.status === "error" ? "failed" : "finished";
   return { event, stamp: event + "/" + (t.activityAt ?? t.updatedAt) };
 }
 type Journal = {
@@ -1516,90 +1518,107 @@ export class Desktops {
   }
   // Agents reach paired threads as local ones (see pairedAgents.ts). Lookups use the
   // directory from the last pairing poll, which never lists private or Incognito threads.
-  private agentPeers() {
-    return [...this.peers.values()].filter(p => this.enabled() && p.online && p.directory);
+  private agentReady(p: Peer) {
+    return this.enabled() && p.online && !!p.directory?.control && p.features.includes(AGENT_FEATURE);
   }
-  /** Ordinary threads on online paired desktops, with their desktop's name. */
+  /** Ordinary threads on online paired desktops that agents can reach, with their desktop's name. */
   pairedThreads() {
-    return this.agentPeers().flatMap(p => p.directory!.threads.filter(isOrdinary).map(t => ({
+    return [...this.peers.values()].filter(p => this.agentReady(p)).flatMap(p => p.directory!.threads.filter(isOrdinary).map(t => ({
       thread: t, device: desktopName(p), deviceId: p.device,
       project: p.directory!.projects.find(project => project.id === t.projectId),
     })));
   }
-  /** The paired desktop holding a thread this Mac doesn't, if one lists it. */
-  pairedThread(id: string) {
+  /**
+   * The paired desktop holding a thread this Mac doesn't, if one lists it. Throws when that desktop
+   * can't take an agent's request now, so nothing falls back to this Mac.
+   */
+  pairedTarget(id: string): PairedTarget | undefined {
     if (this.backend.getLocalThread(id)) return undefined;
-    for (const p of this.agentPeers()) {
-      const thread = p.directory!.threads.find(t => t.id === id);
-      if (thread && isOrdinary(thread)) return { p, thread };
+    for (const p of this.peers.values()) {
+      const thread = p.directory?.threads.find(t => t.id === id);
+      if (!thread || !isOrdinary(thread)) continue;
+      requireThat(this.enabled() && p.online, `That thread is on ${desktopName(p)}, which is offline. Try again once it reconnects.`);
+      requireThat(this.agentReady(p),
+        `That thread is on ${desktopName(p)}, which runs an older Nimis or shares view only. Update Nimis there to reach its threads from agents.`);
+      return { p, thread, device: desktopName(p) };
     }
     return undefined;
   }
-  private agentPeer(id: string) {
-    const found = this.pairedThread(id);
-    if (!found) return undefined;
-    const { p } = found;
-    requireThat(p.features.includes(AGENT_FEATURE) && p.directory?.control,
-      `That thread is on ${desktopName(p)}, which runs an older Nimis or shares view only. Update Nimis there to reach its threads from agents.`);
-    return found;
-  }
-  /** Sends an agent's request to the paired desktop holding `id`, or undefined when no paired desktop lists it. */
-  async agent(self: string, id: string, request: AgentCall): Promise<{ thread?: unknown; result?: unknown } | undefined> {
-    const found = this.agentPeer(id);
-    if (!found) return undefined;
+  /** Sends an agent's request to the paired desktop holding the target. */
+  async agent(self: string, target: PairedTarget, request: AgentCall): Promise<{ thread?: any; result?: unknown }> {
     const caller = this.backend.getThread(self);
     requireThat(caller, "Thread unavailable.");
-    const { p } = found;
+    const { p } = target;
     const sender = { thread: self, permissionMode: caller.permissionMode };
-    return this.send(this.check(p), "human", { op: "agent", device: p.device, request: { ...request, id, sender } });
+    return this.send(this.check(p), "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
   }
-  watchPaired(watcher: string, id: string, events: string[]) {
-    const found = this.agentPeer(id);
-    if (!found) return undefined;
-    requireThat(!found.thread.assistant, "The assistant conversation is private.");
+  watchPaired(watcher: string, target: PairedTarget, events: string[]) {
+    requireThat(!target.thread.assistant, "The assistant conversation is private.");
     const supported = ["finished", "failed", "stopped", "needs-input"];
     requireThat(events.every(e => supported.includes(e)),
       "Threads on a paired desktop can be watched for finished, failed, stopped and needs-input only.");
-    const watches = (this.data.pairedWatches ??= []).filter(w => !(w.watcher === watcher && w.thread === id));
+    const watches = (this.data.pairedWatches ?? []).filter(w => !(w.watcher === watcher && w.thread === target.thread.id));
     // The current state is old news.
-    watches.push({ watcher, device: found.p.device, thread: id, events, seen: pairedNews(found.thread)?.stamp });
+    watches.push({ watcher, device: target.p.device, thread: target.thread.id, events, seen: pairedNews(target.thread)?.stamp });
     this.data.pairedWatches = watches;
     this.save();
-    return events;
   }
   unwatchPaired(watcher: string, id: string) {
-    const before = this.data.pairedWatches?.length ?? 0;
-    this.data.pairedWatches = this.data.pairedWatches?.filter(w => !(w.watcher === watcher && w.thread === id));
+    const watches = this.data.pairedWatches ?? [];
+    const kept = watches.filter(w => !(w.watcher === watcher && w.thread === id));
+    if (kept.length === watches.length) return false;
+    this.data.pairedWatches = kept;
     this.save();
-    return (this.data.pairedWatches?.length ?? 0) < before;
+    return true;
   }
   pairedWatching(watcher: string) {
-    return (this.data.pairedWatches ?? []).filter(w => w.watcher === watcher).map(({ thread, device, events }) => ({ threadId: thread, device, events }));
+    return (this.data.pairedWatches ?? []).filter(w => w.watcher === watcher)
+      .map(({ thread, device, events }) => ({ threadId: thread, device: desktopName({ device, name: this.peers.get(device)?.name }), events }));
   }
-  private pairedWatchNews(p: Peer) {
+  private async pairedWatchNews(p: Peer) {
     const watches = this.data.pairedWatches?.filter(w => w.device === p.device);
-    if (!watches?.length || !p.directory) return;
-    let changed = false;
+    // View-only or older desktops keep their watches without news until they can be read.
+    if (!watches?.length || !this.agentReady(p)) return;
+    const drop = (w: PairedWatch) => {
+      this.data.pairedWatches = this.data.pairedWatches!.filter(other => other !== w);
+      this.save();
+    };
     for (const w of watches) {
       if (!this.backend.getThread(w.watcher)) {
-        this.data.pairedWatches = this.data.pairedWatches!.filter(other => other !== w);
-        changed = true;
+        drop(w);
         continue;
       }
-      const thread = p.directory.threads.find(t => t.id === w.thread);
-      const news = thread && isOrdinary(thread) ? pairedNews(thread) : undefined;
+      const thread = p.directory!.threads.find(t => t.id === w.thread);
+      if (!thread || !isOrdinary(thread)) {
+        // Deleted, made private, or no longer shared.
+        // @prompt Paired watch ended
+        const text = "Watched thread " + w.thread + " on " + desktopName(p) + " is no longer reachable. Stopped watching it.";
+        // @endprompt
+        if (this.backend.pairedWatchNote(w.watcher, text)) drop(w);
+        continue;
+      }
+      const news = pairedNews(thread);
       if (!news || news.stamp === w.seen) continue;
       const wanted = w.events.includes(news.event) || (news.event === "finished" && w.events.includes("stopped"));
-      // @prompt Paired watch news
-      const text = "Watched thread " + w.thread + " on " + desktopName(p) + ": " +
-        (news.event === "finished" ? "finished or was stopped" : news.event === "failed" ? "failed" : "needs input") +
-        ". Check get_thread.";
-      // @endprompt
-      if (wanted && !this.backend.pairedWatchNote(w.watcher, text)) continue;
+      if (wanted) {
+        let read;
+        try {
+          read = await this.agent(w.watcher, { p, thread, device: desktopName(p) }, { kind: "read", compact: true });
+        } catch {
+          continue;
+        }
+        // A turn Nimis started, such as one on other watch news, isn't news here. Watches
+        // between desktops could otherwise start turns on each other without end.
+        // @prompt Paired watch news
+        const text = "Watched thread " + w.thread + " on " + desktopName(p) + " " +
+          (news.event === "finished" ? "finished or was stopped" : news.event === "failed" ? "failed" : "needs input") +
+          ". Check get_thread.";
+        // @endprompt
+        if (read.thread?.lastInput !== "nimis" && !this.backend.pairedWatchNote(w.watcher, text)) continue;
+      }
       w.seen = news.stamp;
-      changed = true;
+      this.save();
     }
-    if (changed) this.save();
   }
   async poll() {
     await Promise.all([...this.peers.values()].map(p => this.pollPeer(p)));
@@ -1777,7 +1796,7 @@ export class Desktops {
       if (before !== JSON.stringify(jobs)) this.save();
       if (p.peerSharing === "view" || p.peerSharing === "control") {
         await this.refreshDirectory(p);
-        this.pairedWatchNews(p);
+        await this.pairedWatchNews(p);
       }
     } catch (e) {
       p.online = false;
