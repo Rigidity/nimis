@@ -563,6 +563,7 @@ function SidebarGroupToggle({
   count,
   open,
   onToggle,
+  level = "thread",
   depth,
   title,
   children,
@@ -572,6 +573,7 @@ function SidebarGroupToggle({
   count?: number;
   open: boolean;
   onToggle: () => void;
+  level?: "project" | "thread";
   /** How deep it's nested under the threads that started it. */
   depth?: number;
   title?: string;
@@ -580,13 +582,16 @@ function SidebarGroupToggle({
 }) {
   return (
     <button
-      className="flex h-6.5 w-full min-w-0 items-center gap-1.5 rounded-md pl-6.5 text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground"
+      className={cn(
+        "flex h-6.5 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-xs text-muted-foreground/80 hover:text-sidebar-foreground",
+        level === "project" ? "pl-1.5" : "pl-6.5",
+      )}
       style={nestedIndent(depth)}
       onClick={onToggle}
       aria-expanded={open}
       title={title}
     >
-      <ChevronRight className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
+      <ChevronRight className={cn("shrink-0 transition-transform", level === "project" ? "size-3.5" : "size-3", open && "rotate-90")} />
       <span className="shrink-0">{label}</span>
       {count !== undefined && <span className="tabular-nums text-muted-foreground/60">{count}</span>}
       {children}
@@ -1195,7 +1200,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
       for (const t of [settling.thread, ...(withChildren ? settling.children : [])]) remoteMutation(settling.host, t.id, { action: "settle" });
     }} />}
     {main.map(renderGroup)}
-    {!!more.length && <SidebarGroupToggle label="More projects" count={more.length} open={expanded}
+    {!!more.length && <SidebarGroupToggle level="project" label="More projects" count={more.length} open={expanded}
       onToggle={() => layout.flag(mac + "/more", !expanded)} />}
     {expanded && more.map(renderGroup)}
   </div>;
