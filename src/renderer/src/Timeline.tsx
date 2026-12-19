@@ -53,7 +53,6 @@ import {
   toolCallOpen,
   toolCallState,
   toolRuns,
-  turnSpend,
 } from "./timelineItems";
 import { ToolImages } from "./ToolImages";
 import { DaySeparator, Timestamp } from "./Timestamp";
@@ -257,9 +256,6 @@ function SetupCard({ at, lines, failed, active }: { at?: number; lines: { stream
     </Tool>
   );
 }
-
-const SHARE_EXPLAINED =
-  "Estimated from what this turn cost at API prices and how your plan usage has risen with cost in earlier turns. Usage from outside Nimis can throw it off.";
 
 function formatDuration(ms: number): string {
   const s = ms / 1000;
@@ -929,14 +925,12 @@ const ItemList = memo(function ItemList({
         );
       case "result": {
         const bad = !item.ok && !item.stopped;
-        const spend = turnSpend(item);
         return (
           <div key={item.key} className={cn("flex items-center gap-2.5 text-xs tabular-nums text-muted-foreground/70", bad && "text-destructive")}>
             <Separator className="flex-1" />
-            <span className="flex items-center gap-1.5" title={spend?.estimated ? SHARE_EXPLAINED : undefined}>
+            <span className="flex items-center gap-1.5">
               {item.stopped && <CircleStop className="size-3" />}
-              {item.label} · {formatDuration(item.durationMs)} · {item.turns} {item.turns === 1 ? "step" : "steps"}
-              {spend && ` · ${spend.text}`}
+              {item.label} · {formatDuration(item.durationMs)}
               <DividerTime at={item.at} />
             </span>
             {item.ok && ctx.assistantId &&
@@ -972,7 +966,7 @@ function HoverTime({ at }: { at: number | undefined }) {
   return <Timestamp at={at} className="sr-only group-hover/tool:not-sr-only group-focus-within/tool:not-sr-only group-data-[state=open]/tool:not-sr-only" />;
 }
 
-/** A divider's time, after its label: "Done · 12s · 3 steps · 4:29 PM". */
+/** A divider's time, after its label: "Done · 12s · 4:29 PM". */
 function DividerTime({ at }: { at: number | undefined }) {
   if (at === undefined) return null;
   return <><span aria-hidden>·</span><Timestamp at={at} className="text-xs text-inherit" /></>;

@@ -184,7 +184,7 @@ function measureNote(measure: UsageMeasure, summary: UsageSummary, limits: boole
     return `What each turn cost at API list prices, as Claude Code reports it.${plan} Naming threads isn't counted.`;
   }
   const left = summary.unestimated ? ` ${count(summary.unestimated, "turn")} in this range had no estimate (from before Nimis had learned enough, or on an API key) and aren't counted.` : "";
-  return `Estimated from each turn's cost and how your plan's usage has risen with cost, as in each turn's summary. Usage from outside Nimis isn't counted.${left}`;
+  return `Estimated from each turn's cost and how your plan's usage has risen with cost. Usage from outside Nimis isn't counted.${left}`;
 }
 
 /** One bar per day, scaled to the busiest, with the day's total on hover. */

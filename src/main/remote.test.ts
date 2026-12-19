@@ -31,7 +31,6 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     dismissAlert: vi.fn(),
     pendingApprovals: vi.fn(() => [{ id: "q", toolName: "AskUserQuestion" }]),
     answerQuestion: vi.fn(),
-    capture: vi.fn(async () => ({ ok: true })),
     listThreads: vi.fn((): unknown[] => []),
     titlingThreads: vi.fn((): unknown[] => []),
     compactingThreads: vi.fn((): unknown[] => []),
@@ -132,57 +131,6 @@ describe("RemoteAccess", () => {
         stream.res.destroy();
       }
     }
-  });
-
-  it("binds capture to the live cookie and ignores client-supplied pairing arguments", async () => {
-    const env = await setup();
-    await env.enable();
-    const cookie = await paired(env);
-    const id = cookie.split("=")[1].split(".")[0];
-    const action = { op: "choices" };
-    expect((await call(env, "capture", [action, "forged"], cookie)).ok).toBe(true);
-    expect(env.calls.capture.mock.calls).toEqual([[action, id]]);
-    env.remote.revoke(id);
-    expect((await call(env, "capture", [action], cookie)).status).toBe(401);
-    expect(env.calls.capture).toHaveBeenCalledOnce();
-  });
-
-  it("withholds a pending transcript after pairing is revoked", async () => {
-    const env = await setup();
-    await env.enable();
-    const cookie = await paired(env);
-    let finish!: () => void;
-    env.calls.capture.mockImplementationOnce(async () => {
-      await new Promise<void>(resolve => { finish = resolve; });
-      return { ok: true, transcript: "synthetic" };
-    });
-    const response = call(env, "capture", [{ op: "transcribe", audio: "samples" }], cookie);
-    await waitFor(() => !!finish, "transcription started");
-    env.remote.revoke(null);
-    finish();
-    expect(await (await response).json()).toEqual({ ok: false });
-  });
-
-  it("rechecks pairing after the capture body arrives", async () => {
-    const env = await setup();
-    await env.enable();
-    const cookie = await paired(env);
-    const reads = vi.spyOn(env.store, "getValue");
-    const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      const req = request(env.base + "/api/call/capture", {
-        method: "POST", headers: { cookie, "content-type": "application/json" },
-      }, resolve);
-      req.on("error", reject);
-      req.write('[{"op":"send",');
-      void waitFor(() => reads.mock.calls.some(([key]) => key === "remoteDevices"), "capture authenticated").then(() => {
-        env.remote.revoke(null);
-        req.end('"text":"synthetic"}]');
-      }, reject);
-    });
-    let result = "";
-    for await (const chunk of response) result += chunk;
-    expect(JSON.parse(result)).toEqual({ ok: false });
-    expect(env.calls.capture).not.toHaveBeenCalled();
   });
 
   it("blocks local-only calls and events on an open phone stream and after reconnect", async () => {

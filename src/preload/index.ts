@@ -65,23 +65,6 @@ contextBridge.exposeInMainWorld("answerServerForm", (id: string, reply: import("
   if (forms.delete(id)) void backend.call("answerServerForm", id, reply).catch(() => {});
 });
 
-// A global shortcut can create the window before React mounts.
-let openCapture: (() => void) | undefined;
-let pendingCapture = false;
-ipcRenderer.on("nimis:quick-capture", () => {
-  if (openCapture) openCapture();
-  else pendingCapture = true;
-});
-contextBridge.exposeInMainWorld("captureRegistered", () => ipcRenderer.invoke("nimis:capture-registered"));
-contextBridge.exposeInMainWorld("onQuickCapture", (open: () => void) => {
-  openCapture = open;
-  if (pendingCapture) {
-    pendingCapture = false;
-    open();
-  }
-  return () => { openCapture = undefined; };
-});
-
 // Desktop window only, like the shortcut it stands for. No remote bridge.
 contextBridge.exposeInMainWorld("openIncognito", () => ipcRenderer.invoke("nimis:open-incognito"));
 // The main process catches Command-Shift-N; the page checks it may open Incognito, as for its button.
