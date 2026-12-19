@@ -20,6 +20,7 @@ it.each([true, false])("keeps every More actions section populated (assistant=%s
     onRename: vi.fn(), onStorage: vi.fn(), onDelete: vi.fn(),
   })));
   const groups = html.split("<menu>")[1].split("</menu>")[0].split("<hr/>");
+  expect(groups).toHaveLength(assistant ? 2 : 3);
   for (const group of groups) expect(group).toContain("<li>");
   expect(groups[0]).toContain("Rename");
   if (assistant) expect(html).not.toContain("Delete thread");
