@@ -1260,7 +1260,7 @@ Answer all questions from a needs-input watch using the user’s instructions. C
 
 - `threadId` — The id of the thread that asked.
 - `approvalId` — The question's id, from the news about it or get_thread's waitingFor.
-- `answers` — Each question's full text, mapped to its answer.
+- `answers` — Map full question text or MCP form field names to string answers.
 - `userRequested` — When the user asked for this. Adds needs-input to your watch of the thread, or watches it, as needed, and answers a question the user's own ask rules or hooks reserve for them.
 
 ### call_tool
@@ -1359,7 +1359,7 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `effort` — Reasoning effort. Defaults to the project's or user's default, or the worker model rules' choice while they're on.
 - `complexity` — How hard the task is. Required while the user's worker model rules are on (get_usage shows them): they pick the model and effort for it, and fall back to the simple choice when the budget runs low. Pass model or effort only to override them, as the user asked; overrides outside the rules are refused.
 - `reason` — Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override.
-- `permissionMode` — From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary prompts, applies shared proposals directly and follows Settings for safety and sandbox checks). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
+- `permissionMode` — From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 
 ### current_thread
 

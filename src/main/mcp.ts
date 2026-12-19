@@ -324,7 +324,7 @@ const TOOLS = {
         .enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"])
         .optional()
         .describe(
-          'From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary prompts, applies shared proposals directly and follows Settings for safety and sandbox checks). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
+          'From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions). At most this thread\'s own mode. ' + PROVIDER_PERMISSION_HELP,
         ),
     },
     run: async ({ backend, self }, args) => {
@@ -538,7 +538,7 @@ const TOOLS = {
     shape: {
       threadId: z.string().describe("The id of the thread that asked."),
       approvalId: z.string().describe("The question's id, from the news about it or get_thread's waitingFor."),
-      answers: z.record(z.string(), z.string()).describe("Each question's full text, mapped to its answer."),
+      answers: z.record(z.string(), z.string()).describe("Map full question text or MCP form field names to string answers."),
       userRequested: userAsked("Adds needs-input to your watch of the thread, or watches it, as needed, and answers a question the user's own ask rules or hooks reserve for them."),
     },
     run: ({ backend, self }, args) => {

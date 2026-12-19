@@ -674,6 +674,7 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 
 
 interface AssistantProposal {
+  release: () => void;
   review: () => AssistantSettingsPreview;
   apply: (text: string, creationName?: string) => void | Promise<void> | { cleanup: Promise<void> };
   applying?: boolean;
@@ -2685,13 +2686,17 @@ export class Backend {
       else proposal = this.editProposal(self, primaryId, change);
     } else throw new Error("Assistant settings unavailable.");
     if (bypass) {
-      const preview = proposal.review();
-      const draft = preview.action === "followUp"
-        ? JSON.stringify({ name: preview.input.name, prompt: preview.input.prompt, when: preview.input.when })
-        : preview.draft;
-      const saving = proposal.apply(draft, preview.action === "create" ? preview.name : undefined);
-      await (saving && "cleanup" in saving ? saving.cleanup : saving);
-      return "Applied assistant settings in bypass mode.";
+      try {
+        const preview = proposal.review();
+        const draft = preview.action === "followUp"
+          ? JSON.stringify({ name: preview.input.name, prompt: preview.input.prompt, when: preview.input.when })
+          : preview.draft;
+        const saving = proposal.apply(draft, preview.action === "create" ? preview.name : undefined);
+        await (saving && "cleanup" in saving ? saving.cleanup : saving);
+        return "Applied assistant settings in bypass mode.";
+      } finally {
+        proposal.release();
+      }
     }
     const decision = this.requestApproval(self, "review_assistant_settings", {}, randomUUID(),
       "Only the user can apply assistant settings.", signal, undefined, null, true, undefined, proposal);
@@ -2806,7 +2811,7 @@ export class Backend {
       // A one-time draft that expires during review can still be edited. createSchedule checks the final time.
       this.scheduler.preview(when);
     } catch { throw new Error(unavailable); }
-    const current = this.store.captureProposalScope([self, initial.preview.home, primaryId, ...(threadId ? [threadId] : [])], "profile");
+    const { current, release } = this.store.captureProposalScope([self, initial.preview.home, primaryId, ...(threadId ? [threadId] : [])], "profile");
     const review = () => {
       try {
         if (current() && isDeepStrictEqual(initial, resolve())) return initial.preview;
@@ -2823,7 +2828,7 @@ export class Backend {
       // become managed schedules or confer control on the proposing thread.
       this.createSchedule({ ...input, ...edit.data });
     };
-    return { review, apply, reviewed: false };
+    return { review, apply, release, reviewed: false };
   }
 
   private creationProposal(self: string, change: AssistantCreation): AssistantProposal {
@@ -2841,7 +2846,7 @@ export class Backend {
     catch { throw new Error("Assistant setup unavailable."); }
     const defaultHome = this.store.getAssistantHome()?.id;
     const first = !defaultHome;
-    const current = this.store.captureProposalScope([self], "create");
+    const { current, release } = this.store.captureProposalScope([self], "create");
     const review = (): AssistantCreationPreview => {
       this.settingsCaller(self);
       const live = this.getSettings();
@@ -2867,7 +2872,7 @@ export class Backend {
         this.saveAssistant({ id: primaryId, projectId: home, title: name.trim(), cwd: folder, provider, model,
           effort, permissionMode: "plan" }, { defaultAssistant: first }, instructions)).then(thread => { this.announceAssistant(thread, true); });
     };
-    return { review, apply, reviewed: false };
+    return { review, apply, release, reviewed: false };
   }
 
   // Use the same discovered choices as Settings without launching a provider for a proposal.
@@ -2915,7 +2920,7 @@ export class Backend {
       return parsed.data;
     };
     const draft = validate(change.value);
-    const current = this.store.captureProposalScope([self, primaryId, home], "profile");
+    const { current, release } = this.store.captureProposalScope([self, primaryId, home], "profile");
     const runner = this.runners.get(primaryId);
     const activeTurn = this.hasActiveTurn(target);
     const activeSettings = runner?.activeSettings && { ...runner.activeSettings };
@@ -2956,7 +2961,7 @@ export class Backend {
         }
       }
     };
-    return { review, apply, reviewed: false, profile: true, ...(field === "browserProfile" && { browserProfile: true }) };
+    return { review, apply, release, reviewed: false, profile: true, ...(field === "browserProfile" && { browserProfile: true }) };
   }
 
   private savingProposal(self: string, primaryId: string, enabled: boolean): AssistantProposal {
@@ -2968,7 +2973,7 @@ export class Backend {
       catch { throw new Error(message); }
     };
     const { owner, version, automaticSaving } = read("Assistant memory unavailable.");
-    const current = this.store.captureProposalScope([self, primaryId, home]);
+    const { current, release } = this.store.captureProposalScope([self, primaryId, home]);
     const before = automaticSaving ? "on" : "off";
     const retry = "Assistant memory changed or is unavailable. Cancel and request a new proposal.";
     const checkTarget = () => {
@@ -2994,13 +2999,13 @@ export class Backend {
         throw new Error(retry);
       }
     };
-    return { review, apply, reviewed: false };
+    return { review, apply, release, reviewed: false };
   }
 
   private editProposal(self: string, primaryId: string, change: PreferenceChange | { action: "instructions"; text: string }): AssistantProposal {
     const { home, name } = this.settingsTarget(self, primaryId);
     const { revision } = this.getAssistantPreferences(home);
-    const current = this.store.captureProposalScope([self, primaryId, home]);
+    const { current, release } = this.store.captureProposalScope([self, primaryId, home]);
     // Never put saved text (or whether a preference index exists) in shared approval metadata.
     const review = (): AssistantSettingsPreview => {
       const live = this.settingsTarget(self, primaryId);
@@ -3027,7 +3032,7 @@ export class Backend {
       }
       this.emit({ type: "assistant-settings-changed", threadId: primaryId });
     };
-    return { review, apply, reviewed: false };
+    return { review, apply, release, reviewed: false };
   }
 
   reviewAssistantSettings(id: string) {
@@ -7779,7 +7784,7 @@ export class Backend {
   // Share only a generic notice. Keep the schema and answers off the event stream,
   // and let the first valid watcher or desktop answer close both routes.
   private async askServerForm(threadId: string, form: Form, signal: AbortSignal,
-    desktop: (signal: AbortSignal) => Promise<FormReply> | undefined): Promise<FormReply> {
+    desktop: (signal: AbortSignal) => Promise<FormReply | undefined> | undefined): Promise<FormReply> {
     const id = randomUUID();
     const controller = new AbortController();
     const request = { id, threadId, toolUseId: id, toolName: "AskUserQuestion", requestedAt: Date.now(),
@@ -7793,7 +7798,10 @@ export class Backend {
     try {
       this.tellWatchers(threadId, { kind: "question", approvalId: id, question: request.input.questions[0].question });
       const local = desktop(controller.signal);
-      return await (local ? Promise.race([watcher, local]) : watcher);
+      // A disconnected port is not a user cancellation. The runner still bounds
+      // the watcher by the turn and the form timeout.
+      const reply = local && await Promise.race([watcher, local]);
+      return reply ?? await watcher;
     } finally {
       signal.removeEventListener("abort", cancel);
       cancel();
@@ -7930,15 +7938,16 @@ export class Backend {
   /** Why a watching thread can't allow this one, or null if it can. `userRequested` lifts only the user's own ask rules and hooks. */
   private userOnlyBlocked(fromThread: string, pending: PendingApproval, userRequested = false): string | null {
     const { request, userOnly, safetyCheck } = pending;
-    if (((safetyCheck && !userOnly) || userOnly === "classifier") && !isScheduleMutation(request.toolName)
-      && request.toolName !== RELAUNCH_TOOL && this.mustThread(request.threadId).permissionMode === "bypassPermissions") {
+    const reserved = isScheduleMutation(request.toolName) || request.toolName === RELAUNCH_TOOL;
+    if (!reserved && ((safetyCheck && !userOnly) || userOnly === "classifier")
+      && this.mustThread(request.threadId).permissionMode === "bypassPermissions") {
       return this.mustThread(fromThread).permissionMode === "bypassPermissions"
         ? null : "This check requires a watcher with bypass permissions.";
     }
     const why = this.userOnlyReason(pending);
     if (!why) return null;
     // Only the user's own ask rules and hooks, never a schedule change or relaunch one of them also caught.
-    const own = pending.userOnly === "rule" && !pending.safetyCheck && !isScheduleMutation(pending.request.toolName) && pending.request.toolName !== RELAUNCH_TOOL;
+    const own = !reserved && userOnly === "rule" && !safetyCheck;
     if (own && userRequested) return null;
     // @prompt User-only approval refusal
     return `Only the user can allow this: ${why}. ${own ? "If the user asked you to allow it, pass userRequested; otherwise deny" : "Deny"} it, or leave it for the user, who can allow it in Nimis or from a paired phone.`;
@@ -7986,7 +7995,7 @@ export class Backend {
     const pending = this.approvals.get(id);
     if (!pending) return;
     this.approvals.delete(id);
-    if (pending.assistantProposal) this.store.invalidateProposals(pending.request.threadId);
+    pending.assistantProposal?.release();
     const { threadId, input, toolUseId } = pending.request;
     // A blocked watcher may still be waiting to hear about this request.
     for (const watcherId of this.watchNews.keys()) {

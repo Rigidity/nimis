@@ -17,13 +17,13 @@ import { slugify } from "./git";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
-async function fixture(now?: () => number, installedProviders = false) {
+async function fixture(now?: () => number, installedProviders = false, relauncher?: import("./backend").AppRelauncher) {
   const agents = new Map<string, FakeRunner>();
   const sessions = new Map<string, RunnerHooks>();
   const wake = vi.fn(async () => "started" as const);
   const fetch = vi.fn(async () => new Response("ok"));
   const t = await makeProject({
-    backend: { fetch, wake, now, snoozeTimer: false, scheduleTimer: false, findAgent: installedProviders ? id => "/fake/" + id : undefined },
+    backend: { fetch, wake, now, relauncher, snoozeTimer: false, scheduleTimer: false, findAgent: installedProviders ? id => "/fake/" + id : undefined },
     runner(thread, hooks) {
       sessions.set(thread.id, hooks);
       const runner = new FakeRunner(thread, hooks);
@@ -54,6 +54,22 @@ async function fixture(now?: () => number, installedProviders = false) {
   };
   return { ...t, assistant: assistant.id, ordinary, home: assistant.projectId, start, assign, fetch, wake, sessions, agents, session: (id: string) => sessions.get(id)!.nimis };
 }
+
+it("preserves unrelated pending reviews when a bypass proposal applies", async () => {
+  const t = await fixture();
+  const second = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
+  t.store.updateThread(t.ordinary, { permissionMode: "bypassPermissions" });
+  const change = { action: "add", text: "Brief" };
+  const pending = t.session(t.assistant).call("propose_assistant_settings", { primaryId: t.assistant, change });
+  const [{ id }] = t.backend.pendingApprovals();
+  t.backend.reviewAssistantSettings(id);
+  const result = await t.session(t.ordinary).call("propose_assistant_settings", { primaryId: second.id, change });
+  expect(result.isError).toBeFalsy();
+  await t.backend.approveAssistantSettings(id, "Reviewed");
+  expect((await pending).isError).toBeFalsy();
+  expect(t.backend.getAssistantPreferences(t.home).items).toEqual(["Reviewed"]);
+  expect(t.backend.getAssistantPreferences(second.projectId).items).toEqual(["Brief"]);
+});
 
 it("uses saved instructions when resuming or starting a session and leaves the live runner alone", async () => {
   const t = await fixture();
@@ -982,6 +998,28 @@ for (const path of ["server", "direct"] as const) {
     expect((await pending).isError).toBe(true);
   });
 
+  it.each(["ordinary", "assistant"] as const)(`${path} enforces every relaunch policy for %s`, async caller => {
+    const prepare = vi.fn(async () => ({ label: "test", built: null, warning: "Database mismatch", migrates: 0, log: "test" }));
+    const relaunchInto = vi.fn(async () => {});
+    const t = await fixture(undefined, false, { prepare, relaunchInto, launchedFor: null });
+    const mcp = t.session(t[caller]);
+    const run = () => path === "direct" ? mcp.call("relaunch_nimis", { branch: "main" })
+      : mcp.server().tools.find(tool => tool.name === "relaunch_nimis")!.run({ branch: "main" });
+    await t.backend.updateSettings({ relaunchPolicy: "never" });
+    expect((await run()).content[0]).toMatchObject({ text: expect.stringContaining("disabled") });
+    expect(prepare).not.toHaveBeenCalled();
+    await t.backend.updateSettings({ relaunchPolicy: "ask" });
+    const pending = run();
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "relaunch prompt");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    await pending;
+    expect(relaunchInto).not.toHaveBeenCalled();
+    await t.backend.updateSettings({ relaunchPolicy: "approve" });
+    expect((await run()).content[0]).toMatchObject({ text: expect.stringContaining("Database mismatch") });
+    expect(relaunchInto).toHaveBeenCalledOnce();
+    expect(t.backend.pendingApprovals()).toEqual([]);
+  });
+
   it.each(["ordinary", "assistant"] as const)(`${path} applies shared changes and checks bypass authority for %s`, async caller => {
     const t = await fixture();
     const self = t[caller];
@@ -1016,6 +1054,7 @@ for (const path of ["server", "direct"] as const) {
     expect((await answer("3")).isError).toBe(true);
     expect(t.backend.pendingForms(self, worker)).toEqual([]);
     for (const check of ["check", "wide-removal", "sandbox", "classifier"] as const) {
+      if (check === "classifier") await t.backend.updateSettings({ bypassAsks: "approve" });
       const decision = t.sessions.get(worker)!.requestApproval("Read", {}, check, undefined, new AbortController().signal,
         undefined, check === "classifier" ? null : check, check === "classifier" ? "classifier" : false);
       const [{ id: approvalId }] = t.backend.pendingApprovals();

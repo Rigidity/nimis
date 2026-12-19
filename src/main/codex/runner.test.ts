@@ -1046,6 +1046,19 @@ describe("CodexRunner", () => {
     }
   });
 
+  it("defers Plan relaunches to the relaunch policy without a preliminary prompt", async () => {
+    const relaunch = tool("relaunch_nimis");
+    const { server, runner, approvals } = setup({ thread: { permissionMode: "plan" }, nimis: {
+      server: () => ({ name: "nimis", instructions: "", tools: [relaunch] }), call: async () => ({ content: [] }),
+    } });
+    await tick();
+    await server.request("item/tool/call", { threadId: "codex-thread", callId: "r", namespace: "nimis",
+      tool: "relaunch_nimis", arguments: { threadId: "abc" } }).answer;
+    expect(approvals).toEqual([]);
+    expect(relaunch.run).toHaveBeenCalledOnce();
+    await runner.stop();
+  });
+
   it("runs Plan threads read-only", async () => {
     const { server, runner } = setup({ thread: { permissionMode: "plan" } });
     runner.send({ text: "look around", images: [] }, "m1");

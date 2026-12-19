@@ -809,7 +809,8 @@ export class CodexRunner implements AgentRunner {
     let args = parsed.data as Json;
     const fullName = mcpName(server.name, tool.name);
     // As Claude Code asks before MCP tools in these modes; Auto and Bypass don't ask.
-    if (server !== this.hooks.linked && !tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
+    // Relaunch has its own policy after preparation, including in Plan.
+    if (fullName !== "mcp__nimis__relaunch_nimis" && server !== this.hooks.linked && !tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
       const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");

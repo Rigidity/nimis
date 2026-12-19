@@ -13,7 +13,7 @@ it("binds a reply to one desktop port and pending prompt, ignoring wrong IDs and
   const old = forms.ask(request, controller.signal);
   const oldId = send.mock.calls[0][0];
   const next = forms.attach(vi.fn());
-  expect(await old).toEqual({ action: "cancel" });
+  expect(await old).toBeUndefined();
   next.close();
   const port = forms.attach(send);
   const pending = forms.ask(request, controller.signal);
@@ -58,6 +58,43 @@ it("identifies local owners and workers and rechecks inbound status before deliv
     }
     expect(elicit).toHaveBeenCalledTimes(2);
     expect(JSON.stringify([t.events, t.backend.getEvents(child.id)])).not.toContain(form.message);
+  } finally {
+    await t.backend.shutdown();
+  }
+});
+
+it("keeps watcher replies available across missing or lost desktop ports, respecting explicit cancellation", async () => {
+  const forms = new DesktopForms();
+  const t = await makeProject({ backend: { elicit: forms.ask } });
+  try {
+    const { backend } = t;
+    const start = () => backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "go" });
+    const lead = await start();
+    const worker = await start();
+    await waitFor(() => t.runnerThreads.some(r => r.id === worker.id), "worker session");
+    const ask = t.runners[t.runnerThreads.findIndex(r => r.id === worker.id)]["hooks"].elicit!;
+    backend.watchThread(lead.id, worker.id, ["needs-input"]);
+    const controller = new AbortController();
+    const pending = () => backend.pendingForms(lead.id, worker.id);
+    expect(await ask({ ...form, unsupported: "Credentials" }, controller.signal)).toEqual({ action: "cancel" });
+    expect(pending()).toEqual([]);
+    for (const state of ["absent", "lost", "connected", "cancel"]) {
+      const send = vi.fn();
+      const port = state === "absent" ? undefined : forms.attach(send);
+      const reply = ask(form, controller.signal);
+      if (state === "lost") port!.close();
+      await new Promise(resolve => setImmediate(resolve));
+      const [{ approvalId }] = pending();
+      if (state === "cancel") {
+        port!.answer(send.mock.calls[0][0], { action: "cancel" });
+        expect(await reply).toEqual({ action: "cancel" });
+      } else {
+        backend.answerForThread(lead.id, worker.id, approvalId, { allow: true, answers: {} });
+        expect(await reply).toEqual({ action: "accept", values: {} });
+        if (state === "connected") expect(send).toHaveBeenLastCalledWith(send.mock.calls[0][0], undefined);
+      }
+      expect(pending()).toEqual([]);
+    }
   } finally {
     await t.backend.shutdown();
   }
