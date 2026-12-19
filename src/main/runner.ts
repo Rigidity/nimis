@@ -15,13 +15,19 @@ import { ASSISTANT_INSTRUCTIONS } from "./assistant";
  * main agent, in the turn itself, may call them: never a sub-agent (they share the MCP server), a
  * Codex child thread, or a call that arrives after its turn moved on.
  */
-export const TURN_BOUND_TOOLS: readonly string[] = ["manage_desktop_work", "propose_assistant_settings", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
+export const TURN_BOUND_TOOLS: readonly string[] = ["create_thread", "notify_user", "complete_worker", "watch_thread", "manage_desktop_work", "propose_assistant_settings", "send_message", "snooze_thread", "unsnooze_thread"] satisfies NimisToolName[];
 
 // Ordinary sends retain their existing behavior, including from helpers.
 export function needsCurrentTurn(name: string, input: unknown): boolean {
-  return name === "send_message"
-    ? !!input && typeof input === "object" && "delivery" in input && input.delivery !== undefined
-    : TURN_BOUND_TOOLS.includes(name);
+  const args = input as Record<string, unknown> | undefined;
+  switch (name) {
+    case "send_message": return args?.delivery !== undefined || args?.overrideUsageStop === true;
+    case "create_thread": return args?.overrideUsageStop === true;
+    case "watch_thread": return args?.followPr !== undefined;
+    case "notify_user":
+    case "complete_worker": return args?.userRequested === true;
+    default: return TURN_BOUND_TOOLS.includes(name);
+  }
 }
 
 /** The thread events a session produces, which the backend stores as they come. */

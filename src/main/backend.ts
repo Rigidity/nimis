@@ -4887,7 +4887,11 @@ export class Backend {
     }
     const ready = this.deliveryTarget(threadId, self, delivery, userRequested, paired);
     signal?.throwIfAborted();
-    if (!ready) return this.sendAgentMessage(threadId, text, self, false, true);
+    if (!ready) {
+      // Queue source metadata is transient. Keep the validated PR in the durable message.
+      if (pr) text = withSenderNote("Target PR: " + pr + "\n" + (parseSenderNote(text)?.text ?? text), self);
+      return this.sendAgentMessage(threadId, text, self, false, true);
+    }
     const { target, queue } = ready;
     if (delivery === "steer") text = checkedCorrection(text);
     signal?.throwIfAborted();

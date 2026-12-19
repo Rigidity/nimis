@@ -972,17 +972,17 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it.each(["steer", "idleOnly"])("binds %s to the requesting Codex turn through approval", async delivery => {
+  it.each(["steer", "idleOnly", "overrideUsageStop"])("binds %s to the requesting Codex turn through approval", async delivery => {
     let advance = false;
     const { server, runner, tools } = setup({ thread: { permissionMode: "plan" }, approve: async (_, input) => {
       if (advance) server.notify("turn/started", { threadId: "codex-thread", turn: { id: "next" } });
       return { allow: true, input };
     } });
-    tools[1].shape = { threadId: z.string(), delivery: z.string().optional() };
+    tools[1].shape = { threadId: z.string(), delivery: z.string().optional(), overrideUsageStop: z.boolean().optional() };
     server.handle("turn/start", () => ({ turn: { id: "current" } }));
     runner.send({ text: "work", images: [] }, "msg");
     await tick();
-    const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: "send_message", arguments: { threadId: "target", delivery } };
+    const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: "send_message", arguments: { threadId: "target", ...(delivery === "overrideUsageStop" ? { overrideUsageStop: true } : { delivery }) } };
     for (const patch of [{ threadId: "child" }, { turnId: "old" }, { turnId: undefined }])
       expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
     expect(await server.request("item/tool/call", { ...call, callId: "ok" }).answer).toMatchObject({ result: { success: true } });
