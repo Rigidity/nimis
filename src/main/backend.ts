@@ -4832,8 +4832,7 @@ export class Backend {
    * runs on its own Mac before the target's Mac runs the other half (see deliveryTarget).
    */
   checkPairedSender(self: string, worker: string, delivery: "steer" | "idleOnly") {
-    this.checkActiveSender(self);
-    this.controlCaller(self);
+    this.checkManagementCaller(self);
     if (delivery === "idleOnly") this.checkIdleSender(self, worker);
   }
 
@@ -9986,19 +9985,32 @@ export class Backend {
    * news could end in news for the next, for ever.
    */
   async watchWhenIdle(owner: string, id: string, events: WatchEvent[], options: Parameters<Backend["watchThread"]>[3], signal?: AbortSignal) {
-    let recheck: (() => void) | undefined;
-    for (;;) {
-      signal?.throwIfAborted();
-      recheck?.();
-      try {
-        return this.watchThread(owner, id, events, options);
-      } catch (error) {
-        if (!(error instanceof WorkerBusy)) throw error;
-        recheck ??= this.turnGuard(owner, signal);
-        await sleep(250, undefined, { signal });
+    let pending: { owner: string; recheck: () => void } | undefined;
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        if (pending) {
+          if (this.pendingFollows.get(id) !== pending) throw new Error("PR follow-up was cancelled or replaced.");
+          pending.recheck();
+        }
+        try {
+          return this.watchThread(owner, id, events, options);
+        } catch (error) {
+          if (!(error instanceof WorkerBusy)) throw error;
+          // Only one lead can own paid follow-up. A later watch or revocation wins.
+          if (!pending) {
+            pending = { owner, recheck: this.turnGuard(owner, signal) };
+            this.pendingFollows.set(id, pending);
+          }
+          await sleep(250, undefined, { signal });
+        }
       }
+    } finally {
+      if (pending && this.pendingFollows.get(id) === pending) this.pendingFollows.delete(id);
     }
   }
+
+  private pendingFollows = new Map<string, { owner: string }>();
 
   watchThread(watcherId: string, watchedId: string, events: WatchEvent[],
     options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}): void {
@@ -10048,6 +10060,7 @@ export class Backend {
       if (worker.status !== "idle" || this.hasActiveTasks(watchedId)) throw new WorkerBusy("Waiting for the worker to finish.");
     }
     this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
+    if (follow || this.pendingFollows.get(watchedId)?.owner === watcherId) this.pendingFollows.delete(watchedId);
     if (worker.parentId === watcherId || requested || previous?.parent === watcherId) {
       if (follow) {
         // Following another thread's route takes it over with a fresh budget.
@@ -10073,6 +10086,7 @@ export class Backend {
   unwatchThread(watcherId: string, watchedId: string): boolean {
     if (this.store.getThread(watchedId)?.parentId === watcherId) this.holdWorkerConflicts(watchedId);
     if (this.prRoutes.get(watchedId)?.parent === watcherId) this.removePrRoute(watchedId);
+    if (this.pendingFollows.get(watchedId)?.owner === watcherId) this.pendingFollows.delete(watchedId);
     const removed = this.store.removeWatch(watcherId, watchedId);
     if (removed) {
       // Unwatch revokes delivery. Keep pending freshness checks so reassigning

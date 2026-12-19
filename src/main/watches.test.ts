@@ -775,6 +775,24 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it.each(["unwatch", "replace"])("cannot restore pending paid follow-up after %s", async action => {
+    const t = await assigned();
+    await t.watch({ followPr: undefined });
+    const releaseParent = holdNextTurn(t.runners[0]);
+    const releaseWorker = holdNextTurn(t.runners[1]);
+    t.backend.sendMessage(t.worker, "still working");
+    t.backend.sendMessage(t.parent, "follow the PR");
+    const pending = t.watch();
+    await waitFor(() => t.backend["pendingFollows"].has(t.worker), "waiting for idle");
+    if (action === "unwatch") expect(t.backend.unwatchThread(t.parent, t.worker)).toBe(true);
+    else expect((await t.watch({ followPr: undefined })).error).toBe(false);
+    releaseWorker();
+    expect(await pending).toMatchObject({ error: true, text: expect.stringContaining("cancelled or replaced") });
+    expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+    releaseParent();
+    t.backend.shutdown();
+  });
+
   it.each(["direct", "server"])("drops a pending %s follow request when the watcher turn ends", async path => {
     const t = await assigned();
     await t.watch({ followPr: undefined });

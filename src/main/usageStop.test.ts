@@ -104,6 +104,8 @@ describe("stopping all work at a weekly usage threshold", () => {
         await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "first turn");
         const send = { threadId: id, text: "another", overrideUsageStop: true };
         expect((await call("send_message", { ...send, overrideUsageStop: false })).isError).toBe(true);
+        expect((await call("send_message", { ...send, pr: "" })).isError).toBe(true);
+        expect(t.results(id)).toHaveLength(1);
         t.store.updateThread(id, { permissionMode: "bypassPermissions" });
         expect((await call("send_message", send)).isError).toBe(true);
         t.store.updateThread(id, { permissionMode: "auto" });

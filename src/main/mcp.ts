@@ -394,7 +394,7 @@ const TOOLS = {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
       if (args.overrideUsageStop === true) {
         backend.checkManagementCaller(self);
-        if (args.delivery || args.pr) throw new Error("Omit delivery and pr for a one-turn usage override.");
+        if (args.delivery !== undefined || args.pr !== undefined) throw new Error("Omit delivery and pr for a one-turn usage override.");
       }
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
