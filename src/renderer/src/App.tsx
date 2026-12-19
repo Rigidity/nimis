@@ -1,4 +1,3 @@
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { isOrdinary } from "@shared/privacy";
 import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
 import { foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout } from "./sidebarLayout";
@@ -3201,28 +3200,42 @@ function Heading({ children, id }: { children: string; id?: string }) {
   return <h3 id={id} className="mt-2 scroll-mt-14 text-sm font-semibold">{children}</h3>;
 }
 
-function TimelineChoice<T extends string>({ title, value, options, onChange }: {
-  title: string;
-  value: T;
-  options: [T, string, string][];
-  onChange: (value: T) => void;
+type TimelinePreferences = Pick<Settings, "collapseToolCalls" | "intermediateText">;
+
+export function TimelineSettings({ draft, set }: {
+  draft: TimelinePreferences;
+  set: <K extends keyof TimelinePreferences>(key: K, value: Settings[K]) => void;
 }) {
-  return <>
-    <Heading>{title}</Heading>
+  return (
     <Card className="gap-0 py-0">
-      <RadioGroup aria-label={title} className="gap-0 divide-y" value={value} onValueChange={(next) => onChange(next as T)}>
-        {options.map(([id, label, description]) => (
-          <label key={id} className="flex cursor-pointer items-start gap-3 px-4 py-3">
-            <RadioGroupItem value={id} className="mt-0.5" />
-            <span className="grid gap-1 text-sm">
-              <span className="font-medium">{label}</span>
-              <span className="text-muted-foreground">{description}</span>
-            </span>
-          </label>
-        ))}
-      </RadioGroup>
+      <SettingRow title="Tool calls" id="collapse-tool-calls">
+        <OptionSelect label="Tool calls" id="collapse-tool-calls" value={draft.collapseToolCalls}
+          onChange={(value) => set("collapseToolCalls", value)} options={[
+            { value: "none", label: "Don’t collapse" },
+            { value: "routine", label: "Collapse routine calls" },
+            { value: "all", label: "Collapse everything" },
+          ]} />
+        <p className="mt-1 text-xs text-muted-foreground">
+          {draft.collapseToolCalls === "none" ? "Show each call with its input and output."
+            : draft.collapseToolCalls === "all" ? "Show failure counts. Keep pending decisions visible."
+            : "Keep failures, decisions and subagents visible."}
+        </p>
+      </SettingRow>
+      <SettingRow title="Intermediate text" id="intermediate-text">
+        <OptionSelect label="Intermediate text" id="intermediate-text" value={draft.intermediateText}
+          onChange={(value) => set("intermediateText", value)} options={[
+            { value: "show", label: "Always show" },
+            { value: "after", label: "Hide after the turn" },
+            { value: "hide", label: "Always hide" },
+          ]} />
+        <p className="mt-1 text-xs text-muted-foreground">
+          {draft.intermediateText === "show" ? "Show reasoning and progress messages."
+            : draft.intermediateText === "after" ? "Fold updates when the turn ends."
+            : "Keep one live status line. Expand to read more."}
+        </p>
+      </SettingRow>
     </Card>
-  </>;
+  );
 }
 
 function ReReviewSettings({ threads }: { threads: Thread[] }) {
@@ -3498,18 +3511,8 @@ function SettingsView({
                 <Checkbox id="resize-images" checked={draft.resizeImages} onCheckedChange={(v) => set("resizeImages", v === true)} />
               </SettingRow>
             </Card>
-            <TimelineChoice title="Tool calls" value={draft.collapseToolCalls} onChange={(value) => set("collapseToolCalls", value)}
-              options={[
-                ["none", "Don’t collapse", "Show each call with its input and output expanded."],
-                ["routine", "Collapse routine calls", "Group ordinary calls. Keep failures, denials, stopped or interrupted calls, automatic or answered decisions and subagents visible."],
-                ["all", "Collapse everything", "Group all calls and show a failure count. Keep pending approvals and questions visible until answered."],
-              ]} />
-            <TimelineChoice title="Intermediate text" value={draft.intermediateText} onChange={(value) => set("intermediateText", value)}
-              options={[
-                ["show", "Always show", "Show reasoning and progress messages throughout the conversation."],
-                ["after", "Hide after the turn", "Show updates while the agent works, then fold them into expandable groups."],
-                ["hide", "Always hide", "Keep one status line while working. Expand a group to read the rest. Final replies and questions stay visible."],
-              ]} />
+            <Heading>Timeline</Heading>
+            <TimelineSettings draft={draft} set={set} />
             <Heading>Thread names</Heading>
             <Card className="gap-0 py-0">
               <SettingRow

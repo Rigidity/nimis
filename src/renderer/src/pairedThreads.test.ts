@@ -314,6 +314,20 @@ it("explains offline retry without offering an ineffective refresh action", () =
   expect(html).not.toContain("<button");
 });
 
+it("uses two compact timeline selects with help for the current choices", async () => {
+  const { TimelineSettings } = await import("./App");
+  const render = (collapseToolCalls: Settings["collapseToolCalls"], intermediateText: Settings["intermediateText"]) =>
+    renderToStaticMarkup(createElement(TimelineSettings, { draft: { collapseToolCalls, intermediateText }, set: () => {} }));
+  const defaults = render("routine", "show");
+  expect(defaults.match(/role="combobox"/g)).toHaveLength(2);
+  expect(defaults).toContain('aria-label="Tool calls"');
+  expect(defaults).toContain('aria-label="Intermediate text"');
+  expect(defaults).not.toContain('role="radio');
+  expect(defaults).toMatch(/Keep failures.*Show reasoning/);
+  expect(render("none", "after")).toMatch(/Show each call.*Fold updates/);
+  expect(render("all", "hide")).toMatch(/Show failure counts.*one live status line/);
+});
+
 function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCalls: Settings["collapseToolCalls"] | undefined,
   { control = false, running = false, intermediateText, approvals = [], partial = null, focus }: {
     control?: boolean; running?: boolean; intermediateText?: Settings["intermediateText"]; approvals?: ApprovalRequest[];
