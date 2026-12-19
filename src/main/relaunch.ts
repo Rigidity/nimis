@@ -548,13 +548,13 @@ export async function processesUsing(file: string): Promise<number[] | null> {
  */
 export async function databaseOwners(openers: number[], recorded: number | undefined): Promise<Set<number>> {
   const owners = new Set<number>();
+  if (recorded === undefined) return owners;
   for (const pid of openers) {
-    if (recorded === undefined) continue;
     if (pid === recorded) owners.add(pid);
     else if (process.platform !== "win32") {
       // macOS ps and Linux procps both take these columns.
-      const ps = await promisify(execFile)("/bin/ps", ["-p", String(pid), "-o", "ppid=,command="]).catch(() => null);
-      const fields = ps?.stdout.trim().split(/\s+/);
+      const ps: { stdout: string } | null = await promisify(execFile)("/bin/ps", ["-p", String(pid), "-o", "ppid=,command="]).catch(() => null);
+      const fields: string[] | undefined = ps?.stdout.trim().split(/\s+/);
       if (Number(fields?.[0]) === recorded && fields?.includes("--type=utility")) owners.add(pid);
     }
   }

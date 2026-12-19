@@ -26,7 +26,7 @@ sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
 sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
 ```
 
-`npm install` warns when the restriction is on and the profile isn't installed. Making `node_modules/electron/dist/chrome-sandbox` setuid root also works, but only for that one checkout: every relaunch slot installs a fresh copy. Don't run Nimis with `--no-sandbox`.
+On Debian-style kernels that turn user namespaces off entirely (`sysctl kernel.unprivileged_userns_clone` prints `= 0`), run `sudo sysctl kernel.unprivileged_userns_clone=1` instead. `npm install` warns when either applies and nothing's set up. Making `node_modules/electron/dist/chrome-sandbox` setuid root also works, but only for that one checkout: every relaunch slot installs a fresh copy. Don't run Nimis with `--no-sandbox`.
 
 ## Install and run
 

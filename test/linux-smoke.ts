@@ -1,6 +1,6 @@
 // Linux CI smoke: starts the built app from this checkout under a disposable profile (NIMIS_SMOKE_DIR),
-// checks relaunch would recognize it as the database's owner, hands over to a new start through the
-// relaunch slot launcher, then quits. Run after `npm run build`, under a display:
+// checks relaunch would recognize it and its backend as the database's owners, hands over to a new
+// start of the checkout through the launcher relaunch uses for slots (no slot is built), then quits. Run after `npm run build`, under a display:
 //   xvfb-run -a node_modules/.bin/tsx test/linux-smoke.ts
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -36,6 +36,14 @@ const alive = (pid: number) => {
 };
 
 const first = spawn(electronBinary(checkout), [checkout], { stdio: "inherit" });
+let stopping = false;
+first.once("exit", (code, signal) => {
+  // Only the smoke's own SIGTERM below should end it.
+  if (!stopping) {
+    console.error(`Electron exited early (code ${code}, signal ${signal})`);
+    process.exit(1);
+  }
+});
 const started = await until("the app to start", () => {
   const app = readPidFile(run);
   return app?.pid === first.pid ? app : null;
@@ -44,12 +52,14 @@ console.log(`Started pid ${started.pid}`);
 
 // The backend (an Electron utility child) holds the database; relaunch must count it as this app's.
 const openers = await until("the database to open", () => processesUsing(database).then((pids) => (pids?.length ? pids : null)));
+assert(openers.some((pid) => pid !== started.pid), `only the main process ${started.pid} has the database open; expected its backend`);
 const owners = await databaseOwners(openers, started.pid);
 assert.deepEqual([...owners].sort(), [...openers].sort(), `openers ${openers} aren't all owned by ${started.pid}`);
 console.log(`Database openers ${openers.join(", ")} belong to the app`);
 
 // Relaunch through the slot launcher: it waits for this app to quit, then starts the checkout again.
 await launchWhenExited(run, checkout, started.pid);
+stopping = true;
 process.kill(started.pid, "SIGTERM");
 await until("the first app to quit", () => !alive(started.pid));
 const second = await until("the relaunched app to start", () => {

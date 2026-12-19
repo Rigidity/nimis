@@ -81,5 +81,5 @@ jobs:
           sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
           sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
       - run: npm run build
-      - name: Launch, relaunch through a slot, and quit
+      - name: Launch, relaunch through the slot launcher, and quit
         run: xvfb-run -a node_modules/.bin/tsx test/linux-smoke.ts

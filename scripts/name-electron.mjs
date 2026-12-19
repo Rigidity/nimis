@@ -54,11 +54,15 @@ if (process.platform === "linux") {
   } catch {
     // No helper: userns is the only way.
   }
-  const blocked = read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") === "1"
-    || read("/proc/sys/kernel/unprivileged_userns_clone") === "0";
-  const profiled = existsSync("/etc/apparmor.d/nimis-electron");
-  if (blocked && !setuid && !profiled) {
-    console.warn("[nimis] This system restricts unprivileged user namespaces, so Electron's sandbox can't start.");
+  const apparmor = read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") === "1";
+  const disabled = read("/proc/sys/kernel/unprivileged_userns_clone") === "0";
+  if (setuid) {
+    // Chromium falls back to the setuid helper.
+  } else if (disabled) {
+    console.warn("[nimis] Unprivileged user namespaces are off (kernel.unprivileged_userns_clone=0), so Electron's sandbox can't start.");
+    console.warn("[nimis] Turn them on with sudo sysctl kernel.unprivileged_userns_clone=1 (see docs/linux.md).");
+  } else if (apparmor && !existsSync("/etc/apparmor.d/nimis-electron")) {
+    console.warn("[nimis] AppArmor restricts unprivileged user namespaces here, so Electron's sandbox can't start.");
     console.warn("[nimis] Install the AppArmor profile in scripts/linux/nimis-electron.apparmor (see docs/linux.md).");
   }
 }
