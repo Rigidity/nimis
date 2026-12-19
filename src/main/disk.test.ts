@@ -225,7 +225,7 @@ describe("disk cleanup", () => {
       threadId: thread.id,
       workspace: "local",
       model: "claude-haiku-5-5",
-      permissionMode: "acceptEdits",
+      permissionMode: "auto",
       effort: "low",
     });
     expect((await t.listed(realpathSync(thread.worktreePath!)))?.notRemovable).toMatch(/schedule/);
@@ -251,7 +251,7 @@ describe("disk cleanup", () => {
       sessionId: null,
       provider: "claude",
       model: null,
-      permissionMode: "default",
+      permissionMode: "auto",
       effort: "medium",
       costUsd: 0,
       error: null,
@@ -273,7 +273,7 @@ describe("disk cleanup", () => {
     const path = join(realpathSync(t.worktreesDir), "repo", "private");
     t.store.insertThread({
       id, projectId: t.project.id, title: "new", titleSource: "user", titledAtTurn: 0, status: "creating", workspace: "worktree",
-      cwd: t.project.path, worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default",
+      cwd: t.project.path, worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto",
       effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0, privacy: "private",
     });
     t.store.setSetting("pendingWorktrees", { [id]: { branch: "test/private", worktreePath: path } });
@@ -325,7 +325,7 @@ describe("disk cleanup", () => {
       sessionId: null,
       provider: "claude",
       model: null,
-      permissionMode: "default",
+      permissionMode: "auto",
       effort: "medium",
       costUsd: 0,
       error: null,

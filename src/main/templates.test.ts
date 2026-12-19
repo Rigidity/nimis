@@ -49,8 +49,8 @@ describe("templates and snippets", () => {
     const t = await makeProject();
     const changes = () => t.events.filter((e) => e.type === "templates-changed").length;
 
-    const made = t.backend.createTemplate(input({ projectId: t.project.id, name: "  Review a PR  ", workspace: "local", permissionMode: "acceptEdits", model: "claude-haiku-5-5", effort: "high" }));
-    expect(made).toMatchObject({ name: "Review a PR", projectId: t.project.id, workspace: "local", permissionMode: "acceptEdits", model: "claude-haiku-5-5", effort: "high" });
+    const made = t.backend.createTemplate(input({ projectId: t.project.id, name: "  Review a PR  ", workspace: "local", permissionMode: "auto", model: "claude-haiku-5-5", effort: "high" }));
+    expect(made).toMatchObject({ name: "Review a PR", projectId: t.project.id, workspace: "local", permissionMode: "auto", model: "claude-haiku-5-5", effort: "high" });
     expect(changes()).toBe(1);
 
     const updated = t.backend.updateTemplate(made.id, input({ name: "Review", text: "Look at {{pr}}" }));
@@ -78,7 +78,7 @@ describe("templates and snippets", () => {
     expect(() => t.backend.createTemplate(input({ kind: "snippet", text: "" }))).toThrow(/message/);
     expect(() => t.backend.createTemplate(input({ kind: "other" as "template" }))).toThrow(/kind/);
     expect(() => t.backend.createTemplate(input({ projectId: "gone" }))).toThrow(/project/);
-    expect(() => t.backend.createTemplate(input({ permissionMode: "yolo" as "default" }))).toThrow(/permission mode/);
+    expect(() => t.backend.createTemplate(input({ permissionMode: "yolo" as "auto" }))).toThrow(/permission mode/);
     expect(() => t.backend.createTemplate(input({ effort: "huge" as "max" }))).toThrow(/effort/);
     expect(() => t.backend.createTemplate(input({ workspace: "cloud" as "local" }))).toThrow(/workspace/);
     expect(() => t.backend.createTemplate(input({ model: " " }))).toThrow(/model/);
@@ -140,7 +140,7 @@ it("starts each role launch fresh and continues only the worker explicitly addre
   const { backend, project } = t;
   const sent = vi.spyOn(FakeRunner.prototype, "send");
   onTestFinished(async () => { sent.mockRestore(); await backend.shutdown(); });
-  const assistant = await backend.createAssistant({ permissionMode: "default" });
+  const assistant = await backend.createAssistant({ permissionMode: "auto" });
   const memory = backend.getAssistantMemory(assistant.projectId);
   backend.changeAssistantMemory(memory.version, { action: "save", id: null,
     note: { category: "Holds", text: "Assistant-only marker", projectId: null, threadId: null, when: "", why: "" },

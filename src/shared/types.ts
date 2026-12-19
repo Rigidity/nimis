@@ -8,7 +8,20 @@ import type { PrAssignment } from "./workDecision";
 import type { MainPerfStats } from "./perf";
 import type { WorkerModels } from "./workerModels";
 
-export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
+export const PERMISSION_VALUES = ["plan", "auto", "bypassPermissions"] as const;
+export type PermissionMode = typeof PERMISSION_VALUES[number];
+
+/** Older devices and saved preferences used two additional modes. */
+export function upgradePermissionMode(value: unknown): unknown {
+  return value === "default" || value === "acceptEdits" ? "auto" : value;
+}
+
+export function parsePermissionMode(value: unknown): PermissionMode {
+  const mode = upgradePermissionMode(value);
+  const valid = PERMISSION_VALUES.find(v => v === mode);
+  if (!valid) throw new Error("Invalid permission mode.");
+  return valid;
+}
 
 export const PROVIDER_PERMISSION_HELP = "Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.";
 
@@ -18,8 +31,6 @@ export function permissionModes(provider?: ProviderId): { value: PermissionMode;
   const plan = provider === "codex" ? "Plan (read-only + network, can ask)"
     : provider === "claude" ? "Plan (read-only exploration)" : "Plan (read-only, Codex has network and can ask)";
   return [
-    { value: "default", label: "Ask before tools" },
-    { value: "acceptEdits", label: "Accept edits" },
     { value: "auto", label: auto },
     { value: "plan", label: plan },
     { value: "bypassPermissions", label: "Bypass permissions" },
@@ -33,7 +44,7 @@ export function permissionModeLabel(mode: PermissionMode, provider?: ProviderId)
 }
 
 /** Delegation ceiling shared by both providers. Actual tool policies differ. */
-const PERMISSION_RANK: Record<PermissionMode, number> = { plan: 0, default: 1, acceptEdits: 2, auto: 3, bypassPermissions: 4 };
+const PERMISSION_RANK: Record<PermissionMode, number> = { plan: 0, auto: 1, bypassPermissions: 2 };
 
 /** Whether `mode` allows no more than `limit` does. */
 export function permissionWithin(mode: PermissionMode, limit: PermissionMode): boolean {
@@ -1014,12 +1025,6 @@ export interface Settings {
    * approval). Off by default, when they report only in the thread. They never push either way.
    */
   postReReviews: boolean;
-  /**
-   * Ask before Nimis's own tool calls in Default and Accept Edits, as providers do for MCP tools. Off,
-   * they run without a prompt. The user's own ask rules and hooks, and changes only the user can
-   * authorize, still ask.
-   */
-  askNimisTools: boolean;
   /** The lengths a thread can be snoozed for, in minutes, shortest first. */
   snoozeMinutes: number[];
   /** Play a sound when a thread needs the user (it finished, failed or wants an approval). */

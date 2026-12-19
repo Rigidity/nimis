@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { Settings } from "./types";
 import { cleanProjectDefaults, newThreadDefaults } from "./projectDefaults";
 
-const settings = { defaultModel: "claude-opus-5-5", defaultEffort: "medium", defaultPermissionMode: "default", providers: ["claude", "codex"] } as Settings;
+const settings = { defaultModel: "claude-opus-5-5", defaultEffort: "medium", defaultPermissionMode: "auto", providers: ["claude", "codex"] } as Settings;
 
 describe("newThreadDefaults", () => {
   it("uses the global defaults for a project without its own", () => {
-    expect(newThreadDefaults(settings, {})).toEqual({ defaultModel: "claude-opus-5-5", defaultEffort: "medium", defaultPermissionMode: "default", workspace: "worktree" });
+    expect(newThreadDefaults(settings, {})).toEqual({ defaultModel: "claude-opus-5-5", defaultEffort: "medium", defaultPermissionMode: "auto", workspace: "worktree" });
     expect(newThreadDefaults(settings, null)).toEqual(newThreadDefaults(settings, {}));
   });
 

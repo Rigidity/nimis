@@ -126,7 +126,7 @@ describe("the backend service", () => {
     t.service.windowState({ open: true, focused: false });
     await backend.updateSettings({ alertNotify: true });
     const project = await backend.addProject(makeRepo(join(t.dir, "repo")));
-    const thread = await backend.createThread({ projectId: project.id, prompt: "tools", permissionMode: "default", workspace: "local" });
+    const thread = await backend.createThread({ projectId: project.id, prompt: "tools", permissionMode: "auto", workspace: "local" });
     await waitFor(() => t.notifications.size === 1, "approval notification");
     const [id] = t.notifications.keys();
     const first = backend.pendingApprovals()[0];
@@ -303,7 +303,7 @@ it("excludes temporary and private conversations from a paired client across rec
   const hidden = t.db.insertThread({
     id: "fixture-private", privacy: "private", projectId: home.id, assistant: true, title: secret, titleSource: "user", titledAtTurn: 0,
     workspace: "local", cwd: home.path, worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
-    permissionMode: "default", effort: "medium", status: "idle", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+    permissionMode: "auto", effort: "medium", status: "idle", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
   });
   t.db.appendEvent(hidden.id, { kind: "user", text: secret });
   const port = await freePort();

@@ -48,7 +48,7 @@ describe("templatesFor", () => {
 });
 
 describe("applyPresets", () => {
-  const current = { workspace: "local", permissionMode: "acceptEdits", model: "claude-opus-5-5", effort: "low" } as const;
+  const current = { workspace: "local", permissionMode: "auto", model: "claude-opus-5-5", effort: "low" } as const;
   const none = { workspace: null, permissionMode: null, model: null, effort: null };
 
   it("keeps every choice the page has when the template sets none", () => {
@@ -87,6 +87,6 @@ describe("presetSummary", () => {
     expect(presetSummary({ workspace: null, permissionMode: "plan", model: "gpt-6-sol", effort: null })).toContain("read-only + network");
     expect(presetSummary({ workspace: null, permissionMode: "plan", model: null, effort: null })).toContain("Codex has network");
     expect(presetSummary({ workspace: null, permissionMode: "auto", model: null, effort: null })).toContain("Claude classifier or Codex");
-    expect(presetSummary({ workspace: null, permissionMode: "acceptEdits", model: null, effort: "max" })).toBe("Accept edits · Max");
+    expect(presetSummary({ workspace: null, permissionMode: "auto", model: null, effort: "max" })).toBe("Auto (Claude classifier or Codex workspace writes + network) · Max");
   });
 });

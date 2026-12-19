@@ -142,7 +142,7 @@ it.each(["forget", "revoke", "disconnect", "adapter", "mode", "reconnect", "disa
           case "disconnect": t.disconnect(); break;
           case "adapter": t.host.adapter = () => ({ ...adapter }); break;
           case "mode":
-            await t.backend.setPermissionMode(primary.id, primary.permissionMode === "plan" ? "default" : "plan");
+            await t.backend.setPermissionMode(primary.id, primary.permissionMode === "plan" ? "auto" : "plan");
             await t.backend.setPermissionMode(primary.id, primary.permissionMode);
             break;
           case "reconnect": t.disconnect(); await t.connect(); break;

@@ -23,13 +23,13 @@ function seed(dir: string) {
   store.insertProject({ id: "p", name: "p", path: join(dir, "p"), setupScript: "", createdAt: 0 });
   const ordinary = store.insertThread({ id: "ordinary", projectId: "p", title: "Ordinary", titleSource: "user", titledAtTurn: 0, status: "idle",
     workspace: "local", cwd: join(dir, "p"), worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
-    permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0 });
+    permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0 });
   // A private thread made on the new thread page, which has a folder and isn't the window's.
   const folder = join(dir, "general", "current");
   mkdirSync(folder, { recursive: true });
   const current = store.insertThread({ id: "current", projectId: NO_PROJECT, title: "Current", titleSource: "user", titledAtTurn: 0, status: "idle",
     workspace: "local", cwd: folder, worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
-    permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0, privacy: "private" });
+    permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0, privacy: "private" });
   store.appendEvent(current.id, { kind: "user", text: "kept as is", fromUser: true });
   const snapshot = (id: string) => JSON.stringify(store.listEvents(id));
   const before = {

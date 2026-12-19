@@ -50,11 +50,11 @@ async function fixture() {
     return { status: res.status, body: await res.json() as unknown };
   };
   const start = async () => {
-    const { id } = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", permissionMode: "default" });
+    const { id } = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", permissionMode: "auto" });
     await waitFor(() => sessions.has(id), "session ready");
     return id;
   };
-  const assistant = await backend.createAssistant({ permissionMode: "default" });
+  const assistant = await backend.createAssistant({ permissionMode: "auto" });
   backend.sendMessage(assistant.id, "hello");
   await waitFor(() => sessions.has(assistant.id), "assistant session ready");
   const ordinary = await start();

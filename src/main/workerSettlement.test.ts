@@ -118,10 +118,10 @@ it("rechecks the worker after Git returns, even if a follow-up has already finis
 
 it.each([true, false])("requires the active parent and rechecks the worker ceiling (ordinary %s)", async ordinary => {
   const t = await setup(false, ordinary);
-  const other = ordinary ? await t.backend.createAssistant({ permissionMode: "default" })
-    : await t.backend.createThread({ projectId: t.current().projectId, prompt: "hello", workspace: "local", permissionMode: "default" });
+  const other = ordinary ? await t.backend.createAssistant({ permissionMode: "auto" })
+    : await t.backend.createThread({ projectId: t.current().projectId, prompt: "hello", workspace: "local", permissionMode: "auto" });
   if (!ordinary) await waitFor(() => t.statusOf(other.id) === "idle", "other ready");
-  for (const id of [t.id, t.threadId]) t.store.updateThread(id, { permissionMode: "default" });
+  for (const id of [t.id, t.threadId]) t.store.updateThread(id, { permissionMode: "auto" });
   t.backend.sendMessage(t.id, "slow report");
   const token = await t.inspect();
   expect(token).toBeTruthy();
@@ -143,11 +143,11 @@ it.each([true, false])("requires the active parent and rechecks the worker ceili
 
 it.each([true, false])("completes another thread's worker only on the user's request (ordinary %s)", async ordinary => {
   const t = await setup(false, ordinary);
-  const other = ordinary ? await t.backend.createAssistant({ permissionMode: "default" })
-    : await t.backend.createThread({ projectId: t.current().projectId, prompt: "hello", workspace: "local", permissionMode: "default" });
+  const other = ordinary ? await t.backend.createAssistant({ permissionMode: "auto" })
+    : await t.backend.createThread({ projectId: t.current().projectId, prompt: "hello", workspace: "local", permissionMode: "auto" });
   if (!ordinary) await waitFor(() => t.statusOf(other.id) === "idle", "other ready");
   else { t.backend.sendMessage(other.id, "hello"); await waitFor(() => t.statusOf(other.id) === "idle", "other ready"); }
-  for (const id of [t.id, t.threadId]) t.store.updateThread(id, { permissionMode: "default" });
+  for (const id of [t.id, t.threadId]) t.store.updateThread(id, { permissionMode: "auto" });
   const mcp = nimisMcp(t.backend, other.id);
   t.backend.sendMessage(other.id, "slow report");
   const token = JSON.parse((await mcp.call("get_thread", { threadId: t.threadId })).content[0].text).completionToken;

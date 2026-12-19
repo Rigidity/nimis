@@ -621,7 +621,7 @@ async function interruptedQueue(scenario: "assistant" | "mixed" | "cross-project
   const t = await makeProject({ fake: { timeScale: 1 } });
   const assistant = scenario === "assistant";
   const caller = assistant
-    ? await t.backend.createAssistant({ permissionMode: "acceptEdits" })
+    ? await t.backend.createAssistant({ permissionMode: "auto" })
     : await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
   if (assistant) t.backend.sendMessage(caller.id, "slow");
   const project = scenario === "cross-project" ? await t.backend.addProject(makeRepo(t.dir + "/other")) : t.project;

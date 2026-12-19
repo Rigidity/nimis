@@ -55,7 +55,7 @@ describe("questions", () => {
 
   it("only answers questions", async () => {
     const t = await makeProject();
-    await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
     const request = t.backend.pendingApprovals()[0]!;
     expect(() => t.backend.answerQuestion(request.id, {})).toThrow(/isn't a question/);

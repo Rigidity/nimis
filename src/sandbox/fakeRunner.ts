@@ -45,9 +45,9 @@ export interface FakeRunnerOptions {
  * A scripted stand-in for a Claude Code session, so the UI can be exercised in a browser
  * without spending tokens. What it does depends on words in each message:
  *
- * - "tools"    calls Bash and Edit in one message (each needs approval in "Ask before tools" mode)
- * - "tool"     calls Bash; in "Ask before tools" mode this raises an approval request
- * - "patch"    applies a two-file patch the way Codex shows one (ApplyPatch), asking first in "Ask before tools" mode
+ * - "tools"    calls Bash and Edit in one message (each needs approval in Auto)
+ * - "tool"     calls Bash; in Auto this raises an approval request
+ * - "patch"    applies a two-file patch the way Codex shows one (ApplyPatch), asking first in Auto
  * - "question" asks two questions with AskUserQuestion (which library, single choice; which checks,
  *              several), which asks the user in every permission mode, as Claude Code's does, then
  *              says what they answered, or that they dismissed them
@@ -56,7 +56,7 @@ export interface FakeRunnerOptions {
  *              The "Safety and sandbox checks in bypass mode" setting answers them in "Bypass permissions"
  * - "agent"    runs two sub-agents at once: "Survey the repo" in the foreground, which starts a nested
  *              one, and "Check the test setup" in the background, whose Bash call needs approval in
- *              "Ask before tools" mode. The turn ends once the foreground one is done; the background
+ *              Auto. The turn ends once the foreground one is done; the background
  *              one reports in a turn of its own when it finishes, as Claude Code does. With "slow",
  *              each of their steps takes five times as long; with "broken", the background one fails.
  * - "background" starts a Bash command in the background (`run_in_background`), as a task of its
@@ -78,21 +78,19 @@ export interface FakeRunnerOptions {
  *              has a subagent view octo/other#99 (which must not be linked), opens PR octo/demo#13
  *              (`gh pr create`) and reads Jira ticket DEMO-7
  *              on acme.atlassian.net through the Atlassian MCP, each a tool call needing approval
- *              in "Ask before tools" mode
+ *              in Auto
  * - "triage"   reads issue octo/demo#15 (`gh issue view`), files two issues (`gh issue create`), edits
  *              one of them (`gh issue edit`), comments on #15 (`gh issue comment`) and makes a branch
- *              for octo/demo#31 (`gh issue develop`), each a Bash call needing approval in "Ask before
- *              tools" mode. nimis links #31 as implementing, and nothing else
+ *              for octo/demo#31 (`gh issue develop`), each a Bash call needing approval in Auto. nimis links #31 as implementing, and nothing else
  * - "mcp"      calls nimis's own MCP tools through the same handlers a real session's MCP server
  *              uses: links octo/demo#21 to the thread as "reviewing" (`mcp__nimis__link`), then
- *              lists the threads (`mcp__nimis__list_threads`), each needing approval in "Ask
- *              before tools" mode
+ *              lists the threads (`mcp__nimis__list_threads`), each needing approval in Auto
  * - "notify"   sends the user a phone notification with nimis's notify_user (the
- *              sandbox logs it rather than sending it to ntfy), needing approval in "Ask before tools" mode
+ *              sandbox logs it rather than sending it to ntfy), needing approval in Auto
  * - "spawn"    starts two threads through nimis's own MCP tools, as a coordinator would: one in a
  *              new worktree working slowly ("slow"), and one in the project folder that calls Bash
  *              ("tool"), watching both, then sends that one a message (`mcp__nimis__create_thread`,
- *              `mcp__nimis__send_message`), each needing approval in "Ask before tools" mode
+ *              `mcp__nimis__send_message`), each needing approval in Auto
  * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
  * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
@@ -107,7 +105,7 @@ export interface FakeRunnerOptions {
  *              on, tells the thread about failures and comments
  * - "browse"   drives the thread's browser with nimis's real browser tools: navigate to the demo
  *              page, snapshot it, click its About link and take a screenshot (each needs approval
- *              in "Ask before tools" mode)
+ *              in Auto)
  * - "quiet"    moves no usage limit by a whole point, so no usage report is sent (on a plan, every
  *              other completed turn moves the 5-hour limit 4 points and the weekly one 1 point)
  * - "burn"     moves the weekly limit 30 points instead of 1, to reach the usage at which nimis stops
@@ -118,9 +116,7 @@ export interface FakeRunnerOptions {
  *
  * Like the real SDK, each result lists the uuids of the messages it answered, and messages queued
  * while a turn runs are answered together by the next turn, except ones sent with priority "next"
- * (steering), which the running turn takes in before it finishes and answers too. Permission modes behave like Claude
- * Code's: "Ask before tools" asks for every tool, "Accept edits" asks for everything but file edits,
- * and the other modes don't ask.
+ * (steering), which the running turn takes in before it finishes and answers too. Auto simulates provider approval requests.
  */
 export class FakeRunner implements AgentRunner {
   conflictReply = "I need your decision on the conflicting edits.";
@@ -259,10 +255,8 @@ export class FakeRunner implements AgentRunner {
     this.busy = false;
   }
 
-  private needsApproval(tool: string): boolean {
-    if (this.mode === "default") return true;
-    if (this.mode === "acceptEdits") return !["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(tool);
-    return false;
+  private needsApproval(): boolean {
+    return this.mode === "auto";
   }
 
   /** Sends a message as Claude Code would, through the same adapter the real runner uses. */
@@ -421,8 +415,8 @@ export class FakeRunner implements AgentRunner {
           usage.total_tokens += 1800;
           let allowed = true;
           let denial = "";
-          // Read-only tools don't ask, like Claude Code in "Ask before tools" mode.
-          if (name === "Bash" && this.needsApproval(name)) {
+          // Read-only tools don't ask, like Claude Code in Auto.
+          if (name === "Bash" && this.needsApproval()) {
             const decision = await this.hooks.requestApproval(name, input, id, "Fake agent asks before running commands.", task.abort.signal, taskId);
             allowed = decision.allow;
             if (!decision.allow) denial = decision.message;
@@ -592,7 +586,7 @@ export class FakeRunner implements AgentRunner {
     ): Promise<boolean> => {
       let allowed = true;
       let denial = "";
-      if (this.needsApproval(name)) {
+      if (this.needsApproval()) {
         const decision = await this.hooks.requestApproval(name, input, id, "Fake agent asks for every tool call in this mode.", abort.signal);
         allowed = decision.allow;
         if (!decision.allow) denial = decision.message;

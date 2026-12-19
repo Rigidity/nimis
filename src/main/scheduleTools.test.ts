@@ -10,7 +10,7 @@ async function fixture() {
   let clock = Date.now();
   const { backend, store, project, dir } = await makeProject({ backend: { scheduleTimer: false, sweepIntervalMs: 0, now: () => clock } });
   const projectId = project.id;
-  async function thread(permissionMode: PermissionMode = "default") {
+  async function thread(permissionMode: PermissionMode = "auto") {
     const t = await backend.createThread({ projectId, prompt: "hello", workspace: "local", permissionMode });
     await waitFor(() => backend.getThread(t.id)?.status === "idle", "fixture thread");
     return t.id;
@@ -19,7 +19,7 @@ async function fixture() {
   const tools = nimisMcp(backend, owner);
   const input: ScheduleInput = {
     projectId, name: "morning", prompt: "report", threadId: null, workspace: "local",
-    model: "claude-haiku-5-5", permissionMode: "default", effort: "low", when: { kind: "cron", cron: "@daily" },
+    model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" },
   };
   const create = { requestId: "abc", input };
   async function call(name: NimisToolName, args: Record<string, unknown>) {
@@ -77,13 +77,13 @@ it("rejects invalid, duplicate, aborted and overprivileged requests", async () =
   const t = await fixture();
   for (const patch of [
     { prompt: " " }, { when: { kind: "once", at: 1 } }, { when: { kind: "cron", cron: "0 0 31 2 *" } },
-    { permissionMode: "auto" }, { threadId: "gone" }, { projectId: "gone" }, { id: "injected" },
+    { permissionMode: "bypassPermissions" }, { threadId: "gone" }, { projectId: "gone" }, { id: "injected" },
   ]) await expect(t.call("create_schedule", { ...t.create, input: { ...t.input, ...patch } })).rejects.toThrow();
   expect((await t.tools.call("create_schedule", t.create, { signal: AbortSignal.abort() })).isError).toBe(true);
   const s = await t.call("create_schedule", t.create);
   await expect(t.call("create_schedule", { ...t.create, requestId: "other" })).rejects.toThrow(/already/);
-  t.store.updateThread(t.owner, { permissionMode: "auto" });
-  await expect(t.call("update_schedule", { ...revision(s), input: { ...t.input, permissionMode: "auto" } })).rejects.toThrow(/permissions/);
+  t.store.updateThread(t.owner, { permissionMode: "bypassPermissions" });
+  await expect(t.call("update_schedule", { ...revision(s), input: { ...t.input, permissionMode: "bypassPermissions" } })).rejects.toThrow(/permissions/);
   t.store.updateThread(t.owner, { permissionMode: "plan" });
   await t.due(s.nextRunAt);
   expect(t.backend.listSchedules()[0].lastError).toMatch(/permissions/);
@@ -92,20 +92,20 @@ it("rejects invalid, duplicate, aborted and overprivileged requests", async () =
 
 it("checks actual target mode on create, update, resume, manual and timer runs", async () => {
   const t = await fixture();
-  const threadId = await t.thread("auto");
+  const threadId = await t.thread("bypassPermissions");
   const input = { ...t.input, threadId };
   await expect(t.call("create_schedule", { ...t.create, input })).rejects.toThrow(/permissions/);
   const s = await t.call("create_schedule", t.create);
   await expect(t.call("update_schedule", { ...revision(s), input })).rejects.toThrow(/permissions/);
-  t.store.updateThread(threadId, { permissionMode: "default" });
-  const updated = await t.call("update_schedule", { ...revision(s), input });
   t.store.updateThread(threadId, { permissionMode: "auto" });
+  const updated = await t.call("update_schedule", { ...revision(s), input });
+  t.store.updateThread(threadId, { permissionMode: "bypassPermissions" });
   await expect(t.call("run_schedule_now", revision(updated))).rejects.toThrow(/permissions/);
   await t.due(updated.nextRunAt);
   expect(t.backend.listSchedules()[0].lastError).toMatch(/permissions/);
   const paused = t.backend.setSchedulePaused(s.id, true);
   await expect(t.call("set_schedule_paused", { ...revision(paused), paused: false })).rejects.toThrow(/permissions/);
-  t.store.updateThread(threadId, { permissionMode: "default" });
+  t.store.updateThread(threadId, { permissionMode: "auto" });
   await t.call("run_schedule_now", revision(paused));
   expect(JSON.stringify(t.backend.getEvents(threadId))).toContain("Sent by another Nimis thread, id " + t.owner);
 });
@@ -275,7 +275,7 @@ it("applies requested cross-project schedules without a second prompt, then isol
   expect(t.backend.listSchedules()[0]).toMatchObject({ prompt: "replace", updatedAt: replaced.updatedAt });
   // Cross-project replacement still can't move the schedule or exceed the creator's mode.
   await expect(t.call("update_schedule", { ...revision(replaced), input: { ...input, projectId: t.projectId } })).rejects.toThrow(/project/);
-  await expect(t.call("update_schedule", { ...revision(replaced), input: { ...input, permissionMode: "auto" } })).rejects.toThrow(/permissions/);
+  await expect(t.call("update_schedule", { ...revision(replaced), input: { ...input, permissionMode: "bypassPermissions" } })).rejects.toThrow(/permissions/);
   expect((await t.call("list_schedules", { projectId })).schedules).toMatchObject([{ managed: true }]);
   const other = await t.thread();
   expect(t.backend.scheduleTools.listFor(other, projectId)).toEqual([expect.objectContaining({ id: s.id, managed: false, user: false, prompt: "replace" })]);
@@ -287,7 +287,7 @@ it("applies requested cross-project schedules without a second prompt, then isol
 
 async function followUpFixture() {
   const t = await fixture();
-  const primary = await t.backend.createAssistant({ permissionMode: "default" });
+  const primary = await t.backend.createAssistant({ permissionMode: "auto" });
   const role = t.backend.createTemplate({ kind: "role", projectId: t.projectId, name: "Reports", text: "Summarize.",
     workspace: null, permissionMode: null, effort: null, model: null });
   const input = { projectId: t.projectId, name: "Follow up", prompt: "Daily report", when: t.input.when,
@@ -346,10 +346,10 @@ it("honors role and creator limits, locks local edits and never reuses a creatio
   const paused = await t.call("set_schedule_paused", { ...revision(s), paused: true });
   t.store.updateThread(t.owner, { permissionMode: "plan" });
   await expect(t.call("set_schedule_paused", { ...revision(paused), paused: false })).rejects.toThrow(/permissions/);
-  t.store.updateThread(t.owner, { permissionMode: "auto" });
-  t.store.updateThread(t.primary.id, { permissionMode: "auto" });
+  t.store.updateThread(t.owner, { permissionMode: "bypassPermissions" });
+  t.store.updateThread(t.primary.id, { permissionMode: "bypassPermissions" });
   await expect(t.call("update_schedule", { ...revision(paused), input: t.input })).rejects.toThrow(/permissions/);
-  t.store.updateThread(t.primary.id, { permissionMode: "default" });
+  t.store.updateThread(t.primary.id, { permissionMode: "auto" });
   const local = t.backend.updateSchedule(s.id, { ...t.store.getSchedule(s.id)!, name: "Local edit" });
   // Edited in Schedules, the follow-up is the user's: listed in full, changed only with userRequested.
   expect(t.backend.scheduleTools.listFor(t.owner, t.projectId)).toEqual([expect.objectContaining({ id: s.id, managed: false, user: true, name: "Local edit" })]);
@@ -370,11 +370,11 @@ it("waits for the watched thread, rechecks its mode and delivers once to the exa
   const waiting = t.store.getSchedule(s.id)!;
   expect(waiting.nextRunAt).toBeGreaterThan(s.nextRunAt);
   expect(t.backend.getQueue(threadId).items).toEqual([]);
-  t.store.updateThread(threadId, { status: "idle", permissionMode: "auto" });
+  t.store.updateThread(threadId, { status: "idle", permissionMode: "bypassPermissions" });
   await t.due(waiting.nextRunAt!);
   const paused = t.store.getSchedule(s.id)!;
   expect(paused).toMatchObject({ paused: true, lastThreadId: null });
-  t.store.updateThread(threadId, { permissionMode: "default" });
+  t.store.updateThread(threadId, { permissionMode: "auto" });
   const resumed = await t.call("set_schedule_paused", { ...revision(paused), paused: false });
   expect(t.backend.scheduleTools.listFor(t.owner, t.projectId)).toMatchObject([{ paused: false, failed: false }]);
   await t.due(resumed.nextRunAt);
@@ -386,7 +386,7 @@ it("waits for the watched thread, rechecks its mode and delivers once to the exa
 
 it.each(["resume", "stop"])("waits for a separate creator to recover before overdue work (%s)", async action => {
   const t = await followUpFixture();
-  const { id } = await t.backend.createThread({ projectId: t.projectId, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+  const { id } = await t.backend.createThread({ projectId: t.projectId, prompt: "use a tool", workspace: "local", permissionMode: "auto" });
   await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
   const reply = await nimisMcp(t.backend, id).call("create_schedule", { requestId: "daily", input: t.input });
   expect(reply.isError).toBeFalsy();
@@ -469,7 +469,7 @@ it.each(["missing", "replaced", "during setup"])("keeps worker dispatch bound to
 it.each(["creating", "allocated", "unchanged"])("pins a watched worktree across restart (%s)", async stage => {
   const t = await followUpFixture();
   const { backend, projectId, primary } = t;
-  const watched = await backend.createThread({ projectId, prompt: "first", workspace: "worktree", permissionMode: "default" });
+  const watched = await backend.createThread({ projectId, prompt: "first", workspace: "worktree", permissionMode: "auto" });
   const ready = () => waitFor(() => backend.getThread(watched.id)?.status === "idle", "watched worktree");
   if (stage === "allocated") await ready();
   else expect(backend.getThread(watched.id)?.worktreePath).toBeNull();
@@ -528,7 +528,7 @@ it("changes the user's own schedules and creates idle follow-ups only with userR
   expect(resumed.paused).toBe(false);
   await expect(t.call("update_schedule", { ...revision(resumed), input: { ...t.input, permissionMode: "bypassPermissions" }, userRequested: true })).rejects.toThrow(/exceeds delegated permissions/);
   const edited = await t.call("update_schedule", { ...revision(resumed), input: { ...t.input, name: "mine", prompt: "changed" }, userRequested: true });
-  expect(t.backend.listSchedules().find((s) => s.id === mine.id)).toMatchObject({ prompt: "changed", permissionMode: "default" });
+  expect(t.backend.listSchedules().find((s) => s.id === mine.id)).toMatchObject({ prompt: "changed", permissionMode: "auto" });
   // Another agent's schedule: refused without the flag, changed with it, and an edit makes it the user's.
   await expect(t.call("set_schedule_paused", { id: delegated.id, expectedUpdatedAt: delegated.updatedAt, paused: true })).rejects.toThrow(/cannot manage/);
   const theirsPaused = await t.call("set_schedule_paused", { id: delegated.id, expectedUpdatedAt: delegated.updatedAt, paused: true, userRequested: true });

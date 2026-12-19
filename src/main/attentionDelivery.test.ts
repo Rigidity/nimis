@@ -100,7 +100,7 @@ it.each([true, false])("drops seen, dismissed and disabled sources and never gra
 it("omits resolved decisions and never redirects a pending phone update", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
   const t = await makeProject({ backend: { fetch } });
-  const a = await t.backend.createAssistant({ permissionMode: "default" });
+  const a = await t.backend.createAssistant({ permissionMode: "auto" });
   await t.backend.updateSettings({ attentionMode: "focus", attentionRules: { [a.projectId]: rules("silent", "digest") }, ntfyTopic: "first" });
   t.backend.sendUserMessage(a.id, "use a tool");
   await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
@@ -208,7 +208,7 @@ it.each(["slow", "background slow"])("keeps a %s snooze reminder distinct from t
 
 it("delivers a Normal decision digest once on entering Focus without answering it", async () => {
   const t = await makeProject();
-  const a = await t.backend.createAssistant({ permissionMode: "default" });
+  const a = await t.backend.createAssistant({ permissionMode: "auto" });
   await t.backend.updateSettings({ attentionRules: { [a.projectId]: {
     ...defaultAttentionRules, normal: { routine: "silent", decision: "digest" },
   } } });
@@ -224,7 +224,7 @@ it("delivers a Normal decision digest once on entering Focus without answering i
 it.each([false, true])("keeps a routine phone message separate from a parallel approval (seen %s)", async seen => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
   const t = await makeProject({ backend: { fetch } });
-  const a = await t.backend.createAssistant({ permissionMode: "default" });
+  const a = await t.backend.createAssistant({ permissionMode: "auto" });
   await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test" });
   t.backend.sendUserMessage(a.id, "use a tool");
   await waitFor(() => !!t.backend.pendingApprovals().length, "approval");
@@ -350,7 +350,7 @@ it("rejects delayed phone dismissal after the same approval wakes without a desk
   const { dismissAlert } = createHandlers(t.backend, {
     pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}), speech: new FakeSpeech(() => {}),
   });
-  const a = await t.backend.createAssistant({ permissionMode: "default" });
+  const a = await t.backend.createAssistant({ permissionMode: "auto" });
   await t.backend.updateSettings({ attentionMode: "focus", attentionRules: { [a.projectId]: rules("silent", "digest") } });
   t.backend.sendUserMessage(a.id, "use a tool");
   await waitFor(() => !!t.backend.pendingApprovals().length, "approval");

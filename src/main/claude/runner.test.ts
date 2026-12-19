@@ -18,7 +18,7 @@ const session = vi.hoisted(() => ({
   prompt: undefined as AsyncIterable<unknown> | undefined,
   /** Replaces the session's output: what it does before it ends (or throws). */
   run: undefined as ((options: Record<string, unknown>) => Promise<void>) | undefined,
-  setPermissionMode: vi.fn(async (): Promise<{ mode: string } | undefined> => ({ mode: "default" })),
+  setPermissionMode: vi.fn(async (): Promise<{ mode: string } | undefined> => ({ mode: "auto" })),
   applyFlagSettings: vi.fn(async () => {}),
   stopTask: vi.fn(async () => {}),
   backgroundTasks: vi.fn(async () => true),
@@ -68,7 +68,7 @@ const thread: Thread = {
   sessionId: null,
   provider: "claude",
   model: "claude-opus-5-5",
-  permissionMode: "default",
+  permissionMode: "auto",
   effort: "high",
   costUsd: 0,
   error: null,
@@ -87,7 +87,7 @@ const thread: Thread = {
 };
 
 describe("ClaudeRunner", () => {
-  it.each(["default", "bypassPermissions"] as const)("blocks sub-agents from turn-bound changes before approval in %s", async permissionMode => {
+  it.each(["auto", "bypassPermissions"] as const)("blocks sub-agents from turn-bound changes before approval in %s", async permissionMode => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const requestApproval = vi.fn();
     const runner = new ClaudeRunner({ ...thread, permissionMode, sessionId: "resumed" }, {
@@ -99,7 +99,7 @@ describe("ClaudeRunner", () => {
     const parent = { hook_event_name: "PreToolUse", agent_type: "general-purpose" };
     const task = { name: "Daily", projectId: "project", prompt: "Report", when: { kind: "cron", cron: "@daily" }, threadId: null, workspace: "local" };
     const destination = { primaryId: "target", delivery: "assistant", condition: "ready" };
-    const input = { ...task, model: "claude-haiku-5-5", effort: "low", permissionMode: "default" };
+    const input = { ...task, model: "claude-haiku-5-5", effort: "low", permissionMode: "auto" };
     for (const tool_name of ["mcp__nimis__create_schedule", "mcp__nimis__update_schedule"]) {
       expect(matcher.test(tool_name)).toBe(true);
       const meta = tool_name.endsWith("create_schedule") ? { requestId: "once" } : { id: "one", expectedUpdatedAt: 123 };
@@ -222,12 +222,12 @@ describe("ClaudeRunner", () => {
     const server = { name: "nimis", instructions: "nimis's tools", tools: [] };
     const nimis: NimisMcp = { server: vi.fn(() => server), call: async () => ({ content: [] }) };
     const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: async () => ({ allow: false, message: "" }), onExit: () => {}, nimis });
-    expect(session.options).toMatchObject({ model: "claude-opus-5-5", effort: "high", permissionMode: "default" });
+    expect(session.options).toMatchObject({ model: "claude-opus-5-5", effort: "high", permissionMode: "auto" });
     // nimis's own tools are served to the session, from a server made for it.
     expect(session.options?.mcpServers).toEqual({ nimis: expect.objectContaining({ type: "sdk", name: "nimis" }) });
     expect(nimis.server).toHaveBeenCalledTimes(1);
 
-    expect(await runner.setPermissionMode("auto")).toBe("default");
+    expect(await runner.setPermissionMode("auto")).toBe("auto");
     session.setPermissionMode.mockResolvedValueOnce(undefined);
     expect(await runner.setPermissionMode("bypassPermissions")).toBeNull();
     await runner.setEffort("low");

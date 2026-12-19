@@ -114,7 +114,7 @@ describe("relaunching nimis from a thread", () => {
   });
 
   it.each([{}, { branch: "main" }, { worktree: "/wt" }])("approves any target %j and returns warnings", async target => {
-    const t = await setUp("default", { warning: "Database mismatch", migrates: 2 });
+    const t = await setUp("auto", { warning: "Database mismatch", migrates: 2 });
     await t.backend.updateSettings({ relaunchPolicy: "approve" });
     const result = await nimisMcp(t.backend, t.id).call("relaunch_nimis", target);
     expect(result.content[0].text).toMatch(/relaunching.*Database mismatch.*startup: 2/);
@@ -248,7 +248,7 @@ describe("relaunching nimis from a thread", () => {
   });
 
   it("still asks about a safety check on the call, which only the tool's own approval would skip", async () => {
-    const t = await setUp("default");
+    const t = await setUp("auto");
     const hooks = (t.runners[0] as unknown as { hooks: RunnerHooks }).hooks;
     const decision = hooks.requestApproval(RELAUNCH_TOOL, {}, "toolu_check", "Writes to .git", new AbortController().signal, undefined, "check");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the safety check");
@@ -269,8 +269,8 @@ describe("relaunching nimis from a thread", () => {
     expect(t.relaunched).toEqual([]);
   });
 
-  it("asks once in Ask before tools mode: only when it knows what it would run", async () => {
-    const t = await setUp("default");
+  it("asks once in Auto: only when it knows what it would run", async () => {
+    const t = await setUp("auto");
     t.backend.sendMessage(t.id, "relaunch main");
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
     expect(t.targets).toEqual([{ kind: "branch", branch: "main" }]);

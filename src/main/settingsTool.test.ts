@@ -6,7 +6,7 @@ import type { LinkRecord } from "./links";
 
 async function setUp() {
   const t = await makeProject();
-  const start = async (permissionMode: "default" | "plan" | "bypassPermissions" = "default") => {
+  const start = async (permissionMode: "auto" | "plan" | "bypassPermissions" = "auto") => {
     const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode });
     await waitFor(() => t.statusOf(id) === "idle", "ready");
     return id;

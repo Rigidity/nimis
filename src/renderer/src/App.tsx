@@ -3414,21 +3414,6 @@ function SettingsView({
               >
                 <OptionSelect label="Safety and sandbox checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
               </SettingRow>
-              <SettingRow
-                id="ask-nimis-tools"
-                title="Ask before Nimis tool calls"
-                description="In Default and Accept Edits, threads ask before Nimis’s own tools that act, such as messaging or starting threads."
-                details={
-                  <p>
-                    Off, those calls run without a prompt in every thread, sub-agents included. Your own <code>permissions.ask</code> rules and hooks still ask, as do
-                    schedule changes, allowing another thread’s approval or answering its question for you, a sub-agent completing a worker, and changes that ask for your approval.
-                    Other tools a thread uses because it says you asked, such as changing settings, don’t. Plan mode is unaffected.
-                  </p>
-                }
-                compact
-              >
-                <Checkbox id="ask-nimis-tools" checked={draft.askNimisTools} onCheckedChange={(v) => set("askNimisTools", v === true)} />
-              </SettingRow>
             </Card>
             <Heading>Messages and attachments</Heading>
             <Card className="gap-0 py-0">

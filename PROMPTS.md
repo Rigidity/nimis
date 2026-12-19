@@ -1374,7 +1374,7 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `effort` — Reasoning effort. Defaults to the project's or user's default, or the worker model rules' choice while they're on.
 - `complexity` — How hard the task is. Required while the user's worker model rules are on (get_usage shows them): they pick the model and effort for it, and fall back to the simple choice when the budget runs low. Pass model or effort only to override them, as the user asked; overrides outside the rules are refused.
 - `reason` — Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override.
-- `permissionMode` — From least to most allowed: "plan", "default" (asks the user before tools), "acceptEdits" (asks for anything but file edits), "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions: Ask by default, Approve or Reject). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
+- `permissionMode` — From least to most allowed: "plan", "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions: Ask by default, Approve or Reject). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 
 ### current_thread
 
@@ -1574,7 +1574,7 @@ Propose one ordinary assistant change. For create use primaryId null, a name and
 - `primaryId` — Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread.
 - `change.oneOf.3.enabled` — Save edits to existing memory notes automatically and request note updates before manual session changes.
 - `change.oneOf.4.instructions` — Extra instructions appended to the preset.
-- `change.oneOf.5.value` — Embedded browser profile (home, alternate, off), name, enabled model ID (selects its provider), effort (low, medium, high, xhigh, max) or permission mode (plan, default, acceptEdits, auto, bypassPermissions).
+- `change.oneOf.5.value` — Embedded browser profile (home, alternate, off), name, enabled model ID (selects its provider), effort (low, medium, high, xhigh, max) or permission mode (plan, auto, bypassPermissions).
 - `change.oneOf.7.when.oneOf.0.at` — Unix milliseconds.
 - `change.oneOf.7.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
 - `change.oneOf.7.projectId` — Repository id or @no-project for general tasks

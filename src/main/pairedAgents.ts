@@ -5,7 +5,7 @@
 
 import { z } from "zod";
 import { isOrdinary } from "@shared/privacy";
-import { isBusy, PERMISSION_MODES, type PermissionMode } from "@shared/types";
+import { isBusy, PERMISSION_VALUES, upgradePermissionMode } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import { pairedThreadDetails } from "./mcp";
 import type { Backend } from "./backend";
@@ -13,7 +13,7 @@ import type { Backend } from "./backend";
 const id = z.string().min(1).max(128);
 const sender = z.strictObject({
   thread: z.string().uuid(),
-  permissionMode: z.enum(PERMISSION_MODES.map((m) => m.value) as [PermissionMode, ...PermissionMode[]]),
+  permissionMode: z.preprocess(upgradePermissionMode, z.enum(PERMISSION_VALUES)),
 });
 const agentRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional() }),

@@ -84,7 +84,7 @@ it("shows calendar controls only for the selected ordinary home, on the Mac and 
   const { viaHttp } = await import("./httpBridge");
   const render = (homeId?: string, privacy?: string) => renderToStaticMarkup(createElement(AssistantCard, {
     homeId, additional: false, home: "/synthetic", onOpenThread: vi.fn(),
-    assistant: { privacy, id: "primary", assistantId: "home", provider: "codex", model: "gpt-5", permissionMode: "default" } as import("@shared/types").Thread,
+    assistant: { privacy, id: "primary", assistantId: "home", provider: "codex", model: "gpt-5", permissionMode: "auto" } as import("@shared/types").Thread,
     settings: { assistantProfiles: true, providers: ["codex"] } as import("@shared/types").Settings,
   }));
   expect(render("home")).toMatch(/Embedded browser.*Managed MCP accounts.*Reset or delete.*Disconnects managed MCP accounts/s);

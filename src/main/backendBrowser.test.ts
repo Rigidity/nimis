@@ -75,9 +75,9 @@ describe("the embedded browser", () => {
     expect((await t.backend.getBrowser(thread.id))?.url).toBe(`${BASE}browser-demo/about`);
   });
 
-  it("asks before each browser tool in 'Ask before tools' mode, and a denial leaves the page alone", async () => {
+  it("asks before each browser tool in simulated Auto, and a denial leaves the page alone", async () => {
     const t = await browsing();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse", workspace: "local", permissionMode: "default" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
     const [request] = t.backend.pendingApprovals();
     expect(request).toMatchObject({ threadId: thread.id, toolName: `${BROWSER_TOOL_PREFIX}navigate`, input: { url: `${BASE}browser-demo/` } });
@@ -92,7 +92,7 @@ describe("the embedded browser", () => {
 
   it("runs each browser tool only once it's allowed", async () => {
     const t = await browsing();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse", workspace: "local", permissionMode: "default" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse", workspace: "local", permissionMode: "auto" });
     const asked: string[] = [];
     while (t.statusOf(thread.id) !== "idle") {
       const [request] = t.backend.pendingApprovals();
@@ -206,7 +206,7 @@ describe("the embedded browser", () => {
 
   it("leaves the page alone when the turn is stopped while a browser tool waits for approval", async () => {
     const t = await browsing();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse", workspace: "local", permissionMode: "default" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "browse", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
     await t.backend.interruptThread(thread.id);
     await waitFor(() => t.statusOf(thread.id) === "idle", "the turn to stop");

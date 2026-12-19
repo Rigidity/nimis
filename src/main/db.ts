@@ -863,6 +863,16 @@ export const MIGRATIONS = [
   // A project's own defaults for new threads (ProjectDefaults as JSON), or NULL to use the global ones.
   `ALTER TABLE projects ADD COLUMN thread_defaults TEXT;`,
   `UPDATE settings SET value = '"approve"' WHERE key = 'relaunchPolicy' AND value = '"assistant"';`,
+  // Upgrade both the selected modes and the limits captured when work was delegated.
+  `UPDATE settings SET value = '"auto"' WHERE key = 'defaultPermissionMode' AND value IN ('"default"', '"acceptEdits"');
+   DELETE FROM settings WHERE key = 'askNimisTools';
+   UPDATE projects SET thread_defaults = json_set(thread_defaults, '$.permissionMode', 'auto')
+     WHERE CASE WHEN json_valid(thread_defaults) THEN json_extract(thread_defaults, '$.permissionMode') END IN ('default', 'acceptEdits');
+   UPDATE threads SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
+   UPDATE templates SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
+   UPDATE schedules SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
+   UPDATE schedules SET assistant_target_mode = 'auto' WHERE assistant_target_mode IN ('default', 'acceptEdits');
+   UPDATE schedule_delegations SET ceiling = 'auto' WHERE ceiling IN ('default', 'acceptEdits');`,
 ];
 
 /**

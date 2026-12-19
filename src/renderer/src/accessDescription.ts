@@ -7,16 +7,12 @@ export function accessDescription(provider: ProviderId, mode: PermissionMode, by
   if (provider === "codex") {
     switch (mode) {
       case "plan": return "Read-only sandbox with network access. Codex can ask to go beyond it.";
-      case "default": return "Workspace writes and network access. Codex asks before commands outside known safe reads.";
-      case "acceptEdits": return "Workspace edits and network access. Codex can apply local edits without asking.";
       case "auto": return "Workspace writes and network access without asking. Codex asks before escalation.";
       case "bypassPermissions": return `Full system and network access. Sandbox requests follow Settings · ${policy}.${shared}`;
     }
   }
   switch (mode) {
     case "plan": return "Claude can explore in read-only mode.";
-    case "default": return "Claude asks before tools that need approval.";
-    case "acceptEdits": return "Claude can apply edits without asking.";
     case "auto": return "Claude uses its classifier to decide which actions need approval.";
     case "bypassPermissions": return "Claude skips normal permission prompts. Safety and sandbox checks follow Settings · " +
       policy + "." +

@@ -23,7 +23,7 @@ async function setUp({ report = true, options = {} }: { report?: boolean; option
     projectId: t.project.id,
     prompt: report ? "hello" : "quiet hello",
     workspace: "local",
-    permissionMode: "acceptEdits",
+    permissionMode: "auto",
   });
   await waitFor(() => t.statusOf(self.id) === "idle", "the first turn");
   const tools = nimisMcp(t.backend, self.id);
@@ -69,7 +69,7 @@ describe("worker model rules in create_thread", () => {
       model: "claude-opus-5-5",
       effort: "high",
       // The rules change no permissions: the user's default, within the starter's.
-      permissionMode: "default",
+      permissionMode: "auto",
       modelChoice: {
         complexity: "complex",
         reason: "A refactor across modules.",
@@ -81,7 +81,7 @@ describe("worker model rules in create_thread", () => {
       model: "claude-opus-5-5",
       effort: "high",
     });
-    expect(t.thread(complex.id)).toMatchObject({ permissionMode: "default" });
+    expect(t.thread(complex.id)).toMatchObject({ permissionMode: "auto" });
     expect(await t.start({ complexity: "simple", reason: "A typo." })).toMatchObject({ model: "claude-sonnet-5-5", effort: "low" });
     expect(
       await t.start({
@@ -127,7 +127,7 @@ describe("worker model rules in create_thread", () => {
     expect(await t.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
       model: "claude-sonnet-5-5",
       effort: "low",
-      permissionMode: "default",
+      permissionMode: "auto",
       modelChoice: {
         decision: expect.stringMatching(/at \d+%, at or past the 40% worker budget/),
       },

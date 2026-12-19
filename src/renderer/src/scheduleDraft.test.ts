@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Schedule, Settings } from "@shared/types";
 import { briefingDraft, BRIEFINGS, draftFrom, draftInput, draftNextRun, draftRouteError, fromLocalInput, moveDraft, NEW_THREAD, newDraft, toLocalInput } from "./scheduleDraft";
 
-const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "default", defaultEffort: "medium", providers: ["claude", "codex"] } as Settings;
+const settings = { defaultModel: "claude-opus-5-5", defaultPermissionMode: "auto", defaultEffort: "medium", providers: ["claude", "codex"] } as Settings;
 const now = new Date(2026, 11, 10, 8, 30).getTime();
 
 const schedule = (when: Schedule["when"], threadId: string | null = null): Schedule => ({
@@ -15,7 +15,7 @@ const schedule = (when: Schedule["when"], threadId: string | null = null): Sched
   threadId,
   workspace: "local",
   model: "claude-haiku-5-5",
-  permissionMode: "acceptEdits",
+  permissionMode: "auto",
   effort: "high",
   paused: false,
   nextRunAt: null,
@@ -60,8 +60,8 @@ describe("schedule drafts", () => {
   });
 
   it("keeps the exact owner and delivery settings, without resubmitting a grant revision", () => {
-    const route = { assistantId: "home", primaryId: "primary", provider: "claude", targetMode: "default", delivery: "thread", condition: "attention" } as const;
-    const draft = draftFrom({ ...schedule({ kind: "idle" }, "worker"), route: { ...route, accessRevision: "4:0:home", targetMode: "default" } });
+    const route = { assistantId: "home", primaryId: "primary", provider: "claude", targetMode: "auto", delivery: "thread", condition: "attention" } as const;
+    const draft = draftFrom({ ...schedule({ kind: "idle" }, "worker"), route: { ...route, accessRevision: "4:0:home", targetMode: "auto" } });
     expect(draftInput(draft)?.route).toEqual(route);
     expect(draftNextRun({ ...draft, target: NEW_THREAD })).toHaveProperty("error");
   });
@@ -133,7 +133,7 @@ describe("schedule drafts", () => {
       { kind: "cron", cron: "0 9 1 * *" },
     ] as const) {
       const d = draftFrom(schedule(when, "t1"), now);
-      expect(draftInput(d)).toMatchObject({ when, threadId: "t1", model: "claude-haiku-5-5", permissionMode: "acceptEdits", effort: "high" });
+      expect(draftInput(d)).toMatchObject({ when, threadId: "t1", model: "claude-haiku-5-5", permissionMode: "auto", effort: "high" });
     }
     expect(draftFrom(schedule({ kind: "cron", cron: "0 9 * * 5" }), now)).toMatchObject({ repeat: "weekly", weekday: 5, time: "09:00" });
     expect(draftInput(draftFrom({ ...schedule({ kind: "cron", cron: "0 9 * * *" }), briefing: true }, now))).toMatchObject({ briefing: true, threadId: null });
@@ -152,8 +152,8 @@ describe("project defaults in schedules", () => {
   const careful = { defaults: { permissionMode: "plan" as const } };
 
   it("starts a new schedule from the project's defaults, else the global ones", () => {
-    expect(newDraft("p", settings, now)).toMatchObject({ workspace: "worktree", model: "claude-opus-5-5", permissionMode: "default", effort: "medium" });
-    expect(newDraft("p", settings, now, fast)).toMatchObject({ workspace: "local", model: "claude-haiku-5-5", permissionMode: "default", effort: "low" });
+    expect(newDraft("p", settings, now)).toMatchObject({ workspace: "worktree", model: "claude-opus-5-5", permissionMode: "auto", effort: "medium" });
+    expect(newDraft("p", settings, now, fast)).toMatchObject({ workspace: "local", model: "claude-haiku-5-5", permissionMode: "auto", effort: "low" });
     // A briefing still runs in the project folder.
     expect(briefingDraft("p", settings, BRIEFINGS[0], careful)).toMatchObject({ workspace: "local", permissionMode: "plan" });
   });

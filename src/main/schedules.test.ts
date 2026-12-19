@@ -23,7 +23,7 @@ async function scheduling() {
     threadId: null,
     workspace: "local",
     model: "claude-haiku-5-5",
-    permissionMode: "acceptEdits",
+    permissionMode: "auto",
     effort: "low",
     ...patch,
   });
@@ -41,9 +41,9 @@ const nextHour = (ms: number) => {
 describe("schedules", () => {
   beforeEach(resetFakeUsage);
 
-  async function owned(permissionMode: "default" | "auto" | "plan" = "default", provider: "claude" | "codex" = "claude") {
+  async function owned(permissionMode: "auto" | "bypassPermissions" | "plan" = "auto", provider: "claude" | "codex" = "claude") {
     const t = await scheduling();
-    const first = await t.backend.createAssistant({ permissionMode: "default" });
+    const first = await t.backend.createAssistant({ permissionMode: "auto" });
     const profile = { name: "Reports", instructions: "" };
     if (provider === "codex") await t.backend.updateSettings({ providers: ["claude", "codex"] });
     const owner = await t.backend.createAssistant({ profile, permissionMode, provider });
@@ -277,7 +277,7 @@ describe("schedules", () => {
     expect(t.store.getSchedule(s.id)?.nextRunAt).toBeNull();
     if (reason === "delete") t.backend.deleteSchedule(s.id);
     if (reason === "role") t.backend.deleteTemplate(t.role.id);
-    if (reason === "mode") t.store.updateThread(t.owner.id, { permissionMode: "auto" });
+    if (reason === "mode") t.store.updateThread(t.owner.id, { permissionMode: "bypassPermissions" });
     if (reason === "model") t.store.updateThread(t.owner.id, { model: "changed" });
     if (reason === "effort") t.store.updateThread(t.owner.id, { effort: "low" });
     await pending;
@@ -311,7 +311,7 @@ describe("schedules", () => {
 
   it.each(["thread", "assistant"] as const)("checks attention, edits and delivers an idle follow-up to the %s", async delivery => {
     const t = await owned();
-    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.thread(worker.id)?.attentionAt != null && t.statusOf(worker.id) === "idle", "worker finished");
     const input = { ...t.task, when: { kind: "idle" }, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode, delivery, condition: "attention" } } as const;
     const s = t.backend.createSchedule(input);
@@ -340,7 +340,7 @@ describe("schedules", () => {
   it("retains a paused assistant watch until deletion releases the settled thread", async () => {
     const t = await owned();
     await t.backend.updateSettings({ cleanUpSettledAfterHours: 1 });
-    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(worker.id) === "idle", "worker finished");
     const s = t.backend.createSchedule({ ...t.task, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode } });
     t.backend.setSchedulePaused(s.id, true);
@@ -417,9 +417,9 @@ describe("schedules", () => {
     const edited = tools.updateFor(t.first.id, s.id, resumed.updatedAt, request, true);
     expect(edited).toMatchObject({ name: "Renamed", prompt: "report again", route: { primaryId: t.owner.id, delivery: "assistant" } });
     // Editing it to run above the caller's permissions stays refused.
-    t.store.updateThread(t.owner.id, { permissionMode: "auto" });
+    t.store.updateThread(t.owner.id, { permissionMode: "bypassPermissions" });
     expect(() => tools.updateFor(t.first.id, s.id, edited.updatedAt, request, true)).toThrow(/exceeds delegated permissions/);
-    t.store.updateThread(t.owner.id, { permissionMode: "default" });
+    t.store.updateThread(t.owner.id, { permissionMode: "auto" });
     tools.deleteFor(t.first.id, s.id, edited.updatedAt, true);
     expect(t.backend.listSchedules()).toEqual([]);
     t.backend.shutdown();
@@ -432,7 +432,7 @@ describe("schedules", () => {
     const task = { ...t.task, when };
     const s = t.backend.createSchedule(task);
     await t.backend.startNewSession(t.owner.id, PROVIDERS.codex.defaultModel);
-    t.store.updateThread(t.owner.id, { permissionMode: "default" });
+    t.store.updateThread(t.owner.id, { permissionMode: "auto" });
     t.advance(HOUR);
     await t.backend.runDueSchedules();
     const failed = t.store.getSchedule(s.id)!;
@@ -441,14 +441,14 @@ describe("schedules", () => {
     const request = { name: "Reports", prompt: t.task.prompt, when, projectId: t.project.id, threadId: null,
       delivery: "assistant", condition: "ready", workspace: t.task.workspace, primaryId: t.owner.id } as const;
     // The schedule editor, and an edit without the request, keep refusing.
-    expect(() => t.backend.updateSchedule(s.id, { ...task, permissionMode: "default", route: { ...t.route, provider: "codex" } })).toThrow(/access changed/);
+    expect(() => t.backend.updateSchedule(s.id, { ...task, permissionMode: "auto", route: { ...t.route, provider: "codex" } })).toThrow(/access changed/);
     expect(() => tools.updateFor(t.first.id, s.id, failed.updatedAt, request)).toThrow(/userRequested/);
     // Above the caller's mode it stays refused even on request.
-    t.store.updateThread(t.owner.id, { permissionMode: "auto" });
+    t.store.updateThread(t.owner.id, { permissionMode: "bypassPermissions" });
     expect(() => tools.updateFor(t.first.id, s.id, failed.updatedAt, request, true)).toThrow(/exceeds delegated permissions/);
-    t.store.updateThread(t.owner.id, { permissionMode: "default" });
+    t.store.updateThread(t.owner.id, { permissionMode: "auto" });
     const rebound = tools.updateFor(t.first.id, s.id, failed.updatedAt, request, true);
-    expect(rebound).toMatchObject({ permissionMode: "default", route: { provider: "codex", primaryId: t.owner.id } });
+    expect(rebound).toMatchObject({ permissionMode: "auto", route: { provider: "codex", primaryId: t.owner.id } });
     expect(tools.pauseFor(t.first.id, s.id, rebound.updatedAt, false, true)).toMatchObject({ paused: false, lastError: null });
     // A changed browser profile still needs a new schedule.
     saveAssistantBrowser(t.store, t.owner.projectId, t.owner.id, readAssistantBrowser(t.store, t.owner.projectId, t.owner.id).revision, "off");
@@ -458,7 +458,7 @@ describe("schedules", () => {
   });
 
   it("refuses a userRequested edit of an assistant follow-up whose assistant runs above the caller", async () => {
-    const t = await owned("auto");
+    const t = await owned("bypassPermissions");
     const s = t.backend.createSchedule(t.task);
     const request = { name: "Renamed", prompt: "report again", when: t.task.when, projectId: t.project.id, threadId: null,
       delivery: "assistant", condition: "ready", workspace: t.task.workspace, primaryId: t.owner.id } as const;
@@ -469,7 +469,7 @@ describe("schedules", () => {
 
   it("keeps the user's assistant follow-ups out of delegated duplicate checks", async () => {
     const t = await owned();
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
     const tools = t.backend.scheduleTools;
     const route = t.backend.createSchedule(t.task);
     const input = { ...t.task, route: undefined };
@@ -488,7 +488,7 @@ describe("schedules", () => {
     await waitFor(() => t.statusOf(worker.id) === "idle", "worker ready");
     const s = t.backend.createSchedule({ ...t.task, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode, delivery: "thread" } });
     expect(t.store.getSchedule(s.id)?.route?.targetMode).toBe("plan");
-    t.store.updateThread(worker.id, { permissionMode: "default" });
+    t.store.updateThread(worker.id, { permissionMode: "auto" });
     t.advance(MINUTE);
     await t.backend.runDueSchedules();
     expect(t.store.getSchedule(s.id)).toMatchObject({ paused: true, lastRunAt: null, lastError: expect.stringMatching(/permissions changed/) });
@@ -504,7 +504,7 @@ describe("schedules", () => {
     const active = t.backend.createSchedule(task);
     const paused = t.backend.createSchedule({ ...task, prompt: "paused" });
     t.backend.setSchedulePaused(paused.id, true);
-    if (reason === "widened") t.store.updateThread(worker.id, { permissionMode: "default" });
+    if (reason === "widened") t.store.updateThread(worker.id, { permissionMode: "auto" });
     else t.store["db"].prepare("UPDATE schedules SET assistant_target_mode = ?").run(reason === "missing" ? null : "stale-mode");
     for (const row of [active, paused]) {
       await expect(t.backend.runScheduleNow(row.id)).rejects.toThrow(/checks/);
@@ -602,7 +602,7 @@ describe("schedules", () => {
 
   it("keeps a paused idle failure visible after a rename", async () => {
     const t = await owned();
-    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "default" });
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(worker.id) === "running", "worker running");
     const task = { ...t.task, when: { kind: "idle" }, threadId: worker.id, route: { ...t.route, targetMode: worker.permissionMode } } as const;
     const s = t.backend.createSchedule(task);
@@ -692,9 +692,9 @@ describe("schedules", () => {
     if (reason === "disabled") await t.backend.manageAssistant(t.owner.id, "disable");
     if (reason === "replaced") {
       await t.backend.manageAssistant(t.owner.id, "delete");
-      await t.backend.createAssistant({ profile: { ...t.profile, assistantId: t.owner.projectId }, permissionMode: "default" });
+      await t.backend.createAssistant({ profile: { ...t.profile, assistantId: t.owner.projectId }, permissionMode: "auto" });
     }
-    if (reason === "mode") t.store.updateThread(t.owner.id, { permissionMode: "auto" });
+    if (reason === "mode") t.store.updateThread(t.owner.id, { permissionMode: "bypassPermissions" });
     if (reason === "browser") await t.backend.setAssistantBrowserProfile(t.owner.projectId, t.owner.id, 0, "alternate");
     if (["mode", "replaced", "browser"].includes(reason)) {
       const live = t.store.getAssistantThread(t.owner.projectId)!;
@@ -744,9 +744,9 @@ describe("schedules", () => {
 
   it("waits for idle and an empty queue, then claims once across restarts", async () => {
     const t = await scheduling();
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(id) === "idle", "first turn");
-    const input = t.input({ when: { kind: "idle" }, threadId: id, permissionMode: "default" });
+    const input = t.input({ when: { kind: "idle" }, threadId: id, permissionMode: "auto" });
     const s = t.backend.createSchedule(input);
     expect(s.nextRunAt).toBe(t.now() + MINUTE);
     await expect(t.backend.runScheduleNow(s.id)).rejects.toThrow(/only when/);
@@ -787,7 +787,7 @@ describe("schedules", () => {
 
   it.each(["send", "save"])("does not replay a cancelled or unconfirmed follow-up after %s throws", async failure => {
     const t = await scheduling();
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(id) === "idle", "first turn");
     const input = t.input({ when: { kind: "idle" }, threadId: id });
     const cancelled = t.backend.createSchedule(input);
@@ -824,7 +824,7 @@ describe("schedules", () => {
 
   it("does not restart stopped work even after relaunch", async () => {
     const t = await scheduling();
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "default" });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(id) === "running", "slow turn");
     const s = t.backend.createSchedule(t.input({ when: { kind: "idle" }, threadId: id }));
     await t.backend.interruptThread(id);
@@ -839,7 +839,7 @@ describe("schedules", () => {
 
   it("remembers Stop before resume through another restart", async () => {
     const t = await scheduling();
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "approval");
     const s = t.backend.createSchedule(t.input({ when: { kind: "idle" }, threadId: id }));
     t.backend.shutdown();
@@ -859,7 +859,7 @@ describe("schedules", () => {
     const t = await scheduling();
     const assistant = await t.backend.createAssistant({});
     expect(() => t.backend.createSchedule(t.input({ when: { kind: "idle" }, projectId: assistant.projectId, threadId: assistant.id }))).toThrow(/ordinary/);
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(id) === "idle", "first turn");
     const input = t.input({ when: { kind: "idle" }, threadId: id });
     const s = t.backend.createSchedule(input);
@@ -886,13 +886,13 @@ describe("schedules", () => {
 
   it("pauses on increased authority or missing targets and never reroutes", async () => {
     const t = await scheduling();
-    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "default" });
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "first", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.statusOf(id) === "idle", "first turn");
-    const input = t.input({ when: { kind: "idle" }, threadId: id, permissionMode: "default" });
+    const input = t.input({ when: { kind: "idle" }, threadId: id, permissionMode: "auto" });
     expect(() => t.backend.createSchedule({ ...input, threadId: null })).toThrow(/ordinary/);
     expect(() => t.backend.scheduleTools.createFor(id, "request", input)).toThrow(/userRequested/);
     const s = t.backend.createSchedule(input);
-    t.store.updateThread(id, { permissionMode: "auto" });
+    t.store.updateThread(id, { permissionMode: "bypassPermissions" });
     t.advance(MINUTE);
     await t.backend.runDueSchedules();
     expect(t.backend.listSchedules()[0]).toMatchObject({ paused: true, lastError: expect.stringMatching(/permissions increased/) });
@@ -932,7 +932,7 @@ describe("schedules", () => {
     expect(() => t.backend.createSchedule(t.input({ when: { kind: "cron", cron: "0 0 31 2 *" } }))).toThrow(/never matches/);
     expect(() => t.backend.createSchedule(t.input({ threadId: "nope" }))).toThrow(/isn't in this project/);
     expect(() => t.backend.createSchedule(t.input({ projectId: "nope" }))).toThrow(/Unknown project/);
-    expect(() => t.backend.createSchedule(t.input({ permissionMode: "yolo" as never }))).toThrow(/isn't a permission mode/);
+    expect(() => t.backend.createSchedule(t.input({ permissionMode: "yolo" as never }))).toThrow(/Invalid permission mode/);
 
     const s = t.backend.createSchedule(t.input({ prompt: "check my PRs\nand fix them" }));
     expect(s).toMatchObject({ name: "check my PRs", paused: false, nextRunAt: nextHour(t.now()), lastRunAt: null });
@@ -949,7 +949,7 @@ describe("schedules", () => {
     await t.backend.runDueSchedules();
     expect(t.threads()).toHaveLength(1);
     const thread = t.threads()[0];
-    expect(thread).toMatchObject({ workspace: "local", permissionMode: "acceptEdits", effort: "low" });
+    expect(thread).toMatchObject({ workspace: "local", permissionMode: "auto", effort: "low" });
     // The fake agent reports a model of its own once it runs; the session was started with the schedule's.
     expect(t.runnerThreads[0]).toMatchObject({ model: "claude-haiku-5-5" });
     expect(t.backend.getEvents(thread.id)[0].event).toMatchObject({ kind: "user", text: "check my PRs" });
@@ -983,7 +983,7 @@ describe("schedules", () => {
       threadId: null,
       workspace: "local",
       model: "claude-haiku-5-5",
-      permissionMode: "acceptEdits",
+      permissionMode: "auto",
       effort: "low",
     });
     await waitFor(() => t.backend.listThreads(t.project.id).length === 1, "the scheduled thread");
@@ -1076,7 +1076,7 @@ describe("schedules", () => {
   it("doesn't pile up copies in a busy thread's queue: a run whose last copy is still waiting is skipped", async () => {
     const t = await scheduling();
     // Held at an approval, so messages to it wait in its queue.
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
     // Something else waiting in the queue doesn't hold the schedule back; only its own last prompt does.
     t.backend.sendMessage(thread.id, "something else");
@@ -1094,7 +1094,7 @@ describe("schedules", () => {
 
   it("marks the turns it starts as scheduled, directly and through the stored queue", async () => {
     const t = await scheduling();
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "default" });
+    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "use a tool", workspace: "local", permissionMode: "auto" });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval request");
     const s = t.backend.createSchedule(t.input({ threadId: thread.id, prompt: "check again", name: "Nightly check" }));
     t.setClock(s.nextRunAt!);
@@ -1191,7 +1191,7 @@ describe("the schedule timer", () => {
       briefingStarted: () => {},
     });
     const due = clock + 40 * 24 * HOUR;
-    scheduler.create({ projectId: t.project.id, name: "", prompt: "monthly", when: { kind: "once", at: due }, threadId: null, workspace: "local", model: "m", permissionMode: "default", effort: "low" });
+    scheduler.create({ projectId: t.project.id, name: "", prompt: "monthly", when: { kind: "once", at: due }, threadId: null, workspace: "local", model: "m", permissionMode: "auto", effort: "low" });
     expect(vi.getTimerCount()).toBe(1);
 
     // The longest a timer waits: nothing's due yet, and it waits again.
@@ -1238,7 +1238,7 @@ describe("briefing runs", () => {
       briefingContext: (_projectId, from) => (since.push(from), "context"),
       briefingStarted: () => {},
     });
-    const s = scheduler.create({ projectId: t.project.id, name: "", prompt: "brief", when: { kind: "cron", cron: "0 9 * * *" }, threadId: null, workspace: "local", model: "m", permissionMode: "default", effort: "low", briefing: true });
+    const s = scheduler.create({ projectId: t.project.id, name: "", prompt: "brief", when: { kind: "cron", cron: "0 9 * * *" }, threadId: null, workspace: "local", model: "m", permissionMode: "auto", effort: "low", briefing: true });
     const first = clock;
     await scheduler.runNow(s.id);
     clock += HOUR;

@@ -142,7 +142,7 @@ describe("RemoteAccess", () => {
     const thread = env.store.insertThread({
       id: "hidden", privacy: "private", projectId: "p", title: "sentinelPine495", titleSource: "user", titledAtTurn: 0, status: "idle",
       workspace: "local", cwd: "/tmp", worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
-      permissionMode: "default", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
+      permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
     });
     env.store.insertProject({ id: "hidden-home", assistant: true, name: thread.title, path: "/a", setupScript: "", createdAt: 0 });
     env.store.insertThread({ ...thread, assistant: true, projectId: "hidden-home", id: "hidden-assistant" });
@@ -1255,7 +1255,7 @@ it("keeps the window's private threads out of a paired device's lists, starts an
   const cookie = await paired(env);
   env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
   const row = { projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
-    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium",
+    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
     costUsd: 0, error: null, createdAt: 0, updatedAt: 0 } as const;
   const hidden = env.store.insertThread({ ...row, id: "hidden", privacy: "private" });
   const shown = env.store.insertThread({ ...row, id: "shown" });
@@ -1298,7 +1298,7 @@ it("refuses every paired call that names a private thread, its queue or its imag
   const cookie = await paired(env);
   env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
   const row = { projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
-    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium",
+    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
     costUsd: 0, error: null, createdAt: 0, updatedAt: 0 } as const;
   const hidden = env.store.insertThread({ ...row, id: "hidden", privacy: "private" });
   env.store.enqueue({ id: "q-hidden", threadId: hidden.id, text: "x", attachments: [], createdAt: 0 });
@@ -1320,7 +1320,7 @@ it("finds an approval's thread itself, not from the window's current list", asyn
   const cookie = await paired(env);
   env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
   env.store.insertThread({ projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
-    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium",
+    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
     costUsd: 0, error: null, createdAt: 0, updatedAt: 0, id: "hidden", privacy: "private" });
   // The window's list leaves it out while a recording runs.
   env.calls.pendingApprovals.mockReturnValue([]);
@@ -1336,7 +1336,7 @@ it("doesn't tell a paired device that a project holds private threads", async ()
   const cookie = await paired(env);
   env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
   env.store.insertThread({ projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
-    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "default", effort: "medium",
+    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
     costUsd: 0, error: null, createdAt: 0, updatedAt: 0, id: "hidden", privacy: "private" });
   const removeProject = vi.fn();
   (env.calls as unknown as Record<string, unknown>).removeProject = removeProject;

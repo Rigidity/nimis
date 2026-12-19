@@ -14,7 +14,7 @@ import type { DesktopAction, DesktopJob, DesktopResponse, DesktopState, DesktopU
 import { desktopRoute, type RouteQuery } from "@shared/desktopRoute";
 import { isolatedTest } from "./testIsolation";
 import { Lan, lanPost, endpoint } from "./desktopLan";
-import { leastPermissive, permissionWithin, replyText, type PermissionMode } from "@shared/types";
+import { upgradePermissionMode, leastPermissive, permissionWithin, replyText, type PermissionMode } from "@shared/types";
 
 import { hostname } from "node:os";
 import { checkMember, digest, parseGroup, removalProof, member, members, mergeGroup, newKeys, open, seal, serveOrigin as address,
@@ -44,7 +44,7 @@ const command = z.strictObject({
   action: z.enum(["start", "steer", "stop"]),
   operation: uuid,
   text: z.string().max(32000),
-  ceiling: z.enum(["default", "acceptEdits", "auto", "bypassPermissions"]),
+  ceiling: z.preprocess(upgradePermissionMode, z.enum(["auto", "bypassPermissions"])),
 });
 type Command = z.infer<typeof command>;
 type Job = DesktopJob & {
@@ -210,6 +210,14 @@ export class Desktops {
     private emit?: (event: BackendEvent) => void,
   ) {
     this.data = store.getValue<Journal>(key) ?? { id: randomUUID(), jobs: [], projects: [], receipts: {} };
+    let upgraded = false;
+    for (const entry of [...Object.values(this.data.receipts), ...this.data.jobs.flatMap(job => job.queue)]) {
+      if (upgradePermissionMode(entry.ceiling) !== entry.ceiling) {
+        entry.ceiling = "auto";
+        upgraded = true;
+      }
+    }
+    if (upgraded) store.setSetting(key, this.data);
     this.lan = new Lan(store, this.data.id, (...args) => this.receive(...args), loopback);
     if (this.data.enrollment) {
       this.connecting = this.data.enrollment.invite;
@@ -431,6 +439,16 @@ export class Desktops {
   }
 
   private setDirectory(p: Peer, next: DesktopDirectory | undefined, collect?: AlertMembers) {
+    if (next) {
+      for (const defaults of [next.defaults, ...Object.values(next.defaults.projects ?? {})]) {
+        if (upgradePermissionMode(defaults.mode) !== defaults.mode) defaults.mode = "auto";
+      }
+      for (const thread of next.threads) {
+        for (const settings of [thread, thread.activeSettings]) {
+          if (settings && upgradePermissionMode(settings.permissionMode) !== settings.permissionMode) settings.permissionMode = "auto";
+        }
+      }
+    }
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     p.directory = next;
     const alerts = new Map<string, string>();

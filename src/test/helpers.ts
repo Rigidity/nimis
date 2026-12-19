@@ -200,7 +200,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
  * and of the hidden-home gates that remain for rows it couldn't move. Nothing else makes them now.
  */
 const legacyRow = { titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", worktreePath: null, branch: null,
-  sessionId: null, provider: "claude", permissionMode: "default", effort: "medium", costUsd: 0, error: null } as const;
+  sessionId: null, provider: "claude", permissionMode: "auto", effort: "medium", costUsd: 0, error: null } as const;
 
 /** One of the window's text chats, with its exchanges. */
 export function legacyPrivateChat(store: Store, title: string, exchanges: [string, string][] = [], model = "claude-haiku-5-5"): Thread {

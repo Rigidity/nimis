@@ -813,7 +813,7 @@ describe("goal placeholder title migration", () => {
     for (const [id, [title, parent, prompt, assistant]] of Object.entries(cases)) {
       before.insertThread({
         id, projectId: "p", title, titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "worktree", cwd: "/tmp", worktreePath: null,
-        branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "default", effort: "medium", costUsd: 0, error: null,
+        branch: null, sessionId: null, provider: "claude", model: "claude-opus-5-5", permissionMode: "auto", effort: "medium", costUsd: 0, error: null,
         createdAt: 0, updatedAt: 0, parentId: parent, assistant,
       });
       before.appendEvent(id, { kind: "setup", stream: "info", text: issue(12) });

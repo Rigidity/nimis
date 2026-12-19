@@ -164,7 +164,7 @@ it("shows provider-specific widening, effective permissions and the active Codex
     expect(text).toContain("Required user decisions still apply");
   }
   expect(html).not.toContain("skips routine MCP tool prompts");
-  const active = profileMarkup({ provider: "codex", activeTurn: true, activeSettings: { model: "gpt-running", effort: "high", permissionMode: "bypassPermissions" }, permissionMode: "default", field: "effort" }, "low");
+  const active = profileMarkup({ provider: "codex", activeTurn: true, activeSettings: { model: "gpt-running", effort: "high", permissionMode: "bypassPermissions" }, permissionMode: "auto", field: "effort" }, "low");
   expect(active).toContain("Selected ·");
   expect(active).toContain("Running Codex turn · gpt-running · High effort · Bypass permissions");
   expect(active).toContain("existing sandbox permissions stay in effect");

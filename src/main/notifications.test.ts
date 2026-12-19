@@ -52,7 +52,7 @@ async function withNotifier(settings: { alertNotify: boolean } | null = { alertN
   return { ...t, notifier, shown, opened, state, open };
 }
 
-async function thread(t: Project, prompt: string, permissionMode: "default" | "bypassPermissions" = "default"): Promise<Thread> {
+async function thread(t: Project, prompt: string, permissionMode: "auto" | "bypassPermissions" = "auto"): Promise<Thread> {
   return t.backend.createThread({ projectId: t.project.id, prompt, workspace: "local", permissionMode });
 }
 

@@ -7,7 +7,7 @@ import { answers, parseForm } from "@shared/elicitation";
 import { isOrdinary } from "@shared/privacy";
 import { BackgroundTerminals } from "./terminals";
 import { createHash } from "node:crypto";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join } from "node:path";
 import { z } from "zod";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import { NO_PROJECT, isCompactCommand } from "@shared/types";
@@ -29,10 +29,6 @@ export function codexPolicy(mode: PermissionMode, writableRoots: string[]): { ap
   // Claude Code's commands reach the network; Codex's do the same, so a thread behaves alike on either.
   const workspace = { type: "workspaceWrite", writableRoots, networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
   switch (mode) {
-    case "default":
-    case "acceptEdits":
-      // Asks before anything that isn't a known-safe read (Accept edits takes edits in the worktree itself: see onRequest).
-      return { approvalPolicy: "untrusted", sandbox: "workspace-write", sandboxPolicy: workspace };
     case "auto":
       // Works in the worktree without asking; asks to go beyond it.
       return { approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: workspace };
@@ -62,18 +58,6 @@ export async function gitDirs(cwd: string): Promise<string[]> {
   }
   if (!common || !own || common === own) return [];
   return [own, join(common, "objects"), join(common, "refs"), join(common, "logs")];
-}
-
-/** Whether every file a patch changes (or moves to) is inside `folder`. */
-export function patchInside(input: unknown, folder: string): boolean {
-  const changes = (input as { changes?: { path?: unknown; movePath?: unknown }[] } | undefined)?.changes;
-  if (!Array.isArray(changes) || !changes.length) return false;
-  const inside = (path: unknown) => {
-    if (typeof path !== "string") return false;
-    const rel = relative(folder, resolve(folder, path));
-    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
-  };
-  return changes.every((c) => inside(c.path) && (c.movePath === undefined || inside(c.movePath)));
 }
 
 /** The most Codex accepts for a dynamic tool namespace's description; longer ones fail thread/start. */
@@ -652,11 +636,6 @@ export class CodexRunner implements AgentRunner {
         // The patch's files and diffs came with its item's start.
         const cached = this.patches.get(codexItemKey(p.threadId, p.itemId));
         const block = toolBlock(cached ?? { type: "fileChange", id: p.itemId, changes: [] })!;
-        // Accept edits takes edits inside the thread's folder without asking, as Claude Code does.
-        if (this.mode === "acceptEdits" && (this.turnId === null || this.turnMode === "acceptEdits") && patchInside(block.input, this.thread.cwd)) {
-          this.emitInOrder(p.threadId, () => this.events.storeRequest({ ...block, id: this.events.toolId(p.threadId, block.id) }, p.threadId));
-          return Promise.resolve({ decision: "accept" });
-        }
         return this.approve(requestId, p, block.name, block.input as Json).then((d) => ({ decision: d.allow ? "accept" : "decline" }));
       }
       case "item/permissions/requestApproval":
@@ -809,9 +788,9 @@ export class CodexRunner implements AgentRunner {
     if (!parsed.success) return failed(`Invalid arguments: ${parsed.error.message}`);
     let args = parsed.data as Json;
     const fullName = mcpName(server.name, tool.name);
-    // As Claude Code asks before MCP tools in these modes; Auto and Bypass don't ask.
+    // Plan asks before mutating tools. Auto and Bypass skip routine prompts.
     // Relaunch has its own policy after preparation, including in Plan.
-    if (fullName !== RELAUNCH_TOOL && server !== this.hooks.linked && !tool.readOnly && (this.mode === "default" || this.mode === "acceptEdits" || this.mode === "plan")) {
+    if (fullName !== RELAUNCH_TOOL && server !== this.hooks.linked && !tool.readOnly && this.mode === "plan") {
       const decision = await this.approve(requestId, { itemId: p.callId, threadId: p.threadId }, fullName, args);
       if (!decision.allow) return failed(decision.message);
       if (stale(args) || stale(decision.input)) return failed("The turn changed during approval.");
