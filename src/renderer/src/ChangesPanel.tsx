@@ -534,6 +534,12 @@ function FileRow({
             {file.untracked ? "U" : status.letter}
           </span>
           <span className="flex min-w-0 flex-1 font-mono">
+            {file.oldPath && (
+              <>
+                <span className="max-w-[40%] truncate text-muted-foreground">{file.oldPath}</span>
+                <span className="mx-1">→</span>
+              </>
+            )}
             <span className="truncate text-muted-foreground">{file.path.slice(0, slash + 1)}</span>
             <span className="max-w-full truncate">{file.path.slice(slash + 1)}</span>
           </span>

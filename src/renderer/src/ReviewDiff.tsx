@@ -265,7 +265,6 @@ export const ReviewDiff = memo(function ReviewDiff({
       }}
     >
       <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">
-        {previousPath && !(input.since && input.viewed !== null) && <span className="break-all">From {previousPath}</span>}
         {model.fallback
           ? "Large rewrite · showing all lines"
           : input.since && input.viewed !== null
