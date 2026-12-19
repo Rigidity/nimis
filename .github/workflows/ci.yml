@@ -52,3 +52,40 @@ jobs:
       # The app postinstall signs and registers Electron on macOS.
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
+
+  linux:
+    concurrency:
+      group: ci-linux-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    # Advisory: not a required check yet. See docs/linux.md.
+    name: Vitest and Electron smoke on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Create disposable home
+        run: echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # The smoke below still runs when a test fails.
+      - run: npm test
+      - name: Download Electron
+        if: ${{ !cancelled() }}
+        run: node node_modules/electron/install.js
+      # Ubuntu 24.04 restricts unprivileged user namespaces; set up as docs/linux.md says.
+      - name: Allow Electron's sandbox
+        if: ${{ !cancelled() }}
+        run: |
+          sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
+          sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: npm run build
+      - name: Launch, relaunch through the slot launcher, and quit
+        if: ${{ !cancelled() }}
+        run: xvfb-run -a node_modules/.bin/tsx test/linux-smoke.ts

@@ -11,6 +11,7 @@ import { APPLIED_MIGRATIONS_KEY, migrationHash } from "./db";
 import { confirmCliRelaunch } from "./confirmCliRelaunch";
 import { findCommand } from "./commands";
 import { checkoutRoot, git, realPath } from "./git";
+import { lsofMissing, procOpeners } from "./procFs";
 
 /**
  * Build in two private clones ("slots"). macOS runs the installed bundle,
@@ -532,10 +533,32 @@ export async function processesUsing(file: string): Promise<number[] | null> {
     const { stdout } = await promisify(execFile)("lsof", ["-t", "--", file]);
     return stdout.split("\n").filter(Boolean).map(Number);
   } catch (err) {
+    // Linux without lsof: read /proc instead.
+    if (lsofMissing(err)) return procOpeners(file);
     // lsof exits 1, printing nothing, when no process has the file open.
     const e = err as { code?: unknown; stdout?: string };
     return e.code === 1 && !e.stdout ? [] : null;
   }
+}
+
+/**
+ * Which of the database's openers are the recorded nimis (`recorded`, its pid): the process itself,
+ * or its Electron utility child, which runs the backend. A pid file left by a crash may name some
+ * other process by now, so the recorded nimis is the one only if one of these has the database open.
+ */
+export async function databaseOwners(openers: number[], recorded: number | undefined): Promise<Set<number>> {
+  const owners = new Set<number>();
+  if (recorded === undefined) return owners;
+  for (const pid of openers) {
+    if (pid === recorded) owners.add(pid);
+    else if (process.platform !== "win32") {
+      // macOS ps and Linux procps both take these columns.
+      const ps: { stdout: string } | null = await promisify(execFile)("/bin/ps", ["-p", String(pid), "-o", "ppid=,command="]).catch(() => null);
+      const fields: string[] | undefined = ps?.stdout.trim().split(/\s+/);
+      if (Number(fields?.[0]) === recorded && fields?.includes("--type=utility")) owners.add(pid);
+    }
+  }
+  return owners;
 }
 
 /** Where `dir` (an app's folder) gets its code: its origin remote, its commit, and the branch it's on, if any. */
@@ -637,20 +660,7 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
   if (!openers && existsSync(o.database)) {
     throw new Error(`Couldn't check whether Nimis is running (lsof didn't work), so nothing was started. Quit Nimis, then start ${built.dir} by hand.`);
   }
-  // The recorded nimis is the one only if it has the database open: a pid file left by a crash may
-  // name some other process by now.
-  // Since the backend moved to a utility process, the opener can also be
-  // the recorded main process's Electron utility child.
-  const owners = new Set<number>();
-  for (const pid of openers ?? []) {
-    if (!recorded) continue;
-    if (pid === recorded.pid) owners.add(pid);
-    else if (process.platform === "darwin") {
-      const ps = await promisify(execFile)("/bin/ps", ["-p", String(pid), "-o", "ppid=,command="]).catch(() => null);
-      const fields = ps?.stdout.trim().split(/\s+/);
-      if (Number(fields?.[0]) === recorded.pid && fields?.includes("--type=utility")) owners.add(pid);
-    }
-  }
+  const owners = await databaseOwners(openers ?? [], recorded?.pid);
   const running = owners.size ? recorded : null;
   const others = (openers ?? []).filter((pid) => !owners.has(pid));
   if (others.length) {

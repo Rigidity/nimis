@@ -215,7 +215,9 @@ describe("measureDataDir", () => {
     const size = await measureDataDir(dir, []);
     expect(size.database).toBeGreaterThanOrEqual(150_000);
     expect(size.imagesByThread.t1).toBeGreaterThanOrEqual(40_000);
-    expect(size.images).toBe(size.imagesByThread.t1);
+    // Linux filesystems also count each folder's own blocks.
+    expect(size.images).toBeGreaterThanOrEqual(size.imagesByThread.t1);
+    expect(size.images).toBeLessThanOrEqual(size.imagesByThread.t1 + 16_384);
     expect(size.voice).toBe(0);
   });
 });

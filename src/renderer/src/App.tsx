@@ -96,7 +96,7 @@ import { activity, count as countOf, isWorking, waitingOnUser, watchedWork } fro
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
-import { shortcutFor, shortcutLabel } from "./shortcuts";
+import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
@@ -1486,7 +1486,8 @@ export function App() {
             {topStrip}
           </div>
         )}
-        <div className={cn("drag flex items-center gap-2 pr-2.5 pb-1.5 pl-4", narrow ? "pt-3" : "pt-11")}>
+        {/* On a Mac the window's controls sit over the top of the sidebar, under the strip. */}
+        <div className={cn("drag flex items-center gap-2 pr-2.5 pb-1.5 pl-4", narrow || !isMac ? "pt-3" : "pt-11")}>
           <Logo className="-my-1.5 -mr-1 -ml-1.5" />
           <span className="min-w-0 truncate text-sm font-semibold tracking-tight">Nimis</span>
           <span className="flex-1" />
@@ -1746,8 +1747,12 @@ export function App() {
         On a phone it sits in the sidebar instead (above).
       */}
       {!narrow && (
-        <div className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background pr-[calc(0.75rem+env(safe-area-inset-right))]">
-          <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar" style={{ width: sidebar.width }} />
+        <div
+          className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background pr-[calc(0.75rem+env(safe-area-inset-right))]"
+          // Elsewhere there are no window controls to clear, so the sidebar runs to the top and the strip starts beside it.
+          style={isMac ? undefined : { left: sidebar.width }}
+        >
+          {isMac && <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar" style={{ width: sidebar.width }} />}
           {topStrip}
         </div>
       )}

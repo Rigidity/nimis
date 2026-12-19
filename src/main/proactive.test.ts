@@ -450,8 +450,12 @@ describe("the assistant's updates in a backend", () => {
     expect(u.queued(t.assistant.id)).toEqual(["User note"]);
     expect(u.backend.assistantUpdater.waiting).toBe(1);
     await u.backend.manageAssistant(t.assistant.id, "reset");
-    await u.backend.assistantUpdater.check();
-    await waitFor(() => u.results(t.second.id).length > 0, "recovered GitHub report");
+    // A check the restarted backend began itself may still be in flight; it gives up on the reset's
+    // changed settings, and check() hands back that one. Look again until the report goes.
+    await waitFor(() => {
+      void u.backend.assistantUpdater.check();
+      return u.results(t.second.id).length > 0;
+    }, "recovered GitHub report");
     const news = u.backend.getEvents(t.second.id).flatMap(({ event }) => event.kind === "user" ? watchNoteLines(event.text) ?? [] : []);
     expect(news).toEqual(["- GitHub issue"]);
     expect(u.backend.assistantUpdater.waiting).toBe(0);

@@ -6,7 +6,8 @@
 
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { isatty } from "node:tty";
 import { join } from "node:path";
 import { app, BrowserWindow, contentTracing, dialog, ipcMain, MessageChannelMain, Notification, shell, utilityProcess, type UtilityProcess } from "electron";
 import { processMetrics } from "./electronMetrics";
@@ -41,17 +42,29 @@ if (installedMac) {
   // shell startup, app.whenReady and any window or shutdown handlers.
   if (!app.requestSingleInstanceLock()) process.exit(0);
   delete process.env.ELECTRON_RENDERER_URL;
-  // LaunchServices supplies a minimal PATH. Import only PATH, never shell output or secrets.
+  // LaunchServices supplies a minimal PATH.
+  importLoginPath("/bin/zsh", ["/opt/homebrew/bin", "/usr/local/bin"]);
+} else if (process.platform === "linux" && !isatty(0)) {
+  // A desktop entry or menu supplies the session's PATH, without what ~/.bashrc or ~/.profile add
+  // (~/.local/bin, where Claude Code installs, nvm, linuxbrew).
+  importLoginPath("/bin/bash", ["/usr/local/bin", join(homedir(), ".local", "bin"), "/home/linuxbrew/.linuxbrew/bin"]);
+}
+
+/** Takes PATH from the user's login shell. Imports only PATH, never shell output or secrets. */
+function importLoginPath(defaultShell: string, fallback: string[]): void {
   try {
-    const output = execFileSync(process.env.SHELL || "/bin/zsh", ["-ilc", 'printf "\\0%s\\0" "$PATH"'], {
+    const output = execFileSync(process.env.SHELL || defaultShell, ["-ilc", 'printf "\\0%s\\0" "$PATH"'], {
       encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
     });
     const path = output.split("\0")[1];
-    if (path) process.env.PATH = path;
+    // Keep what the caller added (node_modules/.bin, an nvm choice) after the login shell's entries.
+    const extra = (process.env.PATH ?? "").split(":").filter((dir) => dir && !path?.split(":").includes(dir));
+    if (path) process.env.PATH = [path, ...extra].join(":");
   } catch {
-    process.env.PATH += ":/opt/homebrew/bin:/usr/local/bin";
+    process.env.PATH += ":" + fallback.join(":");
   }
 }
+
 app.setName("Nimis");
 
 let mainWindow: BrowserWindow | null = null;
@@ -290,7 +303,8 @@ function createWindow(): void {
     minWidth: 900,
     minHeight: 600,
     title: "Nimis",
-    titleBarStyle: "hiddenInset",
+    // Elsewhere the window manager draws the frame and its controls; the menu bar shows on Alt.
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : { autoHideMenuBar: true }),
     backgroundColor: "#0f1115",
     icon: iconFile(),
     webPreferences: {

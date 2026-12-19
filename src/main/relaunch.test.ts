@@ -640,7 +640,7 @@ describe("relaunching from the command line", () => {
     expect(t.launches).toEqual([]);
   });
 
-  it.runIf(process.platform === "darwin")("recognizes the recorded app's utility child holding the database", async () => {
+  it.skipIf(process.platform === "win32")("recognizes the recorded app's utility child holding the database", async () => {
     const app = spawn("sh", ["-c", 'node -e "setInterval(() => {}, 1000)" -- --type=utility & echo $!; wait']);
     const child = await new Promise<number>(resolve => app.stdout.once("data", data => resolve(Number(data))));
     try {
