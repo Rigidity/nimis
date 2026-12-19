@@ -1408,7 +1408,7 @@ Track commitments until watched or linked, completed or dropped.
 
 ### edit_queued
 
-Edit your queued message by ID and latest revision, or any queued message with userRequested. Withdraw and resend cross-project corrections. Manual edits and restarts revoke control.
+Edit your queued message by ID and latest revision, on this or a paired desktop, or any queued message with userRequested. Withdraw and resend cross-project corrections. Manual edits and restarts revoke control.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
 - `userRequested` — When the user asked for this. Edits any queued message, including the user's, in another non-assistant thread's queue.
@@ -1464,7 +1464,7 @@ History on the last fetched remote default branch. Up to 50 commits, optionally 
 
 ### interrupt_thread
 
-Stop another thread’s turn, on this or a paired desktop, and pause its queue. Once idle, refresh get_queue before resume_queue. On a paired desktop the user resumes the queue, and a new message still runs on an idle thread.
+Stop another thread’s turn, on this or a paired desktop, and pause its queue. Once idle, refresh get_queue before resume_queue.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 
@@ -1540,7 +1540,7 @@ Only on explicit request. Change an ordinary thread's mode, model or effort, com
 
 ### move_queued
 
-Swap adjacent messages you queued, or any with userRequested.
+Swap adjacent messages you queued, on this or a paired desktop, or any with userRequested.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
 - `userRequested` — When the user asked for this. Moves any queued messages, including the user's.
@@ -1641,7 +1641,7 @@ Release or cancel a slot. Other owners require direct user approval except in by
 
 ### remove_queued
 
-Withdraw one message you queued with send_message, or any queued message with userRequested. Never sends or resumes work.
+Withdraw one message you queued with send_message, on this or a paired desktop, or any queued message with userRequested. Never sends or resumes work.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
 - `userRequested` — When the user asked for this. Removes any queued message, including the user's, from another non-assistant thread's queue.
@@ -1662,7 +1662,7 @@ Wait for one slot before heavy commands, including builds and tests. Run when gr
 
 ### resume_queue
 
-Resume your interrupt_thread pause only when idle and all messages are yours, or any paused queue when the user asked (userRequested). Refresh get_queue first. Otherwise after restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.
+Resume your interrupt_thread pause, on this or a paired desktop, only when idle and all messages are yours, or any paused queue when the user asked (userRequested). Refresh get_queue first. Otherwise after restart, lost ownership or a user pause, the user can resume in Nimis. May start paid work.
 
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
 - `userRequested` — When the user asked for this. Resumes any paused queue of another idle thread, whoever paused it or queued its messages, whatever its permissions. Reopens a settled thread.
@@ -1756,7 +1756,7 @@ Main agent of an awake thread outside plan mode. Snooze one active thread, on th
 
 ### stop_task
 
-Request a stop for your own top-level background command or Claude agent, or another thread's with userRequested. Confirm task and originating tool IDs (list_tasks). The turn continues. Use interrupt_thread to stop another thread's turn.
+Request a stop for your own top-level background command or Claude agent, or another thread's with userRequested, on this or a paired desktop. Confirm task and originating tool IDs (list_tasks). The turn continues. Use interrupt_thread to stop another thread's turn.
 
 - `userRequested` — When the user asked for this. Stops another thread's background task, whatever its permissions.
 

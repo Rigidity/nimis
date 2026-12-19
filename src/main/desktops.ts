@@ -5,7 +5,7 @@ import { desktopName, PAIRED_TEXT_MAX, type DesktopDirectory, type ThreadAccess 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, READ_KINDS, handleAgentRequest, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type OrganizeCall } from "./pairedAgents";
+import { AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type OrganizeCall, type QueueCall } from "./pairedAgents";
 import { isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
@@ -156,7 +156,7 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_ANSWER_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -1661,7 +1661,9 @@ export class Desktops {
     } catch (error) {
       if (error instanceof PeerRefusal) unmark();
       // A lost reply can follow delivery. Never invite a blind repeat.
-      if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal)) throw new Error(message(error) + " The outcome is unknown: check get_thread before trying again.");
+      if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal)) {
+        throw new Error(message(error) + ` The outcome is unknown: check ${OUTCOME_CHECKS[request.kind] ?? "get_thread"} before trying again.`);
+      }
       throw error;
     } finally {
       if (stopping.length) this.save();
@@ -1677,21 +1679,26 @@ export class Desktops {
   }
   /** An inspection tool for a paired thread (see mcpInspection.ts). */
   async inspectPaired(self: string, target: PairedTarget, tool: (typeof PAIRED_INSPECTIONS)[number], args: Record<string, unknown>) {
-    requireThat(this.inspects(target),
-      `That thread is on ${target.device}, which runs an older Nimis. Update Nimis there to inspect its threads from agents.`);
+    requireThat(this.inspects(target), this.olderOwner(target, "inspect its threads"));
     // As locally, a caller that's gone can't inspect.
     requireThat(this.backend.getThread(self), INSPECTION_UNAVAILABLE);
     return (await this.agent(self, target, { kind: "inspect", tool, args })).result;
   }
   /** settle_thread, unsettle_thread, rename_thread, snooze_thread and unsnooze_thread for a paired thread. */
   async organize(self: string, target: PairedTarget, call: OrganizeCall) {
-    requireThat(target.p.features.includes(ORGANIZE_FEATURE),
-      `That thread is on ${target.device}, which runs an older Nimis. Update Nimis there to settle, snooze or rename its threads from agents.`);
+    requireThat(target.p.features.includes(ORGANIZE_FEATURE), this.olderOwner(target, "settle, snooze or rename its threads"));
     if (call.kind === "rename") {
       // As locally, only the trimmed title counts.
       call = { ...call, title: call.title.trim() };
       requireThat(call.title.length <= PAIRED_TEXT_MAX, "Titles sent to a paired desktop are limited to 32,000 characters.");
     }
+    return (await this.agent(self, target, call)).result;
+  }
+  /** The queue tools for a paired thread, once this Mac has checked the caller (see Backend.checkControlCaller). */
+  async queuePaired(self: string, target: PairedTarget, call: QueueCall) {
+    requireThat(target.p.features.includes(QUEUE_FEATURE), this.olderOwner(target, call.kind === "stopTask" ? "stop its tasks" : "change its queue"));
+    // edit_queued's schema has trimmed the text, as locally.
+    if (call.kind === "editQueued") requireThat(call.text.length <= PAIRED_TEXT_MAX, "Messages to a paired desktop are limited to 32,000 characters.");
     return (await this.agent(self, target, call)).result;
   }
   /** snooze_thread and unsnooze_thread for a paired thread, once this Mac has checked the caller (see Backend.checkSnoozeCaller). */
@@ -1703,8 +1710,8 @@ export class Desktops {
   private pairedWatch(watcher: string, thread: string) {
     return this.data.pairedWatches?.find(w => w.watcher === watcher && w.thread === thread);
   }
-  private olderOwner(target: PairedTarget) {
-    return `That thread is on ${target.device}, which runs an older Nimis. Update Nimis there to answer its approvals and questions from agents.`;
+  private olderOwner(target: PairedTarget, action = "answer its approvals and questions") {
+    return `That thread is on ${target.device}, which runs an older Nimis. Update Nimis there to ${action} from agents.`;
   }
   /** This Mac's side of answering a paired thread's request: the caller's own state and watch. */
   private callerBlocked(self: string, thread: string, userRequested = false) {
