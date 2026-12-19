@@ -1646,6 +1646,14 @@ it("adds needs-input to an existing paired watch as a local answer would, and se
   const watching = async () => JSON.parse((await call("current_thread", {})).text).watchingPaired;
   const transport = x.transport;
 
+  // Nothing sent, nothing set up: here, with remote access off, which the lookup refuses.
+  const first = await raise("first");
+  a.store.setSetting("remoteAccess", { enabled: false });
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: first, allow: true, userRequested: true })).toMatchObject({ error: true });
+  a.store.setSetting("remoteAccess", { enabled: true });
+  expect(b.backend.pendingApprovals().some((r) => r.id === first)).toBe(true);
+  expect(await watching()).toBeUndefined();
+  b.backend.resolveApproval(first, false);
   // A blocked caller's lost reply sets up nothing: the owner refused for certain.
   const blocked = await raise("ls");
   a.store.updateThread(lead.id, { settledAt: Date.now() });

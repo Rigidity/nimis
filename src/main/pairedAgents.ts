@@ -11,7 +11,6 @@ import { PAIRED_TEXT_MAX } from "@shared/desktop";
 import { answerResult, pairedThreadDetails } from "./mcp";
 import type { Backend } from "./backend";
 
-
 const id = z.string().min(1).max(128);
 const sender = z.strictObject({
   thread: z.string().uuid(),

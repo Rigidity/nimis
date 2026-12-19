@@ -1688,9 +1688,6 @@ export class Desktops {
     requireThat(!long, "Answers to a paired desktop are limited to 32,000 characters each.");
     // Within what a desktop takes in one request, once sealed.
     requireThat(Buffer.byteLength(JSON.stringify(request)) <= MAX_ANSWER_BYTES, "Those answers are too long together to send to a paired desktop.");
-    // What agent() checks before sending, so a failure here certainly sent nothing.
-    requireThat(this.backend.getThread(self), "Thread unavailable.");
-    this.check(target.p);
     // Sent along, so the owning Mac reports its own refusals first, as for a local caller.
     const callerBlocked = this.callerBlocked(self, target.thread.id, request.userRequested) ?? undefined;
     const seen = this.pairedWatch(self, target.thread.id)?.seen;
@@ -1702,7 +1699,8 @@ export class Desktops {
     try {
       reply = await this.agent(self, target, { ...request, ...(callerBlocked && { callerBlocked }) });
     } catch (error) {
-      // The answer may have landed: keep what it would have set up.
+      // The answer may have landed: keep what it would have set up. Some of these failures happen
+      // before anything is sent (no route), which the error can't tell apart, so they do too.
       if (watches && !(error instanceof PeerRefusal) && this.peers.get(target.p.device) === target.p) this.watchAnswered(self, target, seen);
       throw error;
     }
