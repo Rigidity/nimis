@@ -11,7 +11,7 @@ import { NO_PROJECT, type Thread } from "@shared/types";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { sessionPrompt, type RunnerHooks } from "./runner";
-import { commit, makeClone, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
+import { commit, makeClone, tempDir, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { slugify } from "./git";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -1185,6 +1185,42 @@ for (const path of ["server", "direct"] as const) {
     }
   });
 
+  it.each(["ordinary", "assistant"] as const)(path + " binds requested worker creation to the current %s turn", async role => {
+    const t = await fixture();
+    const self = t[role];
+    const mcp = t.session(self);
+    const tool = mcp.server().tools.find(d => d.name === "create_thread")!;
+    const args = { project: t.project.id, prompt: "one", workspace: "local", watch: [], overrideUsageStop: true };
+    const start = (signal?: AbortSignal) => path === "direct" ? mcp.call("create_thread", args, { signal }) : tool.run(args, { signal });
+    const count = t.backend.listThreads().length;
+    const controller = new AbortController();
+    const lookup = vi.spyOn(t.backend as any, "lookUpGitHubRepo").mockImplementationOnce(async () => {
+      controller.abort();
+      return null;
+    });
+    try {
+      expect((await start(controller.signal)).isError).toBe(true);
+      expect(lookup).toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+    }
+    const withdraw = vi.spyOn(t.backend as any, "lookUpGitHubRepo").mockImplementationOnce(async () => {
+      t.backend.sendUserMessage(self, "stop");
+      return null;
+    });
+    try {
+      expect((await start()).isError).toBe(true);
+      expect(withdraw).toHaveBeenCalled();
+    } finally {
+      withdraw.mockRestore();
+    }
+    expect(t.backend.listThreads()).toHaveLength(count);
+    await t.backend.interruptThread(self);
+    feedSdk(t.backend, self, { type: "result", subtype: "success", is_error: false });
+    expect((await start()).isError).toBe(true);
+    expect(t.backend.listThreads()).toHaveLength(count);
+  });
+
   it.each(["ordinary", "assistant"] as const)(`${path} enforces equivalent authority for %s`, async role => {
     const t = await fixture();
     const { backend, session } = t;
@@ -1251,6 +1287,63 @@ for (const path of ["server", "direct"] as const) {
     await invoke("get_queue", target);
     await invoke("list_tasks", target);
     await invoke("get_changes", target);
+    const manage = { userRequested: true, threadId, change: { action: "effort", effort: "high" } };
+    await invoke("manage_thread", { ...manage, change: { action: "permission", permissionMode: "bypassPermissions" } }, /permission/);
+    await invoke("manage_thread", manage);
+    expect(t.thread(threadId)?.effort).toBe("high");
+    const repoEdit = { userRequested: true, projectId: project, change: { action: "update", name: "Renamed" } };
+    await invoke("manage_project", { ...repoEdit, change: { action: "update", defaults: { permissionMode: "bypassPermissions" } } }, /permission/);
+    await invoke("manage_project", repoEdit);
+    expect(backend.listProjects().find(p => p.id === project)?.name).toBe("Renamed");
+    const disposable = await backend.addProject(makeClone(tempDir()).clone);
+    const previousMode = backend.getSettings().defaultPermissionMode;
+    const settingsPatch = { defaults: { permissionMode: "plan", model: "claude-sonnet-5-5" }, setupScript: "echo prepared" };
+    const editProject = { projectId: disposable.id, change: { action: "update", ...settingsPatch } };
+    const current = () => backend.listProjects().find(p => p.id === disposable.id)!;
+    const beforeEdit = current();
+    const editor = tools.server().tools.find(d => d.name === "manage_project")!;
+    expect((path === "direct" ? await tools.call("manage_project", editProject) : await editor.run(editProject)).isError).toBe(true);
+    expect(current()).toEqual(beforeEdit);
+    t.store.updateThread(self, { permissionMode: "plan" });
+    await invoke("manage_project", { ...editProject, userRequested: true }, /plan mode/);
+    expect(current()).toEqual(beforeEdit);
+    t.store.updateThread(self, { permissionMode: "auto" });
+    await invoke("manage_project", { ...editProject, userRequested: true });
+    expect(current()).toMatchObject(settingsPatch);
+    const modelEdit = { ...repoEdit, projectId: disposable.id, change: { action: "update", defaults: { model: "x".repeat(201) } } };
+    const updateTool = tools.server().tools.find(d => d.name === "manage_project")!;
+    expect((path === "direct" ? await tools.call("manage_project", modelEdit) : await updateTool.run(modelEdit)).isError).toBe(true);
+    expect(backend.newThreadDefaults(disposable.id).defaultModel).toBe("claude-sonnet-5-5");
+    await backend.updateSettings({ defaultPermissionMode: "bypassPermissions" });
+    await invoke("manage_project", { ...repoEdit, projectId: disposable.id, change: { action: "update", defaults: { effort: "high" } } }, /permission/);
+    expect(backend.newThreadDefaults(disposable.id).defaultPermissionMode).toBe("plan");
+    await backend.updateSettings({ defaultPermissionMode: previousMode });
+    for (const [name, args] of [
+      ["send_message", { threadId, text: "skip", overrideUsageStop: true }],
+      ["watch_thread", { threadId, events: ["finished"] }],
+      ["create_thread", { prompt: "skip", watch: [] }],
+    ] as const) {
+      const malformed = { ...args, delivry: "idleOnly" };
+      const tool = tools.server().tools.find(d => d.name === name)!;
+      const result = path === "direct" ? await tools.call(name, malformed) : await tool.run(malformed);
+      expect(result.isError).toBe(true);
+      expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("delivry") });
+    }
+    const remove = { projectId: disposable.id, userRequested: true, change: { action: "remove" } };
+    const management = tools.server().tools.find(d => d.name === "manage_project")!;
+    for (const malformed of [{ ...remove, userRequested: false }, { ...remove, keepThreads: true }]) {
+      const result = path === "direct" ? await tools.call("manage_project", malformed) : await management.run(malformed);
+      expect(result.isError).toBe(true);
+      expect(backend.listProjects().some(p => p.id === disposable.id)).toBe(true);
+    }
+    if (role === "ordinary") await invoke("manage_project", { ...remove, projectId: t.project.id }, /another project/);
+    const hiddenThread = await backend.createThread({ projectId: disposable.id, workspace: "local", prompt: "local", privacy: "private", fromUser: true });
+    await invoke("manage_project", remove, /^Project cannot be removed\.$/);
+    expect(t.thread(hiddenThread.id)).toBeDefined();
+    await backend.deleteThread(hiddenThread.id, false);
+    await invoke("manage_project", remove);
+    expect(backend.listProjects().some(p => p.id === disposable.id)).toBe(false);
+    expect(existsSync(disposable.path)).toBe(true);
     await invoke("get_diff", { threadId, section: "staged", path: "a" }, /Inspection unavailable/);
     await invoke("read_message", { threadId, seq: 1, offset: 0, proof: "forged" }, /Inspection unavailable/);
     const workerTree = await backend.createThread({ projectId: project, prompt: "inspect", workspace: "worktree", permissionMode: "auto" });
@@ -2090,7 +2183,7 @@ for (const dispatch of ["direct", "server"])
       const worker = other.backend.listThreads().find((w) => w.workspace === "worktree")!;
       await waitFor(() => other.sessions.has(worker.id), "remote worker");
       const nested = other.session(worker.id);
-      const child = { projectId: other.project.id, prompt: "nested", workspace: "worktree", watch: ["finished"] };
+      const child = { project: other.project.id, prompt: "nested", workspace: "worktree", watch: ["finished"] };
       const create = nested.server().tools.find((tool) => tool.name === "create_thread")!;
       const denied =
         dispatch === "direct" ? await nested.call("create_thread", child) : await create.run(z.object(create.shape).parse(child));

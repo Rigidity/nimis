@@ -996,10 +996,11 @@ this.store.noteAfterCompaction(id, seq, compactionSeed(history), carried);
 [`src/main/claude/runner.ts`](src/main/claude/runner.ts)
 
 ~~~~ts
-permissionDecisionReason: invalidSchedule ? "Invalid schedule request. Check the destination inside input."
+permissionDecisionReason: unsupported ? "Unsupported field. Check the tool arguments."
+  : invalidSchedule ? "Invalid schedule request. Check the destination inside input."
   : invalid ? "Provide one supported assistant settings change."
   : invalidSettings ? "Change only the settings change_settings lists. The usage stop and relaunch policy stay in Settings."
-  : "Only the main agent can request explicit message delivery, manage desktop work, propose assistant settings or change a thread’s snooze.",
+  : "Only the main agent can request this action for the current turn.",
 ~~~~
 
 ### Repository result header
@@ -1528,6 +1529,14 @@ List the selected account’s tools and input schemas. Pass nextCursor as cursor
 Remote work may spend usage and run setup. Start with project ID, reason and text. Steer your assignment by ID and text or stop by ID. Use a fresh UUID per operation and reuse it on retry. Start returns an assignment ID. Delivery and updates are asynchronous. Approvals stay local.
 
 - `userRequested` — When the user asked for this. Take over an identical assignment on this checkout without starting a second worker.
+
+### manage_project
+
+Only on explicit request. Update a local repository name, setup script (runs in future worktrees) or defaults (replaces all overrides). Remove permanently deletes all its Nimis threads and schedules. Keeps repository files. For Beads use change_settings.
+
+### manage_thread
+
+Only on explicit request. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.
 
 ### move_queued
 

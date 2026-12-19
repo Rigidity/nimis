@@ -169,6 +169,7 @@ describe("nimis MCP server", () => {
       "list_tasks",
       "get_changes",
       "get_diff",
+      "manage_thread", "manage_project",
       "create_thread",
       "send_message",
       "edit_queued",
