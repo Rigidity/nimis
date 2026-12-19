@@ -7,6 +7,7 @@ import { z } from "zod";
 import { isOrdinary } from "@shared/privacy";
 import { isBusy, PERMISSION_VALUES, upgradePermissionMode } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
+import { inspectChanges, InspectionError } from "./mcpChanges";
 import { pairedThreadDetails } from "./mcp";
 import type { Backend } from "./backend";
 
@@ -23,12 +24,15 @@ const agentRequest = z.discriminatedUnion("kind", [
     delivery: z.enum(["steer", "idleOnly"]).optional(),
     userRequested: z.boolean().optional(), overrideUsageStop: z.boolean().optional(),
   }),
+  z.strictObject({ kind: z.literal("changes"), id, sender, section: z.enum(["committed", "staged"]).optional(),
+    path: z.string().min(1).max(256).optional(), limit: z.number().int().min(1).max(25).optional(), offset: z.number().int().nonnegative().optional() }),
   z.strictObject({ kind: z.literal("interrupt"), id, sender }),
 ]);
 /** A request as the sender's Mac builds it, before adding the target and sender. */
 export type AgentCall =
   | { kind: "read"; compact?: boolean; inputs?: boolean }
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
+  | { kind: "changes"; section?: "committed" | "staged"; path?: string; limit?: number; offset?: number }
   | { kind: "interrupt" };
 
 export const AGENT_FEATURE = "agents/1";
@@ -60,6 +64,18 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
   // give it their queue ownership and attribution.
   if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
   switch (a.kind) {
+    case "changes": {
+      if (thread.assistant) throw new Error("Thread unavailable.");
+      try {
+        const { base, files, diff } = await inspectChanges(b, thread.id, a.section && a.path ? { section: a.section, path: a.path } : undefined);
+        const start = a.offset ?? 0;
+        const end = start + (a.limit ?? 10);
+        return { result: diff ?? { base, items: files.slice(start, end), nextOffset: files.length > end ? end : null } };
+      } catch (error) {
+        if (error instanceof InspectionError) throw error;
+        throw new Error("Inspection unavailable. Check the repository and Git checkout.");
+      }
+    }
     case "read":
       return { thread: pairedThreadDetails(b, thread, a.compact), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
     case "send": {

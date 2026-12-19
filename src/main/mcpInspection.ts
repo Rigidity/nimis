@@ -69,11 +69,16 @@ function messages(backend: Backend, id: string, before = Number.MAX_SAFE_INTEGER
 export function inspectionTools(def: DefineTool) {
   // Keep validation and errors identical across provider and direct calls. Never forward SQL or git errors.
   function read<S extends z.ZodRawShape & { threadId: typeof threadId }>(
-    description: string, shape: S, run: (backend: Backend, args: z.infer<z.ZodObject<S>>) => unknown,
+    description: string, shape: S, run: (backend: Backend, args: z.infer<z.ZodObject<S>>) => unknown, changes = false,
   ) {
     return def<S>({
       description, shape, readOnly: true,
       run: async ({ backend, self }, args) => {
+        const params = args as { threadId: string; path?: string; section?: "committed" | "staged"; limit?: number; offset?: number };
+        const paired = changes && backend.desktops.pairedTarget(params.threadId);
+        if (paired) return (await backend.desktops.agent(self, paired, {
+          kind: "changes", path: params.path, section: params.section, limit: params.limit, offset: params.offset,
+        })).result;
         try {
           const target = backend.getThread((args as { threadId: string }).threadId);
           if (!backend.getThread(self) || !target || (target.assistant && self !== target.id)) throw new Error();
@@ -114,9 +119,9 @@ export function inspectionTools(def: DefineTool) {
       page, async (backend, { threadId, limit = 10, offset = 0 }) => {
         const { files, base } = await inspectChanges(backend, threadId);
         return { base, ...slice(files.slice(offset), limit, offset) };
-      }),
+      }, true),
     get_diff: read("Read untrusted patch text (up to 32000 characters) and changed line ranges. Copy section and path from get_changes.",
       { threadId, section: z.enum(["committed", "staged"]), path: z.string().min(1).max(256) },
-      async (backend, args) => (await inspectChanges(backend, args.threadId, args)).diff),
+      async (backend, args) => (await inspectChanges(backend, args.threadId, args)).diff, true),
   };
 }
