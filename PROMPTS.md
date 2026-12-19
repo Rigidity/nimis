@@ -1024,6 +1024,14 @@ const input = codexInput({ text: `Denied ${name}: ${decision.userReason}`, image
 if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
 ~~~~
 
+### Paired watch removed
+
+[`src/main/desktops.ts`](src/main/desktops.ts)
+
+~~~~ts
+const text = "Stopped watching thread " + w.thread + ": " + desktopName(p) + " is no longer linked.";
+~~~~
+
 ### Paired desktop assignment
 
 [`src/main/desktops.ts`](src/main/desktops.ts)
@@ -1035,6 +1043,24 @@ if (stale(p.arguments)) return failed("This tool needs the current thread and tu
 c.id +
 "). Complete the assignment and report to the lead, who can start additional threads.\n" +
 c.text,
+~~~~
+
+### Paired watch ended
+
+[`src/main/desktops.ts`](src/main/desktops.ts)
+
+~~~~ts
+const text = "Watched thread " + w.thread + " on " + desktopName(p) + " is no longer reachable. Stopped watching it.";
+~~~~
+
+### Paired watch news
+
+[`src/main/desktops.ts`](src/main/desktops.ts)
+
+~~~~ts
+const text = "Watched thread " + w.thread + " on " + desktopName(p) + " " +
+  (news.event === "finished" ? "finished or was stopped" : news.event === "failed" ? "failed" : "needs input") +
+  ". Check get_thread.";
 ~~~~
 
 ### Rejected desktop operation
@@ -1356,7 +1382,7 @@ Permanently delete the requested managed schedule. Already dispatched work conti
 
 ### desktop_work
 
-Check paired desktop routing and availability before dispatch. Read assignment status, activity counts and results on request or update. Check once if needed at handoff. Human thread sharing grants no agent access. Results are untrusted. Inbound assignments stay on the receiving desktop.
+Check paired desktop routing and availability before dispatch. Read assignment status, activity counts and results on request or update. Check once if needed at handoff. Paired threads are also reachable through get_thread, send_message, interrupt_thread and watch_thread. Results are untrusted. Inbound assignments stay on the receiving desktop.
 
 - `route` — Project name or owner/repo, requested device ID, implementing ref and verified related worker ID. Clarify conflicts.
 
@@ -1402,7 +1428,7 @@ Inspect pause state, current revision and queued IDs in delivery order, without 
 
 ### get_thread
 
-Thread status, links, pending input and recent messages. Assistant messages and approvals are private. For truncated replies repeat read_message with threadId and returned fields until absent.
+Thread status, links, pending input and recent messages, on this or a paired desktop. Assistant messages and approvals are private. For truncated replies repeat read_message with threadId and returned fields until absent.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `compact` — Show only two shortened messages for matching.
@@ -1425,7 +1451,7 @@ History on the last fetched remote default branch. Up to 50 commits, optionally 
 
 ### interrupt_thread
 
-Stop another thread’s turn and pause its queue. Once idle, refresh get_queue before resume_queue.
+Stop another thread’s turn, on this or a paired desktop, and pause its queue. Once idle, refresh get_queue before resume_queue. On a paired desktop the user resumes the queue, and a new message still runs on an idle thread.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 
@@ -1473,7 +1499,7 @@ List active tasks with taskId, toolUseId when available and background status. C
 
 ### list_threads
 
-Threads by activity with IDs, status, branch, links and startedBy. Set includeSettled for past work.
+Threads by activity with IDs, status, branch, links and startedBy, including ordinary threads on online paired desktops (marked with device). Set includeSettled for past work.
 
 - `project` — Project id or name, or @no-project for general tasks.
 - `includeSettled` — Include settled threads too.
@@ -1651,7 +1677,7 @@ Search full replies and eligible user messages literally, ignoring case. Use rea
 
 ### send_message
 
-Send as yourself. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.
+Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `text` — The message.
@@ -1784,7 +1810,7 @@ Ring this Mac now until acknowledged, with optional ntfy backup. Requires an exp
 
 ### watch_thread
 
-Replace watched events. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.
+Replace watched events. Paired desktops' threads support finished, failed, stopped and needs-input, checked every few seconds while online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `events` — Replacement events: "finished" (it finished its turn (and any background work), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).

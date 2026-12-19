@@ -190,6 +190,7 @@ import { createRunner as providerRunner, ProviderTitler, readTranscript } from "
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { Desktops } from "./desktops";
+import type { WatchInputs } from "./pairedAgents";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
@@ -923,6 +924,43 @@ export class Backend {
     return this.deliverMessage(id, "From the lead on the paired desktop (agent input): " + text,
       { fromThread: "peer", delegated: true, unsnooze: false, steer, source: "Steering from the paired desktop lead." });
     // @endprompt
+  }
+
+  /**
+   * Whether a watcher can take news of a paired desktop's thread now (see Desktops.pairedWatchNews):
+   * "hold" retries on a later poll, so news waits while the watcher is snoozed, and "drop" discards
+   * it, as local watches pause while the watcher is settled or leaving.
+   */
+  pairedWatcher(watcherId: string): "ready" | "hold" | "drop" {
+    if (this.quitting) return "hold";
+    const watcher = this.eligibleWatcher(watcherId);
+    if (!watcher || this.isLocalOnly(watcherId)) return "drop";
+    return watcher.snoozedUntil !== null ? "hold" : "ready";
+  }
+
+  /** Delivers it as local watch news is: behind a paused queue, or added to a note already waiting. False to retry. */
+  pairedWatchNote(watcherId: string, text: string) {
+    const state = this.pairedWatcher(watcherId);
+    if (state !== "ready") return state === "drop";
+    try {
+      this.deliverWatchNews(watcherId, [text]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** For watchers on paired desktops: the latest input that wasn't watch news, and whether the latest input was. */
+  watchInputs(threadId: string): WatchInputs {
+    const news = (e: Extract<ThreadEvent, { kind: "user" }>) => !!e.fromNimis && !e.fromUser && !e.directEdit && !e.delegatedBy
+      && !e.scheduled && !!watchNoteLines(e.text);
+    let onWatchNews: boolean | undefined;
+    const latest = this.store.lastInputSeq(threadId, (e) => {
+      const skip = news(e);
+      onWatchNews ??= skip;
+      return skip;
+    });
+    return { latest, onWatchNews: !!onWatchNews };
   }
 
   desktopReport(id: string, text: string) {
@@ -4792,11 +4830,41 @@ export class Backend {
     return { status: "Queued", messageId, revision: this.queueRevisions.get(threadId) };
   }
 
-  private deliveryTarget(threadId: string, self: string, delivery: "steer" | "idleOnly", userRequested = false) {
-    if (self === threadId || !this.inTurn(self) || this.interrupted.has(self)) {
-      throw new Error("Delivery requires an active sender and another worker.");
+  /**
+   * The sender's half of the checks for steer and idleOnly delivery, which a paired desktop's sender
+   * runs on its own Mac before the target's Mac runs the other half (see deliveryTarget).
+   */
+  checkPairedSender(self: string, worker: string, delivery: "steer" | "idleOnly") {
+    this.checkActiveSender(self);
+    this.controlCaller(self);
+    if (delivery === "idleOnly") this.checkIdleSender(self, worker);
+  }
+
+  private checkActiveSender(self: string) {
+    if (!this.inTurn(self) || this.interrupted.has(self)) throw new Error("Delivery requires an active sender and another worker.");
+  }
+
+  private checkIdleSender(self: string, threadId: string) {
+    // Require an empty sender queue too, including across pauses and restarts.
+    if (this.store.listQueue(self).length) throw new Error("Not sent. Process queued messages first.");
+    const limits = this.deliveryLimits.get(self);
+    if (!limits || (!this.pending.has(self) && !limits.reporting)) {
+      // @prompt No sender turn
+      throw new Error("Not sent. Wait for an active sender turn.");
+      // @endprompt
     }
-    const target = this.controlTarget(self, threadId, delivery === "steer", { anyPermission: userRequested });
+    if (this.decisionSuperseded(self, threadId)) {
+      // @prompt Superseded instructions
+      throw new Error("Not sent. Instructions changed. Use the latest instructions next turn.");
+      // @endprompt
+    }
+  }
+
+  private deliveryTarget(threadId: string, self: string, delivery: "steer" | "idleOnly", userRequested = false, paired?: PermissionMode) {
+    const local = paired === undefined;
+    if (self === threadId) throw new Error("Delivery requires an active sender and another worker.");
+    if (local) this.checkActiveSender(self);
+    const target = this.controlTarget(self, threadId, delivery === "steer", { anyPermission: userRequested }, paired);
     if (!this.activeWatcher(target) || target.snoozedUntil !== null || this.interrupted.has(threadId)
       || this.forcing.has(threadId) || this.resumes.has(threadId)
       || (target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))) {
@@ -4807,19 +4875,7 @@ export class Backend {
       throw new Error("Worker stopped or paused. Check its state before sending.");
     }
     if (delivery === "idleOnly") {
-      // Require an empty sender queue too, including across pauses and restarts.
-      if (this.store.listQueue(self).length) throw new Error("Not sent. Process queued messages first.");
-      const limits = this.deliveryLimits.get(self);
-      if (!limits || (!this.pending.has(self) && !limits.reporting)) {
-        // @prompt No sender turn
-        throw new Error("Not sent. Wait for an active sender turn.");
-        // @endprompt
-      }
-      if (this.decisionSuperseded(self, threadId)) {
-        // @prompt Superseded instructions
-        throw new Error("Not sent. Instructions changed. Use the latest instructions next turn.");
-        // @endprompt
-      }
+      if (local) this.checkIdleSender(self, threadId);
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
         // @prompt Idle delivery unavailable
         throw new Error("Not sent. The worker must be idle with an empty queue.");
@@ -4829,7 +4885,7 @@ export class Backend {
     return { target, queue };
   }
 
-  async sendAgentMessageWithDelivery(threadId: string, text: string, self: string, delivery: "steer" | "idleOnly", signal?: AbortSignal, pr?: string, userRequested = false) {
+  async sendAgentMessageWithDelivery(threadId: string, text: string, self: string, delivery: "steer" | "idleOnly", signal?: AbortSignal, pr?: string, userRequested = false, paired?: PermissionMode) {
     if (pr !== undefined) {
       if (delivery !== "idleOnly" || !/^[\w.-]+\/[\w.-]+#\d+$/.test(pr)) throw new Error("Supply one owner/repo#number for idleOnly delivery.");
       pr = prIdentity(pr)!;
@@ -4837,7 +4893,7 @@ export class Backend {
       if (!this.prAssignments(self).some(w => w.threadIds.includes(threadId) && prIdentity(w.pr) === pr))
         throw new Error("Not sent. Check the current assignment for this PR.");
     }
-    const { target, queue } = this.deliveryTarget(threadId, self, delivery, userRequested);
+    const { target, queue } = this.deliveryTarget(threadId, self, delivery, userRequested, paired);
     if (delivery === "steer") text = checkedCorrection(text);
     signal?.throwIfAborted();
     // Choose and dispatch synchronously after the last check. A late provider
@@ -4868,28 +4924,40 @@ export class Backend {
    * The thread `self`'s agent may control, or an error giving the reason it can't. `anyPermission`
    * skips the permission ceiling for actions that grant the target nothing (snoozing), and
    * `settledTarget` accepts a settled target for actions that take it back (resuming its queue).
+   * `paired` is the permission mode of a sender on a paired desktop, which checks its own side
+   * (see checkPairedSender): this Mac checks only the target.
    */
   private controlTarget(self: string, threadId: string, allowTargetApproval = false,
-    { anyPermission = false, settledTarget = false } = {}): Thread {
-    const caller = this.mustThread(self);
+    { anyPermission = false, settledTarget = false } = {}, paired?: PermissionMode): Thread {
+    const ceiling = paired ?? this.controlCaller(self).permissionMode;
     const target = this.mustThread(threadId);
     const unavailable = (why: string) => new Error(`Thread unavailable for agent control: ${why}`);
-    if (caller.permissionMode === "plan") throw unavailable("your thread is in plan mode. The user can switch it out of plan mode.");
+    if (ceiling === "plan") throw unavailable("your thread is in plan mode. The user can switch it out of plan mode.");
     if (target.assistant && self !== threadId) throw unavailable("the assistant conversation is private.");
-    if (!anyPermission && !permissionWithin(target.permissionMode, caller.permissionMode)) throw unavailable("it has higher permissions than your thread.");
-    if (caller.settledAt !== null) throw unavailable("your thread is settled.");
+    if (!anyPermission && !permissionWithin(target.permissionMode, ceiling)) throw unavailable("it has higher permissions than your thread.");
     if (target.settledAt !== null && !settledTarget) throw unavailable("it's settled.");
-    if (this.hasPendingApproval(self)) throw unavailable("your thread has an approval waiting.");
     if (!allowTargetApproval && this.hasPendingApproval(threadId)) throw unavailable("it has an approval or question waiting.");
     if (this.quitting) throw unavailable("Nimis is quitting.");
-    if (!this.runners.has(self)) throw unavailable("your thread's session isn't running.");
-    if (this.deleting.has(self) || this.deleting.has(threadId)
-      || this.changingPermissions.has(self) || this.changingPermissions.has(threadId)
-      || this.pendingStops.has(self) || this.handoffs.has(self) || this.handoffs.has(threadId)) {
+    if (this.deleting.has(threadId) || this.changingPermissions.has(threadId) || this.handoffs.has(threadId)) {
       throw unavailable("one of the threads is changing state (stopping, switching sessions or permissions, or being deleted). Check get_thread and retry.");
     }
     if (this.pendingStops.has(threadId)) throw new Error("Wait for the stop to finish, then refresh with get_queue.");
     return target;
+  }
+
+  /** The calling thread's half of controlTarget, which a paired desktop's sender runs on its own Mac. */
+  private controlCaller(self: string): Thread {
+    const caller = this.mustThread(self);
+    const unavailable = (why: string) => new Error(`Thread unavailable for agent control: ${why}`);
+    if (caller.permissionMode === "plan") throw unavailable("your thread is in plan mode. The user can switch it out of plan mode.");
+    if (caller.settledAt !== null) throw unavailable("your thread is settled.");
+    if (this.hasPendingApproval(self)) throw unavailable("your thread has an approval waiting.");
+    if (this.quitting) throw unavailable("Nimis is quitting.");
+    if (!this.runners.has(self)) throw unavailable("your thread's session isn't running.");
+    if (this.deleting.has(self) || this.changingPermissions.has(self) || this.pendingStops.has(self) || this.handoffs.has(self)) {
+      throw unavailable("one of the threads is changing state (stopping, switching sessions or permissions, or being deleted). Check get_thread and retry.");
+    }
+    return caller;
   }
 
   private agentQueue(self: string, threadId: string, revision: string, userRequested = false) {

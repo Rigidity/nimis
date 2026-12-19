@@ -2709,6 +2709,14 @@ export class Store {
       .map(r => ({ ownerId: String(r.watcher_id), ref: String(r.ref), threadId: String(r.thread_id), watchedAt: Number(r.created_at) }));
   }
 
+  /** The seq of the thread's latest input to its main agent for which `skip` is false, if any. Visits inputs newest first. */
+  lastInputSeq(threadId: string, skip: (event: Extract<ThreadEvent, { kind: "user" }>) => boolean): number | undefined {
+    const rows = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
+      ORDER BY seq DESC`).iterate(threadId);
+    for (const row of rows) if (!skip(JSON.parse(String(row.json)))) return Number(row.seq);
+    return undefined;
+  }
+
   /** Most recent human input in the pending batch or last answered group.
    * Queued inputs enter the log only at dispatch. Follow recovery notes back
    * to their original inputs for watch routing only, never for grants. */
