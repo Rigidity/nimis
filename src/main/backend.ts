@@ -4700,8 +4700,10 @@ export class Backend {
       // it so that a withdrawal reaches the session before a turn on that news.
       const ahead = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId));
       const id = randomUUID();
-      const origin = { ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }) };
+      const origin = { ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }) };
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(Object.keys(origin).length && { origin }) });
+      if (how.enqueue && !this.queuePaused.has(threadId) && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))
+        this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
       if (ahead) this.putNewsLast(threadId);
       if (how.watch) this.recordWatchNote(id, trimmed, how.watch);
       else if (fromThread && !attachments.length) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction, agentMessage: !!delegatedBy });
@@ -4853,21 +4855,19 @@ export class Backend {
     if (self === threadId) throw new Error("Delivery requires an active sender and another worker.");
     if (local) this.checkActiveSender(self);
     const target = this.controlTarget(self, threadId, delivery === "steer", { anyPermission: userRequested }, paired);
-    if (local && userRequested && delivery === "idleOnly") this.checkIdleSender(self, threadId);
-    if (userRequested && this.activeWatcher(target) && (target.snoozedUntil !== null || this.interrupted.has(threadId)
-      || this.forcing.has(threadId) || this.resumes.has(threadId) || this.queuePaused.has(threadId)
-      || (target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId))))) return null;
-    if (!this.activeWatcher(target) || target.snoozedUntil !== null || this.interrupted.has(threadId)
-      || this.forcing.has(threadId) || this.resumes.has(threadId)
-      || (target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))) {
+    if (local && delivery === "idleOnly") this.checkIdleSender(self, threadId);
+    if (!this.activeWatcher(target)) throw new Error("Worker unavailable. Check its state before sending.");
+    if (target.snoozedUntil !== null || this.interrupted.has(threadId) || this.forcing.has(threadId) || this.resumes.has(threadId)
+        || (target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))) {
+      if (userRequested) return null;
       throw new Error("Worker unavailable. Check its state before sending.");
     }
+    if (userRequested && this.queuePaused.has(threadId)) return null;
     const queue = this.getQueue(threadId);
     if (delivery === "steer" && !isBusy(target.status) && (queue.paused || target.status !== "idle")) {
       throw new Error("Worker stopped or paused. Check its state before sending.");
     }
     if (delivery === "idleOnly") {
-      if (local && !userRequested) this.checkIdleSender(self, threadId);
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
         // @prompt Idle delivery unavailable
         throw new Error("Not sent. The worker must be idle with an empty queue.");
@@ -5277,7 +5277,7 @@ export class Backend {
       this.pauseQueue(threadId, "Inspect the older PR report. Edit or remove it before resuming.");
       return;
     }
-    if (!head || this.queueEditing.has(head.id) || this.stopped(thread.provider)) return;
+    if (!head || (head.origin?.waitForWake && thread.snoozedUntil !== null) || this.queueEditing.has(head.id) || this.stopped(thread.provider)) return;
     // Preserve the automatic handoff before another watch report starts a turn.
     // The queue still needs resuming if delegation ends while tasks finish.
     if (this.awaitingPrReport(threadId)) {
@@ -7196,6 +7196,7 @@ export class Backend {
     if (this.launching) return;
     const waking = this.resumingNews;
     this.resumingNews = new Set();
+    for (const id of waking) if (this.store.listQueue(id)[0]?.origin?.waitForWake) this.drainQueue(id);
     this.attention.resume(waking);
     this.phoneDigest.refresh();
     const refresh = new Set<string>();
@@ -9708,7 +9709,7 @@ export class Backend {
         }
         route.automatic = false;
       }
-      if (this.canFollowPr(owner, worker, route.requested)) this.prRoutes.set(id, route);
+      if (!this.followProblem(owner, worker, route.requested)) this.prRoutes.set(id, route);
     }
     this.savePrRoutes();
   }
@@ -9757,13 +9758,18 @@ export class Backend {
   }
 
   /** `requested`: the user asked `parent` to follow a worker another thread started. */
-  private canFollowPr(parent: Thread, worker: Thread, requested = false): boolean {
+  private followProblem(parent: Thread, worker: Thread, requested = false) {
+    if (!requested && worker.parentId !== parent.id) return "Another thread delegated this worker. Take over only with userRequested.";
+    if (worker.assistant) return "The assistant conversation is private.";
+    if (parent.permissionMode === "plan") return "The watcher is in plan mode.";
+    if (!permissionWithin(worker.permissionMode, parent.permissionMode)) return "The worker exceeds the watcher's permissions.";
     const providers = this.getSettings().providers;
-    return (worker.parentId === parent.id || requested) && !worker.assistant && parent.permissionMode !== "plan"
-      && permissionWithin(worker.permissionMode, parent.permissionMode)
-      && [parent, worker].every(t => this.activeWatcher(t) && !this.changingPermissions.has(t.id) && !this.interrupted.has(t.id) && !this.lastTurnStopped.has(t.id)
-        && t.status !== "error" && !this.pendingStops.has(t.id)
-        && providers.includes(t.provider));
+    for (const t of [parent, worker]) {
+      const reason = !this.activeWatcher(t) ? "inactive" : this.changingPermissions.has(t.id) ? "changing permissions"
+        : this.interrupted.has(t.id) || this.pendingStops.has(t.id) ? "stopping" : this.lastTurnStopped.has(t.id) ? "last turn stopped"
+        : t.status === "error" ? "session error" : !providers.includes(t.provider) ? "provider disabled" : null;
+      if (reason) return (t === parent ? "Watcher" : "Worker") + " unavailable. Reason: " + reason;
+    }
   }
 
   /** Advance only from fresh observations. While busy, compare against the last
@@ -9784,7 +9790,7 @@ export class Backend {
       return;
     }
     if (worker?.snoozedUntil != null || parent?.snoozedUntil != null) return;
-    if (!worker || !parent || !this.canFollowPr(parent, worker, route.requested)) return stall();
+    if (!worker || !parent || this.followProblem(parent, worker, route.requested)) return stall();
     const now = this.now();
     if ([route.blockedSince, route.pass?.since].some(start => start !== undefined && now - start >= 30 * 60_000)) return stall();
     const wait = () => { if (route.blockedSince === undefined) { route.blockedSince = now; this.savePrRoutes(); } };
@@ -9955,7 +9961,7 @@ export class Backend {
         return this.watchThread(owner, id, events, options);
       } catch (error) {
         if (!(error instanceof WorkerBusy)) throw error;
-        await new Promise(resolve => setTimeout(resolve, 250));
+        await sleep(250, undefined, { signal });
       }
     }
   }
@@ -9983,12 +9989,10 @@ export class Backend {
     const kept = this.prRoutes.get(watchedId);
     const requested = !!follow && worker.parentId !== watcherId && (!!options.userRequested || (!!kept?.requested && kept.parent === watcherId));
     if (follow) {
-      if (worker.parentId !== watcherId && !requested) throw new Error("Another thread delegated this worker. Take over only with userRequested.");
-      if (parent.permissionMode === "plan" || !permissionWithin(worker.permissionMode, parent.permissionMode))
-        throw new Error("Follow-up requires a sender outside plan mode with at least the worker's permissions.");
+      const problem = this.followProblem(parent, worker, requested);
+      if (problem) throw new Error(problem);
       if (!this.runners.has(watcherId)) throw new Error("The watcher has no active session.");
       if (this.decisionSuperseded(watcherId, watchedId, follow.ref)) throw new Error("Instructions changed. Recheck the assignment.");
-      if (!this.canFollowPr(parent, worker, requested)) throw new Error("Check for a stopped or inactive session, permission change or disabled provider.");
       for (const t of [parent, worker]) {
         if (this.store.listQueue(t.id).length || this.queuePaused.has(t.id)) throw new Error("Queue pending or paused on " + t.id);
         if (this.handoffs.has(t.id)) throw new Error("Session switch in progress on " + t.id);
@@ -9997,6 +10001,7 @@ export class Backend {
       if (!follow.pr?.head) throw new Error("Refresh the PR to verify its head.");
       if (follow.role !== "implementing") throw new Error("The worker must implement this PR.");
       if (!coversFollowUp(events)) throw new Error("Watch finished, failed, stopped, needs-input and pr.");
+      if (worker.status === "awaiting-approval") throw new Error("Worker needs input. Resolve the pending request first.");
       if (worker.status !== "idle" || this.hasActiveTasks(watchedId)) throw new WorkerBusy("Waiting for the worker to finish.");
     }
     const previous = this.prRoutes.get(watchedId);

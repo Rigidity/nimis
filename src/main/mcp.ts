@@ -92,7 +92,7 @@ const CHECKLIST_NOTE = "Your own checklist notes.";
 const RECENT_MESSAGES = 6;
 const RECENT_CHARS = 400;
 /**
- * Keep the existing bound for automatic settlement eligibility and approval previews.
+ * Bound approval previews independently of worker report length.
  */
 const WHOLE_CHARS = 4000;
 
@@ -388,7 +388,7 @@ const TOOLS = {
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
       if (args.overrideUsageStop === true) {
-        backend.activeCaller(self, true);
+        backend.checkPairedSender(self, args.threadId, "steer");
         if (args.delivery || args.pr) throw new Error("Omit delivery and pr for a one-turn usage override.");
       }
       const paired = backend.desktops.pairedTarget(args.threadId);
