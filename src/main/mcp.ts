@@ -19,7 +19,6 @@ import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shar
 import type { TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
-import { watchNoteLines } from "@shared/watchNote";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
 import { slotTools } from "./mcpSlots";
@@ -428,7 +427,6 @@ const TOOLS = {
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
         if (args.verbosePr !== undefined || args.followPr !== undefined || args.continueOnPass) throw new Error("PR options are not available across desktops.");
-        backend.activeCaller(self);
         backend.desktops.watchPaired(self, paired, args.events);
         return `Watching it for: ${args.events.join(", ")}. On a paired desktop, finished news also covers a stop, and turns on other watch news are skipped.`;
       }
@@ -942,10 +940,9 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
  */
 export function pairedThreadDetails(backend: Backend, t: Thread, compact = false) {
   const events = t.assistant ? [] : backend.recentMessageEvents(t.id, compact ? 2 : RECENT_MESSAGES);
-  // Whether watch news started the latest turn. A paired watcher isn't told when such a turn ends,
+  // Where the latest input besides watch news is. A paired watcher isn't told about turns since then,
   // which is what keeps watches across desktops from looping (see Desktops.pairedWatchNews).
-  const input = t.assistant ? undefined : backend.lastInput(t.id);
-  const onWatchNews = !!input && !input.fromUser && !input.delegatedBy && !!watchNoteLines(input.text);
+  const inputSeq = t.assistant ? undefined : backend.lastInputBesidesNews(t.id);
   const waiting = t.assistant ? [] : backend.pendingApprovals().filter((a) => a.threadId === t.id)
     .map((a) => ({ ...approvalSummary(a), canAllow: false, whyNot: "Answer on the owning desktop." }));
   return {
@@ -960,7 +957,7 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
     links: t.links.map(linkDetails),
     workspace: t.workspace,
     queuedMessages: backend.getQueue(t.id).items.length,
-    ...(onWatchNews && { onWatchNews }),
+    ...(inputSeq !== undefined && { inputSeq }),
     ...(waiting.length ? { waitingFor: waiting } : {}),
     // read_message cursors only work on this Mac.
     recentMessages: recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),

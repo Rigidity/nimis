@@ -949,8 +949,10 @@ export class Backend {
     }
   }
 
-  lastInput(threadId: string) {
-    return this.store.lastInput(threadId);
+  /** The seq of the thread's latest input that wasn't watch news, for watchers on paired desktops. */
+  lastInputBesidesNews(threadId: string) {
+    return this.store.lastInputSeq(threadId, (e) => !!e.fromNimis && !e.fromUser && !e.directEdit && !e.delegatedBy
+      && !e.scheduled && !!watchNoteLines(e.text));
   }
 
   desktopReport(id: string, text: string) {

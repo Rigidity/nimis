@@ -92,7 +92,11 @@ type Peer = Pair & {
   attempted: Set<string>;
 };
 /** A local thread watching a paired desktop's thread (see watch_thread). `seen` is the last reported state. */
-type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; stoppedByWatcher?: boolean };
+/**
+ * `seen` is the last state handled. `input` is the host's latest input that wasn't watch news when
+ * news was last reported (see pairedWatchNews).
+ */
+type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean };
 export type PairedTarget = { p: Peer; thread: Thread; device: string };
 /** What a watcher hears about a paired thread, from its directory row. */
 function pairedNews(t: Thread) {
@@ -147,6 +151,8 @@ function requireThat(ok: unknown, message = "Desktop unavailable. Refresh and tr
   if (!ok) throw new Error(message);
 }
 const message = (e: unknown) => (e instanceof Error ? e.message : "Desktop unavailable");
+/** The other desktop's own answer, as opposed to a failure that may have followed delivery. */
+class PeerRefusal extends Error {}
 type Transport = (url: string, channel: string, bearer: string, body: unknown) => Promise<any>;
 async function post(url: string, channel: string, bearer: string, body: unknown) {
   if (isolatedTest()) throw new Error("Tailscale connections are disabled in tests.");
@@ -160,7 +166,7 @@ async function post(url: string, channel: string, bearer: string, body: unknown)
   if (response.status === 401) throw new Error("Trust was revoked or pairing is incomplete.");
   if (!response.ok) throw new Error("Desktop unavailable or incompatible.");
   const result = (await response.json()) as { error?: string; value: unknown };
-  if (result.error) throw new Error(result.error);
+  if (result.error) throw new PeerRefusal(result.error);
   return result.value;
 }
 
@@ -573,7 +579,7 @@ export class Desktops {
         }
         if (target) target.path = "LAN · " + host;
         else this.path = "LAN · " + host;
-        if (response.error) throw new Error(response.error);
+        if (response.error) throw new PeerRefusal(response.error);
         return response.value;
       }
     validate();
@@ -631,7 +637,7 @@ export class Desktops {
     this.check(p);
     if (!group) return result;
     const response = open(p.secret, context + "/" + nonce, result);
-    if (response.error) throw new Error(response.error);
+    if (response.error) throw new PeerRefusal(response.error);
     if (channel === "management" && (body as { action: string }).action === "health")
       p.boot = uuid.parse(response.value.update.boot);
     return response.value;
@@ -1551,18 +1557,22 @@ export class Desktops {
   async agent(self: string, target: PairedTarget, request: AgentCall): Promise<{ thread?: any; result?: unknown }> {
     const caller = this.backend.getThread(self);
     requireThat(caller, "Thread unavailable.");
-    const { p } = target;
+    const p = this.check(target.p);
     const sender = { thread: self, permissionMode: caller.permissionMode };
+    // As locally, a thread isn't told about a stop it made itself. Marked first, since the stop
+    // can show in a poll before the reply arrives.
+    const stopping = request.kind === "interrupt"
+      ? (this.data.pairedWatches ?? []).filter(w => w.watcher === self && w.thread === target.thread.id && !w.stoppedByWatcher) : [];
+    for (const w of stopping) w.stoppedByWatcher = true;
     try {
-      const reply = await this.send(this.check(p), "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
-      // As locally, a thread isn't told about a stop it made itself.
-      if (request.kind === "interrupt" && reply.result === "Stopped its current turn.")
-        for (const w of this.data.pairedWatches ?? []) if (w.watcher === self && w.thread === target.thread.id) w.stoppedByWatcher = true;
-      return reply;
+      return await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
     } catch (error) {
-      // A lost reply can follow delivery. Never invite a blind resend.
-      if (request.kind !== "read") throw new Error(message(error) + " Check get_thread before sending again.");
+      if (error instanceof PeerRefusal) for (const w of stopping) delete w.stoppedByWatcher;
+      // A lost reply can follow delivery. Never invite a blind repeat.
+      if (request.kind !== "read" && !(error instanceof PeerRefusal)) throw new Error(message(error) + " The outcome is unknown: check get_thread before trying again.");
       throw error;
+    } finally {
+      if (stopping.length) this.save();
     }
   }
   watchPaired(watcher: string, target: PairedTarget, events: string[]) {
@@ -1617,6 +1627,7 @@ export class Desktops {
       if (state === "hold") continue;
       const selfStop = news.event === "finished" && w.stoppedByWatcher;
       let wanted = state === "ready" && !selfStop && (w.events.includes(news.event) || (news.event === "finished" && w.events.includes("stopped")));
+      let input = w.input;
       if (wanted && news.event !== "needs-input") {
         let read;
         try {
@@ -1624,10 +1635,13 @@ export class Desktops {
         } catch {
           continue;
         }
-        if (!current(w)) continue;
-        // A turn on watch news isn't news here. Watches between desktops could otherwise
-        // start turns on each other without end. Locally, circular watches are refused.
-        wanted = !read.thread?.onWatchNews;
+        // Read again on the next poll if the thread moved on meanwhile.
+        if (!current(w) || read.thread?.status !== thread.status) continue;
+        // Report only if something other than watch news gave the thread input since the last
+        // report. Watches between desktops could otherwise start turns on each other without
+        // end. Locally, circular watches are refused.
+        input = read.thread?.inputSeq;
+        wanted = input === undefined || input !== w.input;
       }
       // @prompt Paired watch news
       const text = "Watched thread " + w.thread + " on " + desktopName(p) + " " +
@@ -1636,6 +1650,7 @@ export class Desktops {
       // @endprompt
       if (wanted && !this.backend.pairedWatchNote(w.watcher, text)) continue;
       w.seen = news.stamp;
+      if (wanted) w.input = input;
       if (news.event !== "needs-input") delete w.stoppedByWatcher;
     }
     this.save();

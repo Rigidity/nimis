@@ -1148,6 +1148,15 @@ for (const role of ["assistant", "ordinary"])
     await x.poll();
     await x.poll();
     expect(news()).toHaveLength(3);
+    // But a turn on other input still is, even when watch news ran right after it between polls.
+    expect(await call("send_message", { threadId: worker.id, text: "third follow up" })).toMatchObject({ error: false });
+    await waitFor(() => b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.startsWith("third follow up")), "third");
+    await waitFor(() => b.statusOf(worker.id) === "idle", "third done");
+    expect(b.backend.pairedWatchNote(worker.id, "More news.")).toBe(true);
+    await waitFor(() => b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.includes("More news")), "more news");
+    await waitFor(() => b.statusOf(worker.id) === "idle", "more news done");
+    await x.poll();
+    await waitFor(() => news().length === 4, "news of the third turn");
 
     // Watches survive a restart of the watching desktop.
     const restarted = new Desktops(a.backend, a.store);
@@ -1201,7 +1210,6 @@ it("steers and interrupts a running paired thread, holds news for a snoozed watc
   const local = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "local worker" });
   a.store.updateThread(lead.id, { settledAt: Date.now() });
   expect(await call("send_message", { threadId: local.id, text: "steer", delivery: "steer" })).toMatchObject({ error: true, text: expect.stringMatching(/your thread is settled/) });
-  expect(await call("watch_thread", { threadId: worker.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/unavailable/) });
   a.store.updateThread(lead.id, { settledAt: null });
 
   expect(await call("send_message", { threadId: worker.id, text: "course correction", delivery: "steer" })).toMatchObject({ error: false });
