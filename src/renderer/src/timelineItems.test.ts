@@ -45,7 +45,7 @@ it("keeps optional replies actionable after reload without turning prose into qu
 });
 
 it("keeps questions visible with nonbreaking spacing, emphasis or follow-up instructions", () => {
-  for (const text of ["On continue ? Répondez oui.", "On continue ?\nJe peux attendre.", "**On continue ?**", "On continue ?"]) {
+  for (const text of ["On continue ? Répondez oui.", "On continue ?\nJe peux attendre.", "**On continue ?**", "On continue ?", "On continue ? Répondez oui.", "Continue?!"]) {
     expect(hasQuestion(text)).toBe(true);
   }
   expect(hasQuestion("Checking example.com?q=test and a ? b : c")).toBe(false);

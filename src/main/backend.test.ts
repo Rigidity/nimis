@@ -2420,8 +2420,11 @@ describe("settings", () => {
     for (const [expected, next, text, nextText] of [["routine", "none", "show", "after"], ["none", "all", "after", "hide"], ["all", "routine", "hide", "show"]] as const) {
       const { backend, events } = await makeBackend(dir);
       expect(backend.getSettings()).toMatchObject({ autoTitle: false, collapseToolCalls: expected, intermediateText: text });
-      await backend.updateSettings({ collapseToolCalls: next, intermediateText: nextText, loadRemoteImages: false });
-      expect(events).toContainEqual({ type: "settings-changed" });
+      for (const change of [{ collapseToolCalls: next }, { intermediateText: nextText }]) {
+        const before = events.length;
+        await backend.updateSettings({ ...change, loadRemoteImages: false });
+        expect(events.slice(before)).toContainEqual({ type: "settings-changed" });
+      }
       backend.shutdown();
     }
   });
