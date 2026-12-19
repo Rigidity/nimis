@@ -71,6 +71,15 @@ describe("stopping all work at a weekly usage threshold", () => {
     await expect(t.backend.regenerateOpenTitles()).rejects.toThrow(STOPPED);
     expect(t.backend.listThreads()).toHaveLength(2);
 
+    const once = await agent.call("create_thread", { watch: [], prompt: "one exception", workspace: "local", overrideUsageStop: true });
+    expect(once.content[0].text).toContain("overrides the usage stop");
+    const oneId = JSON.parse(once.content[0].text).id;
+    await waitFor(() => t.results(oneId).length === 1, "one exception");
+    expect(() => t.backend.sendMessage(oneId, "another")).toThrow(STOPPED);
+    expect((await agent.call("send_message", { threadId: oneId, text: "another", overrideUsageStop: true })).content[0].text).toContain("one-turn");
+    await waitFor(() => t.results(oneId).length === 2, "one message");
+    expect(() => t.backend.sendMessage(oneId, "another")).toThrow(STOPPED);
+
     // Raising the threshold lets work start again; the stopped session is resumed.
     await t.backend.updateSettings({ usageStopPercent: 90 });
     t.backend.sendMessage(held.id, "carry on");

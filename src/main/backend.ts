@@ -19,7 +19,7 @@ import { rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync,
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { withSenderNote } from "@shared/threadRefs";
+import { parseSenderNote, withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
@@ -384,6 +384,8 @@ function coversFollowUp(events: readonly WatchEvent[]): boolean {
   return (["finished", "failed", "stopped", "needs-input", "pr"] as const).every(e => events.includes(e));
 }
 
+class WorkerBusy extends Error {}
+
 type PrRoute = {
   parent: string;
   linkId: string;
@@ -407,7 +409,7 @@ function legacyPrReport(text: string, direct: boolean, attachments?: readonly un
 
 function checkSteering(text: string): void {
   if (isCompactCommand(text)) throw new Error("Cannot steer a compact command.");
-  if (holdsPrWork(text)) throw new Error("Interrupt first for urgent stops.");
+  if (holdsPrWork(text) && !/^(stop|pause|hold|don[’\x27]t push)$/i.test((parseSenderNote(text)?.text ?? text).trim())) throw new Error("Interrupt first for urgent stops.");
 }
 
 // Keep quoted commands and app messages inert, as in the legacy queue migration.
@@ -3407,7 +3409,7 @@ export class Backend {
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.
    */
-  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string): Promise<Thread> {
+  async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string, overrideUsageStop = false): Promise<Thread> {
     if (input.permissionMode !== undefined) input = { ...input, permissionMode: parsePermissionMode(input.permissionMode) };
     // Only the user starts a private thread, and nothing links it to other work (see CreateThreadInput.privacy).
     const local = input.privacy === "private" && input.fromUser === true && fromThread === undefined && !input.fork &&
@@ -3426,7 +3428,7 @@ export class Backend {
     const { provider, model } = threadModel(input, defaults, forked, settings.defaultModel);
     // A fork carries on its parent's session, whichever provider it is; a new thread needs one that's on.
     if (!input.fork && !settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to start ${agentName(provider)} threads.`);
-    this.checkUsageStop(provider, fromThread);
+    if (!overrideUsageStop) this.checkUsageStop(provider, fromThread);
     const general = input.projectId === NO_PROJECT;
     if (general && (input.fork || input.links?.length)) throw new Error("Forks and links require a project.");
     const fork = input.fork ? await this.prepareFork(input.fork.threadId, input.fork.seq) : null;
@@ -3460,7 +3462,7 @@ export class Backend {
       throw new Error("The thread that asked for this one has stopped.");
     }
     // Work may have stopped while waiting.
-    this.checkUsageStop(provider, fromThread);
+    if (!overrideUsageStop) this.checkUsageStop(provider, fromThread);
 
     const now = Date.now();
     const id = reservedId ?? randomUUID();
@@ -3540,9 +3542,9 @@ export class Backend {
       const naming = this.autoRetitle(id);
       // Worktree setup can take a while (fetch, install scripts); return now and report progress as events.
       const start: SetupStart = { kind: "new", naming, since: thread.createdAt };
-      this.trackSetup(id, (signal, killSignal) => this.setUpWorktree(thread, project, settings, { text: prompt, uuid, attachments, source }, start, signal, killSignal));
+      this.trackSetup(id, (signal, killSignal) => this.setUpWorktree(thread, project, settings, { text: prompt, uuid, attachments, source, overrideUsageStop }, start, signal, killSignal));
     } else {
-      this.startTurn(id, prompt, uuid, 1, false, attachments, undefined, source);
+      this.startTurn(id, prompt, uuid, 1, false, attachments, undefined, source, overrideUsageStop);
       void this.autoRetitle(id);
     }
     return thread;
@@ -3585,24 +3587,25 @@ export class Backend {
   /**
    * Sends the user a notification on their phone, through the ntfy topic in Settings, for the calling thread.
    */
-  async notifyUser(fromThread: string, n: Notification, routine = false): Promise<string> {
+  async notifyUser(fromThread: string, n: Notification, routine = false, userRequested = false): Promise<string> {
     this.activeCaller(fromThread, true);
-    return this.phoneUpdate(fromThread, n, routine);
+    return this.phoneUpdate(fromThread, n, routine, userRequested);
   }
 
-  private async phoneUpdate(fromThread: string, n: Notification, routine: boolean): Promise<string> {
+  private async phoneUpdate(fromThread: string, n: Notification, routine: boolean, userRequested = false): Promise<string> {
     const settings = this.getSettings();
     const { ntfyTopic, ntfyToken, attentionMode } = settings;
     const thread = this.store.getThread(fromThread);
     if (!thread || !eligible(this.store, thread) || this.deleting.has(fromThread) || this.managingAssistant === fromThread) throw new Error("Thread unavailable.");
     const kind = routine && n.priority !== "high" ? "routine" : "decision";
-    const delivery = rulesFor(settings, thread)[attentionMode][kind];
+    const immediate = userRequested && thread.snoozedUntil === null;
+    const delivery = immediate && attentionMode === "focus" ? "immediate" : rulesFor(settings, thread)[attentionMode][kind];
     // @prompt Missing, suppressed or deferred phone delivery
     if (delivery === "silent" || delivery === "inbox") return "Phone alert suppressed by attention settings. Do not resend.";
     if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
     const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
-    if (this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished)) {
+    if (!immediate && this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished)) {
       if (delivery === "digest") return "Queued for the mode catch-up. Do not resend.";
       return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
     }
@@ -4369,7 +4372,7 @@ export class Backend {
     thread: Thread,
     project: Project,
     settings: Settings,
-    prompt: { text: string; uuid: string; attachments?: MessageAttachment[]; source?: string },
+    prompt: { text: string; uuid: string; attachments?: MessageAttachment[]; source?: string; overrideUsageStop?: boolean },
     start: SetupStart,
     signal: AbortSignal,
     killSignal: AbortSignal,
@@ -4398,7 +4401,7 @@ export class Backend {
         this.appendEvent(thread.id, { kind: "setup", stream: "info", text: "Setup script finished." });
       }
       signal.throwIfAborted();
-      this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments, undefined, prompt.source);
+      this.startTurn(thread.id, prompt.text, prompt.uuid, 1, false, prompt.attachments, undefined, prompt.source, prompt.overrideUsageStop);
     } catch (err) {
       if (signal.aborted) {
         this.setupAborted(thread.id);
@@ -4665,7 +4668,7 @@ export class Backend {
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean; scheduled?: ScheduledInput }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean; scheduled?: ScheduledInput }): string | null {
     const { fromThread, uploads } = how;
     const delegatedBy = how.delegated ? fromThread : undefined;
     const thread = this.mustThread(threadId);
@@ -4691,7 +4694,7 @@ export class Backend {
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
-    if (queueForSetup || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
+    if (how.enqueue || queueForSetup || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
       || (how.watch && this.holdingForHandoff(threadId))) {
       // News held for a handoff (see holdingForHandoff) waited on purpose, so anything else goes ahead of
       // it so that a withdrawal reaches the session before a turn on that news.
@@ -4729,14 +4732,14 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { delegatedBy, source, welcome, fromUser, note, watch, scheduled, steer = false }: { delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean; scheduled?: ScheduledInput } = {}): string {
+    { delegatedBy, source, welcome, fromUser, note, watch, scheduled, steer = false, overrideUsageStop }: { overrideUsageStop?: boolean; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean; scheduled?: ScheduledInput } = {}): string {
     const uuid = randomUUID();
     this.appendEvent(threadId, { kind: "user", text, uuid, ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
-    this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined));
+    this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop);
     return uuid;
   }
 
-  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string): void {
+  private sendRecorded(threadId: string, text: string, attachments: MessageAttachment[], uuid: string, steer: boolean, source?: string, overrideUsageStop = false): void {
     // A message mentions work as often as it asks for it, so it links nothing (see linksInPrompt); it
     // can still teach nimis the Jira site. nimis's own notes quote CI output, which can name anything.
     if (!isNimisNote(text) && this.getSettings().autoLink) this.learnJiraSite(findJiraSite(text));
@@ -4744,7 +4747,7 @@ export class Backend {
     // Waiting to be resumed after a restart: the resume sends it along with the rest.
     const held = this.resumes.get(threadId)?.held;
     if (held) held.push({ text, uuid, ...withAttachments(attachments) });
-    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source);
+    else this.startTurn(threadId, text, uuid, 1, steer, attachments, undefined, source, overrideUsageStop);
   }
 
   // Read-only MCP inspection
@@ -4792,10 +4795,23 @@ export class Backend {
     };
   }
 
-  sendAgentMessage(threadId: string, text: string, self: string, correction = false) {
+  sendDespiteStop(threadId: string, text: string, self: string, paired?: PermissionMode) {
+    if (paired === undefined) this.activeCaller(self, true);
+    const target = this.controlTarget(self, threadId, false, {}, paired);
+    if (target.status !== "idle" || this.inTurn(threadId) || this.resumes.has(threadId)
+        || this.store.listQueue(threadId).length || target.snoozedUntil !== null)
+      throw new Error("A one-turn usage override needs an idle, awake thread with an empty queue.");
+    this.checkCanSend(target);
+    this.prInput(threadId, text, {});
+    this.cancelSettleAfterTurn(threadId);
+    this.sendNow(threadId, text, [], { delegatedBy: self, source: "One turn requested despite the usage stop.", overrideUsageStop: true });
+    return "Sent with a one-turn usage stop override. Settings unchanged.";
+  }
+
+  sendAgentMessage(threadId: string, text: string, self: string, correction = false, enqueue = false) {
     const messageId = this.deliverMessage(threadId, text, {
       // @prompt Message origin
-      fromThread: self, delegated: true, unsnooze: false, correction, source: `Message from thread ${self}.`,
+      fromThread: self, delegated: true, unsnooze: false, correction, enqueue, source: `Message from thread ${self}.`,
       // @endprompt
     });
     if (!messageId || !this.store.getQueued(messageId)) return null;
@@ -4837,6 +4853,10 @@ export class Backend {
     if (self === threadId) throw new Error("Delivery requires an active sender and another worker.");
     if (local) this.checkActiveSender(self);
     const target = this.controlTarget(self, threadId, delivery === "steer", { anyPermission: userRequested }, paired);
+    if (local && userRequested && delivery === "idleOnly") this.checkIdleSender(self, threadId);
+    if (userRequested && this.activeWatcher(target) && (target.snoozedUntil !== null || this.interrupted.has(threadId)
+      || this.forcing.has(threadId) || this.resumes.has(threadId) || this.queuePaused.has(threadId)
+      || (target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId))))) return null;
     if (!this.activeWatcher(target) || target.snoozedUntil !== null || this.interrupted.has(threadId)
       || this.forcing.has(threadId) || this.resumes.has(threadId)
       || (target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))) {
@@ -4847,7 +4867,7 @@ export class Backend {
       throw new Error("Worker stopped or paused. Check its state before sending.");
     }
     if (delivery === "idleOnly") {
-      if (local) this.checkIdleSender(self, threadId);
+      if (local && !userRequested) this.checkIdleSender(self, threadId);
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
         // @prompt Idle delivery unavailable
         throw new Error("Not sent. The worker must be idle with an empty queue.");
@@ -4865,7 +4885,10 @@ export class Backend {
       if (!this.prAssignments(self).some(w => w.threadIds.includes(threadId) && prIdentity(w.pr) === pr))
         throw new Error("Not sent. Check the current assignment for this PR.");
     }
-    const { target, queue } = this.deliveryTarget(threadId, self, delivery, userRequested, paired);
+    const ready = this.deliveryTarget(threadId, self, delivery, userRequested, paired);
+    signal?.throwIfAborted();
+    if (!ready) return this.sendAgentMessage(threadId, text, self, false, true);
+    const { target, queue } = ready;
     if (delivery === "steer") text = checkedCorrection(text);
     signal?.throwIfAborted();
     // Choose and dispatch synchronously after the last check. A late provider
@@ -5352,7 +5375,7 @@ export class Backend {
    * Sends a message to the thread's session, starting the session if it isn't running.
    * `userMessages` is how many of the user's messages it stands for (see `pending`).
    */
-  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string): void {
+  private startTurn(threadId: string, text: string, uuid: string, userMessages = 1, steer = false, attachments?: MessageAttachment[], recovered?: ReturnType<typeof coveredInputs>, source?: string, overrideUsageStop = false): void {
     // A steer can be folded into an outstanding turn. A later delegated
     // steer cannot make a mixed reply or question safe to forward.
     const mixed = this.inTurn(threadId) && this.turnOrigin(threadId).directAt;
@@ -5369,7 +5392,7 @@ export class Backend {
     }
     if (currentThread.assistant) this.checkCanSend(currentThread);
     const stop = this.stopped(currentThread.provider);
-    if (stop) {
+    if (stop && !overrideUsageStop) {
       // Messages are refused before they get here while work is stopped; this is a turn starting by
       // itself, such as a new thread's first once its setup finishes. It isn't sent.
       this.cutOff(threadId, describeUsageStop(stop));
@@ -6721,7 +6744,7 @@ export class Backend {
   // explicit settlement or a second turn permanently drops eligibility.
   private assignments = new Map<string, { branch?: string; end?: number }>();
   /** `child` is false for another thread's worker, which only the user's request lets `owner` complete. */
-  private workerReviews = new Map<string, { owner: string; turn: string; token: string; child: boolean; confirmedAfter?: number }>();
+  private workerReviews = new Map<string, { owner: string; turn: string; end: number; token: string; child: boolean; confirmedAfter?: number }>();
 
   private quietForSettlement(id: string): boolean {
     return !this.quitting && !this.deleting.has(id) && !this.freeing.has(id) && !this.resumes.has(id)
@@ -6754,7 +6777,7 @@ export class Backend {
   }
 
   /**
-   * Only a full get_thread during the reporting turn offers a one-turn review token. Another thread's
+   * A full get_thread offers a review token bound to this finished assignment. Another thread's
    * finished worker gets one too, which complete_worker accepts only on the user's request.
    */
   reviewWorker(owner: string, id: string): string | undefined {
@@ -6768,23 +6791,24 @@ export class Backend {
     if (existing && existing.owner !== owner && (existing.confirmedAfter !== undefined
       || (!child && this.pending.get(existing.owner)?.[0]?.uuid === existing.turn))) return;
     const token = randomUUID();
-    this.workerReviews.set(id, { owner, turn: pending[0].uuid, token, child });
+    this.workerReviews.set(id, { owner, turn: pending[0].uuid, end: assignment.end, token, child });
     return token;
   }
 
   confirmWorker(owner: string, id: string, token: string, userRequested = false): void {
     const review = this.workerReviews.get(id);
     const pending = this.pending.get(owner);
-    if (!review || review.owner !== owner || review.token !== token || pending?.length !== 1 || pending[0].uuid !== review.turn
-      || !this.finishedAssignment(owner, id, !review.child)) {
+    if (!review || review.owner !== owner || review.token !== token || pending?.length !== 1 || (!userRequested && pending[0].uuid !== review.turn)
+      || this.finishedAssignment(owner, id, !review.child)?.end !== review.end) {
       throw new Error("No current review of this completed assignment. Get a fresh completionToken from get_thread in this turn, or leave the worker active. If the user wants it dropped, settle it with settle_thread instead.");
     }
     if (!review.child && !userRequested) throw new Error("Another thread delegated this worker. If the user asked you to complete it, pass userRequested; otherwise leave it to its parent.");
+    review.turn = pending[0].uuid;
     review.confirmedAfter = this.store.listMessageEvents(owner, 1)[0].seq;
   }
 
   private finishWorkerReviews(owner: string, turn: string | undefined, end: number | undefined): void {
-    const reviews = [...this.workerReviews].filter(([, review]) => review.owner === owner);
+    const reviews = [...this.workerReviews].filter(([, review]) => review.owner === owner && review.confirmedAfter !== undefined);
     if (!reviews.length) return;
     for (const [id] of reviews) this.workerReviews.delete(id);
     if (!turn || !this.quietForSettlement(owner)) return;
@@ -9672,7 +9696,7 @@ export class Backend {
       if (!worker || !owner || (worker.parentId !== owner.id && !route.requested) || worker.settledAt !== null
         || !link || link.role !== "implementing" || !OPEN_STATES.has(link.state)
         || !watch || !coversFollowUp(watch.events)
-        || !Number.isInteger(route.remaining) || route.remaining < 0 || route.remaining > 3) continue;
+        || !Number.isSafeInteger(route.remaining) || route.remaining < 0) continue;
       // Keep the consumed budget and delivered baseline. A restart isn't a new observation.
       if (route.automatic && !this.resumes.has(id)) {
         // A quit between the result and the attention check must not lose a blocker.
@@ -9924,8 +9948,20 @@ export class Backend {
    * a circle (a thread watching itself, or one that hears about it), where each thread's turn on the
    * news could end in news for the next, for ever.
    */
+  async watchWhenIdle(owner: string, id: string, events: WatchEvent[], options: Parameters<Backend["watchThread"]>[3], signal?: AbortSignal) {
+    for (;;) {
+      signal?.throwIfAborted();
+      try {
+        return this.watchThread(owner, id, events, options);
+      } catch (error) {
+        if (!(error instanceof WorkerBusy)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
+  }
+
   watchThread(watcherId: string, watchedId: string, events: WatchEvent[],
-    options: { verbosePr?: string; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}): void {
+    options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}): void {
     const parent = this.mustThread(watcherId);
     const worker = this.mustThread(watchedId);
     if (worker.assistant) throw new Error("The assistant conversation is private.");
@@ -9946,13 +9982,23 @@ export class Backend {
     // A thread that took it over that way keeps managing it without asserting the request again.
     const kept = this.prRoutes.get(watchedId);
     const requested = !!follow && worker.parentId !== watcherId && (!!options.userRequested || (!!kept?.requested && kept.parent === watcherId));
-    if (follow && (!this.canFollowPr(parent, worker, requested) || !this.runners.has(watcherId)
-        || this.decisionSuperseded(watcherId, watchedId, follow.ref)
-        || worker.status !== "idle" || this.hasActiveTasks(watchedId)
-        || [watcherId, watchedId].some(id => this.store.listQueue(id).length || this.queuePaused.has(id) || this.handoffs.has(id))
-        || !OPEN_STATES.has(follow.state) || !follow.pr?.head || follow.role !== "implementing"
-        || !coversFollowUp(events)))
-      throw new Error("Follow only your active implementing child, or another thread's when the user asked (userRequested), after verifying an open PR. Watch finished, failed, stopped, needs-input and pr.");
+    if (follow) {
+      if (worker.parentId !== watcherId && !requested) throw new Error("Another thread delegated this worker. Take over only with userRequested.");
+      if (parent.permissionMode === "plan" || !permissionWithin(worker.permissionMode, parent.permissionMode))
+        throw new Error("Follow-up requires a sender outside plan mode with at least the worker's permissions.");
+      if (!this.runners.has(watcherId)) throw new Error("The watcher has no active session.");
+      if (this.decisionSuperseded(watcherId, watchedId, follow.ref)) throw new Error("Instructions changed. Recheck the assignment.");
+      if (!this.canFollowPr(parent, worker, requested)) throw new Error("Check for a stopped or inactive session, permission change or disabled provider.");
+      for (const t of [parent, worker]) {
+        if (this.store.listQueue(t.id).length || this.queuePaused.has(t.id)) throw new Error("Queue pending or paused on " + t.id);
+        if (this.handoffs.has(t.id)) throw new Error("Session switch in progress on " + t.id);
+      }
+      if (!OPEN_STATES.has(follow.state)) throw new Error("The PR must be open.");
+      if (!follow.pr?.head) throw new Error("Refresh the PR to verify its head.");
+      if (follow.role !== "implementing") throw new Error("The worker must implement this PR.");
+      if (!coversFollowUp(events)) throw new Error("Watch finished, failed, stopped, needs-input and pr.");
+      if (worker.status !== "idle" || this.hasActiveTasks(watchedId)) throw new WorkerBusy("Waiting for the worker to finish.");
+    }
     const previous = this.prRoutes.get(watchedId);
     // Follow-up the user handed to another thread stays there until they ask otherwise, even for the worker's parent.
     if (follow && previous?.requested && previous.parent !== watcherId && !options.userRequested)
@@ -9963,7 +10009,7 @@ export class Backend {
         // Following another thread's route takes it over with a fresh budget.
         const route: PrRoute = previous?.linkId === follow.id && previous.parent === watcherId ? previous : {
           parent: watcherId, linkId: follow.id, ref: follow.ref, baseline: follow.pr!,
-          remaining: 3, automatic: false, pass: undefined, blockedSince: undefined, ...(requested && { requested: true as const }),
+          remaining: options.maxTurns ?? 3, automatic: false, pass: undefined, blockedSince: undefined, ...(requested && { requested: true as const }),
         };
         if (options.continueOnPass) route.pass ??= { since: this.now(), alreadyPassed: passingHead(follow.pr!) };
         else route.pass = undefined;

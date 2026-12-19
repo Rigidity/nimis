@@ -276,7 +276,7 @@ const TOOLS = {
         workspace: thread.workspace,
         queuedMessages: backend.getQueue(thread.id).items.length,
         recentMessages: recentMessages(events, args.compact),
-        completionToken: !args.compact && reply.trim() && reply.length <= WHOLE_CHARS
+        completionToken: !args.compact && reply.trim()
           ? backend.reviewWorker(self, thread.id) : undefined,
       };
     },
@@ -288,6 +288,7 @@ const TOOLS = {
     description:
       "Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace \"worktree\" for isolation. Watch events arrive after your turn.",
     shape: {
+      overrideUsageStop: userAsked("Only when the user asked to start this one turn despite the usage stop."),
       privacy: z.literal("ordinary").optional(),
       roleId: z.string().min(1).optional().describe("Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings."),
       prompt: z.string().describe("Include the requested outcome, target and relevant instructions. Workers cannot see this conversation."),
@@ -330,7 +331,7 @@ const TOOLS = {
     run: async ({ backend, self }, args) => {
       // Server calls can arrive with replacement arguments after validation.
       if (args.privacy !== undefined && args.privacy !== "ordinary") throw new Error("Thread unavailable.");
-      const parent = mustThread(backend, self);
+      const parent = args.overrideUsageStop === true ? backend.activeCaller(self, true) : mustThread(backend, self);
       const destination = args.project ?? parent.projectId;
       const project = destination === NO_PROJECT ? generalTasks : mustProject(backend, destination);
       const workerRole = args.roleId === undefined ? undefined : backend.workerRoles(self, project.id).find(t => t.id === args.roleId);
@@ -365,10 +366,10 @@ const TOOLS = {
           links: args.links,
         },
         self,
-        args.watch,
+        args.watch, undefined, undefined, args.overrideUsageStop === true,
       );
       return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
-        workspace: thread.workspace, effort: thread.effort, ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }),
+        workspace: thread.workspace, effort: thread.effort, ...(args.overrideUsageStop === true && { usage: "First turn only overrides the usage stop. Settings unchanged." }), ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }),
         ...(worker.modelChoice && { modelChoice: worker.modelChoice }) };
     },
   }),
@@ -379,12 +380,17 @@ const TOOLS = {
     shape: {
       threadId: threadIdArg,
       text: z.string().describe("The message."),
+      overrideUsageStop: userAsked("Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr."),
       pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message."),
       userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours."),
       delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. Use interrupt_thread for urgent stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
     },
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
+      if (args.overrideUsageStop === true) {
+        backend.activeCaller(self, true);
+        if (args.delivery || args.pr) throw new Error("Omit delivery and pr for a one-turn usage override.");
+      }
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
         if (args.pr !== undefined) throw new Error("PR scope is not available across desktops.");
@@ -393,11 +399,12 @@ const TOOLS = {
         if (args.delivery !== undefined) backend.checkPairedSender(self, args.threadId, args.delivery);
         call.signal?.throwIfAborted();
         const { result } = await backend.desktops.agent(self, paired, {
-          kind: "send", text: args.text, delivery: args.delivery, userRequested: args.userRequested });
+          kind: "send", text: args.text, overrideUsageStop: args.overrideUsageStop, delivery: args.delivery, userRequested: args.userRequested });
         return result;
       }
       const target = mustThread(backend, args.threadId);
       const text = withSender(args.text, self);
+      if (args.overrideUsageStop === true) return backend.sendDespiteStop(target.id, text, self);
       if (args.pr !== undefined && args.delivery !== "idleOnly") throw new Error("PR scope requires idleOnly delivery.");
       if (args.delivery !== undefined) {
         call.signal?.throwIfAborted();
@@ -419,11 +426,13 @@ const TOOLS = {
       threadId: threadIdArg,
       events: watchEvents.min(1).describe(`Replacement events: ${watchKinds}.`),
       verbosePr: z.string().optional().describe("Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches."),
-      followPr: z.string().optional().describe("Delegate up to three paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently."),
+      maxTurns: z.number().int().positive().optional().describe("Paid turn budget for a new followPr assignment. Replacing a watch does not refill it."),
+      followPr: z.string().optional().describe("Delegate up to maxTurns (default three) paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently."),
       continueOnPass: z.boolean().optional().describe("With followPr only, wake once on passing CI when an assigned step depends on it."),
       userRequested: userAsked("With followPr, follows another thread's implementing worker, taking over any follow-up its parent had."),
     },
-    run: async ({ backend, self }, args) => {
+    run: async ({ backend, self, call }, args) => {
+      if (args.maxTurns !== undefined && !args.followPr) throw new Error("Choose followPr first.");
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
         if (args.verbosePr !== undefined || args.followPr !== undefined || args.continueOnPass) throw new Error("PR options are not available across desktops.");
@@ -431,7 +440,7 @@ const TOOLS = {
         return `Watching it for: ${args.events.join(", ")}. On a paired desktop, finished news also covers a stop, and turns on other watch news are skipped.`;
       }
       const target = mustThread(backend, args.threadId);
-      backend.watchThread(self, target.id, args.events, args);
+      await backend.watchWhenIdle(self, target.id, args.events, args, call.signal);
       const events = backend.watchesOf(self).watching.find((w) => w.threadId === target.id)?.events ?? [];
       return `Watching it for: ${events.join(", ")}.${args.followPr ? " Following " + args.followPr + " until cancelled or exhausted." : ""}`;
     },
@@ -507,11 +516,12 @@ const TOOLS = {
         "Make the message understandable aloud without its title. Include project, task and outcome or decision.",
       ),
       title: z.string().max(80).optional().describe("The project and task in a few words."),
+      userRequested: userAsked("Send now despite focus or quiet hours. Snooze still applies."),
       routine: z.boolean().optional().describe("Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority always uses the decision rule. Immediate decisions bypass quiet hours. Digests wait for both the mode and quiet hours to end. Snooze holds all priorities."),
       priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
     },
-    run: ({ backend, self }, { message, title, priority, routine }) =>
-      backend.notifyUser(self, { message, title, priority }, routine),
+    run: ({ backend, self }, { message, title, priority, routine, userRequested }) =>
+      backend.notifyUser(self, { message, title, priority }, routine, userRequested),
   }),
   quiet_updates: def({
     description:
@@ -564,7 +574,7 @@ const TOOLS = {
 
   complete_worker: def({
     description: "Confirm your own reviewed direct assignments, or another thread's with userRequested, with no pending branch, PR, decision or follow-up. Use the full get_thread completionToken. Nimis rechecks after your final report.",
-    shape: { threadId: threadIdArg, completionToken: z.string(), fullyResolved: z.literal(true), userRequested: userAsked("Completes a worker another thread delegated.") },
+    shape: { threadId: threadIdArg, completionToken: z.string(), fullyResolved: z.literal(true), userRequested: userAsked("Allows another owner or a token from an earlier turn for the same finished assignment.") },
     destructive: true,
     run: ({ backend, self, call }, args) => {
       if (call.signal?.aborted || args.fullyResolved !== true) throw new Error("Completion cancelled.");
