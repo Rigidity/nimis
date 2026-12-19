@@ -2164,7 +2164,7 @@ for (const dispatch of ["direct", "server"])
         const session = t.session(caller);
         const tool = session.server().tools.find((s) => s.name === "manage_desktop_work")!;
         const result =
-          dispatch === "direct" ? await session.call("manage_desktop_work", args) : await tool.run(z.object(tool.shape).parse(args));
+          dispatch === "direct" ? await session.call("manage_desktop_work", args) : await tool.run(args);
         return result.isError ?? false;
       }
       const id = crypto.randomUUID();
@@ -2190,6 +2190,14 @@ for (const dispatch of ["direct", "server"])
       expect(denied.isError).toBe(true);
       expect(JSON.stringify(denied.content)).toMatch(/cannot delegate again/);
 
+      const projectTool = nested.server().tools.find(tool => tool.name === "manage_project")!;
+      for (const change of [{ action: "update", setupScript: "echo remote" }, { action: "remove" }]) {
+        const args = { projectId: other.project.id, userRequested: true, change };
+        const result = dispatch === "direct" ? await nested.call("manage_project", args) : await projectTool.run(args);
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result.content)).toMatch(/local session/);
+        expect(other.backend.listProjects().find(p => p.id === other.project.id)?.setupScript).toBe(other.project.setupScript);
+      }
       const settingsTool = nested.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
       const settingsArgs = { primaryId: other.assistant, change: { action: "add", text: "Draft" } };
       const deniedSettings = dispatch === "direct" ? await nested.call("propose_assistant_settings", settingsArgs) : await settingsTool.run(settingsArgs);
@@ -2219,6 +2227,9 @@ for (const dispatch of ["direct", "server"])
       const alternate = role === "assistant" ? t.ordinary : t.assistant;
       expect((await inspect(alternate)).jobs).toEqual([]);
       expect(await send("start", { ...start, request: crypto.randomUUID() }, alternate)).toBe(true);
+      expect(await send("start", { ...start, request: crypto.randomUUID(), userRequested: true, assignmentId: crypto.randomUUID() }, alternate)).toBe(true);
+      expect((await inspect()).jobs[0]).toMatchObject({ id, thread: worker.id });
+      expect(a.state().jobs).toHaveLength(1);
       const takeover = () => ({ ...start, id, userRequested: true, request: crypto.randomUUID() });
       expect(await send("start", takeover(), alternate)).toBe(false);
       expect((await inspect(alternate)).jobs[0]).toMatchObject({ id, thread: worker.id });

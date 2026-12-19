@@ -1256,6 +1256,7 @@ for (const role of ["assistant", "ordinary"])
     expect((await call("manage_thread", { ...manage, change: { action: "permission", permissionMode: "bypassPermissions" } })).error).toBe(true);
     expect((await call("manage_thread", { ...manage, change: { action: "effort", effort: "high" } })).error).toBe(false);
     expect(b.thread(worker.id)?.effort).toBe("high");
+    expect((await call("manage_thread", { ...manage, change: { action: "fork", seq: 1, prompt: "continue" } })).error).toBe(true);
     for (const t of secret) {
       // The local error: nothing about either thread even reached the other Mac.
       const denied = await call("get_thread", { threadId: t.id });

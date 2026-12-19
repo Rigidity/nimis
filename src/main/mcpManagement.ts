@@ -68,11 +68,12 @@ export function managementTools(def: DefineTool) {
       },
     }),
     manage_project: def({
-      description: "Only on explicit request. Update a local repository name, setup script (runs in future worktrees) or defaults (replaces all overrides). Remove permanently deletes all its Nimis threads and schedules. Keeps repository files. For Beads use change_settings.",
+      description: "Only on explicit request from a local session. Inbound assignments cannot administer projects. Update a local repository name, setup script (runs in future worktrees) or defaults (replaces all overrides). Remove permanently deletes all its Nimis threads and schedules. Keeps repository files. For Beads use change_settings.",
       destructive: true,
       shape: { projectId: text, change: projectChange, userRequested: z.literal(true) },
       run: async ({ backend, self }, { projectId, change }) => {
         const caller = backend.checkManagementCaller(self);
+        if (backend.desktops.inbound(self)) throw new Error("Manage projects from a local session on the owning desktop.");
         const project = backend.listProjects().find(p => p.id === projectId && !p.assistant);
         if (!project) throw new Error("Choose a registered repository.");
         if (change.action === "remove") {

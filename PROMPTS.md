@@ -1532,7 +1532,7 @@ Remote work may spend usage and run setup. Start with project ID, reason and tex
 
 ### manage_project
 
-Only on explicit request. Update a local repository name, setup script (runs in future worktrees) or defaults (replaces all overrides). Remove permanently deletes all its Nimis threads and schedules. Keeps repository files. For Beads use change_settings.
+Only on explicit request from a local session. Inbound assignments cannot administer projects. Update a local repository name, setup script (runs in future worktrees) or defaults (replaces all overrides). Remove permanently deletes all its Nimis threads and schedules. Keeps repository files. For Beads use change_settings.
 
 ### manage_thread
 
