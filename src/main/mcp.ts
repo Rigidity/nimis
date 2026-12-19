@@ -137,7 +137,7 @@ const TOOLS = {
     description:
       "Remote work may spend usage and run setup. Start with project ID, reason and text. Steer your assignment by ID and text or stop by ID. Use a fresh UUID per operation and reuse it on retry. Start returns an assignment ID. Delivery and updates are asynchronous. Approvals stay local.",
     shape: {
-      userRequested: userAsked("Take over an identical assignment on this checkout without starting a second worker."),
+      userRequested: userAsked("With start, only take over an identical active assignment on this checkout. Supply id to require a specific assignment. Never starts a second worker."),
       action: z.enum(["start", "steer", "stop"]),
       request: z.string().uuid(),
       device: z.string().uuid(),

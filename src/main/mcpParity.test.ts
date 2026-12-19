@@ -2216,7 +2216,14 @@ for (const dispatch of ["direct", "server"])
 
       await a.poll();
       expect((await inspect()).jobs[0]).toMatchObject({ id, thread: worker.id, activity: { decisions: 0, tasks: 0 } });
-      expect((await inspect(role === "assistant" ? t.ordinary : t.assistant)).jobs).toEqual([]);
+      const alternate = role === "assistant" ? t.ordinary : t.assistant;
+      expect((await inspect(alternate)).jobs).toEqual([]);
+      expect(await send("start", { ...start, request: crypto.randomUUID() }, alternate)).toBe(true);
+      const takeover = () => ({ ...start, id, userRequested: true, request: crypto.randomUUID() });
+      expect(await send("start", takeover(), alternate)).toBe(false);
+      expect((await inspect(alternate)).jobs[0]).toMatchObject({ id, thread: worker.id });
+      expect(await send("start", takeover())).toBe(false);
+      expect(a.state().jobs).toHaveLength(1);
       expect(await send("steer", { id, text: "/compact" })).toBe(true);
       expect(await send("stop", { id }, role === "assistant" ? t.ordinary : t.assistant)).toBe(true);
       expect(a.state().jobs[0].pending).toBeUndefined();
@@ -2297,9 +2304,12 @@ it.each(["ordinary", "assistant"] as const)("keeps the %s target PR on deferred 
     text: "Check scope", pr: "acme/app#13", userRequested: true });
   expect(result.isError, result.content[0].text).toBeFalsy();
   expect(t.backend.getQueue(worker).items[0].text).toContain("Target PR: acme/app#13");
+  const { messageId, revision } = JSON.parse(result.content[0].text);
+  const edited = await t.session(id).call("edit_queued", { threadId: worker, messageId, revision, text: "Updated scope" });
+  expect(edited.isError, edited.content[0].text).toBeFalsy();
   t.backend.unsnoozeThread(worker);
   await waitFor(() => dispatch.mock.calls.length === 1, "wake");
-  expect(dispatch.mock.calls[0][0].text).toContain("Target PR: acme/app#13");
+  expect(dispatch.mock.calls[0][0].text).toContain("Target PR: acme/app#13\nUpdated scope");
 });
 
 it.each(["ordinary", "assistant"] as const)("scopes %s idle delivery to a shared worker's assigned PR", async role => {

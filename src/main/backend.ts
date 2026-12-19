@@ -4675,7 +4675,7 @@ export class Backend {
    * `note` is one from Nimis itself. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean; scheduled?: ScheduledInput }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean; scheduled?: ScheduledInput }): string | null {
     const { fromThread, uploads } = how;
     const delegatedBy = how.delegated ? fromThread : undefined;
     const thread = this.mustThread(threadId);
@@ -4707,7 +4707,7 @@ export class Backend {
       // it so that a withdrawal reaches the session before a turn on that news.
       const ahead = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId));
       const id = randomUUID();
-      const origin = { ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }) };
+      const origin = { ...(how.targetPr && { targetPr: how.targetPr }), ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }) };
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(Object.keys(origin).length && { origin }) });
       if (how.enqueue && !this.queuePaused.has(threadId) && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))
         this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
@@ -4817,10 +4817,10 @@ export class Backend {
     return "Sent with a one-turn usage stop override. Settings unchanged.";
   }
 
-  sendAgentMessage(threadId: string, text: string, self: string, correction = false, enqueue = false) {
+  sendAgentMessage(threadId: string, text: string, self: string, options: { correction?: boolean; enqueue?: boolean; targetPr?: string } = {}) {
     const messageId = this.deliverMessage(threadId, text, {
       // @prompt Message origin
-      fromThread: self, delegated: true, unsnooze: false, correction, enqueue, source: `Message from thread ${self}.`,
+      fromThread: self, delegated: true, unsnooze: false, ...options, source: `Message from thread ${self}.`,
       // @endprompt
     });
     if (!messageId || !this.store.getQueued(messageId)) return null;
@@ -4915,7 +4915,7 @@ export class Backend {
     if (!ready) {
       // Queue source metadata is transient. Keep the validated PR in the durable message.
       if (pr) text = withSenderNote("Target PR: " + pr + "\n" + (parseSenderNote(text)?.text ?? text), self);
-      return this.sendAgentMessage(threadId, text, self, false, true);
+      return this.sendAgentMessage(threadId, text, self, { enqueue: true, targetPr: pr });
     }
     const { target, queue } = ready;
     if (delivery === "steer") text = checkedCorrection(text);
@@ -4941,7 +4941,7 @@ export class Backend {
       return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work." };
       // @endprompt
     }
-    return this.sendAgentMessage(threadId, text, self, true);
+    return this.sendAgentMessage(threadId, text, self, { correction: true });
   }
 
   /**
@@ -5035,17 +5035,18 @@ export class Backend {
     const index = ownedIndex(messageId);
     // Synchronous check and mutation. Unlike the UI, never release an editor or trigger a drain.
     if (change.kind === "edit") {
-      const text = change.text.trim();
-      if (!text || isCompactCommand(text)) throw new Error("Supply nonempty message text without a compact command.");
+      const { sentAt, waitForWake, targetPr } = this.store.getQueued(messageId)?.origin ?? {};
+      const body = change.text.trim();
+      const text = targetPr ? "Target PR: " + targetPr + "\n" + body : body;
+      if (!body || isCompactCommand(body)) throw new Error("Supply nonempty message text without a compact command.");
       this.checkUsageStop(target.provider, self);
       const correction = this.queuedAuthor(messageId)?.correction;
       if (correction && target.parentId !== self && !sameRepository(this.mustThread(self).projectId, target.projectId)) {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
       const item = queue.items[index];
-      // Drop attribution but retain delivery timing, including a snooze hold.
-      const { sentAt, waitForWake } = this.store.getQueued(messageId)?.origin ?? {};
-      this.store.setQueuedOrigin(messageId, sentAt !== undefined || waitForWake ? { sentAt, waitForWake } : null);
+      // Drop attribution but retain delivery timing and the assigned PR.
+      this.store.setQueuedOrigin(messageId, sentAt !== undefined || waitForWake || targetPr ? { sentAt, waitForWake, targetPr } : null);
       if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
       else if (!this.queueAuthors.has(messageId)) {
         // The user's own message stays theirs, attachments included, edited as they asked.

@@ -54,7 +54,7 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
   for (const section of ["committed", "staged"] as const) {
     if (selection && selection.section !== section) continue;
     if (section === "committed" && !base) continue;
-    const range = section === "committed" ? [base!, "HEAD"] : ["--cached", "HEAD"];
+    const range = section === "committed" ? [base!, "HEAD"] : ["--cached"];
     const diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=all"];
     const stats = await git(cwd, ...diff, "--numstat", "-z", ...range, "--");
     for (const record of stats.split("\0")) {

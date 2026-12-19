@@ -205,6 +205,17 @@ it("returns stable queue and live task IDs without drafts, descriptions or outpu
   expect((await t.call("get_queue", { offset: queue.nextOffset })).items[0].id).toBe("second");
 });
 
+it("reads staged changes before the first commit", async () => {
+  const t = await fixture();
+  const cwd = t.thread(t.id)!.cwd;
+  sh(cwd, "switch", "--orphan", "new-history");
+  writeFileSync(join(cwd, "first.ts"), "first line\n");
+  sh(cwd, "add", "first.ts");
+  const { items } = await t.call("get_changes");
+  expect(items).toEqual([{ section: "staged", path: "first.ts", added: 1, removed: 0 }]);
+  expect((await t.call("get_diff", items[0])).patch).toContain("+first line");
+});
+
 it.each(["local", "worktree"] as const)("returns tracked changes and patches in %s", async workspace => {
   const t = await fixture(workspace);
   const cwd = t.thread(t.id)!.cwd;

@@ -1176,6 +1176,7 @@ const HITS_PER_THREAD = 3;
 /** Where an automated queued message came from, for its turn's card (see ThreadEvent "user"). */
 export interface QueuedOrigin {
   waitForWake?: boolean;
+  targetPr?: string;
   scheduled?: ScheduledInput;
   fromNimis?: true;
   /**

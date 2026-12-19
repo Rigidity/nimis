@@ -1346,6 +1346,8 @@ export class Desktops {
         ((j.device === p.device && j.project === project) || (repo && repo === repository(j))));
       requireThat(!duplicate || (duplicate.device === p.device && duplicate.project === project),
         "Already assigned on another checkout. Check desktop_work before starting anything else.");
+      if (input.userRequested) requireThat(duplicate && (!input.id || input.id === duplicate.id),
+        "No matching active assignment to take over. Check desktop_work before starting new work.");
       if (duplicate) {
         if (duplicate.owner !== owner) {
           requireThat(input.userRequested === true, "Already assigned by another lead. Same project and prompt. Pass userRequested to take over on request.");

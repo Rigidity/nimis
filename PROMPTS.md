@@ -825,7 +825,7 @@ this.deliverMessage(worker, `${NIMIS_NOTE} Private change request for ${item.pr}
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-fromThread: self, delegated: true, unsnooze: false, correction, enqueue, source: `Message from thread ${self}.`,
+fromThread: self, delegated: true, unsnooze: false, ...options, source: `Message from thread ${self}.`,
 ~~~~
 
 ### No sender turn
@@ -1528,7 +1528,7 @@ List the selected account’s tools and input schemas. Pass nextCursor as cursor
 
 Remote work may spend usage and run setup. Start with project ID, reason and text. Steer your assignment by ID and text or stop by ID. Use a fresh UUID per operation and reuse it on retry. Start returns an assignment ID. Delivery and updates are asynchronous. Approvals stay local.
 
-- `userRequested` — When the user asked for this. Take over an identical assignment on this checkout without starting a second worker.
+- `userRequested` — When the user asked for this. With start, only take over an identical active assignment on this checkout. Supply id to require a specific assignment. Never starts a second worker.
 
 ### manage_project
 

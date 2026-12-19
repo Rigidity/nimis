@@ -1495,11 +1495,16 @@ it.each([true, false])("transfers an active assignment and stops the same remote
   await waitFor(() => b.statusOf(worker.id) === "running", "started");
   await x.poll();
   expect(() => x.submit(other.id, { ...start, request: randomUUID() })).toThrow(/another lead/);
-  expect(x.submit(other.id, { ...start, request: randomUUID(), userRequested: true })).toBe(id);
+  const takeover = { ...start, request: randomUUID(), userRequested: true };
+  expect(() => x.submit(other.id, { ...takeover, id: randomUUID() })).toThrow(/No matching active/);
+  expect(x.submit(other.id, { ...takeover, id })).toBe(id);
   expect(x.inspect(lead.id).jobs).toHaveLength(0);
   if (human) await x.ui({ op: "cancel", id });
   else x.submit(other.id, { action: "stop", device: start.device, request: randomUUID(), id });
   await x.poll();
   await waitFor(() => b.statusOf(worker.id) === "idle", "stopped");
   expect(b.backend.listThreads()).toHaveLength(1);
+  x["data"].jobs.find(j => j.id === id)!.closed = true;
+  expect(() => x.submit(lead.id, { ...takeover, request: randomUUID() })).toThrow(/No matching active/);
+  expect(x.state().jobs).toHaveLength(1);
 });
