@@ -877,12 +877,13 @@ describe("user-requested overrides", () => {
   it("edits, moves, removes and resumes any queued message with userRequested, in any turn", async () => {
     const t = await setUp();
     const second = await t.other();
+    // Finish setup before the slow turn starts so the queue cannot drain during setup.
+    const third = await t.other();
     t.backend.sendUserMessage(second, "slow");
     await waitFor(() => t.statusOf(second) === "running", "the other thread's turn");
     t.backend.sendUserMessage(second, "first");
     t.backend.sendUserMessage(second, "second");
     t.backend.sendUserMessage(second, "third");
-    const third = await t.other();
     const queued = t.backend.sendAgentMessage(second, "from the third thread", third)!;
     await t.backend.interruptThread(second);
     await waitFor(() => t.statusOf(second) === "idle", "the user's stop");

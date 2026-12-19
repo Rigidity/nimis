@@ -134,6 +134,26 @@ describe("relaunching nimis from a thread", () => {
     expect(t.store.getValue("relaunchRequested")).toBeNull();
   });
 
+  it("preserves the first automatic relaunch record during a concurrent handoff", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ relaunchPolicy: "approve" });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const launch = vi.fn(async () => gate);
+    t.relauncher.relaunchInto = launch;
+    const run = () => t.backend.relaunchApp(t.id, { kind: "current" }, "call", new AbortController().signal);
+    const first = run();
+    await waitFor(() => launch.mock.calls.length > 0, "handoff");
+    const record = t.store.getValue("relaunchRequested");
+    expect(record).toMatchObject({ threadId: t.id });
+    expect(await run()).toMatch(/already relaunching/);
+    expect(t.store.getValue("relaunchRequested")).toEqual(record);
+    finish();
+    await first;
+    expect(launch).toHaveBeenCalledOnce();
+    t.backend.shutdown();
+  });
+
   it("keeps automatic build warnings on the call without session resumption", async () => {
     const t = await setUp("bypassPermissions", { warning: "Older database", migrates: 1,
       built: { branch: "main", commit: "c0ffee1234", subject: "Update", dir: "/slot", migrations: [], macSeal: "seal" } });

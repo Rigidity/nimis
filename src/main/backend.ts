@@ -1095,6 +1095,7 @@ export class Backend {
    * see AUTO_RESUMED_KEY.
    */
   private autoResumed: Set<string>;
+  private handingOffRelaunch = false;
   /** The relaunch a thread asked for that this start is, waiting for that thread to be resumed; `fellBack`: the new code didn't start. */
   private relaunched: { record: RelaunchRecord; fellBack: boolean } | null;
   /**
@@ -2695,6 +2696,9 @@ export class Backend {
           : preview.draft;
         const saving = proposal.apply(draft, preview.action === "create" ? preview.name : undefined);
         await (saving && "cleanup" in saving ? saving.cleanup : saving);
+        if (preview.action === "profile" && preview.field === "model" && this.handoffs.has(preview.primaryId)) {
+          return "Provider switch requested. The assistant must finish updating its notes before the switch can complete.";
+        }
         return "Applied assistant settings in bypass mode.";
       } finally {
         signal.removeEventListener("abort", proposal.release);
@@ -8395,6 +8399,8 @@ export class Backend {
     }
     if (signal.aborted) return "Not relaunched: the call was cancelled.";
     if (this.quitting || !this.store.getThread(threadId)) return "Not relaunched: Nimis is already quitting.";
+    // Concurrent preparations share a single restart record. Only one may hand off.
+    if (this.handingOffRelaunch) return "Not relaunched: Nimis is already relaunching.";
     // Kept before quitting, so the resumed thread hears what happened.
     const id = randomUUID();
     const warning = [prepared.warning, signing,
@@ -8405,6 +8411,7 @@ export class Backend {
       kind: "tool-results", results: [{ toolId: toolUseId, text: `Automatic relaunch requested. ${warning}`, isError: false }],
     });
     this.store.setSetting(RELAUNCH_KEY, { id, threadId, label: prepared.label, log: prepared.log, automatic, warning } satisfies RelaunchRecord);
+    this.handingOffRelaunch = true;
     try {
       await relauncher.relaunchInto(prepared, id, () => {
         // Verification can outlive the turn or the policy that authorized the build.
@@ -8416,6 +8423,8 @@ export class Backend {
     } catch (err) {
       this.store.setSetting(RELAUNCH_KEY, null);
       throw err;
+    } finally {
+      this.handingOffRelaunch = false;
     }
     // In the app this turn is cut off as nimis quits; only a host that pretends gets here to say so.
     return `Nimis is relaunching into ${prepared.label}.${warning ? " " + warning : ""}`;

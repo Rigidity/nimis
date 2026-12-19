@@ -523,6 +523,19 @@ it("lets a busy assistant cancel its own switch and requires a fresh proposal on
   expect((await retry).isError).toBeFalsy();
 });
 
+it("reports a pending provider switch accurately during automatic notes", async () => {
+  const t = await profileFixture();
+  const { backend, store, ordinary, assistant } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  store.updateThread(ordinary, { permissionMode: "bypassPermissions" });
+  store.updateThread(assistant, { sessionId: "active" });
+  feedSdk(backend, assistant, { type: "result", subtype: "success", is_error: false });
+  const result = await t.session(ordinary).call("propose_assistant_settings", profile(assistant, "model", PROVIDERS.codex.defaultModel));
+  expect(result.content[0].text).toContain("Provider switch requested");
+  expect(store.getThread(assistant)?.provider).toBe("claude");
+  expect(backend.pendingApprovals()).toEqual([]);
+});
+
 it.each(["permissions", "removed edit", "label"])("revalidates the approved provider switch after the notes turn (%s)", async change => {
   const changed = change !== "label";
   const t = await profileFixture();
@@ -1113,6 +1126,15 @@ for (const path of ["server", "direct"] as const) {
       expect((await allow()).isError).toBeFalsy();
       expect(await decision).toMatchObject({ allow: true });
     }
+    t.store.updateThread(worker, { permissionMode: "default" });
+    const linked = t.sessions.get(worker)!.requestApproval("mcp__linked_mcp__call_tool", {}, "outside", undefined,
+      controller.signal, undefined, null, "classifier");
+    const [outside] = t.backend.pendingApprovals();
+    expect(t.backend.allowBlocked(self, outside.id)).toMatch(/classifier/);
+    expect((await invoke("answer_approval", { threadId: worker, approvalId: outside.id, allow: true, userRequested: true })).isError).toBe(true);
+    t.backend.resolveApproval(outside.id, false);
+    expect(await linked).toMatchObject({ allow: false });
+    t.store.updateThread(worker, { permissionMode: "bypassPermissions" });
     // Even a bypass peer cannot override protected requests under Approve.
     await t.backend.updateSettings({ bypassAsks: "approve" });
     for (const [name, safety, restriction] of [
