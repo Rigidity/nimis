@@ -10,6 +10,7 @@ import {
   checkCommand,
   isBusy,
   isCompactCommand,
+  type Settings,
   type Thread,
   isSettingUp,
   NO_PROJECT,
@@ -234,6 +235,7 @@ export function PeerNotice({ error }: { error: string }) {
 
 export function PairedConversation({
   collapseToolCalls,
+  intermediateText,
   onStatus,
   state,
   directory,
@@ -242,7 +244,8 @@ export function PairedConversation({
   open,
   error,
 }: {
-  collapseToolCalls: boolean | undefined;
+  collapseToolCalls: Settings["collapseToolCalls"] | undefined;
+  intermediateText: Settings["intermediateText"] | undefined;
   state: DesktopState;
   directory: DesktopDirectory;
   onStatus: (live?: LiveStatus) => void;
@@ -477,6 +480,7 @@ export function PairedConversation({
                 settingUp={isSettingUp(current.thread.status)}
                 onError={showError}
                 collapseToolCalls={collapseToolCalls}
+                intermediateText={intermediateText}
                 forks={noForks}
                 forkSeqs={empty}
                 onFork={noop}

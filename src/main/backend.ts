@@ -590,7 +590,8 @@ export const DEFAULT_SETTINGS: Settings = {
   relaunchPolicy: "ask",
   defaultEffort: "medium",
   autoTitle: true,
-  collapseToolCalls: true,
+  collapseToolCalls: "routine",
+  intermediateText: "show",
   loadRemoteImages: true,
   resizeImages: true,
   titleMaxWords: 5,
@@ -2501,7 +2502,8 @@ export class Backend {
       this.pokeRotation();
     }
     const attentionChanged = patch.attentionMode !== undefined || patch.attentionRules !== undefined;
-    if (attentionChanged || patch.alertPreview !== undefined || patch.alertNotify !== undefined || (patch.loadRemoteImages === undefined && patch.readAloud === undefined)) {
+    const timelineChanged = patch.collapseToolCalls !== undefined || patch.intermediateText !== undefined;
+    if (attentionChanged || timelineChanged || patch.alertPreview !== undefined || patch.alertNotify !== undefined || (patch.loadRemoteImages === undefined && patch.readAloud === undefined)) {
       // Apply the verified policy immediately so a slow settings reload cannot
       // interrupt playback on unrelated homes or leave old permissions active.
       const attention = attentionChanged && {

@@ -17,6 +17,10 @@ Nimis is a Mac app for running several coding agents at once. Each task gets a t
 
 ## Features
 
+In **Settings → Threads → Timeline**, use the **Tool calls** dropdown to choose how calls appear on this Mac, on its paired phone and in paired threads. **Don’t collapse** shows each call expanded. **Collapse routine calls** (the default) groups even a single ordinary call, leaving failures, denials, stopped or interrupted calls, automatic decisions, calls answered by another thread and subagents visible. **Collapse everything** groups those too and shows a failure count. Pending approvals and questions always stay visible until answered. Expand a group to see its calls, then select a call for details.
+
+**Intermediate text** controls provider reasoning and progress messages separately. **Always show** is the default. **Hide after the turn** keeps live updates visible until the turn ends. **Always hide** keeps a one-line status while work is in progress. Expand the adjacent tool group or select **Show messages** to read hidden text in order. Final replies, questions and pending decisions stay visible.
+
 - **Claude Code and Codex threads**, each in a fresh worktree or your existing checkout, with its own model, effort and permission mode.
 - **A Changes panel and a built-in browser** in every thread, for reviewing the diff and trying out a local web app.
 - **GitHub and Jira links.** Threads track their pull requests and tickets, can watch CI and reviews, and can resolve base conflicts automatically.
