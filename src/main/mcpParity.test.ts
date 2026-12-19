@@ -15,6 +15,7 @@ import { commit, makeClone, makeProject, waitFor, legacyPrivateAssistant } from 
 import { feedSdk } from "../test/sdkEvents";
 import { slugify } from "./git";
 import { FakeRunner } from "../sandbox/fakeRunner";
+import { parseForm } from "@shared/elicitation";
 import { NIMIS_TOOL_NAMES, type NimisToolName } from "./mcp";
 
 async function fixture(now?: () => number, installedProviders = false, relauncher?: import("./backend").AppRelauncher) {
@@ -1034,6 +1035,12 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.getAssistantBrowserProfile(home, assistant)).toMatchObject({ profile: "alternate", revision: 1 });
     expect((await propose({ primaryId: assistant, change: { action: "automaticSaving", enabled: false } })).isError).toBeFalsy();
     expect(backend.getAssistantMemory(home).automaticSaving).toBe(false);
+    const abort = new AbortController();
+    const cancelled = path === "direct" ? mcp.call("propose_assistant_settings", creation, { signal: abort.signal })
+      : tool.run(creation, { signal: abort.signal });
+    abort.abort();
+    expect((await cancelled).isError).toBe(true);
+    expect(backend.listThreads().some(thread => thread.title === "Suggested")).toBe(false);
     expect((await propose(creation)).isError).toBeFalsy();
     const owner = backend.listThreads().find(thread => thread.assistant && thread.title === "Suggested")!;
     expect(owner.permissionMode).toBe("plan");
@@ -1070,14 +1077,24 @@ for (const path of ["server", "direct"] as const) {
     t.backend.watchThread(self, worker, ["needs-input"]);
     const elicit = t.sessions.get(worker)!.elicit!;
     const controller = new AbortController();
-    const pending = elicit({ server: "demo", message: "Pick a count", fields: [
-      { type: "integer", name: "count", required: true, minimum: 1 },
-    ] }, controller.signal);
+    const raw = { serverName: "demo", environmentId: "desktop-only", mode: "form", message: "Pick a count",
+      requestedSchema: { type: "object", properties: { count: { type: "integer", minimum: 1 } }, required: ["count"] } };
+    for (const unsafe of [{ serverName: "private-key" }, { message: "Enter your password" },
+      { requestedSchema: { type: "object", properties: { key: { type: "string", enum: ["x".repeat(32)] } } } }]) {
+      expect(await elicit(parseForm({ ...raw, ...unsafe })!, controller.signal)).toEqual({ action: "cancel" });
+      expect(t.backend.pendingForms(self, worker)).toEqual([]);
+    }
+    const pending = elicit(parseForm(raw)!, controller.signal);
     const details = await invoke("get_thread", { threadId: worker });
     if (details.content[0].type !== "text") throw new Error("Missing details");
     const [{ approvalId, form }] = JSON.parse(details.content[0].text).waitingFor;
     expect(form.fields[0].name).toBe("count");
+    expect(form).not.toHaveProperty("environment");
+    t.backend.unwatchThread(self, worker);
+    expect(JSON.stringify(await invoke("get_thread", { threadId: worker }))).not.toContain(raw.message);
     const answer = (count: string) => invoke("answer_question", { threadId: worker, approvalId, answers: { count } });
+    expect((await answer("2")).isError).toBe(true);
+    t.backend.watchThread(self, worker, ["needs-input"]);
     expect((await answer("0")).isError).toBe(true);
     expect((await answer("2")).isError).toBeFalsy();
     expect(await pending).toEqual({ action: "accept", values: { count: "2" } });

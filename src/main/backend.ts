@@ -184,7 +184,7 @@ import { agentInput, BASE64, MAX_IMAGE_BASE64, sniffImageType, saveAttachments, 
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
-import { answers as formAnswers, type Form, type Reply as FormReply } from "@shared/elicitation";
+import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
 import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader, type UserOnly } from "./runner";
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
@@ -2686,6 +2686,8 @@ export class Backend {
       else proposal = this.editProposal(self, primaryId, change);
     } else throw new Error("Assistant settings unavailable.");
     if (bypass) {
+      // Creation rechecks the proposal after asynchronous Git preparation.
+      signal.addEventListener("abort", proposal.release, { once: true });
       try {
         const preview = proposal.review();
         const draft = preview.action === "followUp"
@@ -2695,6 +2697,7 @@ export class Backend {
         await (saving && "cleanup" in saving ? saving.cleanup : saving);
         return "Applied assistant settings in bypass mode.";
       } finally {
+        signal.removeEventListener("abort", proposal.release);
         proposal.release();
       }
     }
@@ -5476,11 +5479,12 @@ export class Backend {
           const desktop = (signal: AbortSignal) => this.options.elicit?.({
             ...form, thread: threadId, title: owner.title, delegated: !!owner.parentId,
           }, signal);
-          if (form.unsupported || owner.assistant) {
+          const shared = !owner.assistant && watcherForm(form);
+          if (!shared) {
             const reply = await desktop(signal);
             return current() && reply ? reply : { action: "cancel" };
           }
-          const reply = await this.askServerForm(threadId, form, signal, desktop);
+          const reply = await this.askServerForm(threadId, shared, signal, desktop);
           return current() ? reply : { action: "cancel" };
         },
         codexChildren: sessionId => this.store.codexChildren(threadId, sessionId),

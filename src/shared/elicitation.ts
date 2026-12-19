@@ -78,6 +78,21 @@ export function choices(f: Field) {
   if ("oneOf" in f) return f.oneOf.map(o => ({ value: o.const, label: o.title }));
 }
 
+function sensitive(value: string) {
+  return unsafe(value) || hasOpaqueValue(value) || /\b\d{3}-\d{2}-\d{4}\b|(?:\d[ -]?){13,19}/.test(value);
+}
+
+// Only parsed forms reach this boundary. Desktop registration metadata never
+// belongs in a provider transcript. Screen visible choices just like answers.
+export function watcherForm({ server, fields, message, unsupported }: Form): Form | undefined {
+  if (unsupported || sensitive(server) || sensitive(message)) return;
+  for (const f of fields) {
+    if ([f.name, f.title ?? "", f.description ?? ""].some(sensitive)
+      || choices(f)?.some(choice => sensitive(choice.label) || sensitive(choice.value))) return;
+  }
+  return { server, fields, message };
+}
+
 export function answers(form: Form, input: unknown) {
   const parsed = response.safeParse(input);
   if (form.unsupported || !parsed.success || Object.keys(parsed.data).some(k => !form.fields.some(f => f.name === k))) return;
@@ -88,7 +103,7 @@ export function answers(form: Form, input: unknown) {
       if (f.required) return;
       continue;
     }
-    if (typeof v !== "string" || unsafe(v) || hasOpaqueValue(v) || /\b\d{3}-\d{2}-\d{4}\b|(?:\d[ -]?){13,19}/.test(v)) return;
+    if (typeof v !== "string" || sensitive(v)) return;
     const options = choices(f);
     if (options && !options.some(o => o.value === v)) return;
     if (f.type === "boolean") content[f.name] = v === "true";

@@ -110,9 +110,9 @@ function sandboxAsk(options: AskDetails) {
  * it took the place of, so a removal, an indirect command or a write to a protected path stays true
  * (mayHideCheck).
  */
-export function forUserOnly(toolName: string, options: AskDetails, input: Record<string, unknown> = {}): UserOnly {
+export function forUserOnly(toolName: string, options: AskDetails, input: Record<string, unknown> = {}, safety = safetyCheckOf(options)): UserOnly {
   if (sandboxAsk(options)) {
-    return safetyCheckOf(options) !== "sandbox";
+    return safety !== "sandbox";
   }
   // A safety check (or a compound command's nested one) stays the user's even when one of their ask rules
   // matched the call too; without a rule, safetyCheckOf reports it instead.
@@ -318,7 +318,7 @@ export class ClaudeRunner implements AgentRunner {
           const { decisionReasonType, planFloorAskOnly, serverPolicyAskOnly }: AskDetails = options;
           const linked = hooks.linked?.tools.some(t => toolName === "mcp__linked_mcp__" + t.name);
           const safety = safetyCheckOf(options);
-          const restriction = forUserOnly(toolName, options, input);
+          const restriction = forUserOnly(toolName, options, input, safety);
           const classifier = linked && decisionReasonType === "classifier";
           const userOnly = (!!linked && (!!planFloorAskOnly || !!serverPolicyAskOnly))
             || (classifier ? restriction ? true : "classifier" : restriction);

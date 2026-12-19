@@ -52,10 +52,7 @@ export const RELAUNCH_POLICIES: { value: RelaunchPolicy; label: string }[] = [
   { value: "approve", label: "Approve" },
 ];
 
-/**
- * What a thread in "Bypass permissions" does with the calls Claude Code still asks about there: its
- * safety checks (writes to .git, .claude or shell config files, a dangerous rm and the like).
- */
+/** Claude Code safety checks and sandbox exceptions from either provider in bypass. */
 export type BypassAsks = "ask" | "approve";
 
 export const BYPASS_ASKS: { value: BypassAsks; label: string }[] = [
