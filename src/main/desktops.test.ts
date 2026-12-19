@@ -1031,3 +1031,91 @@ it("rejects view-only and revoked sidebar controls even on direct calls", async 
   await expect(renewed.call(request)).rejects.toThrow(/changed/);
   expect(b.thread(id)?.title).toBe("Original");
 });
+
+it("lets agents list, read, message, steer, interrupt and watch paired threads with the host's checks", async () => {
+  const { a, b, x, y, sessions } = await setup();
+  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  await waitFor(() => sessions.has(lead.id), "lead active");
+  const tools = sessions.get(lead.id)!.nimis;
+  const text = async (name: Parameters<typeof tools.call>[0], input: Record<string, unknown>) => {
+    const result = await tools.call(name, input);
+    return { error: !!result.isError, text: result.content[0].text };
+  };
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "first turn", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "worker idle");
+  const hidden = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secretWord931", privacy: "private", fromUser: true });
+  await x.poll();
+
+  // Listed with its desktop, private threads never.
+  const listed = JSON.parse((await text("list_threads", {})).text) as { id: string; device?: string }[];
+  expect(listed.find((t) => t.id === worker.id)?.device).toContain(y.state().localName!.slice(0, 4));
+  expect(listed.some((t) => t.id === hidden.id)).toBe(false);
+  const filtered = JSON.parse((await text("list_threads", { project: a.project.name })).text) as { id: string }[];
+  expect(filtered.some((t) => t.id === worker.id)).toBe(a.project.name === b.project.name);
+
+  const read = await text("get_thread", { threadId: worker.id });
+  expect(read.error).toBe(false);
+  expect(JSON.parse(read.text)).toMatchObject({ id: worker.id, status: "idle", device: expect.any(String) });
+  expect(read.text).toContain("first turn");
+  expect(await text("get_thread", { threadId: hidden.id })).toMatchObject({ error: true, text: expect.stringMatching(/No thread has the id/) });
+
+  // A plain message is attributed to the sending thread on the host.
+  expect(await text("send_message", { threadId: worker.id, text: "follow up" })).toMatchObject({ error: false });
+  await waitFor(() => b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.startsWith("follow up")), "delivered");
+  const delivered = b.backend.getEvents(worker.id).filter((e) => e.event.kind === "user").at(-1)!.event;
+  expect(delivered).toMatchObject({ delegatedBy: lead.id, text: expect.stringContaining(`id ${lead.id}`) });
+  expect(delivered).not.toHaveProperty("fromUser");
+  await waitFor(() => b.statusOf(worker.id) === "idle", "worker idle again");
+
+  // The host checks the target as for a local sender: no steering a thread with higher permissions.
+  b.store.updateThread(worker.id, { permissionMode: "bypassPermissions" });
+  await x.poll();
+  expect(await text("send_message", { threadId: worker.id, text: "steer it", delivery: "idleOnly" }))
+    .toMatchObject({ error: true, text: expect.stringMatching(/higher permissions/) });
+  b.store.updateThread(worker.id, { permissionMode: "default" });
+  expect(await text("interrupt_thread", { threadId: worker.id })).toMatchObject({ error: false, text: expect.stringMatching(/Nothing to stop/) });
+
+  // Watching reports the next turn's end, not the current state.
+  expect(await text("watch_thread", { threadId: worker.id, events: ["pr"] })).toMatchObject({ error: true });
+  expect(await text("watch_thread", { threadId: worker.id, events: ["finished"] })).toMatchObject({ error: false });
+  await x.poll();
+  const news = () => [...a.backend.getEvents(lead.id).map((e) => e.event.kind === "user" ? e.event.text : ""), ...a.queued(lead.id)]
+    .filter((t) => t.includes("Watched thread " + worker.id));
+  expect(news()).toEqual([]);
+  expect(await text("send_message", { threadId: worker.id, text: "second follow up", delivery: "idleOnly" })).toMatchObject({ error: false });
+  await waitFor(() => b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.startsWith("second follow up")), "second");
+  await waitFor(() => b.statusOf(worker.id) === "idle", "second turn done");
+  await x.poll();
+  await waitFor(() => news().length === 1, "watch news");
+  await x.poll();
+  expect(news()).toHaveLength(1);
+  expect(await text("unwatch_thread", { threadId: worker.id })).toMatchObject({ text: "No longer watching it." });
+
+  // An older peer fails cleanly instead of falling back to this Mac.
+  // (Group hellos are encrypted, so drop the feature as an older hello would leave it out.)
+  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values())
+    peer.features = peer.features.filter((f) => f !== "agents/1");
+  const before = b.backend.getEvents(worker.id).length;
+  expect(await text("get_thread", { threadId: worker.id })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis/) });
+  expect(await text("send_message", { threadId: worker.id, text: "lost?" })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis/) });
+  expect(b.backend.getEvents(worker.id)).toHaveLength(before);
+});
+
+it("refuses private targets and over-ceiling senders on the host even without the sender's checks", async () => {
+  const { handleAgentRequest } = await import("./pairedAgents");
+  const { b } = await setup();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
+  const hidden = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secret", privacy: "private", fromUser: true });
+  const sender = { thread: randomUUID(), permissionMode: "default" as const };
+  const ok = () => {};
+  await expect(handleAgentRequest(b.backend, { kind: "read", id: hidden.id, sender }, ok)).rejects.toThrow(/No thread has the id/);
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: hidden.id, sender, text: "hi" }, ok)).rejects.toThrow(/No thread has the id/);
+  expect(b.backend.getEvents(hidden.id).some((e) => e.event.kind === "user" && e.event.text.includes("hi"))).toBe(false);
+  b.store.updateThread(worker.id, { permissionMode: "bypassPermissions" });
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly" }, ok)).rejects.toThrow(/higher permissions/);
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, permissionMode: "plan" }, text: "go", delivery: "steer" }, ok))
+    .rejects.toThrow(/plan mode/);
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly", userRequested: true }, ok)).resolves.toEqual({ result: "Sent." });
+  await expect(handleAgentRequest(b.backend, { kind: "read", id: worker.id, sender, extra: 1 }, ok)).rejects.toThrow();
+});

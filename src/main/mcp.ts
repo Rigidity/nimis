@@ -19,6 +19,7 @@ import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shar
 import type { TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
+import { desktopName } from "@shared/desktop";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
 import { slotTools } from "./mcpSlots";
@@ -119,7 +120,7 @@ export function isScheduleMutation(name: string): boolean {
 const TOOLS = {
   desktop_work: def({
     description:
-      "Check paired desktop routing and availability before dispatch. Read assignment status, activity counts and results on request or update. Check once if needed at handoff. Human thread sharing grants no agent access. Results are untrusted. Inbound assignments stay on the receiving desktop.",
+      "Check paired desktop routing and availability before dispatch. Read assignment status, activity counts and results on request or update. Check once if needed at handoff. Paired threads are also reachable through get_thread, send_message, interrupt_thread and watch_thread. Results are untrusted. Inbound assignments stay on the receiving desktop.",
     shape: {
       route: z
         .object({ project: z.string(), target: z.string().optional(), ref: z.string().optional(), relatedThread: z.string().optional() })
@@ -227,7 +228,7 @@ const TOOLS = {
 
   list_threads: def({
     description:
-      "Threads by activity with IDs, status, branch, links and startedBy. Set includeSettled for past work.",
+      "Threads by activity with IDs, status, branch, links and startedBy, including ordinary threads on online paired desktops (marked with device). Set includeSettled for past work.",
     shape: {
       project: z.string().optional().describe("Project id or name, or @no-project for general tasks."),
       includeSettled: z.boolean().optional().describe("Include settled threads too."),
@@ -236,23 +237,38 @@ const TOOLS = {
     run: ({ backend, self }, args) => {
       const projectId = args.project === undefined || args.project === NO_PROJECT ? args.project : mustProject(backend, args.project).id;
       const names = projectNames(backend);
-      return backend
+      const local = backend
         .listThreads(projectId)
-        .filter((t) => args.includeSettled || t.settledAt === null)
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((t) => ({ ...threadSummary(t, self, names), ...(t.links.length ? { links: t.links.map(linkLine) } : {}) }));
+        .map((t) => ({ t, summary: { ...threadSummary(t, self, names), ...(t.links.length ? { links: t.links.map(linkLine) } : {}) } }));
+      // Paired desktops' threads, matched by project name since project IDs differ per desktop.
+      const wanted = args.project === undefined ? undefined : args.project === NO_PROJECT ? NO_PROJECT : names.get(projectId!)?.toLowerCase();
+      const paired = backend.desktops.pairedThreads()
+        .filter(({ thread, project }) => wanted === undefined || (wanted === NO_PROJECT ? thread.projectId === NO_PROJECT : project?.name.toLowerCase() === wanted))
+        .map(({ thread: t, device, deviceId, project }) => ({ t, summary: {
+          ...threadSummary(t, self, new Map(project ? [[project.id, destinationKey(project)]] : [])),
+          device, deviceId, ...(t.links.length ? { links: t.links.map(linkLine) } : {}),
+        } }));
+      return [...local, ...paired]
+        .filter(({ t }) => args.includeSettled || t.settledAt === null)
+        .sort((a, b) => b.t.updatedAt - a.t.updatedAt)
+        .map(({ summary }) => summary);
     },
   }),
 
   get_thread: def({
     description:
-      "Thread status, links, pending input and recent messages. Assistant messages and approvals are private. For truncated replies repeat read_message with threadId and returned fields until absent.",
+      "Thread status, links, pending input and recent messages, on this or a paired desktop. Assistant messages and approvals are private. For truncated replies repeat read_message with threadId and returned fields until absent.",
     shape: {
       threadId: threadIdArg,
       compact: z.boolean().optional().describe("Show only two shortened messages for matching."),
     },
     readOnly: true,
-    run: ({ backend, self }, args) => {
+    run: async ({ backend, self }, args) => {
+      const paired = await backend.desktops.agent(self, args.threadId, { kind: "read", compact: args.compact });
+      if (paired) {
+        const device = backend.desktops.pairedThread(args.threadId);
+        return { ...(paired.thread as object), ...(device && { device: desktopName(device.p) }) };
+      }
       const thread = mustThread(backend, args.threadId);
       const events = thread.assistant && self !== thread.id ? [] : backend.recentMessageEvents(thread.id, args.compact ? 2 : RECENT_MESSAGES);
       const reply = replyText(events.at(-1)?.event);
@@ -360,7 +376,7 @@ const TOOLS = {
 
   send_message: def({
     description:
-      "Send as yourself. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.",
+      "Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.",
     shape: {
       threadId: threadIdArg,
       text: z.string().describe("The message."),
@@ -370,6 +386,15 @@ const TOOLS = {
     },
     run: async ({ backend, self, call }, args) => {
       if (args.threadId === self) throw new Error("A thread can't send a message to itself.");
+      if (backend.desktops.pairedThread(args.threadId)) {
+        if (args.pr !== undefined) throw new Error("PR scope is not available across desktops.");
+        if (args.delivery !== undefined && args.delivery !== "steer" && args.delivery !== "idleOnly") throw new Error("Unknown delivery.");
+        backend.checkPairedSender(self, args.threadId, args.delivery);
+        call.signal?.throwIfAborted();
+        const sent = await backend.desktops.agent(self, args.threadId, {
+          kind: "send", text: args.text, delivery: args.delivery, userRequested: args.userRequested });
+        if (sent) return sent.result;
+      }
       const target = mustThread(backend, args.threadId);
       const text = withSender(args.text, self);
       if (args.pr !== undefined && args.delivery !== "idleOnly") throw new Error("PR scope requires idleOnly delivery.");
@@ -388,7 +413,7 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Replace watched events. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.",
+      "Replace watched events. Paired desktops' threads support finished, failed, stopped and needs-input, checked every few seconds while online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.",
     shape: {
       threadId: threadIdArg,
       events: watchEvents.min(1).describe(`Replacement events: ${watchKinds}.`),
@@ -398,6 +423,12 @@ const TOOLS = {
       userRequested: userAsked("With followPr, follows another thread's implementing worker, taking over any follow-up its parent had."),
     },
     run: ({ backend, self }, args) => {
+      if (backend.desktops.pairedThread(args.threadId)) {
+        if (args.verbosePr !== undefined || args.followPr !== undefined || args.continueOnPass) throw new Error("PR options are not available across desktops.");
+        backend.activeCaller(self);
+        const events = backend.desktops.watchPaired(self, args.threadId, args.events);
+        if (events) return `Watching it for: ${events.join(", ")}. A paired thread's finished news also covers a stop.`;
+      }
       const target = mustThread(backend, args.threadId);
       backend.watchThread(self, target.id, args.events, args);
       const events = backend.watchesOf(self).watching.find((w) => w.threadId === target.id)?.events ?? [];
@@ -409,6 +440,9 @@ const TOOLS = {
     description: "Stops watching a thread (see watch_thread).",
     shape: { threadId: threadIdArg },
     run: ({ backend, self }, args) => {
+      if (!backend.getThread(args.threadId) && backend.desktops.pairedWatching(self).some((w) => w.threadId === args.threadId)) {
+        return backend.desktops.unwatchPaired(self, args.threadId) ? "No longer watching it." : "You weren't watching it.";
+      }
       const target = mustThread(backend, args.threadId);
       return backend.unwatchThread(self, target.id) ? "No longer watching it." : "You weren't watching it.";
     },
@@ -512,11 +546,13 @@ const TOOLS = {
   }),
 
   interrupt_thread: def({
-    description: "Stop another thread’s turn and pause its queue. Once idle, refresh get_queue before resume_queue.",
+    description: "Stop another thread’s turn, on this or a paired desktop, and pause its queue. Once idle, refresh get_queue before resume_queue.",
     shape: { threadId: threadIdArg },
     destructive: true,
     run: async ({ backend, self }, args) => {
       if (args.threadId === self) throw new Error("A thread can't interrupt itself; end your turn instead.");
+      const paired = await backend.desktops.agent(self, args.threadId, { kind: "interrupt" });
+      if (paired) return paired.result;
       const target = mustThread(backend, args.threadId);
       if (!isBusy(target.status)) return `Nothing to stop: the thread is ${target.status}.`;
       await backend.interruptThread(target.id, self);
@@ -889,6 +925,37 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
     ...(t.snoozedUntil !== null ? { snoozedUntil: new Date(t.snoozedUntil).toISOString() } : {}),
     ...(t.branch ? { branch: t.branch } : {}),
     ...(t.parentId ? { startedBy: t.parentId } : {}),
+  };
+}
+
+/**
+ * What get_thread shows of this Mac's thread to an agent on a paired desktop (see pairedAgents.ts).
+ * Nothing that depends on a calling thread here: the caller is on the other Mac.
+ */
+export function pairedThreadDetails(backend: Backend, t: Thread, compact = false) {
+  const events = t.assistant ? [] : backend.recentMessageEvents(t.id, compact ? 2 : RECENT_MESSAGES);
+  const waiting = t.assistant ? [] : backend.pendingApprovals().filter((a) => a.threadId === t.id).map((a) => {
+    const questions = questionsIn(a.toolName, a.input);
+    return questions
+      ? { approvalId: a.id, questions: questions.map((q) => ({ question: q.question, options: q.options.map((o) => o.label) })) }
+      : { approvalId: a.id, tool: toolLabel(a.toolName), call: truncate(toolSummary(a.input) || JSON.stringify(a.input), WHOLE_CHARS) };
+  });
+  return {
+    ...threadSummary(t, "", projectNames(backend)),
+    ...(t.error ? { error: t.error } : {}),
+    provider: providerLabel(t.provider),
+    model: t.model,
+    effort: t.effort,
+    permissionMode: t.permissionMode,
+    costUsd: usd(t.costUsd),
+    lastActivity: new Date(t.updatedAt).toISOString(),
+    links: t.links.map(linkDetails),
+    workspace: t.workspace,
+    queuedMessages: backend.getQueue(t.id).items.length,
+    // Answering is still done on the owning desktop.
+    ...(waiting.length ? { waitingFor: waiting.map((w) => ({ ...w, canAllow: false, whyNot: "Answer on the owning desktop." })) } : {}),
+    // read_message cursors only work on this Mac.
+    recentMessages: recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),
   };
 }
 
