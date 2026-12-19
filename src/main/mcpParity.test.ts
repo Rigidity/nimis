@@ -2192,6 +2192,23 @@ for (const dispatch of ["direct", "server"])
     });
   }
 
+it.each(["ordinary", "assistant"] as const)("keeps the %s target PR on deferred delivery", async role => {
+  const t = await fixture();
+  const id = t[role];
+  const worker = await t.start(t.project.id);
+  for (const number of [12, 13]) await t.assign(id, "acme/app#" + number, worker);
+  feedSdk(t.backend, worker, { type: "result", subtype: "success", is_error: false });
+  t.backend.snoozeThread(worker, 60);
+  const dispatch = vi.spyOn(t.agents.get(worker)!, "send");
+  const result = await t.session(id).call("send_message", { threadId: worker, delivery: "idleOnly",
+    text: "Check scope", pr: "acme/app#13", userRequested: true });
+  expect(result.isError, result.content[0].text).toBeFalsy();
+  expect(t.backend.getQueue(worker).items[0].text).toContain("Target PR: acme/app#13");
+  t.backend.unsnoozeThread(worker);
+  await waitFor(() => dispatch.mock.calls.length === 1, "wake");
+  expect(dispatch.mock.calls[0][0].text).toContain("Target PR: acme/app#13");
+});
+
 it.each(["ordinary", "assistant"] as const)("scopes %s idle delivery to a shared worker's assigned PR", async role => {
   const t = await fixture();
   const id = t[role];

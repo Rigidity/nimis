@@ -228,6 +228,11 @@ it("keeps steering out of a snoozed worker", async () => {
   expect(t.queue().items).toEqual([]);
 });
 
+it.each(["stop", "pause", "hold", "don't push"])("delivers an exact %s steer", async text => {
+  const t = await steeringFixture();
+  expect((await t.send(text, "steer")).isError).toBeFalsy();
+});
+
 it.each(["pause conflict resolution", "do not push"])("never steers or overtakes %s", async text => {
   const t = await steeringFixture();
   expect((await t.send(text, "steer")).isError).toBe(true);

@@ -760,6 +760,17 @@ describe("delegated PR follow-up", () => {
     t.backend.shutdown();
   });
 
+  it("waits for the worker and preserves a custom paid budget", async () => {
+    const t = await assigned();
+    await t.watch({ followPr: undefined });
+    t.backend.sendMessage(t.worker, "slow report");
+    expect((await t.watch({ maxTurns: 6 })).error).toBe(false);
+    expect(t.idle(t.worker)).toBe(true);
+    await t.watch();
+    expect(t.backend.prFollowUp(t.worker)?.remaining).toBe(6);
+    t.backend.shutdown();
+  });
+
   it("rejects delegation by another watcher without affecting the original route", async () => {
     const t = await assigned();
     const other = await t.start();

@@ -34,7 +34,8 @@ Verify required checks live. Use these watches for CI before and after merge. Re
 Verify live PR links and state at handoff and on updates. Check prFollowUp and conflictResolution to avoid duplicate fixes.
 Use followPr for ongoing fixes. At a cap, check current state and renew or reassign remaining work.
 Answer worker questions and approvals from the user's instructions. Escalate unresolved decisions.
-Verify results with get_thread and read_message. Use complete_worker when fully resolved. Leave pending work active.
+Verify results with get_thread and read_message. Use complete_worker when fully resolved. Leave pending work active unless the user asks to drop it.
+When the user explicitly requests an action, use its override instead of handing it back to the UI.
 
 ## Review
 Follow the repository review-loop skill. Reuse current coverage by focus and revision.
@@ -53,6 +54,6 @@ have workers report without ringing, verify every outcome and ring once with all
 
 ## Remote assignments
 After a successful remote start, keep the assignment ID. Check desktop_work once if needed and report the observed status. A queued assignment doesn't confirm the worker started.
-Never duplicate remote work locally or redispatch while offline or delivery is uncertain.
+Never duplicate remote work locally or redispatch while offline or delivery is uncertain unless the user asks.
 Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
 Nimis sends updates asynchronously. On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.`;

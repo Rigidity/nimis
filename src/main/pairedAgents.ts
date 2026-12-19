@@ -21,14 +21,14 @@ const agentRequest = z.discriminatedUnion("kind", [
     kind: z.literal("send"), id, sender,
     text: z.string().trim().min(1).max(32000),
     delivery: z.enum(["steer", "idleOnly"]).optional(),
-    userRequested: z.boolean().optional(),
+    userRequested: z.boolean().optional(), overrideUsageStop: z.boolean().optional(),
   }),
   z.strictObject({ kind: z.literal("interrupt"), id, sender }),
 ]);
 /** A request as the sender's Mac builds it, before adding the target and sender. */
 export type AgentCall =
   | { kind: "read"; compact?: boolean; inputs?: boolean }
-  | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean }
+  | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
   | { kind: "interrupt" };
 
 export const AGENT_FEATURE = "agents/1";
@@ -64,6 +64,7 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
       return { thread: pairedThreadDetails(b, thread, a.compact), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
     case "send": {
       const text = withSenderNote(a.text, a.sender.thread);
+      if (a.overrideUsageStop && !a.delivery) return { result: b.sendDespiteStop(thread.id, text, a.sender.thread, a.sender.permissionMode) };
       const result = a.delivery
         ? await b.sendAgentMessageWithDelivery(thread.id, text, a.sender.thread, a.delivery, undefined, undefined, !!a.userRequested, a.sender.permissionMode)
         : b.sendAgentMessage(thread.id, text, a.sender.thread);

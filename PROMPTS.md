@@ -178,63 +178,65 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B45** Use complete_worker when fully resolved.
 
-**B46** Leave pending work active.
+**B46** Leave pending work active unless the user asks to drop it.
+
+**B47** When the user explicitly requests an action, use its override instead of handing it back to the UI.
 
 #### Review
 
-**B47** Follow the repository review-loop skill.
+**B48** Follow the repository review-loop skill.
 
-**B48** Reuse current coverage by focus and revision.
+**B49** Reuse current coverage by focus and revision.
 
-**B49** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
+**B50** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
 
-**B50** Give them scope, constraints, evidence and pinned revisions.
+**B51** Give them scope, constraints, evidence and pinned revisions.
 
-**B51** Reviewers inspect the full diff read-only without further delegation.
+**B52** Reviewers inspect the full diff read-only without further delegation.
 
-**B52** Verify findings, fix and retest.
+**B53** Verify findings, fix and retest.
 
-**B53** If native review fails, critically self-review the full diff and report gaps in independent coverage.
+**B54** If native review fails, critically self-review the full diff and report gaps in independent coverage.
 
-**B54** Report skill, focuses, tested and reviewed SHAs and stop reason.
+**B55** Report skill, focuses, tested and reviewed SHAs and stop reason.
 
-**B55** Name who will handle CI and feedback through the watches.
+**B56** Name who will handle CI and feedback through the watches.
 
-**B56** End each pass without waiting.
+**B57** End each pass without waiting.
 
-**B57** Retest changed inputs or revisions and refresh review for substantive changes.
+**B58** Retest changed inputs or revisions and refresh review for substantive changes.
 
-**B58** For merges verify the live PR, tested revisions, required checks and required approvals.
+**B59** For merges verify the live PR, tested revisions, required checks and required approvals.
 
 #### Replies
 
-**B59** Make updates clear aloud.
+**B60** Make updates clear aloud.
 
-**B60** Identify the task and highlight decisions, blockers or outcomes.
+**B61** Identify the task and highlight decisions, blockers or outcomes.
 
-**B61** Use notify_user when a phone update is appropriate.
+**B62** Use notify_user when a phone update is appropriate.
 
-**B62** For explicit wake requests check wakeAlarms early.
+**B63** For explicit wake requests check wakeAlarms early.
 
-**B63** Ring only on explicit user request after verifying the exact condition.
+**B64** Ring only on explicit user request after verifying the exact condition.
 
-**B64** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
+**B65** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
 
 #### Remote assignments
 
-**B65** After a successful remote start, keep the assignment ID.
+**B66** After a successful remote start, keep the assignment ID.
 
-**B66** Check desktop_work once if needed and report the observed status.
+**B67** Check desktop_work once if needed and report the observed status.
 
-**B67** A queued assignment doesn't confirm the worker started.
+**B68** A queued assignment doesn't confirm the worker started.
 
-**B68** Never duplicate remote work locally or redispatch while offline or delivery is uncertain.
+**B69** Never duplicate remote work locally or redispatch while offline or delivery is uncertain unless the user asks.
 
-**B69** Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
+**B70** Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
 
-**B70** Nimis sends updates asynchronously.
+**B71** Nimis sends updates asynchronously.
 
-**B71** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
+**B72** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
 
 ### New assistant home
 
@@ -787,7 +789,7 @@ if (delivery === "silent" || delivery === "inbox") return "Phone alert suppresse
 if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
 if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
 const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
-if (this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished)) {
+if (!immediate && this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished)) {
   if (delivery === "digest") return "Queued for the mode catch-up. Do not resend.";
   return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
 }
@@ -823,7 +825,7 @@ this.deliverMessage(worker, `${NIMIS_NOTE} Private change request for ${item.pr}
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-fromThread: self, delegated: true, unsnooze: false, correction, source: `Message from thread ${self}.`,
+fromThread: self, delegated: true, unsnooze: false, correction, enqueue, source: `Message from thread ${self}.`,
 ~~~~
 
 ### No sender turn
@@ -1327,7 +1329,7 @@ Click a ref, CSS selector or viewport point.
 Confirm your own reviewed direct assignments, or another thread's with userRequested, with no pending branch, PR, decision or follow-up. Use the full get_thread completionToken. Nimis rechecks after your final report.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
-- `userRequested` — When the user asked for this. Completes a worker another thread delegated.
+- `userRequested` — When the user asked for this. Allows another owner or a token from an earlier turn for the same finished assignment.
 
 ### console_messages
 
@@ -1359,6 +1361,7 @@ Schedule requested work in any registered repository or @no-project (local). Pre
 
 Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace "worktree" for isolation. Watch events arrive after your turn.
 
+- `overrideUsageStop` — When the user asked for this. Only when the user asked to start this one turn despite the usage stop.
 - `roleId` — Shared role from current_thread(roleProject). Starts fresh with saved instructions and presets. Omit conflicting settings.
 - `prompt` — Include the requested outcome, target and relevant instructions. Workers cannot see this conversation.
 - `watch` — Events to receive after your turn. [] disables watching. Options: "finished" (it finished its turn (and any background work), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).
@@ -1544,6 +1547,7 @@ Notify an away user by phone about decisions, blockers or requested results.
 
 - `message` — Make the message understandable aloud without its title. Include project, task and outcome or decision.
 - `title` — The project and task in a few words.
+- `userRequested` — When the user asked for this. Send now despite focus or quiet hours. Snooze still applies.
 - `routine` — Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority always uses the decision rule. Immediate decisions bypass quiet hours. Digests wait for both the mode and quiet hours to end. Snooze holds all priorities.
 - `priority` — "high" for something that needs them soon, "low" for news that can wait. Default "default".
 
@@ -1690,6 +1694,7 @@ Send as yourself, to a thread on this or a paired desktop. Reopens settled threa
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `text` — The message.
+- `overrideUsageStop` — When the user asked for this. Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr.
 - `pr` — For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message.
 - `userRequested` — When the user asked for this. With delivery, steers or delivers even to a thread with higher permissions than yours.
 - `delivery` — Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. Use interrupt_thread for urgent stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups.
@@ -1824,7 +1829,8 @@ Replace watched events. Paired desktops' threads support finished, failed, stopp
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `events` — Replacement events: "finished" (it finished its turn (and any background work), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).
 - `verbosePr` — Limit selected pr-ci and pr-review reports to one linked owner/repo#number. Preserve existing choices when replacing watches.
-- `followPr` — Delegate up to three paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently.
+- `maxTurns` — Paid turn budget for a new followPr assignment. Replacing a watch does not refill it.
+- `followPr` — Delegate up to maxTurns (default three) paid CI/review turns to your implementing child for one assigned open linked owner/repo#number. Conflicts run separately. Requires finished, failed, stopped, needs-input and pr. Omit to revoke. Survives restart with its remaining budget. New instructions cancel it. Verify each revision independently.
 - `continueOnPass` — With followPr only, wake once on passing CI when an assigned step depends on it.
 - `userRequested` — When the user asked for this. With followPr, follows another thread's implementing worker, taking over any follow-up its parent had.
 

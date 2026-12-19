@@ -130,6 +130,11 @@ describe("ClaudeRunner", () => {
     }
     const child = { ...parent, tool_name: "mcp__nimis__send_message", agent_id: "child" };
     expect(matcher.test(child.tool_name)).toBe(true);
+    for (const tool_name of ["mcp__nimis__send_message", "mcp__nimis__create_thread"]) {
+      expect(matcher.test(tool_name)).toBe(true);
+      expect(await guard.hooks[0]({ ...child, tool_name, tool_input: { overrideUsageStop: true } }))
+        .toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    }
     expect(await guard.hooks[0]({ ...child, tool_input: { text: "ordinary" } })).toEqual({});
     for (const delivery of ["steer", "idleOnly"]) {
       expect(await guard.hooks[0]({ ...child, tool_input: { delivery } })).toMatchObject({
