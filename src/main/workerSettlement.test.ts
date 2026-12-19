@@ -63,6 +63,19 @@ it.each([true, false])("requires full inspection and explicit resolution, waits 
   expect(sh(t.current().cwd, "branch", "--show-current")).toBe(t.current().branch);
 });
 
+it("allows requested completion in a later turn for the same assignment", async () => {
+  const t = await setup();
+  t.backend.sendMessage(t.id, "slow report");
+  const token = await t.inspect();
+  await waitFor(() => t.results(t.id).length === 2, "reviewed");
+  t.backend.sendMessage(t.id, "slow report");
+  expect((await t.confirm(token)).isError).toBe(true);
+  expect((await nimisMcp(t.backend, t.id).call("complete_worker", {
+    threadId: t.threadId, completionToken: token, fullyResolved: true, userRequested: true,
+  })).isError).toBeFalsy();
+  await waitFor(() => !!t.current().settledAt, "settled");
+});
+
 it.each(["follow-up", "failed report", "dirty", "queue", "no confirmation"])("leaves the worker active after %s", async change => {
   const t = await setup();
   const probe = vi.spyOn(git, "unchangedWorker");

@@ -30,6 +30,9 @@ it("routes each verified home independently and keeps ordinary project ids out o
   }
   await waitFor(() => !!t.thread(second.id)?.attentionAt, "inbox");
   expect(t.thread(first.id)?.attentionAt).toBeNull();
+  expect((await nimisMcp(t.backend, first.id).call("notify_user", { message: "now", routine: true, userRequested: true })).content[0].text).toBe("Sent.");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  fetch.mockClear();
   await t.backend.updateSettings({ attentionMode: "normal", alertPreview: false });
   expect(t.events.filter(e => e.type === "thread-attention")).toEqual([]);
   expect(fetch).not.toHaveBeenCalled();
