@@ -245,10 +245,18 @@ it("covers the main window until it closes, and follows its size and stacking", 
   // The shortcut again, or the new thread button, returns to the open session.
   open();
   expect(create).toHaveBeenCalledTimes(1);
-  // A thread's browser page goes in underneath (electronBrowser.ts).
-  const page = {};
-  win.contentView.addChildView(page, 0);
-  expect(win.children).toEqual([page, view]);
+  // Switching back to the window, which hands its main page the keyboard, returns it to Incognito.
+  wc.focused = false;
+  win.emit("focus");
+  expect(wc.focused).toBe(true);
+  // Should the covered page get keys anyway, it takes none, nor do the menu's shortcuts through it.
+  local.listen(win as unknown as BrowserWindow);
+  wc.focused = false;
+  const stray = { preventDefault: vi.fn() };
+  win.webContents.emit("before-input-event", stray, { type: "keyDown", key: "w", code: "KeyW", shift: false, alt: false, meta: true, control: false });
+  expect(stray.preventDefault).toHaveBeenCalled();
+  expect(wc.focused).toBe(true);
+  expect(win.webContents.send).not.toHaveBeenCalled();
 
   // Only the view's own main frame can close it.
   await close({ sender: win.webContents, senderFrame: {} });
@@ -256,7 +264,7 @@ it("covers the main window until it closes, and follows its size and stacking", 
   expect(local.showing()).toBe(true);
   await close({ sender: wc, senderFrame: wc.mainFrame });
   expect(local.showing()).toBe(false);
-  expect(win.children).toEqual([page]);
+  expect(win.children).toEqual([]);
   expect(wc.isDestroyed()).toBe(true);
   expect(win.webContents.focus).toHaveBeenCalled();
   expect(changed).toHaveBeenCalledTimes(2);
@@ -273,27 +281,24 @@ it("covers the main window until it closes, and follows its size and stacking", 
   shortcut.emit("before-input-event", closing, { type: "keyDown", key: "w", code: "KeyW", shift: false, alt: false, meta: mac, control: !mac });
   expect(closing.preventDefault).toHaveBeenCalled();
   expect(shortcut.isDestroyed()).toBe(true);
-  expect(win.children).toEqual([page]);
+  expect(win.children).toEqual([]);
   // On a layout without Latin letters, the key in W's place.
   const [, cyrillic] = open();
   cyrillic.emit("before-input-event", { preventDefault: vi.fn() }, { type: "keyDown", key: "ц", code: "KeyW", shift: false, alt: false, meta: mac, control: !mac });
   expect(cyrillic.isDestroyed()).toBe(true);
 
-  // Closed while the user is in another app: the main page gets the keyboard when they're back.
+  // Closed, Incognito leaves the window's focus alone.
   const [, away] = open();
-  win.focused = false;
-  const focuses = win.webContents.focus.mock.calls.length;
   away.emit("render-process-gone");
-  expect(win.webContents.focus).toHaveBeenCalledTimes(focuses);
-  win.focused = true;
+  away.focused = false;
   win.emit("focus");
-  expect(win.webContents.focus).toHaveBeenCalledTimes(focuses + 1);
+  expect(away.focused).toBe(false);
 
   // A page that can't reach Nimis is dismissed instead of left stuck over the window.
   const [, third] = open();
   third.emit("preload-error");
   expect(third.isDestroyed()).toBe(true);
-  expect(win.children).toEqual([page]);
+  expect(win.children).toEqual([]);
   expect(showMessageBox).toHaveBeenCalledExactlyOnceWith(win, expect.objectContaining({ detail: expect.stringContaining("couldn’t connect") }));
   await new Promise(resolve => setImmediate(resolve));
   expect(local.rendererPid()).toBeUndefined();
@@ -304,5 +309,5 @@ it("covers the main window until it closes, and follows its size and stacking", 
   win.emit("closed");
   expect(last.isDestroyed()).toBe(true);
   expect(local.showing()).toBe(false);
-  expect(win.children).toEqual([page, lastView]);
+  expect(win.children).toEqual([lastView]);
 });

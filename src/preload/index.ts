@@ -85,19 +85,10 @@ contextBridge.exposeInMainWorld("onQuickCapture", (open: () => void) => {
 // Desktop window only, like the shortcut it stands for. No remote bridge.
 contextBridge.exposeInMainWorld("openIncognito", () => ipcRenderer.invoke("nimis:open-incognito"));
 // The main process catches Command-Shift-N; the page checks it may open Incognito, as for its button.
-// Pressed before React mounts, it waits for the page, like quick capture.
 let incognitoShortcut: (() => void) | undefined;
-let pendingIncognito = false;
-ipcRenderer.on("nimis:incognito-shortcut", () => {
-  if (incognitoShortcut) incognitoShortcut();
-  else pendingIncognito = true;
-});
+ipcRenderer.on("nimis:incognito-shortcut", () => incognitoShortcut?.());
 contextBridge.exposeInMainWorld("onIncognitoShortcut", (open: () => void) => {
   incognitoShortcut = open;
-  if (pendingIncognito) {
-    pendingIncognito = false;
-    open();
-  }
   return () => { incognitoShortcut = undefined; };
 });
 // While Incognito covers the window, the page behind it takes no input, and none of it drags the window.
@@ -108,14 +99,12 @@ ipcRenderer.on("nimis:incognito-showing", (_e, showing: unknown) => {
   // The preload builds without the DOM types; the page's document is there all the same.
   const { document } = globalThis as unknown as {
     document: {
-      documentElement: { toggleAttribute(name: string, on: boolean): void };
       body: { inert: boolean } | null;
       activeElement: Focusable | null;
     };
   };
   const on = showing === true;
   if (on && !refocus) refocus = document.activeElement;
-  document.documentElement.toggleAttribute("data-incognito", on);
   if (document.body) document.body.inert = on;
   if (!on) {
     refocus?.focus();

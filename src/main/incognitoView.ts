@@ -89,18 +89,19 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
       const [width, height] = host.getContentSize();
       view.setBounds({ x: 0, y: 0, width, height });
     };
+    const refocus = () => { if (!wc.isDestroyed()) wc.focus(); };
     let closed = false;
     function close() {
       if (closed) return;
       closed = true;
       host.off("resize", fit);
+      host.off("focus", refocus);
       host.off("closed", close);
       // A main window that's closing is already destroyed.
       if (!host.isDestroyed()) {
         host.contentView.removeChildView(view);
-        // Hand the keyboard back to the main page, now or when the window is next focused.
+        // Otherwise the window gives the main page focus when it's next focused.
         if (host.isFocused()) host.webContents.focus();
-        else host.once("focus", () => { if (!current && !host.isDestroyed()) host.webContents.focus(); });
       }
       if (!wc.isDestroyed()) wc.close();
       if (current?.view === view) current = undefined;
@@ -145,6 +146,8 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
       wc.once("did-start-loading", () => close());
     });
     host.on("resize", fit);
+    // The window gives its main page the keyboard back whenever it regains focus. Not while covered.
+    host.on("focus", refocus);
     host.once("closed", close);
     fit();
     // On top of every other view. A thread's browser page always goes in underneath (electronBrowser.ts).
@@ -171,9 +174,16 @@ export function installIncognito(reserved = () => false, changed = () => {}) {
       tracing = false;
       return path;
     },
-    /** The page decides, as for its Incognito button: not while it's listening to the microphone. */
     listen(win: BrowserWindow) {
       win.webContents.on("before-input-event", (event, input) => {
+        // A page covered by Incognito takes no keys, nor do the menu's shortcuts like Command-W through
+        // it: should it get the keyboard anyway, the keyboard goes back to Incognito.
+        if (current) {
+          event.preventDefault();
+          current.view.webContents.focus();
+          return;
+        }
+        // The page decides, as for its Incognito button: not while it's listening to the microphone.
         if (!incognitoShortcut(input, process.platform === "darwin")) return;
         event.preventDefault();
         win.webContents.send("nimis:incognito-shortcut");
