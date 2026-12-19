@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import type { Thread, ApprovalRequest, ThreadEvent } from "@shared/types";
+import type { Settings, Thread, ApprovalRequest, ThreadEvent } from "@shared/types";
 import { pruneLimited, DesktopSettings, DesktopWork, FETCH_GIVE_UP_MS, FOLDED_REFRESH_MS, type LimitedView, LimitedRows, LimitedThread, MacStatus, PairedActions, currentLimited, limitedTargets, mergeLimited, peerRoute } from "./Desktops";
 import { needsLimitedView, remoteClient } from "./sidebarLayout";
 import { PendingApproval, Timeline } from "./Timeline";
@@ -314,23 +314,26 @@ it("explains offline retry without offering an ineffective refresh action", () =
   expect(html).not.toContain("<button");
 });
 
-function renderPairedTimeline(event: ThreadEvent, collapseToolCalls: boolean | undefined, { control = false, running = false } = {}) {
+function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCalls: Settings["collapseToolCalls"] | undefined,
+  { control = false, running = false, intermediateText, approvals = [] }: {
+    control?: boolean; running?: boolean; intermediateText?: Settings["intermediateText"]; approvals?: ApprovalRequest[];
+  } = {}) {
   const noop = () => {};
   return renderToStaticMarkup(createElement(Timeline, {
     threadId: "paired/trust/t", title: "Demo", agent: "Codex", loaded: true, running, settingUp: false, compacting: false,
-    readAloud: false, collapseToolCalls, paired: { partial: null, tasks: new Set<string>() },
-    events: [{ threadId: "t", seq: 1, at: 1, event }],
-    approvals: [], forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
+    readAloud: false, collapseToolCalls, intermediateText, paired: { partial: null, tasks: new Set<string>() },
+    events: [event].flat().map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })),
+    approvals, forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
     openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined,
   }));
 }
 
-it.each([true, false, undefined])("renders paired tool calls with collapse set to %s", (collapse) => {
+it.each(["routine", "none", "all", undefined] as const)("renders paired tool calls with collapse set to %s", (collapse) => {
   const html = renderPairedTimeline({
     kind: "reply", blocks: [{ type: "tool", id: "call", name: "Bash", input: { command: "pwd" } }],
   }, collapse, { running: true });
-  expect(html).toContain(`aria-expanded="${collapse === false}"`);
-  if (collapse === false) {
+  expect(html).toContain(`aria-expanded="${collapse === "none"}"`);
+  if (collapse === "none") {
     expect(html).toContain("pwd");
     expect(html).not.toContain("1 tool call");
   } else {
@@ -342,14 +345,14 @@ it.each([true, false, undefined])("renders paired tool calls with collapse set t
 it("shows the total and running count for a paired burst", () => {
   const html = renderPairedTimeline({
     kind: "reply", blocks: ["a", "b"].map((id) => ({ type: "tool", id, name: "Read", input: {} })),
-  }, true, { running: true });
+  }, "routine", { running: true });
   expect(html).toMatch(/2 tool calls<.*2 running/);
 });
 
 it("keeps an interrupted paired call visible on its own", () => {
   const html = renderPairedTimeline({
     kind: "reply", blocks: [{ type: "tool", id: "call", name: "Bash", input: { command: "pwd" } }],
-  }, true);
+  }, "routine");
   expect(html).toContain("Bash");
   expect(html).not.toContain("1 tool call");
 });
@@ -358,10 +361,42 @@ it("shows structured optional Codex choices even without prose or interaction ac
   const optionalQuestions = [{ title: "Which color?", options: ["Blue", "Green"] }];
   const render = (control: boolean) => renderPairedTimeline({
     kind: "reply", blocks: [{ type: "text", text: "", optionalQuestions }],
-  }, false, { control });
+  }, "all", { control, intermediateText: "hide", running: true });
   expect(render(false)).toMatch(/Which color.*<li>Blue<\/li><li>Green<\/li>/);
   expect(render(false)).not.toContain("Write a reply");
   expect(render(true)).toMatch(/Which color.*Blue.*Green.*Write a reply.*Adds to your draft/);
+});
+
+it("counts paired failures and keeps pending decisions outside groups until resolved", () => {
+  const calls: ThreadEvent = { kind: "reply", blocks: ["bad", "tool"].map(id => ({ type: "tool", id, name: "Bash", input: {} })) };
+  const events: ThreadEvent[] = [calls, { kind: "tool-results", results: [{ toolId: "bad", text: "error", isError: true }] }];
+  const pending = renderPairedTimeline(events, "all", { approvals: [request], running: true });
+  expect(pending).toMatch(/1 tool call.*1 failed/);
+  expect(pending).toContain("Bash");
+  expect(renderPairedTimeline(events, "all")).toMatch(/2 tool calls.*1 failed/);
+});
+
+it.each(["show", "after", "hide"] as const)("renders paired live and completed progress with %s", (intermediateText) => {
+  const event: ThreadEvent = { kind: "reply", blocks: [
+    { type: "tool", id: "a", name: "Read", input: {} },
+    { type: "reasoning", text: "Consider options" },
+    { type: "text", text: "First line\nLatest status" },
+    { type: "tool", id: "b", name: "Read", input: {} },
+  ] };
+  const live = renderPairedTimeline(event, "all", { running: true, intermediateText });
+  expect(live).toContain("Latest status");
+  expect(live.includes("First line")).toBe(intermediateText !== "hide");
+  expect(live.includes("Consider options")).toBe(intermediateText !== "hide");
+  const finished = renderPairedTimeline([event, { kind: "reply", blocks: [{ type: "text", text: "Final answer" }] }], "all", { intermediateText });
+  expect(finished).toContain("Final answer");
+  expect(finished.includes("Latest status")).toBe(intermediateText === "show");
+  expect(finished.includes("Consider options")).toBe(intermediateText === "show");
+  if (intermediateText !== "show") {
+    expect(finished).toMatch(/2 tool calls.*2 messages/);
+    const separate = renderPairedTimeline(event, "none", { intermediateText });
+    expect(separate).toContain("Show 2 messages");
+    expect(separate).toContain("Read");
+  }
 });
 
 it("renders the shared sidebar rows with the owning Mac's status and access", async () => {

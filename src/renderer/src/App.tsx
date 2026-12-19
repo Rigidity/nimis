@@ -1,3 +1,4 @@
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { conversationThread } from "./conversation";
 import { QuickCapture } from "./QuickCapture";
 import { isOrdinary } from "@shared/privacy";
@@ -1656,6 +1657,7 @@ export function App() {
           <QuestionDrafts.Provider value={pairedQuestions}>
             <PairedConversation key={[route.peer.trustId, route.directory.grant, view.create, view.id].join("/")}
               collapseToolCalls={settings?.collapseToolCalls}
+              intermediateText={settings?.intermediateText}
               view={view} state={route.peer} drafts={pairedDrafts} directory={route.directory} open={showPeer} error={pair.error} onStatus={setLivePeer} />
           </QuestionDrafts.Provider>
         </> : route?.kind === "limited" ? (
@@ -2358,6 +2360,7 @@ const ThreadView = memo(function ThreadView({
             agentPanel={panel === "agent" ? agentTargets : null}
             title={thread.title}
             collapseToolCalls={settings?.collapseToolCalls}
+            intermediateText={settings?.intermediateText}
             readAloud={!!settings?.readAloud}
           />
           </Profiler>
@@ -3211,6 +3214,30 @@ function Heading({ children, id }: { children: string; id?: string }) {
   return <h3 id={id} className="mt-2 scroll-mt-14 text-sm font-semibold">{children}</h3>;
 }
 
+function TimelineChoice<T extends string>({ title, value, options, onChange }: {
+  title: string;
+  value: T;
+  options: [T, string, string][];
+  onChange: (value: T) => void;
+}) {
+  return <>
+    <Heading>{title}</Heading>
+    <Card className="gap-0 py-0">
+      <RadioGroup aria-label={title} className="gap-0 divide-y" value={value} onValueChange={(next) => onChange(next as T)}>
+        {options.map(([id, label, description]) => (
+          <label key={id} className="flex cursor-pointer items-start gap-3 px-4 py-3">
+            <RadioGroupItem value={id} className="mt-0.5" />
+            <span className="grid gap-1 text-sm">
+              <span className="font-medium">{label}</span>
+              <span className="text-muted-foreground">{description}</span>
+            </span>
+          </label>
+        ))}
+      </RadioGroup>
+    </Card>
+  </>;
+}
+
 function ReReviewSettings({ threads }: { threads: Thread[] }) {
   const rules = reReviewRules(threads);
   if (!rules.length) return null;
@@ -3476,14 +3503,6 @@ function SettingsView({
                 <Checkbox id="load-remote-images" checked={draft.loadRemoteImages} onCheckedChange={(v) => set("loadRemoteImages", v === true)} />
               </SettingRow>
               <SettingRow
-                id="collapse-tool-calls"
-                title="Collapse tool calls by default"
-                description="Expand consecutive calls as a group, then select a call to see its input and output. Calls that need approval open automatically."
-                compact
-              >
-                <Checkbox id="collapse-tool-calls" checked={draft.collapseToolCalls} onCheckedChange={(v) => set("collapseToolCalls", v === true)} />
-              </SettingRow>
-              <SettingRow
                 id="resize-images"
                 title="Resize large attached images"
                 description={`Shrink images over ${fileSize(MAX_IMAGE_BYTES)} to send them inline. When off, the agent reads the original file from disk.`}
@@ -3492,6 +3511,18 @@ function SettingsView({
                 <Checkbox id="resize-images" checked={draft.resizeImages} onCheckedChange={(v) => set("resizeImages", v === true)} />
               </SettingRow>
             </Card>
+            <TimelineChoice title="Tool calls" value={draft.collapseToolCalls} onChange={(value) => set("collapseToolCalls", value)}
+              options={[
+                ["none", "Don’t collapse", "Show each call with its input and output expanded."],
+                ["routine", "Collapse routine calls", "Group ordinary calls. Keep failures, denials, stopped or interrupted calls, automatic or answered decisions and subagents visible."],
+                ["all", "Collapse everything", "Group all calls and show a failure count. Keep pending approvals and questions visible until answered."],
+              ]} />
+            <TimelineChoice title="Intermediate text" value={draft.intermediateText} onChange={(value) => set("intermediateText", value)}
+              options={[
+                ["show", "Always show", "Show reasoning and progress messages throughout the conversation."],
+                ["after", "Hide after the turn", "Show updates while the agent works, then fold them into expandable groups."],
+                ["hide", "Always hide", "Keep one status line while working. Expand a group to read the rest. Final replies and questions stay visible."],
+              ]} />
             <Heading>Thread names</Heading>
             <Card className="gap-0 py-0">
               <SettingRow

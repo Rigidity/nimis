@@ -2403,18 +2403,28 @@ describe("settings", () => {
     backend.shutdown();
   });
 
-  it("collapses tools when the setting is missing and remembers either choice across restarts", async () => {
+  it("collapses tools when the setting is missing and remembers each choice across restarts", async () => {
     const dir = tempDir();
     const first = await makeBackend(dir);
     await first.backend.updateSettings({ autoTitle: false });
     first.backend.shutdown();
 
-    for (const expected of [true, false, true]) {
-      const { backend } = await makeBackend(dir);
-      expect(backend.getSettings()).toMatchObject({ autoTitle: false, collapseToolCalls: expected });
-      await backend.updateSettings({ collapseToolCalls: !expected });
+    for (const [expected, next, text, nextText] of [["routine", "none", "show", "after"], ["none", "all", "after", "hide"], ["all", "routine", "hide", "show"]] as const) {
+      const { backend, events } = await makeBackend(dir);
+      expect(backend.getSettings()).toMatchObject({ autoTitle: false, collapseToolCalls: expected, intermediateText: text });
+      await backend.updateSettings({ collapseToolCalls: next, intermediateText: nextText, loadRemoteImages: false });
+      expect(events).toContainEqual({ type: "settings-changed" });
       backend.shutdown();
     }
+  });
+
+  it("preserves the old tool collapse checkbox on upgrade", async () => {
+    const { backend, store } = await makeBackend(tempDir());
+    for (const checked of [false, true]) {
+      store.setSetting("collapseToolCalls", checked);
+      expect(backend.getSettings().collapseToolCalls).toBe(checked ? "routine" : "none");
+    }
+    backend.shutdown();
   });
 
   it("broadcasts changes to automatic web image loading to connected clients", async () => {

@@ -2,7 +2,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, turnSpend } from "./timelineItems";
+import { hiddenReviewerApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, type ToolItem, turnSpend } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -52,6 +52,37 @@ describe("toolRuns", () => {
     );
   }
 
+  it("groups exceptions only in all mode and keeps nested decisions accessible", () => {
+    const base = { name: "Bash", input: {}, denied: false };
+    const tools: ToolItem[] = [
+      { ...base, key: "1", id: "agent", name: "Agent" },
+      { ...base, key: "2", id: "denied", denied: true },
+      { ...base, key: "3", id: "stopped", commandState: "stopped" },
+      { ...base, key: "4", id: "auto", auto: "approved" },
+      { ...base, key: "5", id: "answered", answeredBy: "thread" },
+      { ...base, key: "6", id: "interrupted" },
+    ];
+    expect(toolRuns(tools, new Map(), true, "routine").slice(0, 5).every(run => !run.collapsible)).toBe(true);
+    expect(toolRuns(tools, new Map(), false, "all")).toMatchObject([{ collapsible: true, tools }]);
+    const timeline = buildTimeline(stored(toolUse("agent", "Agent"), toolUse("child", "AskUserQuestion", "agent")));
+    const pending = { id: "a", threadId: "t", toolUseId: "child", toolName: "AskUserQuestion", input: {} };
+    const { byAgent } = placeApprovals(timeline, [pending]);
+    expect(toolRuns(tools, new Map(), true, "all", byAgent).map(run => run.collapsible)).toEqual([false, true]);
+  });
+
+  it("preserves mixed order, questions, final replies and the boundary between turns", () => {
+    const say = (text: string): ThreadEvent => ({ kind: "reply", blocks: [{ type: "text", text }] });
+    const items = buildItems(stored(toolUse("a"), say("Progress"), toolUse("b"), say("Final"), result({ subtype: "success" }),
+      say("Continue?"), toolUse("c"), say("Working")));
+    const rows = timelineRows(items, 0, currentTurnStart(items), "hide", new Set());
+    expect(rows.map(row => row.kind)).toEqual(["activity", "assistant-text", "result", "event", "assistant-text", "activity"]);
+    const first = rows[0];
+    if (first.kind !== "activity") throw new Error("Expected activity");
+    expect(toolRuns(first.entries, new Map(), false, "all")[0].entries.map(entry => "id" in entry ? entry.id : entry.text))
+      .toEqual(["a", "Progress", "b"]);
+    expect(rows.at(-1)).toMatchObject({ status: { text: "Working" } });
+  });
+
   it("groups Claude blocks and sequential Codex calls across results, stopping at messages and turn ends", () => {
     const claude = sdk({ type: "assistant", message: { content: ["a", "b"].map((id) => ({ type: "tool_use", id, name: "Bash", input: {} })) } });
     const codex = (id: string): ThreadEvent => ({ kind: "reply", id, blocks: [{ type: "tool", id, name: "ApplyPatch", input: {} }] });
@@ -100,7 +131,7 @@ describe("toolRuns", () => {
 
 describe("toolCallOpen", () => {
   it.each([true, false])("keeps overrides independent as results arrive (collapse %s)", (collapseToolCalls) => {
-    const view = { collapseToolCalls, toolOverrides: new Map<string, boolean>() };
+    const view = { collapseToolCalls: collapseToolCalls ? "routine" as const : "none" as const, toolOverrides: new Map<string, boolean>() };
     const states = (...events: ThreadEvent[]) => buildItems(stored(toolUse("a"), toolUse("b"), ...events))
       .flatMap((row) => row.kind === "tools" ? row.tools.map((tool) => toolCallOpen(tool.id, view, false)) : []);
     expect(states()).toEqual([!collapseToolCalls, !collapseToolCalls]);
@@ -110,7 +141,7 @@ describe("toolCallOpen", () => {
   });
 
   it("opens pending approvals temporarily and respects manual collapse", () => {
-    const view = { collapseToolCalls: true, toolOverrides: new Map<string, boolean>() };
+    const view = { collapseToolCalls: "routine" as const, toolOverrides: new Map<string, boolean>() };
     expect(toolCallOpen("a", view, true)).toBe(true);
     expect(toolCallOpen("a", view, false)).toBe(false);
     view.toolOverrides.set("a", false);

@@ -2902,6 +2902,8 @@ export class Store {
       const row = r as Row;
       if ((row.key as string) in out) out[row.key as string] = JSON.parse(row.value as string);
     }
+    // Older installations stored a checkbox. Keep the choice until the next settings write.
+    if (typeof out.collapseToolCalls === "boolean") out.collapseToolCalls = out.collapseToolCalls ? "routine" : "none";
     return out as unknown as Settings;
   }
 
