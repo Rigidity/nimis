@@ -47,6 +47,7 @@ describe("Store", () => {
     const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("askNimisTools"))));
     old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
     old.setSetting("defaultPermissionMode", mode);
+    old.setSetting("askNimisTools", false);
     insertLegacySchedule(old, "delegated");
     old["db"].prepare("UPDATE projects SET thread_defaults=?").run(JSON.stringify({ permissionMode: mode, effort: "high" }));
     old["db"].prepare("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('worker','repo','Work','idle','/repo',?,0,1)").run(mode);
@@ -56,6 +57,7 @@ describe("Store", () => {
     old["db"].close();
     const store = new Store(file);
     expect(store.getValue("defaultPermissionMode")).toBe("auto");
+    expect(store.getValue("askNimisTools")).toBeNull();
     expect(store.getProject("repo")?.defaults).toEqual({ permissionMode: "auto", effort: "high" });
     expect(store.getThread("worker")?.permissionMode).toBe("auto");
     expect(store.getTemplate("role")?.permissionMode).toBe("auto");
@@ -69,6 +71,44 @@ describe("Store", () => {
     expect(reopened.getValue("defaultPermissionMode")).toBe("plan");
     expect(reopened.getThread("worker")?.permissionMode).toBe("bypassPermissions");
     reopened["db"].close();
+  });
+
+  it.each([
+    ["valid delegation", "default", "acceptEdits", "auto", false],
+    ["wider target", "auto", "acceptEdits", "auto", true],
+    ["lower creator", "default", "auto", "acceptEdits", true],
+    ["lower ceiling", "default", "auto", "auto", true],
+    ["valid follow-up", "default", "auto", "auto", false],
+    ["changed target pin", "acceptEdits", "auto", "auto", true],
+    ["changed assistant", "default", "acceptEdits", "auto", true],
+    ["lower role", "default", "auto", "auto", true],
+  ] as const)("preserves the schedule check for %s across the upgrade", (reason, target, mode, owner, paused) => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("askNimisTools"))));
+    old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
+    const db = old["db"];
+    const insert = db.prepare("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES (?,'repo','Work','idle','/repo',?,0,1)");
+    insert.run("worker", target);
+    insert.run("owner", owner);
+    insert.run("assistant", owner);
+    insertLegacySchedule(old, "delegated");
+    db.prepare("UPDATE schedules SET thread_id='worker', permission_mode=?").run(mode);
+    old.delegateSchedule("delegated", "owner", reason === "lower ceiling" ? "default" as never : "auto", "request");
+    if (["valid follow-up", "changed target pin", "changed assistant", "lower role"].includes(reason)) {
+      db.exec(`UPDATE schedules SET assistant_home='home', assistant_primary='assistant', assistant_delivery='thread',
+        assistant_condition='ready', assistant_provider='claude', assistant_access_revision='0:3:alternate',
+        assistant_target_mode='default', delegated_check_at=delegated_next_run_at, delegated_next_run_at=NULL`);
+      if (reason === "lower role") db.exec(`INSERT INTO templates (id, kind, name, text, permission_mode, created_at, updated_at)
+        VALUES ('role','role','Role','Work','default',0,1);
+        UPDATE schedules SET assistant_delivery='worker', assistant_role_id='role'`);
+    }
+    db.close();
+    const store = new Store(file);
+    expect(store.getSchedule("delegated")).toMatchObject({ permissionMode: "auto", paused,
+      nextRunAt: paused ? null : 60_000, lastError: paused ? expect.stringMatching(/Review this schedule/) : null });
+    store["db"].close();
   });
 
   it("preserves existing assistant delivery and browser bindings when adding role targets", () => {

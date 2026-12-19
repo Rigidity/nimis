@@ -968,6 +968,11 @@ it("maps an older host’s defaults, conversation and agent reads without changi
   vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation(async (...args) => {
     const result = await send(...args);
     if (result.directory) result.directory.defaults.mode = "default";
+    const view = result.directory ?? result.view;
+    if (view) {
+      view.projects[0].defaults = { permissionMode: "acceptEdits" };
+      for (const t of view.threads) t.permissionMode = "default";
+    }
     const thread = result.conversation?.thread ?? result.thread;
     if (thread && codex) Object.assign(thread, { provider: "codex", permissionMode: "default", activeSettings: { permissionMode: "auto" } });
     else if (thread) Object.assign(thread, { permissionMode: "default", activeSettings: { permissionMode: "acceptEdits" },
@@ -979,6 +984,11 @@ it("maps an older host’s defaults, conversation and agent reads without changi
   expect(defaults).toMatchObject({ mode: "auto", legacyPermissions: true });
   const { created } = await call({ kind: "create", id: b.project.id, workspace: "local", text: "hello", operation: randomUUID(), revision: defaults.revision });
   await x.poll();
+  const { view } = await x.ui({ op: "view", device: y.state().id, trustId: x.state().trustId! });
+  for (const snapshot of [view!, x.state().directory!]) {
+    expect(snapshot.projects[0].defaults?.permissionMode).toBe("auto");
+    expect(snapshot.threads.find(t => t.id === created)?.permissionMode).toBe("auto");
+  }
   const modes = { permissionMode: "auto", activeSettings: { permissionMode: "auto" }, permissionChange: { from: "auto", to: "auto" } };
   expect(await read(created!)).toMatchObject({ legacyPermissions: true, thread: modes });
   expect(JSON.parse((await lead.call("get_thread", { threadId: created })).text)).toMatchObject({ ...modes, legacyPermissions: true });

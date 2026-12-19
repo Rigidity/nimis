@@ -207,6 +207,13 @@ function upgradeRemoteThread(thread: Pick<Thread, "permissionMode" | "activeSett
   return legacy;
 }
 
+function upgradeRemoteView(view: Pick<DesktopDirectory, "projects" | "threads">) {
+  for (const thread of view.threads) upgradeRemoteThread(thread);
+  for (const { defaults } of view.projects) {
+    if (defaults && upgradePermissionMode(defaults.permissionMode) !== defaults.permissionMode) defaults.permissionMode = "auto";
+  }
+}
+
 export class Desktops {
   private data: Journal;
   private peers = new Map<string, Peer>();
@@ -464,7 +471,7 @@ export class Desktops {
           defaults.legacyPermissions = true;
         }
       }
-      for (const thread of next.threads) upgradeRemoteThread(thread);
+      upgradeRemoteView(next);
     }
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     p.directory = next;
@@ -870,7 +877,9 @@ export class Desktops {
         this.check(p);
         const channel = a.op === "update" ? "management" : "human";
         requireThat(p.online && p.features.includes(channel === "human" ? "decisions/1" : "management/1"), "Waiting for compatible desktop.");
-        return this.send(p, channel, a);
+        const result = await this.send(p, channel, a);
+        if (a.op === "view" && result.view) upgradeRemoteView(result.view);
+        return result;
       }
       default:
         throw new Error("Unknown desktop action.");

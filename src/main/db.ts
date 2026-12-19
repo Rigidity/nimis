@@ -868,6 +868,33 @@ export const MIGRATIONS = [
    DELETE FROM settings WHERE key = 'askNimisTools';
    UPDATE projects SET thread_defaults = json_set(thread_defaults, '$.permissionMode', 'auto')
      WHERE CASE WHEN json_valid(thread_defaults) THEN json_extract(thread_defaults, '$.permissionMode') END IN ('default', 'acceptEdits');
+
+   -- Preserve failed permission checks before distinct limits become equal.
+   -- Only these three levels collapse. Plan and Bypass keep their relative order.
+   WITH modes(mode, rank) AS (VALUES ('default', 1), ('acceptEdits', 2), ('auto', 3)),
+        levels AS (SELECT id, rank FROM threads JOIN modes ON permission_mode = mode)
+   UPDATE schedules SET paused = 1, last_error = 'Permissions changed before the Auto upgrade. Review this schedule before resuming.',
+     next_run_at = NULL, delegated_next_run_at = NULL, assistant_check_at = NULL,
+     idle_check_at = CASE WHEN idle_check_at IS NOT NULL THEN -1 END,
+     delegated_check_at = CASE WHEN delegated_check_at IS NOT NULL THEN -1 END
+   WHERE paused = 0 AND COALESCE(NULLIF(delegated_check_at, -1), assistant_check_at,
+     NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) IS NOT NULL
+   AND id IN (
+     SELECT s.id FROM schedules s
+     LEFT JOIN schedule_delegations d ON d.schedule_id = s.id
+     LEFT JOIN modes selected ON selected.mode = s.permission_mode
+     LEFT JOIN modes cap ON cap.mode = d.ceiling
+     LEFT JOIN levels creator ON creator.id = d.owner
+     LEFT JOIN levels target ON target.id = s.thread_id
+     LEFT JOIN levels assistant ON assistant.id = s.assistant_primary
+     LEFT JOIN modes pinned ON pinned.mode = s.assistant_target_mode
+     LEFT JOIN templates role ON role.id = s.assistant_role_id AND d.schedule_id IS NOT NULL
+     LEFT JOIN modes preset ON preset.mode = role.permission_mode
+     WHERE selected.rank > cap.rank OR selected.rank > creator.rank OR selected.rank > preset.rank
+        OR assistant.rank <> selected.rank OR target.rank <> pinned.rank
+        OR ((d.schedule_id IS NOT NULL OR s.idle_check_at IS NOT NULL OR s.assistant_home IS NOT NULL)
+            AND target.rank > selected.rank)
+   );
    UPDATE threads SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
    UPDATE templates SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
    UPDATE schedules SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
