@@ -423,11 +423,11 @@ const TOOLS = {
       continueOnPass: z.boolean().optional().describe("With followPr only, wake once on passing CI when an assigned step depends on it."),
       userRequested: userAsked("With followPr, follows another thread's implementing worker, taking over any follow-up its parent had."),
     },
-    run: ({ backend, self }, args) => {
+    run: async ({ backend, self }, args) => {
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
         if (args.verbosePr !== undefined || args.followPr !== undefined || args.continueOnPass) throw new Error("PR options are not available across desktops.");
-        backend.desktops.watchPaired(self, paired, args.events);
+        await backend.desktops.watchPaired(self, paired, args.events);
         return `Watching it for: ${args.events.join(", ")}. On a paired desktop, finished news also covers a stop, and turns on other watch news are skipped.`;
       }
       const target = mustThread(backend, args.threadId);
@@ -441,7 +441,10 @@ const TOOLS = {
     description: "Stops watching a thread (see watch_thread).",
     shape: { threadId: threadIdArg },
     run: ({ backend, self }, args) => {
-      if (!backend.getThread(args.threadId) && backend.desktops.unwatchPaired(self, args.threadId)) return "No longer watching it.";
+      if (!backend.getThread(args.threadId)) {
+        if (backend.desktops.unwatchPaired(self, args.threadId)) return "No longer watching it.";
+        if (backend.desktops.pairedThreads().some(({ thread }) => thread.id === args.threadId)) return "You weren't watching it.";
+      }
       const target = mustThread(backend, args.threadId);
       return backend.unwatchThread(self, target.id) ? "No longer watching it." : "You weren't watching it.";
     },
@@ -940,9 +943,6 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
  */
 export function pairedThreadDetails(backend: Backend, t: Thread, compact = false) {
   const events = t.assistant ? [] : backend.recentMessageEvents(t.id, compact ? 2 : RECENT_MESSAGES);
-  // Where the latest input besides watch news is. A paired watcher isn't told about turns since then,
-  // which is what keeps watches across desktops from looping (see Desktops.pairedWatchNews).
-  const inputSeq = t.assistant ? undefined : backend.lastInputBesidesNews(t.id);
   const waiting = t.assistant ? [] : backend.pendingApprovals().filter((a) => a.threadId === t.id)
     .map((a) => ({ ...approvalSummary(a), canAllow: false, whyNot: "Answer on the owning desktop." }));
   return {
@@ -957,7 +957,6 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
     links: t.links.map(linkDetails),
     workspace: t.workspace,
     queuedMessages: backend.getQueue(t.id).items.length,
-    ...(inputSeq !== undefined && { inputSeq }),
     ...(waiting.length ? { waitingFor: waiting } : {}),
     // read_message cursors only work on this Mac.
     recentMessages: recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),

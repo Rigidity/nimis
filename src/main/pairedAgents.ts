@@ -16,7 +16,7 @@ const sender = z.strictObject({
   permissionMode: z.enum(PERMISSION_MODES.map((m) => m.value) as [PermissionMode, ...PermissionMode[]]),
 });
 const agentRequest = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional() }),
   z.strictObject({
     kind: z.literal("send"), id, sender,
     text: z.string().trim().min(1).max(32000),
@@ -27,11 +27,24 @@ const agentRequest = z.discriminatedUnion("kind", [
 ]);
 /** A request as the sender's Mac builds it, before adding the target and sender. */
 export type AgentCall =
-  | { kind: "read"; compact?: boolean }
+  | { kind: "read"; compact?: boolean; inputs?: boolean }
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean }
   | { kind: "interrupt" };
 
 export const AGENT_FEATURE = "agents/1";
+
+/** What a paired watcher needs to tell a turn on watch news from others (see Desktops.pairedWatchNews). */
+export type WatchInputs = { latest?: number; onWatchNews: boolean };
+export type AgentReply = { thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs };
+
+/**
+ * Whether a paired watcher hears that a turn ended. Not when watch news started it and nothing
+ * else gave the thread input since the last report: watches between desktops could otherwise start
+ * turns on each other without end, where locally circular watches are refused.
+ */
+export function reportsTurn(inputs: WatchInputs | undefined, reported: number | undefined) {
+  return !inputs?.onWatchNews || inputs.latest !== reported;
+}
 
 /** The thread an agent on a paired desktop may reach here, if any. */
 function reachable(b: Backend, threadId: string) {
@@ -39,7 +52,7 @@ function reachable(b: Backend, threadId: string) {
   return thread && isOrdinary(thread) && !b.isLocalOnly(thread.id) ? thread : undefined;
 }
 
-export async function handleAgentRequest(b: Backend, input: unknown): Promise<{ thread?: unknown; result?: unknown }> {
+export async function handleAgentRequest(b: Backend, input: unknown): Promise<AgentReply> {
   const a = agentRequest.parse(input);
   const thread = reachable(b, a.id);
   if (!thread) throw new Error(`No thread has the id "${a.id}" on that desktop.`);
@@ -48,7 +61,7 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<{ 
   if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
   switch (a.kind) {
     case "read":
-      return { thread: pairedThreadDetails(b, thread, a.compact) };
+      return { thread: pairedThreadDetails(b, thread, a.compact), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
     case "send": {
       const text = withSenderNote(a.text, a.sender.thread);
       const result = a.delivery
@@ -57,8 +70,8 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<{ 
       return { result: result ?? "Sent." };
     }
     case "interrupt":
-      if (!isBusy(thread.status)) return { result: `Nothing to stop: the thread is ${thread.status}.` };
+      if (!isBusy(thread.status)) return { result: `Nothing to stop: the thread is ${thread.status}.`, stopped: false };
       await b.interruptThread(thread.id, a.sender.thread);
-      return { result: "Stopped its current turn." };
+      return { result: "Stopped its current turn.", stopped: true };
   }
 }

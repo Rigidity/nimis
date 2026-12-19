@@ -3,7 +3,7 @@ import { isOrdinary } from "@shared/privacy";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { desktopName, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
-import { AGENT_FEATURE, handleAgentRequest, type AgentCall } from "./pairedAgents";
+import { AGENT_FEATURE, handleAgentRequest, reportsTurn, type AgentCall, type AgentReply } from "./pairedAgents";
 import { isBusy, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
@@ -91,10 +91,9 @@ type Peer = Pair & {
   boot?: string;
   attempted: Set<string>;
 };
-/** A local thread watching a paired desktop's thread (see watch_thread). `seen` is the last reported state. */
 /**
  * `seen` is the last state handled. `input` is the host's latest input that wasn't watch news when
- * news was last reported (see pairedWatchNews).
+ * news was last reported (see reportsTurn). `stoppedByWatcher` marks a stop the watcher made.
  */
 type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean };
 export type PairedTarget = { p: Peer; thread: Thread; device: string };
@@ -1554,7 +1553,7 @@ export class Desktops {
     return undefined;
   }
   /** Sends an agent's request to the paired desktop holding the target. */
-  async agent(self: string, target: PairedTarget, request: AgentCall): Promise<{ thread?: any; result?: unknown }> {
+  async agent(self: string, target: PairedTarget, request: AgentCall): Promise<AgentReply> {
     const caller = this.backend.getThread(self);
     requireThat(caller, "Thread unavailable.");
     const p = this.check(target.p);
@@ -1565,7 +1564,9 @@ export class Desktops {
       ? (this.data.pairedWatches ?? []).filter(w => w.watcher === self && w.thread === target.thread.id && !w.stoppedByWatcher) : [];
     for (const w of stopping) w.stoppedByWatcher = true;
     try {
-      return await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
+      const reply: AgentReply = await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, id: target.thread.id, sender } });
+      if (reply.stopped === false) for (const w of stopping) delete w.stoppedByWatcher;
+      return reply;
     } catch (error) {
       if (error instanceof PeerRefusal) for (const w of stopping) delete w.stoppedByWatcher;
       // A lost reply can follow delivery. Never invite a blind repeat.
@@ -1575,15 +1576,20 @@ export class Desktops {
       if (stopping.length) this.save();
     }
   }
-  watchPaired(watcher: string, target: PairedTarget, events: string[]) {
+  async watchPaired(watcher: string, target: PairedTarget, events: string[]) {
+    requireThat(this.backend.getThread(watcher), "Thread unavailable.");
     requireThat(!target.thread.assistant, "The assistant conversation is private.");
     const supported = ["finished", "failed", "stopped", "needs-input"];
     requireThat(events.every(e => supported.includes(e)),
       "Threads on a paired desktop can be watched for finished, failed, stopped and needs-input only.");
-    const watches = (this.data.pairedWatches ?? []).filter(w => !(w.watcher === watcher && w.thread === target.thread.id));
-    // The current state is old news.
-    watches.push({ watcher, device: target.p.device, thread: target.thread.id, events, seen: pairedNews(target.thread)?.stamp });
-    this.data.pairedWatches = watches;
+    const same = (w: PairedWatch) => w.watcher === watcher && w.thread === target.thread.id;
+    const previous = this.data.pairedWatches?.find(same);
+    // Replacing a watch keeps what it has reported, so re-arming can't reset the loop guard. A new
+    // one starts from the current input and state, which are old news.
+    const input = previous ? previous.input : (await this.agent(watcher, target, { kind: "read", compact: true, inputs: true })).inputs?.latest;
+    const watch: PairedWatch = previous ? { ...previous, events } :
+      { watcher, device: target.p.device, thread: target.thread.id, events, seen: pairedNews(target.thread)?.stamp, input };
+    this.data.pairedWatches = [...(this.data.pairedWatches ?? []).filter(w => !same(w)), watch];
     this.save();
   }
   unwatchPaired(watcher: string, id: string) {
@@ -1603,8 +1609,10 @@ export class Desktops {
     // View-only or older desktops keep their watches without news until they can be read.
     if (!watches?.length || !this.agentReady(p)) return;
     const current = (w: PairedWatch) => this.data.pairedWatches?.includes(w);
+    let changed = false;
     const drop = (w: PairedWatch) => {
       this.data.pairedWatches = this.data.pairedWatches!.filter(other => other !== w);
+      changed = true;
     };
     for (const w of watches) {
       if (!current(w)) continue;
@@ -1631,17 +1639,14 @@ export class Desktops {
       if (wanted && news.event !== "needs-input") {
         let read;
         try {
-          read = await this.agent(w.watcher, { p, thread, device: desktopName(p) }, { kind: "read", compact: true });
+          read = await this.agent(w.watcher, { p, thread, device: desktopName(p) }, { kind: "read", compact: true, inputs: true });
         } catch {
           continue;
         }
         // Read again on the next poll if the thread moved on meanwhile.
         if (!current(w) || read.thread?.status !== thread.status) continue;
-        // Report only if something other than watch news gave the thread input since the last
-        // report. Watches between desktops could otherwise start turns on each other without
-        // end. Locally, circular watches are refused.
-        input = read.thread?.inputSeq;
-        wanted = input === undefined || input !== w.input;
+        input = read.inputs?.latest;
+        wanted = reportsTurn(read.inputs, w.input);
       }
       // @prompt Paired watch news
       const text = "Watched thread " + w.thread + " on " + desktopName(p) + " " +
@@ -1652,8 +1657,9 @@ export class Desktops {
       w.seen = news.stamp;
       if (wanted) w.input = input;
       if (news.event !== "needs-input") delete w.stoppedByWatcher;
+      changed = true;
     }
-    this.save();
+    if (changed) this.save();
   }
   async poll() {
     await Promise.all([...this.peers.values()].map(p => this.pollPeer(p)));

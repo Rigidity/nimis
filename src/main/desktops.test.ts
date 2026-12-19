@@ -1148,6 +1148,15 @@ for (const role of ["assistant", "ordinary"])
     await x.poll();
     await x.poll();
     expect(news()).toHaveLength(3);
+    // Re-arming the watch keeps that guard, and a stop that found nothing to stop doesn't hide the next turn.
+    expect(await call("watch_thread", { threadId: worker.id, events: ["finished", "needs-input"] })).toMatchObject({ error: false });
+    expect(b.backend.pairedWatchNote(worker.id, "Yet more.")).toBe(true);
+    await waitFor(() => b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.includes("Yet more")), "yet more");
+    await waitFor(() => b.statusOf(worker.id) === "idle", "yet more done");
+    await x.poll();
+    await x.poll();
+    expect(news()).toHaveLength(3);
+    expect(await call("interrupt_thread", { threadId: worker.id })).toMatchObject({ error: false, text: expect.stringMatching(/Nothing to stop/) });
     // But a turn on other input still is, even when watch news ran right after it between polls.
     expect(await call("send_message", { threadId: worker.id, text: "third follow up" })).toMatchObject({ error: false });
     await waitFor(() => b.backend.getEvents(worker.id).some((e) => e.event.kind === "user" && e.event.text.startsWith("third follow up")), "third");
@@ -1163,7 +1172,7 @@ for (const role of ["assistant", "ordinary"])
     expect(restarted.pairedWatching(lead.id).map((w) => w.threadId)).toEqual([worker.id]);
     restarted.shutdown();
     expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ text: "No longer watching it." });
-    expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: true });
+    expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: false, text: "You weren't watching it." });
     const assistant = await b.backend.createAssistant({ permissionMode: "default" });
     await x.poll();
     expect(await call("watch_thread", { threadId: assistant.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/private/) });
@@ -1284,4 +1293,18 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   expect(read.thread.recentMessages).toEqual([]);
   expect(JSON.stringify(read)).not.toContain("private words");
   await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/assistant conversation is private/);
+});
+
+it("tells paired watchers about turns unless watch news started them with nothing new since", async () => {
+  const { reportsTurn } = await import("./pairedAgents");
+  // A turn on other input, or the session's own turn after one.
+  expect(reportsTurn({ latest: 5, onWatchNews: false }, 5)).toBe(true);
+  expect(reportsTurn({ latest: 7, onWatchNews: false }, 5)).toBe(true);
+  // A turn on watch news right after unreported input.
+  expect(reportsTurn({ latest: 7, onWatchNews: true }, 5)).toBe(true);
+  // Only watch news since the last report: a possible loop.
+  expect(reportsTurn({ latest: 5, onWatchNews: true }, 5)).toBe(false);
+  expect(reportsTurn({ latest: undefined, onWatchNews: true }, undefined)).toBe(false);
+  // Older hosts send no inputs, and are never watched (see watchPaired), but would report.
+  expect(reportsTurn(undefined, 5)).toBe(true);
 });

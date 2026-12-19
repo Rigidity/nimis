@@ -2709,6 +2709,13 @@ export class Store {
       .map(r => ({ ownerId: String(r.watcher_id), ref: String(r.ref), threadId: String(r.thread_id), watchedAt: Number(r.created_at) }));
   }
 
+  /** The thread's latest input to its main agent, if any. */
+  lastInput(threadId: string): Extract<ThreadEvent, { kind: "user" }> | undefined {
+    const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
+      ORDER BY seq DESC LIMIT 1`).get(threadId);
+    return row ? JSON.parse(String(row.json)) : undefined;
+  }
+
   /** The seq of the thread's latest input to its main agent for which `skip` is false, if any. */
   lastInputSeq(threadId: string, skip: (event: Extract<ThreadEvent, { kind: "user" }>) => boolean): number | undefined {
     const rows = this.db.prepare(`SELECT seq, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'

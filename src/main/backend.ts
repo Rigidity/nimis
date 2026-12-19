@@ -190,6 +190,7 @@ import { createRunner as providerRunner, ProviderTitler, readTranscript } from "
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { Desktops } from "./desktops";
+import type { WatchInputs } from "./pairedAgents";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
 import { type ProcessSystem, type SessionRecord, SessionProcesses, type SweepResult } from "./sessionProcesses";
 import { DevServerWatch, lsofPorts, type PortLister } from "./devServers";
@@ -949,10 +950,12 @@ export class Backend {
     }
   }
 
-  /** The seq of the thread's latest input that wasn't watch news, for watchers on paired desktops. */
-  lastInputBesidesNews(threadId: string) {
-    return this.store.lastInputSeq(threadId, (e) => !!e.fromNimis && !e.fromUser && !e.directEdit && !e.delegatedBy
-      && !e.scheduled && !!watchNoteLines(e.text));
+  /** For watchers on paired desktops: the latest input that wasn't watch news, and whether the latest input was. */
+  watchInputs(threadId: string): WatchInputs {
+    const news = (e: Extract<ThreadEvent, { kind: "user" }>) => !!e.fromNimis && !e.fromUser && !e.directEdit && !e.delegatedBy
+      && !e.scheduled && !!watchNoteLines(e.text);
+    const last = this.store.lastInput(threadId);
+    return { latest: this.store.lastInputSeq(threadId, news), onWatchNews: !!last && news(last) };
   }
 
   desktopReport(id: string, text: string) {
