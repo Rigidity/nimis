@@ -2,7 +2,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, ThreadEvent } from "@shared/types";
-import { unmountedApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, progressStatus, type ToolItem } from "./timelineItems";
+import { hasQuestion, unmountedApprovals, agentChain, buildItems, buildTimeline, compactedLabel, dayStarts, currentTurnStart, formatTokens, newlyRevealedTools, placeApprovals, resumedLabel, subagentStatus, toolCallOpen, toolCallState, toolRuns, timelineRows, progressStatus, type ToolItem } from "./timelineItems";
 import { fromSdk } from "../../test/sdkEvents";
 
 function stored(...events: ThreadEvent[]): StoredEvent[] {
@@ -42,6 +42,13 @@ it("keeps optional replies actionable after reload without turning prose into qu
     { at: 0, kind: "assistant-text", key: "1.0", text },
     { at: 0, kind: "assistant-text", key: "1.1", text: "", optionalQuestions },
   ]);
+});
+
+it("keeps questions visible with nonbreaking spacing, emphasis or follow-up instructions", () => {
+  for (const text of ["On continue ? Répondez oui.", "On continue ?\nJe peux attendre.", "**On continue ?**", "On continue ?"]) {
+    expect(hasQuestion(text)).toBe(true);
+  }
+  expect(hasQuestion("Checking example.com?q=test and a ? b : c")).toBe(false);
 });
 
 describe("toolRuns", () => {

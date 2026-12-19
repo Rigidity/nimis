@@ -362,7 +362,7 @@ it.each(["show", "after", "hide"] as const)("distinguishes Codex partial and fin
   const events: ThreadEvent[] = [
     { kind: "reply", phase: "partial_answer", blocks: [{ type: "text", text: "Checking example.com?q=test" }] },
     { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "نكمل؟" }] },
-    { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "On continue ?" }] },
+    { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "**On continue ?** Répondez oui." }] },
     { kind: "reply", phase: "commentary", blocks: [{ type: "text", text: "Checking a ? b : c" }] },
     { kind: "reply", phase: "final_answer", blocks: [{ type: "text", text: "Final answer" }] },
   ];

@@ -640,7 +640,7 @@ export function toolCallState(tool: ToolItem, awaitingApproval: boolean, live: b
 
 export function hasQuestion(text: string): boolean {
   // A question may be followed by instructions. Ignore URL parameters and spaced ternaries.
-  return /[？؟]|\?[”’"»)]*\s*$|(?:^|\S)\?(?=\s|$|[”’"')*])/.test(text);
+  return /[？؟]|(?:^|\S|[\u00a0\u202f])\?(?=\s|$|[”’"»')*])|\?[”’"»')*]*\s*$/m.test(text);
 }
 
 export function lastLine(text: string) {
