@@ -2531,7 +2531,7 @@ function ForkLinks({ family, onOpenThread }: { family: ThreadFamily; onOpenThrea
  * and Settle up front. `fork` is undefined where a thread can't be forked, null until it has a reply
  * to fork from.
  */
-function ThreadMenu({
+export function ThreadMenu({
   thread,
   titling,
   settings,
@@ -2626,11 +2626,13 @@ function ThreadMenu({
             <HardDrive /> Storage…
           </DropdownMenuItem>
         )}
-        <DropdownMenuSeparator />
         {!thread.assistant && (
-          <DropdownMenuItem variant="destructive" onSelect={away(onDelete)} disabled={removing}>
-            <Trash2 /> Delete thread…
-          </DropdownMenuItem>
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onSelect={away(onDelete)} disabled={removing}>
+              <Trash2 /> Delete thread…
+            </DropdownMenuItem>
+          </>
         )}
       </DropdownMenuContent>
     </DropdownMenu>
