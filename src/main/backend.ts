@@ -843,10 +843,14 @@ export class Backend {
   desktopCaller(id: string, retry = false) {
     const t = this.activeCaller(id, true);
     if (retry && this.store.listQueue(id).some(m => m.fromUser || m.directEdit)) throw new Error("Waiting for queued user instructions.");
-    if ((!retry && !this.inTurn(id)) || !this.activeWatcher(t) || this.pendingStops.has(id) || this.hasPendingApproval(id)
-      || this.queuePaused.has(id) || t.snoozedUntil != null || this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id)) {
-      throw new Error("Lead unavailable.");
-    }
+    const reason = !retry && !this.inTurn(id) ? "no active turn"
+      : this.pendingStops.has(id) ? "stop in progress"
+      : this.hasPendingApproval(id) ? "waiting for approval or input"
+      : this.queuePaused.has(id) ? "queue paused"
+      : t.snoozedUntil != null ? "snoozed"
+      : this.store.stoppedSinceMessage(id) || this.lastTurnStopped.has(id) ? "last turn stopped"
+      : !this.activeWatcher(t) ? "session inactive" : null;
+    if (reason) throw new Error("Lead unavailable. Reason: " + reason + ".");
     this.checkUsageStop(t.provider, id);
     return t;
   }
