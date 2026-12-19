@@ -162,11 +162,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
   const perf = new LoopSampler();
   const codexModels = cachedCodexModels(host.codexModels);
   backend.discoveredCodexModels = codexModels.peek;
-  const transcribe = async (audio: string, context?: SpeechContext) =>
-    host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context));
   const showPrivate = async () => (await host.showPrivate?.()) ?? true;
   return {
-    capture: (request, device?: string) => backend.capture(request, device, (audio, threadId) => transcribe(audio, { threadId })),
     listProjects: () => backend.listProjects(),
     addProject: async (path?: string) => {
       // A path comes from a device that has no folder dialog to show (a phone, the sandbox's page).
@@ -353,7 +350,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
 
     speechState: async () => host.speech.state(),
     prepareSpeech: async () => host.speech.prepare(voiceModel(backend)),
-    transcribe,
+    transcribe: async (audio, context) =>
+      host.speech.transcribe(voiceModel(backend), decodePcm16(audio), speechPrompt(backend, context)),
     readAloudState: async () => host.readAloud?.state() ?? { status: "idle" },
     spokenBrief: (threadId: string, seq: number) => backend.spokenBrief(threadId, seq),
     prepareReadAloud: async (renew = false) => {

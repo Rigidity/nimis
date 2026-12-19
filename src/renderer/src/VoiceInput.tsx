@@ -57,14 +57,12 @@ export function VoiceInput({
   enabled,
   disabled,
   context,
-  capture,
   onText,
 }: {
   assistant?: boolean;
   enabled: boolean;
   disabled?: boolean;
   context?: SpeechContext;
-  capture?: { transcribe: (audio: string, mounted: () => boolean) => Promise<string>; onBusy: (busy: boolean) => void };
   onText: (text: string) => void;
 }) {
   const [phase, setPhase] = useState<DictationPhase>("idle");
@@ -97,7 +95,7 @@ export function VoiceInput({
     if (recording.current !== r) return;
     recording.current = null;
     releaseDictation(r);
-    if (mounted.current) { capture?.onBusy(false); setPhase("idle"); }
+    if (mounted.current) setPhase("idle");
   };
 
   const cancel = () => {
@@ -114,7 +112,6 @@ export function VoiceInput({
     const r: Recording = { cancelled: false, chunks: [] };
     if (!claimDictation(r)) return;
     recording.current = r;
-    capture?.onBusy(true);
     setPhase("starting");
     // The model loads (or downloads, the first time) while you talk. This fails at once, without
     // recording, when there's nothing to run it with (whisper.cpp isn't installed).
@@ -186,7 +183,7 @@ export function VoiceInput({
       if (!samples || isSilent(samples)) return void toast(NOTHING_HEARD);
       if (!mounted.current) return;
       const audio = encodePcm16(samples);
-      const text = capture ? await capture.transcribe(audio, () => mounted.current) : await window.nimis.transcribe(audio, contextRef.current);
+      const text = await window.nimis.transcribe(audio, contextRef.current);
       if (!mounted.current) return;
       if (!text) return void toast(NOTHING_HEARD);
       onTextRef.current(text);
@@ -196,7 +193,7 @@ export function VoiceInput({
       // Already let go of above, unless stopping threw first.
       release(r);
       transcribing.current = false;
-      if (mounted.current) { capture?.onBusy(false); setPhase("idle"); }
+      if (mounted.current) setPhase("idle");
     }
   };
 
@@ -233,7 +230,7 @@ export function VoiceInput({
         heldSince.current = null;
         return actions.current.cancel();
       }
-      if (!isVoiceShortcut(e) || (!capture && document.querySelector("[data-quick-capture]"))) return;
+      if (!isVoiceShortcut(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;

@@ -7,7 +7,6 @@ type Calls = Omit<NimisApi, "onEvent">;
 // only binds calls: what a paired device may call is decided separately by REMOTE_CALLS in
 // src/main/remote.ts.
 const methods = {
-  capture: true,
   listProjects: true,
   addProject: true,
   projectBeads: true,

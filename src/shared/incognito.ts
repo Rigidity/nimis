@@ -18,7 +18,7 @@ export interface IncognitoApi {
   close(): Promise<void>;
 }
 
-// Dedicated desktop command. It never reads or writes #359 capture destinations.
+// Dedicated desktop command.
 export function incognitoShortcut(input: {
   type: string; key: string; shift: boolean; alt: boolean; meta: boolean; control: boolean;
   isAutoRepeat?: boolean; isComposing?: boolean;
