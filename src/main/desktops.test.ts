@@ -1399,7 +1399,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   const { lead, call } = await pairedLead(a, sessions);
   hold.b = true;
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello" });
-  const assistant = await b.backend.createAssistant({ permissionMode: "default" });
+  const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
   b.backend.sendMessage(assistant.id, "hello");
   await waitFor(() => remote.has(worker.id) && remote.has(assistant.id), "sessions");
   const signal = new AbortController().signal;
@@ -1519,8 +1519,8 @@ it("never reports the request a paired answer set up its watch for, whatever ord
   x.transport = transport;
   const watching = async () => JSON.parse((await call("current_thread", {})).text).watchingPaired;
   expect(await watching()).toEqual([expect.objectContaining({ threadId: worker.id, events: ["needs-input"] })]);
-  // And in the other order: the refused answer set up the watch and comes back first, undoing it
-  // while the other is in flight, which then sets it up again.
+  // And in the other order: the refusal comes back first and changes nothing; the other answer
+  // sets up the watch when it lands.
   expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: false });
   const fourth = await raise("Bash", { command: "whoami" });
   let refusalDone!: () => void;
@@ -1595,15 +1595,100 @@ it("never reports the request a paired answer set up its watch for, whatever ord
 });
 
 it("validates paired answers on the owning desktop too", async () => {
-  const { b } = await setup();
+  const { b, remote, hold } = await setup();
+  hold.b = true;
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello" });
-  const sender = { thread: randomUUID(), permissionMode: "default" };
-  const answer = { kind: "answer", id: worker.id, sender, approvalId: "x", allow: true };
+  await waitFor(() => remote.has(worker.id), "session");
+  const signal = new AbortController().signal;
+  const question = { question: "Use blue?", header: "Color", multiSelect: false, options: [{ label: "Blue", description: "Ocean" }, { label: "Red", description: "Fire" }] };
+  const asked = remote.get(worker.id)!.requestApproval("AskUserQuestion", { questions: [question] }, "toolu_q", undefined, signal);
+  await waitFor(() => b.backend.pendingApprovals().length === 1, "question");
+  const [{ id: approvalId }] = b.backend.pendingApprovals();
+  const sender = { thread: randomUUID(), permissionMode: "auto" };
+  const answer = { kind: "answer", id: worker.id, sender, approvalId, allow: true, answers: { [question.question]: "Blue" } };
   for (const request of [
-    { ...answer, message: "x".repeat(32001) },
-    { ...answer, answers: { q: "x".repeat(32001) } },
+    { ...answer, answers: undefined, allow: false, message: "x".repeat(32001) },
+    { ...answer, answers: { [question.question]: "x".repeat(32001) } },
+    { ...answer, answers: { ["x".repeat(32001)]: "Blue" } },
     { ...answer, callerBlocked: "x".repeat(2001) },
     { ...answer, extra: true },
-  ]) await expect(handleAgentRequest(b.backend, request)).rejects.toThrow();
-  await expect(handleAgentRequest(b.backend, answer)).rejects.toThrow(/no approval/);
+  ]) await expect(handleAgentRequest(b.backend, request)).rejects.toThrow(/Too big|Unrecognized key|too_big|unrecognized/i);
+  expect(b.backend.pendingApprovals().map((r) => r.id)).toEqual([approvalId]);
+  // Answers always allow, whatever else the request says.
+  expect(await handleAgentRequest(b.backend, { ...answer, allow: false })).toMatchObject({ result: "Answered." });
+  expect(await asked).toMatchObject({ allow: true });
+});
+
+it("adds needs-input to an existing paired watch as a local answer would, and sets up nothing a blocked or cancelled answer couldn't", async () => {
+  const { a, b, x, sessions, remote, hold } = await setup();
+  const { lead, call, inbox } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => remote.has(worker.id), "session");
+  await x.poll();
+  const signal = new AbortController().signal;
+  const hooks = remote.get(worker.id)!;
+  const raise = async (command: string) => {
+    const before = b.backend.pendingApprovals().length;
+    void hooks.requestApproval("Bash", { command }, "toolu_" + command, undefined, signal);
+    await waitFor(() => b.backend.pendingApprovals().length > before, "raised");
+    return b.backend.pendingApprovals().at(-1)!.id;
+  };
+  const news = () => inbox().filter((t) => t.includes("Watched thread " + worker.id));
+  const watching = async () => JSON.parse((await call("current_thread", {})).text).watchingPaired;
+  const transport = x.transport;
+
+  // A blocked caller's lost reply sets up nothing: the owner refused for certain.
+  const blocked = await raise("ls");
+  a.store.updateThread(lead.id, { settledAt: Date.now() });
+  x.transport = async (...args) => {
+    await transport(...args);
+    throw new Error("Connection reset.");
+  };
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: blocked, allow: true, userRequested: true })).toMatchObject({ error: true });
+  x.transport = transport;
+  a.store.updateThread(lead.id, { settledAt: null });
+  expect(await watching()).toBeUndefined();
+  // Nor does a cancelled question.
+  const cancelled = new AbortController();
+  cancelled.abort();
+  expect((await sessions.get(lead.id)!.nimis.call("answer_question", { threadId: worker.id, approvalId: blocked, answers: { q: "a" }, userRequested: true },
+    { signal: cancelled.signal })).isError).toBe(true);
+  expect(await watching()).toBeUndefined();
+
+  // A watch for other news gains needs-input, and the other request already waiting isn't news.
+  const other = await raise("pwd");
+  expect(await call("watch_thread", { threadId: worker.id, events: ["finished"] })).toMatchObject({ error: false });
+  await x.poll();
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: blocked, allow: true, userRequested: true })).toMatchObject({ error: false });
+  expect(await watching()).toEqual([expect.objectContaining({ events: ["finished", "needs-input"] })]);
+  await x.poll();
+  await x.poll();
+  expect(news()).toEqual([]);
+
+  // A request raised while an answer is in flight, which a poll passed over, is news once it lands.
+  expect(await call("watch_thread", { threadId: worker.id, events: ["finished"] })).toMatchObject({ error: false });
+  let replied!: () => void;
+  const reply = new Promise<void>((resolve) => { replied = resolve; });
+  let holding = true;
+  x.transport = async (...args) => {
+    const result = await transport(...args);
+    if (holding) {
+      holding = false;
+      await reply;
+    }
+    return result;
+  };
+  const answering = call("answer_approval", { threadId: worker.id, approvalId: other, allow: true, userRequested: true });
+  await waitFor(() => !holding, "answer delivered");
+  await waitFor(() => b.statusOf(worker.id) === "running", "running");
+  await raise("date");
+  await x.poll();
+  expect(news()).toEqual([]);
+  replied();
+  expect(await answering).toMatchObject({ error: false });
+  x.transport = transport;
+  await x.poll();
+  await waitFor(() => news().length === 1, "news of the request raised meanwhile");
+  expect(news()[0]).toContain("needs input");
 });

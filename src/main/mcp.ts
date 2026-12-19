@@ -470,7 +470,7 @@ const TOOLS = {
         call.signal?.throwIfAborted();
         return backend.desktops.answer(self, paired, { kind: "answer", approvalId: args.approvalId, allow: args.allow, message: args.message, userRequested: args.userRequested });
       }
-      return toolCallResult(backend.answerForThread(self, args.threadId, args.approvalId, { allow: args.allow, message: args.message }, args.userRequested), args.allow);
+      return answerResult(backend.answerForThread(self, args.threadId, args.approvalId, { allow: args.allow, message: args.message }, args.userRequested), args.allow);
     },
   }),
 
@@ -981,7 +981,7 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
 }
 
 /** What answer_approval reports for an answered request. */
-export function toolCallResult(request: { toolName: string; input: unknown }, allow: boolean) {
+export function answerResult(request: { toolName: string; input: unknown }, allow: boolean) {
   return questionsIn(request.toolName, request.input) ? "Dismissed its questions." : allow ? `Allowed its ${toolLabel(request.toolName)} call.` : `Denied its ${toolLabel(request.toolName)} call.`;
 }
 

@@ -17,7 +17,7 @@ type Call = (name: NimisToolName, args: Record<string, unknown>) => Promise<{ er
 async function pairedFixture(role: "ordinary" | "assistant", path: "server" | "direct") {
   const { a, b, x, sessions, remote, hold } = await setup();
   const lead = role === "assistant"
-    ? await a.backend.createAssistant({ permissionMode: "default" })
+    ? await a.backend.createAssistant({ permissionMode: "auto" })
     : await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
   if (role === "assistant") a.backend.sendMessage(lead.id, "lead");
   await waitFor(() => sessions.has(lead.id), "lead active");
@@ -157,8 +157,8 @@ for (const path of ["server", "direct"] as const)
       await waiting();
       expect(await record("answer_approval", { approvalId: check.id, allow: true, userRequested: true })).toMatchObject({ error: false });
       expect(await check.outcome).toMatchObject({ allow: true });
-      a.store.updateThread(lead, { permissionMode: "default" });
-      store.updateThread(worker, { permissionMode: "default" });
+      a.store.updateThread(lead, { permissionMode: "auto" });
+      store.updateThread(worker, { permissionMode: "auto" });
 
       // Codex MCP forms show only to a watcher that can answer them.
       expect(await record("unwatch_thread", {})).toMatchObject({ error: false, text: "No longer watching it." });

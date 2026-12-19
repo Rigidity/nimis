@@ -3,7 +3,7 @@ import { isOrdinary } from "@shared/privacy";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { desktopName, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
-import { AGENT_FEATURE, ANSWER_FEATURE, PAIRED_TEXT_MAX, handleAgentRequest, reportsTurn, type AgentCall, type AgentReply } from "./pairedAgents";
+import { AGENT_FEATURE, ANSWER_FEATURE, PAIRED_TEXT_MAX, handleAgentRequest, needsInputStamp, reportsTurn, type AgentCall, type AgentReply } from "./pairedAgents";
 import { isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
@@ -109,7 +109,7 @@ type PairedWaiting = ReturnType<Backend["answerReasons"]> & { form?: unknown };
 export type PairedTarget = { p: Peer; thread: Thread; device: string };
 /** What a watcher hears about a paired thread, from its directory row. */
 function pairedNews(t: Thread, tasks?: TaskCounts) {
-  if (t.status === "awaiting-approval") return { event: "needs-input", stamp: "needs-input/" + (t.activityAt ?? t.updatedAt) };
+  if (t.status === "awaiting-approval") return { event: "needs-input", stamp: needsInputStamp(t) };
   if (isBusy(t.status) || t.status === "creating" || t.status === "setting-up") return undefined;
   // As locally, a turn's end is news once its background work is done too.
   if (t.status === "idle" && tasks && tasks.subagents + tasks.otherTasks > 0) return undefined;
@@ -1684,6 +1684,8 @@ export class Desktops {
     requireThat(this.answers(target), this.olderOwner(target));
     const long = [request.message ?? "", ...Object.entries(request.answers ?? {}).flat()].some(text => text.length > PAIRED_TEXT_MAX);
     requireThat(!long, "Answers to a paired desktop are limited to 32,000 characters each.");
+    // Within what a desktop takes in one request.
+    requireThat(JSON.stringify(request).length <= 8 * PAIRED_TEXT_MAX, "Those answers are too long together to send to a paired desktop.");
     // Sent along, so the owning Mac reports its own refusals first, as for a local caller.
     const callerBlocked = this.callerBlocked(self, target.thread.id, request.userRequested) ?? undefined;
     const seen = this.pairedWatch(self, target.thread.id)?.seen;
@@ -1692,7 +1694,9 @@ export class Desktops {
       reply = await this.agent(self, target, { ...request, ...(callerBlocked && { callerBlocked }) });
     } catch (error) {
       // The answer may have landed: keep what it would have set up.
-      if (request.userRequested && !callerBlocked && !(error instanceof PeerRefusal)) this.watchAnswered(self, target, seen);
+      if (request.userRequested && !callerBlocked && !(error instanceof PeerRefusal) && this.peers.get(target.p.device) === target.p) {
+        this.watchAnswered(self, target, seen);
+      }
       throw error;
     }
     if (request.userRequested) this.watchAnswered(self, target, seen, reply.stamp);
@@ -1701,13 +1705,15 @@ export class Desktops {
   /**
    * As locally, a user-requested answer sets up the needs-input watch answering requires, once it
    * landed. The request it answered (`stamp`) is old news, unless a poll reported newer news since.
+   * A needs-input stamp a poll passed over meanwhile was never reported, since the watch didn't
+   * include needs-input yet: going back to `stamp` reports any newer request on the next poll.
    */
   private watchAnswered(watcher: string, target: PairedTarget, seen: string | undefined, stamp?: string) {
     const current = this.pairedWatch(watcher, target.thread.id);
     if (current?.events.includes("needs-input")) return;
     this.putPairedWatch(watcher, target, [...current?.events ?? [], "needs-input"]);
     const watch = this.pairedWatch(watcher, target.thread.id)!;
-    if (stamp && (!current || current.seen === seen)) {
+    if (stamp && (!current || current.seen === seen || current.seen?.startsWith("needs-input/"))) {
       watch.seen = stamp;
       this.save();
     }

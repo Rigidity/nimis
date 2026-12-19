@@ -5,9 +5,9 @@
 
 import { z } from "zod";
 import { isOrdinary } from "@shared/privacy";
-import { isBusy, PERMISSION_VALUES, upgradePermissionMode } from "@shared/types";
+import { isBusy, PERMISSION_VALUES, upgradePermissionMode, type Thread } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
-import { pairedThreadDetails, toolCallResult } from "./mcp";
+import { answerResult, pairedThreadDetails } from "./mcp";
 import type { Backend } from "./backend";
 
 /** The longest message, denial reason or answer an agent sends to a paired desktop. */
@@ -62,6 +62,11 @@ export function reportsTurn(inputs: WatchInputs | undefined, reported: number | 
   return !inputs?.onWatchNews || inputs.latest !== reported;
 }
 
+/** Paired watch news of a thread waiting on approvals or questions (see Desktops.pairedWatchNews). */
+export function needsInputStamp(t: Thread) {
+  return "needs-input/" + (t.activityAt ?? t.updatedAt);
+}
+
 /** The thread an agent on a paired desktop may reach here, if any. */
 function reachable(b: Backend, threadId: string) {
   const thread = b.getThread(threadId);
@@ -92,9 +97,10 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
     case "answer": {
       // As answer_question and answer_approval build it, whatever else the request holds.
       const decision = a.answers ? { allow: true, answers: a.answers } : { allow: a.allow, message: a.message };
-      const stamp = "needs-input/" + (thread.activityAt ?? thread.updatedAt);
+      // Before answering: the thread's next request would be new news.
+      const stamp = needsInputStamp(thread);
       const request = b.answerForThread(a.sender.thread, thread.id, a.approvalId, decision, !!a.userRequested, { callerBlocked: a.callerBlocked, permissionMode: a.sender.permissionMode });
-      return { result: a.answers ? "Answered." : toolCallResult(request, a.allow), stamp };
+      return { result: a.answers ? "Answered." : answerResult(request, a.allow), stamp };
     }
   }
 }
