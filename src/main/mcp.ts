@@ -14,8 +14,9 @@ import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
+import { type EffortLevel, formatPercent, isBusy, leastPermissive, MAX_SNOOZE_MINUTES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
+import type { TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
@@ -295,8 +296,15 @@ const TOOLS = {
         .enum(PROVIDER_IDS as [ProviderId, ...ProviderId[]])
         .optional()
         .describe(`The coding agent to run it with: ${PROVIDER_IDS.map((p) => `"${p}" (${providerLabel(p)})`).join(", ")}. Defaults to the provider of \`model\`, else of the default model.`),
-      model: z.string().optional().describe(`A model id of the provider's, like ${allModels().map((m) => m.value).slice(0, 2).join(" or ")}. Defaults to the project's or user's default model, if it's the provider's.`),
-      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort. Defaults to the project's or user's default."),
+      model: z.string().optional().describe(`A model id of the provider's, like ${allModels().map((m) => m.value).slice(0, 2).join(" or ")}. Defaults to the project's or user's default model, if it's the provider's, or the worker model rules' choice while they're on.`),
+      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort. Defaults to the project's or user's default, or the worker model rules' choice while they're on."),
+      complexity: z
+        .enum(["simple", "complex"])
+        .optional()
+        .describe(
+          "How hard the task is. Required while the user's worker model rules are on (get_usage shows them): they pick the model and effort for it, and fall back to the simple choice when the budget runs low. Pass model or effort only to override them, as the user asked; overrides outside the rules are refused.",
+        ),
+      reason: z.string().optional().describe("Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override."),
       permissionMode: z
         .enum(["plan", "default", "acceptEdits", "auto", "bypassPermissions"])
         .optional()
@@ -322,6 +330,12 @@ const TOOLS = {
       const defaults = backend.newThreadDefaults(project.id);
       const permissionMode = childPermissionMode(args.permissionMode, parent.permissionMode, workerRole?.permissionMode ?? defaults.defaultPermissionMode);
       if (workerRole?.permissionMode && !permissionWithin(permissionMode, workerRole.permissionMode)) throw new Error("Permission mode exceeds the role limit.");
+      const worker = await workerModel(backend, args, {
+        provider: args.provider,
+        model: workerRole?.model ?? args.model,
+        effort: workerRole?.effort ?? args.effort,
+        from: workerRole?.model || workerRole?.effort ? `as the ${workerRole.name} role sets` : undefined,
+      });
       const thread = await backend.createThread(
         {
           projectId: project.id,
@@ -329,9 +343,9 @@ const TOOLS = {
           workerRole: workerRole && { id: workerRole.id, updatedAt: workerRole.updatedAt },
           ...(args.exactTitle ? { title: args.title } : { suggestedTitle: args.title }),
           workspace: workerRole?.workspace ?? args.workspace,
-          provider: args.provider,
-          model: workerRole?.model ?? args.model,
-          effort: workerRole?.effort ?? args.effort,
+          provider: worker.provider,
+          model: worker.model,
+          effort: worker.effort,
           permissionMode,
           links: args.links,
         },
@@ -339,7 +353,8 @@ const TOOLS = {
         args.watch,
       );
       return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
-        workspace: thread.workspace, effort: thread.effort, ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }) };
+        workspace: thread.workspace, effort: thread.effort, ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }),
+        ...(worker.modelChoice && { modelChoice: worker.modelChoice }) };
     },
   }),
 
@@ -693,6 +708,7 @@ const TOOLS = {
       return {
         plans: Object.fromEntries(providers.map((p) => [providerLabel(p), plan(all[p])])),
         ...(stopAt !== null ? { stopsProviderAtWeekly: `${stopAt}%` } : {}),
+        ...workerModelRules(backend),
         thisThreadProvider: providerLabel(thread.provider),
         thisThreadCostUsd: usd(thread.costUsd),
       };
@@ -953,6 +969,46 @@ export function recentMessages(events: StoredEvent[], compact = false) {
 /** Dollars to the cent. */
 function usd(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+/** The user's worker model rules for get_usage, with what create_thread would choose now; nothing while they're off. */
+function workerModelRules(backend: Backend) {
+  const rules = backend.getSettings().workerModels;
+  if (!rules.enabled) return {};
+  const now = (complexity: TaskComplexity) => backend.workerModel({ complexity }).why;
+  return {
+    workerModels: {
+      simple: rules.simple,
+      complex: rules.complex,
+      allowedModels: rules.allowedModels.length ? rules.allowedModels : "any",
+      efforts: `${rules.minEffort} to ${rules.maxEffort}`,
+      budget: `Simple choice only once a limit that applies to the model is at ${rules.budgetPercent}%`,
+      nowForSimple: now("simple"),
+      nowForComplex: now("complex"),
+    },
+  };
+}
+
+/**
+ * The provider, model and effort a worker runs with: what its starter asked for (`requested`, with
+ * any role presets) while the user's worker model rules are off, else the rules' choice (see
+ * src/shared/workerModels.ts) on freshly read usage, with why. Throws when no worker can start, or
+ * when the starter left out what the rules need.
+ */
+async function workerModel(
+  backend: Backend,
+  args: { complexity?: TaskComplexity; reason?: string },
+  requested: { provider?: ProviderId; model?: string; effort?: EffortLevel; from?: string },
+): Promise<{ provider?: ProviderId; model?: string; effort?: EffortLevel; modelChoice?: { complexity: TaskComplexity; reason: string; decision: string } }> {
+  if (!backend.getSettings().workerModels.enabled) return { provider: requested.provider, model: requested.model, effort: requested.effort };
+  if (!args.complexity || !args.reason?.trim()) throw new Error("The user's worker model rules are on: pass complexity (simple or complex) and a one-sentence reason.");
+  await backend.freshUsage();
+  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, from: requested.from });
+  if (!choice.ok) throw new Error(`${choice.why} Don't work around the rules: end your turn and tell the user.`);
+  if (requested.provider !== undefined && requested.provider !== choice.provider && !choice.fellBack) {
+    throw new Error(`The worker model rules chose ${providerLabel(choice.provider)}; to run on ${providerLabel(requested.provider)}, pass one of its models.`);
+  }
+  return { provider: choice.provider, model: choice.model, effort: choice.effort, modelChoice: { complexity: args.complexity, reason: args.reason, decision: choice.why } };
 }
 
 /**

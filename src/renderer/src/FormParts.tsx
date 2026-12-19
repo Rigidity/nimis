@@ -16,7 +16,7 @@ export function PermissionSelect({ provider, ...props }: { provider: ProviderId 
   return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={permissionModes(provider)} {...props} />;
 }
 
-export function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean }) {
+export function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean; label?: string }) {
   return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
 }
 

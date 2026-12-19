@@ -94,6 +94,7 @@ import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./sc
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
+import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   git,
@@ -623,6 +624,7 @@ export const DEFAULT_SETTINGS: Settings = {
   commitInstructions: "",
   usageStopPercent: null,
   buildSlots: null,
+  workerModels: DEFAULT_WORKER_MODELS,
   voiceModel: "turbo",
   voiceVocabulary: "",
   readAloud: true,
@@ -2142,6 +2144,25 @@ export class Backend {
   }
 
   /**
+   * The model and effort a worker that `request` asks for runs with under the user's worker model
+   * rules, or why none can start (see chooseWorkerModel). The caller checks that the rules are on.
+   */
+  workerModel(request: WorkerRequest): WorkerDecision {
+    const settings = this.getSettings();
+    const status = this.providerStatus();
+    return chooseWorkerModel(settings.workerModels, request, {
+      usage: this.usage,
+      now: this.now(),
+      unavailable: (provider) =>
+        providerUnavailable(provider, {
+          providers: settings.providers,
+          stopped: (p) => this.stopped(p) !== null,
+          installed: (p) => status.some((s) => s.provider === p && s.installed),
+        }),
+    });
+  }
+
+  /**
    * Throws while a provider's work is stopped. `fromThread` is the thread whose agent asked, through
    * nimis's tools, if one did.
    */
@@ -2259,6 +2280,7 @@ export class Backend {
       // A speech model nimis no longer offers falls back to the default.
       voiceModel: VOICE_MODELS.some((o) => o.value === settings.voiceModel) ? settings.voiceModel : DEFAULT_SETTINGS.voiceModel,
       assistantUpdates,
+      workerModels: checkWorkerModels(settings.workerModels, false),
       assistantUpdatesQuietUntil: Number.isFinite(settings.assistantUpdatesQuietUntil) ? settings.assistantUpdatesQuietUntil : null,
     };
   }
@@ -2385,6 +2407,7 @@ export class Backend {
       }
       patch = { ...patch, assistantUpdates: updates };
     }
+    if (patch.workerModels !== undefined) patch = { ...patch, workerModels: checkWorkerModels(patch.workerModels) };
     if (patch.assistantUpdatesQuietUntil !== undefined) patch = { ...patch, assistantUpdatesQuietUntil: this.checkQuietUntil(patch.assistantUpdatesQuietUntil) };
     if (patch.ntfyTopic !== undefined) {
       const topic = normalizeNtfyTopic(patch.ntfyTopic);

@@ -2,6 +2,7 @@ import { linkedFixture } from "../test/linkedFixture";
 import { MAX_PREFERENCES } from "@shared/assistantPreferences";
 import { legacyPair } from "../test/legacyPair";
 import { PROVIDERS } from "@shared/providers";
+import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
@@ -1067,6 +1068,7 @@ for (const path of ["server", "direct"] as const) {
     // The server path parses like a provider that strips unknown keys; both providers reject them first (runner tests).
     if (path === "direct") {
       await invoke("change_settings", { usageStopPercent: 50, userRequested: true }, /usageStopPercent/);
+      await invoke("change_settings", { workerModels: { ...DEFAULT_WORKER_MODELS, enabled: true }, userRequested: true }, /workerModels/);
       await invoke("change_settings", { relaunchPolicy: "assistant", userRequested: true }, /relaunchPolicy/);
     }
     expect(JSON.parse(await invoke("change_settings", { wakeAlarms: !shown.wakeAlarms, attentionMode: "focus", userRequested: true })))
@@ -1177,6 +1179,22 @@ for (const path of ["server", "direct"] as const) {
     backend.deleteTemplate(preset.id);
     await revoked;
     await invoke("create_thread", useRole, /unavailable/);
+    // Worker model rules refuse and choose alike for both roles and both call paths, never touching permissions.
+    await backend.updateSettings({ workerModels: { ...DEFAULT_WORKER_MODELS, enabled: true, allowedModels: ["claude-sonnet-5-5", "claude-opus-5-5"] } });
+    const ruled = { ...create, permissionMode: "default" };
+    const beforeRules = backend.listThreads().length;
+    await invoke("create_thread", ruled, /pass complexity/);
+    await invoke("create_thread", { ...ruled, complexity: "complex", reason: "x", model: "claude-haiku-5-5" }, /isn't one of the models/);
+    await invoke("create_thread", { ...ruled, complexity: "complex", reason: "x", effort: "max" }, /not max/);
+    const outside = backend.createTemplate({ kind: "role", projectId: project, name: "Haiku", text: "Go.", workspace: "local", permissionMode: null, model: "claude-haiku-5-5", effort: null });
+    await invoke("create_thread", { ...useRole, roleId: outside.id, complexity: "simple", reason: "x" }, /isn't one of the models/);
+    expect(backend.listThreads()).toHaveLength(beforeRules);
+    // These sessions report no plan usage, so even a complex task gets the simple choice.
+    const ruledChild = JSON.parse(await invoke("create_thread", { ...ruled, complexity: "complex", reason: "A refactor." }));
+    expect(ruledChild).toMatchObject({ model: "claude-sonnet-5-5", effort: "medium", permissionMode: "default", modelChoice: { complexity: "complex", reason: "A refactor.", decision: expect.stringMatching(/the fallback/) } });
+    expect(t.thread(ruledChild.id)?.permissionMode).toBe("default");
+    expect(JSON.parse(await invoke("get_usage")).workerModels).toMatchObject({ nowForComplex: expect.stringMatching(/the fallback/) });
+    await backend.updateSettings({ workerModels: DEFAULT_WORKER_MODELS });
     await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
     await invoke("rename_thread", { threadId, title: "review" });
     const link = "PRJ-42";

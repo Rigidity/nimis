@@ -1,0 +1,255 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { DEFAULT_WORKER_MODELS, type WorkerModels } from "@shared/workerModels";
+import { resetFakeUsage, setFakeUsage } from "../sandbox/fakeRunner";
+import { type BackendTestOptions, makeProject, waitFor } from "../test/helpers";
+import { nimisMcp } from "./mcp";
+
+const RULES: WorkerModels = {
+  ...DEFAULT_WORKER_MODELS,
+  enabled: true,
+  simple: { model: "claude-sonnet-5-5", effort: "low" },
+  complex: { model: "claude-opus-5-5", effort: "high" },
+  allowedModels: ["claude-sonnet-5-5", "claude-opus-5-5", "gpt-6-luna"],
+  minEffort: "low",
+  maxEffort: "high",
+  budgetPercent: 70,
+};
+
+/** A project with one local thread (the starter) at `permissionMode`; with `report`, its first turn has reported plan usage. */
+async function setUp({ report = true, options = {} }: { report?: boolean; options?: BackendTestOptions } = {}) {
+  const t = await makeProject(options);
+  // "quiet" keeps the fake agent from reporting usage.
+  const self = await t.backend.createThread({
+    projectId: t.project.id,
+    prompt: report ? "hello" : "quiet hello",
+    workspace: "local",
+    permissionMode: "acceptEdits",
+  });
+  await waitFor(() => t.statusOf(self.id) === "idle", "the first turn");
+  const tools = nimisMcp(t.backend, self.id);
+  const start = async (input: Record<string, unknown>): Promise<{ id: string; error?: string; [key: string]: unknown }> => {
+    const result = await tools.call("create_thread", {
+      watch: [],
+      prompt: "Do the work",
+      workspace: "local",
+      ...input,
+    });
+    const text = result.content[0].text;
+    return result.isError ? { id: "", error: text } : JSON.parse(text);
+  };
+  return { ...t, self: self.id, tools, start };
+}
+
+describe("worker model rules in create_thread", () => {
+  // The fake's 5-hour limit is at 46% after the first turn, its weekly one at 16%.
+  beforeEach(resetFakeUsage);
+
+  it("leaves the starter's choice alone while the rules are off", async () => {
+    const t = await setUp();
+    const created = await t.start({ model: "claude-haiku-5-5", effort: "max" });
+    expect(t.runnerThreads.find((r) => r.id === created.id)).toMatchObject({
+      model: "claude-haiku-5-5",
+      effort: "max",
+    });
+  });
+
+  it("picks by complexity under budget, honours overrides within the rules, and says why", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ workerModels: RULES });
+    expect(await t.start({})).toMatchObject({
+      error: expect.stringMatching(/pass complexity \(simple or complex\) and a one-sentence reason/),
+    });
+    expect(await t.start({ complexity: "complex", reason: "  " })).toMatchObject({ error: expect.stringMatching(/reason/) });
+
+    const complex = await t.start({
+      complexity: "complex",
+      reason: "A refactor across modules.",
+    });
+    expect(complex).toMatchObject({
+      model: "claude-opus-5-5",
+      effort: "high",
+      // The rules change no permissions: the user's default, within the starter's.
+      permissionMode: "default",
+      modelChoice: {
+        complexity: "complex",
+        reason: "A refactor across modules.",
+        decision: expect.stringMatching(/^Opus 5.5 at high effort for a complex task \(Claude Code's 5-hour limit is at \d+%, under the 70% worker budget\)\.$/),
+      },
+    });
+    // The fake agent reports its own model once it starts, so check the one it was started with.
+    expect(t.runnerThreads.find((r) => r.id === complex.id)).toMatchObject({
+      model: "claude-opus-5-5",
+      effort: "high",
+    });
+    expect(t.thread(complex.id)).toMatchObject({ permissionMode: "default" });
+    expect(await t.start({ complexity: "simple", reason: "A typo." })).toMatchObject({ model: "claude-sonnet-5-5", effort: "low" });
+    expect(
+      await t.start({
+        complexity: "simple",
+        reason: "The user asked for Opus.",
+        model: "claude-opus-5-5",
+      }),
+    ).toMatchObject({ model: "claude-opus-5-5", effort: "low" });
+
+    // Overrides outside the rules are refused, and nothing starts.
+    const before = t.backend.listThreads().length;
+    expect(
+      await t.start({
+        complexity: "simple",
+        reason: "x",
+        model: "claude-fable-5-2",
+      }),
+    ).toMatchObject({
+      error: expect.stringMatching(/Fable 5.2 isn't one of the models workers may use.*tell the user/),
+    });
+    expect(await t.start({ complexity: "simple", reason: "x", effort: "max" })).toMatchObject({ error: expect.stringMatching(/not max/) });
+    expect(await t.start({ complexity: "complex", reason: "x", provider: "codex" })).toMatchObject({ error: expect.stringMatching(/pass one of its models/) });
+    expect(t.backend.listThreads()).toHaveLength(before);
+    // Naming the provider the rules chose is fine.
+    expect(await t.start({ complexity: "complex", reason: "x", provider: "claude" })).toMatchObject({ model: "claude-opus-5-5" });
+  });
+
+  it("falls back to the simple choice past the budget or with usage unknown, and starts nothing once a limit is used up", async () => {
+    const unknown = await setUp({ report: false });
+    await unknown.backend.updateSettings({ workerModels: RULES });
+    expect(await unknown.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
+      model: "claude-sonnet-5-5",
+      effort: "low",
+      modelChoice: {
+        decision: expect.stringMatching(/the fallback.*hasn't reported plan usage/),
+      },
+    });
+
+    const t = await setUp();
+    await t.backend.updateSettings({
+      workerModels: { ...RULES, budgetPercent: 40 },
+    });
+    expect(await t.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
+      model: "claude-sonnet-5-5",
+      effort: "low",
+      permissionMode: "default",
+      modelChoice: {
+        decision: expect.stringMatching(/at \d+%, at or past the 40% worker budget/),
+      },
+    });
+
+    // Used up: the weekly limit at 100%, once the worker's turn has reported its own usage.
+    await waitFor(() => t.backend.listThreads().every((thread) => t.statusOf(thread.id) === "idle"), "every turn");
+    setFakeUsage({ weekly: 1 });
+    t.backend.sendMessage(t.self, "go on");
+    await waitFor(() => t.backend.getUsage().claude!.windows.some((w) => w.id === "seven_day" && w.utilization === 1), "the report");
+    const before = t.backend.listThreads().length;
+    expect(await t.start({ complexity: "simple", reason: "Small." })).toMatchObject({
+      error: expect.stringMatching(/No worker can start: .*used up/),
+    });
+    expect(t.backend.listThreads()).toHaveLength(before);
+  });
+
+  it("never gets around the provider's usage stop", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({
+      workerModels: RULES,
+      usageStopPercent: 10,
+    });
+    const result = await t.start({ complexity: "simple", reason: "Small." });
+    expect(result).toMatchObject({
+      error: expect.stringMatching(/stopped at its usage limit/),
+    });
+  });
+
+  it("falls back when the chosen provider isn't installed or is off", async () => {
+    const t = await setUp({
+      options: {
+        backend: {
+          findAgent: (p) => (p === "claude" ? "/usr/local/bin/claude" : null),
+        },
+      },
+    });
+    await t.backend.updateSettings({
+      providers: ["claude", "codex"],
+      workerModels: {
+        ...RULES,
+        complex: { model: "gpt-6-luna", effort: "high" },
+      },
+    });
+    expect(await t.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
+      model: "claude-sonnet-5-5",
+      modelChoice: { decision: expect.stringMatching(/Codex isn't installed/) },
+    });
+    // Naming the provider that can't run still gets the fallback on the other.
+    expect(await t.start({ complexity: "complex", reason: "Hard.", provider: "codex" })).toMatchObject({ model: "claude-sonnet-5-5", provider: "Claude Code" });
+    await t.backend.updateSettings({ providers: ["claude"] });
+    expect(await t.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
+      model: "claude-sonnet-5-5",
+      modelChoice: { decision: expect.stringMatching(/Codex is turned off/) },
+    });
+  });
+
+  it("treats a worker role's preset model and effort as overrides within the rules", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ workerModels: RULES });
+    const role = (model: string | null, effort: "low" | "max" | null) =>
+      t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: `R ${model} ${effort}`, text: "Fix it.", workspace: "local", permissionMode: null, model, effort }).id;
+    const sonnet = await t.start({ roleId: role("claude-sonnet-5-5", null), complexity: "complex", reason: "The role picks Sonnet." });
+    expect(sonnet).toMatchObject({ model: "claude-sonnet-5-5", effort: "high", modelChoice: { decision: expect.stringMatching(/as the R claude-sonnet-5-5 null role sets/) } });
+    expect(t.runnerThreads.find((r) => r.id === sonnet.id)).toMatchObject({ model: "claude-sonnet-5-5", effort: "high" });
+    // A role without presets gets the rules' choice.
+    expect(await t.start({ roleId: role(null, null), complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
+    // Presets outside the rules are refused, and nothing starts.
+    const before = t.backend.listThreads().length;
+    expect(await t.start({ roleId: role("claude-haiku-5-5", null), complexity: "simple", reason: "x" })).toMatchObject({ error: expect.stringMatching(/Haiku .* isn't one of the models/) });
+    expect(await t.start({ roleId: role(null, "max"), complexity: "simple", reason: "x" })).toMatchObject({ error: expect.stringMatching(/not max/) });
+    expect(t.backend.listThreads()).toHaveLength(before);
+    // The rules still need a complexity and reason.
+    expect(await t.start({ roleId: role(null, null) })).toMatchObject({ error: expect.stringMatching(/pass complexity/) });
+  });
+
+  it("replaces project defaults and a role's preset with the fallback past the budget, and works without a project", async () => {
+    const t = await setUp();
+    await t.backend.updateSettings({ workerModels: RULES });
+    // The rules' choice wins over the destination project's defaults.
+    t.backend.updateProject(t.project.id, { defaults: { model: "claude-haiku-5-5", effort: "medium", workspace: "local" } });
+    expect(await t.start({ complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
+    const opusRole = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Opus", text: "Go.", workspace: "local", permissionMode: null, model: "claude-opus-5-5", effort: null }).id;
+    await t.backend.updateSettings({ workerModels: { ...RULES, budgetPercent: 40 } });
+    expect(await t.start({ roleId: opusRole, complexity: "complex", reason: "x" })).toMatchObject({
+      model: "claude-sonnet-5-5",
+      effort: "low",
+      modelChoice: { decision: expect.stringMatching(/the fallback, in place of Opus 5.5/) },
+    });
+    // A worker without a project follows the same rules.
+    expect(await t.start({ project: "@no-project", complexity: "simple", reason: "x" })).toMatchObject({ project: "@no-project", model: "claude-sonnet-5-5", effort: "low" });
+    expect(await t.start({ project: "@no-project", complexity: "simple", reason: "x", model: "claude-haiku-5-5" })).toMatchObject({ error: expect.stringMatching(/isn't one of the models/) });
+  });
+
+  it("loads missing or broken stored rules as the defaults, keeping them on if they were", async () => {
+    const t = await setUp();
+    expect(t.backend.getSettings().workerModels).toEqual(DEFAULT_WORKER_MODELS);
+    t.store.setSetting("workerModels", { ...RULES, budgetPercent: "x" });
+    expect(t.backend.getSettings().workerModels).toEqual({ ...DEFAULT_WORKER_MODELS, enabled: true });
+    t.store.setSetting("workerModels", RULES);
+    expect(t.backend.getSettings().workerModels).toEqual(RULES);
+  });
+
+  it("shows the rules and today's choices in get_usage", async () => {
+    const t = await setUp();
+    expect(JSON.parse((await t.tools.call("get_usage", {})).content[0].text).workerModels).toBeUndefined();
+    await t.backend.updateSettings({ workerModels: RULES });
+    const usage = JSON.parse((await t.tools.call("get_usage", {})).content[0].text);
+    expect(usage.workerModels).toMatchObject({
+      efforts: "low to high",
+      nowForSimple: expect.stringMatching(/^Sonnet 5.5 at low effort/),
+      nowForComplex: expect.stringMatching(/^Opus 5.5 at high effort/),
+    });
+  });
+
+  it("refuses rules that contradict themselves, keeping the saved ones", async () => {
+    const t = await setUp();
+    await expect(
+      t.backend.updateSettings({
+        workerModels: { ...RULES, allowedModels: ["claude-sonnet-5-5"] },
+      }),
+    ).rejects.toThrow(/must be one of the allowed models/);
+    expect(t.backend.getSettings().workerModels).toEqual(DEFAULT_WORKER_MODELS);
+  });
+});

@@ -6,6 +6,7 @@ import type { ScheduleWhen } from "./schedule";
 import type { PromptTemplate, TemplateInput } from "./templates";
 import type { PrAssignment } from "./workDecision";
 import type { MainPerfStats } from "./perf";
+import type { WorkerModels } from "./workerModels";
 
 export type PermissionMode = "default" | "acceptEdits" | "auto" | "plan" | "bypassPermissions";
 
@@ -1060,6 +1061,8 @@ export interface Settings {
    * tool (see src/main/slots.ts), or null for off: no slots, and threads run them whenever they like.
    */
   buildSlots: number | null;
+  /** How threads pick the models and efforts of the workers they start (see src/shared/workerModels.ts). */
+  workerModels: WorkerModels;
   /** The speech model the composer's microphone transcribes with, on this machine, or "off" to hide the microphone. */
   voiceModel: VoiceModel;
   /** Words voice input should know how to spell (names, identifiers, jargon), comma-separated. */

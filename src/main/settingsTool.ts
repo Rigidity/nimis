@@ -4,8 +4,8 @@ import { PROVIDER_IDS, type ProviderId } from "@shared/providers";
 const onOff = (what: string) => z.boolean().optional().describe(what);
 
 /**
- * What change_settings can change on the user's request (see Backend.changeSettingsFor). The usage stop
- * and the relaunch policy stay the user's to change in Settings.
+ * What change_settings can change on the user's request (see Backend.changeSettingsFor). The usage stop,
+ * the worker model rules and the relaunch policy stay the user's to change in Settings.
  */
 export const settingsChangeShape = {
   attentionMode: z.enum(["normal", "focus"]).optional().describe("Attention mode: focus holds routine updates for a digest."),
