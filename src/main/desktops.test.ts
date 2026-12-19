@@ -1444,6 +1444,13 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   for (const args of [{ limit: 0 }, { limit: 1, after: 2 }]) await expect(inspect(worker.id, "get_events", args)).rejects.toThrow(unavailable);
   await expect(inspect(worker.id, "read_code", {})).rejects.toThrow();
   await expect(inspect(worker.id, "get_events", {}, { extra: 1 })).rejects.toThrow();
+  // get_changes and get_diff have their own request, run as for a local caller too.
+  const changes = (id: string, query: Record<string, unknown>) => handleAgentRequest(b.backend, { kind: "changes", id, sender, ...query });
+  const changesUnavailable = "Inspection unavailable. Check thread access, Git checkout and diff size (1 MiB limit).";
+  await expect(changes(worker.id, {})).resolves.toMatchObject({ result: { items: [] } });
+  for (const query of [{ path: "README.md" }, { section: "staged" }, { section: "staged", path: "README.md", limit: 1 }])
+    await expect(changes(worker.id, query)).rejects.toThrow(changesUnavailable);
+  await expect(inspect(worker.id, "get_changes", {})).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "inspect", id: worker.id, sender: { ...sender, thread: hidden.id }, tool: "get_events", args: {} }))
     .rejects.toThrow(/Sender unavailable/);
   const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
@@ -1454,6 +1461,7 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   expect(JSON.stringify(read)).not.toContain("private words");
   await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/assistant conversation is private/);
   await expect(inspect(assistant.id, "get_events", {})).rejects.toThrow(unavailable);
+  await expect(changes(assistant.id, {})).rejects.toThrow(changesUnavailable);
 });
 
 it("tells paired watchers about turns unless watch news started them with nothing new since", async () => {

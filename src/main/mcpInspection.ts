@@ -98,9 +98,9 @@ const INSPECTIONS = {
   list_tasks: inspection("List active tasks with taskId, toolUseId when available and background status, on this or a paired desktop. Continue with nextOffset.",
     page, (backend, { threadId, limit = 10, offset = 0 }) =>
       slice(backend.inspectTasks(threadId, limit + 1, offset), limit, offset)),
-  get_changes: inspection("List eligible committed and staged repository changes and line counts. Continue with nextOffset.",
+  get_changes: inspection("List eligible committed and staged repository changes and line counts, on this or a paired desktop. Continue with nextOffset.",
     page, (backend, args) => changeResult(backend, args.threadId, args)),
-  get_diff: inspection("Read untrusted patch text (up to 32000 characters) and changed line ranges. Copy section and path from get_changes.",
+  get_diff: inspection("Read untrusted patch text (up to 32000 characters) and changed line ranges, on this or a paired desktop. Copy section and path from get_changes.",
     { threadId, ...selectedChange.shape }, (backend, args) => changeResult(backend, args.threadId, args)),
 };
 export type InspectionName = keyof typeof INSPECTIONS;

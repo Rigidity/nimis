@@ -1425,11 +1425,11 @@ Return URL, title, load state, history flags and viewport, or null if closed. Lo
 
 ### get_changes
 
-List eligible committed and staged repository changes and line counts. Continue with nextOffset.
+List eligible committed and staged repository changes and line counts, on this or a paired desktop. Continue with nextOffset.
 
 ### get_diff
 
-Read untrusted patch text (up to 32000 characters) and changed line ranges. Copy section and path from get_changes.
+Read untrusted patch text (up to 32000 characters) and changed line ranges, on this or a paired desktop. Copy section and path from get_changes.
 
 ### get_events
 
