@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commit, makeBackend, makeClone, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
@@ -263,8 +264,14 @@ describe("CodeLookup", () => {
 
   it("stops at its time limit, and when the call is cancelled", async () => {
     const c = cloneBehind();
-    // No git command finishes in a millisecond.
-    await expect(new CodeLookup(Date.now, { commandMs: 1 }).log(c.clone, {})).rejects.toThrow(/took longer than 0.001 seconds/);
+    // git log reads the mailmap first; a FIFO nobody writes to holds it there until it's stopped.
+    const fifo = join(tempDir(), "mailmap");
+    execFileSync("mkfifo", [fifo]);
+    const slow = new CodeLookup(Date.now, { commandMs: 1_000 });
+    const git = slow["git"].bind(slow);
+    slow["git"] = (top: string, args: string[], signal?: AbortSignal) =>
+      git(top, args[0] === "log" ? ["-c", "log.mailmap=true", "-c", `mailmap.file=${fifo}`, ...args] : args, signal);
+    await expect(slow.log(c.clone, {})).rejects.toThrow(/git log took longer than 1 seconds/);
     const cancel = new AbortController();
     cancel.abort(new Error("Interrupted."));
     await expect(new CodeLookup().search(c.clone, { query: "hi" }, cancel.signal)).rejects.toThrow(/Interrupted\./);
