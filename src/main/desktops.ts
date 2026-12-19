@@ -68,6 +68,7 @@ type Receipt = {
   owner: string;
   project: string;
   ceiling: PermissionMode;
+  permissionsChanged?: boolean;
   stopped?: boolean;
   hashes?: Record<string, string>;
   seen: Record<string, string>;
@@ -1498,7 +1499,7 @@ export class Desktops {
             this.ownsTurn(r) &&
               !thread.assistant &&
               thread.projectId === c.project &&
-              (humanStop || permissionWithin(thread.permissionMode, leastPermissive(c.ceiling, r.ceiling))),
+              (humanStop || (!r.permissionsChanged && permissionWithin(thread.permissionMode, leastPermissive(c.ceiling, r.ceiling)))),
             "Worker permissions changed.",
           );
         if (c.action === "stop") {

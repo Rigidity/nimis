@@ -6,6 +6,7 @@ import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { makeBackend, makeProject, makeRepo, waitFor } from "../test/helpers";
+import { Store, MIGRATIONS } from "./db";
 import { Desktops } from "./desktops";
 import * as desktopLan from "./desktopLan";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -250,6 +251,32 @@ for (const role of ["assistant", "ordinary"])
     a.store.updateThread(lead.id, { permissionMode: "plan" });
     expect((await tools.call("manage_desktop_work", { ...start, request: randomUUID() })).isError).toBe(true);
   });
+it.each(["default", "acceptEdits", "auto"])("rechecks queued work against the original %s lead across upgrade", async mode => {
+  const { a, b, x, y } = await setup();
+  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  const request = randomUUID();
+  x.submit(lead.id, { action: "start", request, device: y.state().id, project: b.project.id, text: "offline", reason: "only there" });
+  x.shutdown();
+  // Reopen the persisted assignment with the lead's pre-upgrade mode.
+  a.store["db"].prepare("UPDATE threads SET permission_mode=? WHERE id=?").run(mode, lead.id);
+  a.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+  const store = new Store(a.store.file);
+  const restored = new Desktops(a.backend, store);
+  onTestFinished(() => { restored.shutdown(); store["db"].close(); });
+  restored.transport = (_, ...args) => y.receive(...args);
+  await restored.poll();
+  expect(store.getThread(lead.id)?.permissionMode).toBe("auto");
+  if (mode === "auto") {
+    expect(b.backend.listThreads()).toHaveLength(1);
+  } else {
+    expect(restored.state().jobs[0].status).toBe("blocked");
+    expect(b.backend.listThreads()).toHaveLength(0);
+    await restored.ui({ op: "cancel", id: request });
+    await restored.poll();
+    expect(restored.state().jobs[0].status).toBe("stopped");
+  }
+});
+
 it("cancels offline work across a restart before any execution", async () => {
   const { a, b, x, y } = await setup();
   const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });

@@ -448,6 +448,75 @@ function retireDecisionNotices(db: DatabaseSync) {
   }
 }
 
+// Upgrade saved choices and limits together. The data step checks offline
+// assignments against the original thread permissions before updating those rows.
+const UPGRADE_PERMISSIONS = `-- Permission modes v1 (data step: upgradeThreadPermissions)
+   UPDATE settings SET value = '"auto"' WHERE key = 'defaultPermissionMode' AND value IN ('"default"', '"acceptEdits"');
+   DELETE FROM settings WHERE key = 'askNimisTools';
+   UPDATE projects SET thread_defaults = json_set(thread_defaults, '$.permissionMode', 'auto')
+     WHERE CASE WHEN json_valid(thread_defaults) THEN json_extract(thread_defaults, '$.permissionMode') END IN ('default', 'acceptEdits');
+
+   -- Preserve failed permission checks before distinct limits become equal.
+   -- Only these three levels collapse. Plan and Bypass keep their relative order.
+   WITH modes(mode, rank) AS (VALUES ('default', 1), ('acceptEdits', 2), ('auto', 3)),
+        levels AS (SELECT id, rank FROM threads JOIN modes ON permission_mode = mode)
+   UPDATE schedules SET paused = 1, updated_at = updated_at + 1, last_error = 'Permissions changed before the Auto upgrade. Review this schedule before resuming.',
+     next_run_at = NULL, delegated_next_run_at = NULL, assistant_check_at = NULL,
+     idle_check_at = CASE WHEN idle_check_at IS NOT NULL THEN -1 END,
+     delegated_check_at = CASE WHEN delegated_check_at IS NOT NULL THEN -1 END
+   WHERE paused = 0 AND COALESCE(NULLIF(delegated_check_at, -1), assistant_check_at,
+     NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) IS NOT NULL
+   AND id IN (
+     SELECT s.id FROM schedules s
+     LEFT JOIN schedule_delegations d ON d.schedule_id = s.id
+     LEFT JOIN modes selected ON selected.mode = s.permission_mode
+     LEFT JOIN modes cap ON cap.mode = d.ceiling
+     LEFT JOIN levels creator ON creator.id = d.owner
+     LEFT JOIN levels target ON target.id = s.thread_id
+     LEFT JOIN levels assistant ON assistant.id = s.assistant_primary
+     LEFT JOIN modes pinned ON pinned.mode = s.assistant_target_mode
+     LEFT JOIN templates role ON role.id = s.assistant_role_id AND d.schedule_id IS NOT NULL
+     LEFT JOIN modes preset ON preset.mode = role.permission_mode
+     WHERE selected.rank > cap.rank OR selected.rank > creator.rank OR selected.rank > preset.rank
+        OR assistant.rank <> selected.rank OR target.rank <> pinned.rank
+        OR ((d.schedule_id IS NOT NULL OR s.idle_check_at IS NOT NULL OR s.assistant_home IS NOT NULL)
+            AND target.rank > selected.rank)
+   );
+   UPDATE templates SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
+   UPDATE schedules SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
+   UPDATE schedules SET assistant_target_mode = 'auto' WHERE assistant_target_mode IN ('default', 'acceptEdits');
+   UPDATE schedule_delegations SET ceiling = 'auto' WHERE ceiling IN ('default', 'acceptEdits');`;
+
+function upgradeThreadPermissions(db: DatabaseSync) {
+  const key = "pairedDesktops.v1";
+  const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key);
+  if (row) {
+    const journal = JSON.parse(String(row.value)) as {
+      jobs: { owner: string; humanStop?: boolean; queue: { instruction?: number; ceiling: string }[] }[];
+      receipts: Record<string, { thread: string; ceiling: string; permissionsChanged?: boolean }>;
+    };
+    const lookup = db.prepare("SELECT permission_mode FROM threads WHERE id = ?");
+    const mode = (id: string) => lookup.get(id)?.permission_mode;
+    // Only comparisons within this group can change from denied to allowed.
+    const exceeded = (actual: unknown, limit: unknown) =>
+      (actual === "auto" && (limit === "default" || limit === "acceptEdits")) ||
+      (actual === "acceptEdits" && limit === "default");
+    for (const job of journal.jobs) {
+      if (job.humanStop || !job.queue.length) continue;
+      const lead = mode(job.owner);
+      for (const command of job.queue) {
+        // As in supersedePending, retain the operation for receipt reconciliation.
+        if (exceeded(command.ceiling, lead)) delete command.instruction;
+      }
+    }
+    for (const receipt of Object.values(journal.receipts)) {
+      if (exceeded(mode(receipt.thread), receipt.ceiling)) receipt.permissionsChanged = true;
+    }
+    db.prepare("UPDATE settings SET value = ? WHERE key = ?").run(JSON.stringify(journal), key);
+  }
+  db.exec("UPDATE threads SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits')");
+}
+
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
@@ -863,43 +932,7 @@ export const MIGRATIONS = [
   // A project's own defaults for new threads (ProjectDefaults as JSON), or NULL to use the global ones.
   `ALTER TABLE projects ADD COLUMN thread_defaults TEXT;`,
   `UPDATE settings SET value = '"approve"' WHERE key = 'relaunchPolicy' AND value = '"assistant"';`,
-  // Upgrade both the selected modes and the limits captured when work was delegated.
-  `UPDATE settings SET value = '"auto"' WHERE key = 'defaultPermissionMode' AND value IN ('"default"', '"acceptEdits"');
-   DELETE FROM settings WHERE key = 'askNimisTools';
-   UPDATE projects SET thread_defaults = json_set(thread_defaults, '$.permissionMode', 'auto')
-     WHERE CASE WHEN json_valid(thread_defaults) THEN json_extract(thread_defaults, '$.permissionMode') END IN ('default', 'acceptEdits');
-
-   -- Preserve failed permission checks before distinct limits become equal.
-   -- Only these three levels collapse. Plan and Bypass keep their relative order.
-   WITH modes(mode, rank) AS (VALUES ('default', 1), ('acceptEdits', 2), ('auto', 3)),
-        levels AS (SELECT id, rank FROM threads JOIN modes ON permission_mode = mode)
-   UPDATE schedules SET paused = 1, last_error = 'Permissions changed before the Auto upgrade. Review this schedule before resuming.',
-     next_run_at = NULL, delegated_next_run_at = NULL, assistant_check_at = NULL,
-     idle_check_at = CASE WHEN idle_check_at IS NOT NULL THEN -1 END,
-     delegated_check_at = CASE WHEN delegated_check_at IS NOT NULL THEN -1 END
-   WHERE paused = 0 AND COALESCE(NULLIF(delegated_check_at, -1), assistant_check_at,
-     NULLIF(idle_check_at, -1), delegated_next_run_at, next_run_at) IS NOT NULL
-   AND id IN (
-     SELECT s.id FROM schedules s
-     LEFT JOIN schedule_delegations d ON d.schedule_id = s.id
-     LEFT JOIN modes selected ON selected.mode = s.permission_mode
-     LEFT JOIN modes cap ON cap.mode = d.ceiling
-     LEFT JOIN levels creator ON creator.id = d.owner
-     LEFT JOIN levels target ON target.id = s.thread_id
-     LEFT JOIN levels assistant ON assistant.id = s.assistant_primary
-     LEFT JOIN modes pinned ON pinned.mode = s.assistant_target_mode
-     LEFT JOIN templates role ON role.id = s.assistant_role_id AND d.schedule_id IS NOT NULL
-     LEFT JOIN modes preset ON preset.mode = role.permission_mode
-     WHERE selected.rank > cap.rank OR selected.rank > creator.rank OR selected.rank > preset.rank
-        OR assistant.rank <> selected.rank OR target.rank <> pinned.rank
-        OR ((d.schedule_id IS NOT NULL OR s.idle_check_at IS NOT NULL OR s.assistant_home IS NOT NULL)
-            AND target.rank > selected.rank)
-   );
-   UPDATE threads SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
-   UPDATE templates SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
-   UPDATE schedules SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits');
-   UPDATE schedules SET assistant_target_mode = 'auto' WHERE assistant_target_mode IN ('default', 'acceptEdits');
-   UPDATE schedule_delegations SET ceiling = 'auto' WHERE ceiling IN ('default', 'acceptEdits');`,
+  UPGRADE_PERMISSIONS,
 ];
 
 /**
@@ -1100,6 +1133,7 @@ export function releaseGoalPlaceholderTitles(db: DatabaseSync): void {
  * the rewrite can't be undone.
  */
 const DATA_STEPS = new Map<string, (db: DatabaseSync) => void>([
+  [UPGRADE_PERMISSIONS, upgradeThreadPermissions],
   [SHARED_WORK, applyQueuedWithdrawals],
   [RETIRE_MODES, migrateStops],
   [CLEAN_STEERING, cleanSteering],

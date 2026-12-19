@@ -48,6 +48,8 @@ describe("Store", () => {
     old.insertProject({ id: "repo", name: "Repo", path: "/repo", setupScript: "", createdAt: 0 });
     old.setSetting("defaultPermissionMode", mode);
     old.setSetting("askNimisTools", false);
+    old.setSetting("pairedDesktops.v1", { jobs: [{ owner: "worker", queue: [{ ceiling: "acceptEdits", instruction: 7 }] }],
+      receipts: { pending: { thread: "worker", ceiling: "default" } } });
     insertLegacySchedule(old, "delegated");
     old["db"].prepare("UPDATE projects SET thread_defaults=?").run(JSON.stringify({ permissionMode: mode, effort: "high" }));
     old["db"].prepare("INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('worker','repo','Work','idle','/repo',?,0,1)").run(mode);
@@ -58,6 +60,10 @@ describe("Store", () => {
     const store = new Store(file);
     expect(store.getValue("defaultPermissionMode")).toBe("auto");
     expect(store.getValue("askNimisTools")).toBeNull();
+    expect(store.getValue("pairedDesktops.v1")).toEqual({
+      jobs: [{ owner: "worker", queue: [{ ceiling: "acceptEdits", ...(mode === "acceptEdits" && { instruction: 7 }) }] }],
+      receipts: { pending: { thread: "worker", ceiling: "default", ...(mode === "acceptEdits" && { permissionsChanged: true }) } },
+    });
     expect(store.getProject("repo")?.defaults).toEqual({ permissionMode: "auto", effort: "high" });
     expect(store.getThread("worker")?.permissionMode).toBe("auto");
     expect(store.getTemplate("role")?.permissionMode).toBe("auto");
@@ -106,7 +112,7 @@ describe("Store", () => {
     }
     db.close();
     const store = new Store(file);
-    expect(store.getSchedule("delegated")).toMatchObject({ permissionMode: "auto", paused,
+    expect(store.getSchedule("delegated")).toMatchObject({ permissionMode: "auto", paused, updatedAt: paused ? 2 : 1,
       nextRunAt: paused ? null : 60_000, lastError: paused ? expect.stringMatching(/Review this schedule/) : null });
     store["db"].close();
   });
