@@ -2675,6 +2675,38 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
   for (const field of ["prWatches", "prApplied", "prNews", "prSent", "prAcks"]) expect(owner.data[field][peer.device]).toBeUndefined();
 });
 
+it("starts threads by default only in the same-named project there that is for the same repository, and names the candidates otherwise", async () => {
+  const { a, b, x, y, sessions } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  await x.poll();
+  const device = y.state().id;
+  const create = (args: Record<string, unknown> = {}) => call("create_thread", { watch: [], prompt: "Work", workspace: "local", device, ...args });
+  const repos = (backend: typeof a.backend) => (backend as unknown as { githubRepos: Map<string, { repo: string; sequence: number }> }).githubRepos;
+  repos(a.backend).set(a.project.path, { repo: "acme/app", sequence: 1e9 });
+  repos(b.backend).set(b.project.path, { repo: "acme/other", sequence: 1e9 });
+  await x.poll();
+  const before = b.backend.listThreads().length;
+  const name = a.project.name;
+  const mismatch = await create();
+  expect(mismatch).toEqual({ error: true, text: expect.stringContaining(`The project named "${name}" on `) });
+  expect(mismatch.text).toContain(`is for acme/other, not acme/app as yours is: "${b.project.name}" (${b.project.id}, acme/other). Pass project to choose one.`);
+  // Named, it's the caller's choice, as locally.
+  expect(JSON.parse((await create({ project: b.project.id })).text)).toMatchObject({ project: b.project.name });
+  // The same repository, or one without a repository, is that project.
+  repos(b.backend).set(b.project.path, { repo: "Acme/App", sequence: 1e9 });
+  await x.poll();
+  expect(b.backend.getThread(JSON.parse((await create()).text).id)!.projectId).toBe(b.project.id);
+  repos(a.backend).delete(a.project.path);
+  expect(b.backend.getThread(JSON.parse((await create()).text).id)!.projectId).toBe(b.project.id);
+  // Several of that name are named, never guessed between.
+  const second = await b.backend.addProject(makeRepo(join(b.dir, "second")));
+  b.backend.updateProject(second.id, { name });
+  await x.poll();
+  const several = await create();
+  expect(several).toEqual({ error: true, text: expect.stringMatching(new RegExp(`^Several projects on .* are named "${name}": .*\\(${b.project.id}, Acme/App\\).*\\(${second.id}\\)\\. Pass project with one's ID\\.$`)) });
+  expect(b.backend.listThreads().length).toBe(before + 3);
+});
+
 it("starts threads on a paired desktop by its name or ID, checks the caller here first, and watches them from the start", async () => {
   const { a, b, x, y, sessions, remote } = await setup();
   const { call, inbox } = await pairedLead(a, sessions);

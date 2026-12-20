@@ -1944,6 +1944,22 @@ export class Desktops {
    * create_thread on `p`, once this Mac has checked the caller (see Backend.checkPairedCreator).
    * The thread starts as a local one would, without a parent there, and the watch is kept here.
    */
+  /**
+   * The project on `p` that create_thread starts a thread in by default: the one named as the
+   * caller's own, by its ID there. When both have a GitHub repository, it must be the same one.
+   * Several of that name, or another repository, are refused, naming them. None goes by the name, for
+   * `p` to refuse as it would any project it doesn't have.
+   */
+  pairedDefaultProject(p: Peer, own: { name: string; githubRepo?: string | null }) {
+    const named = p.projects.filter(q => q.name.trim().toLowerCase() === own.name.trim().toLowerCase());
+    const candidates = named.map(q => `"${q.name}" (${q.id}${q.githubRepo ? ", " + q.githubRepo : ""})`).join(", ");
+    requireThat(named.length < 2, `Several projects on ${desktopName(p)} are named "${own.name}": ${candidates}. Pass project with one's ID.`);
+    const [match] = named;
+    if (!match) return own.name;
+    requireThat(!own.githubRepo || !match.githubRepo || match.githubRepo.toLowerCase() === own.githubRepo.toLowerCase(),
+      `The project named "${own.name}" on ${desktopName(p)} is for ${match.githubRepo}, not ${own.githubRepo} as yours is: ${candidates}. Pass project to choose one.`);
+    return match.id;
+  }
   async createPaired(self: string, p: Peer, project: string, args: CreateCall["args"], watch: string[]) {
     const sender = this.sender(self, p);
     requireThat(Buffer.byteLength(JSON.stringify({ project, args })) <= MAX_REQUEST_BYTES, "That thread's prompt and settings are too long together to send to a paired desktop.");
