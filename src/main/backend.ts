@@ -386,7 +386,9 @@ function coversFollowUp(events: readonly WatchEvent[]): boolean {
 
 class WorkerBusy extends Error {}
 
+type RemoteLead = { device: string; permissionMode: PermissionMode };
 type PrRoute = {
+  paired?: { device: string; key: string };
   parent: string;
   linkId: string;
   ref: string;
@@ -978,7 +980,9 @@ export class Backend {
       onWatchNews ??= skip;
       return skip;
     });
-    return { latest, onWatchNews: !!onWatchNews };
+    const route = this.prRoutes.get(threadId);
+    const routine = route?.paired && routinePrReply(this.turnNews(this.mustThread(threadId), false, true));
+    return { latest, onWatchNews: !!onWatchNews, ...(routine && { routine: route.paired!.key }) };
   }
 
   desktopReport(id: string, text: string) {
@@ -1017,6 +1021,7 @@ export class Backend {
   // Carry restrictions, never authority, until fresh input or session shutdown.
   private deliveryLimits = new Map<string, {
     superseded: boolean;
+    pairedInputs?: ReturnType<Desktops["followInputs"]>;
     changedWorkers?: Set<string>;
     withdrawnRoutes?: Set<string>;
     canReport: boolean;
@@ -3467,7 +3472,7 @@ export class Backend {
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
     // pairedLead: the thread on a paired desktop that asked for this one, which can't be its parent here (see Desktops.createPaired).
-    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; refreshSchedule?: () => Promise<() => void> }): Promise<Thread> {
+    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; refreshSchedule?: () => Promise<() => void> }): Promise<Thread> {
     const overrideUsageStop = request?.overrideUsageStop === true;
     // Who delegated it, here or on a paired desktop.
     const lead = fromThread ?? request?.pairedLead;
@@ -3576,7 +3581,8 @@ export class Backend {
     const delegatedBy = paired ? "paired desktop" : recheckSchedule ? undefined : lead;
     this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...withAttachments(attachments) });
     if (fromThread) this.delegated(fromThread);
-    if (fromThread && !recheckSchedule && !fork && workspace === "worktree") {
+    if (request?.pairedDevice) this.store.setSetting("pairedLead:" + id, { device: request.pairedDevice, owner: lead });
+    if ((fromThread || request?.pairedDevice) && !recheckSchedule && !fork && workspace === "worktree") {
       this.assignments.set(id, {});
     }
     if (holdsPrWork(assignment)) this.store.holdConflictLinks(id);
@@ -5654,7 +5660,7 @@ export class Backend {
     } else {
       // A later report cannot be attributed to this input if older tasks may still report.
       const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
-      this.deliveryLimits.set(threadId, { superseded, canReport });
+      this.deliveryLimits.set(threadId, { superseded, canReport, pairedInputs: this.desktops.followInputs() });
     }
     const pending: PendingMessage = { uuid, userMessages, workNotice };
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
@@ -6852,6 +6858,7 @@ export class Backend {
         const child = this.store.getThread(threadId);
         return child?.parentId === id && (this.activeWork(child) || this.attentionChecks.has(threadId));
       })
+      || this.desktops.pairedFollows(id).length > 0
       || this.scheduler.hasActiveDelegation(id) || this.desktops.scheduleDependsOn(id, "active") || [...this.prRoutes.values()].some(route => route.parent === id);
   }
 
@@ -6868,7 +6875,7 @@ export class Backend {
   // explicit settlement or a second turn permanently drops eligibility.
   private assignments = new Map<string, { branch?: string; end?: number }>();
   /** `child` is false for another thread's worker, which only the user's request lets `owner` complete. */
-  private workerReviews = new Map<string, { owner: string; turn: string; end: number; token: string; child: boolean; confirmedAfter?: number }>();
+  private workerReviews = new Map<string, { device?: string; confirmed?: boolean; owner: string; turn: string; end: number; token: string; child: boolean; confirmedAfter?: number }>();
 
   private quietForSettlement(id: string): boolean {
     return !this.quitting && !this.deleting.has(id) && !this.freeing.has(id) && !this.resumes.has(id)
@@ -6878,6 +6885,17 @@ export class Backend {
       && !this.store.listQueue(id).length && this.store.lastTurnSucceeded(id);
   }
 
+  private childOf(worker: Thread, owner: string, device?: string) {
+    if (!device) return worker.parentId === owner;
+    const lead = this.store.getValue<{ device: string; owner: string }>("pairedLead:" + worker.id);
+    return lead?.device === device && lead.owner === owner;
+  }
+
+  private coordinatorMode(owner: string) {
+    const t = this.getThread(owner);
+    if (t && t.settledAt === null && !this.changingPermissions.has(owner)) return t.permissionMode;
+  }
+
   /**
    * A delegated worker that finished its one turn and can be settled once its owner reviewed it. Not
    * while it's implementing anything still open (a PR, an issue, a ticket whose state isn't known to be
@@ -6885,49 +6903,79 @@ export class Backend {
    * stop. Any open PR holds the worker, including review assignments. `anyOwner`, for the user's
    * request, reaches another thread's worker too: its parent no longer holds it.
    */
-  private finishedAssignment(owner: string, id: string, anyOwner = false) {
+  private finishedAssignment(owner: string, id: string, anyOwner = false, remote?: RemoteLead) {
     const assignment = this.assignments.get(id);
     if (!assignment?.branch || !assignment.end || !this.quietForSettlement(id)) return;
-    const coordinator = this.store.getThread(owner);
-    if (!coordinator || coordinator.settledAt !== null || coordinator.permissionMode === "plan" || this.changingPermissions.has(owner)) return;
+    const mode = remote?.permissionMode ?? this.coordinatorMode(owner);
+    if (!mode || mode === "plan") return;
     const t = this.store.getThread(id);
-    if (!t || (!anyOwner && t.parentId !== owner) || !permissionWithin(t.permissionMode, coordinator.permissionMode) || this.changingPermissions.has(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
+    if (!t || (!anyOwner && !this.childOf(t, owner, remote?.device)) || !permissionWithin(t.permissionMode, mode) || this.changingPermissions.has(id) || t.status !== "idle" || t.error || t.settledAt !== null || t.snoozedUntil !== null
       || this.pendingSettlementWork(t) || !autoSettles(t, this.getSettings()) || t.branch !== assignment.branch || !t.worktreePath || t.cwd !== t.worktreePath
       || t.links.some(l => (l.role === "implementing" && !DONE_STATES.has(l.state)) || l.reviewHead !== undefined)
-      || this.store.watching(id).length
+      || this.store.watching(id).length || this.desktops.pairedWatching(id).length
+      || this.desktops.otherPairedWatcher(id, owner, remote?.device, anyOwner ? this.store.getValue("pairedLead:" + id) : null)
       || this.store.watchersOf(id).some(w => w.threadId !== owner && !(anyOwner && w.threadId === t.parentId))
       || this.listSchedules().some(s => s.threadId === id || s.creatorId === id)) return;
     return { thread: t, branch: assignment.branch, end: assignment.end };
+  }
+
+  // The competing review may belong to a turn on another Mac. Only that Mac knows
+  // whether the turn is over or its final report is still being verified.
+  async reviewForTool(owner: string, id: string, remote?: RemoteLead & { turn: string }) {
+    const existing = this.workerReviews.get(id);
+    const worker = this.getThread(id);
+    if (existing?.device && worker && (existing.owner !== owner || existing.device !== remote?.device)
+      && (existing.confirmed || !this.childOf(worker, owner, remote?.device))) {
+      const turn = remote?.turn ?? this.reviewTurn(owner);
+      if (!turn || await this.desktops.reviewActive(existing.device, id, existing.token, existing.owner, existing.turn)) return;
+      if (this.workerReviews.get(id) !== existing || (!remote && this.reviewTurn(owner) !== turn)) return;
+      this.workerReviews.delete(id);
+    }
+    return this.reviewWorker(owner, id, remote);
   }
 
   /**
    * A full get_thread offers a review token bound to this finished assignment. Another thread's
    * finished worker gets one too, which complete_worker accepts only on the user's request.
    */
-  reviewWorker(owner: string, id: string): string | undefined {
-    const pending = this.pending.get(owner);
-    if (pending?.length !== 1) return;
-    const assignment = this.finishedAssignment(owner, id, true);
+  reviewWorker(owner: string, id: string, remote?: RemoteLead & { turn: string }): string | undefined {
+    const turn = remote?.turn ?? this.reviewTurn(owner);
+    if (!turn) return;
+    const assignment = this.finishedAssignment(owner, id, true, remote);
     if (!assignment || !this.store.finalReply(id, assignment.end)) return;
-    const child = assignment.thread.parentId === owner;
+    const child = this.childOf(assignment.thread, owner, remote?.device);
     // One review per worker: another thread's confirmed completion stands, and its parent's current review outranks the rest.
     const existing = this.workerReviews.get(id);
-    if (existing && existing.owner !== owner && (existing.confirmedAfter !== undefined
-      || (!child && this.pending.get(existing.owner)?.[0]?.uuid === existing.turn))) return;
+    if (existing && (existing.owner !== owner || existing.device !== remote?.device) && (existing.confirmed || existing.confirmedAfter !== undefined
+      || (!child && (existing.device || this.pending.get(existing.owner)?.[0]?.uuid === existing.turn)))) return;
     const token = randomUUID();
-    this.workerReviews.set(id, { owner, turn: pending[0].uuid, end: assignment.end, token, child });
+    this.workerReviews.set(id, { owner, device: remote?.device, turn, end: assignment.end, token, child });
     return token;
   }
 
-  confirmWorker(owner: string, id: string, token: string, userRequested = false): void {
-    const review = this.workerReviews.get(id);
+  reviewTurn(owner: string) {
     const pending = this.pending.get(owner);
-    if (!review || review.owner !== owner || review.token !== token || pending?.length !== 1 || (!userRequested && pending[0].uuid !== review.turn)
-      || this.finishedAssignment(owner, id, !review.child)?.end !== review.end) {
+    const mode = this.coordinatorMode(owner);
+    if (mode && mode !== "plan" && pending?.length === 1) return pending[0].uuid;
+  }
+
+  // Keep the report boundary on the lead's Mac. The worker's Mac holds the actual review.
+  recordPairedReview(owner: string, id: string, device: string, token: string, turn: string) {
+    if (turn !== this.reviewTurn(owner)) throw new Error("The requesting turn changed during setup.");
+    this.workerReviews.set(id, { owner, turn, device, token, end: 0, child: false,
+      confirmedAfter: this.store.listMessageEvents(owner, 1)[0].seq });
+  }
+
+  confirmWorker(owner: string, id: string, token: string, userRequested = false, remote?: RemoteLead & { turn: string }): void {
+    const review = this.workerReviews.get(id);
+    const turn = remote?.turn ?? this.reviewTurn(owner);
+    if (!turn || !review || review.device !== remote?.device || review.owner !== owner || review.token !== token || (!userRequested && turn !== review.turn)
+      || this.finishedAssignment(owner, id, !review.child, remote)?.end !== review.end) {
       throw new Error("No current review of this completed assignment. Get a fresh completionToken from get_thread in this turn, or leave the worker active. If the user wants it dropped, settle it with settle_thread instead.");
     }
     if (!review.child && !userRequested) throw new Error("Another thread delegated this worker. If the user asked you to complete it, pass userRequested; otherwise leave it to its parent.");
-    review.turn = pending[0].uuid;
+    review.turn = turn;
+    if (remote) { review.confirmed = true; return; }
     review.confirmedAfter = this.store.listMessageEvents(owner, 1)[0].seq;
   }
 
@@ -6940,22 +6988,41 @@ export class Backend {
     if (!report) return;
     for (const [id, review] of reviews) {
       if (review.turn !== turn || review.confirmedAfter === undefined || report <= review.confirmedAfter) continue;
-      void this.settleReviewedWorker(owner, id, report, !review.child).catch(() => console.warn(`[nimis] Could not verify settlement for ${id}`));
+      const settlement = review.device
+        ? this.desktops.finishReview(review.device, owner, id, review.token, report)
+        : this.settleReviewedWorker(owner, id, report, !review.child);
+      void settlement.catch(() => console.warn(`[nimis] Could not verify settlement for ${id}`));
     }
   }
 
-  private async settleReviewedWorker(owner: string, id: string, report: number, anyOwner: boolean): Promise<void> {
-    const assignment = this.finishedAssignment(owner, id, anyOwner);
+  reportCurrent(owner: string, report: number) {
+    return this.quietForSettlement(owner) && this.getThread(owner)?.status === "idle"
+      && this.store.listMessageEvents(owner, 1)[0]?.seq === report && this.coordinatorMode(owner);
+  }
+
+  async finishPairedReview(owner: string, id: string, remote: RemoteLead, token: string, report: number) {
+    const review = this.workerReviews.get(id);
+    if (!review?.confirmed || review.owner !== owner || review.device !== remote.device || review.token !== token) return;
+    await this.settleReviewedWorker(owner, id, report, !review.child, { ...remote, token });
+  }
+
+  private async settleReviewedWorker(owner: string, id: string, report: number, anyOwner: boolean, remote?: RemoteLead & { token: string }): Promise<void> {
+    const assignment = this.finishedAssignment(owner, id, anyOwner, remote);
     if (!assignment) return;
     const { thread, branch, end } = assignment;
     const repo = this.store.getProject(thread.projectId)?.path;
     const commit = this.store.turnCommit(id, end);
-    if (!repo || !commit || !await unchangedWorker(repo, thread.cwd, branch, commit)) return;
-
+    if (!repo || !commit) return;
+    if (remote) {
+      const mode = await this.desktops.checkReport(remote.device, id, remote.token, report);
+      if (!mode || this.workerReviews.get(id)?.token !== remote.token || !this.getThread(id)) return;
+      remote.permissionMode = mode;
+    }
+    // The checkout can change during the network round trip without any thread event.
+    if (!await unchangedWorker(repo, thread.cwd, branch, commit)) return;
+    if (remote ? this.workerReviews.get(id)?.token !== remote.token || !this.getThread(id) : !this.reportCurrent(owner, report)) return;
     // No await between the final state check and settleThread marking it settled.
-    if (!this.quietForSettlement(owner) || this.store.getThread(owner)?.status !== "idle"
-      || this.store.listMessageEvents(owner, 1)[0]?.seq !== report) return;
-    const current = this.finishedAssignment(owner, id, anyOwner);
+    const current = this.finishedAssignment(owner, id, anyOwner, remote);
     if (!current || current.branch !== branch || current.thread.cwd !== thread.cwd) return;
     await this.settleThread(id, owner);
     console.info(`[nimis] Settled worker ${id} after owner report ${report}`);
@@ -7034,6 +7101,9 @@ export class Backend {
       dropped += note.reports?.filter((report, index) => report.update && !omit.has(index)).length ?? 0;
     }
     if (dropped) cleared.push(`${count(dropped, "undelivered watch update")} dropped.`);
+    for (const { thread, ref } of this.desktops.pairedFollows(id)) {
+      cleared.push(`${thread}'s follow-up on PR ${ref} for it was cancelled.`);
+    }
     for (const [worker, route] of this.prRoutes) {
       if (worker === id) cleared.push(`Its follow-up on PR ${route.ref} was cancelled.`);
       else if (route.parent === id) cleared.push(`${this.store.getThread(worker)?.title || worker}'s follow-up on PR ${route.ref} for it was cancelled.`);
@@ -7314,11 +7384,7 @@ export class Backend {
     for (const [worker, route] of this.prRoutes) {
       if (route.asleepSince === undefined || (worker !== id && route.parent !== id)) continue;
       if (this.store.getThread(worker === id ? route.parent : worker)?.snoozedUntil != null) continue;
-      const since = route.asleepSince;
-      const shift = (start: number) => start + Math.max(0, this.now() - Math.max(since, start));
-      if (route.blockedSince !== undefined) route.blockedSince = shift(route.blockedSince);
-      if (route.pass) route.pass.since = shift(route.pass.since);
-      delete route.asleepSince;
+      this.resumeFollow(route);
     }
     if (this.prRoutes.size) this.savePrRoutes();
     this.assistantUpdater.requireFreshUpdates(thread.assistant ? undefined : new Set(thread.links.map(l => prIdentity(l.ref)!)));
@@ -9350,7 +9416,7 @@ export class Backend {
           if (unchanged && link.pr.conflicts && this.getSettings().resolveConflicts) conflicts.push([thread, link]);
         }
       }
-      this.routePrUpdate(threadId, saved, ownPrs);
+      void this.routePrUpdate(threadId, saved, ownPrs).catch(error => console.warn("PR follow-up failed", error));
       const told = notify && notes.length > 0 && this.canTakeNote(thread) && !isBusy(thread.status)
         && !this.inTurn(threadId) && !this.store.listQueue(threadId).length && !this.handoffs.has(threadId);
       // A conflict that's new since the last look: a held-back note may still say it, but it was news then.
@@ -9489,12 +9555,13 @@ export class Backend {
    */
   private prNotes(thread: Thread, found: FoundLink[], ownPrs: Set<string>): PrNote[] {
     const unchecked = this.uncheckedSinceSettled.get(thread.id);
+    const route = this.prRoutes.get(thread.id);
     return found.flatMap((f): PrNote[] => {
       const link = thread.links.find((l) => l.ref.toLowerCase() === f.ref.toLowerCase());
       const ref = parseGitHubRef(f.ref);
       if (!ref || !link || link.kind !== "github-pr" || link.role !== "implementing" || f.pr === undefined) return [];
       if (link.source === "auto" && !ownPrs.has(link.ref.toLowerCase())) return [];
-      if (unchecked?.has(link.ref.toLowerCase())) {
+      if (unchecked?.has(link.ref.toLowerCase()) || (route?.paired && route.linkId === link.id)) {
         this.clearUntold(link.id);
         return [];
       }
@@ -9903,9 +9970,9 @@ export class Backend {
       const owner = this.store.getThread(route.parent);
       const link = worker?.links.find(l => l.id === route.linkId && l.ref === route.ref);
       const watch = this.store.watching(route.parent, true).find(w => w.threadId === id);
-      if (!worker || !owner || (worker.parentId !== owner.id && !route.requested) || worker.settledAt !== null
+      if (!worker || (!route.paired && !owner) || (!this.childOf(worker, route.parent, route.paired?.device) && !route.requested) || worker.settledAt !== null
         || !link || link.role !== "implementing" || !OPEN_STATES.has(link.state)
-        || !watch || !coversFollowUp(watch.events)
+        || (!route.paired && (!watch || !coversFollowUp(watch.events)))
         || !Number.isSafeInteger(route.remaining) || route.remaining < 0) continue;
       // Keep the consumed budget and delivered baseline. A restart isn't a new observation.
       if (route.automatic && !this.resumes.has(id)) {
@@ -9918,7 +9985,7 @@ export class Backend {
         }
         route.automatic = false;
       }
-      if (!this.followProblem(owner, worker, route.requested)) this.prRoutes.set(id, route);
+      if (route.paired ? !this.followUnavailable(worker, "Worker") : !this.followProblem(owner!, worker, route.requested)) this.prRoutes.set(id, route);
     }
     this.savePrRoutes();
   }
@@ -9931,10 +9998,14 @@ export class Backend {
   }
 
   private prInput(threadId: string, text: string, { dispatch = false, direct = false }: { dispatch?: boolean; direct?: boolean } = {}): void {
-    this.cancelPrRoutes(threadId);
     // Pause on receipt, before a reused implementer can start another paid
     // attempt while the owner is queued or processing the withdrawal.
     const scoped = direct && !dispatch && scopedConflictPause(text);
+    const hold = holdsPrWork(text);
+    this.cancelPrRoutes(threadId, false, ref => {
+      if (scoped) return prIdentity(ref) === scoped.pr ? "direct" : undefined;
+      if (hold) return direct ? "direct" : "indirect";
+    });
     if (scoped) {
       const owner = this.store.getThread(threadId);
       if (!owner) return;
@@ -9944,19 +10015,21 @@ export class Backend {
       this.withdrawFollowUp(threadId, pr, []);
       return;
     }
-    if (!holdsPrWork(text)) return;
+    if (!hold) return;
     this.holdConflicts(threadId, direct);
     this.invalidateDelivery(threadId);
     for (const { id } of this.store.descendants(threadId)) this.cancelPrRoutes(id);
   }
 
-  private cancelPrRoutes(id: string, reportingFailure = false): void {
+  private cancelPrRoutes(id: string, reportingFailure = false, hold?: (ref: string) => "direct" | "indirect" | undefined): void {
     // A coordinator can reuse a worker it didn't create. A decision must stay
     // stale even if that worker processes the new input before delivery.
     for (const [owner, limits] of this.deliveryLimits) {
       if (owner === id) limits.superseded = true;
       else (limits.changedWorkers ??= new Set()).add(id);
     }
+    this.desktops.workerInput(id);
+    this.desktops.cancelFollows(id, undefined, hold);
     this.removePrRoutes((child, route) => (child === id && !(reportingFailure && route.automatic)) || route.parent === id);
   }
 
@@ -9966,29 +10039,103 @@ export class Backend {
       || (limits?.withdrawnRoutes && (!followPr || limits.withdrawnRoutes.has(prIdentity(followPr)!))));
   }
 
-  /** `requested`: the user asked `parent` to follow a worker another thread started. */
-  private followProblem(parent: Thread, worker: Thread, requested = false) {
-    if (!requested && worker.parentId !== parent.id) return "Another thread delegated this worker. Take over only with userRequested.";
+  private followUnavailable(t: Thread, role: string) {
+    const reason = !this.activeWatcher(t) ? "inactive" : this.changingPermissions.has(t.id) ? "changing permissions"
+      : this.interrupted.has(t.id) || this.pendingStops.has(t.id) ? "stopping" : this.lastTurnStopped.has(t.id) ? "last turn stopped"
+      : t.status === "error" ? "session error" : !this.getSettings().providers.includes(t.provider) ? "provider disabled" : null;
+    if (reason) return role + " unavailable. Reason: " + reason;
+  }
+
+  private followProblem(parent: Thread | undefined, worker: Thread, requested = false, remote?: RemoteLead & { owner: string }) {
+    if (!requested && !this.childOf(worker, remote?.owner ?? parent!.id, remote?.device)) return "Another thread delegated this worker. Take over only with userRequested.";
     if (worker.assistant) return "The assistant conversation is private.";
-    if (parent.permissionMode === "plan") return "The watcher is in plan mode.";
-    if (!permissionWithin(worker.permissionMode, parent.permissionMode)) return "The worker exceeds the watcher's permissions.";
-    const providers = this.getSettings().providers;
-    for (const t of [parent, worker]) {
-      const reason = !this.activeWatcher(t) ? "inactive" : this.changingPermissions.has(t.id) ? "changing permissions"
-        : this.interrupted.has(t.id) || this.pendingStops.has(t.id) ? "stopping" : this.lastTurnStopped.has(t.id) ? "last turn stopped"
-        : t.status === "error" ? "session error" : !providers.includes(t.provider) ? "provider disabled" : null;
-      if (reason) return (t === parent ? "Watcher" : "Worker") + " unavailable. Reason: " + reason;
+    const mode = remote?.permissionMode ?? parent!.permissionMode;
+    if (mode === "plan") return "The watcher is in plan mode.";
+    if (!permissionWithin(worker.permissionMode, mode)) return "The worker exceeds the watcher's permissions.";
+    return (parent && this.followUnavailable(parent, "Watcher")) || this.followUnavailable(worker, "Worker");
+  }
+
+  pairedInput(owner: string, device: string, worker: string) {
+    const input = this.deliveryLimits.get(owner)?.pairedInputs?.get(device);
+    if (!input) throw new Error("Instructions changed. Recheck the assignment.");
+    return { boot: input.boot, revision: input.changes[worker] };
+  }
+
+  checkFollowLead(owner: string, worker: string, ref: string) {
+    const parent = this.mustThread(owner);
+    const problem = this.followUnavailable(parent, "Watcher");
+    if (problem) throw new Error(problem);
+    this.checkFollowSession(parent, worker, ref);
+    return parent.permissionMode;
+  }
+
+  private checkFollowSession(parent: Thread, worker: string, ref: string) {
+    const owner = parent.id;
+    if (!this.runners.has(owner)) throw new Error("The watcher has no active session.");
+    if (this.decisionSuperseded(owner, worker, ref)) throw new Error("Instructions changed. Recheck the assignment.");
+    this.checkFollowQueue(parent, worker);
+  }
+
+  private checkFollowQueue(t: Thread, worker: string) {
+    const pending = this.store.listQueue(t.id).some(item => {
+      const news = this.queuedWatches.get(item.id)?.reports;
+      return t.id === worker || item.fromUser || item.directEdit || this.queueEditing.has(item.id)
+        || !news?.length || news.some(r => r.update?.id !== worker || r.event !== "finished");
+    });
+    if (pending || this.queuePaused.has(t.id)) throw new Error("Queue pending or paused on " + t.id);
+    if (this.handoffs.has(t.id)) throw new Error("Session switch in progress on " + t.id);
+  }
+
+  private resumeFollow(route: PrRoute) {
+    const since = route.asleepSince;
+    if (since === undefined) return;
+    const shift = (start: number) => start + Math.max(0, this.now() - Math.max(since, start));
+    if (route.blockedSince !== undefined) route.blockedSince = shift(route.blockedSince);
+    if (route.pass) route.pass.since = shift(route.pass.since);
+    delete route.asleepSince;
+  }
+
+  private followBlocked(id: string) {
+    return this.queuePaused.has(id) || this.store.listQueue(id).length || this.resumes.has(id) || this.handoffs.has(id) || this.hasPendingApproval(id);
+  }
+
+  followLeadState(owner: string) {
+    const t = this.getThread(owner);
+    if (!t || this.followUnavailable(t, "Watcher") || t.permissionMode === "plan") return null;
+    return { permissionMode: t.permissionMode, asleep: t.snoozedUntil !== null, blocked: !!this.followBlocked(owner) || this.quitting || this.launching };
+  }
+
+  pairedWatchWithdrawn(device: string, owner: string, id: string, removed: boolean, ref?: string, indirect = false) {
+    const worker = this.getThread(id);
+    if (!worker) return;
+    const child = this.childOf(worker, owner, device);
+    if (removed) {
+      if (child) this.holdWorkerConflicts(id);
+      return;
     }
+    const current = this.prRoutes.get(id);
+    if (current && (current.parent !== owner || current.paired?.device !== device)) return;
+    // As in holdAssignmentConflicts, an indirect stop cannot pause another lead's work.
+    if (!ref || !worker.links.some(l => l.ref === ref && l.role === "implementing")) return;
+    if (indirect && (!child || !this.store.conflictOwners(ref, true).every(t => {
+      const target = this.getThread(t);
+      return target && this.childOf(target, owner, device);
+    }))) return;
+    this.pauseConflict(ref);
+  }
+
+  reconcileFollows(device: string, keys: Set<string>) {
+    this.removePrRoutes((_, route) => route.paired?.device === device && !keys.has(route.paired.key));
   }
 
   /** Advance only from fresh observations. While busy, compare against the last
    * delivered snapshot, so a superseded failure never lands in the queue. */
-  private routePrUpdate(id: string, saved: ThreadLink[], ownPrs: Set<string>): void {
+  private async routePrUpdate(id: string, saved: ThreadLink[], ownPrs: Set<string>): Promise<void> {
     const route = this.prRoutes.get(id);
     if (!route || this.quitting || this.launching) return;
-    const worker = this.store.getThread(id);
+    let worker = this.store.getThread(id);
     if (route.automatic && worker?.status === "error") return; // The pending failure report retires the route.
-    const parent = this.store.getThread(route.parent);
+    const parent = route.paired ? undefined : this.store.getThread(route.parent);
     const link = saved.find(l => l.id === route.linkId);
     const stall = () => {
       this.tellWatchers(id, { kind: "pr", ref: route.ref, change: "stalled" }, undefined, false, true);
@@ -9999,7 +10146,25 @@ export class Backend {
       return;
     }
     if (worker?.snoozedUntil != null || parent?.snoozedUntil != null) return;
-    if (!worker || !parent || this.followProblem(parent, worker, route.requested)) return stall();
+    if (!worker) return stall();
+    let blocked = false;
+    if (route.paired) {
+      const state = await this.desktops.checkFollow(route.paired.device, id, route.paired.key);
+      if (this.prRoutes.get(id) !== route || this.quitting || state === undefined) return;
+      worker = this.getThread(id);
+      if (!state || !worker || this.followProblem(undefined, worker, route.requested, { ...route.paired, owner: route.parent, permissionMode: state.permissionMode })) return stall();
+      if (worker.snoozedUntil !== null || worker.links.find(l => l.id === route.linkId)?.updatedAt !== link?.updatedAt) return;
+      if (state.asleep) {
+        route.asleepSince ??= this.now();
+        this.savePrRoutes();
+        return;
+      }
+      if (route.asleepSince !== undefined) {
+        this.resumeFollow(route);
+        this.savePrRoutes();
+      }
+      blocked = state.blocked;
+    } else if (!parent || this.followProblem(parent, worker, route.requested)) return stall();
     const now = this.now();
     if ([route.blockedSince, route.pass?.since].some(start => start !== undefined && now - start >= 30 * 60_000)) return stall();
     const wait = () => { if (route.blockedSince === undefined) { route.blockedSince = now; this.savePrRoutes(); } };
@@ -10034,9 +10199,7 @@ export class Backend {
       return;
     }
     if (!route.remaining) return stall();
-    if ([parent, worker].some(t => t.snoozedUntil !== null || this.queuePaused.has(t.id)
-      || this.store.listQueue(t.id).length || this.resumes.has(t.id) || this.handoffs.has(t.id)
-      || this.hasPendingApproval(t.id)) || worker.status !== "idle" || this.inTurn(id)
+    if (blocked || (parent && this.followBlocked(parent.id)) || this.followBlocked(id) || worker.status !== "idle" || this.inTurn(id)
       || this.hasActiveTasks(id) || !this.canTakeNote(worker)) {
       // A pass alone already has a deadline that expires with its request.
       if (!passed || reasons.length !== 1) wait();
@@ -10141,6 +10304,7 @@ export class Backend {
       if (pr) (limits.withdrawnRoutes ??= new Set()).add(prIdentity(pr)!);
       else for (const id of workers) (limits.changedWorkers ??= new Set()).add(id);
     }
+    this.desktops.cancelFollows(owner, (id, ref) => pr ? prIdentity(ref) === prIdentity(pr) : workers.includes(id));
     this.removePrRoutes((id, route) => route.parent === owner &&
       (pr ? prIdentity(route.ref) === prIdentity(pr) : workers.includes(id)));
   }
@@ -10231,8 +10395,9 @@ export class Backend {
   }
 
   watchThread(watcherId: string, watchedId: string, events: WatchEvent[],
-    options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}, deferPaired = false): string[] | void {
-    const parent = this.mustThread(watcherId);
+    options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {},
+    deferPaired = false, paired?: RemoteLead & { key: string; stale: boolean }): string[] | void {
+    const parent = paired ? undefined : this.mustThread(watcherId);
     const worker = this.mustThread(watchedId);
     if (worker.assistant) throw new Error("The assistant conversation is private.");
     if (!events.length) throw new Error("Choose at least one kind of news to watch for (unwatch stops watching).");
@@ -10248,53 +10413,45 @@ export class Backend {
     // On the user's request, any implementing worker, not just the watcher's own child.
     // A thread that took it over that way keeps managing it without asserting the request again.
     const previous = this.prRoutes.get(watchedId);
-    const requested = !!follow && worker.parentId !== watcherId && (!!options.userRequested || (!!previous?.requested && previous.parent === watcherId));
+    const same = previous?.parent === watcherId && previous.paired?.device === paired?.device;
+    const requested = !!follow && !this.childOf(worker, watcherId, paired?.device) && (!!options.userRequested || (!!previous?.requested && same));
     if (follow) {
-      const problem = this.followProblem(parent, worker, requested);
+      const problem = this.followProblem(parent, worker, requested, paired && { ...paired, owner: watcherId });
       if (problem) throw new Error(problem);
-      if (!this.runners.has(watcherId)) throw new Error("The watcher has no active session.");
-      if (this.decisionSuperseded(watcherId, watchedId, follow.ref)) throw new Error("Instructions changed. Recheck the assignment.");
-      for (const t of [parent, worker]) {
-        // A previous watch may have queued the very completion this call awaited.
-        const pending = this.store.listQueue(t.id).some(item => {
-          const news = this.queuedWatches.get(item.id)?.reports;
-          return t !== parent || item.fromUser || item.directEdit || this.queueEditing.has(item.id)
-            || !news?.length || news.some(r => r.update?.id !== watchedId || r.event !== "finished");
-        });
-        if (pending || this.queuePaused.has(t.id)) throw new Error("Queue pending or paused on " + t.id);
-        if (this.handoffs.has(t.id)) throw new Error("Session switch in progress on " + t.id);
-      }
+      if (parent) this.checkFollowSession(parent, watchedId, follow.ref);
+      if (paired?.stale) throw new Error("Instructions changed. Recheck the assignment.");
+      this.checkFollowQueue(worker, watchedId);
       if (!OPEN_STATES.has(follow.state)) throw new Error("The PR must be open.");
       if (!follow.pr?.head) throw new Error("Refresh the PR to verify its head.");
       if (follow.role !== "implementing") throw new Error("The worker must implement this PR.");
       if (!coversFollowUp(events)) throw new Error("Watch finished, failed, stopped, needs-input and pr.");
       // Follow-up the user handed to another thread stays there until they ask otherwise, even for the worker's parent.
-      if (previous?.requested && previous.parent !== watcherId && !options.userRequested)
+      if (previous?.requested && !same && !options.userRequested)
         throw new Error("Another thread follows this worker's PR because the user asked it to. Pass userRequested only if the user asked you to take it back.");
       if (worker.status === "awaiting-approval") throw new Error("Worker needs input. Resolve the pending request first.");
       if (worker.status !== "idle" || this.hasActiveTasks(watchedId)) throw new WorkerBusy("Waiting for the worker to finish.");
     }
-    if (deferPaired && paths.exits.length && !parent.assistant && !this.store.watching(watcherId).some(w => w.threadId === watchedId))
+    if (parent && deferPaired && paths.exits.length && !parent.assistant && !this.store.watching(watcherId).some(w => w.threadId === watchedId))
       return paths.exits;
-    this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
+    if (!paired) this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
     if (follow || this.pendingFollows.get(watchedId)?.owner === watcherId) this.pendingFollows.delete(watchedId);
-    if (worker.parentId === watcherId || requested || previous?.parent === watcherId) {
-      if (follow) {
-        // Following another thread's route takes it over with a fresh budget.
-        const route: PrRoute = previous?.linkId === follow.id && previous.parent === watcherId ? previous : {
-          parent: watcherId, linkId: follow.id, ref: follow.ref, baseline: follow.pr!,
-          remaining: options.maxTurns ?? 3, automatic: false, pass: undefined, blockedSince: undefined, ...(requested && { requested: true as const }),
-        };
-        if (options.continueOnPass) route.pass ??= { since: this.now(), alreadyPassed: passingHead(follow.pr!) };
-        else route.pass = undefined;
-        if (parent.snoozedUntil !== null || worker.snoozedUntil !== null) route.asleepSince ??= this.now();
-        this.prRoutes.set(watchedId, route);
-        this.savePrRoutes();
-      } else if (!previous || previous.parent === watcherId) {
-        if (previous) this.pauseConflict(previous.ref);
-        this.removePrRoute(watchedId);
-      }
+    if (follow) {
+      // Following another thread's route takes it over with a fresh budget.
+      const route: PrRoute = previous?.linkId === follow.id && same ? { ...previous } : {
+        parent: watcherId, linkId: follow.id, ref: follow.ref, baseline: follow.pr!,
+        remaining: options.maxTurns ?? 3, automatic: false, pass: undefined, blockedSince: undefined, ...(requested && { requested: true as const }),
+      };
+      if (options.continueOnPass) route.pass ??= { since: this.now(), alreadyPassed: passingHead(follow.pr!) };
+      else route.pass = undefined;
+      if (paired) route.paired = { device: paired.device, key: paired.key };
+      if (parent?.snoozedUntil != null || worker.snoozedUntil !== null) route.asleepSince ??= this.now();
+      this.prRoutes.set(watchedId, route);
+      this.savePrRoutes();
+    } else if (same) {
+      this.pauseConflict(previous.ref);
+      this.removePrRoute(watchedId);
     }
+    if (paired) return;
     this.refreshAssistantWatches(watcherId);
     this.filterWatchNews(watcherId, watchedId, (item) => events.includes(item.event) && (!item.status || !verbose || item.status.ref === verbose));
   }

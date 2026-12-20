@@ -13,7 +13,7 @@ import { parseForm } from "@shared/elicitation";
 import type { Store } from "./db";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { commit, sh, waitFor } from "../test/helpers";
+import { commit, makeClone, sh, waitFor } from "../test/helpers";
 import { approve, setup } from "../test/pairedDesktops";
 import { PAIRED_TURN_NEWS } from "@shared/desktop";
 import { feedSdk } from "../test/sdkEvents";
@@ -51,7 +51,7 @@ async function pairedFixture(role: "ordinary" | "assistant", path: "server" | "d
     { name: "local", backend: a.backend, store: a.store, worker: local.id, idle: localIdle.id, hooks: sessions.get(local.id)!, sync: async () => {} },
     { name: "paired", backend: b.backend, store: b.store, worker: paired.id, idle: pairedIdle.id, hooks: remote.get(paired.id)!, sync },
   ];
-  return { lead: lead.id, leadHooks: sessions.get(lead.id)!, a, b, call, sides };
+  return { hold, lead: lead.id, leadHooks: sessions.get(lead.id)!, a, b, call, sides };
 }
 
 /** Replaces ids that differ between the two sides with stable names. */
@@ -952,3 +952,142 @@ it("does not turn a repository named @no-project into general tasks and distingu
   expect((await call("create_schedule", { ...create, input: { ...input, projectId: b.project.id } })).text).toMatch(/outcome is unknown.*list_schedules/);
   expect(b.backend.listSchedules()).toHaveLength(1);
 });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s lead follows and completes its own workers on either Mac`, async role => {
+    const { lead, a, b, call, sides, hold } = await pairedFixture(role, path);
+    const device = a.backend.desktops.pairedTarget(sides[1].idle)!.device;
+    const leadObserver = sides[0].hooks.nimis;
+    const transcripts: unknown[] = [];
+    const workers: [Backend, string][] = [];
+    const held: [Backend, string][] = [];
+    hold.a = hold.b = false;
+    for (const [i, { backend, name, store, sync, idle }] of sides.entries()) {
+      const { github, dir } = [a, b][i];
+      const project = await backend.addProject(makeClone(dir).clone);
+      const log: unknown[] = [];
+      const start = async (workspace: string) => {
+        const started = await call("create_thread", { project: project.name, workspace, prompt: "Explain", watch: workspace === "worktree" ? ["failed"] : [], ...(name === "paired" && { device }) });
+        expect(started.error, started.text).toBe(false);
+        const id = JSON.parse(started.text).id as string;
+        await waitFor(() => backend.getThread(id)?.status === "idle", "worker done");
+        await sync();
+        return id;
+      };
+      const id = await start("local");
+      const status = { head: "a", checks: "pending" as const, running: 1, conflicts: false, unresolved: 0, review: null, failed: [] };
+      github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open", status });
+      const ref = "acme/app#1";
+      for (const t of [id, idle]) {
+        await backend.addLink(t, ref, "implementing");
+        await backend.refreshLinks(t);
+      }
+      const events = ["finished", "failed", "stopped", "needs-input", "pr"];
+      const watch = async (threadId: string, extra = {}) => {
+        const result = await call("watch_thread", { threadId, events, followPr: ref, continueOnPass: true, maxTurns: 2, ...extra });
+        log.push(result);
+        return result;
+      };
+      expect((await watch(id, { events: ["pr"] })).error).toBe(true);
+      expect((await watch(idle)).error).toBe(true);
+      expect((await watch(idle, { userRequested: true })).error).toBe(false);
+      expect((await call("watch_thread", { threadId: idle, events: ["finished"] })).error).toBe(false);
+      expect(backend.getThread(idle)?.links[0].conflictResolution?.paused).toBe(true);
+      store.pauseConflict(ref, false);
+      await call("unwatch_thread", { threadId: idle });
+      store.updateThread(id, { permissionMode: "bypassPermissions" });
+      expect((await watch(id)).error).toBe(true);
+      store.updateThread(id, { permissionMode: "auto" });
+      expect((await watch(id)).error).toBe(false);
+      expect((await watch(id, { maxTurns: 9 })).error).toBe(false);
+      expect(backend.prFollowUp(id)).toMatchObject({ parent: lead, remaining: 2 });
+      github.setStatus("acme/app", 1, { checks: "passing", running: 0 });
+      await backend.refreshLinks(id);
+      await waitFor(() => backend.prFollowUp(id)?.remaining === 1, "paid follow-up");
+      log.push(backend.prFollowUp(id));
+      await call("unwatch_thread", { threadId: id });
+      await waitFor(() => !backend.prFollowUp(id), "revoked");
+      expect(backend.getThread(id)?.links[0].conflictResolution?.paused).toBe(true);
+      await waitFor(() => backend.getThread(id)?.status === "idle", "automatic turn ended");
+      backend.sendMessage(id, "New instructions");
+      await waitFor(() => backend.getThread(id)?.status === "idle", "instructions delivered");
+      await sync();
+      expect(await watch(id)).toMatchObject({ error: true, text: expect.stringMatching(/Instructions changed/) });
+      expect(backend.prFollowUp(id)).toBeUndefined();
+
+      const threadId = await start("worktree");
+      workers.push([backend, threadId]);
+      await waitFor(() => {
+        const end = backend.getEvents(threadId).find(e => e.event.kind === "turn-end");
+        return !!end && !!store.turnCommit(threadId, end.seq);
+      }, "worktree commit");
+      const read = async (compact: boolean) => JSON.parse((await call("get_thread", { threadId, compact })).text).completionToken;
+      expect(await read(true)).toBeUndefined();
+      const competingRead = async () => JSON.parse((await leadObserver.call("get_thread", { threadId })).content[0].text).completionToken;
+      await leadObserver.call("watch_thread", { threadId, events: ["finished"] });
+      expect(await read(false)).toBeUndefined();
+      await leadObserver.call("unwatch_thread", { threadId });
+      await sync();
+      // A parent can supersede an observer's unconfirmed review.
+      expect(await competingRead()).toBeTruthy();
+      const token = await read(false);
+      expect(token).toBeTruthy();
+      expect(await competingRead()).toBeUndefined();
+      for (const completionToken of ["wrong", token]) log.push(await call("complete_worker", { threadId, completionToken, fullyResolved: true }));
+      expect(log.at(-2)).toMatchObject({ error: true });
+      expect(log.at(-1)).toMatchObject({ error: false });
+      expect(backend.getThread(threadId)?.settledAt).toBeNull();
+      expect(await competingRead()).toBeUndefined();
+
+      // A different parent may have its own watch. Only a user-requested takeover can complete it.
+      const another = async () => {
+        const t = await backend.createThread({ projectId: project.id, workspace: "worktree", prompt: "Explain" }, idle, ["finished"]);
+        await waitFor(() => {
+          const end = backend.getEvents(t.id).find(e => e.event.kind === "turn-end");
+          return !!end && !!store.turnCommit(t.id, end.seq);
+        }, "other assignment");
+        await sync();
+        const completionToken = JSON.parse((await call("get_thread", { threadId: t.id })).text).completionToken;
+        expect(completionToken).toBeTruthy();
+        const args = { threadId: t.id, completionToken, fullyResolved: true };
+        const denied = await call("complete_worker", args);
+        expect(denied).toMatchObject({ error: true, text: expect.stringMatching(/Another thread delegated/) });
+        const allowed = await call("complete_worker", { ...args, userRequested: true });
+        expect(allowed.error).toBe(false);
+        log.push(denied, allowed);
+        return t.id;
+      };
+      workers.push([backend, await another()]);
+      const guarded = await another();
+      held.push([backend, guarded]);
+      if (name === "paired" && path === "direct") {
+        const verify = backend.desktops.checkReport.bind(backend.desktops);
+        vi.spyOn(backend.desktops, "checkReport").mockImplementation(async (...args) => {
+          if (args[1] === guarded) {
+            // One clean checkout with a refused report and one dirty checkout with a valid report.
+            if (role === "assistant") {
+              await waitFor(() => workers.every(([b, w]) => !!b.getThread(w)?.settledAt), "other workers settled");
+              a.backend.sendUserMessage(lead, "More work");
+            } else writeFileSync(join(backend.getThread(guarded)!.cwd, "keep"), "mine");
+          }
+          return verify(...args);
+        });
+      } else {
+        const watchResult = await leadObserver.call("watch_thread", { threadId: guarded, events: ["finished"] });
+        expect(watchResult.isError).toBeFalsy();
+      }
+      transcripts.push(log);
+    }
+    expect(transcripts[1]).toEqual(transcripts[0]);
+    const attempts = [a, b].map(({ backend }) => vi.spyOn(backend as unknown as {
+      settleReviewedWorker(...args: unknown[]): Promise<void>;
+    }, "settleReviewedWorker"));
+    feedSdk(a.backend, lead, { uuid: "reply", type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } });
+    feedSdk(a.backend, lead, { uuid: "end", type: "result", subtype: "success", is_error: false, result: "Done", total_cost_usd: 0 });
+    for (const [backend, id] of workers) await waitFor(() => !!backend.getThread(id)?.settledAt, "settled after report");
+    for (const attempt of attempts) {
+      await waitFor(() => attempt.mock.calls.length === 3, "all settlement checks started");
+      await Promise.all(attempt.mock.results.map(r => r.value));
+    }
+    for (const [backend, id] of held) expect(backend.getThread(id)?.settledAt).toBeNull();
+  }, 60_000);

@@ -354,7 +354,7 @@ const TOOLS = {
         ...queueSummary(backend, thread),
         recentMessages: recentMessages(events, args.compact),
         completionToken: !args.compact && reply.trim()
-          ? backend.reviewWorker(self, thread.id) : undefined,
+          ? await backend.reviewForTool(self, thread.id) : undefined,
       };
     },
   }),
@@ -449,7 +449,7 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Replace watched events. Paired desktops' threads are checked every few seconds while online, without followPr. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.",
+      "Replace watched events. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.",
     shape: {
       threadId: threadIdArg,
       events: watchEvents.min(1).describe(`Replacement events: ${watchKinds}.`),
@@ -463,9 +463,8 @@ const TOOLS = {
       if (args.maxTurns !== undefined && !args.followPr) throw new Error("Choose followPr first.");
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
-        // Paid follow-up runs on the worker's Mac for a lead there.
-        if (args.followPr !== undefined || args.continueOnPass) throw new Error("PR follow-up is not available across desktops yet.");
-        await backend.desktops.watchPaired(self, paired, args.events, { verbosePr: args.verbosePr });
+        await backend.desktops.watchPaired(self, paired, args.events, args, call.signal);
+        if (args.followPr) return `Watching it for: ${args.events.join(", ")}. Following ${args.followPr} until cancelled or exhausted.`;
         const watching = `Watching it for: ${args.events.join(", ")}.`;
         // Needs-input and PR news are the same as locally.
         return args.events.some((e) => e === "finished" || e === "failed" || e === "stopped") ? `${watching} ${PAIRED_TURN_NEWS}` : watching;
@@ -616,9 +615,11 @@ const TOOLS = {
     description: "Confirm your own reviewed direct assignments, or another thread's with userRequested, with no pending branch, PR, decision or follow-up. Use the full get_thread completionToken. Nimis rechecks after your final report.",
     shape: { threadId: threadIdArg, completionToken: z.string(), fullyResolved: z.literal(true), userRequested: userAsked("Allows another owner or a token from an earlier turn for the same finished assignment.") },
     destructive: true,
-    run: ({ backend, self, call }, args) => {
+    run: async ({ backend, self, call }, args) => {
       if (call.signal?.aborted || args.fullyResolved !== true) throw new Error("Completion cancelled.");
-      backend.confirmWorker(self, args.threadId, args.completionToken, args.userRequested);
+      const paired = backend.desktops.pairedTarget(args.threadId);
+      if (paired) await backend.desktops.confirmWorker(self, paired, args.completionToken, args.userRequested);
+      else backend.confirmWorker(self, args.threadId, args.completionToken, args.userRequested);
       return "Recorded for automatic checks after your report. The worker is still active.";
     },
   }),
@@ -1023,6 +1024,7 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
   ];
   return {
     ...threadSummary(t, "", projectNames(backend)),
+    prFollowUp: backend.prFollowUp(t.id),
     ...(t.error ? { error: t.error } : {}),
     provider: providerLabel(t.provider),
     model: t.model,
@@ -1176,7 +1178,7 @@ function workerModelRules(backend: Backend) {
  * Starts create_thread's thread on this Mac in `project`, with one of `roles` if asked, for `lead`:
  * a thread here, or one on a paired desktop (`paired`) with the permission mode its Mac checked it with.
  */
-export async function startWorker(backend: Backend, lead: { thread: string; permissionMode: PermissionMode; paired?: boolean }, project: { id: string; name: string },
+export async function startWorker(backend: Backend, lead: { thread: string; permissionMode: PermissionMode; paired?: boolean; device?: string }, project: { id: string; name: string },
   roles: PromptTemplate[], args: WorkerArgs, watch: WatchEvent[], recheck?: () => void) {
   const workerRole = args.roleId === undefined ? undefined : roles.find(t => t.id === args.roleId);
   if (args.roleId !== undefined && !workerRole) throw new Error("Worker role unavailable for this project.");
@@ -1210,7 +1212,7 @@ export async function startWorker(backend: Backend, lead: { thread: string; perm
       links: args.links,
     },
     lead.paired ? undefined : lead.thread,
-    watch, undefined, undefined, { recheck, overrideUsageStop: args.overrideUsageStop === true, ...(lead.paired && { pairedLead: lead.thread }) },
+    watch, undefined, undefined, { recheck, overrideUsageStop: args.overrideUsageStop === true, ...(lead.paired && { pairedLead: lead.thread, pairedDevice: lead.device }) },
   );
   return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
     workspace: thread.workspace, effort: thread.effort, ...(args.overrideUsageStop === true && { usage: "First turn only overrides the usage stop. Settings unchanged." }), ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }),

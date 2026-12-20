@@ -39,7 +39,9 @@ export const SCHEDULE_FEATURE = "agent-schedules/1";
 const agentRequest = z.discriminatedUnion("kind", [
   schedule,
   z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional(), paths: z.boolean().optional(), reasons: z.boolean().optional(),
-    cursors: z.boolean().optional() }),
+    cursors: z.boolean().optional(), reviewTurn: id.optional() }),
+  z.strictObject({ kind: z.literal("confirm"), id, sender, token: id, turn: id, userRequested: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("finish"), id, sender, token: id, report: z.number().int().positive() }),
   // The inspection checks its own arguments, as for a local caller.
   z.strictObject({ kind: z.literal("inspect"), id, sender, tool: z.enum(PAIRED_INSPECTIONS), args: z.record(z.string(), z.unknown()) }),
   z.strictObject({
@@ -86,7 +88,9 @@ const agentRequest = z.discriminatedUnion("kind", [
 type PairedInspection = (typeof PAIRED_INSPECTIONS)[number];
 /** A request as the sender's Mac builds it, before adding the target and sender. */
 export type AgentCall =
-  | { kind: "read"; compact?: boolean; inputs?: boolean; paths?: boolean; reasons?: boolean; cursors?: boolean }
+  | { kind: "read"; compact?: boolean; inputs?: boolean; paths?: boolean; reasons?: boolean; cursors?: boolean; reviewTurn?: string }
+  | { kind: "confirm"; token: string; turn: string; userRequested?: boolean }
+  | { kind: "finish"; token: string; report: number }
   | { kind: "inspect"; tool: PairedInspection; args: Record<string, unknown> }
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
   | ({ kind: "changes" } & ChangeQuery)
@@ -113,6 +117,7 @@ export type QueueCall = ({ revision: string; userRequested?: boolean } & (
 /** `project` names one there as list_threads shows it, or is @no-project. */
 export type CreateCall = { kind: "create"; project: string; args: WorkerArgs };
 
+export const LEAD_FEATURE = "agent-lead/1";
 export const AGENT_FEATURE = "agents/1";
 /** Watch paths on reads and refusal markers on answers. */
 export const WATCH_PATHS_FEATURE = "agent-watch-paths/1";
@@ -153,7 +158,7 @@ export const OUTCOME_CHECKS: Readonly<Record<string, string>> = Object.freeze({
 export const NAMING_WAIT_MS = 10_000;
 
 /** What a paired watcher needs to tell a turn on watch news from others (see Desktops.pairedWatchNews). */
-export type WatchInputs = { latest?: number; onWatchNews: boolean };
+export type WatchInputs = { routine?: string; latest?: number; onWatchNews: boolean };
 /**
  * `stamp`: an answered thread's needs-input news, for senders on earlier versions. `asked`: the requests
  * it had pending when answered, which a needs-input watch the answer sets up treats as old news.
@@ -185,7 +190,7 @@ function reachable(b: Backend, threadId: string) {
   return thread && isOrdinary(thread) && !b.isLocalOnly(thread.id) ? thread : undefined;
 }
 
-export async function handleAgentRequest(b: Backend, input: unknown, trust?: string): Promise<AgentReply> {
+export async function handleAgentRequest(b: Backend, input: unknown, trust?: string, device?: string): Promise<AgentReply> {
   const a = agentRequest.parse(input);
   // The sender is on the other Mac. Never let it speak as one of this Mac's threads, which would
   // give it their queue ownership and attribution.
@@ -201,7 +206,7 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
     // Its Mac checked the caller and its turn (see Backend.checkPairedCreator); this one the rest, as for a local caller.
     const project = pairedDestination(b, a.project);
     // The repository, for the caller's Mac to route later work as for a thread started there.
-    return { result: await startWorker(b, { ...a.sender, paired: true }, project, b.sharedRoles(project.id), a.args, []), repo: project.githubRepo };
+    return { result: await startWorker(b, { ...a.sender, paired: true, device }, project, b.sharedRoles(project.id), a.args, []), repo: project.githubRepo };
   }
   const thread = reachable(b, a.id);
   if (!thread) throw new Error(a.kind === "inspect" ? INSPECTION_UNAVAILABLE : a.kind === "changes" ? CHANGES_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
@@ -212,10 +217,19 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
       const { id: _, kind: __, sender: ___, ...query } = a;
       return { result: await inspect(b, query.path === undefined && query.section === undefined ? "get_changes" : "get_diff", { ...query, threadId: thread.id }) };
     }
+    case "confirm":
+    case "finish": {
+      if (!device) throw new Error("Sender unavailable.");
+      const lead = { device, permissionMode: a.sender.permissionMode };
+      if (a.kind === "confirm") b.confirmWorker(a.sender.thread, a.id, a.token, a.userRequested, { ...lead, turn: a.turn });
+      else await b.finishPairedReview(a.sender.thread, a.id, lead, a.token, a.report);
+      return {};
+    }
     case "read":
-      return { thread: pairedThreadDetails(b, thread, a.compact, a.reasons ? a.sender : undefined, a.cursors),
-        ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }),
-        ...(a.paths && !thread.assistant && { exits: b.watchPaths(thread.id).exits }) };
+      return { thread: { ...pairedThreadDetails(b, thread, a.compact, a.reasons ? a.sender : undefined, a.cursors),
+        completionToken: device && a.reviewTurn && !a.compact ? await b.reviewForTool(a.sender.thread, a.id, { device, permissionMode: a.sender.permissionMode, turn: a.reviewTurn }) : undefined },
+        ...(a.paths && !thread.assistant && { exits: b.watchPaths(thread.id).exits }),
+        ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
     case "send": {
       const text = withSenderNote(a.text, a.sender.thread);
       if (a.overrideUsageStop && !a.delivery) return { result: b.sendDespiteStop(thread.id, text, a.sender.thread, a.sender.permissionMode) };
