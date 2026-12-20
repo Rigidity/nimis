@@ -1598,6 +1598,26 @@ it("revokes only a paired sender's own messages once it restarted, keeping its l
   void lead;
 });
 
+it("ends the queue control a paired lead got from an older version once its Mac restarts on this one", async () => {
+  const { a, b, x, y, sessions, hold } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(worker.id) === "running", "running");
+  await x.poll();
+  // An older version states no boot in its hello.
+  (y as unknown as { callerBoots: Map<string, string> }).callerBoots.clear();
+  expect((await call("send_message", { threadId: worker.id, text: "old" })).error).toBe(false);
+  b.backend.sendAgentMessage(worker.id, "local", (await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "other" })).id);
+  await x.poll();
+  const { revision, items } = JSON.parse((await call("get_queue", { threadId: worker.id })).text);
+  expect(await call("remove_queued", { threadId: worker.id, revision, messageId: items[0].id }))
+    .toEqual({ error: true, text: "Only your own untouched queued messages can be changed, unless the user asked you to: then pass userRequested." });
+  // Other threads keep theirs.
+  const authors = (b.backend as unknown as { queueAuthors: Map<string, { revoked?: true }> }).queueAuthors;
+  expect(authors.get(items[1].id)?.revoked).toBeUndefined();
+});
+
 it("reports a paired rename as started when naming takes longer than a paired request may", async () => {
   const { NAMING_WAIT_MS } = await import("./pairedAgents");
   const { b } = await setup();
