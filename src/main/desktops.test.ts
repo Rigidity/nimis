@@ -2329,10 +2329,91 @@ it("brings PR news from the owning Mac to watchers here, held while either threa
   expect(owner()).toContain(worker.id);
 });
 
+it("ends watches of another Mac's threads when it stops sharing control, and keeps no PR news for them", async () => {
+  const { a, b, x, y, sessions } = await legacy();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
+  b.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open",
+    status: { head: "a", checks: "pending", running: 1, conflicts: false, unresolved: 0, review: null, failed: [] } });
+  await b.backend.addLink(worker.id, "acme/app#1", "implementing");
+  await b.backend.refreshLinks(worker.id);
+  await share(y, x, "control");
+  const { lead, call, inbox } = await pairedLead(a, sessions);
+  const owner = (y as unknown as { data: { prWatches?: Record<string, unknown[]>; prNews?: Record<string, unknown[]> } }).data;
+  const watching = async () => JSON.parse((await call("current_thread", {})).text).watchingPaired;
+  expect(await call("watch_thread", { threadId: worker.id, events: ["finished", "pr-ci"] })).toMatchObject({ error: false });
+  expect(owner.prWatches?.[x.state().id]).toHaveLength(1);
+  // News found while sharing control, not yet fetched.
+  b.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+  await b.backend.refreshLinks(worker.id);
+  expect(owner.prNews?.[x.state().id]).toHaveLength(1);
+  // The owning Mac stops keeping news for it at once.
+  const registered = owner.prWatches![x.state().id];
+  await y.ui({ op: "sharing", trustId: y.state().trustId!, access: "view" });
+  expect(owner.prWatches?.[x.state().id]).toBeUndefined();
+  expect(owner.prNews?.[x.state().id]).toBeUndefined();
+  // Even a watch kept from before, say by an earlier version, gets none.
+  owner.prWatches![x.state().id] = registered;
+  b.github.setStatus("acme/app", 1, { checks: "passing" });
+  await b.backend.refreshLinks(worker.id);
+  expect(owner.prNews?.[x.state().id]).toBeUndefined();
+  delete owner.prWatches![x.state().id];
+  // A snoozed watcher keeps the watch, without news, until it can be told.
+  a.store.updateThread(lead.id, { snoozedUntil: Date.now() + 60_000 });
+  await x.poll();
+  expect(await watching()).toBeDefined();
+  a.store.updateThread(lead.id, { snoozedUntil: null });
+  // The watcher's Mac ends the watch and says why.
+  await x.poll();
+  expect(await watching()).toBeUndefined();
+  expect(inbox()).toContainEqual(expect.stringMatching(new RegExp(`Stopped watching thread ${worker.id}: .* no longer shares control\\. Watch it again once it does\\.`)));
+  expect(inbox().some((line) => line.includes("acme/app#1"))).toBe(false);
+  // Once control is shared again, it can watch again, and hears only new news.
+  await share(y, x, "control");
+  // A watch the owning Mac took just as it stopped sharing control isn't kept here.
+  const peer = [...(x as unknown as { peers: Map<string, { peerSharing?: string }> }).peers.values()][0];
+  const internals = y as unknown as { prNewsFor(...args: unknown[]): unknown };
+  const prNewsFor = internals.prNewsFor.bind(y);
+  vi.spyOn(internals, "prNewsFor").mockImplementationOnce((...args) => {
+    peer.peerSharing = "view";
+    return prNewsFor(...args);
+  });
+  expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"] }))
+    .toEqual({ error: true, text: expect.stringMatching(/no longer shares control\. Watch it again once it does\.$/) });
+  expect(await watching()).toBeUndefined();
+  await x.poll();
+  expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"] })).toMatchObject({ error: false });
+  b.github.setStatus("acme/app", 1, { checks: "failing" });
+  await b.backend.refreshLinks(worker.id);
+  await x.poll();
+  expect(inbox().filter((line) => line.includes("acme/app#1"))).toEqual([expect.stringContaining("CI rollup failing")]);
+});
+
+it("ends watches of another Mac's threads at once when it's unlinked, telling even a snoozed watcher", async () => {
+  const { a, b, x, sessions } = await setup();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
+  await x.poll();
+  const { lead, call } = await pairedLead(a, sessions);
+  expect(await call("watch_thread", { threadId: worker.id, events: ["finished"] })).toMatchObject({ error: false });
+  // A watch taken just as the owning Mac stops sharing control isn't kept.
+  const peer = [...(x as unknown as { peers: Map<string, { peerSharing?: string }> }).peers.values()][0];
+  peer.peerSharing = "view";
+  expect(await call("watch_thread", { threadId: worker.id, events: ["failed"] }))
+    .toEqual({ error: true, text: expect.stringMatching(/no longer shares control\. Watch it again once it does\.$/) });
+  peer.peerSharing = "control";
+  a.store.updateThread(lead.id, { snoozedUntil: Date.now() + 60_000 });
+  const note = vi.spyOn(a.backend, "pairedWatchNote");
+  await x.ui({ op: "revoke", trustId: x.state().trustId! });
+  expect(note).toHaveBeenCalledWith(lead.id, expect.stringMatching(new RegExp(`^Stopped watching thread ${worker.id}: .* is no longer linked\\.$`)));
+  a.store.updateThread(lead.id, { snoozedUntil: null });
+  expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+});
+
 it("checks PR watches from other Macs on the owning Mac as local ones, and keeps a bounded amount of their news", async () => {
-  const { b, y } = await setup();
+  const { b, x, y } = await setup();
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
-  const device = "other-mac";
+  const device = x.state().id;
   const watcher = randomUUID();
   const key = randomUUID();
   const owner = y as unknown as { prNewsFor(device: string, request: unknown): { items: { seq: number; line: string }[]; error?: string; verbosePr?: string }; data: Record<string, any> };

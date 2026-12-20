@@ -1036,12 +1036,12 @@ const input = codexInput({ text, images: [] });
 if (stale(p.arguments)) return failed("This tool needs the current thread and turn.");
 ~~~~
 
-### Paired watch removed
+### Paired watch unlinked
 
 [`src/main/desktops.ts`](src/main/desktops.ts)
 
 ~~~~ts
-const text = "Stopped watching thread " + w.thread + ": " + desktopName(p) + " is no longer linked.";
+const why = "is no longer linked.";
 ~~~~
 
 ### Paired desktop assignment
@@ -1055,6 +1055,14 @@ const text = "Stopped watching thread " + w.thread + ": " + desktopName(p) + " i
 c.id +
 "). Complete the assignment and report to the lead, who can start additional threads.\n" +
 c.text,
+~~~~
+
+### Paired watch removed
+
+[`src/main/desktops.ts`](src/main/desktops.ts)
+
+~~~~ts
+const text = "Stopped watching thread " + w.thread + ": " + desktopName(p) + " " + why;
 ~~~~
 
 ### Paired watch ended
@@ -1073,6 +1081,14 @@ const text = "Watched thread " + w.thread + " on " + desktopName(p) + " is no lo
 const text = "Watched thread " + w.thread + " on " + desktopName(p) + " " +
   (news.event === "finished" ? "finished or was stopped" : news.event === "failed" ? "failed" : "needs input") +
   ". Check get_thread.";
+~~~~
+
+### Paired watch without control
+
+[`src/main/desktops.ts`](src/main/desktops.ts)
+
+~~~~ts
+const why = "no longer shares control. Watch it again once it does.";
 ~~~~
 
 ### Rejected desktop operation

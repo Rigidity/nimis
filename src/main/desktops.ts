@@ -356,13 +356,10 @@ export class Desktops {
     for (const [repo, device] of Object.entries(this.data.lastUsed ?? {}))
       if (device === p.device) delete this.data.lastUsed![repo];
     if (this.data.pendingDismissals) delete this.data.pendingDismissals[p.device];
-    for (const w of this.data.pairedWatches?.filter(w => w.device === p.device) ?? []) {
-      // @prompt Paired watch removed
-      const text = "Stopped watching thread " + w.thread + ": " + desktopName(p) + " is no longer linked.";
-      // @endprompt
-      this.backend.pairedWatchNote(w.watcher, text);
-    }
-    if (this.data.pairedWatches) this.data.pairedWatches = this.data.pairedWatches.filter(w => w.device !== p.device);
+    // @prompt Paired watch unlinked
+    const why = "is no longer linked.";
+    // @endprompt
+    this.endPairedWatches(p, why);
     for (const pr of [this.data.prWatches, this.data.prApplied, this.data.prNews, this.data.prSent, this.data.prAcks]) if (pr) delete pr[p.device];
     if (this.data.migration?.device === p.device) delete this.data.migration;
     for (const j of this.data.jobs)
@@ -767,6 +764,8 @@ export class Desktops {
         requireThat(p && this.data.pair && !this.data.group, "Linked Macs have full access.");
         const access = z.enum(["off", "view", "control", "legacy"]).parse(a.access);
         this.data.pair.sharing = p.sharing = access;
+        // Without control, the other Mac's watchers get no PR news here, and none is kept for them.
+        if (access !== "control") for (const pr of [this.data.prWatches, this.data.prNews]) if (pr) delete pr[p.device];
         p.host = access === "view" || access === "control" ? new PairedThreads(this.backend, this.store, access === "control") : undefined;
         this.save();
         return {};
@@ -1953,7 +1952,9 @@ export class Desktops {
       // Only from the same state as the listed row.
       if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;
     }
+    const lost = `${target.device} no longer shares control. Watch it again once it does.`;
     if (!pr.length && verbosePr === undefined) {
+      requireThat(target.p.peerSharing === "control", lost);
       this.putPairedWatch(watcher, target, events, input, seen, null);
       // The owning Mac stops keeping PR news for it at once.
       if (hadPr) await this.restatePr(target.p).catch(() => {});
@@ -1964,13 +1965,14 @@ export class Desktops {
     const check: PrWatchRequest = { watcher, thread: target.thread.id, key: hadPr && previous!.prKey ? previous!.prKey : randomUUID(), events: pr, ...(verbosePr !== undefined && { verbosePr }) };
     let committed = false;
     const reply = await this.restatePr(target.p, { check, commit: verbose => {
-      // Not over an unwatch or another change made meanwhile.
-      if (this.pairedWatch(watcher, target.thread.id) !== previous) return;
+      // Not over an unwatch or another change made meanwhile, nor once the owning Mac stopped sharing control.
+      if (this.pairedWatch(watcher, target.thread.id) !== previous || target.p.peerSharing !== "control") return;
       this.putPairedWatch(watcher, target, events, input, seen, verbose ?? null, check.key);
       committed = true;
     } });
     requireThat(reply, `That thread is on ${target.device}, which is offline. Try again once it reconnects.`);
     if (reply.error) throw new Error(reply.error);
+    requireThat(committed || target.p.peerSharing === "control", lost);
     requireThat(committed, "The watch changed meanwhile. Check current_thread.");
   }
   unwatchPaired(watcher: string, id: string) {
@@ -1987,9 +1989,28 @@ export class Desktops {
     return (this.data.pairedWatches ?? []).filter(w => w.watcher === watcher)
       .map(({ thread, device, events }) => ({ threadId: thread, device: desktopName({ device, name: this.peers.get(device)?.name }), events }));
   }
+  /**
+   * Ends this Mac's watches of `p`'s threads, telling each watcher why. With `once`, each ends only once
+   * its watcher took the note (not while snoozed, say), as an unreachable thread's watch does, and the
+   * rest are tried again on the next poll.
+   */
+  private endPairedWatches(p: Peer, why: string, once = false) {
+    const watches = this.data.pairedWatches?.filter(w => w.device === p.device);
+    if (!watches?.length) return;
+    const ended = new Set<PairedWatch>();
+    for (const w of watches) {
+      // @prompt Paired watch removed
+      const text = "Stopped watching thread " + w.thread + ": " + desktopName(p) + " " + why;
+      // @endprompt
+      if (this.backend.pairedWatchNote(w.watcher, text) || !once) ended.add(w);
+    }
+    if (!ended.size) return;
+    this.data.pairedWatches = this.data.pairedWatches!.filter(w => !ended.has(w));
+    this.save();
+  }
   private async pairedWatchNews(p: Peer) {
     const watches = this.data.pairedWatches?.filter(w => w.device === p.device);
-    // View-only or older desktops keep their watches without news until they can be read.
+    // Older desktops keep their watches without news until they can be read.
     if (!watches?.length || !this.agentReady(p)) return;
     const current = (w: PairedWatch) => this.data.pairedWatches?.includes(w);
     let changed = false;
@@ -2151,17 +2172,21 @@ export class Desktops {
     if (!thread || thread.assistant || thread.settledAt !== null || this.backend.isLocalOnly(threadId)) return;
     const ref = news.ref.toLowerCase();
     let changed = false;
-    for (const [device, watches] of Object.entries(this.data.prWatches)) for (const w of watches) {
-      if (w.thread !== threadId || !w.events.includes(event)) continue;
-      if ("head" in news && w.verbosePr && w.verbosePr !== news.ref) continue;
-      const same = (item: PrNewsItem) => item.key === w.key && item.event === event && item.news.ref.toLowerCase() === ref;
-      let list = (this.data.prNews ??= {})[device] ?? [];
-      // Only the latest CI or review status per PR is useful, and the same change once, as in a local batch.
-      if ("head" in news) list = list.filter(item => !same(item));
-      else if (list.some(item => same(item) && JSON.stringify(item.news) === JSON.stringify(news))) continue;
-      list.push({ seq: this.data.prSeq = (this.data.prSeq ?? 0) + 1, watcher: w.watcher, thread: threadId, key: w.key, event, news });
-      this.data.prNews[device] = list.slice(-PR_NEWS_MAX);
-      changed = true;
+    for (const [device, watches] of Object.entries(this.data.prWatches)) {
+      // None is kept for a Mac this one doesn't share control with.
+      if (!this.peers.get(device)?.host?.control) continue;
+      for (const w of watches) {
+        if (w.thread !== threadId || !w.events.includes(event)) continue;
+        if ("head" in news && w.verbosePr && w.verbosePr !== news.ref) continue;
+        const same = (item: PrNewsItem) => item.key === w.key && item.event === event && item.news.ref.toLowerCase() === ref;
+        let list = (this.data.prNews ??= {})[device] ?? [];
+        // Only the latest CI or review status per PR is useful, and the same change once, as in a local batch.
+        if ("head" in news) list = list.filter(item => !same(item));
+        else if (list.some(item => same(item) && JSON.stringify(item.news) === JSON.stringify(news))) continue;
+        list.push({ seq: this.data.prSeq = (this.data.prSeq ?? 0) + 1, watcher: w.watcher, thread: threadId, key: w.key, event, news });
+        this.data.prNews[device] = list.slice(-PR_NEWS_MAX);
+        changed = true;
+      }
     }
     if (changed) this.save();
   }
@@ -2198,6 +2223,13 @@ export class Desktops {
       requireThat(hello.id === p.device && Array.isArray(hello.features), "Wrong desktop.");
       p.features = capabilities.filter((f) => hello.features.includes(f));
       p.peerSharing = p.features.includes("threads/1") ? hello.sharing : undefined;
+      // Losing access means no news: watchers can watch again once control is shared again.
+      if (p.peerSharing && p.peerSharing !== "control") {
+        // @prompt Paired watch without control
+        const why = "no longer shares control. Watch it again once it does.";
+        // @endprompt
+        this.endPairedWatches(p, why, true);
+      }
       // Retire the old grant before sync, which can fail even after a successful hello.
       if (p.directory && p.peerSharing !== (p.directory.control ? "control" : "view")) this.setDirectory(p, undefined);
       p.online = true;
