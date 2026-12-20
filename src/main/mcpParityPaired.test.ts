@@ -873,7 +873,8 @@ it("keeps regular editor controls offline and refuses Run now interrupted during
   await api.updateSchedule(id, { ...input, name: "edited" });
   await api.setSchedulePaused(id, false);
   expect(b.store.getSchedule(id)).toMatchObject({ name: "edited", paused: false });
-  const paused = await api.setSchedulePaused(id, true);
+  await api.setSchedulePaused(id, true);
+  const paused = b.store.getSchedule(id)!;
   const resume = await sides[1].hooks.nimis.call("set_schedule_paused", {
     id, expectedUpdatedAt: paused.updatedAt, paused: false, userRequested: true,
   });
