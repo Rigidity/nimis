@@ -3,7 +3,8 @@ import { isOrdinary } from "@shared/privacy";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { desktopName, PAIRED_TEXT_MAX, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
-import { AGENT_FEATURE, ANSWER_FEATURE, handleAgentRequest, needsInputStamp, reportsTurn, type AgentCall, type AgentReply } from "./pairedAgents";
+import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
+import { AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, READ_KINDS, handleAgentRequest, needsInputStamp, reportsTurn, type AgentCall, type AgentReply } from "./pairedAgents";
 import { isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
@@ -53,8 +54,6 @@ type Command = z.infer<typeof command> & { priorCeiling?: LegacyLimit };
 function wireCommand({ priorCeiling, ...c }: Command) {
   return { ...c, ceiling: priorCeiling ?? c.ceiling };
 }
-const agentRead = (kind?: string) => kind === "read" || kind === "changes";
-
 type Job = DesktopJob & {
   /** The peer binds receipts to the original owner. Local control can move separately. */
   receiptOwner?: string;
@@ -156,7 +155,7 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_ANSWER_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -656,7 +655,7 @@ export class Desktops {
       (channel === "management" && request.action === "health") ||
       (channel === "human" && (request.op === "view" || request.op === "directory" ||
         (request.op === "thread" && ["read", "changes", "diff"].includes(request.request?.kind ?? "")) ||
-        (request.op === "agent" && agentRead(request.request?.kind))));
+        (request.op === "agent" && READ_KINDS.includes(request.request?.kind ?? ""))));
     const forReceipt = (c: Command) => {
       const original = this.data.jobs.find(j => j.id === c.id)?.receiptOwner;
       return wireCommand(original ? { ...c, owner: original } : c);
@@ -1032,7 +1031,7 @@ export class Desktops {
     requireThat(boot === this.boot || (channel === "management" && body.action === "health"), "Desktop access changed. Refresh after restart.");
     if (channel === "work" || (channel === "management" && body.action !== "health") ||
         (channel === "human" && !["view", "directory", "dismiss"].includes(body.op) &&
-          !["read", "diff", "changes", "seen"].includes(body.request?.kind))) {
+          !["diff", "changes", "seen", ...READ_KINDS].includes(body.request?.kind))) {
       requireThat(!p.attempted.has(nonce), "Already attempted. Check the owning Mac.");
       p.attempted.add(nonce);
     }
@@ -1661,7 +1660,7 @@ export class Desktops {
     } catch (error) {
       if (error instanceof PeerRefusal) unmark();
       // A lost reply can follow delivery. Never invite a blind repeat.
-      if (!agentRead(request.kind) && !(error instanceof PeerRefusal)) throw new Error(message(error) + " The outcome is unknown: check get_thread before trying again.");
+      if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal)) throw new Error(message(error) + " The outcome is unknown: check get_thread before trying again.");
       throw error;
     } finally {
       if (stopping.length) this.save();
@@ -1670,6 +1669,18 @@ export class Desktops {
   /** Whether the desktop holding `target` takes answers to its approvals and questions. */
   answers(target: PairedTarget) {
     return target.p.features.includes(ANSWER_FEATURE);
+  }
+  /** Whether the desktop holding `target` takes the inspection tools. */
+  inspects(target: PairedTarget) {
+    return target.p.features.includes(INSPECT_FEATURE);
+  }
+  /** An inspection tool for a paired thread (see mcpInspection.ts). */
+  async inspectPaired(self: string, target: PairedTarget, tool: (typeof PAIRED_INSPECTIONS)[number], args: Record<string, unknown>) {
+    requireThat(this.inspects(target),
+      `That thread is on ${target.device}, which runs an older Nimis. Update Nimis there to inspect its threads from agents.`);
+    // As locally, a caller that's gone can't inspect.
+    requireThat(this.backend.getThread(self), INSPECTION_UNAVAILABLE);
+    return (await this.agent(self, target, { kind: "inspect", tool, args })).result;
   }
   private pairedWatch(watcher: string, thread: string) {
     return this.data.pairedWatches?.find(w => w.watcher === watcher && w.thread === thread);

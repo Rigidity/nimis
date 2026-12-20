@@ -269,7 +269,8 @@ const TOOLS = {
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
         const reasons = backend.desktops.answers(paired);
-        const { thread } = await backend.desktops.agent(self, paired, { kind: "read", compact: args.compact, ...(reasons && { reasons: true }) });
+        const cursors = backend.desktops.inspects(paired);
+        const { thread } = await backend.desktops.agent(self, paired, { kind: "read", compact: args.compact, ...(reasons && { reasons: true }), ...(cursors && { cursors: true }) });
         return { ...backend.desktops.pairedWaitingFor(self, paired, thread, reasons), device: paired.device };
       }
       const thread = mustThread(backend, args.threadId);
@@ -980,7 +981,7 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
  * What get_thread shows of this Mac's thread to an agent on a paired desktop (see pairedAgents.ts).
  * Nothing that depends on a calling thread here: the caller is on the other Mac.
  */
-export function pairedThreadDetails(backend: Backend, t: Thread, compact = false, sender?: { thread: string; permissionMode: PermissionMode }) {
+export function pairedThreadDetails(backend: Backend, t: Thread, compact = false, sender?: { thread: string; permissionMode: PermissionMode }, cursors = false) {
   const events = t.assistant ? [] : backend.recentMessageEvents(t.id, compact ? 2 : RECENT_MESSAGES);
   // With a sender, the caller's Mac adds its own side and settles canAllow (see Desktops.pairedWaitingFor).
   // Older callers can't answer here.
@@ -1002,8 +1003,9 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
     workspace: t.workspace,
     queuedMessages: backend.getQueue(t.id).items.length,
     ...(waiting.length ? { waitingFor: waiting } : {}),
-    // read_message cursors only work on this Mac.
-    recentMessages: recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),
+    // Older callers can't follow read_message cursors here.
+    recentMessages: cursors ? recentMessages(events, compact)
+      : recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),
   };
 }
 
