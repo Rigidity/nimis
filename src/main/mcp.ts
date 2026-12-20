@@ -392,12 +392,20 @@ const TOOLS = {
         for (const text of [requested, worker.title, worker.model, worker.reason, worker.roleId, ...worker.links?.map((l) => l.target) ?? []])
           checkPairedText(text ?? "", "Projects, titles, models, reasons, roles and links sent to a paired desktop are limited to 32,000 characters each.");
         // Project IDs differ per desktop: a project here goes by its name, as list_threads matches them.
-        // Not the assistant's, which holds no other threads here either. By default, the one named as
-        // the caller's, which must be for the same repository when both have one.
+        // Not the assistant's, which holds no other threads here either. By default, or by a project's
+        // ID here, the one named as it there, which must be for the same repository when both have one.
         const own = backend.listProjects().find((p) => p.id === requested && !p.assistant);
-        const destination = own && args.project === undefined ? backend.desktops.pairedDefaultProject(desktop, own) : own?.name ?? requested;
+        const destination = own ? backend.desktops.pairedDefaultProject(desktop, own) : requested;
         recheck?.();
-        return backend.desktops.createPaired(self, desktop, destination, { ...worker, prompt }, watch);
+        try {
+          return await backend.desktops.createPaired(self, desktop, destination, { ...worker, prompt }, watch);
+        } catch (error) {
+          // Removed there since the last pairing poll: by its name, as asked.
+          if (own && destination !== own.name && error instanceof Error && error.message === `No project is "${destination}" on that desktop.`) {
+            throw new Error(`No project is "${own.name}" on that desktop.`);
+          }
+          throw error;
+        }
       }
       const project = requested === NO_PROJECT ? generalTasks : mustProject(backend, requested);
       return startWorker(backend, { thread: self, permissionMode: parent.permissionMode }, project, backend.workerRoles(self, project.id), worker, watch, recheck);
