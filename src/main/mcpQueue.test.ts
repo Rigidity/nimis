@@ -92,7 +92,7 @@ async function steeringFixture(sender: "assistant" | "worker" = "assistant", pro
   const tools = nimisMcp(t.backend, senderId);
   const send = (text: string, delivery?: string) => tools.call("send_message", { threadId: t.threadId, text, delivery });
   const { backend, threadId, statusOf, dir, queue } = t;
-  return { backend, threadId, statusOf, dir, queue, github: t.github, project: t.project, session: t.sessions.get(senderId)!, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
+  return { backend, threadId, statusOf, dir, queue, github: t.github, project: t.project, targetSession: t.sessions.get(threadId)!, session: t.sessions.get(senderId)!, senderId, tools, send, dispatch: vi.spyOn(t.runners.get(t.threadId)!, "send") };
 }
 
 it.each(["local", "worktree"] as const)("delivers a PR assignment separately from message text (%s)", async workspace => {
@@ -164,6 +164,53 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(messages).toHaveLength(1);
   expect(messages[0].event).not.toHaveProperty("fromUser");
   expect(t.queue().items.map(m => m.id)).toEqual([later.messageId]);
+});
+
+it.each(["assistant", "worker"] as const)("steers a running Claude report twice ahead of two %s follow-ups", async sender => {
+  const t = await steeringFixture(sender);
+  const { threadId, backend, send, dispatch } = t;
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  t.targetSession.onEvent({ type: "turn-start" });
+  expect(t.statusOf(threadId)).toBe("running");
+  await send("follow-up one");
+  await send("follow-up two");
+  const before = t.queue();
+  expect(before.items).toHaveLength(2);
+  for (const text of ["first correction", "second correction"]) {
+    expect((await send(text, "steer")).content[0].text).toContain("Steering requested");
+  }
+  expect(dispatch.mock.calls.map(([input, , priority]) => [input.text, priority])).toEqual([
+    [withSenderNote("first correction", t.senderId), "next"],
+    [withSenderNote("second correction", t.senderId), "next"],
+  ]);
+  expect(t.queue()).toEqual(before);
+});
+
+it("explains why a steer waits when Claude has yet to start its report", async () => {
+  const t = await steeringFixture();
+  const task = { type: "system", task_id: "b1", tool_use_id: "toolu_b1" };
+  feedSdk(t.backend, t.threadId, { ...task, subtype: "task_started", description: "sleep", task_type: "local_bash", is_backgrounded: true });
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  feedSdk(t.backend, t.threadId, { ...task, subtype: "task_notification", status: "completed", output_file: "", summary: "done" });
+  expect(t.statusOf(t.threadId)).toBe("running");
+  const receipt = JSON.parse((await t.send("correction", "steer")).content[0].text);
+  expect(receipt).toMatchObject({ status: "Queued", reason: expect.stringContaining("cannot take mid-turn input") });
+  expect(t.queue().items.map(item => item.id)).toEqual([receipt.messageId]);
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
+it("flags messages waiting at least 30 minutes in get_thread", async () => {
+  const t = await steeringFixture();
+  const details = async () => JSON.parse((await t.tools.call("get_thread", { threadId: t.threadId })).content[0].text);
+  await t.send("later");
+  expect(await details()).not.toHaveProperty("staleQueuedMessages");
+  const now = vi.spyOn(Date, "now").mockReturnValue(t.queue().items[0].createdAt + 30 * 60_000);
+  try {
+    await t.send("fresh");
+    expect(await details()).toMatchObject({ queuedMessages: 2, staleQueuedMessages: 1 });
+  } finally {
+    now.mockRestore();
+  }
 });
 
 it("drops queued attribution after a manual edit", async () => {
@@ -265,7 +312,7 @@ it("holds a requested fallback after a stop with an empty queue", async () => {
   feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
   t.backend["lastTurnStopped"].add(t.threadId);
   const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery: "steer", userRequested: true });
-  expect(result.content[0].text).toContain("Queued");
+  expect(JSON.parse(result.content[0].text)).toMatchObject({ status: "Queued", reason: expect.stringContaining("Not steered") });
   expect(t.queue().paused).toBeTruthy();
   expect(t.dispatch).not.toHaveBeenCalled();
 });
@@ -325,6 +372,7 @@ it.each(["assistant", "worker"] as const)("queues %s steering behind a pending a
   const receipt = JSON.parse((await t.send("clarification", "steer")).content[0].text);
   expect(receipt).toMatchObject({ status: "Queued", revision: expect.any(String) });
   expect(t.queue().items.map(m => m.id)).toEqual([receipt.messageId]);
+  expect(receipt.reason).toMatch(/approval/);
   expect(t.backend.pendingApprovals()).toHaveLength(1);
   expect(t.dispatch).not.toHaveBeenCalled();
 });
@@ -419,6 +467,7 @@ it.each(["user", "editor"])("queues behind protected work (%s)", async protectio
   }
   const first = t.queue().items[0];
   const receipt = JSON.parse((await t.send("change", "steer")).content[0].text);
+  expect(receipt.reason).toMatch(/protected/);
   expect(t.queue().items).toMatchObject([first, { id: receipt.messageId }]);
   expect(t.dispatch).not.toHaveBeenCalled();
   if (protection === "editor") {

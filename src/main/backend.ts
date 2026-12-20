@@ -889,7 +889,9 @@ export class Backend {
 
   private canSteerTurn(thread: Thread): boolean {
     const runner = this.runners.get(thread.id);
-    return thread.status === "running" && this.pending.has(thread.id) && !!runner && runner.canSteer !== false
+    // Claude can start a report without a pending input. Wait for actual output before steering it.
+    return thread.status === "running" && this.inTurn(thread.id) && !this.onlyAwaitingOwnTurn(thread.id)
+      && !!runner && runner.canSteer !== false
       && !this.hasPendingApproval(thread.id) && !this.compacting.has(thread.id);
   }
 
@@ -4951,7 +4953,10 @@ export class Backend {
     if (!ready) {
       // Queue source metadata is transient. Keep the validated PR in the durable message.
       if (pr) text = withSenderNote("Target PR: " + pr + "\n" + (parseSenderNote(text)?.text ?? text), self);
-      return this.sendAgentMessage(threadId, text, self, { enqueue: true, targetPr: pr });
+      const queued = this.sendAgentMessage(threadId, text, self, { enqueue: true, targetPr: pr });
+      return queued && delivery === "steer"
+        ? { ...queued, reason: "Not steered. Worker unavailable or queue paused. Check get_thread and get_queue before acting." }
+        : queued;
     }
     const { target, queue } = ready;
     if (delivery === "steer") text = checkedCorrection(text);
@@ -4965,7 +4970,8 @@ export class Backend {
         // @endprompt
       return null;
     }
-    if (this.canSteerTurn(target) && !queue.paused
+    const canSteer = this.canSteerTurn(target);
+    if (canSteer && !queue.paused
       && queue.items.every(item => item.editor === null && this.ownsQueuedMessage(self, item)
         && !holdsPrWork(item.text) && !this.queuedAuthor(item.id)?.correction)) {
       this.deliverMessage(threadId, text, {
@@ -4977,7 +4983,14 @@ export class Backend {
       return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work." };
       // @endprompt
     }
-    return this.sendAgentMessage(threadId, text, self, { correction: true });
+    const queued = this.sendAgentMessage(threadId, text, self, { correction: true });
+    if (!queued) return null;
+    const reason = queue.paused ? "The queue is paused."
+      : this.hasPendingApproval(threadId) ? "An approval or answer is pending."
+      : target.status === "idle" ? "Earlier messages are waiting."
+      : !canSteer ? "The turn cannot take mid-turn input right now."
+      : "Earlier protected messages must go first.";
+    return { ...queued, reason: `Not steered. ${reason} Check get_queue before retrying. Use interrupt_thread for urgent stops.` };
   }
 
   /**
