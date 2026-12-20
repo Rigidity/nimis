@@ -1975,20 +1975,22 @@ it("never reports the request a paired answer set up its watch for, whatever ord
   const transport = x.transport;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
+  const send = x.agent.bind(x);
+  const agent = vi.spyOn(x, "agent");
   let held = true;
-  x.transport = async (...args) => {
+  agent.mockImplementation(async (...args) => {
+    if (args[2].kind !== "answer") return send(...args);
     if (held) {
       held = false;
       await gate;
     }
-    return transport(...args);
-  };
+    return send(...args);
+  });
   const refused = call("answer_approval", { threadId: worker.id, approvalId: question, allow: true, userRequested: true });
   await waitFor(() => !held, "first answer sent");
   expect(await call("answer_approval", { threadId: worker.id, approvalId: third, allow: true, userRequested: true })).toMatchObject({ error: false });
   release();
   expect(await refused).toMatchObject({ error: true, text: expect.stringMatching(/answer_question/) });
-  x.transport = transport;
   const watching = async () => JSON.parse((await call("current_thread", {})).text).watchingPaired;
   expect(await watching()).toEqual([expect.objectContaining({ threadId: worker.id, events: ["needs-input"] })]);
   // And in the other order: the refusal comes back first and changes nothing; the other answer
@@ -1998,21 +2000,22 @@ it("never reports the request a paired answer set up its watch for, whatever ord
   let refusalDone!: () => void;
   const refusalBack = new Promise<void>((resolve) => { refusalDone = resolve; });
   let order = 0;
-  x.transport = async (...args) => {
+  agent.mockImplementation(async (...args) => {
+    if (args[2].kind !== "answer") return send(...args);
     const turn = order++;
     // The refusal goes once the landing answer is on its way; that one lands after the refusal is back.
     if (turn === 0) await waitFor(() => order === 2, "landing answer sent");
     if (turn === 1) await refusalBack;
-    return transport(...args);
-  };
+    return send(...args);
+  });
   const refusal = call("answer_approval", { threadId: worker.id, approvalId: question, allow: true, userRequested: true })
     .finally(() => refusalDone());
   await waitFor(() => order === 1, "refusal sent");
   const landing = await call("answer_approval", { threadId: worker.id, approvalId: fourth, allow: true, userRequested: true });
   expect(landing).toMatchObject({ error: false });
   expect(await refusal).toMatchObject({ error: true, text: expect.stringMatching(/answer_question/) });
-  x.transport = transport;
   expect(await watching()).toEqual([expect.objectContaining({ threadId: worker.id, events: ["needs-input"] })]);
+  agent.mockRestore();
   // The watch follows the answer: an unwatch while it was in flight came first.
   const fifth = await raise("Bash", { command: "uname" });
   let sent = false;
@@ -2776,6 +2779,8 @@ it("cancels a local answer during a paired cycle check and skips that check for 
   peer.directory = undefined;
   expect(await call("watch_thread", { threadId: local.id, events: ["finished"] }))
     .toMatchObject({ error: true, text: expect.stringMatching(/Retry after paired desktops refresh/) });
+  const assistant = await pairedLead(a, sessions, true);
+  expect((await assistant.call("watch_thread", { threadId: local.id, events: ["finished"] })).error).toBe(false);
   peer.directory = directory;
   const outcome = sessions.get(local.id)!.requestApproval("Bash", { command: "pwd" }, "toolu_cancel", undefined, new AbortController().signal);
   await waitFor(() => a.backend.pendingApprovals().length === 1, "approval");

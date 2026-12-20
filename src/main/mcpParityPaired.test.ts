@@ -122,7 +122,7 @@ for (const path of ["server", "direct"] as const)
         .toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
       if (side.name === "paired") {
         const transport = a.backend.desktops.transport;
-        a.backend.desktops.transport = async () => { throw new Error("Offline"); };
+        a.backend.desktops.transport = async () => { throw Object.assign(new Error("Offline"), { code: "ECONNREFUSED" }); };
         expect(await call("answer_approval", { threadId: worker, approvalId: plain.id, allow: true, userRequested: true })).toMatchObject({ error: true });
         a.backend.desktops.transport = transport;
         expect(a.backend.desktops.pairedWatching(lead)).toEqual([]);

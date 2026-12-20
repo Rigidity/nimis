@@ -776,6 +776,26 @@ describe("delegated PR follow-up", () => {
       t.backend.shutdown();
     });
 
+    if (!assistant) it.each(["unwatch", "turn end"])("drops paid follow-up during a paired path check on %s", async action => {
+      const t = await assigned(assistant);
+      t.backend.unwatchThread(t.parent, t.worker);
+      const release = holdNextTurn(t.runners.at(-2)!);
+      t.backend.sendMessage(t.parent, "follow the PR");
+      vi.spyOn(t.backend.desktops, "pairedWatching").mockReturnValue([{ threadId: "remote", device: "other", events: ["finished"] }]);
+      let resume!: () => void;
+      const read = new Promise<boolean>(resolve => { resume = () => resolve(false); });
+      const check = vi.spyOn(t.backend.desktops, "watchCircle").mockReturnValue(read);
+      const pending = t.watch();
+      await waitFor(() => check.mock.calls.length > 0, "reading watch paths");
+      if (action === "unwatch") t.backend.unwatchThread(t.parent, t.worker);
+      release();
+      if (action === "turn end") await waitFor(() => t.idle(t.parent), "turn ended");
+      resume();
+      expect((await pending).error).toBe(true);
+      expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
+      t.backend.shutdown();
+    });
+
     it.each(["unwatch", "replace"])("cannot restore pending paid follow-up after %s", async action => {
       const t = await assigned(assistant);
       await t.watch({ followPr: undefined });

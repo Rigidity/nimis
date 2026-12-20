@@ -8018,7 +8018,7 @@ export class Backend {
   /** Only a new local edge needs to follow paths through other desktops. */
   private checkWatchPaths(owner: string, id: string) {
     const target = this.getThread(id);
-    if (!target || target.assistant || id === owner || this.store.watching(owner).some(w => w.threadId === id)) return;
+    if (!target || target.assistant || id === owner || this.getThread(owner)?.assistant || this.store.watching(owner).some(w => w.threadId === id)) return;
     const { exits } = this.watchPaths(id);
     if (exits.length) return this.desktops.watchCircle(owner, exits);
   }
@@ -10140,27 +10140,34 @@ export class Backend {
    */
   async watchWhenIdle(owner: string, id: string, events: WatchEvent[], options: Parameters<Backend["watchThread"]>[3], signal?: AbortSignal) {
     let pending: { owner: string; recheck: () => void } | undefined;
+    // Only one lead can own paid follow-up. A later watch or revocation wins during either wait.
+    const reserve = () => {
+      if (pending) return;
+      pending = { owner, recheck: this.turnGuard(owner, signal) };
+      this.pendingFollows.set(id, pending);
+    };
+    const recheck = () => {
+      signal?.throwIfAborted();
+      if (pending) {
+        if (this.pendingFollows.get(id) !== pending) throw new Error("PR follow-up was cancelled or replaced.");
+        pending.recheck();
+      }
+    };
     try {
       for (;;) {
-        // A busy worker can change its watches before follow-up starts. Read once it is ready.
-        if (!options?.followPr || (this.getThread(id)?.status === "idle" && !this.hasActiveTasks(id))) {
-          const check = this.checkWatchPaths(owner, id);
-          if (check && await check) throw new Error(WATCH_CIRCLE);
-        }
-        signal?.throwIfAborted();
-        if (pending) {
-          if (this.pendingFollows.get(id) !== pending) throw new Error("PR follow-up was cancelled or replaced.");
-          pending.recheck();
-        }
+        recheck();
         try {
-          return this.watchThread(owner, id, events, options);
+          // Validate the watch and wait for an idle worker before reading other desktops.
+          const exits = this.watchThread(owner, id, events, options, true);
+          if (!exits) return;
+          if (options?.followPr) reserve();
+          if (await this.desktops.watchCircle(owner, exits)) throw new Error(WATCH_CIRCLE);
+          recheck();
+          this.watchThread(owner, id, events, options);
+          return;
         } catch (error) {
           if (!(error instanceof WorkerBusy)) throw error;
-          // Only one lead can own paid follow-up. A later watch or revocation wins.
-          if (!pending) {
-            pending = { owner, recheck: this.turnGuard(owner, signal) };
-            this.pendingFollows.set(id, pending);
-          }
+          reserve();
           await sleep(250, undefined, { signal });
         }
       }
@@ -10199,13 +10206,14 @@ export class Backend {
   }
 
   watchThread(watcherId: string, watchedId: string, events: WatchEvent[],
-    options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}): void {
+    options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}, deferPaired = false): string[] | void {
     const parent = this.mustThread(watcherId);
     const worker = this.mustThread(watchedId);
     if (worker.assistant) throw new Error("The assistant conversation is private.");
     if (!events.length) throw new Error("Choose at least one kind of news to watch for (unwatch stops watching).");
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
-    if (this.watchPaths(watchedId).local.has(watcherId)) throw new Error(WATCH_CIRCLE);
+    const paths = this.watchPaths(watchedId);
+    if (paths.local.has(watcherId)) throw new Error(WATCH_CIRCLE);
     const linked = (ref: string) => linkedPr(worker, ref);
     const verbose = options.verbosePr === undefined ? undefined : linked(options.verbosePr).ref;
     const follow = options.followPr === undefined ? undefined : linked(options.followPr);
@@ -10241,6 +10249,8 @@ export class Backend {
       if (worker.status === "awaiting-approval") throw new Error("Worker needs input. Resolve the pending request first.");
       if (worker.status !== "idle" || this.hasActiveTasks(watchedId)) throw new WorkerBusy("Waiting for the worker to finish.");
     }
+    if (deferPaired && paths.exits.length && !parent.assistant && !this.store.watching(watcherId).some(w => w.threadId === watchedId))
+      return paths.exits;
     this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
     if (follow || this.pendingFollows.get(watchedId)?.owner === watcherId) this.pendingFollows.delete(watchedId);
     if (worker.parentId === watcherId || requested || previous?.parent === watcherId) {

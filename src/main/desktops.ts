@@ -711,7 +711,10 @@ export class Desktops {
       box: seal(p.secret, context, { nonce, boot: p.boot, body: payload }),
     } : payload;
     const result = await this.route(p.url, p.device, p.cert, p.manual, channel, token(p.secret, channel, p.device), wire, () => {
-      if (channel !== "revoke" && !removal) this.check(p);
+      if (channel !== "revoke" && !removal) {
+        try { this.check(p); }
+        catch (error) { throw Object.assign(new Error(message(error)), { name: "BeforeDelivery" }); }
+      }
       if (channel === "work" || humanStop) {
         const c = humanStop ? (body as { command: Command }).command : (body as Command);
         const job = this.data.jobs.find((j) => j.id === c.id);
@@ -1895,6 +1898,8 @@ export class Desktops {
   }
   /** Continue across desktop boundaries, checking local paths each time we come back here. */
   async watchCircle(watcher: string, exits: string[]) {
+    // The private assistant can never be a watch target, so no path leads back to it.
+    if (this.backend.getThread(watcher)?.assistant) return false;
     const next = new Set(exits);
     for (const id of next) {
       if (id === watcher) return true;
@@ -1990,7 +1995,7 @@ export class Desktops {
     let input: number | undefined;
     if (!previous && !seen) {
       const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true,
-        ...(target.p.features.includes(WATCH_PATHS_FEATURE) && { paths: true }) });
+        ...(!this.backend.getThread(watcher)?.assistant && target.p.features.includes(WATCH_PATHS_FEATURE) && { paths: true }) });
       if (await this.watchCircle(watcher, read.exits ?? [])) throw new Error(WATCH_CIRCLE);
       // Only from the same state as the listed row.
       if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;
