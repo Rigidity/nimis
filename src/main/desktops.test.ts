@@ -1662,7 +1662,7 @@ it("ends a paired sender's queue control for a request from its earlier run that
 });
 
 it("tracks a caller's boot from its hellos, and ends a downgraded Mac's control", async () => {
-  const { x, y } = await setup();
+  const { b, x, y } = await setup();
   const callers = (y as unknown as { callers: Map<string, { boot?: string }> }).callers;
   const desktop = x as unknown as { boot: string };
   await x.poll();
@@ -1676,9 +1676,13 @@ it("tracks a caller's boot from its hellos, and ends a downgraded Mac's control"
   expect(internals.callerBoot(x.state().id, first)).toBe(false);
   expect(internals.callerBoot(x.state().id, desktop.boot)).toBe(true);
   expect(callers.get(x.state().id)?.boot).toBe(desktop.boot);
-  // Stating none after a boot is a restart on an older version.
+  // Stating none after a boot is a restart on an older version, which ends its threads' control.
+  const sender = randomUUID();
+  (callers.get(x.state().id) as unknown as { senders: Set<string> }).senders.add(sender);
+  const revoke = vi.spyOn(b.backend, "revokeAgentControl");
   expect(internals.callerBoot(x.state().id, undefined)).toBe(true);
   expect(callers.get(x.state().id)?.boot).toBeUndefined();
+  expect(revoke).toHaveBeenCalledExactlyOnceWith(new Set([sender]));
 });
 
 it("ends a paired sender's queue control when its request finishes after an unlink", async () => {
@@ -1688,7 +1692,7 @@ it("ends a paired sender's queue control when its request finishes after an unli
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
   await waitFor(() => b.statusOf(worker.id) === "running", "running");
   await x.poll();
-  const internals = y as unknown as { peers: Map<string, unknown>; agentSender(p: unknown, boot: unknown, thread: unknown): void };
+  const internals = y as unknown as { peers: Map<string, unknown> };
   const peer = internals.peers.get(x.state().id);
   // Sent before the unlink, finishing after it.
   const sendAgentMessage = b.backend.sendAgentMessage.bind(b.backend);
