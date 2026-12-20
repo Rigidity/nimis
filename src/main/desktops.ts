@@ -1735,7 +1735,7 @@ export class Desktops {
    */
   async createPaired(self: string, p: Peer, project: string, args: CreateCall["args"], watch: string[]) {
     const sender = this.sender(self, p);
-    requireThat(Buffer.byteLength(JSON.stringify(args)) <= MAX_REQUEST_BYTES, "That thread's prompt and settings are too long together to send to a paired desktop.");
+    requireThat(Buffer.byteLength(JSON.stringify({ project, args })) <= MAX_REQUEST_BYTES, "That thread's prompt and settings are too long together to send to a paired desktop.");
     let reply: AgentReply;
     try {
       reply = await this.ask(sender, p, { kind: "create", project, args });
@@ -1747,11 +1747,11 @@ export class Desktops {
     this.backend.delegated(self);
     const created = reply.result as { id: string };
     const device = desktopName(p);
-    // As a local thread started for that repository.
-    if (typeof reply.repo === "string") this.remember(reply.repo, p.device);
     // So get_thread and list_threads find it at once, from a directory fetched after it started.
     await p.refreshing?.catch(() => {});
     await this.refreshDirectory(p).catch(() => {});
+    // As a local thread started for that repository, if that desktop lists it.
+    if (typeof reply.repo === "string" && p.directory?.projects.some(project => project.githubRepo?.toLowerCase() === reply.repo!.toLowerCase())) this.remember(reply.repo, p.device);
     if (!watch.length) return { ...created, device };
     let note: string | undefined;
     try {

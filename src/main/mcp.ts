@@ -359,8 +359,8 @@ const TOOLS = {
         const desktop = backend.desktops.pairedDesktop(device);
         // As withSender trims it here.
         const prompt = checkPairedText(worker.prompt.trim());
-        for (const text of [worker.title, worker.model, worker.reason, ...worker.links?.map((l) => l.target) ?? []])
-          checkPairedText(text ?? "", "Titles, models, reasons and links sent to a paired desktop are limited to 32,000 characters each.");
+        for (const text of [requested, worker.title, worker.model, worker.reason, worker.roleId, ...worker.links?.map((l) => l.target) ?? []])
+          checkPairedText(text ?? "", "Projects, titles, models, reasons, roles and links sent to a paired desktop are limited to 32,000 characters each.");
         // Project IDs differ per desktop: a project here goes by its name, as list_threads matches them.
         // Not the assistant's, which holds no other threads here either.
         const destination = backend.listProjects().find((p) => p.id === requested && !p.assistant)?.name ?? requested;

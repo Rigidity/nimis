@@ -2453,7 +2453,7 @@ it("refuses paired create_thread here for a stopping caller, overlong text or an
   expect(await create({})).toEqual({ error: true, text: "The thread that asked for this one has stopped." });
   internals.deleting.delete(lead.id);
   expect(await create({ prompt: "x".repeat(32_001) })).toEqual({ error: true, text: "Messages to a paired desktop are limited to 32,000 characters." });
-  expect(await create({ title: "x".repeat(32_001) })).toEqual({ error: true, text: "Titles, models, reasons and links sent to a paired desktop are limited to 32,000 characters each." });
+  expect(await create({ title: "x".repeat(32_001) })).toEqual({ error: true, text: "Projects, titles, models, reasons, roles and links sent to a paired desktop are limited to 32,000 characters each." });
   expect(await create({ prompt: "€".repeat(32_000), title: "€".repeat(32_000), reason: "€".repeat(32_000), model: "€".repeat(32_000) }))
     .toEqual({ error: true, text: "That thread's prompt and settings are too long together to send to a paired desktop." });
   // Refused there: no dependency.
