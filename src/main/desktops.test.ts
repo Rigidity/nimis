@@ -1581,7 +1581,7 @@ it("ends the queue control a paired lead holds when its Mac restarts, as a local
 
 it("revokes only a paired sender's own messages once it restarted, keeping its later ones", async () => {
   const { a, b, x, sessions, hold } = await setup();
-  const { lead, call } = await pairedLead(a, sessions);
+  const { call } = await pairedLead(a, sessions);
   hold.b = true;
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
   await waitFor(() => b.statusOf(worker.id) === "running", "running");
@@ -1595,27 +1595,63 @@ it("revokes only a paired sender's own messages once it restarted, keeping its l
     .toEqual({ error: true, text: "Only your own untouched queued messages can be changed, unless the user asked you to: then pass userRequested." });
   expect((await call("remove_queued", { threadId: worker.id, revision, messageId: items[1].id })).error).toBe(false);
   expect(b.store.listQueue(worker.id).map((m) => m.text)).toEqual([expect.stringContaining("before")]);
-  void lead;
 });
 
-it("ends the queue control a paired lead got from an older version once its Mac restarts on this one", async () => {
+it("ends the queue control a paired lead got from an older version once its Mac restarts on this one, and never a thread of the owning Mac", async () => {
+  const { a, b, x, y, sessions, hold } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(worker.id) === "running", "running");
+  // An older version states no boot.
+  const desktop = x as unknown as { boot: string; send(p: unknown, channel: string, body: Record<string, unknown>, ...rest: unknown[]): Promise<any> };
+  const send = desktop.send.bind(x);
+  desktop.send = (p, channel, body, ...rest) => send(p, channel, { ...body, boot: undefined }, ...rest);
+  (y as unknown as { callerBoots: Map<string, string> }).callerBoots.clear();
+  await x.poll();
+  expect((await call("send_message", { threadId: worker.id, text: "old" })).error).toBe(false);
+  expect((await call("send_message", { threadId: worker.id, text: "old, again" })).error).toBe(false);
+  await x.poll();
+  let { revision, items } = JSON.parse((await call("get_queue", { threadId: worker.id })).text);
+  expect((await call("remove_queued", { threadId: worker.id, revision, messageId: items[1].id })).error).toBe(false);
+  // The owning Mac's own threads can't be named as senders, so their control is never ended.
+  const local = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "other" });
+  b.backend.sendAgentMessage(worker.id, "local", local.id);
+  const peer = [...(x as unknown as { peers: Map<string, unknown> }).peers.values()][0];
+  await expect(send(peer, "human", { op: "agent", device: y.state().id,
+    boot: randomUUID(), request: { kind: "read", id: worker.id, sender: { thread: local.id, permissionMode: "auto" } } })).rejects.toThrow(/Sender unavailable/);
+  // Restarting on a version that states its boot ends it.
+  desktop.send = send;
+  await x.poll();
+  ({ revision, items } = JSON.parse((await call("get_queue", { threadId: worker.id })).text));
+  expect(await call("remove_queued", { threadId: worker.id, revision, messageId: items[0].id }))
+    .toEqual({ error: true, text: "Only your own untouched queued messages can be changed, unless the user asked you to: then pass userRequested." });
+  const authors = (b.backend as unknown as { queueAuthors: Map<string, { sender: string; revoked?: true }> }).queueAuthors;
+  expect(items.map((m: { id: string }) => [authors.get(m.id)?.sender, authors.get(m.id)?.revoked])).toEqual([[lead.id, true], [local.id, undefined]]);
+});
+
+it("ends a paired sender's queue control for a request from its earlier run that lands after its restart, and when the owning Mac unlinks it", async () => {
   const { a, b, x, y, sessions, hold } = await setup();
   const { call } = await pairedLead(a, sessions);
   hold.b = true;
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
   await waitFor(() => b.statusOf(worker.id) === "running", "running");
   await x.poll();
-  // An older version states no boot in its hello.
-  (y as unknown as { callerBoots: Map<string, string> }).callerBoots.clear();
-  expect((await call("send_message", { threadId: worker.id, text: "old" })).error).toBe(false);
-  b.backend.sendAgentMessage(worker.id, "local", (await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "other" })).id);
+  const desktop = x as unknown as { boot: string };
+  const earlier = desktop.boot;
+  desktop.boot = randomUUID();
   await x.poll();
-  const { revision, items } = JSON.parse((await call("get_queue", { threadId: worker.id })).text);
-  expect(await call("remove_queued", { threadId: worker.id, revision, messageId: items[0].id }))
-    .toEqual({ error: true, text: "Only your own untouched queued messages can be changed, unless the user asked you to: then pass userRequested." });
-  // Other threads keep theirs.
+  // A request sent by the earlier run, read after the new run's hello.
+  const later = desktop.boot;
+  desktop.boot = earlier;
+  expect((await call("send_message", { threadId: worker.id, text: "late" })).error).toBe(false);
+  desktop.boot = later;
+  expect((await call("send_message", { threadId: worker.id, text: "current" })).error).toBe(false);
   const authors = (b.backend as unknown as { queueAuthors: Map<string, { revoked?: true }> }).queueAuthors;
-  expect(authors.get(items[1].id)?.revoked).toBeUndefined();
+  const revoked = () => b.store.listQueue(worker.id).map((m) => authors.get(m.id)?.revoked);
+  expect(revoked()).toEqual([true, undefined]);
+  await y.ui({ op: "revoke", trustId: y.state().trustId! });
+  expect(revoked()).toEqual([true, true]);
 });
 
 it("reports a paired rename as started when naming takes longer than a paired request may", async () => {
