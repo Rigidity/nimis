@@ -2284,6 +2284,20 @@ export class Desktops {
     if (p && (removed.events.some(isPrEvent) || p.features.includes(LEAD_FEATURE))) void this.restatePr(p).catch(() => {});
     return true;
   }
+  reopenPrWatches(watcher: string) {
+    const changed = new Set<string>();
+    for (const w of this.data.pairedWatches ?? []) {
+      if (w.watcher !== watcher || !w.events.some(isPrEvent)) continue;
+      w.prKey = randomUUID();
+      changed.add(w.device);
+    }
+    if (changed.size) this.save();
+    for (const device of changed) {
+      const p = this.peers.get(device);
+      if (p) void this.restatePr(p).catch(() => {});
+    }
+  }
+
   pairedWatching(watcher: string) {
     return (this.data.pairedWatches ?? []).filter(w => w.watcher === watcher)
       .map(({ thread, device, events }) => ({ threadId: thread, device: desktopName({ device, name: this.peers.get(device)?.name }), events }));
@@ -2459,6 +2473,12 @@ export class Desktops {
           requireThat(!thread.assistant, "The assistant conversation is private.");
           // Never as one of this Mac's threads.
           requireThat(!this.backend.getLocalThread(w.watcher), "Sender unavailable.");
+          const old = previous.find(p => p.watcher === w.watcher && p.thread === w.thread);
+          if (old?.events.length && w.events.length && old.key !== w.key && uuid.safeParse(w.watcher).success) {
+            // Even a refused follow keeps the reopened subscription's new key.
+            old.key = w.key;
+            this.backend.reopenPairedWatch(thread, w.watcher);
+          }
           const verbose = w.verbosePr !== undefined && checked ? this.backend.linkedPrRef(thread.id, w.verbosePr) : w.verbosePr;
           if (checked) {
             verbosePr = verbose;
@@ -2526,6 +2546,7 @@ export class Desktops {
       if (!this.peers.get(device)?.host?.control) continue;
       for (const w of watches) {
         if (w.thread !== threadId || !w.events.includes(event)) continue;
+        if (this.backend.pairedCatchingUp(threadId, w.watcher, ref, news.kind === "pr" && news.change === "conflicts")) continue;
         if (news.kind === "pr" && news.change === "conflicts" && w.followKey && w.verbosePr !== news.ref
           && this.backend.prFollowUp(threadId)?.ref === news.ref && this.backend.prFollowUp(threadId)?.parent === w.watcher) continue;
         if ("head" in news && w.verbosePr && w.verbosePr !== news.ref) continue;

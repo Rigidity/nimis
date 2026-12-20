@@ -1355,8 +1355,8 @@ export class Backend {
     // thread or its last turn, leaving ordinary queued messages ready to send.
     const pauses = store.getValue<QueuePauses>(QUEUE_PAUSES_KEY);
     for (const [key, refs] of store.getValue<[string, string[]][]>(WATCH_BASELINES) ?? []) {
-      const [worker, watcher] = key.split(":");
-      if (store.hasThread(worker) && (!watcher || store.hasThread(watcher))) this.uncheckedSinceSettled.set(key, new Set(refs));
+      const [worker, watcher, location] = key.split(":");
+      if (store.hasThread(worker) && (!watcher || location === "paired" || store.hasThread(watcher))) this.uncheckedSinceSettled.set(key, new Set(refs));
     }
     const notes = store.getValue<Record<string, QueuedWatch>>(WATCH_QUEUE) ?? {};
     for (const [id, note] of Object.entries(notes)) {
@@ -7233,6 +7233,7 @@ export class Backend {
     if (unchecked.length) this.uncheckedSinceSettled.set(threadId, new Set(unchecked));
     // A watcher can have slept through changes on a worker that remained
     // active. Suppress only this subscription's first fresh PR observations.
+    this.desktops.reopenPrWatches(threadId);
     const watched = this.store.watching(threadId, true)
       .filter(watch => watch.events.some(event => event.startsWith("pr")))
       .map(watch => watch.threadId);
@@ -9657,6 +9658,23 @@ export class Backend {
     this.store.setSetting(WATCH_BASELINES, [...this.uncheckedSinceSettled].map(([id, refs]) => [id, [...refs]]));
   }
 
+  // A paired subscription gets a new key on reopen. Its worker may have
+  // remained active throughout, so only this watcher needs a fresh baseline.
+  reopenPairedWatch(worker: Thread, watcher: string) {
+    const refs = worker.links.filter(l => pollable(l)).map(l => l.ref.toLowerCase());
+    if (!refs.length) return;
+    const key = worker.id + ":" + watcher + ":paired";
+    this.changedDuringCheck?.add(key);
+    this.uncheckedSinceSettled.set(key, new Set(refs));
+    this.saveWatchBaselines();
+    void this.refreshLinks(worker.id);
+  }
+
+  pairedCatchingUp(worker: string, watcher: string, ref: string, conflict: boolean) {
+    const pending = this.uncheckedSinceSettled.get(worker + ":" + watcher + ":paired");
+    return pending?.has(ref) || (conflict && pending?.has("conflict:" + ref));
+  }
+
   private awaitingConflict(worker: string, watcher: string, ref: string): boolean {
     return !!this.uncheckedSinceSettled.get(worker + ":" + watcher)?.has("conflict:" + ref.toLowerCase());
   }
@@ -10153,7 +10171,7 @@ export class Backend {
       if (this.prRoutes.get(id) !== route || this.quitting || state === undefined) return;
       worker = this.getThread(id);
       if (!state || !worker || this.followProblem(undefined, worker, route.requested, { ...route.paired, owner: route.parent, permissionMode: state.permissionMode })) return stall();
-      if (worker.snoozedUntil !== null || worker.links.find(l => l.id === route.linkId)?.updatedAt !== link?.updatedAt) return;
+      if (worker.snoozedUntil !== null || (link && worker.links.find(l => l.id === route.linkId)?.updatedAt !== link.updatedAt)) return;
       if (state.asleep) {
         route.asleepSince ??= this.now();
         this.savePrRoutes();
@@ -10408,7 +10426,8 @@ export class Backend {
     const verbose = options.verbosePr === undefined ? undefined : linked(options.verbosePr).ref;
     const follow = options.followPr === undefined ? undefined : linked(options.followPr);
     if (options.continueOnPass && !follow) throw new Error("Choose followPr first.");
-    if (follow && [watchedId, watchedId + ":" + watcherId].some(key => this.uncheckedSinceSettled.get(key)?.has(follow.ref.toLowerCase())))
+    const watcherKey = watchedId + ":" + watcherId + (paired ? ":paired" : "");
+    if (follow && [watchedId, watcherKey].some(key => this.uncheckedSinceSettled.get(key)?.has(follow.ref.toLowerCase())))
       throw new Error("Wait for a successful PR refresh after reopening before assigning follow-up.");
     // On the user's request, any implementing worker, not just the watcher's own child.
     // A thread that took it over that way keeps managing it without asserting the request again.

@@ -3035,3 +3035,36 @@ it("keeps ordinary PR notifications for other links when a paired lead takes ove
   expect(messages).not.toContain("Checks failed on PR acme/app#1");
   expect(b.backend.prFollowUp(id)?.remaining).toBe(3);
 });
+
+it("waits for a fresh PR baseline after a paired watcher reopens", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(id) === "idle", "worker done");
+  const status = { head: "a", checks: "pending" as const, running: 1, conflicts: false, unresolved: 0, review: null, failed: [] };
+  b.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open", status });
+  await b.backend.addLink(id, "acme/app#1", "implementing");
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  const events = ["finished", "failed", "stopped", "needs-input", "pr"];
+  expect((await call("watch_thread", { threadId: id, events })).error).toBe(false);
+  feedSdk(a.backend, lead.id, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => a.statusOf(lead.id) === "idle", "lead idle");
+  await a.backend.settleThread(lead.id);
+  b.github.setStatus("acme/app", 1, { checks: "failing", running: 0, failed: [{ name: "test", url: null, summary: null }] });
+  const refresh = vi.spyOn(b.backend, "refreshLinks").mockResolvedValue(undefined);
+  a.backend.sendUserMessage(lead.id, "Resume");
+  await x.poll();
+  const follow = () => call("watch_thread", { threadId: id, events, followPr: "acme/app#1", userRequested: true });
+  expect(await follow()).toMatchObject({ error: true, text: expect.stringMatching(/successful PR refresh/) });
+  refresh.mockRestore();
+  await b.backend.refreshLinks(id);
+  expect(await follow()).toMatchObject({ error: false });
+  await b.backend.refreshLinks(id);
+  expect(b.backend.prFollowUp(id)?.remaining).toBe(3);
+  await b.backend["routePrUpdate"](id, [], new Set());
+  expect(b.backend["prRoutes"].get(id)?.blockedSince).toBeDefined();
+  b.github.setStatus("acme/app", 1, { head: "b" });
+  await b.backend.refreshLinks(id);
+  await waitFor(() => b.backend.prFollowUp(id)?.remaining === 2, "new failure");
+});

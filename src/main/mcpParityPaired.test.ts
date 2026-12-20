@@ -1060,14 +1060,15 @@ for (const path of ["server", "direct"] as const)
       workers.push([backend, await another()]);
       const guarded = await another();
       held.push([backend, guarded]);
-      if (name === "paired" && path === "direct") {
+      if (name === "paired" && (path === "direct" || role === "assistant")) {
         const verify = backend.desktops.checkReport.bind(backend.desktops);
         vi.spyOn(backend.desktops, "checkReport").mockImplementation(async (...args) => {
           if (args[1] === guarded) {
-            // One clean checkout with a refused report and one dirty checkout with a valid report.
+            // Recheck instructions and permissions on clean checkouts, and Git on a dirty one.
             if (role === "assistant") {
               await waitFor(() => workers.every(([b, w]) => !!b.getThread(w)?.settledAt), "other workers settled");
-              a.backend.sendUserMessage(lead, "More work");
+              if (path === "server") a.store.updateThread(lead, { permissionMode: "plan" });
+              else a.backend.sendUserMessage(lead, "More work");
             } else writeFileSync(join(backend.getThread(guarded)!.cwd, "keep"), "mine");
           }
           return verify(...args);

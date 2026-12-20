@@ -2140,6 +2140,7 @@ export class Store {
     this.invalidateProposals(id);
     if (!this.isLocalOnly(id)) {
       this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+      this.db.prepare("DELETE FROM settings WHERE key = ?").run("pairedLead:" + id);
       return;
     }
     // Also called inside replaceAssistant. Remove the note and primary together.
@@ -2999,7 +3000,7 @@ export class Store {
 
   getSettings(defaults: Settings): Settings {
     const out = { ...defaults } as Record<string, unknown>;
-    for (const r of this.db.prepare("SELECT key, value FROM settings WHERE key NOT GLOB 'privateAssistantMemory:*'").all()) {
+    for (const r of this.db.prepare("SELECT key, value FROM settings WHERE key NOT GLOB 'privateAssistantMemory:*' AND key NOT GLOB 'pairedLead:*'").all()) {
       const row = r as Row;
       if ((row.key as string) in out) out[row.key as string] = JSON.parse(row.value as string);
     }
