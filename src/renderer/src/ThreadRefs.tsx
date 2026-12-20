@@ -20,12 +20,12 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 
-/** The threads of another linked Mac that chips can name: where they are and how to open one. `trustId` names a linked Mac. */
+/** Threads on another Mac that chips can name (this one, when viewing a linked Mac's thread): where they are and how to open one. `trustId` names a linked Mac. */
 export type ElsewhereThreads = { threads: readonly Thread[]; where: string; open: (threadId: string) => void; trustId?: string };
 
 /**
  * Every thread, and how to open one, for the chips in a thread's view. `elsewhere` holds the other
- * linked Macs' threads, since agents there send messages and answers here too.
+ * Macs' threads, since agents there send messages and answers here too.
  */
 export const ThreadNavContext = createContext<{
   threads: readonly Thread[]; tasks: Readonly<Record<string, TaskCounts>>; projects: readonly Project[]; open: (threadId: string) => void;
