@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as git from "./git";
 import { commit, makeBackend, makeClone, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { CodeLookup, describeAge, lookupPath, MAX_LINE_CHARS, MAX_RESULT_CHARS, MAX_SEARCH_MATCHES, STALE_AFTER_MS } from "./codeLookup";
@@ -136,6 +137,28 @@ describe("CodeLookup", () => {
     }
   });
 
+  it("refreshes a snapshot when another lookup finishes fetching during the freshness check", async () => {
+    const c = makeClone(tempDir());
+    c.advanceOrigin();
+    const lookup = new CodeLookup();
+    const run = git.git;
+    let other: string | undefined;
+    const spy = vi.spyOn(git, "git").mockImplementation(async (...args: Parameters<typeof run>) => {
+      // The first lookup has pinned the old commit. Let a second lookup finish before reading its reflog.
+      if (args[1] === "log" && args[2] === "-g") {
+        spy.mockRestore();
+        other = await lookup.log(c.clone, {});
+      }
+      return run.apply(undefined, args);
+    });
+    try {
+      expect(await lookup.read(c.clone, { path: "upstream-1.txt" })).toContain("1\t1");
+      expect(other).toContain("Change upstream-1.txt");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("counts a fetch from a worktree as fresh, but not a fetch of another remote", async () => {
     const dir = tempDir();
     const c = makeClone(dir);
@@ -162,7 +185,18 @@ describe("CodeLookup", () => {
     const c = makeClone(tempDir());
     c.advanceOrigin();
     const lookup = new CodeLookup(Date.now, { fetchWaitMs: 0 });
-    const early = await lookup.log(c.clone, {});
+    // A zero wait alone still lets Git update the ref before the fallback snapshot is read.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const run = git.gitBounded;
+    const spy = vi.spyOn(git, "gitBounded").mockImplementation(async (cwd, args, options) => {
+      if (args.includes("fetch")) await gate;
+      return run(cwd, args, options);
+    });
+    const early = await lookup.log(c.clone, {}).finally(() => {
+      spy.mockRestore();
+      release();
+    });
     expect(early).toMatch(/refreshing it didn't finish \(it's still running\), so this may be out of date/);
     expect(early).not.toContain("upstream-1");
     await waitFor(() => sh(c.clone, "rev-parse", "origin/main") === sh(c.origin, "rev-parse", "main"), "the fetch");
