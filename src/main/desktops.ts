@@ -1952,7 +1952,9 @@ export class Desktops {
       // Only from the same state as the listed row.
       if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;
     }
+    const lost = `${target.device} no longer shares control. Watch it again once it does.`;
     if (!pr.length && verbosePr === undefined) {
+      requireThat(target.p.peerSharing === "control", lost);
       this.putPairedWatch(watcher, target, events, input, seen, null);
       // The owning Mac stops keeping PR news for it at once.
       if (hadPr) await this.restatePr(target.p).catch(() => {});
@@ -1970,7 +1972,7 @@ export class Desktops {
     } });
     requireThat(reply, `That thread is on ${target.device}, which is offline. Try again once it reconnects.`);
     if (reply.error) throw new Error(reply.error);
-    requireThat(committed || target.p.peerSharing === "control", `${target.device} no longer shares control. Watch it again once it does.`);
+    requireThat(committed || target.p.peerSharing === "control", lost);
     requireThat(committed, "The watch changed meanwhile. Check current_thread.");
   }
   unwatchPaired(watcher: string, id: string) {

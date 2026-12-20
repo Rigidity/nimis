@@ -2389,6 +2389,27 @@ it("ends watches of another Mac's threads when it stops sharing control, and kee
   expect(inbox().filter((line) => line.includes("acme/app#1"))).toEqual([expect.stringContaining("CI rollup failing")]);
 });
 
+it("ends watches of another Mac's threads at once when it's unlinked, telling even a snoozed watcher", async () => {
+  const { a, b, x, sessions } = await setup();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
+  await x.poll();
+  const { lead, call } = await pairedLead(a, sessions);
+  expect(await call("watch_thread", { threadId: worker.id, events: ["finished"] })).toMatchObject({ error: false });
+  // A watch taken just as the owning Mac stops sharing control isn't kept.
+  const peer = [...(x as unknown as { peers: Map<string, { peerSharing?: string }> }).peers.values()][0];
+  peer.peerSharing = "view";
+  expect(await call("watch_thread", { threadId: worker.id, events: ["failed"] }))
+    .toEqual({ error: true, text: expect.stringMatching(/no longer shares control\. Watch it again once it does\.$/) });
+  peer.peerSharing = "control";
+  a.store.updateThread(lead.id, { snoozedUntil: Date.now() + 60_000 });
+  const note = vi.spyOn(a.backend, "pairedWatchNote");
+  await x.ui({ op: "revoke", trustId: x.state().trustId! });
+  expect(note).toHaveBeenCalledWith(lead.id, expect.stringMatching(new RegExp(`^Stopped watching thread ${worker.id}: .* is no longer linked\\.$`)));
+  a.store.updateThread(lead.id, { snoozedUntil: null });
+  expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+});
+
 it("checks PR watches from other Macs on the owning Mac as local ones, and keeps a bounded amount of their news", async () => {
   const { b, x, y } = await setup();
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
