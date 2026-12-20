@@ -373,7 +373,7 @@ const TOOLS = {
       watch: watchEvents.describe(
         `Events to receive after your turn. [] disables watching. Options: ${watchKinds}.`,
       ),
-      project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work. With device, one of that desktop's projects, by default the one named as yours."),
+      project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work. With device, one of that desktop's projects, by default the one named as yours, which must be for the same GitHub repository when both have one. A name or ID there is used as given."),
       device: z.string().optional().describe("Start it on a paired desktop instead: its name or ID, as list_threads shows it."),
       ...laterWorkerArgs,
     },
@@ -392,10 +392,20 @@ const TOOLS = {
         for (const text of [requested, worker.title, worker.model, worker.reason, worker.roleId, ...worker.links?.map((l) => l.target) ?? []])
           checkPairedText(text ?? "", "Projects, titles, models, reasons, roles and links sent to a paired desktop are limited to 32,000 characters each.");
         // Project IDs differ per desktop: a project here goes by its name, as list_threads matches them.
-        // Not the assistant's, which holds no other threads here either.
-        const destination = backend.listProjects().find((p) => p.id === requested && !p.assistant)?.name ?? requested;
+        // Not the assistant's, which holds no other threads here either. By default, or by a project's
+        // ID here, the one named as it there, which must be for the same repository when both have one.
+        const own = backend.listProjects().find((p) => p.id === requested && !p.assistant);
+        const destination = own ? backend.desktops.pairedDefaultProject(desktop, own) : requested;
         recheck?.();
-        return backend.desktops.createPaired(self, desktop, destination, { ...worker, prompt }, watch);
+        try {
+          return await backend.desktops.createPaired(self, desktop, destination, { ...worker, prompt }, watch);
+        } catch (error) {
+          // Removed there since the last pairing poll: by its name, as asked.
+          if (own && destination !== own.name && error instanceof Error && error.message === `No project is "${destination}" on that desktop.`) {
+            throw new Error(`No project is "${own.name}" on that desktop.`);
+          }
+          throw error;
+        }
       }
       const project = requested === NO_PROJECT ? generalTasks : mustProject(backend, requested);
       return startWorker(backend, { thread: self, permissionMode: parent.permissionMode }, project, backend.workerRoles(self, project.id), worker, watch, recheck);
