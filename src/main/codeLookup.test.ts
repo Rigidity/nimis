@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as git from "./git";
 import { commit, makeBackend, makeClone, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { CodeLookup, describeAge, lookupPath, MAX_LINE_CHARS, MAX_RESULT_CHARS, MAX_SEARCH_MATCHES, STALE_AFTER_MS } from "./codeLookup";
@@ -133,6 +134,28 @@ describe("CodeLookup", () => {
     for (const result of results) {
       expect(result).toContain("1\t1");
       expect(result).not.toMatch(/didn't finish/);
+    }
+  });
+
+  it("refreshes a snapshot when another lookup finishes fetching during the freshness check", async () => {
+    const c = makeClone(tempDir());
+    c.advanceOrigin();
+    const lookup = new CodeLookup();
+    const run = git.git;
+    let other: string | undefined;
+    const spy = vi.spyOn(git, "git").mockImplementation(async (...args: Parameters<typeof run>) => {
+      // The first lookup has pinned the old commit. Let a second lookup finish before reading its reflog.
+      if (args[1] === "log" && args[2] === "-g") {
+        spy.mockRestore();
+        other = await lookup.log(c.clone, {});
+      }
+      return run.apply(undefined, args);
+    });
+    try {
+      expect(await lookup.read(c.clone, { path: "upstream-1.txt" })).toContain("1\t1");
+      expect(other).toContain("Change upstream-1.txt");
+    } finally {
+      spy.mockRestore();
     }
   });
 

@@ -177,6 +177,7 @@ export class CodeLookup {
       const commit = ref && (await this.commitOf(top, ref));
       return { ref, commit, fetchedAt: this.latest(top, await lastFetched(top, common, ref, commit)) };
     };
+    const lastSuccess = this.fetched.get(top);
     let { ref, commit, fetchedAt } = await current();
     let stale: string | undefined;
     const now = this.now();
@@ -184,8 +185,9 @@ export class CodeLookup {
     const due = (fetchedAt === null || now - fetchedAt > STALE_AFTER_MS) && (attempted === undefined || now - attempted > STALE_AFTER_MS);
     // Another lookup's fetch may be on its way (parallel calls): wait for it rather than read the old commit as if it were fresh.
     const running = this.fetches.get(top) ?? (due ? this.startFetch(top, remote) : undefined);
-    if (running) {
-      stale = await this.wait(running, signal);
+    if (running) stale = await this.wait(running, signal);
+    // A parallel fetch can finish and leave the map between resolving the commit and checking its reflog.
+    if (running || this.fetched.get(top) !== lastSuccess) {
       ({ ref, commit, fetchedAt } = await current());
     }
     if (!ref || !commit) throw new Error(`Nothing has been fetched from ${remote}'s default branch in this project. Hand questions about it to a thread.`);
