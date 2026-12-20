@@ -2957,6 +2957,7 @@ it.each([["stop", true], ["Pause conflict resolution on acme/app#1", true], ["Ch
   expect(await checks.mock.results[0].value).toBeUndefined();
   expect(b.backend.prFollowUp(id)?.remaining).toBe(3);
   y.transport = transport;
+  const news = vi.spyOn(y, "remotePrNews");
   // A callback can see the withdrawal before the restatement reaches the owner.
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -2977,6 +2978,7 @@ it.each([["stop", true], ["Pause conflict resolution on acme/app#1", true], ["Ch
   }
   await x.poll();
   await waitFor(() => !b.backend.prFollowUp(id), "follow-up cancelled");
+  expect(news).not.toHaveBeenCalledWith(id, expect.objectContaining({ change: "stalled" }));
   expect(!!b.backend.getThread(id)?.links[0].conflictResolution?.paused).toBe(pause);
   await b.backend.refreshLinks(id);
   expect(b.results(id)).toHaveLength(1);

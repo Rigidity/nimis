@@ -1193,7 +1193,7 @@ export class Desktops {
           // Until the registration reply arrives the grant is neither live nor revoked.
           if (this.registering.has(key)) return "pending";
           const watch = this.data.pairedWatches?.find(w => w.device === p.device && w.thread === thread && w.follow?.key === key);
-          return watch ? this.backend.followLeadState(watch.watcher) : null;
+          return watch ? this.backend.followLeadState(watch.watcher) : "revoked";
         }
         if (body.op === "prNews") {
           requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
@@ -2059,6 +2059,7 @@ export class Desktops {
     try {
       const reply = await this.checkLead(device, thread, key);
       if (reply === "pending") return;
+      if (reply === "revoked") return "revoked" as const;
       return z.object({ permissionMode: z.enum(PERMISSION_VALUES), blocked: z.boolean(), asleep: z.boolean() })
         .nullish().parse(reply);
     } catch {

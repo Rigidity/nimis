@@ -10169,6 +10169,11 @@ export class Backend {
     if (route.paired) {
       const state = await this.desktops.checkFollow(route.paired.device, id, route.paired.key);
       if (this.prRoutes.get(id) !== route || this.quitting || state === undefined) return;
+      // The cancellation can arrive here before the watch restatement. It needs no stall alert.
+      if (state === "revoked") {
+        this.removePrRoute(id);
+        return;
+      }
       worker = this.getThread(id);
       if (!state || !worker || this.followProblem(undefined, worker, route.requested, { ...route.paired, owner: route.parent, permissionMode: state.permissionMode })) return stall();
       if (worker.snoozedUntil !== null || (link && worker.links.find(l => l.id === route.linkId)?.updatedAt !== link.updatedAt)) return;
