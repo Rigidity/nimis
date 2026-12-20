@@ -17,6 +17,15 @@ import { snoozeTiming } from "./snoozeTiming";
 import { CHANGES_UNAVAILABLE, inspect, INSPECTION_UNAVAILABLE, PAIRED_INSPECTIONS } from "./mcpInspection";
 import type { Backend } from "./backend";
 
+/** The PR news a watch of a paired thread hears from the owning Mac. */
+export const PR_EVENTS = ["pr", "pr-ci", "pr-review"] as const;
+export type PrEvent = (typeof PR_EVENTS)[number];
+export function isPrEvent(event: string): event is PrEvent {
+  return (PR_EVENTS as readonly string[]).includes(event);
+}
+/** How much PR news the owning Mac keeps for each other Mac until it's fetched. */
+export const PR_NEWS_MAX = 200;
+
 const id = z.string().min(1).max(128);
 const sender = z.strictObject({
   thread: z.string().uuid(),
@@ -107,6 +116,8 @@ export const ORGANIZE_FEATURE = "agent-organize/1";
  * so bump it when a kind or argument is added, removed or changed.
  */
 export const QUEUE_FEATURE = "agent-queue/1";
+/** PR news on watches (pr, pr-ci, pr-review and verbosePr in watch_thread). */
+export const PR_FEATURE = "agent-pr/1";
 /** Agent requests that change nothing, so a lost reply can be retried and replayed. */
 export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
 /** The tool that shows whether a change whose reply was lost landed, where get_thread doesn't. */
