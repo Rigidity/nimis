@@ -41,6 +41,16 @@ export function sameRepository(callerId: string, destinationId: string): boolean
 /** The longest delay setTimeout takes; a wait any longer is done in steps. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
+class CreatorOffline extends Error {}
+
+type PairedCreator = { inbound?: boolean; id: string; permissionMode: PermissionMode; followUpError?: string };
+type CreatorStatus = Omit<PairedCreator, "id"> | { error: string; revoked?: boolean };
+
+// Keep the pairing in the delegation key, but attribute delivered input to the actual thread.
+function sender(owner: string) {
+  return owner.startsWith("paired:") ? owner.split(":")[2] : owner;
+}
+
 type Delegation = { owner: string; ceiling: PermissionMode };
 
 /** What the scheduler needs from the backend to run a schedule. */
@@ -48,12 +58,15 @@ export interface ScheduleHost {
   now(): number;
   getThread(id: string): Thread | undefined;
   /** Starts a new thread; throws if it can't (work is stopped at the usage limit, the project is gone…). */
-  createThread(input: CreateThreadInput, owner?: string, recheck?: () => void): Promise<Thread>;
+  createThread(input: CreateThreadInput, owner?: string, recheck?: () => void, creatorId?: string, action?: "run"): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
   idleReady(thread: Thread): boolean;
   recovering(id: string): boolean;
   followUpInput(request: RequestedFollowUp): ScheduleInput;
-  checkParticipants(creator: Thread, assistant?: Thread, target?: Thread | null): void;
+  inbound?(id: string): boolean;
+  scheduleCreator?(trust: string, thread: string, action?: "write" | "run"): Promise<CreatorStatus | undefined>;
+  scheduleLinked?(trust: string): boolean;
+  checkParticipants(creator: Thread | undefined, assistant?: Thread, target?: Thread | null): void;
   workerRoles(owner: string, project: string): PromptTemplate[];
   assistantRevision(home: string, primary: string): string;
   /** Sends a message to a thread as the user would; throws if it can't. */
@@ -110,10 +123,64 @@ export class Scheduler {
 
   private readonly running = new Set<string>();
 
-  private owner(id: string, projectId: string): Thread {
-    const owner = this.host.getThread(id);
+  // Authority exists only for synchronous checks. Never carry it across timers or async setup.
+  private readonly creators: PairedCreator[] = [];
+
+  asCreator<T>(creator: PairedCreator, run: () => T) {
+    this.creators.unshift(creator);
+    try { return run(); }
+    finally { this.creators.shift(); }
+  }
+
+  /** A user-requested edit can involve both a paired caller and a different paired creator. */
+  async withOwner<T>(id: string, run: () => T, routesOnly = false) {
+    // App edits and resumes bind only assistant routes. Regular schedules recheck at dispatch.
+    if (routesOnly && !this.must(id).route) return run();
+    const owner = this.store.scheduleDelegation(id)?.owner;
+    const caller = this.creators[0];
+    if (!owner?.startsWith("paired:") || caller?.id === owner) return run();
+    const revision = this.must(id).updatedAt;
+    const authorized = await this.refreshCreator(owner, run);
+    // A different caller can have stopped or lost write authority during the owner lookup.
+    const check = caller ? await this.refreshCreator(caller.id, authorized, "write") : authorized;
+    if (this.must(id).updatedAt !== revision) throw new Error("Schedule changed. Refresh list_schedules.");
+    return check();
+  }
+
+  async refreshCreator<T>(owner: string, run: () => T, action?: "write" | "run") {
+    const status = await this.liveCreator(owner, action);
+    if (!status) throw new CreatorOffline("Schedule creator offline.");
+    if ("error" in status) throw new Error(status.error);
+    return () => {
+      if (this.stopped) throw new Error("Scheduler stopped.");
+      return this.asCreator({ ...status, id: owner }, run);
+    };
+  }
+
+  creatorStatus(id: string): CreatorStatus {
+    const t = this.host.getThread(id);
+    if (!t || !isOrdinary(t)) return { error: "Scheduling requires an active owner and an accessible repository project." };
+    if (t.settledAt !== null) return { error: "Skipped: this schedule needed an active owner. Its creator was settled." };
+    const inbound = this.host.inbound?.(id);
+    try {
+      this.host.checkParticipants(t);
+      return { inbound, permissionMode: t.permissionMode };
+    } catch (error) {
+      return { inbound, permissionMode: t.permissionMode, followUpError: errorMessage(error) };
+    }
+  }
+
+  private participants(creator: Thread | PairedCreator, assistant?: Thread, target?: Thread | null) {
+    if ("settledAt" in creator) return this.host.checkParticipants(creator, assistant, target);
+    if (creator.followUpError) throw new Error(creator.followUpError);
+    this.host.checkParticipants(undefined, assistant, target);
+  }
+
+  private owner(id: string, projectId: string) {
+    const paired = this.creators.find(c => c.id === id);
+    const owner = paired && this.host.scheduleLinked?.(id.split(":")[1]) ? paired : this.host.getThread(id);
     const project = this.store.getProject(projectId);
-    if (owner && owner.settledAt !== null) throw new Error("Skipped: this schedule needed an active owner. Its creator was settled.");
+    if (owner && "settledAt" in owner && owner.settledAt !== null) throw new Error("Skipped: this schedule needed an active owner. Its creator was settled.");
     if (!owner || (projectId !== NO_PROJECT && (!project || project.assistant))) {
       throw new Error("Scheduling requires an active owner and an accessible repository project.");
     }
@@ -124,6 +191,8 @@ export class Scheduler {
     if (input.route !== undefined) throw new Error("Assistant routes require the schedule editor.");
     if (input.when.kind === "idle" && !userRequested) throw new Error("Idle follow-ups without an assistant are the user's. If the user asked for one, pass userRequested; otherwise use a once or cron time, or an assistant follow-up with primaryId.");
     const owner = this.owner(ownerId, input.projectId);
+    if (input.threadId === null && "inbound" in owner && owner.inbound)
+      throw new Error("Paired workers cannot delegate again. Ask the lead to create any additional threads.");
     if (isCompactCommand(input.prompt)) throw new Error("Cannot schedule compaction.");
     const target = input.threadId === null ? undefined : this.host.getThread(input.threadId);
     if (input.threadId !== null && (!target || target.assistant || target.projectId !== input.projectId || target.settledAt !== null)) {
@@ -167,7 +236,7 @@ export class Scheduler {
     if (!s) throw new Error("No schedule with that id. Refresh list_schedules.");
     const caller = this.owner(owner, s.projectId);
     // Assistant follow-ups take the same participants as their own managed changes.
-    if (s.route) this.host.checkParticipants(caller);
+    if (s.route) this.participants(caller);
     if (s.updatedAt !== expected || this.running.has(id)) throw new Error("Schedule changed or running. Refresh list_schedules.");
     return s;
   }
@@ -176,7 +245,7 @@ export class Scheduler {
     const d = this.store.scheduleDelegation(id);
     if (!d || d.owner !== owner || d.edited) throw new Error(`This thread cannot manage that schedule.${hint}`);
     const s = this.must(id);
-    if (s.route) this.host.checkParticipants(this.owner(owner, s.projectId));
+    if (s.route) this.participants(this.owner(owner, s.projectId));
     else this.authorize(owner, d.ceiling, s);
     if (s.updatedAt !== expected || this.running.has(id)) throw new Error("Schedule changed or running. Refresh list_schedules.");
     return { s, ceiling: d.ceiling };
@@ -260,13 +329,19 @@ export class Scheduler {
   }
 
   async runFor(owner: string, id: string, expected: number) {
+    const dispatch = () => this.dispatchManaged(owner, id, expected);
+    if (owner.startsWith("paired:")) return (await this.refreshCreator(owner, dispatch, "run"))();
+    return dispatch();
+  }
+
+  private dispatchManaged(owner: string, id: string, expected: number) {
     const { s } = this.managed(id, owner, expected);
     if (s.route) throw new Error("Assistant schedules run only after their checks.");
     if (s.nextRunAt !== null && s.nextRunAt <= this.host.now()) throw new Error("Already due.");
     // Consume this revision before dispatch, even on failure or a restart.
     const claimed = { ...s, updatedAt: Math.max(s.updatedAt + 1, this.host.now()) };
     this.store.saveSchedule(claimed);
-    return this.run(claimed);
+    return this.run(claimed, "agent");
   }
 
   preview(when: ScheduleInput["when"]): number {
@@ -303,13 +378,27 @@ export class Scheduler {
 
   /** Keep delegated schedules recoverable even while paused or awaiting retry. */
   needsThread(threadId: string): boolean {
-    return this.list().some(s => {
-      if (s.route) return (s.route.primaryId === threadId || s.threadId === threadId || s.creatorId === threadId) && (s.paused || s.nextRunAt !== null || !!s.launching);
-      if (s.when.kind === "idle") return s.threadId === threadId && s.nextRunAt !== null;
-      if (!s.creatorId) return s.threadId === threadId && !s.paused;
-      return (s.creatorId === threadId || s.threadId === threadId) &&
-        (s.paused || s.nextRunAt !== null || s.lastError !== null);
-    });
+    return this.list().some(s => this.needs(s, threadId));
+  }
+
+  private needs(s: Schedule, threadId: string) {
+    if (s.route) return (s.route.primaryId === threadId || s.threadId === threadId || s.creatorId === threadId) && (s.paused || s.nextRunAt !== null || !!s.launching);
+    if (s.when.kind === "idle") return s.threadId === threadId && s.nextRunAt !== null;
+    if (!s.creatorId) return s.threadId === threadId && !s.paused;
+    return (s.creatorId === threadId || s.threadId === threadId) &&
+      (s.paused || s.nextRunAt !== null || s.lastError !== null);
+  }
+
+  pairedOwners(prefix: string) {
+    const active = new Set<string>();
+    const needed = new Set<string>();
+    for (const s of this.list()) {
+      if (!s.creatorId?.startsWith(prefix)) continue;
+      const id = s.creatorId.slice(prefix.length);
+      if ((!s.paused && s.nextRunAt !== null) || this.running.has(s.id)) active.add(id);
+      if (this.needs(s, s.creatorId)) needed.add(id);
+    }
+    return { active: [...active], needed: [...needed] };
   }
 
   private idleTarget(input: ScheduleInput): Thread {
@@ -358,7 +447,7 @@ export class Scheduler {
     if (upgradePermissionMode(route.targetMode) !== targetMode) throw new Error("Thread permissions changed. Restore the original mode, ask an agent to rebind the follow-up, or create a new schedule.");
     if (delegation) {
       const creator = this.owner(delegation.owner, input.projectId);
-      this.host.checkParticipants(creator, owner, target);
+      this.participants(creator, owner, target);
       // Bind the assistant, repository and watched conversation independently.
       // Any of their paths can point at a replacement directory after restart.
       accessRevision += ":" + directoryKey(owner.cwd);
@@ -526,7 +615,10 @@ export class Scheduler {
     const s = this.must(id);
     if (s.route) throw new Error("Assistant schedules run only after their checks.");
     if (s.when.kind === "idle") throw new Error("Idle follow-ups run only when the thread is ready.");
-    return this.run(s);
+    return this.withOwner(id, () => {
+      if (this.stopped || this.must(id).updatedAt !== s.updatedAt) throw new Error("Schedule changed.");
+      return this.run(s);
+    });
   }
 
   private ready(owner: Thread | undefined, target: Thread | null, s: Schedule) {
@@ -559,7 +651,7 @@ export class Scheduler {
         recipient = target;
         if (binding) prompt += `\n\nScheduled follow-up owned by assistant thread ${binding.owner.id}.`;
       } else throw new Error("Missing schedule target.");
-      if (s.creatorId && (binding?.role || recipient.id !== s.creatorId)) prompt = withSenderNote(prompt, s.creatorId);
+      if (s.creatorId && (binding?.role || recipient.id !== s.creatorId)) prompt = withSenderNote(prompt, sender(s.creatorId));
       this.store.saveSchedule(claim);
     } catch (err) {
       this.store.saveSchedule({ ...s, paused: true, nextRunAt: null, updatedAt: claim.updatedAt, lastError: errorMessage(err) });
@@ -584,12 +676,13 @@ export class Scheduler {
           waiting = !this.ready(live.owner, live.target, s);
           if (waiting) throw new Error("Waiting for readiness.");
           authorized = true;
-        });
+        }, s.creatorId);
       } catch (err) {
         this.running.delete(s.id);
         if (this.stopped || this.store.getSchedule(s.id)?.updatedAt !== claim.updatedAt) return;
         // A rejected pre-insertion check cannot have started a worker. After authorization
         // the launch may have succeeded, so keep the terminal claim.
+        if (err instanceof CreatorOffline) waiting = true;
         if (authorized) this.record(s.id, { lastError: claim.lastError + " " + errorMessage(err) });
         else {
           this.store.saveSchedule({ ...s, updatedAt: claim.updatedAt + 1, paused: !waiting,
@@ -602,11 +695,48 @@ export class Scheduler {
       this.running.delete(s.id);
       if (this.stopped) return;
       if (s.briefing) this.host.briefingStarted(recipient.id, null);
-    } else this.host.sendMessage(recipient.id, prompt, s.creatorId, { id: s.id, name: s.name.trim() || null });
+    } else this.host.sendMessage(recipient.id, prompt, s.creatorId && sender(s.creatorId), { id: s.id, name: s.name.trim() || null });
     const delivered = { lastThreadId: recipient.id, lastError: null,
       nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null, ...(s.briefing && { briefedAt: now }) };
     if (binding?.role) this.record(s.id, delivered);
     else this.store.saveSchedule({ ...claim, ...delivered });
+  }
+
+  private readonly checking = new Set<string>();
+
+  private liveCreator(id: string, action?: "write" | "run") {
+    const [, trust, thread] = id.split(":");
+    return this.host.scheduleCreator?.(trust, thread, action);
+  }
+
+  private async pairedDue(s: Schedule, id: string) {
+    if (this.checking.has(s.id) || this.running.has(s.id)) return;
+    this.checking.add(s.id);
+    try {
+      const status = await this.liveCreator(id);
+      const current = this.store.getSchedule(s.id);
+      if (!status || this.stopped || !current || current.updatedAt !== s.updatedAt ||
+          current.paused || current.nextRunAt !== s.nextRunAt) return;
+      const now = this.host.now();
+      if ("error" in status) {
+        // As locally, a settled creator skips this occurrence. Unlinking ends the delegation.
+        this.record(s.id, status.revoked || s.route
+          ? { paused: true, nextRunAt: null, lastError: status.error }
+          : { skippedAt: undefined, lastRunAt: now, nextRunAt: safeNextRun(s, now), lastError: status.error });
+        return;
+      }
+      await this.asCreator({ ...status, id }, () => {
+        if (s.route) {
+          const checking = this.checkReady(s, now);
+          this.changed();
+          return checking;
+        }
+        this.store.saveSchedule({ ...s, nextRunAt: safeNextRun(s, now) });
+        return this.run(s, "automatic").catch(() => {});
+      });
+    } finally {
+      this.checking.delete(s.id);
+    }
   }
 
   /**
@@ -622,6 +752,10 @@ export class Scheduler {
       const due = this.store.listSchedules().filter((s) => !s.paused && s.nextRunAt !== null && s.nextRunAt <= now);
       // Moved on before running, so a run that's slow to start (or a timer firing again) doesn't run it twice.
       for (const s of due) {
+        if (s.creatorId?.startsWith("paired:")) {
+          checks.push(this.pairedDue(s, s.creatorId));
+          continue;
+        }
         if (!s.route && s.when.kind !== "idle") {
           this.store.saveSchedule({ ...s, nextRunAt: safeNextRun(s, now) });
           timed.push(s);
@@ -631,7 +765,7 @@ export class Scheduler {
           console.warn(`[nimis] Couldn't finish scheduled follow-up: ${errorMessage(err)}`);
         }));
       }
-      if (due.length) this.changed();
+      if (due.some(s => !s.creatorId?.startsWith("paired:"))) this.changed();
       else this.arm();
       await Promise.all([...checks, ...timed.map(s => this.run(s).catch(() => {}))]);
     } catch (err) {
@@ -644,15 +778,21 @@ export class Scheduler {
    * Starts the schedule's thread or sends its prompt, and records how that went. A schedule whose
    * thread was deleted is paused, since every run would fail the same way.
    */
-  private async run(s: Schedule): Promise<Thread> {
+  private async run(s: Schedule, source: "agent" | "automatic" | "user" = "user"): Promise<Thread> {
     const at = this.host.now();
     const delegated = !!this.store.scheduleDelegation(s.id);
     if (delegated && this.running.has(s.id)) throw new Error("Already dispatching this schedule.");
     if (delegated) this.running.add(s.id);
     let thread: Thread;
     try {
-      thread = await this.start(s);
+      thread = await this.start(s, source === "agent" ? "run" : undefined);
     } catch (err) {
+      if (source === "automatic" && err instanceof CreatorOffline && this.store.getSchedule(s.id)?.updatedAt === s.updatedAt) {
+        // No insertion took place. Restore the due time for one catch-up after reconnect.
+        this.store.saveSchedule(s);
+        this.arm();
+        throw err;
+      }
       const gone = err instanceof ThreadGoneError;
       this.record(s.id, { skippedAt: undefined, lastRunAt: at, lastError: errorMessage(err), ...(gone ? { paused: true, nextRunAt: null } : {}) });
       throw err;
@@ -664,19 +804,19 @@ export class Scheduler {
     return thread;
   }
 
-  private async start(s: Schedule): Promise<Thread> {
+  private async start(s: Schedule, action?: "run"): Promise<Thread> {
     const delegation = this.store.scheduleDelegation(s.id);
     const recheck = () => {
       if (this.must(s.id).updatedAt !== s.updatedAt) throw new Error("Schedule changed during dispatch.");
       if (delegation) this.authorize(delegation.owner, delegation.ceiling, s);
     };
     if (s.threadId !== null && !this.host.getThread(s.threadId)) throw new ThreadGoneError();
-    if (delegation && !this.host.getThread(delegation.owner)) throw new Error("Skipped: creator deleted. Recreate this schedule in Nimis.");
+    if (delegation && !delegation.owner.startsWith("paired:") && !this.host.getThread(delegation.owner)) throw new Error("Skipped: creator deleted. Recreate this schedule in Nimis.");
     if (delegation) recheck();
     const own = s.briefing ? `${s.prompt}\n\n${this.host.briefingContext(s.projectId, this.lastBriefing(s.projectId))}` : s.prompt;
-    const prompt = delegation && delegation.owner !== s.threadId ? withSenderNote(own, delegation.owner) : own;
+    const prompt = delegation && delegation.owner !== s.threadId ? withSenderNote(own, sender(delegation.owner)) : own;
     if (s.threadId === null) {
-      const thread = await this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, delegation?.owner, delegation ? recheck : undefined);
+      const thread = await this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, delegation?.owner, delegation ? recheck : undefined, s.creatorId, action);
       if (s.briefing) this.host.briefingStarted(thread.id, s.name);
       return thread;
     }
@@ -686,7 +826,7 @@ export class Scheduler {
     // waiting is skipped, so a thread held at an approval overnight doesn't wake to a pile of copies.
     if (this.host.queued(thread.id).includes(s.prompt)) throw new Error("Skipped: the prompt from its last run is still waiting in the thread's queue.");
     if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Skipped: scheduled target is busy. Run again when it is idle.");
-    this.host.sendMessage(thread.id, prompt, delegation?.owner, { id: s.id, name: s.name.trim() || null });
+    this.host.sendMessage(thread.id, prompt, delegation && sender(delegation.owner), { id: s.id, name: s.name.trim() || null });
     return thread;
   }
 
@@ -726,7 +866,8 @@ export class Scheduler {
     for (const s of this.store.listSchedules()) {
       if (s.paused || s.nextRunAt === null) continue;
       // An overdue idle check may still be due after a failed write. Avoid a tight retry loop.
-      const earliest = s.route || s.when.kind === "idle" ? this.host.now() + 1000 : 0;
+      const earliest = s.creatorId?.startsWith("paired:") && s.nextRunAt <= this.host.now()
+        ? this.host.now() + 5000 : s.route || s.when.kind === "idle" ? this.host.now() + 1000 : 0;
       next = Math.min(next, Math.max(earliest, s.nextRunAt));
     }
     if (next === Infinity) return;

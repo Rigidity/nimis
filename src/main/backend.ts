@@ -1504,15 +1504,23 @@ export class Backend {
       emit,
       {
         now: () => this.now(),
-        getThread: (id) => this.deleting.has(id) ? undefined : this.store.getThread(id),
-        createThread: (input, owner, recheck) => this.createThread(input, owner, [], recheck),
+        getThread: (id) => this.deleting.has(id) ? undefined : this.getThread(id),
+        inbound: id => this.desktops.inbound(id),
+        scheduleCreator: (trust, thread, action) => this.desktops.scheduleCreator(trust, thread, action),
+        scheduleLinked: trust => this.desktops.scheduleLinked(trust),
+        createThread: (input, owner, recheck, creator, action) => {
+          const pairedLead = owner?.startsWith("paired:") ? owner.split(":")[2] : undefined;
+          const refreshSchedule = creator?.startsWith("paired:") && recheck
+            ? () => this.scheduler.refreshCreator(creator, recheck, action) : undefined;
+          return this.createThread(input, pairedLead ? undefined : owner, [], recheck, undefined, { pairedLead, refreshSchedule });
+        },
         workerRoles: (owner, project) => this.workerRoles(owner, project),
         recovering: id => this.resumes.has(id),
         followUpInput: request => this.followUpInput(request),
         checkParticipants: (creator, assistant, target) => {
-          if (!this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");
+          if (creator && !this.eligibleForSettings(creator)) throw new Error("Follow-up creator unavailable.");
           for (const [name, t] of [["creator", creator], ["assistant", assistant], ["watched thread", target]] as const) {
-            if (!t || (name === "assistant" && t.id === creator.id)) continue;
+            if (!t || (name === "assistant" && t.id === creator?.id)) continue;
             if (!available(t) || (name !== "creator" && (!this.localProposalCaller(t) || this.changingPermissions.has(t.id)))) {
               throw new Error(`Follow-up ${name} unavailable.`);
             }
@@ -2270,6 +2278,11 @@ export class Backend {
   }
 
   // Schedules
+
+  // Transient states must not turn an overdue paired follow-up into a permanent failure.
+  scheduleCreatorReady(id: string) {
+    return !this.resumes.has(id) && !this.changingPermissions.has(id);
+  }
 
   get scheduleTools() {
     return this.scheduler;
@@ -3454,7 +3467,7 @@ export class Backend {
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
     // pairedLead: the thread on a paired desktop that asked for this one, which can't be its parent here (see Desktops.createPaired).
-    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string }): Promise<Thread> {
+    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; refreshSchedule?: () => Promise<() => void> }): Promise<Thread> {
     const overrideUsageStop = request?.overrideUsageStop === true;
     // Who delegated it, here or on a paired desktop.
     const lead = fromThread ?? request?.pairedLead;
@@ -3487,6 +3500,7 @@ export class Backend {
     // stuck filesystem mustn't hold up the thread, though; detection waits for it then.
     const lookup = general ? Promise.resolve() : this.lookUpGitHubRepo(project.path);
     await Promise.race([lookup, sleep(REPO_LOOKUP_WAIT_MS, undefined, { ref: false })]);
+    if (request?.refreshSchedule) recheckSchedule = await request.refreshSchedule();
     if (!general && !this.store.getProject(project.id)) throw new Error("Unknown project.");
     // Checked before anything is made, so a target that isn't a link fails the whole call. A "#12"
     // needs the repository, so this waits for its lookup if the race above didn't.
@@ -6838,7 +6852,7 @@ export class Backend {
         const child = this.store.getThread(threadId);
         return child?.parentId === id && (this.activeWork(child) || this.attentionChecks.has(threadId));
       })
-      || this.scheduler.hasActiveDelegation(id) || [...this.prRoutes.values()].some(route => route.parent === id);
+      || this.scheduler.hasActiveDelegation(id) || this.desktops.scheduleDependsOn(id, "active") || [...this.prRoutes.values()].some(route => route.parent === id);
   }
 
   private pendingSettlementWork(thread: Thread, self = false): boolean {
@@ -7043,6 +7057,8 @@ export class Backend {
         : "It reopens this thread when it next runs.";
       left.push(`Schedule "${s.name}" (${s.id}) is kept. ${effect}`);
     }
+    if (this.desktops.scheduleDependsOn(id, "active"))
+      left.push("Schedules on paired desktops are kept. While this creator is settled, timed runs are skipped and assistant follow-ups pause at their next check.");
     const settling = this.settleThread(id, fromThread, true);
     // Settling pauses what's left of its queue before its first await.
     const queued = this.store.listQueue(id).length;
@@ -7402,7 +7418,7 @@ export class Backend {
       const now = this.now();
       if (due === null || due > now) continue;
       // A schedule still writes to it: it's settled between runs, not done with.
-      if (this.scheduler.needsThread(thread.id)) continue;
+      if (this.scheduler.needsThread(thread.id) || this.desktops.scheduleDependsOn(thread.id, "needed")) continue;
       const tried = this.cleanupTried.get(thread.id);
       if (tried !== undefined && now - tried < CLEANUP_RETRY_MS) continue;
       this.cleanupTried.set(thread.id, now);
@@ -7649,7 +7665,7 @@ export class Backend {
       if (this.deleting.has(thread.id)) return "Its thread is being deleted.";
       if (thread.settledAt === null) return "Its thread isn't settled.";
       if (thread.worktreePath === null || diskPathKey(thread.worktreePath) !== diskPathKey(entry.path)) return "Its thread is still being set up.";
-      if (this.scheduler.needsThread(thread.id)) return "A schedule needs this thread.";
+      if (this.scheduler.needsThread(thread.id) || this.desktops.scheduleDependsOn(thread.id, "needed")) return "A schedule needs this thread.";
     } else if (this.removingOrphans.has(diskPathKey(entry.path))) {
       return "It's being removed.";
     }

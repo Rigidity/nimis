@@ -3,6 +3,9 @@
 // results, errors and effects. Private and Incognito threads are the exception, covered in desktops.test.ts.
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
+import { Desktops } from "./desktops";
+import { createHandlers } from "./api";
+import { FakeSpeech } from "../sandbox/fakeSpeech";
 import type { Backend } from "./backend";
 import type { RunnerHooks } from "./runner";
 import type { NimisToolName } from "./mcp";
@@ -11,7 +14,7 @@ import type { Store } from "./db";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commit, sh, waitFor } from "../test/helpers";
-import { setup } from "../test/pairedDesktops";
+import { approve, setup } from "../test/pairedDesktops";
 import { PAIRED_TURN_NEWS } from "@shared/desktop";
 import { feedSdk } from "../test/sdkEvents";
 
@@ -597,3 +600,355 @@ for (const path of ["server", "direct"] as const)
     b.backend.desktops.unwatchPaired(paired.idle, lead);
     expect(await call("watch_thread", { threadId: paired.worker, events })).toMatchObject({ error: false });
   });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s lead manages schedules on a paired desktop as on its own`, async role => {
+    const { a, b, call, sides, lead } = await pairedFixture(role, path);
+    const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === sides[1].idle)!.device;
+    const transcripts: unknown[][] = [];
+    const when = { kind: "once", at: Date.now() + 3600000 };
+    for (const { name, idle, backend, store } of sides) {
+      const projectId = (name === "local" ? a : b).project.id;
+      const route = name === "local" ? {} : { device };
+      const input = { projectId, name: "report", prompt: "report", threadId: idle, workspace: "local",
+        model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when };
+      const log: unknown[] = [];
+      const invoke = async (tool: NimisToolName, args: Record<string, unknown>, error = false) => {
+        const response = await call(tool, tool === "create_schedule" ? args : { ...route, ...args });
+        expect(response.error, response.text).toBe(error);
+        if (error) {
+          log.push([tool, response.text]);
+          return;
+        }
+        const result = JSON.parse(response.text);
+        expect(result.device).toBe(route.device);
+        delete result.device;
+        log.push([tool, JSON.parse(JSON.stringify(result, (key, value) =>
+          ["updatedAt", "id", "threadId", "projectId", "deleted"].includes(key) ? key : value))]);
+        return result;
+      };
+      expect((await invoke("preview_schedule", { when })).nextRunAt).toBe(when.at);
+      await invoke("create_schedule", { input: { ...input, permissionMode: "bypassPermissions" }, requestId: "no" }, true);
+      expect(backend.listSchedules()).toHaveLength(0);
+      const { id, updatedAt } = await invoke("create_schedule", { input, requestId: "create" });
+      expect(store.getSchedule(id)?.threadId).toBe(idle);
+      if (route.device) expect(a.backend.desktops.scheduleDependsOn(lead, "active")).toBe(true);
+      expect((await invoke("list_schedules", { projectId })).schedules).toMatchObject([{ id, managed: true }]);
+      const paused = await invoke("set_schedule_paused", { id, expectedUpdatedAt: updatedAt, paused: true });
+      expect(paused.paused).toBe(true);
+      if (route.device) expect(a.backend.desktops.scheduleDependsOn(lead, "active")).toBe(false);
+      await invoke("delete_schedule", { id, expectedUpdatedAt: updatedAt }, true);
+      const updated = await invoke("update_schedule", { id, expectedUpdatedAt: paused.updatedAt, input: { ...input, prompt: "new" } });
+      const run = { id, expectedUpdatedAt: updated.updatedAt };
+      expect((await invoke("run_schedule_now", run)).threadId).toBe(idle);
+      await invoke("run_schedule_now", run, true);
+      expect(store.getSchedule(id)?.lastThreadId).toBe(idle);
+      await invoke("delete_schedule", { id, expectedUpdatedAt: store.getSchedule(id)!.updatedAt });
+      expect(backend.listSchedules()).toHaveLength(0);
+      transcripts.push(log);
+    }
+    expect(transcripts[1]).toEqual(transcripts[0]);
+  });
+
+it("waits offline, coalesces missed runs and checks the creator again before spending", async () => {
+  const { a, b, call, lead, sides } = await pairedFixture("ordinary", "direct");
+  const idle = sides[1].idle;
+  const input = { projectId: b.project.id, name: "scheduled", prompt: "report", threadId: idle, workspace: "local",
+    model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@hourly" } };
+  const { text, error } = await call("create_schedule", { input, requestId: "one" });
+  expect(error, text).toBe(false);
+  const { id } = JSON.parse(text);
+  const due = () => b.store.saveSchedule({ ...b.store.getSchedule(id)!, nextRunAt: Date.now() - 36000000 });
+  const y = b.backend.desktops;
+  const deliveries = () => b.store.listEvents(idle).filter(e => e.event.kind === "user").length;
+  const before = deliveries();
+  const wire = y.transport;
+  y.transport = async () => { throw new Error("Offline"); };
+  const run = { device: JSON.parse(text).device, id, expectedUpdatedAt: JSON.parse(text).updatedAt };
+  expect((await call("run_schedule_now", run)).text).toMatch(/offline/i);
+  expect(b.store.getSchedule(id)?.updatedAt).toBe(run.expectedUpdatedAt);
+  due();
+  await b.backend.runDueSchedules();
+  expect(b.store.getSchedule(id)).toMatchObject({ paused: false, lastRunAt: null });
+  expect(deliveries()).toBe(before);
+  y.transport = wire;
+  a.store.updateThread(lead, { settledAt: Date.now() });
+  await b.backend.runDueSchedules();
+  expect(b.store.getSchedule(id)).toMatchObject({ paused: false, lastError: expect.stringMatching(/settled/), nextRunAt: expect.any(Number) });
+  expect(deliveries()).toBe(before);
+  a.store.updateThread(lead, { settledAt: null });
+  due();
+  const overdue = b.store.getSchedule(id)!.nextRunAt;
+  y.transport = async () => { throw new Error("Offline"); };
+  await b.backend.runDueSchedules();
+  expect(b.store.getSchedule(id)?.nextRunAt).toBe(overdue);
+  y.transport = wire;
+  await Promise.all([b.backend.runDueSchedules(), b.backend.runDueSchedules()]);
+  expect(b.store.getSchedule(id)).toMatchObject({ lastThreadId: idle, lastError: null });
+  expect(b.store.getSchedule(id)!.nextRunAt).toBeGreaterThan(Date.now());
+  expect(deliveries()).toBe(before + 1);
+  a.store.updateThread(lead, { permissionMode: "plan" });
+  due();
+  await b.backend.runDueSchedules();
+  expect(b.store.getSchedule(id)?.lastError).toMatch(/permissions/);
+  a.store.updateThread(lead, { permissionMode: "auto" });
+  await y.ui({ op: "revoke", trustId: y.state().trustId! });
+  due();
+  await b.backend.runDueSchedules();
+  expect(b.store.getSchedule(id)).toMatchObject({ paused: true, lastError: expect.stringMatching(/linked/) });
+  const x = a.backend.desktops;
+  await waitFor(() => !x.state().device, "revoked");
+  const { invite } = await x.ui({ op: "invite", local: "https://one.demo.ts.net", remote: "https://two.demo.ts.net" });
+  await y.ui({ op: "pair", invite: invite! });
+  await approve(x);
+  await x.poll();
+  await y.poll();
+  await expect(b.backend.runScheduleNow(id)).rejects.toThrow(/linked/);
+  expect(deliveries()).toBe(before + 1);
+});
+
+it("requires schedule support and rechecks assistant follow-ups on the destination", async () => {
+  const { a, b, call, sides, lead } = await pairedFixture("assistant", "server");
+  const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
+  await sides[1].sync();
+  const input = { projectId: b.project.id, name: "follow up", prompt: "check", threadId: sides[1].idle,
+    primaryId: assistant.id, delivery: "thread", condition: "ready", workspace: "local", when: { kind: "idle" } };
+  const args = { input, requestId: "follow-up" };
+  const response = await call("create_schedule", args);
+  expect(response.error, response.text).toBe(false);
+  const { id } = JSON.parse(response.text);
+  const api = createHandlers(b.backend, { pickDirectory: vi.fn(), openPath: vi.fn(), launch: vi.fn(), speech: new FakeSpeech(() => {}) });
+  await api.setSchedulePaused(id, true);
+  await api.updateSchedule(id, { ...b.store.getSchedule(id)!, name: "Updated" });
+  await api.setSchedulePaused(id, false);
+  expect(b.store.getSchedule(id)).toMatchObject({ paused: false, name: "Updated" });
+  b.store.saveSchedule({ ...b.store.getSchedule(id)!, nextRunAt: Date.now() - 1000 });
+  const resumes = (a.backend as unknown as { resumes: Map<string, unknown> }).resumes;
+  resumes.set(lead, {});
+  await b.backend.runDueSchedules();
+  expect(b.store.getSchedule(id)).toMatchObject({ paused: false, lastThreadId: null });
+  resumes.delete(lead);
+  await b.backend.runDueSchedules();
+  expect(b.store.getSchedule(id)).toMatchObject({ lastThreadId: sides[1].idle, lastError: null });
+  for (const peer of (a.backend.desktops as unknown as { peers: Map<string, { features: string[] }> }).peers.values())
+    peer.features = peer.features.filter(f => f !== "agent-schedules/1");
+  expect(await call("create_schedule", args)).toMatchObject({ error: true, text: expect.stringMatching(/Update Nimis/) });
+  expect(a.backend.listSchedules()).toHaveLength(0);
+});
+
+it.each(["regular", "worker"])("refreshes the paired creator after repository lookup for %s launches", async kind => {
+  const { a, b, call, lead, sides } = await pairedFixture("ordinary", "direct");
+  const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === sides[1].idle)!.device;
+  const projectId = b.project.id;
+  const destination = kind === "regular" ? { model: "claude-haiku-5-5", permissionMode: "auto", effort: "low" } : {
+    primaryId: (await b.backend.createAssistant({ permissionMode: "auto" })).id, delivery: "worker", condition: "ready",
+    roleId: b.backend.createTemplate({ kind: "role", projectId, name: "Reporter", text: "Summarize.",
+      workspace: null, permissionMode: null, effort: null, model: null }).id,
+  };
+  const input = { ...destination, projectId, name: "check", prompt: "report", threadId: null, workspace: "local",
+    when: { kind: "once", at: Date.now() + 3600000 } };
+  const response = await call("create_schedule", { device, input, requestId: "new" });
+  expect(response.error, response.text).toBe(false);
+  const { id } = JSON.parse(response.text);
+  const before = b.backend.listThreads().map(t => t.id);
+  const lookup = vi.spyOn(b.backend as unknown as { lookUpGitHubRepo(path: string): Promise<string | null> }, "lookUpGitHubRepo")
+    .mockImplementationOnce(async () => {
+      a.store.updateThread(lead, { permissionMode: "plan" });
+      return null;
+    });
+  b.store.saveSchedule({ ...b.store.getSchedule(id)!, nextRunAt: Date.now() - 1 });
+  await b.backend.runDueSchedules();
+  expect(lookup).toHaveBeenCalled();
+  expect(b.store.getSchedule(id)?.lastError).toMatch(/permissions/);
+  expect(b.backend.listThreads().map(t => t.id)).toEqual(before);
+  a.store.updateThread(lead, { permissionMode: "auto" });
+  const retry = await call("create_schedule", { device, input: { ...input, prompt: "retry" }, requestId: "retry" });
+  expect(retry.error, retry.text).toBe(false);
+  const next = JSON.parse(retry.text).id;
+  b.store.saveSchedule({ ...b.store.getSchedule(next)!, nextRunAt: Date.now() - 1 });
+  const changing = (a.backend as unknown as { changingPermissions: Map<string, unknown> }).changingPermissions;
+  lookup.mockImplementationOnce(async () => {
+    changing.set(lead, {});
+    return null;
+  });
+  await b.backend.runDueSchedules();
+  expect(b.store.getSchedule(next)).toMatchObject({ paused: false, lastThreadId: null });
+  expect(b.backend.listThreads()).toHaveLength(before.length);
+  changing.delete(lead);
+  const retryAt = b.store.getSchedule(next)!.nextRunAt;
+  expect(retryAt).not.toBeNull();
+  vi.spyOn(b.backend, "now").mockReturnValue(Math.max(Date.now(), retryAt!));
+  await b.backend.runDueSchedules();
+  const launched = b.store.getSchedule(next)!;
+  expect(launched.lastError).toBeNull();
+  expect(b.backend.getThread(launched.lastThreadId!)?.projectId).toBe(projectId);
+  expect(b.backend.listThreads()).toHaveLength(before.length + 1);
+});
+
+it("enforces privacy, delegation and user-requested changes on an explicit device", async () => {
+  const { a, b, call, lead, sides } = await pairedFixture("ordinary", "direct");
+  const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === sides[1].idle)!.device;
+  const projectId = b.project.id;
+  const hidden = await b.backend.createThread({ projectId, workspace: "local", privacy: "private", fromUser: true, prompt: "private" });
+  const input = { projectId, threadId: sides[1].idle, prompt: "report", name: "check", workspace: "local",
+    model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when: { kind: "idle" } };
+  const create = { device, requestId: "idle", userRequested: true };
+  expect((await call("create_schedule", { ...create, input: { ...input, threadId: hidden.id } })).error).toBe(true);
+  const inbound = vi.spyOn(a.backend.desktops, "inbound").mockReturnValue(true);
+  expect((await call("create_schedule", { ...create, input: { ...input, threadId: null, when: { kind: "cron", cron: "@daily" } } })).text).toMatch(/cannot delegate/);
+  inbound.mockRestore();
+  expect(b.backend.listSchedules()).toHaveLength(0);
+  const peer = a.backend.desktops.pairedTarget(input.threadId)!.p;
+  const host = peer.host;
+  peer.host = undefined;
+  expect((await call("create_schedule", { ...create, input: { ...input, when: { kind: "cron", cron: "@daily" } } })).text).toMatch(/both directions/);
+  const result = await call("create_schedule", { ...create, input });
+  peer.host = host;
+  expect(result.error, result.text).toBe(false);
+  const { id, updatedAt } = JSON.parse(result.text);
+  expect(b.store.getSchedule(id)?.creatorId).toBeUndefined();
+  const change = { device, id, expectedUpdatedAt: updatedAt, input: { ...input, prompt: "changed" } };
+  expect((await call("update_schedule", change)).error).toBe(true);
+  a.store.updateThread(lead, { permissionMode: "plan" });
+  expect((await call("update_schedule", { ...change, userRequested: true })).text).toMatch(/plan mode/);
+  expect(b.store.getSchedule(id)?.prompt).toBe("report");
+  a.store.updateThread(lead, { permissionMode: "auto" });
+  expect((await call("update_schedule", { ...change, userRequested: true })).error).toBe(false);
+  expect(b.store.getSchedule(id)?.prompt).toBe("changed");
+});
+
+it.each([0, 1])("rechecks a requester interrupted while looking up the paired creator (side %i)", async side => {
+  const { b, call, sides } = await pairedFixture("ordinary", "direct");
+  const input = { projectId: b.project.id, name: "check", prompt: "report", threadId: sides[1].idle, workspace: "local",
+    primaryId: (await b.backend.createAssistant({ permissionMode: "auto" })).id, delivery: "thread", condition: "ready",
+    when: { kind: "cron", cron: "@daily" } };
+  await sides[1].sync();
+  const response = await call("create_schedule", { input, requestId: "interrupt" });
+  expect(response.error, response.text).toBe(false);
+  const { id } = JSON.parse(response.text);
+  const paused = b.backend.setSchedulePaused(id, true);
+  const editor = sides[side];
+  const device = side === 0 ? JSON.parse(response.text).device : undefined;
+  const interrupted = (editor.backend as unknown as { interrupted: Set<string> }).interrupted;
+  const request = () => editor.hooks.nimis.call("set_schedule_paused", {
+    device,
+    id, expectedUpdatedAt: paused.updatedAt, paused: false, userRequested: true,
+  });
+  const check = b.backend.desktops.scheduleCreator.bind(b.backend.desktops);
+  vi.spyOn(b.backend.desktops, "scheduleCreator").mockImplementationOnce(async (...args) => {
+    const status = await check(...args);
+    interrupted.add(editor.worker);
+    return status;
+  });
+  expect((await request()).isError).toBe(true);
+  expect(b.store.getSchedule(id)).toMatchObject({ paused: true, updatedAt: paused.updatedAt });
+  interrupted.delete(editor.worker);
+  expect((await request()).isError).toBeFalsy();
+  expect(b.store.getSchedule(id)?.paused).toBe(false);
+});
+
+it("keeps regular editor controls offline and refuses Run now interrupted during setup", async () => {
+  const { a, b, call, sides, lead } = await pairedFixture("ordinary", "direct");
+  const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === sides[1].idle)!.device;
+  const input = { projectId: b.project.id, name: "check", prompt: "report", threadId: null, workspace: "local",
+    model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" } } as const;
+  const response = await call("create_schedule", { device, input, requestId: "manual" });
+  expect(response.error, response.text).toBe(false);
+  const { id, updatedAt } = JSON.parse(response.text);
+  const interrupted = (a.backend as unknown as { interrupted: Set<string> }).interrupted;
+  vi.spyOn(b.backend as unknown as { lookUpGitHubRepo(path: string): Promise<string | null> }, "lookUpGitHubRepo")
+    .mockImplementationOnce(async () => {
+      interrupted.add(lead);
+      return null;
+    });
+  const before = b.backend.listThreads().length;
+  expect((await call("run_schedule_now", { device, id, expectedUpdatedAt: updatedAt })).error).toBe(true);
+  expect(interrupted.has(lead)).toBe(true);
+  expect(b.backend.listThreads()).toHaveLength(before);
+  interrupted.delete(lead);
+  const api = createHandlers(b.backend, { pickDirectory: vi.fn(), openPath: vi.fn(), launch: vi.fn(), speech: new FakeSpeech(() => {}) });
+  const wire = b.backend.desktops.transport;
+  b.backend.desktops.transport = async () => { throw new Error("offline"); };
+  await api.setSchedulePaused(id, true);
+  await api.updateSchedule(id, { ...input, name: "edited" });
+  await api.setSchedulePaused(id, false);
+  expect(b.store.getSchedule(id)).toMatchObject({ name: "edited", paused: false });
+  await api.setSchedulePaused(id, true);
+  const paused = b.store.getSchedule(id)!;
+  const resume = await sides[1].hooks.nimis.call("set_schedule_paused", {
+    id, expectedUpdatedAt: paused.updatedAt, paused: false, userRequested: true,
+  });
+  expect(resume.isError).toBeFalsy();
+  expect(b.store.getSchedule(id)?.paused).toBe(false);
+  await expect(b.backend.runScheduleNow(id)).rejects.toThrow(/offline/);
+  b.backend.desktops.transport = wire;
+  await b.backend.runScheduleNow(id);
+  expect(b.backend.listThreads()).toHaveLength(before + 1);
+});
+
+it("keeps the newer dependency across a late listing and offline restart until the destination deletes it", async () => {
+  const { a, b, call, sides, lead } = await pairedFixture("ordinary", "direct");
+  const x = a.backend.desktops;
+  const device = x.pairedTarget(sides[1].idle)!.device;
+  const projectId = a.project.id;
+  a.backend.updateProject(projectId, { name: b.project.name });
+  const wire = x.transport;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let delayed = false;
+  x.transport = async (...args) => {
+    const reply = await wire(...args);
+    if (args[1] === "human" && !delayed) {
+      delayed = true;
+      await held;
+    }
+    return reply;
+  };
+  const list = call("list_schedules", { device, projectId });
+  await waitFor(() => delayed, "listing held");
+  const input = { projectId, name: "check", prompt: "report", threadId: sides[1].idle, workspace: "local",
+    model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" } };
+  const result = await call("create_schedule", { input, requestId: "translate" });
+  release();
+  expect((await list).error).toBe(false);
+  expect(result.error, result.text).toBe(false);
+  const { id } = JSON.parse(result.text);
+  expect(b.store.getSchedule(id)?.projectId).toBe(b.project.id);
+  expect(x.scheduleDependsOn(lead, "active")).toBe(true);
+  feedSdk(a.backend, lead, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => a.statusOf(lead) === "idle", "creator stopped");
+  const settled = await a.backend.settleAtUserRequest(lead, sides[0].worker);
+  expect(settled.left.join(" ")).toMatch(/paired desktops/);
+  const restored = new Desktops(a.backend, a.store);
+  try {
+    expect(restored.scheduleDependsOn(lead, "needed")).toBe(true);
+    b.backend.deleteSchedule(id);
+    restored.transport = (_, ...args) => b.backend.desktops.receive(...args);
+    await restored.poll();
+    expect(restored.scheduleDependsOn(lead, "needed")).toBe(false);
+  } finally {
+    restored.shutdown();
+  }
+});
+
+it("does not turn a repository named @no-project into general tasks and distinguishes lost replies", async () => {
+  const { a, b, call, sides } = await pairedFixture("ordinary", "direct");
+  const x = a.backend.desktops;
+  const device = x.pairedTarget(sides[1].idle)!.device;
+  a.backend.updateProject(a.project.id, { name: "@no-project" });
+  const when = { kind: "cron", cron: "@daily" };
+  const input = { projectId: a.project.id, name: "check", prompt: "report", threadId: null, workspace: "local",
+    model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when };
+  const create = { device, input, requestId: "reserved" };
+  expect((await call("create_schedule", create)).text).toMatch(/No project/);
+  expect(b.backend.listSchedules()).toHaveLength(0);
+  const wire = x.transport;
+  x.transport = async (...args) => {
+    await wire(...args);
+    throw new Error("Lost reply");
+  };
+  expect((await call("preview_schedule", { device, when })).text).not.toMatch(/outcome is unknown/);
+  expect((await call("list_schedules", { device, projectId: b.project.id })).text).not.toMatch(/outcome is unknown/);
+  expect((await call("create_schedule", { ...create, input: { ...input, projectId: b.project.id } })).text).toMatch(/outcome is unknown.*list_schedules/);
+  expect(b.backend.listSchedules()).toHaveLength(1);
+});
