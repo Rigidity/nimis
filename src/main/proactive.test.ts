@@ -1121,6 +1121,8 @@ describe("the updater's checks and timers", () => {
 
     const again = setUp({ dir: t.dir, github: t.github });
     again.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
+    // A home reset can reconfigure updates before the first repository lookup.
+    again.updater.reconfigure(true);
     expect(again.updater.waiting).toBe(1);
     again.issue(3, { createdAt: Date.now() + 10 });
     await again.updater.check();
