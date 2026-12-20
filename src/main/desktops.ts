@@ -264,6 +264,11 @@ export class Desktops {
   private joining?: Member;
   private stopped = false;
   private boot = randomUUID();
+  /**
+   * Each paired desktop's current boot as it stated it, the boots it stated before, and the threads
+   * there that sent agent requests during the current one. In memory only, like the control it ends.
+   */
+  private callers = new Map<string, { boot?: string; ended: Set<string>; senders: Set<string> }>();
   readonly lan: Lan;
   private path?: string;
   private active = new Set<string>();
@@ -343,6 +348,9 @@ export class Desktops {
     clearTimeout(p.timer);
     if (this.data.announced) delete this.data.announced[this.trustId(p)];
     this.peers.delete(p.device);
+    // Control ends with the link, as it would with a restart.
+    this.endAgentControl(p.device);
+    this.callers.delete(p.device);
     this.setDirectory(p, undefined);
     if (this.data.contacts) delete this.data.contacts[p.device];
     for (const [repo, device] of Object.entries(this.data.lastUsed ?? {}))
@@ -878,7 +886,7 @@ export class Desktops {
             author === p.device && "add" in action ? [action.add.id] : []);
           const change = signedChange(this.keys(), log, this.data.id, { remove: p.device, retained });
           this.install({ ...log, changes: [...log.changes, change] });
-          void this.send(p, "hello", { group: this.data.group }, true).catch(() => {});
+          void this.send(p, "hello", { group: this.data.group, boot: this.boot }, true).catch(() => {});
           for (const other of this.peers.values()) this.schedule(other);
         } else {
           void this.send(p, "revoke", {}).catch(() => {});
@@ -1008,7 +1016,10 @@ export class Desktops {
       this.freshIdentity();
       return {};
     }
-    if (channel === "hello") return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
+    if (channel === "hello") {
+      this.callerBoot(p.device, body.boot);
+      return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
+    }
     return this.dispatch(p, channel, body);
   }
   private async receiveGroup(channel: string, bearer: string, wire: { from: string; exchange: string; box: string }) {
@@ -1051,6 +1062,7 @@ export class Desktops {
         this.save();
       }
       this.learnAddress(p, body.address);
+      this.callerBoot(p.device, body.boot);
       return reply({ id: this.data.id, features: capabilities, sharing: "control", group: this.data.group,
         address: this.advertisedAddress(), boot: this.boot });
     }
@@ -1086,7 +1098,11 @@ export class Desktops {
           // Agents get what people with control get, checked here as for a local sender.
           requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
           requireThat(p.host.control, "View only on the owning Mac.");
-          return handleAgentRequest(this.backend, body.request);
+          try {
+            return await handleAgentRequest(this.backend, body.request);
+          } finally {
+            this.agentSender(p, body.boot, body.request?.sender?.thread);
+          }
         }
         if (body.op === "prNews") {
           requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
@@ -1636,6 +1652,43 @@ export class Desktops {
     const lan = this.lan.state().addresses;
     return lan.length === 1 ? lan[0] : undefined;
   }
+  /**
+   * A paired desktop states its boot in each hello and agent request. A boot not seen before is a new
+   * run: the queue control its threads held here ends, as a local restart ends a local thread's. Returns
+   * whether the stated boot is the current one. Older desktops state none and keep their control until
+   * they restart on a version that does, or this Mac restarts. One that goes back to stating none loses it.
+   */
+  private callerBoot(device: string, stated: unknown): boolean {
+    const boot = uuid.safeParse(stated).success ? stated as string : undefined;
+    const caller = this.callers.get(device) ?? { ended: new Set<string>(), senders: new Set<string>() };
+    this.callers.set(device, caller);
+    if (boot === caller.boot || (boot && caller.ended.has(boot))) return boot === caller.boot;
+    if (caller.boot) {
+      caller.ended.add(caller.boot);
+      // Forgetting an early boot only lets a very late request from it keep its control.
+      if (caller.ended.size > 16) caller.ended.delete(caller.ended.values().next().value!);
+    }
+    caller.boot = boot;
+    this.endAgentControl(device);
+    return true;
+  }
+  private endAgentControl(device: string) {
+    const caller = this.callers.get(device);
+    if (!caller?.senders.size) return;
+    const senders = caller.senders;
+    caller.senders = new Set();
+    this.backend.revokeAgentControl(senders);
+  }
+  /** Notes a thread on a paired desktop that sent an agent request, once handled, under the boot the request stated. */
+  private agentSender(p: Peer, boot: unknown, thread: unknown) {
+    // This Mac's own threads can't send from another (see handleAgentRequest).
+    if (!uuid.safeParse(thread).success || this.backend.getLocalThread(thread as string)) return;
+    const sender = new Set([thread as string]);
+    // Unlinked while the request was handled. A request from an earlier run, handled after the new run
+    // started, also ends what the thread holds from the new run, which errs towards less control.
+    if (this.peers.get(p.device) !== p || !this.callerBoot(p.device, boot)) return this.backend.revokeAgentControl(sender);
+    this.callers.get(p.device)!.senders.add(thread as string);
+  }
   private learnAddress(p: Peer, value?: string) {
     if (!value || p.manual === value || !this.data.lan) return;
     this.contact(p).manual = p.manual = endpoint(value);
@@ -1703,7 +1756,7 @@ export class Desktops {
   /** Sends `request` to `p`. A request that changes something and may have arrived is never retried blindly. */
   private async ask(sender: ReturnType<Desktops["sender"]>, p: Peer, request: (AgentCall & { id: string }) | CreateCall): Promise<AgentReply> {
     try {
-      return await this.send(p, "human", { op: "agent", device: p.device, request: { ...request, sender } });
+      return await this.send(p, "human", { op: "agent", device: p.device, boot: this.boot, request: { ...request, sender } });
     } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
       if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal)) {
@@ -2122,7 +2175,7 @@ export class Desktops {
       this.check(p);
       const pair = this.data.pair;
       const upgrade = pair && await this.upgradeOffer(pair);
-      const hello = await this.send(p, "hello", { group: this.data.group, upgrade, address: this.advertisedAddress() });
+      const hello = await this.send(p, "hello", { group: this.data.group, upgrade, address: this.advertisedAddress(), boot: this.boot });
       if (pair && upgrade && hello.upgrade) {
         this.upgrade(pair, upgrade, hello.upgrade);
         return this.pollPeer(this.peers.get(p.device)!);
