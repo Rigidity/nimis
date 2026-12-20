@@ -20,8 +20,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 
-/** The threads of another linked Mac that chips can name: where they are and how to open one. */
-export type ElsewhereThreads = { threads: readonly Thread[]; where: string; open: (threadId: string) => void };
+/** The threads of another linked Mac that chips can name: where they are and how to open one. `trustId` names a linked Mac. */
+export type ElsewhereThreads = { threads: readonly Thread[]; where: string; open: (threadId: string) => void; trustId?: string };
 
 /**
  * Every thread, and how to open one, for the chips in a thread's view. `elsewhere` holds the other
@@ -32,19 +32,28 @@ export const ThreadNavContext = createContext<{
   elsewhere?: readonly ElsewhereThreads[];
 }>({ threads: [], tasks: {}, projects: [], open: () => {} });
 
+/** A thread by id, here first, else on a linked Mac (`where`), and how to open it. */
+export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>, "threads" | "open" | "elsewhere">, threadId: string) {
+  const local = nav.threads.find((t) => t.id === threadId);
+  if (local) return { thread: local, open: nav.open };
+  for (const { threads, where, open } of nav.elsewhere ?? []) {
+    const thread = threads.find((t) => t.id === threadId);
+    if (thread) return { thread, open, where };
+  }
+  return undefined;
+}
+
 /** A thread by id, as a chip that opens it, here or on a linked Mac; "a deleted thread" once it's gone. */
 export function ThreadChip({ threadId, className }: { threadId: string; className?: string }) {
-  const { threads, open, elsewhere } = useContext(ThreadNavContext);
-  const local = threads.find((t) => t.id === threadId);
-  const other = local ? undefined : elsewhere?.find((e) => e.threads.some((t) => t.id === threadId));
-  const thread = local ?? other?.threads.find((t) => t.id === threadId);
-  if (!thread) {
+  const found = findThread(useContext(ThreadNavContext), threadId);
+  if (!found) {
     return (
       <span className={cn("inline-flex items-center gap-1 text-muted-foreground italic", className)} title={`Thread ${threadId}`}>
         a deleted thread
       </span>
     );
   }
+  const { thread, open, where } = found;
   return (
     <button
       type="button"
@@ -52,12 +61,13 @@ export function ThreadChip({ threadId, className }: { threadId: string; classNam
         "no-drag inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border bg-muted/40 px-1.5 leading-snug font-medium text-foreground hover:bg-accent",
         className,
       )}
-      title={other ? `Open "${thread.title}" on ${other.where}` : `Open "${thread.title}"`}
-      onClick={() => (other ?? { open }).open(thread.id)}
+      title={where ? `Open "${thread.title}" on ${where}` : `Open "${thread.title}"`}
+      onClick={() => open(thread.id)}
     >
       <ThreadStatusIcon indicator={threadIndicator(thread.status, false)} />
       <span className="truncate">{thread.title}</span>
-      {other && <span className="shrink-0 font-normal text-muted-foreground">on {other.where}</span>}
+      {/* Gives way to the title, but keeps a share of a narrow line. */}
+      {where && <span className="max-w-1/2 min-w-0 shrink-0 truncate font-normal text-muted-foreground">on {where}</span>}
     </button>
   );
 }

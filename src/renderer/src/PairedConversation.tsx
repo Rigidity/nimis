@@ -258,8 +258,8 @@ export function PairedConversation({
   const { device, online } = state;
   // This Mac's threads and other linked Macs', which agents there may have sent or answered from.
   const outer = useContext(ThreadNavContext);
-  const elsewhere = useMemo(() => [{ threads: outer.threads, where: "this Mac", open: outer.open }, ...(outer.elsewhere ?? []).filter(e => e.threads !== directory.threads)],
-    [outer, directory.threads]);
+  const elsewhere = useMemo(() => [{ threads: outer.threads, where: "this Mac", open: outer.open }, ...(outer.elsewhere ?? []).filter(e => e.trustId !== trustId)],
+    [outer, trustId]);
   const { grant, control, defaults } = directory;
   const machine = desktopName(state);
   const call: Call = useCallback(
