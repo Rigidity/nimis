@@ -1947,13 +1947,17 @@ export class Desktops {
    * `p` to refuse as it would any project it doesn't have.
    */
   pairedDefaultProject(p: Peer, own: { name: string; githubRepo?: string | null }) {
+    const repo = own.githubRepo?.toLowerCase();
+    const sameRepo = (q: { githubRepo?: string | null }) => !!repo && q.githubRepo?.toLowerCase() === repo;
     const named = p.projects.filter(q => q.name.trim().toLowerCase() === own.name.trim().toLowerCase());
-    const candidates = named.map(q => `"${q.name}" (${q.id}${q.githubRepo ? ", " + q.githubRepo : ""})`).join(", ");
-    requireThat(named.length < 2, `Several projects on ${desktopName(p)} are named "${own.name}": ${candidates}. Pass project with one's ID.`);
+    // Those named so, and any for the caller's repository under another name.
+    const candidates = [...named, ...p.projects.filter(q => sameRepo(q) && !named.includes(q))]
+      .map(q => `"${q.name}" (${q.id}${q.githubRepo ? ", " + q.githubRepo : ""})`).join(", ");
+    requireThat(named.length < 2, `Several projects on ${desktopName(p)} are named "${own.name}". Pass project with the ID of one of: ${candidates}.`);
     const [match] = named;
     if (!match) return own.name;
-    requireThat(!own.githubRepo || !match.githubRepo || match.githubRepo.toLowerCase() === own.githubRepo.toLowerCase(),
-      `The project named "${own.name}" on ${desktopName(p)} is for ${match.githubRepo}, not ${own.githubRepo} as yours is: ${candidates}. Pass project to choose one.`);
+    requireThat(!repo || !match.githubRepo || sameRepo(match),
+      `The project named "${own.name}" on ${desktopName(p)} is for ${match.githubRepo}, not ${own.githubRepo} as yours is. Pass project with the ID of one of: ${candidates}.`);
     return match.id;
   }
   /**

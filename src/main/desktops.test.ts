@@ -2689,7 +2689,15 @@ it("starts threads by default only in the same-named project there that is for t
   const name = a.project.name;
   const mismatch = await create();
   expect(mismatch).toEqual({ error: true, text: expect.stringContaining(`The project named "${name}" on `) });
-  expect(mismatch.text).toContain(`is for acme/other, not acme/app as yours is: "${b.project.name}" (${b.project.id}, acme/other). Pass project to choose one.`);
+  expect(mismatch.text).toContain(`is for acme/other, not acme/app as yours is. Pass project with the ID of one of: "${b.project.name}" (${b.project.id}, acme/other).`);
+  // A project there for the caller's repository under another name is offered too.
+  const renamed = await b.backend.addProject(makeRepo(join(b.dir, "renamed")));
+  b.backend.updateProject(renamed.id, { name: "app-main" });
+  repos(b.backend).set(renamed.path, { repo: "ACME/app", sequence: 1e9 });
+  await x.poll();
+  expect((await create()).text).toMatch(new RegExp(`one of: "${name}" \\(${b.project.id}, acme/other\\), "app-main" \\(${renamed.id}, ACME/app\\)\\.$`));
+  await b.backend.removeProject(renamed.id);
+  await x.poll();
   // This Mac's own project by its ID is the same choice.
   expect(await create({ project: a.project.id })).toEqual(mismatch);
   // Named there, it's the caller's choice, as locally.
@@ -2698,7 +2706,12 @@ it("starts threads by default only in the same-named project there that is for t
   repos(b.backend).set(b.project.path, { repo: "Acme/App", sequence: 1e9 });
   await x.poll();
   expect(b.backend.getThread(JSON.parse((await create()).text).id)!.projectId).toBe(b.project.id);
+  repos(b.backend).delete(b.project.path);
+  await x.poll();
+  expect(b.backend.getThread(JSON.parse((await create()).text).id)!.projectId).toBe(b.project.id);
   repos(a.backend).delete(a.project.path);
+  repos(b.backend).set(b.project.path, { repo: "Acme/App", sequence: 1e9 });
+  await x.poll();
   expect(b.backend.getThread(JSON.parse((await create()).text).id)!.projectId).toBe(b.project.id);
   // One removed there since the last poll is refused by the name asked for.
   const listed = [...(x as unknown as { peers: Map<string, { projects: { id: string }[] }> }).peers.values()][0].projects;
@@ -2706,13 +2719,19 @@ it("starts threads by default only in the same-named project there that is for t
   listed[0].id = "gone";
   expect(await create()).toEqual({ error: true, text: `No project is "${name}" on that desktop.` });
   listed[0].id = id;
+  // None of that name there goes by the name, for that Mac to refuse.
+  b.backend.updateProject(b.project.id, { name: "elsewhere" });
+  await x.poll();
+  expect(await create()).toEqual({ error: true, text: `No project is "${name}" on that desktop.` });
+  b.backend.updateProject(b.project.id, { name });
+  await x.poll();
   // Several of that name are named, never guessed between.
   const second = await b.backend.addProject(makeRepo(join(b.dir, "second")));
   b.backend.updateProject(second.id, { name });
   await x.poll();
   const several = await create();
-  expect(several).toEqual({ error: true, text: expect.stringMatching(new RegExp(`^Several projects on .* are named "${name}": .*\\(${b.project.id}, Acme/App\\).*\\(${second.id}\\)\\. Pass project with one's ID\\.$`)) });
-  expect(b.backend.listThreads().length).toBe(before + 3);
+  expect(several).toEqual({ error: true, text: expect.stringMatching(new RegExp(`^Several projects on .* are named "${name}"\\. Pass project with the ID of one of: .*\\(${b.project.id}, Acme/App\\).*\\(${second.id}\\)\\.$`)) });
+  expect(b.backend.listThreads().length).toBe(before + 4);
 });
 
 it("starts threads on a paired desktop by its name or ID, checks the caller here first, and watches them from the start", async () => {

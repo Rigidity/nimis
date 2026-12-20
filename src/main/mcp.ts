@@ -373,7 +373,7 @@ const TOOLS = {
       watch: watchEvents.describe(
         `Events to receive after your turn. [] disables watching. Options: ${watchKinds}.`,
       ),
-      project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work. With device, one of that desktop's projects, by default the one named as yours, which must be for the same GitHub repository when both have one."),
+      project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work. With device, one of that desktop's projects, by default the one named as yours, which must be for the same GitHub repository when both have one. A name or ID there is used as given."),
       device: z.string().optional().describe("Start it on a paired desktop instead: its name or ID, as list_threads shows it."),
       ...laterWorkerArgs,
     },
