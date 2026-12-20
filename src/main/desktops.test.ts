@@ -1886,19 +1886,24 @@ it("answers paired approvals only where the owning desktop takes them, never the
       .toMatchObject({ error: true, text: "Answers to a paired desktop are limited to 32,000 characters each." });
   expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
   // A route lost after the cycle check, before the answer leaves the caller.
-  let checking = true;
-  x.transport = async (...args) => {
-    if (checking) {
-      checking = false;
-      return wire(...args);
-    }
-    throw Object.assign(new Error("No route"), { name: "BeforeDelivery" });
-  };
-  expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: true, userRequested: true }))
-    .toEqual({ error: true, text: "No route" });
-  x.transport = wire;
-  expect(b.backend.pendingApprovals().map(r => r.id)).toEqual([plain.id, secret.id]);
-  expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+  for (const failure of [
+    Object.assign(new Error("No route"), { name: "BeforeDelivery" }),
+    new TypeError("No route", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) }),
+  ]) {
+    let checking = true;
+    x.transport = async (...args) => {
+      if (checking) {
+        checking = false;
+        return wire(...args);
+      }
+      throw failure;
+    };
+    expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: true, userRequested: true }))
+      .toEqual({ error: true, text: "No route" });
+    x.transport = wire;
+    expect(b.backend.pendingApprovals().map(r => r.id)).toEqual([plain.id, secret.id]);
+    expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+  }
   // A lost reply keeps the watch the user's request set up: the answer may have landed.
   const transport = x.transport;
   let preflight = true;
@@ -2741,4 +2746,36 @@ it("refuses paired create_thread here for a stopping caller, overlong text or an
   expect(await create({ device: peer.name })).toEqual({ error: true, text: `Several paired desktops are named "${peer.name}". Use the device list_threads shows.` });
   peers.delete("other");
   expect(b.backend.listThreads().length).toBe(before + 2);
+});
+
+it("cancels a local answer during a paired cycle check and skips that check for existing watches", async () => {
+  const { a, b, x, sessions, hold } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const local = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "local" });
+  const remote = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "remote" });
+  await waitFor(() => sessions.has(local.id), "local session");
+  await x.poll();
+  await x.watchPaired(local.id, x.pairedTarget(remote.id)!, ["finished"]);
+  const outcome = sessions.get(local.id)!.requestApproval("Bash", { command: "pwd" }, "toolu_cancel", undefined, new AbortController().signal);
+  await waitFor(() => a.backend.pendingApprovals().length === 1, "approval");
+  const [{ id: approvalId }] = a.backend.pendingApprovals();
+  const args = { threadId: local.id, approvalId, allow: true, userRequested: true };
+  const stop = new AbortController();
+  const transport = x.transport;
+  x.transport = async (...params) => {
+    stop.abort();
+    return transport(...params);
+  };
+  expect((await sessions.get(lead.id)!.nimis.call("answer_approval", args, { signal: stop.signal })).isError).toBe(true);
+  expect(stop.signal.aborted).toBe(true);
+  expect(a.backend.pendingApprovals().map(r => r.id)).toEqual([approvalId]);
+  expect(a.backend.watchesOf(lead.id).watching).toEqual([]);
+  x.transport = transport;
+  expect((await call("watch_thread", { threadId: local.id, events: ["finished"] })).error).toBe(false);
+  x.transport = async () => { throw new Error("Offline"); };
+  expect((await call("watch_thread", { threadId: local.id, events: ["failed"] })).error).toBe(false);
+  expect((await call("answer_approval", args)).error).toBe(false);
+  expect(await outcome).toMatchObject({ allow: true });
+  x.transport = transport;
 });

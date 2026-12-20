@@ -5,7 +5,7 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { AGENT_FEATURE, ANSWER_FEATURE, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import { WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
@@ -181,7 +181,7 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_REQUEST_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -1901,7 +1901,8 @@ export class Desktops {
       } else {
         const target = this.pairedTarget(id);
         if (!target) continue;
-        const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true });
+        if (!target.p.features.includes(WATCH_PATHS_FEATURE)) continue;
+        const read = await this.agent(watcher, target, { kind: "read", compact: true, paths: true });
         for (const exit of read.exits ?? []) next.add(exit);
       }
     }
@@ -1982,7 +1983,8 @@ export class Desktops {
     if (pr.length || verbosePr !== undefined) requireThat(target.p.features.includes(PR_FEATURE), this.olderOwner(target, "watch its PRs"));
     let input: number | undefined;
     if (!previous && !seen) {
-      const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true });
+      const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true,
+        ...(target.p.features.includes(WATCH_PATHS_FEATURE) && { paths: true }) });
       if (await this.watchCircle(watcher, read.exits ?? [])) throw new Error(WATCH_CIRCLE);
       // Only from the same state as the listed row.
       if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;

@@ -8015,6 +8015,24 @@ export class Backend {
     return request;
   }
 
+  /** Only a new local edge needs to follow paths through other desktops. */
+  private checkWatchPaths(owner: string, id: string) {
+    const target = this.getThread(id);
+    if (!target || target.assistant || id === owner || this.store.watching(owner).some(w => w.threadId === id)) return;
+    const { exits } = this.watchPaths(id);
+    if (exits.length) return this.desktops.watchCircle(owner, exits);
+  }
+
+  async answerLocal(from: string, id: string, approvalId: string, decision: Parameters<Backend["answerForThread"]>[3],
+    userRequested?: boolean, signal?: AbortSignal) {
+    const pending = this.approvals.get(approvalId);
+    const check = userRequested && pending?.request.threadId === id && !this.answerTargetBlocked(from, pending)
+      && !this.callerAnswerBlocked(from, true) && this.checkWatchPaths(from, id);
+    const circle = check ? await check : false;
+    signal?.throwIfAborted();
+    return this.answerForThread(from, id, approvalId, decision, userRequested, undefined, circle);
+  }
+
   /**
    * Why `fromThread` can't allow this pending approval, or answer its questions, through
    * answerForThread, or null if it can. The same checks answerForThread enforces, for get_thread.
@@ -10121,10 +10139,14 @@ export class Backend {
    * news could end in news for the next, for ever.
    */
   async watchWhenIdle(owner: string, id: string, events: WatchEvent[], options: Parameters<Backend["watchThread"]>[3], signal?: AbortSignal) {
-    if (await this.desktops.watchCircle(owner, this.watchPaths(id).exits)) throw new Error(WATCH_CIRCLE);
     let pending: { owner: string; recheck: () => void } | undefined;
     try {
       for (;;) {
+        // A busy worker can change its watches before follow-up starts. Read once it is ready.
+        if (!options?.followPr || (this.getThread(id)?.status === "idle" && !this.hasActiveTasks(id))) {
+          const check = this.checkWatchPaths(owner, id);
+          if (check && await check) throw new Error(WATCH_CIRCLE);
+        }
         signal?.throwIfAborted();
         if (pending) {
           if (this.pendingFollows.get(id) !== pending) throw new Error("PR follow-up was cancelled or replaced.");

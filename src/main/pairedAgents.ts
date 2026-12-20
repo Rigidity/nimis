@@ -33,7 +33,7 @@ const sender = z.strictObject({
   permissionMode: z.preprocess(upgradePermissionMode, z.enum(PERMISSION_VALUES)),
 });
 const agentRequest = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional(), reasons: z.boolean().optional(),
+  z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional(), paths: z.boolean().optional(), reasons: z.boolean().optional(),
     cursors: z.boolean().optional() }),
   // The inspection checks its own arguments, as for a local caller.
   z.strictObject({ kind: z.literal("inspect"), id, sender, tool: z.enum(PAIRED_INSPECTIONS), args: z.record(z.string(), z.unknown()) }),
@@ -81,7 +81,7 @@ const agentRequest = z.discriminatedUnion("kind", [
 type PairedInspection = (typeof PAIRED_INSPECTIONS)[number];
 /** A request as the sender's Mac builds it, before adding the target and sender. */
 export type AgentCall =
-  | { kind: "read"; compact?: boolean; inputs?: boolean; reasons?: boolean; cursors?: boolean }
+  | { kind: "read"; compact?: boolean; inputs?: boolean; paths?: boolean; reasons?: boolean; cursors?: boolean }
   | { kind: "inspect"; tool: PairedInspection; args: Record<string, unknown> }
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
   | ({ kind: "changes" } & ChangeQuery)
@@ -109,6 +109,7 @@ export type QueueCall = ({ revision: string; userRequested?: boolean } & (
 export type CreateCall = { kind: "create"; project: string; args: WorkerArgs };
 
 export const AGENT_FEATURE = "agents/1";
+export const WATCH_PATHS_FEATURE = "agent-watch-paths/1";
 /** Answering approvals and questions (answer_approval, answer_question). */
 export const ANSWER_FEATURE = "agent-answers/1";
 /**
@@ -187,7 +188,9 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
       return { result: await inspect(b, query.path === undefined && query.section === undefined ? "get_changes" : "get_diff", { ...query, threadId: thread.id }) };
     }
     case "read":
-      return { thread: pairedThreadDetails(b, thread, a.compact, a.reasons ? a.sender : undefined, a.cursors), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id), exits: b.watchPaths(thread.id).exits }) };
+      return { thread: pairedThreadDetails(b, thread, a.compact, a.reasons ? a.sender : undefined, a.cursors),
+        ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }),
+        ...(a.paths && !thread.assistant && { exits: b.watchPaths(thread.id).exits }) };
     case "send": {
       const text = withSenderNote(a.text, a.sender.thread);
       if (a.overrideUsageStop && !a.delivery) return { result: b.sendDespiteStop(thread.id, text, a.sender.thread, a.sender.permissionMode) };
