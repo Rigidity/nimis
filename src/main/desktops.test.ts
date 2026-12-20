@@ -2329,6 +2329,46 @@ it("brings PR news from the owning Mac to watchers here, held while either threa
   expect(owner()).toContain(worker.id);
 });
 
+it("ends watches of another Mac's threads when it stops sharing control, and keeps no PR news for them", async () => {
+  const { a, b, x, y, sessions } = await legacy();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
+  b.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open",
+    status: { head: "a", checks: "pending", running: 1, conflicts: false, unresolved: 0, review: null, failed: [] } });
+  await b.backend.addLink(worker.id, "acme/app#1", "implementing");
+  await b.backend.refreshLinks(worker.id);
+  await share(y, x, "control");
+  const { lead, call, inbox } = await pairedLead(a, sessions);
+  const owner = (y as unknown as { data: { prWatches?: Record<string, unknown[]>; prNews?: Record<string, unknown[]> } }).data;
+  const watching = async () => JSON.parse((await call("current_thread", {})).text).watchingPaired;
+  expect(await call("watch_thread", { threadId: worker.id, events: ["finished", "pr-ci"] })).toMatchObject({ error: false });
+  expect(owner.prWatches?.[x.state().id]).toHaveLength(1);
+  // News found while sharing control, not yet fetched.
+  b.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
+  await b.backend.refreshLinks(worker.id);
+  expect(owner.prNews?.[x.state().id]).toHaveLength(1);
+  // The owning Mac stops keeping news for it at once.
+  await y.ui({ op: "sharing", trustId: y.state().trustId!, access: "view" });
+  expect(owner.prWatches?.[x.state().id]).toBeUndefined();
+  expect(owner.prNews?.[x.state().id]).toBeUndefined();
+  b.github.setStatus("acme/app", 1, { checks: "passing" });
+  await b.backend.refreshLinks(worker.id);
+  expect(owner.prNews?.[x.state().id]).toBeUndefined();
+  // The watcher's Mac ends the watch and says why.
+  await x.poll();
+  expect(await watching()).toBeUndefined();
+  expect(inbox()).toContainEqual(expect.stringMatching(new RegExp(`Stopped watching thread ${worker.id}: .* no longer shares control\\. Watch it again once it does\\.`)));
+  expect(inbox().some((line) => line.includes("acme/app#1"))).toBe(false);
+  // Once control is shared again, it can watch again, and hears only new news.
+  await share(y, x, "control");
+  expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"] })).toMatchObject({ error: false });
+  b.github.setStatus("acme/app", 1, { checks: "failing" });
+  await b.backend.refreshLinks(worker.id);
+  await x.poll();
+  expect(inbox().filter((line) => line.includes("acme/app#1"))).toEqual([expect.stringContaining("CI rollup failing")]);
+  void lead;
+});
+
 it("checks PR watches from other Macs on the owning Mac as local ones, and keeps a bounded amount of their news", async () => {
   const { b, y } = await setup();
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
