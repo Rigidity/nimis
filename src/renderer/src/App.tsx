@@ -114,7 +114,7 @@ import { OpenInMenuItems } from "./OpenIn";
 import { CommitPrDialog } from "./CommitPr";
 import { QueuePanel } from "./QueuePanel";
 import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
-import { SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
+import { SettleChildrenDialog, StartedBy, ThreadNavContext, type ElsewhereThreads } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { fileSize, showSendFailure } from "./attachmentFiles";
@@ -1433,11 +1433,19 @@ export function App() {
 
   // Agents on linked Macs send messages and answers here, so chips name the threads of those
   // online now too. Kept while what chips show stays the same, as each pairing poll brings new objects.
-  const linkedKey = useMemo(() => JSON.stringify(connected.map(p => [p.trustId, desktopName(p), p.directory!.threads.map(t => [t.id, t.title, t.status])])), [peers]);
-  const elsewhere = useMemo(() => connected.map(p => ({
-    threads: p.directory!.threads, trustId: p.trustId, where: desktopName(p),
-    open: (id: string) => setView({ kind: "peer", id, trustId: p.trustId! }),
-  })), [linkedKey]);
+  // Those offline by the titles they last listed.
+  const offline = peers.filter(p => !(p.online && p.directory) && p.known?.length);
+  const linkedKey = useMemo(() => JSON.stringify([
+    connected.map(p => [p.trustId, desktopName(p), p.directory!.threads.map(t => [t.id, t.title, t.status])]),
+    offline.map(p => [p.trustId, desktopName(p), p.known]),
+  ]), [peers]);
+  const elsewhere = useMemo((): ElsewhereThreads[] => [
+    ...connected.map(p => ({
+      threads: p.directory!.threads, trustId: p.trustId, where: desktopName(p),
+      open: (id: string) => setView({ kind: "peer", id, trustId: p.trustId! }),
+    })),
+    ...offline.map(p => ({ known: p.known!, trustId: p.trustId, where: desktopName(p) })),
+  ], [linkedKey]);
   const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }), elsewhere }), [threads, tasks, allProjects, elsewhere]);
 
   const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });

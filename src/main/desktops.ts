@@ -174,6 +174,8 @@ type Journal = {
   checkRemovals?: string[];
   enrollment?: { invite: Invitation; me: Member };
   contacts?: Record<string, { route?: number; manual?: string; projects: DesktopState["projects"] }>;
+  /** Each paired Mac's ordinary threads by title, from its last directory, for chips while it is offline. */
+  knownThreads?: Record<string, DesktopState["known"]>;
   dismissed?: Record<string, string>;
   wakes?: Record<string, string>;
   announced?: Record<string, Record<string, string>>;
@@ -563,6 +565,18 @@ export class Desktops {
     return () => this.collectHeld(fresh);
   }
 
+  /**
+   * Keep the titles of a Mac's ordinary threads from its last directory, across going offline and
+   * restarts, so chips can still name them. Gone with the directory once access ends or it's unlinked.
+   */
+  private rememberTitles(device: string, directory: DesktopDirectory | undefined) {
+    const known = directory?.threads.filter(isOrdinary).map(({ id, title }) => ({ id, title }));
+    const saved = this.data.knownThreads?.[device];
+    if (JSON.stringify(known) === JSON.stringify(saved)) return;
+    if (known) (this.data.knownThreads ??= {})[device] = known;
+    else delete this.data.knownThreads?.[device];
+    this.save();
+  }
   private setDirectory(p: Peer, next: DesktopDirectory | undefined, collect?: AlertMembers) {
     if (next) {
       for (const defaults of [next.defaults, ...Object.values(next.defaults.projects ?? {})]) {
@@ -575,6 +589,7 @@ export class Desktops {
     }
     const hide = next?.hidePreviews && !p.directory?.hidePreviews;
     p.directory = next;
+    this.rememberTitles(p.device, next);
     const alerts = new Map<string, string>();
     // Only release on a fresh authorized snapshot. Remember announced stamps
     // through transient disconnects and restarts, scoped to this trust.
@@ -676,7 +691,8 @@ export class Desktops {
       const online = !!this.enabled() && p.online;
       return {
         ...(!owner && { sharing: p.sharing ?? "legacy", peerSharing: p.peerSharing,
-          directory: online ? p.directory : undefined, path: p.path, trustId: this.trustId(p) }),
+          directory: online ? p.directory : undefined, path: p.path, trustId: this.trustId(p),
+          ...(!(online && p.directory) && this.data.knownThreads?.[p.device] && { known: this.data.knownThreads[p.device] }) }),
         id: this.data.id, device: p.device, name: p.name, url: p.url || p.device, online, features: p.features,
         projects: p.projects, error: p.error, jobs: jobs.filter(j => j.device === p.device),
         rolling: this.data.rolling, group: !!this.data.group, lan: { ...lan, manual: p.manual },
