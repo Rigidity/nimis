@@ -362,7 +362,8 @@ const TOOLS = {
         for (const text of [worker.title, worker.model, worker.reason, ...worker.links?.map((l) => l.target) ?? []])
           checkPairedText(text ?? "", "Titles, models, reasons and links sent to a paired desktop are limited to 32,000 characters each.");
         // Project IDs differ per desktop: a project here goes by its name, as list_threads matches them.
-        const destination = backend.listProjects().find((p) => p.id === requested)?.name ?? requested;
+        // Not the assistant's, which holds no other threads here either.
+        const destination = backend.listProjects().find((p) => p.id === requested && !p.assistant)?.name ?? requested;
         recheck?.();
         return backend.desktops.createPaired(self, desktop, destination, { ...worker, prompt }, watch);
       }

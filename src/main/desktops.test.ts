@@ -2359,7 +2359,7 @@ it("starts threads on a paired desktop by its name or ID, checks the caller here
     await wire(...args);
     throw new Error("Connection reset.");
   };
-  expect(await create({ device })).toEqual({ error: true, text: "Connection reset. The outcome is unknown: check list_threads before trying again." });
+  expect(await create({ device })).toEqual({ error: true, text: "Connection reset. The outcome is unknown: check list_threads (a thread that started isn't watched yet) before trying again." });
   x.transport = wire;
   expect(b.backend.listThreads().length).toBe(before + 1);
 
@@ -2436,7 +2436,7 @@ it.each([["finished"], ["finished", "pr"]])("watches a paired thread whose first
 });
 
 it("refuses paired create_thread here for a stopping caller, overlong text or an ambiguous desktop, and drops the caller's assignment once it may have delegated", async () => {
-  const { a, b, x, sessions } = await setup();
+  const { a, b, x, y, sessions } = await setup();
   const { lead, call } = await pairedLead(a, sessions);
   const listedOn = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "listed", fromUser: true });
   await waitFor(() => b.statusOf(listedOn.id) === "idle", "idle");
@@ -2454,12 +2454,17 @@ it("refuses paired create_thread here for a stopping caller, overlong text or an
   internals.deleting.delete(lead.id);
   expect(await create({ prompt: "x".repeat(32_001) })).toEqual({ error: true, text: "Messages to a paired desktop are limited to 32,000 characters." });
   expect(await create({ title: "x".repeat(32_001) })).toEqual({ error: true, text: "Titles, models, reasons and links sent to a paired desktop are limited to 32,000 characters each." });
+  expect(await create({ prompt: "€".repeat(32_000), title: "€".repeat(32_000), reason: "€".repeat(32_000), model: "€".repeat(32_000) }))
+    .toEqual({ error: true, text: "That thread's prompt and settings are too long together to send to a paired desktop." });
   // Refused there: no dependency.
   expect(await create({ project: "missing" })).toEqual({ error: true, text: 'No project is "missing" on that desktop.' });
   expect(delegated).not.toHaveBeenCalled();
   // Trimmed as locally, so a long prompt with a trailing newline still fits.
+  (b.backend as unknown as { githubRepos: Map<string, { repo: string; sequence: number }> }).githubRepos.set(b.project.path, { repo: "acme/app", sequence: 1e9 });
   expect(JSON.parse((await create({ prompt: "x".repeat(32_000) + "\n" })).text)).toMatchObject({ device });
   expect(delegated).toHaveBeenCalledWith(lead.id);
+  // Later work for its repository is routed there, as after starting one here.
+  expect((x as unknown as { data: { lastUsed?: Record<string, string> } }).data.lastUsed?.["acme/app"]).toBe(y.state().id);
   // By the desktop's own name too, unless several share it.
   const peers = (x as unknown as { peers: Map<string, { device: string; name?: string }> }).peers;
   const [peer] = peers.values();

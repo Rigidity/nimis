@@ -180,7 +180,7 @@ type Journal = {
 const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
-const MAX_ANSWER_BYTES = 360_000;
+const MAX_REQUEST_BYTES = 360_000;
 const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
@@ -1735,6 +1735,7 @@ export class Desktops {
    */
   async createPaired(self: string, p: Peer, project: string, args: CreateCall["args"], watch: string[]) {
     const sender = this.sender(self, p);
+    requireThat(Buffer.byteLength(JSON.stringify(args)) <= MAX_REQUEST_BYTES, "That thread's prompt and settings are too long together to send to a paired desktop.");
     let reply: AgentReply;
     try {
       reply = await this.ask(sender, p, { kind: "create", project, args });
@@ -1744,10 +1745,10 @@ export class Desktops {
       throw error;
     }
     this.backend.delegated(self);
-    const created = reply.result as { id: string; project: string };
+    const created = reply.result as { id: string };
     const device = desktopName(p);
     // As a local thread started for that repository.
-    this.remember(p.directory?.projects.find(project => project.name === created.project)?.githubRepo, p.device);
+    if (typeof reply.repo === "string") this.remember(reply.repo, p.device);
     // So get_thread and list_threads find it at once, from a directory fetched after it started.
     await p.refreshing?.catch(() => {});
     await this.refreshDirectory(p).catch(() => {});
@@ -1835,7 +1836,7 @@ export class Desktops {
     const long = [request.message ?? "", ...Object.entries(request.answers ?? {}).flat()].some(text => text.length > PAIRED_TEXT_MAX);
     requireThat(!long, "Answers to a paired desktop are limited to 32,000 characters each.");
     // Within what a desktop takes in one request, once sealed.
-    requireThat(Buffer.byteLength(JSON.stringify(request)) <= MAX_ANSWER_BYTES, "Those answers are too long together to send to a paired desktop.");
+    requireThat(Buffer.byteLength(JSON.stringify(request)) <= MAX_REQUEST_BYTES, "Those answers are too long together to send to a paired desktop.");
     // Sent along, so the owning Mac reports its own refusals first, as for a local caller.
     const callerBlocked = this.callerBlocked(self, target.thread.id, request.userRequested) ?? undefined;
     const seen = this.pairedWatch(self, target.thread.id)?.seen;

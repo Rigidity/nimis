@@ -72,7 +72,7 @@ const agentRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("stopTask"), id, sender, taskId: id, toolUseId: id }),
   // create_thread's own arguments, bounded as the caller's Mac checks them.
   z.strictObject({ kind: z.literal("create"), project: text, sender, args: z.strictObject(workerShape).extend({
-    prompt: text, title: text.optional(), model: text.optional(), reason: text.optional(), roleId: id.optional(),
+    prompt: text, title: text.optional(), model: text.optional(), reason: text.optional(), roleId: text.optional(),
     links: z.array(z.strictObject({ ...workerShape.links.unwrap().element.shape, target: text })).optional(),
   }) }),
 ]);
@@ -133,7 +133,7 @@ export const CREATE_FEATURE = "agent-create/1";
 export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
 /** The tool that shows whether a change whose reply was lost landed, where get_thread doesn't. */
 export const OUTCOME_CHECKS: Readonly<Record<string, string>> = Object.freeze({
-  resumeQueue: "get_queue", editQueued: "get_queue", removeQueued: "get_queue", moveQueued: "get_queue", stopTask: "list_tasks", create: "list_threads",
+  resumeQueue: "get_queue", editQueued: "get_queue", removeQueued: "get_queue", moveQueued: "get_queue", stopTask: "list_tasks", create: "list_threads (a thread that started isn't watched yet)",
 });
 
 /** How long a paired rename waits for a new name, well within a paired request's 15 seconds. */
@@ -142,7 +142,7 @@ export const NAMING_WAIT_MS = 10_000;
 /** What a paired watcher needs to tell a turn on watch news from others (see Desktops.pairedWatchNews). */
 export type WatchInputs = { latest?: number; onWatchNews: boolean };
 /** `stamp`: an answered thread's needs-input news, which the answerer already knows about. */
-export type AgentReply = { thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; stamp?: string };
+export type AgentReply = { thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; stamp?: string; repo?: string | null };
 
 /**
  * Whether a paired watcher hears that a turn ended. Not when watch news started it and nothing
@@ -172,7 +172,8 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
   if (a.kind === "create") {
     // Its Mac checked the caller and its turn (see Backend.checkPairedCreator); this one the rest, as for a local caller.
     const project = pairedDestination(b, a.project);
-    return { result: await startWorker(b, { ...a.sender, paired: true }, project, b.sharedRoles(project.id), a.args, []) };
+    // The repository, for the caller's Mac to route later work as for a thread started there.
+    return { result: await startWorker(b, { ...a.sender, paired: true }, project, b.sharedRoles(project.id), a.args, []), repo: project.githubRepo };
   }
   const thread = reachable(b, a.id);
   if (!thread) throw new Error(a.kind === "inspect" ? INSPECTION_UNAVAILABLE : a.kind === "changes" ? CHANGES_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
