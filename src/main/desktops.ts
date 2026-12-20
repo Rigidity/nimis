@@ -264,6 +264,9 @@ export class Desktops {
   private joining?: Member;
   private stopped = false;
   private boot = randomUUID();
+  /** Each paired desktop's boot, as its last hello stated it, and the threads there that sent agent requests since. */
+  private callerBoots = new Map<string, string>();
+  private agentSenders = new Map<string, Set<string>>();
   readonly lan: Lan;
   private path?: string;
   private active = new Set<string>();
@@ -1008,7 +1011,10 @@ export class Desktops {
       this.freshIdentity();
       return {};
     }
-    if (channel === "hello") return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
+    if (channel === "hello") {
+      this.callerHello(p.device, body.boot);
+      return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
+    }
     return this.dispatch(p, channel, body);
   }
   private async receiveGroup(channel: string, bearer: string, wire: { from: string; exchange: string; box: string }) {
@@ -1051,6 +1057,7 @@ export class Desktops {
         this.save();
       }
       this.learnAddress(p, body.address);
+      this.callerHello(p.device, body.boot);
       return reply({ id: this.data.id, features: capabilities, sharing: "control", group: this.data.group,
         address: this.advertisedAddress(), boot: this.boot });
     }
@@ -1086,6 +1093,11 @@ export class Desktops {
           // Agents get what people with control get, checked here as for a local sender.
           requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
           requireThat(p.host.control, "View only on the owning Mac.");
+          const sender = body.request?.sender?.thread;
+          if (typeof sender === "string" && sender.length <= 128) {
+            const senders = this.agentSenders.get(p.device) ?? new Set<string>();
+            this.agentSenders.set(p.device, senders.add(sender));
+          }
           return handleAgentRequest(this.backend, body.request);
         }
         if (body.op === "prNews") {
@@ -1636,6 +1648,20 @@ export class Desktops {
     const lan = this.lan.state().addresses;
     return lan.length === 1 ? lan[0] : undefined;
   }
+  /**
+   * A paired desktop says hello before any agent request after it starts. When its boot changed, it
+   * restarted: the queue control its threads held here ends, as a local restart ends a local thread's.
+   * Older desktops state no boot and keep theirs until this Mac restarts.
+   */
+  private callerHello(device: string, boot: unknown) {
+    if (typeof boot !== "string" || !uuid.safeParse(boot).success) return;
+    const before = this.callerBoots.get(device);
+    this.callerBoots.set(device, boot);
+    if (before === undefined || before === boot) return;
+    const senders = this.agentSenders.get(device);
+    this.agentSenders.delete(device);
+    if (senders?.size) this.backend.revokeAgentControl(senders);
+  }
   private learnAddress(p: Peer, value?: string) {
     if (!value || p.manual === value || !this.data.lan) return;
     this.contact(p).manual = p.manual = endpoint(value);
@@ -2122,7 +2148,7 @@ export class Desktops {
       this.check(p);
       const pair = this.data.pair;
       const upgrade = pair && await this.upgradeOffer(pair);
-      const hello = await this.send(p, "hello", { group: this.data.group, upgrade, address: this.advertisedAddress() });
+      const hello = await this.send(p, "hello", { group: this.data.group, upgrade, address: this.advertisedAddress(), boot: this.boot });
       if (pair && upgrade && hello.upgrade) {
         this.upgrade(pair, upgrade, hello.upgrade);
         return this.pollPeer(this.peers.get(p.device)!);

@@ -1546,6 +1546,58 @@ it("has a correction queued from another Mac withdrawn and resent, not edited, a
   expect(b.store.listQueue(worker.id)).toEqual([]);
 });
 
+it("ends the queue control a paired lead holds when its Mac restarts, as a local restart does", async () => {
+  const { a, b, x, sessions, hold } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(worker.id) === "running", "running");
+  await x.poll();
+  expect((await call("send_message", { threadId: worker.id, text: "first" })).error).toBe(false);
+  expect((await call("send_message", { threadId: worker.id, text: "second" })).error).toBe(false);
+  expect((await call("interrupt_thread", { threadId: worker.id })).error).toBe(false);
+  feedSdk(b.backend, worker.id, { type: "result", subtype: "error_during_execution", is_error: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "interrupted");
+  const queue = async () => JSON.parse((await call("get_queue", { threadId: worker.id })).text);
+  // Another hello from the same run keeps control.
+  await x.poll();
+  let { revision, items, paused } = await queue();
+  expect(paused).not.toBeNull();
+  expect(await call("edit_queued", { threadId: worker.id, revision, messageId: items[1].id, text: "second, edited" })).toMatchObject({ error: false });
+  // After the lead's Mac restarts, its earlier messages and pause are no longer its own.
+  (x as unknown as { boot: string }).boot = randomUUID();
+  await x.poll();
+  ({ revision, items } = await queue());
+  expect(await call("edit_queued", { threadId: worker.id, revision, messageId: items[0].id, text: "first, edited" }))
+    .toEqual({ error: true, text: "You did not create this pause or control was revoked. Pass userRequested if the user asked you to, or leave it for the user." });
+  expect(await call("resume_queue", { threadId: worker.id, revision }))
+    .toEqual({ error: true, text: "You did not create this pause or control was revoked. Pass userRequested if the user asked you to, or leave it for the user." });
+  expect(b.store.listQueue(worker.id).map((m) => m.text)).toEqual([expect.stringContaining("first"), expect.stringContaining("second, edited")]);
+  // The messages are still delivered as the lead's, and the user can still let it act.
+  const authors = (b.backend as unknown as { queueAuthors: Map<string, { sender: string }> }).queueAuthors;
+  expect(items.map((m: { id: string }) => authors.get(m.id)?.sender)).toEqual([lead.id, lead.id]);
+  expect((await call("edit_queued", { threadId: worker.id, revision, messageId: items[0].id, text: "first, edited", userRequested: true })).error).toBe(false);
+});
+
+it("revokes only a paired sender's own messages once it restarted, keeping its later ones", async () => {
+  const { a, b, x, sessions, hold } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(worker.id) === "running", "running");
+  await x.poll();
+  expect((await call("send_message", { threadId: worker.id, text: "before" })).error).toBe(false);
+  (x as unknown as { boot: string }).boot = randomUUID();
+  await x.poll();
+  expect((await call("send_message", { threadId: worker.id, text: "after" })).error).toBe(false);
+  const { revision, items } = JSON.parse((await call("get_queue", { threadId: worker.id })).text);
+  expect(await call("remove_queued", { threadId: worker.id, revision, messageId: items[0].id }))
+    .toEqual({ error: true, text: "Only your own untouched queued messages can be changed, unless the user asked you to: then pass userRequested." });
+  expect((await call("remove_queued", { threadId: worker.id, revision, messageId: items[1].id })).error).toBe(false);
+  expect(b.store.listQueue(worker.id).map((m) => m.text)).toEqual([expect.stringContaining("before")]);
+  void lead;
+});
+
 it("reports a paired rename as started when naming takes longer than a paired request may", async () => {
   const { NAMING_WAIT_MS } = await import("./pairedAgents");
   const { b } = await setup();

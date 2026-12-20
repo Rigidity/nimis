@@ -1147,7 +1147,8 @@ export class Backend {
   // Only sends witnessed by this backend are controllable. Sender notes are ordinary, forgeable text.
   // A save, reorder or restart clears authorship. Never replace queued
   // snapshots based only on the shape of the text.
-  private queueAuthors = new Map<string, { sender: string; correction: boolean; agentMessage: boolean } | typeof WATCH_AUTHOR>();
+  // `revoked` keeps a message's attribution for delivery but no longer lets its sender control it (see revokeAgentControl).
+  private queueAuthors = new Map<string, { sender: string; correction: boolean; agentMessage: boolean; revoked?: true } | typeof WATCH_AUTHOR>();
   private queuePausedBy = new Map<string, string>();
   private queueRevisions = new Map<string, string>();
   /**
@@ -5044,7 +5045,30 @@ export class Backend {
   }
 
   private ownsQueuedMessage(self: string, item: StoredQueuedMessage): boolean {
-    return this.queuedAuthor(item.id)?.sender === self && item.attachments.length === 0;
+    const author = this.queuedAuthor(item.id);
+    return author?.sender === self && !author.revoked && item.attachments.length === 0;
+  }
+
+  /**
+   * Revokes the queue control these sender threads hold here, as restarting their Mac would if they
+   * were local: their queued messages and pauses are no longer theirs to change or resume.
+   * Queued messages keep their attribution for delivery, since they were sent before the restart.
+   */
+  revokeAgentControl(senders: ReadonlySet<string>): void {
+    const touched = new Set<string>();
+    for (const [id, author] of this.queueAuthors) {
+      if (author === WATCH_AUTHOR || !senders.has(author.sender) || author.revoked) continue;
+      this.queueAuthors.set(id, { ...author, revoked: true });
+      const threadId = this.store.getQueued(id)?.threadId;
+      if (threadId) touched.add(threadId);
+    }
+    for (const [threadId, by] of this.queuePausedBy) {
+      if (senders.has(by)) {
+        this.queuePausedBy.delete(threadId);
+        touched.add(threadId);
+      }
+    }
+    for (const threadId of touched) this.emitQueue(threadId);
   }
 
   resumeAgentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode) {
