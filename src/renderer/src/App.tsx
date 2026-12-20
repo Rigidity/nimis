@@ -1431,13 +1431,11 @@ export function App() {
     for (const t of threadsToSettle(settleAsk.thread, threadsRef.current, withChildren)) void settleThreadNow(t.id);
   };
 
-  // Agents on linked Macs send messages and answers here, so chips name their threads too, from
-  // the last directory of a Mac that's offline now. Kept while what chips show stays the same, as
-  // each pairing poll brings new objects.
-  const linked = peers.filter(p => p.directory && p.trustId);
-  const linkedKey = JSON.stringify(linked.map(p => [p.trustId, desktopName(p), p.online, p.directory!.threads.map(t => [t.id, t.title, t.status])]));
-  const elsewhere = useMemo(() => linked.map(p => ({
-    threads: p.directory!.threads, trustId: p.trustId, where: desktopName(p) + (p.online ? "" : " (offline)"),
+  // Agents on linked Macs send messages and answers here, so chips name the threads of those
+  // online now too. Kept while what chips show stays the same, as each pairing poll brings new objects.
+  const linkedKey = useMemo(() => JSON.stringify(connected.map(p => [p.trustId, desktopName(p), p.directory!.threads.map(t => [t.id, t.title, t.status])])), [peers]);
+  const elsewhere = useMemo(() => connected.map(p => ({
+    threads: p.directory!.threads, trustId: p.trustId, where: desktopName(p),
     open: (id: string) => setView({ kind: "peer", id, trustId: p.trustId! }),
   })), [linkedKey]);
   const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }), elsewhere }), [threads, tasks, allProjects, elsewhere]);

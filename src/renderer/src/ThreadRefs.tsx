@@ -66,8 +66,8 @@ export function ThreadChip({ threadId, className }: { threadId: string; classNam
     >
       <ThreadStatusIcon indicator={threadIndicator(thread.status, false)} />
       <span className="truncate">{thread.title}</span>
-      {/* Gives way to the title, but keeps a share of a narrow line. */}
-      {where && <span className="max-w-1/2 min-w-0 shrink-0 truncate font-normal text-muted-foreground">on {where}</span>}
+      {/* Both give way in a narrow line, each in proportion to its length. */}
+      {where && <span className="truncate font-normal text-muted-foreground">on {where}</span>}
     </button>
   );
 }
