@@ -1257,7 +1257,7 @@ for (const role of ["assistant", "ordinary"])
 
     // Watching reports the next turn's end, not the current state.
     expect(await call("watch_thread", { threadId: worker.id, events: ["pr"] })).toEqual({ error: false, text: "Watching it for: pr." });
-    expect(await call("watch_thread", { threadId: worker.id, events: ["finished"], followPr: "o/r#1" })).toMatchObject({ error: true, text: expect.stringMatching(/not available across desktops/) });
+    expect(await call("watch_thread", { threadId: worker.id, events: ["finished"], followPr: "o/r#1" })).toMatchObject({ error: true, text: expect.stringMatching(/Choose a linked PR/) });
     expect(await call("watch_thread", { threadId: worker.id, events: ["finished", "needs-input"] })).toMatchObject({ error: false });
     expect(JSON.parse((await call("current_thread", {})).text).watchingPaired).toEqual([{ threadId: worker.id, device: row.device, events: ["finished", "needs-input"] }]);
     await x.poll();
@@ -1802,7 +1802,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // An older owner shows what waits but takes no answers, and nothing reaches it. Its reads
   // refuse fields they don't know, so none are sent.
   for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values())
-    peer.features = peer.features.filter((f) => !["agent-answers/1", "agent-inspect/1", "agent-organize/1", "agent-queue/1", "agent-pr/1"].includes(f));
+    peer.features = peer.features.filter((f) => !["agent-answers/1", "agent-inspect/1", "agent-organize/1", "agent-queue/1", "agent-pr/1", "agent-lead/1"].includes(f));
   const sent: Record<string, unknown>[] = [];
   const send = (x as unknown as { send: (...args: unknown[]) => Promise<unknown> }).send.bind(x);
   vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation((p, channel, body) => {
@@ -1840,7 +1840,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // As sent: JSON drops undefined fields.
   expect(Object.keys(JSON.parse(JSON.stringify(sent[0]))).sort()).toEqual(["id", "kind", "sender"]);
   vi.restoreAllMocks();
-  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-answers/1", "agent-inspect/1", "agent-organize/1", "agent-queue/1", "agent-pr/1");
+  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-answers/1", "agent-inspect/1", "agent-organize/1", "agent-queue/1", "agent-pr/1", "agent-lead/1");
   // Each feature gates only its own tools.
   for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features = peer.features.filter((f) => f !== "agent-organize/1");
   expect(await call("settle_thread", { threadId: worker.id })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*settle, snooze or rename/) });
@@ -2343,9 +2343,9 @@ it("brings PR news from the owning Mac to watchers here, held while either threa
   };
   const peers = () => [...(x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()];
 
-  // Paid follow-up stays with a lead on the worker's Mac.
+  // This lead did not create the worker.
   expect(await call("watch_thread", { threadId: worker.id, events: ["finished", "failed", "stopped", "needs-input", "pr"], followPr: "acme/app#1" }))
-    .toEqual({ error: true, text: "PR follow-up is not available across desktops yet." });
+    .toEqual({ error: true, text: "Another thread delegated this worker. Take over only with userRequested." });
   // An older owner can't find PR news for this Mac: nothing is set up.
   for (const peer of peers()) peer.features = peer.features.filter((f) => f !== "agent-pr/1");
   for (const args of [{ events: ["pr-ci"] }, { events: ["finished"], verbosePr: "acme/app#1" }])
@@ -2893,4 +2893,180 @@ it("cannot restore a detached peer's watch after checking downstream paths", asy
   expect(await call("watch_thread", { threadId: worker.id, events: ["needs-input"] }))
     .toMatchObject({ error: true, text: expect.stringMatching(/Access changed/) });
   expect(x.pairedWatching(lead.id)).toEqual([]);
+});
+
+it.each([["stop", true], ["Pause conflict resolution on acme/app#1", true], ["Changed instructions", false], ["hold", false], ["settle", false]] as const)(
+  "requires a live lead for paid paired turns and revokes the grant on %s", async (instruction, pause) => {
+  const { a, b, x, y, sessions } = await setup();
+  const { call, lead } = await pairedLead(a, sessions);
+  const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(id) === "idle", "worker done");
+  const status = { head: "a", checks: "pending" as const, running: 1, conflicts: false, unresolved: 0, review: null, failed: [] };
+  b.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open", status });
+  await b.backend.addLink(id, "acme/app#1", "implementing");
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  const peer = x.pairedTarget(id)!.p;
+  const features = peer.features;
+  peer.features = features.filter(f => f !== "agent-lead/1");
+  const watch = () => call("watch_thread", { threadId: id, events: ["finished", "failed", "stopped", "needs-input", "pr"],
+    followPr: "acme/app#1", userRequested: true });
+  expect(await watch()).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis/) });
+  expect(await call("complete_worker", { threadId: id, fullyResolved: true, completionToken: "wrong" }))
+    .toMatchObject({ error: true, text: expect.stringMatching(/older Nimis/) });
+  peer.features = features;
+  // Abort after the owner installs the route, before its reply grants it live authority.
+  const abort = new AbortController();
+  const original = x.transport;
+  x.transport = async (...args) => {
+    const reply = await original(...args);
+    if (b.backend.prFollowUp(id)) {
+      const pending = vi.spyOn(y, "checkFollow");
+      await b.backend.refreshLinks(id);
+      await waitFor(() => pending.mock.calls.length === 1, "check during registration");
+      expect(await pending.mock.results[0].value).toBeUndefined();
+      pending.mockRestore();
+      expect(b.backend.prFollowUp(id)?.remaining).toBe(3);
+      abort.abort();
+    }
+    return reply;
+  };
+  await expect(x.watchPaired(lead.id, x.pairedTarget(id)!, ["finished", "failed", "stopped", "needs-input", "pr"],
+    { followPr: "acme/app#1", userRequested: true }, abort.signal)).rejects.toThrow(/abort/i);
+  expect(x.pairedFollows(lead.id)).toEqual([]);
+  x.transport = original;
+  await x.poll();
+  expect(b.backend.prFollowUp(id)).toBeUndefined();
+  expect((await watch()).error).toBe(false);
+  // A former follower still has its watch until the next poll. Replacing it
+  // after takeover must not pause the new owner's conflict work.
+  const next = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "next" });
+  await waitFor(() => b.statusOf(next.id) === "idle", "new lead ready");
+  b.backend.watchThread(next.id, id, ["finished", "failed", "stopped", "needs-input", "pr"],
+    { followPr: "acme/app#1", userRequested: true });
+  expect((await call("watch_thread", { threadId: id, events: ["finished"] })).error).toBe(false);
+  expect(b.backend.prFollowUp(id)?.parent).toBe(next.id);
+  expect(b.backend.getThread(id)?.links[0].conflictResolution?.paused).not.toBe(true);
+  expect((await watch()).error).toBe(false);
+  const checks = vi.spyOn(y, "checkFollow");
+  const transport = y.transport;
+  y.transport = async () => { throw new Error("offline"); };
+  b.github.setStatus("acme/app", 1, { checks: "failing", running: 0, failed: [{ name: "test", url: null, summary: null }] });
+  await b.backend.refreshLinks(id);
+  await waitFor(() => checks.mock.calls.length === 1, "live lead check");
+  expect(await checks.mock.results[0].value).toBeUndefined();
+  expect(b.backend.prFollowUp(id)?.remaining).toBe(3);
+  y.transport = transport;
+  const news = vi.spyOn(y, "remotePrNews");
+  // A callback can see the withdrawal before the restatement reaches the owner.
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  x.transport = async (...args) => { await gate; return original(...args); };
+  try {
+    if (instruction === "settle") {
+      feedSdk(a.backend, lead.id, { type: "result", subtype: "success", is_error: false });
+      await waitFor(() => a.statusOf(lead.id) === "idle", "lead idle");
+      const summary = await a.backend.settleAtUserRequest(lead.id, next.id);
+      expect(summary.cleared).toContain(`${id}'s follow-up on PR acme/app#1 for it was cancelled.`);
+    } else if (instruction === "hold") a.backend.sendMessage(lead.id, instruction);
+    else a.backend.sendUserMessage(lead.id, instruction);
+    await b.backend.refreshLinks(id);
+    await waitFor(() => !b.backend.prFollowUp(id), "live grant revoked first");
+  } finally {
+    x.transport = original;
+    release();
+  }
+  await x.poll();
+  await waitFor(() => !b.backend.prFollowUp(id), "follow-up cancelled");
+  expect(news).not.toHaveBeenCalledWith(id, expect.objectContaining({ change: "stalled" }));
+  expect(!!b.backend.getThread(id)?.links[0].conflictResolution?.paused).toBe(pause);
+  await b.backend.refreshLinks(id);
+  expect(b.results(id)).toHaveLength(1);
+});
+
+it("requires acknowledgement of turn-only watches and registers watches kept across an upgrade", async () => {
+  const { a, b, x, y, sessions } = await setup();
+  const { call, lead } = await pairedLead(a, sessions);
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "work", workspace: "local" });
+  await waitFor(() => b.statusOf(id) === "idle", "worker done");
+  await x.poll();
+  const watch = () => call("watch_thread", { threadId: id, events: ["finished"] });
+  const wire = x as unknown as { send(...args: unknown[]): Promise<unknown> };
+  const send = wire.send.bind(x);
+  const dropped = vi.spyOn(wire, "send").mockImplementation(async (...args) => {
+    if ((args[2] as { op?: string }).op === "prNews") throw new Error("offline");
+    return send(...args);
+  });
+  expect(await watch()).toEqual({ error: true, text: "offline" });
+  expect(x.pairedWatching(lead.id)).toEqual([]);
+  expect(y.otherPairedWatcher(id, "other", undefined, null)).toBe(false);
+  dropped.mockRestore();
+
+  // A pre-upgrade watch without a PR key reaches the owner on the first compatible poll.
+  const peer = x.pairedTarget(id)!.p;
+  peer.features = peer.features.filter(f => f !== "agent-lead/1");
+  expect((await watch()).error).toBe(false);
+  expect(y.otherPairedWatcher(id, "other", undefined, null)).toBe(false);
+  await x.poll();
+  expect(y.otherPairedWatcher(id, "other", undefined, null)).toBe(true);
+});
+
+it("keeps ordinary PR notifications for other links when a paired lead takes over one PR", async () => {
+  const { a, b, x, y, sessions } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  await b.backend.updateSettings({ notifyPrActivity: true, autoSettleMerged: false });
+  const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(id) === "idle", "worker done");
+  for (const number of [1, 2]) {
+    const status = { head: "a", checks: "pending" as const, running: 1, conflicts: false, unresolved: 0, review: null, failed: [] };
+    b.github.put("acme/app", { kind: "github-pr", number, title: "Change", state: "open", status });
+    await b.backend.addLink(id, `acme/app#${number}`, "implementing");
+  }
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  expect((await call("watch_thread", { threadId: id, events: ["finished", "failed", "stopped", "needs-input", "pr"],
+    followPr: "acme/app#1", userRequested: true })).error).toBe(false);
+  y.transport = async () => { throw new Error("Offline"); };
+  for (const number of [1, 2]) b.github.setStatus("acme/app", number, {
+    checks: "failing", running: 0, failed: [{ name: "lint", url: null, summary: null }],
+  });
+  await b.backend.refreshLinks(id);
+  await waitFor(() => b.statusOf(id) === "idle", "PR notification");
+  const messages = b.backend.getEvents(id).flatMap(e => e.event.kind === "user" ? [e.event.text] : []).join("\n");
+  expect(messages).toContain("Checks failed on PR acme/app#2");
+  expect(messages).not.toContain("Checks failed on PR acme/app#1");
+  expect(b.backend.prFollowUp(id)?.remaining).toBe(3);
+});
+
+it("waits for a fresh PR baseline after a paired watcher reopens", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(id) === "idle", "worker done");
+  const status = { head: "a", checks: "pending" as const, running: 1, conflicts: false, unresolved: 0, review: null, failed: [] };
+  b.github.put("acme/app", { kind: "github-pr", number: 1, title: "Change", state: "open", status });
+  await b.backend.addLink(id, "acme/app#1", "implementing");
+  await b.backend.refreshLinks(id);
+  await x.poll();
+  const events = ["finished", "failed", "stopped", "needs-input", "pr"];
+  expect((await call("watch_thread", { threadId: id, events })).error).toBe(false);
+  feedSdk(a.backend, lead.id, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => a.statusOf(lead.id) === "idle", "lead idle");
+  await a.backend.settleThread(lead.id);
+  b.github.setStatus("acme/app", 1, { checks: "failing", running: 0, failed: [{ name: "test", url: null, summary: null }] });
+  const refresh = vi.spyOn(b.backend, "refreshLinks").mockResolvedValue(undefined);
+  a.backend.sendUserMessage(lead.id, "Resume");
+  await x.poll();
+  const follow = () => call("watch_thread", { threadId: id, events, followPr: "acme/app#1", userRequested: true });
+  expect(await follow()).toMatchObject({ error: true, text: expect.stringMatching(/successful PR refresh/) });
+  refresh.mockRestore();
+  await b.backend.refreshLinks(id);
+  expect(await follow()).toMatchObject({ error: false });
+  await b.backend.refreshLinks(id);
+  expect(b.backend.prFollowUp(id)?.remaining).toBe(3);
+  await b.backend["routePrUpdate"](id, [], new Set());
+  expect(b.backend["prRoutes"].get(id)?.blockedSince).toBeDefined();
+  b.github.setStatus("acme/app", 1, { head: "b" });
+  await b.backend.refreshLinks(id);
+  await waitFor(() => b.backend.prFollowUp(id)?.remaining === 2, "new failure");
 });

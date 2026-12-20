@@ -5,8 +5,8 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
-import { WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
+import { LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { WATCH_EVENTS, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
@@ -93,6 +93,7 @@ type Peer = Pair & {
   host?: PairedThreads;
   peerSharing?: ThreadAccess;
   directory?: DesktopDirectory;
+  inputs?: { boot: string; changes: Record<string, string> };
   alerts: Map<string, string>;
   features: string[];
   online: boolean;
@@ -114,18 +115,28 @@ type Peer = Pair & {
 /** `prKey` names a watch's PR news on the owning Mac, so a watch started again never gets the old one's. */
 /** A watch's `seen` for a thread it watched from its start, which no news matches. */
 const FROM_START = "created";
+const followRequest = z.strictObject({
+  boot: uuid, revision: uuid.optional(),
+  permissionMode: z.enum(PERMISSION_VALUES), events: z.array(z.enum(WATCH_EVENTS)).max(32),
+  followPr: z.string().min(1).max(256), maxTurns: z.number().int().positive().optional(),
+  continueOnPass: z.boolean().optional(), userRequested: z.boolean().optional(),
+});
 /** `asked` is the thread's pending requests (approvals, questions and forms) already known to the watch: each new one is needs-input news, as locally. */
-type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string; asked?: string[] };
+type PairedWatch = { reopened?: true; hold?: { key: string; source: "direct" | "indirect" }; follow?: { key: string; ref: string }; watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string; asked?: string[] };
 /** A watch of a thread on the owning Mac for PR news, as the watcher's Mac states it (see Desktops.restatePr). */
-const prWatchRequest = z.strictObject({ watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
+const prWatchRequest = z.strictObject({ reopened: z.literal(true).optional(), hold: z.strictObject({ key: uuid, source: z.enum(["direct", "indirect"]) }).optional(), followKey: uuid.optional(), watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
   events: z.array(z.enum(PR_EVENTS)).max(PR_EVENTS.length), verbosePr: z.string().min(1).max(256).optional() });
 type PrWatchRequest = z.infer<typeof prWatchRequest>;
+// The owning desktop alone adds the ref it accepted, even if a live check
+// retires the route before the matching withdrawal arrives.
+type RegisteredWatch = PrWatchRequest & { acceptedRef?: string };
+type PrWatchChange = { check: PrWatchRequest; follow?: z.infer<typeof followRequest>; recheck?: () => void; commit: (verbosePr?: string) => void };
 const prNewsRequest = z.strictObject({ op: z.literal("prNews"), device: z.string(), gen: z.number().int().positive(),
   ack: z.array(z.number().int().nonnegative()).max(PR_NEWS_MAX), watches: z.array(prWatchRequest).max(1000),
-  check: z.strictObject({ watcher: z.string(), thread: z.string() }).optional() });
+  check: z.strictObject({ follow: followRequest.optional(), watcher: z.string(), thread: z.string() }).optional() });
 const prNewsReply = z.object({
   items: z.array(z.object({ seq: z.number(), watcher: z.string(), thread: z.string(), key: z.string(), event: z.enum(PR_EVENTS), line: z.string() })),
-  error: z.string().optional(), verbosePr: z.string().optional(), applied: z.number().optional(),
+  active: z.array(uuid).optional(), error: z.string().optional(), verbosePr: z.string().optional(), applied: z.number().optional(),
 });
 /** PR news this Mac found for a watch on another Mac, kept until that Mac acknowledges it. */
 type PrNewsItem = { seq: number; watcher: string; thread: string; key: string; event: PrEvent; news: Extract<WatchNews, { ref: string }> };
@@ -147,7 +158,7 @@ function pairedNews(t: Thread, tasks?: TaskCounts) {
 type Journal = {
   pairedWatches?: PairedWatch[];
   /** As the owning Mac, by the watcher's Mac: its watches of threads here for PR news, the latest restatement applied, and the news waiting. */
-  prWatches?: Record<string, PrWatchRequest[]>;
+  prWatches?: Record<string, RegisteredWatch[]>;
   prApplied?: Record<string, number>;
   prNews?: Record<string, PrNewsItem[]>;
   prSeq?: number;
@@ -190,7 +201,7 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_REQUEST_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -391,6 +402,7 @@ export class Desktops {
     const why = "is no longer linked.";
     // @endprompt
     this.endPairedWatches(p, why);
+    this.backend.reconcileFollows(p.device, new Set());
     for (const pr of [this.data.prWatches, this.data.prApplied, this.data.prNews, this.data.prSent, this.data.prAcks]) if (pr) delete pr[p.device];
     if (this.data.migration?.device === p.device) delete this.data.migration;
     for (const j of this.data.jobs)
@@ -502,13 +514,26 @@ export class Desktops {
     return { ...directory, dismissed, wakes, recaps, hidePreviews: !settings.alertPreview };
   }
 
+  // A lead must not re-arm paid work after newer instructions arrived on the
+  // worker's desktop. Keep the directory observation from the start of its turn.
+  private inputChanges = new Map<string, string>();
+
+  workerInput(id: string) {
+    this.inputChanges.set(id, randomUUID());
+  }
+
+  followInputs() {
+    return new Map([...this.peers.values()].flatMap(p => p.inputs ? [[p.device, p.inputs] as const] : []));
+  }
+
   // A mode switch and the ordinary pairing poll can overlap. Share their
   // directory request so an older response cannot overwrite a newer one.
   private refreshDirectory(p: Peer): Promise<void> {
     const requested = ++this.ticks;
-    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device }).then(({ directory, schedules }) => {
+    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device }).then(({ directory, inputs, schedules }) => {
       this.check(p);
       this.rememberSchedules(p, schedules);
+      p.inputs = inputs;
       if (p.online && (p.peerSharing === "view" || p.peerSharing === "control")) {
         p.directoryAt = requested;
         this.setDirectory(p, directory);
@@ -804,6 +829,7 @@ export class Desktops {
         const access = z.enum(["off", "view", "control", "legacy"]).parse(a.access);
         this.data.pair.sharing = p.sharing = access;
         // Without control, the other Mac's watchers get no PR news here, and none is kept for them.
+        if (access !== "control") this.backend.reconcileFollows(p.device, new Set());
         if (access !== "control") for (const pr of [this.data.prWatches, this.data.prNews]) if (pr) delete pr[p.device];
         p.host = access === "view" || access === "control" ? new PairedThreads(this.backend, this.store, access === "control") : undefined;
         this.save();
@@ -1148,11 +1174,26 @@ export class Desktops {
           requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
           requireThat(p.host.control, "View only on the owning Mac.");
           try {
-            const reply = await handleAgentRequest(this.backend, body.request, this.trustId(p));
+            const reply = await handleAgentRequest(this.backend, body.request, this.trustId(p), p.device);
             return body.request.kind === "schedule" ? { ...reply, schedules: this.scheduleOwners(p) } : reply;
           } finally {
             this.agentSender(p, body.boot, body.request?.sender?.thread);
           }
+        }
+        if (body.op === "lead") {
+          // Only the owning peer can ask about a specific active grant.
+          const { thread, key, report, review } = z.object({ thread: uuid, key: uuid,
+            review: z.strictObject({ owner: uuid, turn: z.string().min(1).max(128) }).optional(), report: z.number().int().positive().optional() }).parse(body);
+          if (review) return this.backend.reviewTurn(review.owner) === review.turn || this.reports.get(key)?.device === p.device;
+          if (report) {
+            const grant = this.reports.get(key);
+            return grant?.device === p.device && grant.id === thread && grant.report === report
+              ? this.backend.reportCurrent(grant.owner, report) || null : null;
+          }
+          // Until the registration reply arrives the grant is neither live nor revoked.
+          if (this.registering.has(key)) return "pending";
+          const watch = this.data.pairedWatches?.find(w => w.device === p.device && w.thread === thread && w.follow?.key === key);
+          return watch ? this.backend.followLeadState(watch.watcher) : "revoked";
         }
         if (body.op === "prNews") {
           requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
@@ -1162,7 +1203,15 @@ export class Desktops {
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
-          if (body.op === "directory") return { directory: this.directory(host), ...(host.control && { schedules: this.scheduleOwners(p) }) };
+          if (body.op === "directory") {
+            const directory = this.directory(host);
+            const changes: Record<string, string> = {};
+            for (const t of directory.threads) {
+              const revision = this.inputChanges.get(t.id);
+              if (revision) changes[t.id] = revision;
+            }
+            return { directory, ...(host.control && { schedules: this.scheduleOwners(p), inputs: { boot: this.boot, changes } }) };
+          }
           const check = () => {
             this.check(p);
             requireThat(host === p.host && body.grant === host.grant, "Thread access changed. Reopen this thread.");
@@ -1775,6 +1824,8 @@ export class Desktops {
   /** Sends an agent's request to the paired desktop holding the target. */
   async agent(self: string, target: PairedTarget, request: AgentCall): Promise<AgentReply> {
     const sender = this.sender(self, target.p);
+    if (request.kind === "read" && !request.compact && target.p.features.includes(LEAD_FEATURE))
+      request = { ...request, reviewTurn: this.backend.reviewTurn(self) };
     // As locally, a thread isn't told about a stop it made itself. Marked first, since the stop
     // can show in a poll before the reply arrives.
     const stopping = request.kind === "interrupt"
@@ -1962,6 +2013,88 @@ export class Desktops {
     // The wake time in this Mac's time zone, as for a local thread.
     return result.snoozedUntil === null ? result : { ...result, ...wakeTimes(Date.parse(result.snoozedUntil)) };
   }
+  async confirmWorker(owner: string, target: PairedTarget, token: string, userRequested?: boolean) {
+    requireThat(target.p.features.includes(LEAD_FEATURE), this.olderOwner(target, "complete its workers"));
+    const turn = this.backend.reviewTurn(owner);
+    requireThat(turn, "No current review of this completed assignment.");
+    await this.agent(owner, target, { kind: "confirm", token, turn, userRequested });
+    this.backend.recordPairedReview(owner, target.thread.id, target.p.device, token, turn);
+  }
+
+  private reports = new Map<string, { device: string; owner: string; id: string; report: number }>();
+
+  async finishReview(device: string, owner: string, id: string, token: string, report: number) {
+    const p = this.peers.get(device);
+    if (!p || !this.agentReady(p) || !p.features.includes(LEAD_FEATURE) || !this.backend.reportCurrent(owner, report)) return;
+    this.reports.set(token, { device, owner, id, report });
+    try {
+      await this.ask(this.sender(owner, p), p, { kind: "finish", id, token, report });
+    } finally {
+      this.reports.delete(token);
+    }
+  }
+
+  private async checkLead(device: string, thread: string, key: string, report?: number) {
+    const p = this.peers.get(device);
+    if (!p?.host?.control || !this.enabled()) return;
+    const result = await this.send(p, "human", { op: "lead", thread, key, report });
+    if (this.peers.get(device) === p && p.host?.control && this.enabled()) return result;
+  }
+
+  async reviewActive(device: string, thread: string, key: string, owner: string, turn: string) {
+    const p = this.peers.get(device);
+    if (!p?.host?.control) return false;
+    try {
+      return await this.send(p, "human", { op: "lead", thread, key, review: { owner, turn } }) !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  async checkReport(device: string, thread: string, key: string, report: number) {
+    return z.enum(PERMISSION_VALUES).nullish().parse(await this.checkLead(device, thread, key, report));
+  }
+
+  async checkFollow(device: string, thread: string, key: string) {
+    try {
+      const reply = await this.checkLead(device, thread, key);
+      if (reply === "pending") return;
+      if (reply === "revoked") return "revoked" as const;
+      return z.object({ permissionMode: z.enum(PERMISSION_VALUES), blocked: z.boolean(), asleep: z.boolean() })
+        .nullish().parse(reply);
+    } catch {
+      // No current grant while offline. Try again on the next fresh GitHub observation.
+      return undefined;
+    }
+  }
+
+  otherPairedWatcher(id: string, owner: string, device: string | undefined, parent: { device: string; owner: string } | null) {
+    return Object.entries(this.data.prWatches ?? {}).some(([peer, watches]) => watches.some(w =>
+      w.thread === id && !(peer === device && w.watcher === owner) && !(peer === parent?.device && w.watcher === parent.owner)));
+  }
+
+  pairedFollows(owner: string) {
+    return (this.data.pairedWatches ?? []).flatMap(w => w.watcher === owner && w.follow
+      ? [{ thread: w.thread, ref: w.follow.ref }] : []);
+  }
+
+  cancelFollows(owner: string, matches = (_id: string, _ref: string) => true, hold?: (ref: string) => "direct" | "indirect" | undefined) {
+    const changed = new Set<string>();
+    for (const w of this.data.pairedWatches ?? []) {
+      if (w.watcher !== owner || !w.follow || !matches(w.thread, w.follow.ref)) continue;
+      // Only an explicit Hold pauses separate conflict automation on this PR.
+      const source = hold?.(w.follow.ref);
+      if (source) w.hold = { key: w.follow.key, source };
+      delete w.follow;
+      changed.add(w.device);
+    }
+    if (changed.size) this.save();
+    for (const device of changed) {
+      const p = this.peers.get(device);
+      if (p) void this.restatePr(p).catch(() => {});
+    }
+  }
+
   private pairedWatch(watcher: string, thread: string) {
     return this.data.pairedWatches?.find(w => w.watcher === watcher && w.thread === thread);
   }
@@ -2057,6 +2190,7 @@ export class Desktops {
     const current = this.pairedWatch(watcher, target.thread.id);
     if (current?.events.includes("needs-input")) return;
     this.putPairedWatch(watcher, target, [...current?.events ?? [], "needs-input"]);
+    if (target.p.features.includes(LEAD_FEATURE)) void this.restatePr(target.p).catch(() => {});
     if (!known) return;
     const watch = this.pairedWatch(watcher, target.thread.id)!;
     // Not what a poll passed over meanwhile, while the watch didn't include needs-input yet.
@@ -2070,7 +2204,7 @@ export class Desktops {
    * and from `input` (see pairedWatchNews); without it the guard starts empty, which can cost one
    * extra report but never hides a turn.
    */
-  private putPairedWatch(watcher: string, target: PairedTarget, events: string[], input?: number, seen?: string, verbosePr?: string | null, prKey?: string) {
+  private putPairedWatch(watcher: string, target: PairedTarget, events: string[], input?: number, seen?: string, verbosePr?: string | null, prKey?: string, follow?: PairedWatch["follow"]) {
     const previous = this.pairedWatch(watcher, target.thread.id);
     // A new watch starts from the requests pending now, which are old news, or from none when it watches from the start.
     const watch: PairedWatch = previous ? { ...previous, events, ...(seen && { seen }) } : { watcher, device: target.p.device, thread: target.thread.id, events,
@@ -2078,16 +2212,26 @@ export class Desktops {
       asked: seen === FROM_START || !target.p.directory ? [] : pendingInput(target.p.directory, target.thread.id) };
     // null clears it, as a replaced local watch does; undefined keeps it (see watchAnswered).
     if (verbosePr !== undefined) {
+      watch.follow = follow;
+      delete watch.hold;
       if (verbosePr === null) delete watch.verbosePr;
       else watch.verbosePr = verbosePr;
     }
-    if (prKey) watch.prKey = prKey;
+    if (prKey) {
+      if (watch.prKey !== prKey) delete watch.reopened;
+      watch.prKey = prKey;
+    }
     this.data.pairedWatches = [...(this.data.pairedWatches ?? []).filter(w => w !== previous), watch];
     this.save();
   }
-  async watchPaired(watcher: string, target: PairedTarget, events: string[], { verbosePr, seen }: { verbosePr?: string; seen?: typeof FROM_START } = {}) {
+  async watchPaired(watcher: string, target: PairedTarget, events: string[], options: { verbosePr?: string; seen?: typeof FROM_START; followPr?: string; continueOnPass?: boolean; userRequested?: boolean; maxTurns?: number } = {}, signal?: AbortSignal) {
+    const { verbosePr, seen, followPr, continueOnPass, userRequested, maxTurns } = options;
+    if (continueOnPass && followPr === undefined) throw new Error("Choose followPr first.");
+    if (followPr !== undefined) requireThat(target.p.features.includes(LEAD_FEATURE), this.olderOwner(target, "follow its PRs"));
     requireThat(this.backend.getThread(watcher), "Thread unavailable.");
     requireThat(!target.thread.assistant, "The assistant conversation is private.");
+    const recheck = followPr === undefined ? undefined : this.backend.turnGuard(watcher, signal);
+    recheck?.();
     const pr = [...new Set(events.filter(isPrEvent))];
     const previous = this.pairedWatch(watcher, target.thread.id);
     const hadPr = !!previous?.events.some(isPrEvent);
@@ -2103,7 +2247,8 @@ export class Desktops {
       if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;
     }
     const lost = `${target.device} no longer shares control. Watch it again once it does.`;
-    if (!pr.length && verbosePr === undefined) {
+    // Updated owners must acknowledge even turn-only watches before completion can race them.
+    if (!pr.length && verbosePr === undefined && followPr === undefined && !target.p.features.includes(LEAD_FEATURE)) {
       requireThat(target.p.peerSharing === "control", lost);
       this.putPairedWatch(watcher, target, events, input, seen, null);
       // The owning Mac stops keeping PR news for it at once.
@@ -2112,14 +2257,22 @@ export class Desktops {
     }
     // The owning Mac finds PR news, and checks the watch against its links as a local watch is
     // checked. A watch that keeps PR events keeps its news; one that starts them starts afresh.
-    const check: PrWatchRequest = { watcher, thread: target.thread.id, key: hadPr && previous!.prKey ? previous!.prKey : randomUUID(), events: pr, ...(verbosePr !== undefined && { verbosePr }) };
+    recheck?.();
+    const follow = followPr === undefined ? undefined : followRequest.parse({ followPr, maxTurns, continueOnPass, userRequested, events,
+      ...this.backend.pairedInput(watcher, target.p.device, target.thread.id),
+      permissionMode: this.backend.checkFollowLead(watcher, target.thread.id, followPr) });
+    const grant = follow && { key: randomUUID(), ref: follow.followPr };
+    const check: PrWatchRequest = { ...(hadPr && previous?.reopened && target.p.features.includes(LEAD_FEATURE) && { reopened: true }), followKey: grant?.key, watcher, thread: target.thread.id, key: hadPr && previous!.prKey ? previous!.prKey : randomUUID(), events: pr, ...(verbosePr !== undefined && { verbosePr }) };
     let committed = false;
-    const reply = await this.restatePr(target.p, { check, commit: verbose => {
+    if (grant) this.registering.add(grant.key);
+    const reply = await this.restatePr(target.p, { check, follow, recheck, commit: verbose => {
+      recheck?.();
       // Not over an unwatch or another change made meanwhile, nor once the owning Mac stopped sharing control.
       if (this.pairedWatch(watcher, target.thread.id) !== previous || target.p.peerSharing !== "control") return;
-      this.putPairedWatch(watcher, target, events, input, seen, verbose ?? null, check.key);
+      if (follow) this.backend.checkFollowLead(watcher, target.thread.id, follow.followPr);
+      this.putPairedWatch(watcher, target, events, input, seen, verbose ?? null, check.key, grant);
       committed = true;
-    } });
+    } }).finally(() => { if (grant) this.registering.delete(grant.key); });
     requireThat(reply, `That thread is on ${target.device}, which is offline. Try again once it reconnects.`);
     if (reply.error) throw new Error(reply.error);
     requireThat(committed || target.p.peerSharing === "control", lost);
@@ -2132,9 +2285,24 @@ export class Desktops {
     this.data.pairedWatches = watches.filter(w => w !== removed);
     this.save();
     const p = this.peers.get(removed.device);
-    if (p && removed.events.some(isPrEvent)) void this.restatePr(p).catch(() => {});
+    if (p && (removed.events.some(isPrEvent) || p.features.includes(LEAD_FEATURE))) void this.restatePr(p).catch(() => {});
     return true;
   }
+  reopenPrWatches(watcher: string) {
+    const changed = new Set<string>();
+    for (const w of this.data.pairedWatches ?? []) {
+      if (w.watcher !== watcher || !w.events.some(isPrEvent)) continue;
+      w.prKey = randomUUID();
+      w.reopened = true;
+      changed.add(w.device);
+    }
+    if (changed.size) this.save();
+    for (const device of changed) {
+      const p = this.peers.get(device);
+      if (p) void this.restatePr(p).catch(() => {});
+    }
+  }
+
   pairedWatching(watcher: string) {
     return (this.data.pairedWatches ?? []).filter(w => w.watcher === watcher)
       .map(({ thread, device, events }) => ({ threadId: thread, device: desktopName({ device, name: this.peers.get(device)?.name }), events }));
@@ -2218,7 +2386,8 @@ export class Desktops {
         // Read again on the next poll if the thread moved on meanwhile.
         if (!current(w) || read.thread?.status !== thread.status) continue;
         input = read.inputs?.latest;
-        wanted = reportsTurn(read.inputs, w.input);
+        wanted = reportsTurn(read.inputs, w.input) && !(w.follow && read.inputs?.routine === w.follow.key
+          && w.verbosePr?.toLowerCase() !== w.follow.ref.toLowerCase());
       }
       // @prompt Paired watch news
       const text = "Watched thread " + w.thread + " on " + desktopName(p) + " " +
@@ -2238,18 +2407,20 @@ export class Desktops {
    * for each desktop, so replies and acknowledgements stay in order. `change` adds or replaces a watch
    * that `p` checks first, and is kept here only if `p` took it. Nothing when `p` can't take it now.
    */
-  private restatePr(p: Peer, change?: { check: PrWatchRequest; commit: (verbosePr?: string) => void }) {
+  private restatePr(p: Peer, change?: PrWatchChange) {
     const run = () => this.exchangePr(p, change);
     const next = (this.prExchanges.get(p.device) ?? Promise.resolve()).then(run, run);
     this.prExchanges.set(p.device, next.catch(() => {}));
     return next;
   }
+  private registering = new Set<string>();
   private prExchanges = new Map<string, Promise<unknown>>();
-  private async exchangePr(p: Peer, change?: { check: PrWatchRequest; commit: (verbosePr?: string) => void }) {
+  private async exchangePr(p: Peer, change?: PrWatchChange) {
     if (this.peers.get(p.device) !== p || !this.agentReady(p) || !p.features.includes(PR_FEATURE)) return;
+    change?.recheck?.();
     let watches: PrWatchRequest[] = (this.data.pairedWatches ?? [])
-      .filter(w => w.device === p.device && w.events.some(isPrEvent) && w.prKey && this.backend.getThread(w.watcher))
-      .map(w => ({ watcher: w.watcher, thread: w.thread, key: w.prKey!, events: [...new Set(w.events.filter(isPrEvent))], ...(w.verbosePr && { verbosePr: w.verbosePr }) }));
+      .filter(w => w.device === p.device && (p.features.includes(LEAD_FEATURE) || w.events.some(isPrEvent)) && this.backend.getThread(w.watcher))
+      .map(w => ({ ...(p.features.includes(LEAD_FEATURE) && { reopened: w.reopened, followKey: w.follow?.key, hold: w.hold }), watcher: w.watcher, thread: w.thread, key: w.prKey ??= randomUUID(), events: [...new Set(w.events.filter(isPrEvent))], ...(w.verbosePr && { verbosePr: w.verbosePr }) }));
     if (change) watches = [...watches.filter(w => !(w.watcher === change.check.watcher && w.thread === change.check.thread)), change.check];
     // Once nothing is left, one last restatement ends what p kept.
     const sent = (this.data.prSent ??= {})[p.device] ??= { gen: 0, registered: false };
@@ -2258,12 +2429,19 @@ export class Desktops {
     sent.registered = true;
     this.save();
     const reply = prNewsReply.parse(await this.send(p, "human", { op: "prNews", device: p.device, gen, ack: this.data.prAcks?.[p.device] ?? [], watches,
-      ...(change && { check: { watcher: change.check.watcher, thread: change.check.thread } }) }));
+      ...(change && { check: { follow: change.follow, watcher: change.check.watcher, thread: change.check.thread } }) }));
     // Its restatements continue from the latest the owning Mac applied, should this Mac's count be behind.
     if (reply.applied) sent.gen = Math.max(sent.gen, reply.applied);
     // Unlinked meanwhile: nothing of it is kept.
     if (this.peers.get(p.device) !== p) return reply;
+    if (change?.check.followKey && !reply.error && !reply.active?.includes(change.check.followKey))
+      throw new Error("The follow-up was not assigned. Check get_thread.");
     if (change && !reply.error) change.commit(reply.verbosePr);
+    if (reply.active) {
+      for (const w of this.data.pairedWatches ?? []) {
+        if (w.device === p.device && w.follow && !reply.active.includes(w.follow.key)) delete w.follow;
+      }
+    }
     const acked: number[] = [];
     for (const item of reply.items) {
       const w = this.pairedWatch(item.watcher, item.thread);
@@ -2291,7 +2469,7 @@ export class Desktops {
     if (request.gen >= applied) {
       (this.data.prApplied ??= {})[device] = request.gen;
       const previous = this.data.prWatches?.[device] ?? [];
-      const watches: PrWatchRequest[] = [];
+      const watches: RegisteredWatch[] = [];
       for (const w of request.watches) {
         const checked = request.check?.watcher === w.watcher && request.check.thread === w.thread;
         try {
@@ -2300,9 +2478,29 @@ export class Desktops {
           requireThat(!thread.assistant, "The assistant conversation is private.");
           // Never as one of this Mac's threads.
           requireThat(!this.backend.getLocalThread(w.watcher), "Sender unavailable.");
+          const old = previous.find(p => p.watcher === w.watcher && p.thread === w.thread);
+          if (w.reopened && old?.events.length && w.events.length && old.key !== w.key && uuid.safeParse(w.watcher).success) {
+            // Even a refused follow keeps the reopened subscription's new key.
+            old.key = w.key;
+            this.backend.reopenPairedWatch(thread, w.watcher);
+          }
           const verbose = w.verbosePr !== undefined && checked ? this.backend.linkedPrRef(thread.id, w.verbosePr) : w.verbosePr;
-          if (checked) verbosePr = verbose;
-          if (w.events.length) watches.push({ ...w, ...(verbose !== undefined && { verbosePr: verbose }) });
+          if (checked) {
+            verbosePr = verbose;
+            const follow = request.check?.follow;
+            if (follow && request.gen === applied) {
+              requireThat(previous.some(old => old.followKey === w.followKey && old.watcher === w.watcher && old.thread === w.thread),
+                "The follow-up was not assigned. Check get_thread.");
+            } else if (follow) {
+              requireThat(w.followKey && w.events.includes("pr") === follow.events.includes("pr") && uuid.safeParse(w.watcher).success);
+              const stale = follow.boot !== this.boot || follow.revision !== this.inputChanges.get(thread.id);
+              this.backend.watchThread(w.watcher, thread.id, follow.events, follow, false, { device, key: w.followKey, permissionMode: follow.permissionMode, stale });
+            }
+          }
+          const acceptedRef = !w.followKey ? undefined : checked && request.check?.follow && request.gen > applied
+            ? this.backend.prFollowUp(w.thread)?.ref
+            : previous.find(old => old.thread === w.thread && old.watcher === w.watcher && old.followKey === w.followKey)?.acceptedRef;
+          watches.push({ ...w, ...(acceptedRef && { acceptedRef }), ...(verbose !== undefined && { verbosePr: verbose }) });
         } catch (e) {
           if (!checked) continue;
           error = message(e);
@@ -2311,7 +2509,15 @@ export class Desktops {
           if (kept) watches.push(kept);
         }
       }
+      for (const old of previous) {
+        const next = watches.find(w => w.watcher === old.watcher && w.thread === old.thread);
+        const replaced = request.check?.watcher === old.watcher && request.check.thread === old.thread;
+        const hold = next?.hold?.key === old.followKey ? next?.hold : undefined;
+        if (!next || (old.followKey && !next.followKey && (replaced || hold)))
+          this.backend.pairedWatchWithdrawn(device, old.watcher, old.thread, !next, old.acceptedRef, hold?.source === "indirect");
+      }
       (this.data.prWatches ??= {})[device] = watches;
+      this.backend.reconcileFollows(device, new Set(watches.flatMap(w => w.followKey ? [w.followKey] : [])));
     } else if (request.check) error = "Paired desktop busy. Try again.";
     const watches = this.data.prWatches?.[device] ?? [];
     const items: z.infer<typeof prNewsReply>["items"] = [];
@@ -2329,7 +2535,8 @@ export class Desktops {
     } else (this.data.prNews ??= {})[device] = kept;
     if (!watches.length) delete this.data.prWatches?.[device];
     if (state() !== before) this.save();
-    return { items, ...(error !== undefined && { error }), ...(verbosePr !== undefined && { verbosePr }), ...(request.gen < applied && { applied }) };
+    const active = watches.flatMap(w => w.followKey && this.backend.prFollowUp(w.thread)?.parent === w.watcher ? [w.followKey] : []);
+    return { items, ...(request.watches.some(w => w.followKey) && { active }), ...(error !== undefined && { error }), ...(verbosePr !== undefined && { verbosePr }), ...(request.gen < applied && { applied }) };
   }
   /** Keeps PR news of `threadId` for watchers on other Macs that watch it for that (see Backend.tellWatchers). */
   remotePrNews(threadId: string, news: Extract<WatchNews, { ref: string }>) {
@@ -2344,6 +2551,9 @@ export class Desktops {
       if (!this.peers.get(device)?.host?.control) continue;
       for (const w of watches) {
         if (w.thread !== threadId || !w.events.includes(event)) continue;
+        if (this.backend.pairedCatchingUp(threadId, w.watcher, ref, news.kind === "pr" && news.change === "conflicts")) continue;
+        if (news.kind === "pr" && news.change === "conflicts" && w.followKey && w.verbosePr !== news.ref
+          && this.backend.prFollowUp(threadId)?.ref === news.ref && this.backend.prFollowUp(threadId)?.parent === w.watcher) continue;
         if ("head" in news && w.verbosePr && w.verbosePr !== news.ref) continue;
         const same = (item: PrNewsItem) => item.key === w.key && item.event === event && item.news.ref.toLowerCase() === ref;
         let list = (this.data.prNews ??= {})[device] ?? [];
