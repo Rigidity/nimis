@@ -200,7 +200,7 @@ function beforeDelivery(error: unknown) {
   if (!(error instanceof Error)) return false;
   // LAN marks failures before the TLS connection. Fetch wraps connection errors in cause.
   const cause = (error.cause ?? error) as NodeJS.ErrnoException;
-  return error.name === "BeforeDelivery" || [
+  return error.name === "BeforeDelivery" || cause.syscall === "connect" || [
     "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT",
     "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
     "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
@@ -1772,7 +1772,8 @@ export class Desktops {
       return await this.send(p, "human", { op: "agent", device: p.device, boot: this.boot, request: { ...request, sender } });
     } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
-      if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal) && !(request.kind === "answer" && beforeDelivery(error))) {
+      const cannotLand = request.kind === "answer" && (request.lengthError || request.circle || beforeDelivery(error));
+      if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal) && !cannotLand) {
         throw new UnknownOutcome(message(error) + ` The outcome is unknown: check ${OUTCOME_CHECKS[request.kind] ?? "get_thread"} before trying again.`);
       }
       throw error;

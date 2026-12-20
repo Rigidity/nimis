@@ -1898,9 +1898,18 @@ it("answers paired approvals only where the owning desktop takes them, never the
   expect((await call("unwatch_thread", { threadId: worker.id })).error).toBe(false);
   agent.mockRestore();
   peer.features = features;
+  // Even a lost reply to a refusal marker cannot have settled the approval.
+  x.transport = async (...args) => {
+    await wire(...args);
+    throw new Error("Connection reset.");
+  };
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: false, message: long, userRequested: true }))
+    .toEqual({ error: true, text: "Connection reset." });
+  x.transport = wire;
   // A route lost after the cycle check, before the answer leaves the caller.
   for (const failure of [
     Object.assign(new Error("No route"), { name: "BeforeDelivery" }),
+    new TypeError("No route", { cause: Object.assign(new Error(), { syscall: "connect", code: "EADDRNOTAVAIL" }) }),
     new TypeError("No route", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) }),
     new TypeError("No route", { cause: Object.assign(new Error(), { code: "CERT_HAS_EXPIRED" }) }),
   ]) {
