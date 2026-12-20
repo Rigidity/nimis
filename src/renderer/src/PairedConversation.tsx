@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Monitor } from "lucide-react";
 import { toast } from "sonner";
 import { CodeBlock } from "@/components/ai-elements/code-block";
@@ -256,6 +256,10 @@ export function PairedConversation({
 }) {
   const { id, create, trustId } = view;
   const { device, online } = state;
+  // This Mac's threads and other linked Macs', which agents there may have sent or answered from.
+  const outer = useContext(ThreadNavContext);
+  const elsewhere = useMemo(() => [{ threads: outer.threads, where: "this Mac", open: outer.open }, ...(outer.elsewhere ?? []).filter(e => e.threads !== directory.threads)],
+    [outer, directory.threads]);
   const { grant, control, defaults } = directory;
   const machine = desktopName(state);
   const call: Call = useCallback(
@@ -467,7 +471,7 @@ export function PairedConversation({
       ) : !current || current.more ? (
         <p className="m-auto text-sm">{loadError || "Loading history… " + events.length}</p>
       ) : (
-        <ThreadNavContext.Provider value={{ threads: directory.threads, projects: directory.projects, tasks: directory.tasks, open }}>
+        <ThreadNavContext.Provider value={{ threads: directory.threads, projects: directory.projects, tasks: directory.tasks, open, elsewhere }}>
           <LinksContext.Provider
             value={{ repo: project?.githubRepo ?? null, links: current.thread.links, jiraSites: [], paired: true, loadRemoteImages: false }}
           >

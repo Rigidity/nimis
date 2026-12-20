@@ -1,7 +1,7 @@
 import { isOrdinary } from "@shared/privacy";
 import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
 import { foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout } from "./sidebarLayout";
-import type { DesktopState, SidebarAction } from "@shared/desktop";
+import { desktopName, type DesktopState, type SidebarAction } from "@shared/desktop";
 import { incognitoOpener, localWindow } from "./localWindow";
 import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
 import { TurnSettings } from "./TurnSettings";
@@ -1431,7 +1431,9 @@ export function App() {
     for (const t of threadsToSettle(settleAsk.thread, threadsRef.current, withChildren)) void settleThreadNow(t.id);
   };
 
-  const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }) }), [threads, tasks, allProjects]);
+  // Agents on linked Macs send messages and answers here, so chips name their threads too.
+  const elsewhere = useMemo(() => connected.map(p => ({ threads: p.directory!.threads, where: desktopName(p), open: (id: string) => setView({ kind: "peer", id, trustId: p.trustId! }) })), [peers]);
+  const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }), elsewhere }), [threads, tasks, allProjects, elsewhere]);
 
   const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });
 
