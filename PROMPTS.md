@@ -1073,14 +1073,21 @@ const text = "Stopped watching thread " + w.thread + ": " + desktopName(p) + " "
 const text = "Watched thread " + w.thread + " on " + desktopName(p) + " is no longer reachable. Stopped watching it.";
 ~~~~
 
+### Paired needs-input news
+
+[`src/main/desktops.ts`](src/main/desktops.ts)
+
+~~~~ts
+const text = "Watched thread " + w.thread + " on " + desktopName(p) + " needs input. Check get_thread.";
+~~~~
+
 ### Paired watch news
 
 [`src/main/desktops.ts`](src/main/desktops.ts)
 
 ~~~~ts
 const text = "Watched thread " + w.thread + " on " + desktopName(p) + " " +
-  (news.event === "finished" ? "finished or was stopped" : news.event === "failed" ? "failed" : "needs input") +
-  ". Check get_thread.";
+  (news.event === "finished" ? "finished or was stopped" : "failed") + ". Check get_thread.";
 ~~~~
 
 ### Paired watch without control

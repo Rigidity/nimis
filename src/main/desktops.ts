@@ -5,7 +5,7 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import { WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
@@ -112,7 +112,8 @@ type Peer = Pair & {
 /** `prKey` names a watch's PR news on the owning Mac, so a watch started again never gets the old one's. */
 /** A watch's `seen` for a thread it watched from its start, which no news matches. */
 const FROM_START = "created";
-type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string };
+/** `asked` is the thread's pending requests (approvals, questions and forms) already known to the watch: each new one is needs-input news, as locally. */
+type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string; asked?: string[] };
 /** A watch of a thread on the owning Mac for PR news, as the watcher's Mac states it (see Desktops.restatePr). */
 const prWatchRequest = z.strictObject({ watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
   events: z.array(z.enum(PR_EVENTS)).max(PR_EVENTS.length), verbosePr: z.string().min(1).max(256).optional() });
@@ -130,9 +131,13 @@ type PrNewsItem = { seq: number; watcher: string; thread: string; key: string; e
 type PairedWaiting = ReturnType<Backend["answerReasons"]> & { form?: unknown };
 export type PairedTarget = { p: Peer; thread: Thread; device: string };
 /** What a watcher hears about a paired thread, from its directory row. */
+/** The ids of a thread's pending approvals, questions and Codex MCP forms on a paired desktop. */
+function pendingInput(directory: DesktopDirectory, threadId: string) {
+  return [...directory.approvals.filter(a => a.threadId === threadId).map(a => a.id), ...directory.forms?.[threadId] ?? []].sort();
+}
+/** A thread's finished or failed news. Needs-input news is for each request (see pendingInput). */
 function pairedNews(t: Thread, tasks?: TaskCounts) {
-  if (t.status === "awaiting-approval") return { event: "needs-input", stamp: needsInputStamp(t) };
-  if (isBusy(t.status) || t.status === "creating" || t.status === "setting-up") return undefined;
+  if (t.status === "awaiting-approval" || isBusy(t.status) || t.status === "creating" || t.status === "setting-up") return undefined;
   // As locally, a turn's end is news once its background work is done too.
   if (t.status === "idle" && tasks && tasks.subagents + tasks.otherTasks > 0) return undefined;
   const event = t.status === "error" ? "failed" : "finished";
@@ -2009,7 +2014,6 @@ export class Desktops {
     // Sent along, so the owning Mac reports its own refusals first, as for a local caller.
     let callerBlocked = this.callerBlocked(self, target.thread.id, request.userRequested) ?? undefined;
     const previous = this.pairedWatch(self, target.thread.id);
-    const seen = previous?.seen;
     if (request.userRequested && !previous && !callerBlocked && !lengthError && !target.thread.assistant) {
       if (await this.watchCircle(self, [target.thread.id])) request = { ...request, circle: true };
       signal?.throwIfAborted();
@@ -2024,23 +2028,25 @@ export class Desktops {
       reply = await this.agent(self, target, { ...request, ...(callerBlocked && { callerBlocked }) });
     } catch (error) {
       // Keep the watch only when delivery was possible and the reply may have been lost.
-      if (watches && error instanceof UnknownOutcome && this.peers.get(target.p.device) === target.p) this.watchAnswered(self, target, seen);
+      if (watches && error instanceof UnknownOutcome && this.peers.get(target.p.device) === target.p) this.watchAnswered(self, target);
       throw error;
     }
-    if (watches) this.watchAnswered(self, target, seen, reply.stamp);
+    if (watches) this.watchAnswered(self, target, reply.asked ?? [...this.pairedWatch(self, target.thread.id)?.asked ?? [], request.approvalId]);
     return reply.result;
   }
   /**
    * As locally, a user-requested answer sets up the needs-input watch answering requires, once it
-   * landed. The request it answered (`stamp`) is old news, unless a poll reported newer news since.
-   * A needs-input stamp a poll passed over meanwhile was never reported, since the watch didn't
-   * include needs-input yet: going back to `stamp` reports any newer request on the next poll.
+   * landed. The requests pending when it was answered (`known`, when the reply came back) are old
+   * news, as they are for a local watch set up then; one raised later still is news.
    */
-  private watchAnswered(watcher: string, target: PairedTarget, seen: string | undefined, stamp?: string) {
+  private watchAnswered(watcher: string, target: PairedTarget, known?: string[]) {
     const current = this.pairedWatch(watcher, target.thread.id);
     if (current?.events.includes("needs-input")) return;
-    const answered = stamp && (!current || current.seen === seen || current.seen?.startsWith("needs-input/"));
-    this.putPairedWatch(watcher, target, [...current?.events ?? [], "needs-input"], undefined, answered ? stamp : undefined);
+    this.putPairedWatch(watcher, target, [...current?.events ?? [], "needs-input"]);
+    if (!known) return;
+    // Not what a poll passed over meanwhile, while the watch didn't include needs-input yet.
+    this.pairedWatch(watcher, target.thread.id)!.asked = [...new Set(known)].sort();
+    this.save();
   }
   /**
    * Adds or replaces `watcher`'s watch of `target`. Replacing one keeps what it has reported, so
@@ -2050,8 +2056,10 @@ export class Desktops {
    */
   private putPairedWatch(watcher: string, target: PairedTarget, events: string[], input?: number, seen?: string, verbosePr?: string | null, prKey?: string) {
     const previous = this.pairedWatch(watcher, target.thread.id);
+    // A new watch starts from the requests pending now, which are old news, or from none when it watches from the start.
     const watch: PairedWatch = previous ? { ...previous, events, ...(seen && { seen }) } : { watcher, device: target.p.device, thread: target.thread.id, events,
-      seen: seen ?? pairedNews(target.thread, target.p.directory?.tasks[target.thread.id])?.stamp, input };
+      seen: seen ?? pairedNews(target.thread, target.p.directory?.tasks[target.thread.id])?.stamp, input,
+      asked: seen === FROM_START || !target.p.directory ? [] : pendingInput(target.p.directory, target.thread.id) };
     // null clears it, as a replaced local watch does; undefined keeps it (see watchAnswered).
     if (verbosePr !== undefined) {
       if (verbosePr === null) delete watch.verbosePr;
@@ -2159,6 +2167,19 @@ export class Desktops {
         if (this.backend.pairedWatchNote(w.watcher, text)) drop(w);
         continue;
       }
+      // As locally, each new approval, question or form is news, even within one waiting stretch.
+      const asked = pendingInput(p.directory!, thread.id);
+      const fresh = w.asked ? asked.filter(id => !w.asked!.includes(id)) : [];
+      if (fresh.length && w.events.includes("needs-input")) {
+        // @prompt Paired needs-input news
+        const text = "Watched thread " + w.thread + " on " + desktopName(p) + " needs input. Check get_thread.";
+        // @endprompt
+        if (!this.backend.pairedWatchNote(w.watcher, text)) continue;
+      }
+      if (JSON.stringify(asked) !== JSON.stringify(w.asked)) {
+        w.asked = asked;
+        changed = true;
+      }
       const news = pairedNews(thread, p.directory!.tasks[thread.id]);
       if (!news || news.stamp === w.seen) continue;
       const state = this.backend.pairedWatcher(w.watcher);
@@ -2166,7 +2187,7 @@ export class Desktops {
       const selfStop = news.event === "finished" && w.stoppedByWatcher;
       let wanted = state === "ready" && !selfStop && (w.events.includes(news.event) || (news.event === "finished" && w.events.includes("stopped")));
       let input = w.input;
-      if (wanted && news.event !== "needs-input") {
+      if (wanted) {
         let read;
         try {
           read = await this.agent(w.watcher, { p, thread, device: desktopName(p) }, { kind: "read", compact: true, inputs: true });
@@ -2180,13 +2201,12 @@ export class Desktops {
       }
       // @prompt Paired watch news
       const text = "Watched thread " + w.thread + " on " + desktopName(p) + " " +
-        (news.event === "finished" ? "finished or was stopped" : news.event === "failed" ? "failed" : "needs input") +
-        ". Check get_thread.";
+        (news.event === "finished" ? "finished or was stopped" : "failed") + ". Check get_thread.";
       // @endprompt
       if (wanted && !this.backend.pairedWatchNote(w.watcher, text)) continue;
       w.seen = news.stamp;
       if (wanted) w.input = input;
-      if (news.event !== "needs-input") delete w.stoppedByWatcher;
+      delete w.stoppedByWatcher;
       changed = true;
     }
     if (changed) this.save();
