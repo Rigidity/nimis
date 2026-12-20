@@ -86,7 +86,7 @@ export class PairedThreads {
       control: this.control,
       defaults: this.defaults(projects),
       projects: [...projects, generalTasks],
-      threads, approvals, tasks,
+      threads, approvals, tasks, forms: this.b.pendingFormIds(),
       sidebar: {
         settings, totals: this.b.changeTotals(), titling: this.b.titlingThreads(),
         revisions: this.control ? Object.fromEntries(threads.map(t => [t.id, this.rowRevision(t, settings, tasks, approvals)])) : undefined,

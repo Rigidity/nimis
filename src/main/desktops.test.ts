@@ -11,6 +11,7 @@ import { Store, MIGRATIONS } from "./db";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
 import { replyCursor } from "./replyPage";
+import { parseForm } from "@shared/elicitation";
 import { Desktops } from "./desktops";
 import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
 import * as desktopLan from "./desktopLan";
@@ -1944,6 +1945,70 @@ it("answers paired approvals only where the owning desktop takes them, never the
   x.transport = transport;
   expect(b.backend.pendingApprovals().map((r) => r.id)).toEqual([secret.id]);
   expect(JSON.parse((await call("current_thread", {})).text).watchingPaired).toEqual([expect.objectContaining({ threadId: worker.id, events: ["needs-input"] })]);
+});
+
+it("reports each new request on a paired thread as needs input, Codex MCP forms included, as locally", async () => {
+  const { a, b, x, sessions, remote, hold } = await setup();
+  const { call, inbox } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello" });
+  await waitFor(() => remote.has(worker.id), "session");
+  await x.poll();
+  const signal = new AbortController().signal;
+  const hooks = remote.get(worker.id)!;
+  const raise = async (tool: string, input: Record<string, unknown>) => {
+    const before = b.backend.pendingApprovals().length;
+    void hooks.requestApproval(tool, input, "toolu_" + before + tool, undefined, signal);
+    await waitFor(() => b.backend.pendingApprovals().length > before, "raised");
+  };
+  // A request already waiting when the watch starts isn't news.
+  await raise("Bash", { command: "ls" });
+  await x.poll();
+  expect(await call("watch_thread", { threadId: worker.id, events: ["needs-input"] })).toMatchObject({ error: false });
+  const news = () => inbox().filter((t) => t.includes("Watched thread " + worker.id));
+  await x.poll();
+  expect(news()).toEqual([]);
+  // Another while the thread is still waiting is, as each local request is.
+  await raise("Bash", { command: "pwd" });
+  await x.poll();
+  await waitFor(() => news().length === 1, "news of the second request");
+  // And a Codex MCP form, which doesn't make the thread wait for approval.
+  void hooks.elicit!(parseForm({ serverName: "demo", environmentId: "desktop-only", mode: "form", message: "Pick a count",
+    requestedSchema: { type: "object", properties: { count: { type: "integer", minimum: 1 } }, required: ["count"] } })!, signal);
+  await waitFor(() => Object.keys(b.backend.pendingFormIds()).length === 1, "form raised");
+  await x.poll();
+  await waitFor(() => news().length === 2, "news of the form");
+  expect(news()).toEqual([expect.stringMatching(/needs input\. Check get_thread\.$/), expect.stringMatching(/needs input\. Check get_thread\.$/)]);
+  // Nothing new, no news.
+  await x.poll();
+  expect(news()).toHaveLength(2);
+  // An answer that sets up the watch keeps what was already pending old news, from an older owning Mac too,
+  // and a directory requested before the answer doesn't undo that.
+  expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: false });
+  const internals = x as unknown as { agent(...args: unknown[]): Promise<Record<string, unknown>>; pairedWatchNews(p: unknown): Promise<void>;
+    peers: Map<string, { directory: { approvals: unknown[] }; directoryAt?: number }>; data: { pairedWatches: { asked?: string[] }[] } };
+  const agent = internals.agent.bind(x);
+  const older = vi.spyOn(internals, "agent").mockImplementation(async (...args) => {
+    const { asked: _, ...reply } = await agent(...args);
+    return reply;
+  });
+  const [first, second] = b.backend.pendingApprovals().filter((r) => r.threadId === worker.id).map((r) => r.id);
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: first, allow: true, userRequested: true })).toMatchObject({ error: false });
+  older.mockRestore();
+  const peer = [...internals.peers.values()][0];
+  const known = internals.data.pairedWatches[0].asked;
+  expect(known).toContain(second);
+  peer.directory = { ...peer.directory, approvals: [] };
+  peer.directoryAt = 0;
+  await internals.pairedWatchNews(peer);
+  expect(internals.data.pairedWatches[0].asked).toEqual(known);
+  await x.poll();
+  await x.poll();
+  expect(news()).toHaveLength(2);
+  // Private threads' forms are never listed.
+  const local = vi.spyOn(b.backend, "isLocalOnly").mockReturnValue(true);
+  expect(b.backend.pendingFormIds()).toEqual({});
+  local.mockRestore();
 });
 
 it("never reports the request a paired answer set up its watch for, whatever order overlapping answers come back in", async () => {

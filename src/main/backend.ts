@@ -7912,6 +7912,15 @@ export class Backend {
       ? [{ approvalId: p.request.id, form: p.form }] : []);
   }
 
+  /** Pending Codex MCP form requests by thread, private ones left out: for paired watchers' needs-input news (see Desktops.pairedWatchNews). */
+  pendingFormIds(): Record<string, string[]> {
+    const forms: Record<string, string[]> = {};
+    for (const { form, request } of this.approvals.values()) {
+      if (form && !this.isLocalOnly(request.threadId)) (forms[request.threadId] ??= []).push(request.id);
+    }
+    return forms;
+  }
+
   /** `includePrivate` only for this Mac's window (see listThreads). */
   pendingApprovals(includePrivate = false): ApprovalRequest[] {
     return [...this.approvals.values()].filter(a => !a.form).map((a) => a.request).filter((r) => includePrivate || !this.isLocalOnly(r.threadId));

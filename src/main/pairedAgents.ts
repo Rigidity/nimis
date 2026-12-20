@@ -154,8 +154,11 @@ export const NAMING_WAIT_MS = 10_000;
 
 /** What a paired watcher needs to tell a turn on watch news from others (see Desktops.pairedWatchNews). */
 export type WatchInputs = { latest?: number; onWatchNews: boolean };
-/** `stamp`: an answered thread's needs-input news, which the answerer already knows about. */
-export type AgentReply = { schedules?: unknown; thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; exits?: string[]; stamp?: string; repo?: string | null };
+/**
+ * `stamp`: an answered thread's needs-input news, for senders on earlier versions. `asked`: the requests
+ * it had pending when answered, which a needs-input watch the answer sets up treats as old news.
+ */
+export type AgentReply = { schedules?: unknown; thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; exits?: string[]; stamp?: string; asked?: string[]; repo?: string | null };
 
 /**
  * Whether a paired watcher hears that a turn ended. Not when watch news started it and nothing
@@ -169,6 +172,11 @@ export function reportsTurn(inputs: WatchInputs | undefined, reported: number | 
 /** Paired watch news of a thread waiting on approvals or questions (see Desktops.pairedWatchNews). */
 export function needsInputStamp(t: Thread) {
   return "needs-input/" + (t.activityAt ?? t.updatedAt);
+}
+
+/** The ids of a thread's pending approvals, questions and Codex MCP forms, as paired watches compare them (see Desktops.pairedWatchNews). */
+export function requestIds(approvals: { id: string; threadId: string }[], forms: Record<string, string[]> | undefined, threadId: string) {
+  return [...approvals.filter(a => a.threadId === threadId).map(a => a.id), ...forms?.[threadId] ?? []].sort();
 }
 
 /** The thread an agent on a paired desktop may reach here, if any. */
@@ -227,10 +235,11 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
       const decision = a.answers ? { allow: true, answers: a.answers } : { allow: a.allow, message: a.message };
       // The news of the request answered, which the thread had while waiting for it.
       const stamp = needsInputStamp(thread);
+      const asked = requestIds(b.pendingApprovals(), b.pendingFormIds(), thread.id);
       const lengthError = a.lengthError && ANSWER_LENGTH_ERRORS[a.lengthError];
       const request = b.answerForThread(a.sender.thread, thread.id, a.approvalId, decision, !!a.userRequested,
         { callerBlocked: a.callerBlocked, permissionMode: a.sender.permissionMode, lengthError }, a.circle);
-      return { result: a.answers ? "Answered." : answerResult(request, a.allow), stamp };
+      return { result: a.answers ? "Answered." : answerResult(request, a.allow), stamp, asked };
     }
     case "settle":
       if (thread.settledAt !== null) return { result: "Already settled." };

@@ -135,6 +135,8 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
     settings: Pick<import("./types").Settings, "autoSettleMerged" | "cleanUpSettled" | "cleanUpSettledAfterHours">;
   };
   tasks: Record<string, import("./types").TaskCounts>;
+  /** Pending Codex MCP form requests by thread, which aren't approvals. Older desktops omit it. */
+  forms?: Record<string, string[]>;
   grant: string;
   control: boolean;
   dismissed?: Record<string, string>;
