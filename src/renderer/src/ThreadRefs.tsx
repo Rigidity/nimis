@@ -20,8 +20,14 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 
-/** Threads on another Mac that chips can name (this one, when viewing a linked Mac's thread): where they are and how to open one. `trustId` names a linked Mac. */
-export type ElsewhereThreads = { threads: readonly Thread[]; where: string; open: (threadId: string) => void; trustId?: string };
+/**
+ * Threads on another Mac that chips can name (this one, when viewing a linked Mac's thread): where
+ * they are and how to open one. `trustId` names a linked Mac. For one that is offline, only the
+ * titles it last listed are `known`, and nothing opens.
+ */
+export type ElsewhereThreads = { where: string; trustId?: string } & (
+  { threads: readonly Thread[]; open: (threadId: string) => void } | { known: readonly { id: string; title: string }[] }
+);
 
 /**
  * Every thread, and how to open one, for the chips in a thread's view. `elsewhere` holds the other
@@ -33,23 +39,44 @@ export const ThreadNavContext = createContext<{
 }>({ threads: [], tasks: {}, projects: [], open: () => {} });
 
 /** A thread by id, here first, else on a linked Mac (`where`), and how to open it. */
-export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>, "threads" | "open" | "elsewhere">, threadId: string) {
+export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>, "threads" | "open" | "elsewhere">, threadId: string):
+  { thread: Thread; open: (threadId: string) => void; where?: string } | { known: { id: string; title: string }; where: string } | undefined {
   const local = nav.threads.find((t) => t.id === threadId);
   if (local) return { thread: local, open: nav.open };
-  for (const { threads, where, open } of nav.elsewhere ?? []) {
-    const thread = threads.find((t) => t.id === threadId);
-    if (thread) return { thread, open, where };
+  for (const e of nav.elsewhere ?? []) {
+    if ("known" in e) {
+      const known = e.known.find((t) => t.id === threadId);
+      if (known) return { known, where: e.where };
+      continue;
+    }
+    const thread = e.threads.find((t) => t.id === threadId);
+    if (thread) return { thread, open: e.open, where: e.where };
   }
   return undefined;
 }
 
-/** A thread by id, as a chip that opens it, here or on a linked Mac; "a deleted thread" once it's gone. */
+/**
+ * A thread by id, as a chip that opens it, here or on a linked Mac; on an offline Mac by its last
+ * known title, which can't be opened; "a deleted thread" once it's gone.
+ */
 export function ThreadChip({ threadId, className }: { threadId: string; className?: string }) {
   const found = findThread(useContext(ThreadNavContext), threadId);
   if (!found) {
     return (
       <span className={cn("inline-flex items-center gap-1 text-muted-foreground italic", className)} title={`Thread ${threadId}`}>
         a deleted thread
+      </span>
+    );
+  }
+  if ("known" in found) {
+    const { known, where } = found;
+    return (
+      <span
+        className={cn("inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-dashed px-1.5 leading-snug font-medium text-muted-foreground", className)}
+        title={`"${known.title}" on ${where}, which is offline`}
+      >
+        <span className="truncate">{known.title}</span>
+        <span className="truncate font-normal">on {where} (offline)</span>
       </span>
     );
   }

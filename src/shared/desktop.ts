@@ -34,6 +34,8 @@ export interface DesktopState {
   sharing?: ThreadAccess;
   peerSharing?: ThreadAccess;
   directory?: DesktopDirectory;
+  /** While offline: the titles of its ordinary threads from its last directory, which chips name. */
+  known?: { id: string; title: string }[];
   lan: { enabled: boolean; discovery: boolean; addresses: string[]; discovered: string[]; error?: string; manual?: string };
   rolling?: RollingUpdate;
   inviteExpires?: number;

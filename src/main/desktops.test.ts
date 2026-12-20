@@ -3129,3 +3129,54 @@ it("waits for a fresh PR baseline after a paired watcher reopens", async () => {
   await b.backend.refreshLinks(id);
   await waitFor(() => b.backend.prFollowUp(id)?.remaining === 2, "new failure");
 });
+
+it("keeps the titles of an offline Mac's ordinary threads for chips, across a restart, until it's unlinked", async () => {
+  const { a, b, x } = await setup();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
+  await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "secretWord931", privacy: "private", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
+  await x.poll();
+  const peer = () => x.state().peers![0];
+  // Online, chips read the directory.
+  expect(peer()).toMatchObject({ online: true, directory: expect.anything() });
+  expect(peer()).not.toHaveProperty("known");
+  const title = b.thread(worker.id)!.title;
+  const transport = x.transport;
+  x.transport = async () => { throw new Error("offline"); };
+  await x.poll();
+  expect(peer()).toMatchObject({ online: false, known: [{ id: worker.id, title }] });
+  expect(JSON.stringify(peer())).not.toContain("secretWord931");
+  x.shutdown();
+  const restarted = new Desktops(a.backend, a.store, undefined, true);
+  onTestFinished(() => restarted.shutdown());
+  expect(restarted.state().peers![0]).toMatchObject({ online: false, known: [{ id: worker.id, title }] });
+  expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads)).toContain(worker.id);
+  restarted.shutdown();
+  x.transport = transport;
+  const again = new Desktops(a.backend, a.store, undefined, true);
+  onTestFinished(() => again.shutdown());
+  again.transport = transport;
+  await again.ui({ op: "revoke", trustId: again.state().trustId! });
+  expect(JSON.stringify(again.state())).not.toContain(title);
+  expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
+});
+
+it("forgets an offline Mac's thread titles when it comes back no longer sharing threads, even after a restart", async () => {
+  const { a, b, x, y } = await legacy();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
+  await share(y, x, "control");
+  const transport = x.transport;
+  x.transport = async () => { throw new Error("offline"); };
+  await x.poll();
+  expect(x.state().peers![0]).toMatchObject({ online: false, known: [{ id: worker.id }] });
+  x.shutdown();
+  await y.ui({ op: "sharing", trustId: y.state().trustId!, access: "off" });
+  const restarted = new Desktops(a.backend, a.store, undefined, true);
+  onTestFinished(() => restarted.shutdown());
+  restarted.transport = transport;
+  await restarted.poll();
+  expect(restarted.state().peers![0]).toMatchObject({ online: true, peerSharing: "off" });
+  expect(restarted.state().peers![0]).not.toHaveProperty("known");
+  expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
+});
