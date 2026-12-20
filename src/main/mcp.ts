@@ -321,7 +321,7 @@ const TOOLS = {
       return {
         ...threadDetails(backend, thread, self),
         workspace: thread.workspace,
-        queuedMessages: backend.getQueue(thread.id).items.length,
+        ...queueSummary(backend, thread),
         recentMessages: recentMessages(events, args.compact),
         completionToken: !args.compact && reply.trim()
           ? backend.reviewWorker(self, thread.id) : undefined,
@@ -970,6 +970,13 @@ function threadSummary(t: Thread, self: string, names: Map<string, string>) {
   };
 }
 
+function queueSummary(backend: Backend, thread: Thread) {
+  const { items } = backend.getQueue(thread.id);
+  const cutoff = Date.now() - 30 * 60_000;
+  const staleQueuedMessages = items.filter(item => item.createdAt <= cutoff).length;
+  return { queuedMessages: items.length, ...(staleQueuedMessages && !thread.assistant ? { staleQueuedMessages } : {}) };
+}
+
 /**
  * What get_thread shows of this Mac's thread to an agent on a paired desktop (see pairedAgents.ts).
  * Nothing that depends on a calling thread here: the caller is on the other Mac.
@@ -994,7 +1001,7 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
     lastActivity: new Date(t.updatedAt).toISOString(),
     links: t.links.map(linkDetails),
     workspace: t.workspace,
-    queuedMessages: backend.getQueue(t.id).items.length,
+    ...queueSummary(backend, t),
     ...(waiting.length ? { waitingFor: waiting } : {}),
     // Older callers can't follow read_message cursors here.
     recentMessages: cursors ? recentMessages(events, compact)

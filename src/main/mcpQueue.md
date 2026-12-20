@@ -1,6 +1,6 @@
 # Queue and task control
 
-`send_message` returns `Sent.`, a steering receipt or a queued ID and revision. Use the latest whole-queue revision from the receipt or `get_queue`. Check get_thread and get_queue before retrying a failed send. Retry only confirmed non-delivery. Report uncertain delivery to the coordinator.
+`send_message` returns `Sent.`, a steering receipt or a queued ID and revision. Use the latest whole-queue revision from the receipt or `get_queue`. A queued steer includes a reason and has not reached the turn. Use interrupt_thread for urgent stops. On workers, get_thread shows staleQueuedMessages when any have waited at least 30 minutes. Check get_thread and get_queue before retrying a failed send. Retry only confirmed non-delivery. Report uncertain delivery to the coordinator.
 
 - Omit delivery for independent follow-ups. An idle worker runs new messages even with a paused queue and leaves the queue paused.
 - Main agents outside plan mode can use `steer` for running corrections or `idleOnly` for immediate delivery to idle workers with both queues empty. Local cross-project delivery is supported at equal or lower permissions. No self or assistant targets. Steering may queue or start a paid turn if the worker becomes idle. It never interrupts or resumes a paused queue.
