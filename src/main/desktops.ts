@@ -287,16 +287,17 @@ export class Desktops {
   private stopped = false;
   private boot = randomUUID();
   /**
-   * Each paired desktop's current boot as it stated it, the boots it stated before, and the threads
-   * there that sent agent requests during the current one. In memory only, like the control it ends.
-   */
-  /**
    * An in-memory order of directory requests and answers: `answered` holds, by watcher and thread,
    * when an answer set a watch's `asked`, which a directory requested before then mustn't undo.
-   * A restart starts both afresh, and any directory after it is newer.
+   * A restart starts both afresh, and any directory after it is newer. Entries go once a newer
+   * directory is used; one left by a removed watch is harmless.
    */
   private ticks = 0;
   private answered = new Map<string, number>();
+  /**
+   * Each paired desktop's current boot as it stated it, the boots it stated before, and the threads
+   * there that sent agent requests during the current one. In memory only, like the control it ends.
+   */
   private callers = new Map<string, { boot?: string; ended: Set<string>; senders: Set<string> }>();
   readonly lan: Lan;
   private path?: string;
