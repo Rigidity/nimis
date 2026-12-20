@@ -1661,6 +1661,48 @@ it("ends a paired sender's queue control for a request from its earlier run that
   expect(revoked()).toEqual([true, true]);
 });
 
+it("tracks a caller's boot from its hellos, and ends a downgraded Mac's control", async () => {
+  const { x, y } = await setup();
+  const callers = (y as unknown as { callers: Map<string, { boot?: string }> }).callers;
+  const desktop = x as unknown as { boot: string };
+  await x.poll();
+  const first = desktop.boot;
+  expect(callers.get(x.state().id)?.boot).toBe(first);
+  desktop.boot = randomUUID();
+  await x.poll();
+  expect(callers.get(x.state().id)?.boot).toBe(desktop.boot);
+  // A replayed hello from an ended run doesn't bring it back.
+  const internals = y as unknown as { callerBoot(device: string, boot: unknown): boolean };
+  expect(internals.callerBoot(x.state().id, first)).toBe(false);
+  expect(internals.callerBoot(x.state().id, desktop.boot)).toBe(true);
+  expect(callers.get(x.state().id)?.boot).toBe(desktop.boot);
+  // Stating none after a boot is a restart on an older version.
+  expect(internals.callerBoot(x.state().id, undefined)).toBe(true);
+  expect(callers.get(x.state().id)?.boot).toBeUndefined();
+});
+
+it("ends a paired sender's queue control when its request finishes after an unlink", async () => {
+  const { a, b, x, y, sessions, hold } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(worker.id) === "running", "running");
+  await x.poll();
+  const internals = y as unknown as { peers: Map<string, unknown>; agentSender(p: unknown, boot: unknown, thread: unknown): void };
+  const peer = internals.peers.get(x.state().id);
+  // Sent before the unlink, finishing after it.
+  const sendAgentMessage = b.backend.sendAgentMessage.bind(b.backend);
+  vi.spyOn(b.backend, "sendAgentMessage").mockImplementationOnce((...args) => {
+    const result = sendAgentMessage(...args);
+    internals.peers.delete(x.state().id);
+    return result;
+  });
+  expect((await call("send_message", { threadId: worker.id, text: "in flight" })).error).toBe(false);
+  internals.peers.set(x.state().id, peer);
+  const authors = (b.backend as unknown as { queueAuthors: Map<string, { sender: string; revoked?: true }> }).queueAuthors;
+  expect(b.store.listQueue(worker.id).map((m) => [authors.get(m.id)?.sender, authors.get(m.id)?.revoked])).toEqual([[lead.id, true]]);
+});
+
 it("reports a paired rename as started when naming takes longer than a paired request may", async () => {
   const { NAMING_WAIT_MS } = await import("./pairedAgents");
   const { b } = await setup();

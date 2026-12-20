@@ -886,7 +886,7 @@ export class Desktops {
             author === p.device && "add" in action ? [action.add.id] : []);
           const change = signedChange(this.keys(), log, this.data.id, { remove: p.device, retained });
           this.install({ ...log, changes: [...log.changes, change] });
-          void this.send(p, "hello", { group: this.data.group }, true).catch(() => {});
+          void this.send(p, "hello", { group: this.data.group, boot: this.boot }, true).catch(() => {});
           for (const other of this.peers.values()) this.schedule(other);
         } else {
           void this.send(p, "revoke", {}).catch(() => {});
@@ -1017,7 +1017,7 @@ export class Desktops {
       return {};
     }
     if (channel === "hello") {
-      this.callerHello(p.device, body.boot);
+      this.callerBoot(p.device, body.boot);
       return { id: this.data.id, features: capabilities, sharing: p.sharing ?? "legacy" };
     }
     return this.dispatch(p, channel, body);
@@ -1062,7 +1062,7 @@ export class Desktops {
         this.save();
       }
       this.learnAddress(p, body.address);
-      this.callerHello(p.device, body.boot);
+      this.callerBoot(p.device, body.boot);
       return reply({ id: this.data.id, features: capabilities, sharing: "control", group: this.data.group,
         address: this.advertisedAddress(), boot: this.boot });
     }
@@ -1101,7 +1101,7 @@ export class Desktops {
           try {
             return await handleAgentRequest(this.backend, body.request);
           } finally {
-            this.agentSender(p.device, body.boot, body.request?.sender?.thread);
+            this.agentSender(p, body.boot, body.request?.sender?.thread);
           }
         }
         if (body.op === "prNews") {
@@ -1653,22 +1653,24 @@ export class Desktops {
     return lan.length === 1 ? lan[0] : undefined;
   }
   /**
-   * A paired desktop states its boot in each hello and agent request. When it changed, that desktop
-   * restarted: the queue control its threads held here ends, as a local restart ends a local thread's.
-   * Older desktops state none and keep theirs until they restart on a version that does, or this Mac restarts.
+   * A paired desktop states its boot in each hello and agent request. A boot not seen before is a new
+   * run: the queue control its threads held here ends, as a local restart ends a local thread's. Returns
+   * whether the stated boot is the current one. Older desktops state none and keep their control until
+   * they restart on a version that does, or this Mac restarts. One that goes back to stating none loses it.
    */
-  private callerHello(device: string, boot: unknown) {
-    if (!uuid.safeParse(boot).success) return;
-    const caller = this.caller(device);
-    if (caller.boot === boot) return;
-    if (caller.boot) caller.ended.add(caller.boot);
-    caller.boot = boot as string;
+  private callerBoot(device: string, stated: unknown): boolean {
+    const boot = uuid.safeParse(stated).success ? stated as string : undefined;
+    const caller = this.callers.get(device) ?? { ended: new Set<string>(), senders: new Set<string>() };
+    this.callers.set(device, caller);
+    if (boot === caller.boot || (boot && caller.ended.has(boot))) return boot === caller.boot;
+    if (caller.boot) {
+      caller.ended.add(caller.boot);
+      // Forgetting an early boot only lets a very late request from it keep its control.
+      if (caller.ended.size > 16) caller.ended.delete(caller.ended.values().next().value!);
+    }
+    caller.boot = boot;
     this.endAgentControl(device);
-  }
-  private caller(device: string) {
-    let caller = this.callers.get(device);
-    if (!caller) this.callers.set(device, caller = { ended: new Set(), senders: new Set() });
-    return caller;
+    return true;
   }
   private endAgentControl(device: string) {
     const caller = this.callers.get(device);
@@ -1678,20 +1680,14 @@ export class Desktops {
     this.backend.revokeAgentControl(senders);
   }
   /** Notes a thread on a paired desktop that sent an agent request, once handled, under the boot the request stated. */
-  private agentSender(device: string, boot: unknown, thread: unknown) {
+  private agentSender(p: Peer, boot: unknown, thread: unknown) {
     // This Mac's own threads can't send from another (see handleAgentRequest).
     if (!uuid.safeParse(thread).success || this.backend.getLocalThread(thread as string)) return;
     const sender = new Set([thread as string]);
-    // Unlinked while the request was handled.
-    if (!this.peers.has(device)) return this.backend.revokeAgentControl(sender);
-    const stated = uuid.safeParse(boot).success ? boot as string : undefined;
-    // A boot not seen before means a new run, even if its hello hasn't arrived yet.
-    if (stated && !this.caller(device).ended.has(stated)) this.callerHello(device, stated);
-    const caller = this.caller(device);
-    // A request from an earlier run, handled after the new run started. This also ends what the
-    // thread holds from the new run, which errs towards less control.
-    if (stated !== caller.boot) return this.backend.revokeAgentControl(sender);
-    caller.senders.add(thread as string);
+    // Unlinked while the request was handled. A request from an earlier run, handled after the new run
+    // started, also ends what the thread holds from the new run, which errs towards less control.
+    if (this.peers.get(p.device) !== p || !this.callerBoot(p.device, boot)) return this.backend.revokeAgentControl(sender);
+    this.callers.get(p.device)!.senders.add(thread as string);
   }
   private learnAddress(p: Peer, value?: string) {
     if (!value || p.manual === value || !this.data.lan) return;
