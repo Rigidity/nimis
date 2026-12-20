@@ -692,7 +692,7 @@ export class Desktops {
       return {
         ...(!owner && { sharing: p.sharing ?? "legacy", peerSharing: p.peerSharing,
           directory: online ? p.directory : undefined, path: p.path, trustId: this.trustId(p),
-          ...(!(online && p.directory) && this.data.knownThreads?.[p.device] && { known: this.data.knownThreads[p.device] }) }),
+          ...(!online && this.data.knownThreads?.[p.device] && { known: this.data.knownThreads[p.device] }) }),
         id: this.data.id, device: p.device, name: p.name, url: p.url || p.device, online, features: p.features,
         projects: p.projects, error: p.error, jobs: jobs.filter(j => j.device === p.device),
         rolling: this.data.rolling, group: !!this.data.group, lan: { ...lan, manual: p.manual },
@@ -2645,6 +2645,8 @@ export class Desktops {
       }
       // Retire the old grant before sync, which can fail even after a successful hello.
       if (p.directory && p.peerSharing !== (p.directory.control ? "control" : "view")) this.setDirectory(p, undefined);
+      // As do titles kept from an earlier run, once it no longer shares threads.
+      if (p.peerSharing !== "view" && p.peerSharing !== "control") this.rememberTitles(p.device, undefined);
       p.online = true;
       p.error = undefined;
       if (!p.features.includes("work/1")) {

@@ -3150,7 +3150,7 @@ it("keeps the titles of an offline Mac's ordinary threads for chips, across a re
   const restarted = new Desktops(a.backend, a.store, undefined, true);
   onTestFinished(() => restarted.shutdown());
   expect(restarted.state().peers![0]).toMatchObject({ online: false, known: [{ id: worker.id, title }] });
-  expect(JSON.stringify(a.store.getValue("pairedDesktops.v1"))).toContain(worker.id);
+  expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads)).toContain(worker.id);
   restarted.shutdown();
   x.transport = transport;
   const again = new Desktops(a.backend, a.store, undefined, true);
@@ -3158,5 +3158,25 @@ it("keeps the titles of an offline Mac's ordinary threads for chips, across a re
   again.transport = transport;
   await again.ui({ op: "revoke", trustId: again.state().trustId! });
   expect(JSON.stringify(again.state())).not.toContain(title);
-  expect(JSON.stringify(a.store.getValue("pairedDesktops.v1"))).not.toContain(worker.id);
+  expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
+});
+
+it("forgets an offline Mac's thread titles when it comes back no longer sharing threads, even after a restart", async () => {
+  const { a, b, x, y } = await legacy();
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "idle");
+  await share(y, x, "control");
+  const transport = x.transport;
+  x.transport = async () => { throw new Error("offline"); };
+  await x.poll();
+  expect(x.state().peers![0]).toMatchObject({ online: false, known: [{ id: worker.id }] });
+  x.shutdown();
+  await y.ui({ op: "sharing", trustId: y.state().trustId!, access: "off" });
+  const restarted = new Desktops(a.backend, a.store, undefined, true);
+  onTestFinished(() => restarted.shutdown());
+  restarted.transport = transport;
+  await restarted.poll();
+  expect(restarted.state().peers![0]).toMatchObject({ online: true, peerSharing: "off" });
+  expect(restarted.state().peers![0]).not.toHaveProperty("known");
+  expect(JSON.stringify(a.store.getValue<{ knownThreads?: unknown }>("pairedDesktops.v1")?.knownThreads ?? {})).not.toContain(worker.id);
 });
