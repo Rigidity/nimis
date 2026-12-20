@@ -1607,7 +1607,7 @@ it("ends the queue control a paired lead got from an older version once its Mac 
   const desktop = x as unknown as { boot: string; send(p: unknown, channel: string, body: Record<string, unknown>, ...rest: unknown[]): Promise<any> };
   const send = desktop.send.bind(x);
   desktop.send = (p, channel, body, ...rest) => send(p, channel, { ...body, boot: undefined }, ...rest);
-  (y as unknown as { callerBoots: Map<string, string> }).callerBoots.clear();
+  (y as unknown as { callers: Map<string, unknown> }).callers.clear();
   await x.poll();
   expect((await call("send_message", { threadId: worker.id, text: "old" })).error).toBe(false);
   expect((await call("send_message", { threadId: worker.id, text: "old, again" })).error).toBe(false);
@@ -1637,6 +1637,15 @@ it("ends a paired sender's queue control for a request from its earlier run that
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
   await waitFor(() => b.statusOf(worker.id) === "running", "running");
   await x.poll();
+  const authors = (b.backend as unknown as { queueAuthors: Map<string, { revoked?: true }> }).queueAuthors;
+  const revoked = () => b.store.listQueue(worker.id).map((m) => authors.get(m.id)?.revoked);
+  // After the owning Mac restarts, the first boot it hears of is the current one, even before a hello.
+  (y as unknown as { callers: Map<string, unknown> }).callers.clear();
+  expect((await call("send_message", { threadId: worker.id, text: "first" })).error).toBe(false);
+  await x.poll();
+  expect(revoked()).toEqual([undefined]);
+  const { revision, items } = JSON.parse((await call("get_queue", { threadId: worker.id })).text);
+  expect((await call("remove_queued", { threadId: worker.id, revision, messageId: items[0].id })).error).toBe(false);
   const desktop = x as unknown as { boot: string };
   const earlier = desktop.boot;
   desktop.boot = randomUUID();
@@ -1647,8 +1656,6 @@ it("ends a paired sender's queue control for a request from its earlier run that
   expect((await call("send_message", { threadId: worker.id, text: "late" })).error).toBe(false);
   desktop.boot = later;
   expect((await call("send_message", { threadId: worker.id, text: "current" })).error).toBe(false);
-  const authors = (b.backend as unknown as { queueAuthors: Map<string, { revoked?: true }> }).queueAuthors;
-  const revoked = () => b.store.listQueue(worker.id).map((m) => authors.get(m.id)?.revoked);
   expect(revoked()).toEqual([true, undefined]);
   await y.ui({ op: "revoke", trustId: y.state().trustId! });
   expect(revoked()).toEqual([true, true]);

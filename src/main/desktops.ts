@@ -264,9 +264,11 @@ export class Desktops {
   private joining?: Member;
   private stopped = false;
   private boot = randomUUID();
-  /** Each paired desktop's boot, as it last stated it, and the threads there that sent agent requests during it. */
-  private callerBoots = new Map<string, string>();
-  private agentSenders = new Map<string, Set<string>>();
+  /**
+   * Each paired desktop's current boot as it stated it, the boots it stated before, and the threads
+   * there that sent agent requests during the current one. In memory only, like the control it ends.
+   */
+  private callers = new Map<string, { boot?: string; ended: Set<string>; senders: Set<string> }>();
   readonly lan: Lan;
   private path?: string;
   private active = new Set<string>();
@@ -348,7 +350,7 @@ export class Desktops {
     this.peers.delete(p.device);
     // Control ends with the link, as it would with a restart.
     this.endAgentControl(p.device);
-    this.callerBoots.delete(p.device);
+    this.callers.delete(p.device);
     this.setDirectory(p, undefined);
     if (this.data.contacts) delete this.data.contacts[p.device];
     for (const [repo, device] of Object.entries(this.data.lastUsed ?? {}))
@@ -1657,24 +1659,39 @@ export class Desktops {
    */
   private callerHello(device: string, boot: unknown) {
     if (!uuid.safeParse(boot).success) return;
-    if (this.callerBoots.get(device) !== boot) this.endAgentControl(device);
-    this.callerBoots.set(device, boot as string);
+    const caller = this.caller(device);
+    if (caller.boot === boot) return;
+    if (caller.boot) caller.ended.add(caller.boot);
+    caller.boot = boot as string;
+    this.endAgentControl(device);
+  }
+  private caller(device: string) {
+    let caller = this.callers.get(device);
+    if (!caller) this.callers.set(device, caller = { ended: new Set(), senders: new Set() });
+    return caller;
   }
   private endAgentControl(device: string) {
-    const senders = this.agentSenders.get(device);
-    this.agentSenders.delete(device);
-    if (senders?.size) this.backend.revokeAgentControl(senders);
+    const caller = this.callers.get(device);
+    if (!caller?.senders.size) return;
+    const senders = caller.senders;
+    caller.senders = new Set();
+    this.backend.revokeAgentControl(senders);
   }
   /** Notes a thread on a paired desktop that sent an agent request, once handled, under the boot the request stated. */
   private agentSender(device: string, boot: unknown, thread: unknown) {
-    // This Mac's own threads can't send from another (see handleAgentRequest), and an unlinked desktop has no control.
-    if (!uuid.safeParse(thread).success || this.backend.getLocalThread(thread as string) || !this.peers.has(device)) return;
+    // This Mac's own threads can't send from another (see handleAgentRequest).
+    if (!uuid.safeParse(thread).success || this.backend.getLocalThread(thread as string)) return;
+    const sender = new Set([thread as string]);
+    // Unlinked while the request was handled.
+    if (!this.peers.has(device)) return this.backend.revokeAgentControl(sender);
     const stated = uuid.safeParse(boot).success ? boot as string : undefined;
-    if (stated && !this.callerBoots.has(device)) this.callerBoots.set(device, stated);
-    // A request from an earlier run, handled after the new run's hello.
-    if (stated !== this.callerBoots.get(device)) return this.backend.revokeAgentControl(new Set([thread as string]));
-    const senders = this.agentSenders.get(device) ?? new Set<string>();
-    this.agentSenders.set(device, senders.add(thread as string));
+    // A boot not seen before means a new run, even if its hello hasn't arrived yet.
+    if (stated && !this.caller(device).ended.has(stated)) this.callerHello(device, stated);
+    const caller = this.caller(device);
+    // A request from an earlier run, handled after the new run started. This also ends what the
+    // thread holds from the new run, which errs towards less control.
+    if (stated !== caller.boot) return this.backend.revokeAgentControl(sender);
+    caller.senders.add(thread as string);
   }
   private learnAddress(p: Peer, value?: string) {
     if (!value || p.manual === value || !this.data.lan) return;
