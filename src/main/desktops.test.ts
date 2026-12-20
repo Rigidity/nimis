@@ -1879,16 +1879,65 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // Long titles too.
   expect(await call("rename_thread", { threadId: worker.id, title: "x".repeat(32001) })).toEqual({ error: true, text: "Titles sent to a paired desktop are limited to 32,000 characters." });
   expect(b.backend.getThread(worker.id)!.title).not.toMatch(/^x+$/);
-  // Long answers get a clear error before anything is sent, as long messages do.
+  // The owner checks the request before refusing oversized text. No answer lands.
   const long = "x".repeat(32001);
   for (const args of [{ allow: false, message: long }, { answers: { [long]: "Blue" } }, { answers: { "Use blue?": long } }])
-    expect(await call("allow" in args ? "answer_approval" : "answer_question", { threadId: worker.id, approvalId: plain.id, ...args }))
+    expect(await call("allow" in args ? "answer_approval" : "answer_question", { threadId: worker.id, approvalId: plain.id, userRequested: true, ...args }))
       .toMatchObject({ error: true, text: "Answers to a paired desktop are limited to 32,000 characters each." });
+  expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+  // An older answer-capable peer rejects unfamiliar fields. Keep its original size error.
+  const peer = x.pairedTarget(worker.id)!.p;
+  const features = peer.features;
+  peer.features = features.filter(f => f !== "agent-watch-paths/1");
+  const agent = vi.spyOn(x, "agent");
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: false, message: long, userRequested: true }))
+    .toEqual({ error: true, text: "Answers to a paired desktop are limited to 32,000 characters each." });
+  expect(agent).not.toHaveBeenCalled();
+  expect((await call("watch_thread", { threadId: worker.id, events: ["needs-input"] })).error).toBe(false);
+  expect(agent.mock.calls[0][2]).not.toHaveProperty("paths");
+  expect((await call("unwatch_thread", { threadId: worker.id })).error).toBe(false);
+  agent.mockRestore();
+  peer.features = features;
+  // Even a lost reply to a refusal marker cannot have settled the approval.
+  x.transport = async (...args) => {
+    await wire(...args);
+    throw new Error("Connection reset.");
+  };
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: false, message: long, userRequested: true }))
+    .toEqual({ error: true, text: "Connection reset." });
+  x.transport = wire;
+  // A route lost after the cycle check, before the answer leaves the caller.
+  for (const failure of [
+    Object.assign(new Error("No route"), { name: "BeforeDelivery" }),
+    new TypeError("No route", { cause: Object.assign(new Error(), { syscall: "connect", code: "EADDRNOTAVAIL" }) }),
+    new TypeError("No route", { cause: Object.assign(new Error("Client network socket disconnected before secure TLS connection was established"), { code: "ECONNRESET" }) }),
+    new TypeError("No route", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) }),
+    new TypeError("No route", { cause: Object.assign(new Error(), { code: "CERT_HAS_EXPIRED" }) }),
+  ]) {
+    let checking = true;
+    x.transport = async (...args) => {
+      if (checking) {
+        checking = false;
+        return wire(...args);
+      }
+      throw failure;
+    };
+    expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: true, userRequested: true }))
+      .toEqual({ error: true, text: "No route" });
+    x.transport = wire;
+    expect(b.backend.pendingApprovals().map(r => r.id)).toEqual([plain.id, secret.id]);
+    expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+  }
   // A lost reply keeps the watch the user's request set up: the answer may have landed.
   const transport = x.transport;
+  let preflight = true;
   x.transport = async (...args) => {
+    if (preflight) {
+      preflight = false;
+      return transport(...args);
+    }
     await transport(...args);
-    throw new Error("Connection reset.");
+    throw Object.assign(new Error("Connection reset."), { code: "ECONNRESET" });
   };
   expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: true, userRequested: true }))
     .toMatchObject({ error: true, text: expect.stringMatching(/outcome is unknown/) });
@@ -1936,20 +1985,22 @@ it("never reports the request a paired answer set up its watch for, whatever ord
   const transport = x.transport;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
+  const send = x.agent.bind(x);
+  const agent = vi.spyOn(x, "agent");
   let held = true;
-  x.transport = async (...args) => {
+  agent.mockImplementation(async (...args) => {
+    if (args[2].kind !== "answer") return send(...args);
     if (held) {
       held = false;
       await gate;
     }
-    return transport(...args);
-  };
+    return send(...args);
+  });
   const refused = call("answer_approval", { threadId: worker.id, approvalId: question, allow: true, userRequested: true });
   await waitFor(() => !held, "first answer sent");
   expect(await call("answer_approval", { threadId: worker.id, approvalId: third, allow: true, userRequested: true })).toMatchObject({ error: false });
   release();
   expect(await refused).toMatchObject({ error: true, text: expect.stringMatching(/answer_question/) });
-  x.transport = transport;
   const watching = async () => JSON.parse((await call("current_thread", {})).text).watchingPaired;
   expect(await watching()).toEqual([expect.objectContaining({ threadId: worker.id, events: ["needs-input"] })]);
   // And in the other order: the refusal comes back first and changes nothing; the other answer
@@ -1959,21 +2010,22 @@ it("never reports the request a paired answer set up its watch for, whatever ord
   let refusalDone!: () => void;
   const refusalBack = new Promise<void>((resolve) => { refusalDone = resolve; });
   let order = 0;
-  x.transport = async (...args) => {
+  agent.mockImplementation(async (...args) => {
+    if (args[2].kind !== "answer") return send(...args);
     const turn = order++;
     // The refusal goes once the landing answer is on its way; that one lands after the refusal is back.
     if (turn === 0) await waitFor(() => order === 2, "landing answer sent");
     if (turn === 1) await refusalBack;
-    return transport(...args);
-  };
+    return send(...args);
+  });
   const refusal = call("answer_approval", { threadId: worker.id, approvalId: question, allow: true, userRequested: true })
     .finally(() => refusalDone());
   await waitFor(() => order === 1, "refusal sent");
   const landing = await call("answer_approval", { threadId: worker.id, approvalId: fourth, allow: true, userRequested: true });
   expect(landing).toMatchObject({ error: false });
   expect(await refusal).toMatchObject({ error: true, text: expect.stringMatching(/answer_question/) });
-  x.transport = transport;
   expect(await watching()).toEqual([expect.objectContaining({ threadId: worker.id, events: ["needs-input"] })]);
+  agent.mockRestore();
   // The watch follows the answer: an unwatch while it was in flight came first.
   const fifth = await raise("Bash", { command: "uname" });
   let sent = false;
@@ -2190,7 +2242,12 @@ it("adds needs-input to an existing paired watch as a local answer would, and se
   // A lost reply from a desktop unpaired meanwhile sets up no watch of it.
   const peers = (x as unknown as { peers: Map<string, object> }).peers;
   const [device, peer] = [...peers.entries()][0];
+  let preflight = true;
   x.transport = async (...args) => {
+    if (preflight) {
+      preflight = false;
+      return transport(...args);
+    }
     await transport(...args);
     peers.set(device, { ...peer });
     throw new Error("Connection reset.");
@@ -2716,4 +2773,59 @@ it("refuses paired create_thread here for a stopping caller, overlong text or an
   expect(await create({ device: peer.name })).toEqual({ error: true, text: `Several paired desktops are named "${peer.name}". Use the device list_threads shows.` });
   peers.delete("other");
   expect(b.backend.listThreads().length).toBe(before + 2);
+});
+
+it("cancels a local answer during a paired cycle check and skips that check for existing watches", async () => {
+  const { a, b, x, sessions, hold } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const local = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "local" });
+  const remote = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "remote" });
+  await waitFor(() => sessions.has(local.id), "local session");
+  await x.poll();
+  await x.watchPaired(local.id, x.pairedTarget(remote.id)!, ["finished"]);
+  const peer = x.pairedTarget(remote.id)!.p;
+  const directory = peer.directory;
+  peer.directory = undefined;
+  expect(await call("watch_thread", { threadId: local.id, events: ["finished"] }))
+    .toMatchObject({ error: true, text: expect.stringMatching(/Retry after paired desktops refresh/) });
+  const assistant = await pairedLead(a, sessions, true);
+  expect((await assistant.call("watch_thread", { threadId: local.id, events: ["finished"] })).error).toBe(false);
+  peer.directory = directory;
+  const outcome = sessions.get(local.id)!.requestApproval("Bash", { command: "pwd" }, "toolu_cancel", undefined, new AbortController().signal);
+  await waitFor(() => a.backend.pendingApprovals().length === 1, "approval");
+  const [{ id: approvalId }] = a.backend.pendingApprovals();
+  const args = { threadId: local.id, approvalId, allow: true, userRequested: true };
+  const stop = new AbortController();
+  const transport = x.transport;
+  x.transport = async (...params) => {
+    stop.abort();
+    return transport(...params);
+  };
+  expect((await sessions.get(lead.id)!.nimis.call("answer_approval", args, { signal: stop.signal })).isError).toBe(true);
+  expect(stop.signal.aborted).toBe(true);
+  expect(a.backend.pendingApprovals().map(r => r.id)).toEqual([approvalId]);
+  expect(a.backend.watchesOf(lead.id).watching).toEqual([]);
+  x.transport = transport;
+  expect((await call("watch_thread", { threadId: local.id, events: ["finished"] })).error).toBe(false);
+  x.transport = async () => { throw new Error("Offline"); };
+  expect((await call("watch_thread", { threadId: local.id, events: ["failed"] })).error).toBe(false);
+  expect((await call("answer_approval", args)).error).toBe(false);
+  expect(await outcome).toMatchObject({ allow: true });
+  x.transport = transport;
+});
+
+it("cannot restore a detached peer's watch after checking downstream paths", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "worker" });
+  await x.poll();
+  const target = x.pairedTarget(worker.id)!;
+  vi.spyOn(x, "watchCircle").mockImplementationOnce(async () => {
+    x["detach"](target.p);
+    return false;
+  });
+  expect(await call("watch_thread", { threadId: worker.id, events: ["needs-input"] }))
+    .toMatchObject({ error: true, text: expect.stringMatching(/Access changed/) });
+  expect(x.pairedWatching(lead.id)).toEqual([]);
 });

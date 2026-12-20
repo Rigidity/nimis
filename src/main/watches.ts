@@ -13,6 +13,8 @@ import { toolLabel, toolSummary } from "@shared/tools";
 export { addToWatchNote, watchNote } from "@shared/watchNote";
 import { truncate } from "./titler";
 
+export const WATCH_CIRCLE = "That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.";
+
 /** The kinds of news a watcher can choose to hear (see newsEvent). */
 export const WATCH_EVENTS = ["finished", "failed", "stopped", "needs-input", "pr", "pr-ci", "pr-review"] as const;
 export type WatchEvent = (typeof WATCH_EVENTS)[number];

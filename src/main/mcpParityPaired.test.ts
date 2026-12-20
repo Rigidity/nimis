@@ -106,6 +106,8 @@ for (const path of ["server", "direct"] as const)
       ids.set(proposal, "<proposal>");
       await waiting();
       expect(await record("answer_approval", { approvalId: proposal, allow: false })).toMatchObject({ error: true, text: expect.stringMatching(/Only the user can decide this proposal/) });
+      expect(await record("answer_approval", { approvalId: proposal, allow: false, userRequested: true, message: "x".repeat(32001) }))
+        .toMatchObject({ error: true, text: expect.stringMatching(/Only the user can decide this proposal/) });
       backend.cancelAssistantSettings(proposal);
       await proposing;
 
@@ -116,6 +118,22 @@ for (const path of ["server", "direct"] as const)
       for (const item of await waiting()) expect(item).toMatchObject({ canAllow: false, whyNot: expect.stringMatching(/needs-input/) });
       expect(await record("answer_approval", { approvalId: plain.id, allow: true })).toMatchObject({ error: true });
       expect(await record("answer_approval", { approvalId: "missing", allow: true })).toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
+      expect(await record("answer_question", { approvalId: "missing", answers: { why: "x".repeat(32001) }, userRequested: true }))
+        .toMatchObject({ error: true, text: expect.stringMatching(/no approval/) });
+      if (side.name === "paired") {
+        const transport = a.backend.desktops.transport;
+        let checking = role === "ordinary";
+        a.backend.desktops.transport = async (...args) => {
+          if (!checking) throw Object.assign(new Error("Offline"), { code: "ECONNREFUSED" });
+          checking = false;
+          return transport(...args);
+        };
+        expect(await call("answer_approval", { threadId: worker, approvalId: plain.id, allow: true, userRequested: true }))
+          .toEqual({ error: true, text: "Offline" });
+        a.backend.desktops.transport = transport;
+        expect(a.backend.desktops.pairedWatching(lead)).toEqual([]);
+        expect(pending().some(r => r.id === plain.id)).toBe(true);
+      }
       // A settled caller can't answer, even when the user asks.
       a.store.updateThread(lead, { settledAt: Date.now() });
       expect(await record("answer_approval", { approvalId: plain.id, allow: true, userRequested: true })).toMatchObject({ error: true, text: expect.stringMatching(/settled/) });
@@ -551,4 +569,31 @@ for (const path of ["server", "direct"] as const)
       transcripts.push(normalize(log, ids));
     }
     expect(transcripts[1]).toEqual(transcripts[0]);
+  });
+
+for (const path of ["server", "direct"] as const)
+  it(`${path}: refuses explicit and answer-created watch cycles through either Mac`, async () => {
+    // Assistants cannot be watched. An ordinary lead can be reached through a chain.
+    const { lead, a, b, sides, call } = await pairedFixture("ordinary", path);
+    const [local, paired] = sides;
+    const events = ["needs-input"] as const;
+    b.backend.watchThread(paired.worker, paired.idle, [...events]);
+    await b.backend.desktops.poll();
+    await b.backend.desktops.watchPaired(paired.idle, b.backend.desktops.pairedTarget(lead)!, [...events]);
+    await a.backend.desktops.watchPaired(local.worker, a.backend.desktops.pairedTarget(paired.worker)!, [...events]);
+    for (const { worker, hooks, backend } of sides) {
+      const outcome = hooks.requestApproval("Bash", { command: "pwd" }, "toolu_cycle", undefined, new AbortController().signal);
+      await waitFor(() => backend.pendingApprovals().length === 1, "request");
+      const [{ id: approvalId }] = backend.pendingApprovals();
+      const refused = { error: true, text: expect.stringMatching(/round in a circle/) };
+      expect(await call("watch_thread", { threadId: worker, events })).toMatchObject(refused);
+      expect(await call("answer_approval", { threadId: worker, approvalId, allow: true, userRequested: true })).toMatchObject(refused);
+      expect(backend.pendingApprovals().map(r => r.id)).toEqual([approvalId]);
+      backend.resolveApproval(approvalId, false);
+      await outcome;
+    }
+    expect(a.backend.watchesOf(lead).watching).toEqual([]);
+    expect(a.backend.desktops.pairedWatching(lead)).toEqual([]);
+    b.backend.desktops.unwatchPaired(paired.idle, lead);
+    expect(await call("watch_thread", { threadId: paired.worker, events })).toMatchObject({ error: false });
   });

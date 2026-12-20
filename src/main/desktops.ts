@@ -5,8 +5,8 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { AGENT_FEATURE, ANSWER_FEATURE, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
-import { newsEvent, type WatchNews } from "./watches";
+import { AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
@@ -181,7 +181,7 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_REQUEST_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -195,6 +195,19 @@ function requireThat(ok: unknown, message = "Desktop unavailable. Refresh and tr
 const message = (e: unknown) => (e instanceof Error ? e.message : "Desktop unavailable");
 /** The other desktop's own answer, as opposed to a failure that may have followed delivery. */
 class PeerRefusal extends Error {}
+class UnknownOutcome extends Error {}
+function beforeDelivery(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  // LAN marks failures before the TLS connection. Fetch wraps connection errors in cause.
+  const cause = (error.cause ?? error) as NodeJS.ErrnoException;
+  // An ordinary reset may follow delivery. Node distinguishes a reset during the handshake.
+  if (cause.code === "ECONNRESET" && cause.message === "Client network socket disconnected before secure TLS connection was established") return true;
+  return error.name === "BeforeDelivery" || cause.syscall === "connect" || [
+    "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT",
+    "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  ].includes(cause.code ?? "");
+}
 type Transport = (url: string, channel: string, bearer: string, body: unknown) => Promise<any>;
 async function post(url: string, channel: string, bearer: string, body: unknown) {
   if (isolatedTest()) throw new Error("Tailscale connections are disabled in tests.");
@@ -205,7 +218,7 @@ async function post(url: string, channel: string, bearer: string, body: unknown)
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(15000),
   });
-  if (response.status === 401) throw new Error("Trust was revoked or pairing is incomplete.");
+  if (response.status === 401) throw new PeerRefusal("Trust was revoked or pairing is incomplete.");
   if (!response.ok) throw new Error("Desktop unavailable or incompatible.");
   const result = (await response.json()) as { error?: string; value: unknown };
   if (result.error) throw new PeerRefusal(result.error);
@@ -672,7 +685,7 @@ export class Desktops {
       const reason = lastFailure ?? "No LAN address available. Check the selection on both Macs.";
       throw new Error(`LAN pairing failed ${direction}. ${reason}`);
     }
-    requireThat(url && this.tail(), "Offline. Check LAN addresses or Tailscale Serve.");
+    if (!url || !this.tail()) throw Object.assign(new Error("Offline. Check LAN addresses or Tailscale Serve."), { name: "BeforeDelivery" });
     const result = await this.transport(url, channel, bearer, body);
     if (target) target.path = "Tailscale";
     else this.path = "Tailscale";
@@ -700,7 +713,10 @@ export class Desktops {
       box: seal(p.secret, context, { nonce, boot: p.boot, body: payload }),
     } : payload;
     const result = await this.route(p.url, p.device, p.cert, p.manual, channel, token(p.secret, channel, p.device), wire, () => {
-      if (channel !== "revoke" && !removal) this.check(p);
+      if (channel !== "revoke" && !removal) {
+        try { this.check(p); }
+        catch (error) { throw Object.assign(new Error(message(error)), { name: "BeforeDelivery" }); }
+      }
       if (channel === "work" || humanStop) {
         const c = humanStop ? (body as { command: Command }).command : (body as Command);
         const job = this.data.jobs.find((j) => j.id === c.id);
@@ -1758,8 +1774,9 @@ export class Desktops {
       return await this.send(p, "human", { op: "agent", device: p.device, boot: this.boot, request: { ...request, sender } });
     } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
-      if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal)) {
-        throw new Error(message(error) + ` The outcome is unknown: check ${OUTCOME_CHECKS[request.kind] ?? "get_thread"} before trying again.`);
+      const cannotLand = request.kind === "answer" && (request.lengthError || request.circle || beforeDelivery(error));
+      if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal) && !cannotLand) {
+        throw new UnknownOutcome(message(error) + ` The outcome is unknown: check ${OUTCOME_CHECKS[request.kind] ?? "get_thread"} before trying again.`);
       }
       throw error;
     }
@@ -1882,27 +1899,59 @@ export class Desktops {
     const { waitingFor: _, ...rest } = thread;
     return waitingFor.length ? { ...rest, waitingFor } : rest;
   }
+  /** Continue across desktop boundaries, checking local paths each time we come back here. */
+  async watchCircle(watcher: string, exits: string[]) {
+    // The private assistant can never be a watch target, so no path leads back to it.
+    if (this.backend.getThread(watcher)?.assistant) return false;
+    const next = new Set(exits);
+    for (const id of next) {
+      if (id === watcher) return true;
+      if (this.backend.getLocalThread(id)) {
+        const paths = this.backend.watchPaths(id);
+        if (paths.local.has(watcher)) return true;
+        for (const exit of paths.exits) next.add(exit);
+      } else {
+        const target = this.pairedTarget(id);
+        // Saved watches can be available before the first directory refresh after restart.
+        requireThat(target, "Can't check for circular watches yet. Retry after paired desktops refresh.");
+        if (!target.p.features.includes(WATCH_PATHS_FEATURE)) continue;
+        const read = await this.agent(watcher, target, { kind: "read", compact: true, paths: true });
+        for (const exit of read.exits ?? []) next.add(exit);
+      }
+    }
+    return false;
+  }
   /** answer_approval and answer_question for a paired thread. */
-  async answer(self: string, target: PairedTarget, request: Extract<AgentCall, { kind: "answer" }>) {
+  async answer(self: string, target: PairedTarget, request: Extract<AgentCall, { kind: "answer" }>, signal?: AbortSignal) {
     requireThat(this.answers(target), this.olderOwner(target));
     const long = [request.message ?? "", ...Object.entries(request.answers ?? {}).flat()].some(text => text.length > PAIRED_TEXT_MAX);
-    requireThat(!long, "Answers to a paired desktop are limited to 32,000 characters each.");
-    // Within what a desktop takes in one request, once sealed.
-    requireThat(Buffer.byteLength(JSON.stringify(request)) <= MAX_REQUEST_BYTES, "Those answers are too long together to send to a paired desktop.");
+    // Send only a refusal marker for oversized text. The owner checks the pending request and
+    // permissions first. Older owners reject unknown fields, so this can never settle a request.
+    const lengthError = long ? "each" : Buffer.byteLength(JSON.stringify(request)) > MAX_REQUEST_BYTES ? "total" : undefined;
+    if (lengthError) {
+      requireThat(target.p.features.includes(WATCH_PATHS_FEATURE), ANSWER_LENGTH_ERRORS[lengthError]);
+      request = { ...request, message: undefined, answers: request.answers && {}, lengthError };
+      requireThat(Buffer.byteLength(JSON.stringify(request)) <= MAX_REQUEST_BYTES, ANSWER_LENGTH_ERRORS.total);
+    }
     // Sent along, so the owning Mac reports its own refusals first, as for a local caller.
-    const callerBlocked = this.callerBlocked(self, target.thread.id, request.userRequested) ?? undefined;
-    const seen = this.pairedWatch(self, target.thread.id)?.seen;
+    let callerBlocked = this.callerBlocked(self, target.thread.id, request.userRequested) ?? undefined;
+    const previous = this.pairedWatch(self, target.thread.id);
+    const seen = previous?.seen;
+    if (request.userRequested && !previous && !callerBlocked && !lengthError && !target.thread.assistant) {
+      if (await this.watchCircle(self, [target.thread.id])) request = { ...request, circle: true };
+      signal?.throwIfAborted();
+      callerBlocked = this.callerBlocked(self, target.thread.id, true) ?? undefined;
+    }
     // As locally, a user-requested answer the owner accepted sets up the watch answering requires.
     // Never on the assistant conversation, which the owner always refuses. A reply from a desktop
     // unpaired meanwhile is refused (see agent), so only a failure can come from one.
-    const watches = request.userRequested && !callerBlocked && !target.thread.assistant;
+    const watches = request.userRequested && !callerBlocked && !target.thread.assistant && !lengthError && !request.circle;
     let reply: AgentReply;
     try {
       reply = await this.agent(self, target, { ...request, ...(callerBlocked && { callerBlocked }) });
     } catch (error) {
-      // The answer may have landed: keep what it would have set up. Some of these failures happen
-      // before anything is sent (no route), which the error can't tell apart, so they do too.
-      if (watches && !(error instanceof PeerRefusal) && this.peers.get(target.p.device) === target.p) this.watchAnswered(self, target, seen);
+      // Keep the watch only when delivery was possible and the reply may have been lost.
+      if (watches && error instanceof UnknownOutcome && this.peers.get(target.p.device) === target.p) this.watchAnswered(self, target, seen);
       throw error;
     }
     if (watches) this.watchAnswered(self, target, seen, reply.stamp);
@@ -1948,7 +1997,11 @@ export class Desktops {
     if (pr.length || verbosePr !== undefined) requireThat(target.p.features.includes(PR_FEATURE), this.olderOwner(target, "watch its PRs"));
     let input: number | undefined;
     if (!previous && !seen) {
-      const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true });
+      const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true,
+        ...(!this.backend.getThread(watcher)?.assistant && target.p.features.includes(WATCH_PATHS_FEATURE) && { paths: true }) });
+      if (await this.watchCircle(watcher, read.exits ?? [])) throw new Error(WATCH_CIRCLE);
+      // The original peer may have been unlinked while checking another Mac.
+      this.check(target.p);
       // Only from the same state as the listed row.
       if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;
     }

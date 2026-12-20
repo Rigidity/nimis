@@ -169,7 +169,7 @@ import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from
 import { parseReply } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
-import { newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
+import { WATCH_CIRCLE, newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
@@ -7973,7 +7973,7 @@ export class Backend {
    * Mac's own checks, so the same error shows as for a local caller.
    */
   answerForThread(fromThread: string, threadId: string, approvalId: string, decision: { allow: boolean; message?: string; answers?: QuestionAnswers },
-    userRequested = false, paired?: { callerBlocked?: string; permissionMode: PermissionMode }): ApprovalRequest {
+    userRequested = false, paired?: { callerBlocked?: string; permissionMode: PermissionMode; lengthError?: string }, circle = false): ApprovalRequest {
     const pending = this.approvals.get(approvalId);
     if (!pending || pending.request.threadId !== threadId) throw new Error("That thread has no approval or question with that id waiting. It may have been answered or cancelled already; get_thread shows what's waiting.");
     const { request } = pending;
@@ -7992,11 +7992,13 @@ export class Backend {
     if (decision.allow && questions && decision.answers === undefined) throw new Error("Answer this question with answer_question rather than allowing it.");
     const userOnly = decision.allow && this.userOnlyBlocked(paired?.permissionMode ?? this.mustThread(fromThread).permissionMode, pending, userRequested);
     if (userOnly) throw new Error(userOnly);
+    if (paired?.lengthError) throw new Error(paired.lengthError);
     // A provider otherwise renders a watcher's response exactly like the user's.
     if (pending.form && decision.allow && !formAnswers(pending.form, decision.answers)) {
       throw new Error("Invalid or sensitive MCP form response. Check the fields in get_thread.");
     }
     const answered = decision.answers !== undefined && !pending.form ? checkAnswers(request.input, decision.answers) : undefined;
+    if (circle) throw new Error(WATCH_CIRCLE);
     if (watching && !watch) this.watchThread(fromThread, threadId, ["needs-input"]);
     else if (watching) {
       // Add needs-input to the existing watch, keeping its events, verbose PR and any delegated follow-up.
@@ -8011,6 +8013,24 @@ export class Backend {
       // @endprompt
     this.settleApproval(approvalId, decision.allow, message, fromThread, updatedInput);
     return request;
+  }
+
+  /** Only a new local edge needs to follow paths through other desktops. */
+  private checkWatchPaths(owner: string, id: string) {
+    const target = this.getThread(id);
+    if (!target || target.assistant || id === owner || this.getThread(owner)?.assistant || this.store.watching(owner).some(w => w.threadId === id)) return;
+    const { exits } = this.watchPaths(id);
+    if (exits.length) return this.desktops.watchCircle(owner, exits);
+  }
+
+  async answerLocal(from: string, id: string, approvalId: string, decision: Parameters<Backend["answerForThread"]>[3],
+    userRequested?: boolean, signal?: AbortSignal) {
+    const pending = this.approvals.get(approvalId);
+    const check = userRequested && pending?.request.threadId === id && !this.answerTargetBlocked(from, pending)
+      && !this.callerAnswerBlocked(from, true) && this.checkWatchPaths(from, id);
+    const circle = check ? await check : false;
+    signal?.throwIfAborted();
+    return this.answerForThread(from, id, approvalId, decision, userRequested, undefined, circle);
   }
 
   /**
@@ -10120,22 +10140,34 @@ export class Backend {
    */
   async watchWhenIdle(owner: string, id: string, events: WatchEvent[], options: Parameters<Backend["watchThread"]>[3], signal?: AbortSignal) {
     let pending: { owner: string; recheck: () => void } | undefined;
+    // Only one lead can own paid follow-up. A later watch or revocation wins during either wait.
+    const reserve = () => {
+      if (pending) return;
+      pending = { owner, recheck: this.turnGuard(owner, signal) };
+      this.pendingFollows.set(id, pending);
+    };
+    const recheck = () => {
+      signal?.throwIfAborted();
+      if (pending) {
+        if (this.pendingFollows.get(id) !== pending) throw new Error("PR follow-up was cancelled or replaced.");
+        pending.recheck();
+      }
+    };
     try {
       for (;;) {
-        signal?.throwIfAborted();
-        if (pending) {
-          if (this.pendingFollows.get(id) !== pending) throw new Error("PR follow-up was cancelled or replaced.");
-          pending.recheck();
-        }
+        recheck();
         try {
-          return this.watchThread(owner, id, events, options);
+          // Validate the watch and wait for an idle worker before reading other desktops.
+          const exits = this.watchThread(owner, id, events, options, true);
+          if (!exits) return;
+          if (options?.followPr) reserve();
+          if (await this.desktops.watchCircle(owner, exits)) throw new Error(WATCH_CIRCLE);
+          recheck();
+          this.watchThread(owner, id, events, options);
+          return;
         } catch (error) {
           if (!(error instanceof WorkerBusy)) throw error;
-          // Only one lead can own paid follow-up. A later watch or revocation wins.
-          if (!pending) {
-            pending = { owner, recheck: this.turnGuard(owner, signal) };
-            this.pendingFollows.set(id, pending);
-          }
+          reserve();
           await sleep(250, undefined, { signal });
         }
       }
@@ -10174,13 +10206,14 @@ export class Backend {
   }
 
   watchThread(watcherId: string, watchedId: string, events: WatchEvent[],
-    options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}): void {
+    options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {}, deferPaired = false): string[] | void {
     const parent = this.mustThread(watcherId);
     const worker = this.mustThread(watchedId);
     if (worker.assistant) throw new Error("The assistant conversation is private.");
     if (!events.length) throw new Error("Choose at least one kind of news to watch for (unwatch stops watching).");
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
-    if (this.watchReaches(watchedId, watcherId)) throw new Error("That thread already hears about this one (directly or through threads it watches), so watching it would send news round in a circle.");
+    const paths = this.watchPaths(watchedId);
+    if (paths.local.has(watcherId)) throw new Error(WATCH_CIRCLE);
     const linked = (ref: string) => linkedPr(worker, ref);
     const verbose = options.verbosePr === undefined ? undefined : linked(options.verbosePr).ref;
     const follow = options.followPr === undefined ? undefined : linked(options.followPr);
@@ -10216,6 +10249,8 @@ export class Backend {
       if (worker.status === "awaiting-approval") throw new Error("Worker needs input. Resolve the pending request first.");
       if (worker.status !== "idle" || this.hasActiveTasks(watchedId)) throw new WorkerBusy("Waiting for the worker to finish.");
     }
+    if (deferPaired && paths.exits.length && !parent.assistant && !this.store.watching(watcherId).some(w => w.threadId === watchedId))
+      return paths.exits;
     this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
     if (follow || this.pendingFollows.get(watchedId)?.owner === watcherId) this.pendingFollows.delete(watchedId);
     if (worker.parentId === watcherId || requested || previous?.parent === watcherId) {
@@ -10276,20 +10311,22 @@ export class Backend {
     return { watching: this.store.watching(threadId, activeOnly), watchedBy: this.store.watchersOf(threadId, activeOnly) };
   }
 
-  /** Whether `from` watches `to`, directly or through threads it watches. */
-  private watchReaches(from: string, to: string): boolean {
+  /** Follow local watches up to each edge leaving this Mac. Only those exits travel over the wire. */
+  watchPaths(from: string) {
+    const exits = new Set<string>();
     const seen = new Set([from]);
     const next = [from];
     while (next.length) {
-      for (const { threadId: id } of this.store.watching(next.pop()!)) {
-        if (id === to) return true;
+      const current = next.pop()!;
+      for (const { threadId } of this.desktops.pairedWatching(current)) exits.add(threadId);
+      for (const { threadId: id } of this.store.watching(current)) {
         if (!seen.has(id)) {
           seen.add(id);
           next.push(id);
         }
       }
     }
-    return false;
+    return { local: seen, exits: [...exits] };
   }
 
   /** How the turn of a thread that just stopped working ended, for its watchers. */

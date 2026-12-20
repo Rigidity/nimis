@@ -475,9 +475,9 @@ const TOOLS = {
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
         call.signal?.throwIfAborted();
-        return backend.desktops.answer(self, paired, { kind: "answer", approvalId: args.approvalId, allow: args.allow, message: args.message, userRequested: args.userRequested });
+        return backend.desktops.answer(self, paired, { kind: "answer", approvalId: args.approvalId, allow: args.allow, message: args.message, userRequested: args.userRequested }, call.signal);
       }
-      return answerResult(backend.answerForThread(self, args.threadId, args.approvalId, { allow: args.allow, message: args.message }, args.userRequested), args.allow);
+      return answerResult(await backend.answerLocal(self, args.threadId, args.approvalId, { allow: args.allow, message: args.message }, args.userRequested, call.signal), args.allow);
     },
   }),
 
@@ -560,9 +560,9 @@ const TOOLS = {
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
         call.signal?.throwIfAborted();
-        return backend.desktops.answer(self, paired, { kind: "answer", approvalId: args.approvalId, allow: true, answers: args.answers, userRequested: args.userRequested });
+        return backend.desktops.answer(self, paired, { kind: "answer", approvalId: args.approvalId, allow: true, answers: args.answers, userRequested: args.userRequested }, call.signal);
       }
-      backend.answerForThread(self, args.threadId, args.approvalId, { allow: true, answers: args.answers }, args.userRequested);
+      await backend.answerLocal(self, args.threadId, args.approvalId, { allow: true, answers: args.answers }, args.userRequested, call.signal);
       return "Answered.";
     },
   }),
