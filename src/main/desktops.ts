@@ -5,7 +5,7 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import { WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
@@ -100,6 +100,8 @@ type Peer = Pair & {
   error?: string;
   polling?: boolean;
   refreshing?: Promise<void>;
+  /** When the current directory was requested. */
+  directoryAt?: number;
   timer?: NodeJS.Timeout;
   boot?: string;
   scheduleSnapshot?: { boot: string; sequence: number };
@@ -113,7 +115,8 @@ type Peer = Pair & {
 /** A watch's `seen` for a thread it watched from its start, which no news matches. */
 const FROM_START = "created";
 /** `asked` is the thread's pending requests (approvals, questions and forms) already known to the watch: each new one is needs-input news, as locally. */
-type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string; asked?: string[] };
+/** `knownAt`: when an answer set `asked`, which a directory requested before then mustn't undo. */
+type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string; asked?: string[]; knownAt?: number };
 /** A watch of a thread on the owning Mac for PR news, as the watcher's Mac states it (see Desktops.restatePr). */
 const prWatchRequest = z.strictObject({ watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
   events: z.array(z.enum(PR_EVENTS)).max(PR_EVENTS.length), verbosePr: z.string().min(1).max(256).optional() });
@@ -130,12 +133,11 @@ type PrNewsItem = { seq: number; watcher: string; thread: string; key: string; e
 /** A waitingFor item from the owning Mac: its own reasons, or an older Mac's verdict. */
 type PairedWaiting = ReturnType<Backend["answerReasons"]> & { form?: unknown };
 export type PairedTarget = { p: Peer; thread: Thread; device: string };
-/** What a watcher hears about a paired thread, from its directory row. */
 /** The ids of a thread's pending approvals, questions and Codex MCP forms on a paired desktop. */
 function pendingInput(directory: DesktopDirectory, threadId: string) {
-  return [...directory.approvals.filter(a => a.threadId === threadId).map(a => a.id), ...directory.forms?.[threadId] ?? []].sort();
+  return requestIds(directory.approvals, directory.forms, threadId);
 }
-/** A thread's finished or failed news. Needs-input news is for each request (see pendingInput). */
+/** What a watcher hears about a paired thread, from its directory row: finished or failed news. Needs-input news is for each request (see pendingInput). */
 function pairedNews(t: Thread, tasks?: TaskCounts) {
   if (t.status === "awaiting-approval" || isBusy(t.status) || t.status === "creating" || t.status === "setting-up") return undefined;
   // As locally, a turn's end is news once its background work is done too.
@@ -496,10 +498,14 @@ export class Desktops {
   // A mode switch and the ordinary pairing poll can overlap. Share their
   // directory request so an older response cannot overwrite a newer one.
   private refreshDirectory(p: Peer): Promise<void> {
+    const requested = Date.now();
     return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device }).then(({ directory, schedules }) => {
       this.check(p);
       this.rememberSchedules(p, schedules);
-      if (p.online && (p.peerSharing === "view" || p.peerSharing === "control")) this.setDirectory(p, directory);
+      if (p.online && (p.peerSharing === "view" || p.peerSharing === "control")) {
+        p.directoryAt = requested;
+        this.setDirectory(p, directory);
+      }
     }).finally(() => { delete p.refreshing; });
   }
 
@@ -2031,21 +2037,24 @@ export class Desktops {
       if (watches && error instanceof UnknownOutcome && this.peers.get(target.p.device) === target.p) this.watchAnswered(self, target);
       throw error;
     }
-    if (watches) this.watchAnswered(self, target, reply.asked ?? [...this.pairedWatch(self, target.thread.id)?.asked ?? [], request.approvalId]);
+    if (watches) this.watchAnswered(self, target, reply.asked ?? request.approvalId);
     return reply.result;
   }
   /**
    * As locally, a user-requested answer sets up the needs-input watch answering requires, once it
    * landed. The requests pending when it was answered (`known`, when the reply came back) are old
-   * news, as they are for a local watch set up then; one raised later still is news.
+   * news, as they are for a local watch set up then; one raised later still is news. An older owning
+   * Mac names only the request answered, which joins those the watch already knows.
    */
-  private watchAnswered(watcher: string, target: PairedTarget, known?: string[]) {
+  private watchAnswered(watcher: string, target: PairedTarget, known?: string[] | string) {
     const current = this.pairedWatch(watcher, target.thread.id);
     if (current?.events.includes("needs-input")) return;
     this.putPairedWatch(watcher, target, [...current?.events ?? [], "needs-input"]);
     if (!known) return;
+    const watch = this.pairedWatch(watcher, target.thread.id)!;
     // Not what a poll passed over meanwhile, while the watch didn't include needs-input yet.
-    this.pairedWatch(watcher, target.thread.id)!.asked = [...new Set(known)].sort();
+    watch.asked = typeof known === "string" ? [...new Set([...watch.asked ?? [], known])].sort() : [...new Set(known)].sort();
+    watch.knownAt = Date.now();
     this.save();
   }
   /**
@@ -2168,8 +2177,14 @@ export class Desktops {
         continue;
       }
       // As locally, each new approval, question or form is news, even within one waiting stretch.
-      const asked = pendingInput(p.directory!, thread.id);
-      const fresh = w.asked ? asked.filter(id => !w.asked!.includes(id)) : [];
+      // A directory requested before an answer set what the watch knows is older than that.
+      const stale = !!w.knownAt && (p.directoryAt ?? 0) <= w.knownAt;
+      const asked = stale ? w.asked : pendingInput(p.directory!, thread.id);
+      if (!stale && w.knownAt) {
+        delete w.knownAt;
+        changed = true;
+      }
+      const fresh = w.asked ? asked!.filter(id => !w.asked!.includes(id)) : [];
       if (fresh.length && w.events.includes("needs-input")) {
         // @prompt Paired needs-input news
         const text = "Watched thread " + w.thread + " on " + desktopName(p) + " needs input. Check get_thread.";

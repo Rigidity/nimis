@@ -1982,6 +1982,29 @@ it("reports each new request on a paired thread as needs input, Codex MCP forms 
   // Nothing new, no news.
   await x.poll();
   expect(news()).toHaveLength(2);
+  // An answer that sets up the watch keeps what was already pending old news, from an older owning Mac too,
+  // and a directory requested before the answer doesn't undo that.
+  expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: false });
+  const internals = x as unknown as { agent(...args: unknown[]): Promise<Record<string, unknown>>; pairedWatchNews(p: unknown): Promise<void>;
+    peers: Map<string, { directory: { approvals: unknown[] }; directoryAt?: number }>; data: { pairedWatches: { asked?: string[] }[] } };
+  const agent = internals.agent.bind(x);
+  const older = vi.spyOn(internals, "agent").mockImplementation(async (...args) => {
+    const { asked: _, ...reply } = await agent(...args);
+    return reply;
+  });
+  const [first, second] = b.backend.pendingApprovals().filter((r) => r.threadId === worker.id).map((r) => r.id);
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: first, allow: true, userRequested: true })).toMatchObject({ error: false });
+  older.mockRestore();
+  const peer = [...internals.peers.values()][0];
+  const known = internals.data.pairedWatches[0].asked;
+  expect(known).toContain(second);
+  peer.directory = { ...peer.directory, approvals: [] };
+  peer.directoryAt = 0;
+  await internals.pairedWatchNews(peer);
+  expect(internals.data.pairedWatches[0].asked).toEqual(known);
+  await x.poll();
+  await x.poll();
+  expect(news()).toHaveLength(2);
   // Private threads' forms are never listed.
   const local = vi.spyOn(b.backend, "isLocalOnly").mockReturnValue(true);
   expect(b.backend.pendingFormIds()).toEqual({});

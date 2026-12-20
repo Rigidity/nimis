@@ -174,9 +174,9 @@ export function needsInputStamp(t: Thread) {
   return "needs-input/" + (t.activityAt ?? t.updatedAt);
 }
 
-/** A thread's pending approvals, questions and Codex MCP forms, as a paired directory lists them (see Desktops.pairedWatchNews). */
-export function pendingRequests(b: Backend, threadId: string) {
-  return [...b.pendingApprovals().filter(a => a.threadId === threadId).map(a => a.id), ...b.pendingFormIds()[threadId] ?? []].sort();
+/** The ids of a thread's pending approvals, questions and Codex MCP forms, as paired watches compare them (see Desktops.pairedWatchNews). */
+export function requestIds(approvals: { id: string; threadId: string }[], forms: Record<string, string[]> | undefined, threadId: string) {
+  return [...approvals.filter(a => a.threadId === threadId).map(a => a.id), ...forms?.[threadId] ?? []].sort();
 }
 
 /** The thread an agent on a paired desktop may reach here, if any. */
@@ -235,7 +235,7 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
       const decision = a.answers ? { allow: true, answers: a.answers } : { allow: a.allow, message: a.message };
       // The news of the request answered, which the thread had while waiting for it.
       const stamp = needsInputStamp(thread);
-      const asked = pendingRequests(b, thread.id);
+      const asked = requestIds(b.pendingApprovals(), b.pendingFormIds(), thread.id);
       const lengthError = a.lengthError && ANSWER_LENGTH_ERRORS[a.lengthError];
       const request = b.answerForThread(a.sender.thread, thread.id, a.approvalId, decision, !!a.userRequested,
         { callerBlocked: a.callerBlocked, permissionMode: a.sender.permissionMode, lengthError }, a.circle);
