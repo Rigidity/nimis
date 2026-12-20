@@ -425,6 +425,9 @@ describe("the assistant's updates in a backend", () => {
     const t = await twoAssistants();
     await t.watch();
     await t.backend.assistantUpdater.check();
+    // Startup can recheck and deliver the reclaimed report before makeBackend returns.
+    // Hold delivery until the old home has been reset.
+    await t.backend.updateSettings({ assistantUpdatesQuietUntil: Date.now() + 60_000 });
     t.store.enqueue({ id: "user", threadId: t.assistant.id, text: "User note", attachments: [], createdAt: Date.now(), fromUser: true });
     t.backend["pauseQueue"](t.assistant.id, "Paused");
     t.backend.assistantUpdater["host"].deliver(t.assistant.id, [
@@ -448,14 +451,12 @@ describe("the assistant's updates in a backend", () => {
     await t.backend.shutdown();
     const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
     expect(u.queued(t.assistant.id)).toEqual(["User note"]);
+    await u.backend.assistantUpdater.check();
     expect(u.backend.assistantUpdater.waiting).toBe(1);
     await u.backend.manageAssistant(t.assistant.id, "reset");
-    // A check the restarted backend began itself may still be in flight; it gives up on the reset's
-    // changed settings, and check() hands back that one. Look again until the report goes.
-    await waitFor(() => {
-      void u.backend.assistantUpdater.check();
-      return u.results(t.second.id).length > 0;
-    }, "recovered GitHub report");
+    await u.backend.updateSettings({ assistantUpdatesQuietUntil: null });
+    await u.backend.assistantUpdater.check();
+    await waitFor(() => u.results(t.second.id).length > 0, "recovered GitHub report");
     const news = u.backend.getEvents(t.second.id).flatMap(({ event }) => event.kind === "user" ? watchNoteLines(event.text) ?? [] : []);
     expect(news).toEqual(["- GitHub issue"]);
     expect(u.backend.assistantUpdater.waiting).toBe(0);
