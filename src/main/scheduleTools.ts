@@ -46,12 +46,14 @@ export type RequestedFollowUp = z.infer<typeof requested>;
 const input = z.union([regular, requested]);
 
 // Cached sessions may still send the retired confirm flag. The request itself is the decision.
+const device = z.string().trim().min(1).max(256).optional().describe("Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.");
 const revision = {
+  device,
   id: z.string().min(1),
   expectedUpdatedAt: z.number().int().describe("Exact updatedAt from list_schedules. Refresh and reassess on conflict."),
 };
 const userRequested = z.boolean().optional().describe("When the user asked for this. Also reaches the user's and other agents' schedules in any project, assistant follow-ups included.");
-const creation = { input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion."),
+const creation = { device, input, requestId: z.string().trim().min(1).max(160).describe("Unique per creation. Reuse on retry, even after deletion."),
   userRequested: z.boolean().optional().describe("When the user asked for an idle follow-up without an assistant. It becomes the user's schedule.") };
 const replacement = { ...revision, input, userRequested: z.boolean().optional().describe(
   "When the user asked for this. Also reaches the user's and other agents' schedules in any project, and rebinds an assistant follow-up to its assistant's and watched thread's current provider and permission modes, within the permission caps.") };
@@ -71,22 +73,28 @@ const result = (s: Schedule) => ({ id: s.id, updatedAt: s.updatedAt, paused: s.p
 
 /** An explicit stop ends the caller's authority to change schedules until its next turn.
  * Settled and missing callers get the scheduler's own explanation. */
-function live(backend: { activeCaller(id: string, write?: boolean): unknown; getThread(id: string): { settledAt: number | null } | undefined }, self: string, userRequested?: boolean) {
+export function live(backend: { activeCaller(id: string, write?: boolean): unknown; getThread(id: string): { settledAt: number | null } | undefined }, self: string, userRequested?: boolean) {
   // Reaching the user's schedules is a write that plan mode doesn't allow.
   if (backend.getThread(self)?.settledAt === null || userRequested) backend.activeCaller(self, !!userRequested);
+}
+
+// A paired owner lookup may yield after the tool entry check. Paired editors are rechecked
+// on their own Mac by withOwner. Check local editors here at the point of mutation.
+function recheckEditor(backend: Parameters<typeof live>[0], self: string, requested?: boolean) {
+  if (requested && !self.startsWith("paired:")) backend.activeCaller(self, true);
 }
 
 export function scheduleTools(def: typeof define) {
   return {
     list_schedules: def({
       description: "List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's and other agents' with userRequested. Times use Unix ms and local Mac cron.",
-      shape: { projectId: z.string().min(1).describe("Repository id or @no-project for general tasks") },
+      shape: { device, projectId: z.string().min(1).describe("Repository id or @no-project for general tasks") },
       readOnly: true,
       run: ({ backend, self }, { projectId }) => ({ timeZone: timeZone(), schedules: backend.scheduleTools.listFor(self, projectId) }),
     }),
     preview_schedule: def({
       description: "Preview Mac local time including DST. Check the user’s timezone.",
-      shape: { when: followUpEdit.shape.when },
+      shape: { device, when: followUpEdit.shape.when },
       readOnly: true,
       run: ({ backend }, args) => {
         const nextRunAt = backend.scheduleTools.preview(args.when);
@@ -94,10 +102,9 @@ export function scheduleTools(def: typeof define) {
       },
     }),
     create_schedule: def({
-      description: "Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Assistant routes wait for readiness and use the latest role instructions. Runs may spend usage and require an unsettled creator.",
+      description: "Schedule requested work in any registered repository or @no-project. Paired runs wait for creator connectivity and catch up once. Keep assistant and watched thread on the same desktop. Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Assistant routes wait for readiness and use the latest role instructions. Runs may spend usage and require an unsettled creator.",
       shape: creation,
       run: ({ backend, self }, args) => {
-        live(backend, self, args.userRequested);
         return result(backend.scheduleTools.createFor(self, args.requestId, args.input, args.userRequested));
       },
     }),
@@ -106,8 +113,11 @@ export function scheduleTools(def: typeof define) {
       shape: replacement,
       destructive: true,
       run: ({ backend, self }, args) => {
-        live(backend, self, args.userRequested);
-        return result(backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, args.userRequested));
+        const change = () => {
+          recheckEditor(backend, self, args.userRequested);
+          return result(backend.scheduleTools.updateFor(self, args.id, args.expectedUpdatedAt, args.input, args.userRequested));
+        };
+        return args.userRequested ? backend.scheduleTools.withOwner(args.id, change) : change();
       },
     }),
     set_schedule_paused: def({
@@ -115,8 +125,11 @@ export function scheduleTools(def: typeof define) {
       shape: { ...revision, paused: z.boolean(), userRequested },
       destructive: true,
       run: ({ backend, self }, args) => {
-        live(backend, self, args.userRequested);
-        return result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused, args.userRequested));
+        const change = () => {
+          recheckEditor(backend, self, args.userRequested);
+          return result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused, args.userRequested));
+        };
+        return args.userRequested && !args.paused ? backend.scheduleTools.withOwner(args.id, change) : change();
       },
     }),
     run_schedule_now: def({
@@ -124,7 +137,6 @@ export function scheduleTools(def: typeof define) {
       shape: revision,
       destructive: true,
       run: async ({ backend, self }, args) => {
-        live(backend, self);
         const thread = await backend.scheduleTools.runFor(self, args.id, args.expectedUpdatedAt);
         return { threadId: thread.id };
       },
@@ -134,7 +146,6 @@ export function scheduleTools(def: typeof define) {
       shape: { ...revision, userRequested },
       destructive: true,
       run: ({ backend, self }, args) => {
-        live(backend, self, args.userRequested);
         backend.scheduleTools.deleteFor(self, args.id, args.expectedUpdatedAt, args.userRequested);
         return { deleted: args.id };
       },

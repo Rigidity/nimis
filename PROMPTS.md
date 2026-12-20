@@ -1356,8 +1356,9 @@ Read buffered logs and uncaught errors oldest first without clearing them.
 
 ### create_schedule
 
-Schedule requested work in any registered repository or @no-project (local). Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Assistant routes wait for readiness and use the latest role instructions. Runs may spend usage and require an unsettled creator.
+Schedule requested work in any registered repository or @no-project. Paired runs wait for creator connectivity and catch up once. Keep assistant and watched thread on the same desktop. Preview timing with preview_schedule. For assistant follow-ups supply primaryId, delivery (assistant, thread or worker), condition and roleId for workers instead of model, effort and permissionMode. Assistant routes wait for readiness and use the latest role instructions. Runs may spend usage and require an unsettled creator.
 
+- `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `input.anyOf.0.projectId` — Repository id or @no-project for general tasks
 - `input.anyOf.0.when.oneOf.0.at` — Unix milliseconds.
 - `input.anyOf.0.when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
@@ -1407,6 +1408,7 @@ Current thread ID, project, status, branch, links, watches and wake settings. Pa
 
 Permanently delete the requested managed schedule. Already dispatched work continues.
 
+- `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 - `userRequested` — When the user asked for this. Also reaches the user's and other agents' schedules in any project, assistant follow-ups included.
 
@@ -1517,6 +1519,7 @@ Registered repositories and active thread counts. General tasks use @no-project.
 
 List every schedule in the project in full, including paused, completed, the user's (user: true) and assistant follow-ups (which use their assistant's model and effort). Change managed ones directly, the user's and other agents' with userRequested. Times use Unix ms and local Mac cron.
 
+- `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `projectId` — Repository id or @no-project for general tasks
 
 ### list_slots
@@ -1589,6 +1592,7 @@ Press a key or chord such as Enter or Shift+Tab.
 
 Preview Mac local time including DST. Check the user’s timezone.
 
+- `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `when.oneOf.0.at` — Unix milliseconds.
 - `when.oneOf.1.cron` — Five fields or macro in the Mac's local timezone.
 
@@ -1688,6 +1692,7 @@ Resume your interrupt_thread pause, on this or a paired desktop, only when idle 
 
 Dispatch a regular schedule once even if paused. Assistant follow-ups run only after readiness checks. May spend usage. Next time stays fixed. Retry with the same revision. Success confirms dispatch only.
 
+- `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 
 ### screenshot
@@ -1738,6 +1743,7 @@ Set implementing or reviewing. Automatic detection preserves this choice.
 
 Pause or resume a managed schedule. Resume can spend usage. Only regular schedules report the first skipped recurring time. Use run_schedule_now for regular schedules only. Edit expired follow-ups.
 
+- `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 - `userRequested` — When the user asked for this. Also reaches the user's and other agents' schedules in any project, assistant follow-ups included.
 
@@ -1817,6 +1823,7 @@ Stops watching a thread (see watch_thread).
 
 Replace a managed schedule, or any other with userRequested, using the full requested definition. Project, ownership type and pause state stay fixed. Repeat the exact primaryId for assistant follow-ups. When a follow-up failed because its assistant's provider or permissions, or its watched thread's mode, changed, userRequested rebinds it.
 
+- `device` — Paired desktop name or ID from list_threads. Use the same device for preview, listing and changes. Creation follows the target thread automatically.
 - `expectedUpdatedAt` — Exact updatedAt from list_schedules. Refresh and reassess on conflict.
 - `input.anyOf.0.projectId` — Repository id or @no-project for general tasks
 - `input.anyOf.0.when.oneOf.0.at` — Unix milliseconds.

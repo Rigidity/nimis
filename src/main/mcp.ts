@@ -11,7 +11,7 @@ import { EFFORT_LEVELS, NO_PROJECT, WORKSPACES, generalTasks } from "@shared/typ
 import { settingsProposal } from "./assistantPreferences";
 import { beadTools } from "./beads";
 import { managementTools } from "./mcpManagement";
-import { createRequest, scheduleTools, updateRequest } from "./scheduleTools";
+import { createRequest, live, scheduleTools, updateRequest } from "./scheduleTools";
 import { MAX_CHECKLIST, MAX_CHECKLIST_TEXT } from "@shared/checklist";
 import { inputOrigin, inspectionTools } from "./mcpInspection";
 import { randomUUID } from "node:crypto";
@@ -154,6 +154,36 @@ const { overrideUsageStop: overrideArg, roleId: roleArg, prompt: promptArg, ...l
 
 const beads = beadTools(def);
 const schedules = scheduleTools(def);
+
+// Only this registry can run for a paired schedule call. Never route again on the receiver.
+export function receiveSchedule(backend: Backend, self: string, name: string, args: Record<string, unknown>) {
+  if (!Object.hasOwn(schedules, name)) throw new Error("Unknown schedule tool.");
+  const d: ToolDef<z.ZodRawShape> = schedules[name as keyof typeof schedules];
+  const parsed = z.strictObject(d.shape).parse(args);
+  if (parsed.device !== undefined) throw new Error("Unexpected destination.");
+  const input = (parsed.input ?? parsed) as Record<string, unknown>;
+  if (typeof input.projectId === "string") input.projectId = pairedDestination(backend, input.projectId).id;
+  for (const id of [input.threadId, input.primaryId])
+    if (typeof id === "string" && backend.isLocalOnly(id)) throw new Error("Thread unavailable.");
+  return d.run({ backend, self, call: {} }, parsed);
+}
+
+function scheduleCall(name: string, d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>) {
+  const { backend, self } = caller;
+  if (!d.readOnly) live(backend, self, args.userRequested === true);
+  const { device, confirm: _, ...wire } = args;
+  const input = (wire.input ?? wire) as Record<string, unknown>;
+  const id = input.primaryId ?? input.threadId;
+  const peer = typeof device === "string" ? backend.desktops.pairedDesktop(device, true)
+    : d === schedules.create_schedule && typeof id === "string" ? backend.desktops.pairedTarget(id)?.p : undefined;
+  if (!peer) return d.run(caller, args);
+  if (typeof input.projectId === "string") {
+    const project = backend.listProjects().find(p => !p.assistant && p.id === input.projectId);
+    if (project) input.projectId = destinationKey(project);
+  }
+  return backend.desktops.scheduleCall(self, peer, name, wire, !!d.readOnly);
+}
+
 const slots = slotTools(def);
 
 export function isScheduleMutation(name: string): boolean {
@@ -811,7 +841,7 @@ const strictTools = new Set<ToolDef<z.ZodRawShape>>([
   TOOLS.snooze_thread, TOOLS.unsnooze_thread, TOOLS.edit_checklist,
   TOOLS.propose_assistant_settings, TOOLS.propose_worker_role, TOOLS.quiet_updates, TOOLS.change_settings, ...Object.values(slots), ...Object.values(beads),
 ]);
-const scheduleDefinitions = new Set<ToolDef<z.ZodRawShape>>(Object.values(schedules));
+const scheduleDefinitions = new Map<ToolDef<z.ZodRawShape>, string>(Object.entries(schedules).map(([name, tool]) => [tool, name]));
 
 export type NimisToolName = keyof typeof TOOLS;
 
@@ -889,7 +919,8 @@ async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<s
     if (backend.isLocalOnly(self) || (typeof args.threadId === "string" && backend.isLocalOnly(args.threadId))) {
       throw new Error("Thread unavailable.");
     }
-    const out = await d.run(caller, args);
+    const schedule = scheduleDefinitions.get(d);
+    const out = await (schedule ? scheduleCall(schedule, d, caller, args) : d.run(caller, args));
     return { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out) }] };
   } catch (err) {
     return errorResult(err instanceof Error ? err.message : String(err));

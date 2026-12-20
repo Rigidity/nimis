@@ -313,8 +313,9 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getCodexHistory: (since: number) => backend.getCodexHistory(since),
     listSchedules: () => backend.listSchedules(),
     createSchedule: (input: ScheduleInput) => backend.createSchedule(input),
-    updateSchedule: (id: string, input: ScheduleInput) => backend.updateSchedule(id, input),
-    setSchedulePaused: (id: string, paused: boolean) => backend.setSchedulePaused(id, paused),
+    updateSchedule: (id: string, input: ScheduleInput) => backend.scheduleTools.withOwner(id, () => backend.updateSchedule(id, input), true),
+    setSchedulePaused: (id: string, paused: boolean) => paused ? backend.setSchedulePaused(id, true)
+      : backend.scheduleTools.withOwner(id, () => backend.setSchedulePaused(id, false), true),
     deleteSchedule: (id: string) => backend.deleteSchedule(id),
     runScheduleNow: (id: string) => backend.runScheduleNow(id),
 

@@ -5,9 +5,9 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import { WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
-import { isBusy, type TaskCounts, type Thread } from "@shared/types";
+import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
 import type { Backend } from "./backend";
@@ -102,6 +102,7 @@ type Peer = Pair & {
   refreshing?: Promise<void>;
   timer?: NodeJS.Timeout;
   boot?: string;
+  scheduleSnapshot?: { boot: string; sequence: number };
   attempted: Set<string>;
 };
 /**
@@ -147,6 +148,8 @@ type Journal = {
   /** As the watcher's Mac, by the owning Mac: the latest restatement sent, whether the owner may keep watches, and the news to acknowledge. */
   prSent?: Record<string, { gen: number; registered: boolean }>;
   prAcks?: Record<string, number[]>;
+  /** Last known dependencies by destination, retained while offline and across restart. */
+  schedules?: Record<string, { active: string[]; needed: string[] }>;
   keys?: Keys;
   group?: Group;
   migration?: Pair;
@@ -181,7 +184,7 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_REQUEST_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -364,6 +367,7 @@ export class Desktops {
     // Control ends with the link, as it would with a restart.
     this.endAgentControl(p.device);
     this.callers.delete(p.device);
+    delete this.data.schedules?.[p.device];
     this.setDirectory(p, undefined);
     if (this.data.contacts) delete this.data.contacts[p.device];
     for (const [repo, device] of Object.entries(this.data.lastUsed ?? {}))
@@ -487,8 +491,9 @@ export class Desktops {
   // A mode switch and the ordinary pairing poll can overlap. Share their
   // directory request so an older response cannot overwrite a newer one.
   private refreshDirectory(p: Peer): Promise<void> {
-    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device }).then(({ directory }) => {
+    return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device }).then(({ directory, schedules }) => {
       this.check(p);
+      this.rememberSchedules(p, schedules);
       if (p.online && (p.peerSharing === "view" || p.peerSharing === "control")) this.setDirectory(p, directory);
     }).finally(() => { delete p.refreshing; });
   }
@@ -1109,12 +1114,24 @@ export class Desktops {
           requireThat(c.action === "stop");
           return this.execute(c, p, true);
         }
+        if (body.op === "scheduleCreator") {
+          requireThat(p.host?.control && body.device === this.data.id, "Control sharing disabled.");
+          const thread = uuid.parse(body.thread);
+          if (!this.backend.scheduleCreatorReady(thread)) return { waiting: true };
+          const status = this.backend.scheduleTools.creatorStatus(thread);
+          if (body.action && !("error" in status)) {
+            try { this.backend.activeCaller(thread, body.action === "write"); }
+            catch (error) { return { error: message(error) }; }
+          }
+          return status;
+        }
         if (body.op === "agent") {
           // Agents get what people with control get, checked here as for a local sender.
           requireThat(p.host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
           requireThat(p.host.control, "View only on the owning Mac.");
           try {
-            return await handleAgentRequest(this.backend, body.request);
+            const reply = await handleAgentRequest(this.backend, body.request, this.trustId(p));
+            return body.request.kind === "schedule" ? { ...reply, schedules: this.scheduleOwners(p) } : reply;
           } finally {
             this.agentSender(p, body.boot, body.request?.sender?.thread);
           }
@@ -1127,7 +1144,7 @@ export class Desktops {
         if (body.op === "directory" || body.op === "thread") {
           const host = p.host;
           requireThat(host && body.device === this.data.id, "Thread sharing is disabled on the owning Mac.");
-          if (body.op === "directory") return { directory: this.directory(host) };
+          if (body.op === "directory") return { directory: this.directory(host), ...(host.control && { schedules: this.scheduleOwners(p) }) };
           const check = () => {
             this.check(p);
             requireThat(host === p.host && body.grant === host.grant, "Thread access changed. Reopen this thread.");
@@ -1769,13 +1786,13 @@ export class Desktops {
     return { thread: self, permissionMode: caller.permissionMode };
   }
   /** Sends `request` to `p`. A request that changes something and may have arrived is never retried blindly. */
-  private async ask(sender: ReturnType<Desktops["sender"]>, p: Peer, request: (AgentCall & { id: string }) | CreateCall): Promise<AgentReply> {
+  private async ask(sender: ReturnType<Desktops["sender"]>, p: Peer, request: (AgentCall & { id: string }) | CreateCall | ScheduleCall, readOnly = false): Promise<AgentReply> {
     try {
       return await this.send(p, "human", { op: "agent", device: p.device, boot: this.boot, request: { ...request, sender } });
     } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
       const cannotLand = request.kind === "answer" && (request.lengthError || request.circle || beforeDelivery(error));
-      if (!READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal) && !cannotLand) {
+      if (!readOnly && !READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal) && !cannotLand) {
         throw new UnknownOutcome(message(error) + ` The outcome is unknown: check ${OUTCOME_CHECKS[request.kind] ?? "get_thread"} before trying again.`);
       }
       throw error;
@@ -1785,7 +1802,7 @@ export class Desktops {
    * The paired desktop an agent named for create_thread, by its name or ID as list_threads shows
    * it. Throws when it can't take an agent's request now, so nothing falls back to this Mac.
    */
-  pairedDesktop(name: string): Peer {
+  pairedDesktop(name: string, schedule = false): Peer {
     const wanted = name.trim().toLowerCase();
     const peers = [...this.peers.values()];
     const exact = peers.filter(p => p.device.toLowerCase() === wanted || desktopName(p).toLowerCase() === wanted);
@@ -1794,10 +1811,66 @@ export class Desktops {
     requireThat(matches.length === 1, `Several paired desktops are named "${name}". Use the device list_threads shows.`);
     const [p] = matches;
     requireThat(this.enabled() && p.online, `${desktopName(p)} is offline. Try again once it reconnects.`);
-    requireThat(this.agentReady(p) && p.features.includes(CREATE_FEATURE),
-      `${desktopName(p)} runs an older Nimis or shares view only. Update Nimis there to start threads on it from agents.`);
+    requireThat(this.agentReady(p) && p.features.includes(schedule ? SCHEDULE_FEATURE : CREATE_FEATURE),
+      `${desktopName(p)} runs an older Nimis or shares view only. Update Nimis there to ${schedule ? "use schedules" : "start threads on it from agents"}.`);
     return p;
   }
+  // Polls and tool replies can arrive out of order. The destination orders snapshots per boot.
+  private scheduleSequence = 0;
+  private scheduleOwners(p: Peer) {
+    return { boot: this.boot, sequence: ++this.scheduleSequence,
+      ...this.backend.scheduleTools.pairedOwners(`paired:${this.trustId(p)}:`) };
+  }
+
+  private rememberSchedules(p: Peer, value: unknown) {
+    if (!value || this.peers.get(p.device) !== p) return;
+    const owners = z.object({ boot: uuid, sequence: z.number().int(), active: z.array(uuid), needed: z.array(uuid) }).safeParse(value);
+    if (!owners.success) return;
+    const { boot, sequence, ...dependencies } = owners.data;
+    if ((p.boot && boot !== p.boot) || (p.scheduleSnapshot?.boot === boot && sequence <= p.scheduleSnapshot.sequence)) return;
+    p.scheduleSnapshot = { boot, sequence };
+    const previous = this.data.schedules?.[p.device];
+    if (!previous && !owners.data.active.length && !owners.data.needed.length) return;
+    if (JSON.stringify(previous) === JSON.stringify(dependencies)) return;
+    (this.data.schedules ??= {})[p.device] = dependencies;
+    this.save();
+  }
+
+  scheduleDependsOn(id: string, kind: "active" | "needed") {
+    return Object.values(this.data.schedules ?? {}).some(s => s[kind].includes(id));
+  }
+
+  async scheduleCall(self: string, p: Peer, tool: string, args: Record<string, unknown>, readOnly: boolean) {
+    requireThat(p.features.includes(SCHEDULE_FEATURE), "Update Nimis on that desktop to use schedules.");
+    const input = args.input as { primaryId?: string; when: { kind: string } } | undefined;
+    if (tool === "create_schedule" && (input?.primaryId || input?.when.kind !== "idle"))
+      requireThat(p.host?.control, "Delegated schedules require control sharing in both directions.");
+    const status = this.backend.scheduleTools.creatorStatus(self);
+    if ("error" in status) throw new Error(status.error);
+    requireThat(Buffer.byteLength(JSON.stringify(args)) <= MAX_REQUEST_BYTES, "Schedule request too long.");
+    const reply = await this.ask(this.sender(self, p), p, { kind: "schedule", tool, args, inbound: status.inbound, followUpError: status.followUpError }, readOnly);
+    this.rememberSchedules(p, reply.schedules);
+    if (tool === "create_schedule" && this.scheduleDependsOn(self, "active")) this.backend.delegated(self);
+    return { ...reply.result as object, device: desktopName(p) };
+  }
+
+  // The trust ID changes on relink. A missing pairing is permanent, a failed round trip is not.
+  scheduleLinked(trust: string) {
+    return !!this.byTrust(trust)?.host?.control && !!this.enabled();
+  }
+
+  async scheduleCreator(trust: string, thread: string, action?: "write" | "run") {
+    const p = this.byTrust(trust);
+    if (!p || !p.host?.control) return { revoked: true, error: "Schedule creator no longer linked with control." };
+    if (!this.agentReady(p) || !p.features.includes(SCHEDULE_FEATURE)) return;
+    try {
+      const status = await this.send(p, "human", { op: "scheduleCreator", device: p.device, thread, action });
+      if (status?.waiting === true) return;
+      if (this.byTrust(trust) === p && this.scheduleLinked(trust))
+        return z.union([z.object({ error: z.string() }), z.object({ permissionMode: z.enum(PERMISSION_VALUES), inbound: z.boolean().optional(), followUpError: z.string().optional() })]).parse(status);
+    } catch { /* Leave the due time intact until the creator can be reached. */ }
+  }
+
   /**
    * create_thread on `p`, once this Mac has checked the caller (see Backend.checkPairedCreator).
    * The thread starts as a local one would, without a parent there, and the watch is kept here.

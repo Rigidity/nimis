@@ -12,7 +12,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { PAIRED_TEXT_MAX } from "@shared/desktop";
 import { applyThreadChange, threadChange } from "./mcpManagement";
 import { changeQuery, type ChangeQuery } from "./mcpChanges";
-import { answerResult, pairedDestination, pairedThreadDetails, rename, settleOther, startWorker, unsettle, workerShape, type WorkerArgs } from "./mcp";
+import { receiveSchedule, answerResult, pairedDestination, pairedThreadDetails, rename, settleOther, startWorker, unsettle, workerShape, type WorkerArgs } from "./mcp";
 import { snoozeTiming } from "./snoozeTiming";
 import { CHANGES_UNAVAILABLE, inspect, INSPECTION_UNAVAILABLE, PAIRED_INSPECTIONS } from "./mcpInspection";
 import type { Backend } from "./backend";
@@ -32,7 +32,12 @@ const sender = z.strictObject({
   thread: z.string().uuid(),
   permissionMode: z.preprocess(upgradePermissionMode, z.enum(PERMISSION_VALUES)),
 });
+const schedule = z.strictObject({ kind: z.literal("schedule"), tool: id, args: z.record(z.string(), z.unknown()),
+  inbound: z.boolean().optional(), followUpError: z.string().optional(), sender });
+export type ScheduleCall = Omit<z.infer<typeof schedule>, "sender">;
+export const SCHEDULE_FEATURE = "agent-schedules/1";
 const agentRequest = z.discriminatedUnion("kind", [
+  schedule,
   z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional(), paths: z.boolean().optional(), reasons: z.boolean().optional(),
     cursors: z.boolean().optional() }),
   // The inspection checks its own arguments, as for a local caller.
@@ -141,7 +146,7 @@ export const CREATE_FEATURE = "agent-create/1";
 export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
 /** The tool that shows whether a change whose reply was lost landed, where get_thread doesn't. */
 export const OUTCOME_CHECKS: Readonly<Record<string, string>> = Object.freeze({
-  resumeQueue: "get_queue", editQueued: "get_queue", removeQueued: "get_queue", moveQueued: "get_queue", stopTask: "list_tasks", create: "list_threads (a thread that started isn't watched yet)",
+  schedule: "list_schedules", resumeQueue: "get_queue", editQueued: "get_queue", removeQueued: "get_queue", moveQueued: "get_queue", stopTask: "list_tasks", create: "list_threads (a thread that started isn't watched yet)",
 });
 
 /** How long a paired rename waits for a new name, well within a paired request's 15 seconds. */
@@ -150,7 +155,7 @@ export const NAMING_WAIT_MS = 10_000;
 /** What a paired watcher needs to tell a turn on watch news from others (see Desktops.pairedWatchNews). */
 export type WatchInputs = { latest?: number; onWatchNews: boolean };
 /** `stamp`: an answered thread's needs-input news, which the answerer already knows about. */
-export type AgentReply = { thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; exits?: string[]; stamp?: string; repo?: string | null };
+export type AgentReply = { schedules?: unknown; thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; exits?: string[]; stamp?: string; repo?: string | null };
 
 /**
  * Whether a paired watcher hears that a turn ended. Not when watch news started it and nothing
@@ -172,11 +177,18 @@ function reachable(b: Backend, threadId: string) {
   return thread && isOrdinary(thread) && !b.isLocalOnly(thread.id) ? thread : undefined;
 }
 
-export async function handleAgentRequest(b: Backend, input: unknown): Promise<AgentReply> {
+export async function handleAgentRequest(b: Backend, input: unknown, trust?: string): Promise<AgentReply> {
   const a = agentRequest.parse(input);
   // The sender is on the other Mac. Never let it speak as one of this Mac's threads, which would
   // give it their queue ownership and attribution.
   if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
+  if (a.kind === "schedule") {
+    if (!trust) throw new Error("Missing schedule pairing.");
+    const id = `paired:${trust}:${a.sender.thread}`;
+    if (a.args.userRequested === true && a.sender.permissionMode === "plan") throw new Error("Plan mode cannot change user schedules.");
+    return { result: await b.scheduleTools.asCreator({ id, permissionMode: a.sender.permissionMode, inbound: a.inbound, followUpError: a.followUpError },
+      () => receiveSchedule(b, id, a.tool, a.args)) };
+  }
   if (a.kind === "create") {
     // Its Mac checked the caller and its turn (see Backend.checkPairedCreator); this one the rest, as for a local caller.
     const project = pairedDestination(b, a.project);
