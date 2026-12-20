@@ -122,9 +122,9 @@ const followRequest = z.strictObject({
   continueOnPass: z.boolean().optional(), userRequested: z.boolean().optional(),
 });
 /** `asked` is the thread's pending requests (approvals, questions and forms) already known to the watch: each new one is needs-input news, as locally. */
-type PairedWatch = { hold?: { key: string; source: "direct" | "indirect" }; follow?: { key: string; ref: string }; watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string; asked?: string[] };
+type PairedWatch = { reopened?: true; hold?: { key: string; source: "direct" | "indirect" }; follow?: { key: string; ref: string }; watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string; asked?: string[] };
 /** A watch of a thread on the owning Mac for PR news, as the watcher's Mac states it (see Desktops.restatePr). */
-const prWatchRequest = z.strictObject({ hold: z.strictObject({ key: uuid, source: z.enum(["direct", "indirect"]) }).optional(), followKey: uuid.optional(), watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
+const prWatchRequest = z.strictObject({ reopened: z.literal(true).optional(), hold: z.strictObject({ key: uuid, source: z.enum(["direct", "indirect"]) }).optional(), followKey: uuid.optional(), watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
   events: z.array(z.enum(PR_EVENTS)).max(PR_EVENTS.length), verbosePr: z.string().min(1).max(256).optional() });
 type PrWatchRequest = z.infer<typeof prWatchRequest>;
 // The owning desktop alone adds the ref it accepted, even if a live check
@@ -2217,7 +2217,10 @@ export class Desktops {
       if (verbosePr === null) delete watch.verbosePr;
       else watch.verbosePr = verbosePr;
     }
-    if (prKey) watch.prKey = prKey;
+    if (prKey) {
+      if (watch.prKey !== prKey) delete watch.reopened;
+      watch.prKey = prKey;
+    }
     this.data.pairedWatches = [...(this.data.pairedWatches ?? []).filter(w => w !== previous), watch];
     this.save();
   }
@@ -2259,7 +2262,7 @@ export class Desktops {
       ...this.backend.pairedInput(watcher, target.p.device, target.thread.id),
       permissionMode: this.backend.checkFollowLead(watcher, target.thread.id, followPr) });
     const grant = follow && { key: randomUUID(), ref: follow.followPr };
-    const check: PrWatchRequest = { followKey: grant?.key, watcher, thread: target.thread.id, key: hadPr && previous!.prKey ? previous!.prKey : randomUUID(), events: pr, ...(verbosePr !== undefined && { verbosePr }) };
+    const check: PrWatchRequest = { ...(hadPr && previous?.reopened && target.p.features.includes(LEAD_FEATURE) && { reopened: true }), followKey: grant?.key, watcher, thread: target.thread.id, key: hadPr && previous!.prKey ? previous!.prKey : randomUUID(), events: pr, ...(verbosePr !== undefined && { verbosePr }) };
     let committed = false;
     if (grant) this.registering.add(grant.key);
     const reply = await this.restatePr(target.p, { check, follow, recheck, commit: verbose => {
@@ -2290,6 +2293,7 @@ export class Desktops {
     for (const w of this.data.pairedWatches ?? []) {
       if (w.watcher !== watcher || !w.events.some(isPrEvent)) continue;
       w.prKey = randomUUID();
+      w.reopened = true;
       changed.add(w.device);
     }
     if (changed.size) this.save();
@@ -2416,7 +2420,7 @@ export class Desktops {
     change?.recheck?.();
     let watches: PrWatchRequest[] = (this.data.pairedWatches ?? [])
       .filter(w => w.device === p.device && (p.features.includes(LEAD_FEATURE) || w.events.some(isPrEvent)) && this.backend.getThread(w.watcher))
-      .map(w => ({ ...(p.features.includes(LEAD_FEATURE) && { followKey: w.follow?.key, hold: w.hold }), watcher: w.watcher, thread: w.thread, key: w.prKey ??= randomUUID(), events: [...new Set(w.events.filter(isPrEvent))], ...(w.verbosePr && { verbosePr: w.verbosePr }) }));
+      .map(w => ({ ...(p.features.includes(LEAD_FEATURE) && { reopened: w.reopened, followKey: w.follow?.key, hold: w.hold }), watcher: w.watcher, thread: w.thread, key: w.prKey ??= randomUUID(), events: [...new Set(w.events.filter(isPrEvent))], ...(w.verbosePr && { verbosePr: w.verbosePr }) }));
     if (change) watches = [...watches.filter(w => !(w.watcher === change.check.watcher && w.thread === change.check.thread)), change.check];
     // Once nothing is left, one last restatement ends what p kept.
     const sent = (this.data.prSent ??= {})[p.device] ??= { gen: 0, registered: false };
@@ -2475,7 +2479,7 @@ export class Desktops {
           // Never as one of this Mac's threads.
           requireThat(!this.backend.getLocalThread(w.watcher), "Sender unavailable.");
           const old = previous.find(p => p.watcher === w.watcher && p.thread === w.thread);
-          if (old?.events.length && w.events.length && old.key !== w.key && uuid.safeParse(w.watcher).success) {
+          if (w.reopened && old?.events.length && w.events.length && old.key !== w.key && uuid.safeParse(w.watcher).success) {
             // Even a refused follow keeps the reopened subscription's new key.
             old.key = w.key;
             this.backend.reopenPairedWatch(thread, w.watcher);
