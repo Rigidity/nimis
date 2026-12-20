@@ -1438,6 +1438,34 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   for (const request of [{ kind: "settle" }, { kind: "unsettle" }, { kind: "rename", title: "x" }, { kind: "snooze", minutes: 5 }, { kind: "unsnooze" }])
     await expect(handleAgentRequest(b.backend, { ...request, id: hidden.id, sender })).rejects.toThrow(/No thread has the id/);
   expect(b.store.getThread(hidden.id)).toMatchObject({ settledAt: null, snoozedUntil: null, title: expect.not.stringMatching(/^x$/) });
+  // Queue changes check the target against the sender's mode too, and never reach private threads.
+  b.store.enqueue({ threadId: hidden.id, id: "secret-queued", text: "secret", createdAt: 1, attachments: [] });
+  for (const request of [{ kind: "resumeQueue" }, { kind: "editQueued", messageId: "secret-queued", text: "x" }, { kind: "removeQueued", messageId: "secret-queued" },
+    { kind: "moveQueued", messageId: "secret-queued", neighborId: "n" }])
+    await expect(handleAgentRequest(b.backend, { ...request, id: hidden.id, sender, revision: "r", userRequested: true })).rejects.toThrow(/No thread has the id/);
+  expect(b.store.listQueue(hidden.id).map((m) => m.text)).toEqual(["secret"]);
+  await expect(handleAgentRequest(b.backend, { kind: "stopTask", id: hidden.id, sender, taskId: "t", toolUseId: "u" })).rejects.toThrow(/No thread has the id/);
+  await expect(handleAgentRequest(b.backend, { kind: "stopTask", id: worker.id, sender: { ...sender, permissionMode: "plan" }, taskId: "t", toolUseId: "u" })).rejects.toThrow(/plan mode/);
+  await expect(handleAgentRequest(b.backend, { kind: "stopTask", id: worker.id, sender, taskId: "t", toolUseId: "u", userRequested: true })).rejects.toThrow(/Unrecognized key/);
+  // A Codex command's stop rechecks the target, with the sender's mode, once its identity is checked.
+  await b.backend.updateSettings({ providers: ["claude", "codex"] });
+  const codex = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work", provider: "codex", permissionMode: "auto" });
+  const runners = (b.backend as unknown as { runners: Map<string, { stopTask(id: string, recheck?: () => void): Promise<void> }> }).runners;
+  await waitFor(() => runners.has(codex.id), "the Codex session");
+  const rechecked = vi.spyOn(runners.get(codex.id)!, "stopTask").mockImplementation(async (_, recheck) => recheck?.());
+  feedSdk(b.backend, codex.id, { type: "system", subtype: "task_started", task_id: "codex-task", tool_use_id: "codex-call", description: "test", task_type: "local_bash", is_backgrounded: true });
+  const codexStop = { kind: "stopTask", id: codex.id, sender, taskId: "codex-task", toolUseId: "codex-call" };
+  await expect(handleAgentRequest(b.backend, codexStop)).resolves.toEqual({ result: "Stop requested." });
+  rechecked.mockImplementationOnce(async (_, recheck) => {
+    b.store.updateThread(codex.id, { permissionMode: "bypassPermissions" });
+    recheck?.();
+  });
+  await expect(handleAgentRequest(b.backend, codexStop)).rejects.toThrow(/Permission mode changed/);
+  expect(rechecked).toHaveBeenCalledTimes(2);
+  await expect(handleAgentRequest(b.backend, { kind: "removeQueued", id: worker.id, sender, revision: "r", messageId: "m" })).rejects.toThrow(/higher permissions/);
+  await expect(handleAgentRequest(b.backend, { kind: "removeQueued", id: worker.id, sender: { ...sender, permissionMode: "plan" }, revision: "r", messageId: "m", userRequested: true }))
+    .rejects.toThrow(/plan mode/);
+  await expect(handleAgentRequest(b.backend, { kind: "removeQueued", id: worker.id, sender, revision: "r", messageId: "m", userRequested: true, extra: 1 })).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "read", id: worker.id, sender, extra: 1 })).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: " " })).rejects.toThrow();
   // Inspections stay on the thread the host checked, and take only the arguments a local call does.
@@ -1479,6 +1507,42 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   await expect(handleAgentRequest(b.backend, { kind: "rename", id: assistant.id, sender, title: " " })).resolves.toEqual({ result: "Nimis will name it again." });
   expect(b.backend.getThread(assistant.id)!.title).toBe(named);
   await expect(handleAgentRequest(b.backend, { kind: "rename", id: worker.id, sender, title: "x".repeat(32001) })).rejects.toThrow();
+  for (const [length, error] of [[32000, /Queue changed/], [32001, /too_big/]] as const)
+    await expect(handleAgentRequest(b.backend, { kind: "editQueued", id: worker.id, sender, revision: "r", messageId: "m", text: "x".repeat(length), userRequested: true })).rejects.toThrow(error);
+});
+
+it("has a correction queued from another Mac withdrawn and resent, not edited, as across projects, and lost queue replies checked with get_queue", async () => {
+  const { a, b, x, sessions, hold } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(worker.id) === "running", "running");
+  await x.poll();
+  b.backend.sendAgentMessage(worker.id, "fix", lead.id, { correction: true });
+  const [correction] = b.store.listQueue(worker.id);
+  const { revision } = JSON.parse((await call("get_queue", { threadId: worker.id })).text);
+  expect(await call("edit_queued", { threadId: worker.id, revision, messageId: correction.id, text: "fixed" }))
+    .toEqual({ error: true, text: "Withdraw the cross-project correction and send a new one." });
+  expect(await call("remove_queued", { threadId: worker.id, revision, messageId: correction.id })).toMatchObject({ error: false });
+  expect(b.store.listQueue(worker.id)).toEqual([]);
+  // A lost reply to a queue change points at get_queue, which shows whether it landed.
+  b.backend.sendAgentMessage(worker.id, "again", lead.id);
+  const queue = JSON.parse((await call("get_queue", { threadId: worker.id })).text);
+  const wire = x.transport;
+  x.transport = async (...args) => {
+    await wire(...args);
+    throw new Error("Connection reset.");
+  };
+  expect(await call("remove_queued", { threadId: worker.id, revision: queue.revision, messageId: queue.items[0].id }))
+    .toEqual({ error: true, text: "Connection reset. The outcome is unknown: check get_queue before trying again." });
+  // A stop's, at list_tasks.
+  const stopped = vi.spyOn((b.backend as unknown as { runners: Map<string, { stopTask(id: string): Promise<void> }> }).runners.get(worker.id)!, "stopTask").mockResolvedValue();
+  feedSdk(b.backend, worker.id, { type: "system", subtype: "task_started", task_id: "task", tool_use_id: "call", description: "test", task_type: "local_bash", is_backgrounded: true });
+  expect(await call("stop_task", { threadId: worker.id, taskId: "task", toolUseId: "call", confirm: true, userRequested: true }))
+    .toEqual({ error: true, text: "Connection reset. The outcome is unknown: check list_tasks before trying again." });
+  expect(stopped).toHaveBeenCalledExactlyOnceWith("task");
+  x.transport = wire;
+  expect(b.store.listQueue(worker.id)).toEqual([]);
 });
 
 it("reports a paired rename as started when naming takes longer than a paired request may", async () => {
@@ -1575,7 +1639,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // An older owner shows what waits but takes no answers, and nothing reaches it. Its reads
   // refuse fields they don't know, so none are sent.
   for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values())
-    peer.features = peer.features.filter((f) => !["agent-answers/1", "agent-inspect/1", "agent-organize/1"].includes(f));
+    peer.features = peer.features.filter((f) => !["agent-answers/1", "agent-inspect/1", "agent-organize/1", "agent-queue/1"].includes(f));
   const sent: Record<string, unknown>[] = [];
   const send = (x as unknown as { send: (...args: unknown[]) => Promise<unknown> }).send.bind(x);
   vi.spyOn(x as unknown as { send: typeof send }, "send").mockImplementation((p, channel, body) => {
@@ -1596,11 +1660,24 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // Nor settles, snoozes or renames them.
   for (const [name, args] of [["settle_thread", {}], ["unsettle_thread", {}], ["rename_thread", { title: "New" }], ["snooze_thread", { minutes: 5 }], ["unsnooze_thread", {}]] as const)
     expect(await call(name, { threadId: worker.id, ...args })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*settle, snooze or rename/) });
+  // Nor changes its queue.
+  for (const [name, args] of [["resume_queue", {}], ["edit_queued", { messageId: "m", text: "x" }], ["remove_queued", { messageId: "m" }], ["move_queued", { messageId: "m", neighborId: "n" }]] as const)
+    expect(await call(name, { threadId: worker.id, revision: "r", ...args })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*change its queue/) });
+  expect(await call("stop_task", { threadId: worker.id, taskId: "t", toolUseId: "u", confirm: true, userRequested: true }))
+    .toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*stop its tasks/) });
+  // The caller's own checks come first, wherever the target is, as locally.
+  const { permissionMode } = a.store.getThread(lead.id)!;
+  for (const [change, why] of [[{ permissionMode: "plan" }, /your thread is in plan mode/], [{ settledAt: Date.now() }, /your thread is settled/]] as const) {
+    a.store.updateThread(lead.id, change);
+    expect(await call("remove_queued", { threadId: worker.id, revision: "r", messageId: "m" })).toMatchObject({ error: true, text: expect.stringMatching(why) });
+    expect(await call("stop_task", { threadId: worker.id, taskId: "t", toolUseId: "u", confirm: true, userRequested: true })).toMatchObject({ error: true, text: expect.stringMatching(why) });
+    a.store.updateThread(lead.id, { permissionMode, settledAt: null });
+  }
   expect(sent.map((r) => r.kind)).toEqual(["read"]);
   // As sent: JSON drops undefined fields.
   expect(Object.keys(JSON.parse(JSON.stringify(sent[0]))).sort()).toEqual(["id", "kind", "sender"]);
   vi.restoreAllMocks();
-  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-answers/1", "agent-inspect/1", "agent-organize/1");
+  for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features.push("agent-answers/1", "agent-inspect/1", "agent-organize/1", "agent-queue/1");
   // Each feature gates only its own tools.
   for (const peer of (x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()) peer.features = peer.features.filter((f) => f !== "agent-organize/1");
   expect(await call("settle_thread", { threadId: worker.id })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*settle, snooze or rename/) });
@@ -1634,6 +1711,9 @@ it("answers paired approvals only where the owning desktop takes them, never the
   expect((await sessions.get(lead.id)!.nimis.call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: true, userRequested: true }, { signal: cancelled.signal })).isError).toBe(true);
   expect(b.backend.pendingApprovals().map((r) => r.id)).toEqual([plain.id, secret.id]);
   expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+  // Long queued edits too.
+  expect(await call("edit_queued", { threadId: worker.id, revision: "r", messageId: "m", text: "x".repeat(32001) }))
+    .toEqual({ error: true, text: "Messages to a paired desktop are limited to 32,000 characters." });
   // Long titles too.
   expect(await call("rename_thread", { threadId: worker.id, title: "x".repeat(32001) })).toEqual({ error: true, text: "Titles sent to a paired desktop are limited to 32,000 characters." });
   expect(b.backend.getThread(worker.id)!.title).not.toMatch(/^x+$/);

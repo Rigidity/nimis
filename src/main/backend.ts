@@ -4983,8 +4983,14 @@ export class Backend {
     return caller;
   }
 
-  private agentQueue(self: string, threadId: string, revision: string, userRequested = false) {
-    const target = this.controlTarget(self, threadId, false, { settledTarget: userRequested, anyPermission: userRequested });
+  /** The calling thread's half of the queue tools' checks, run first wherever the target is (see controlTarget). */
+  checkControlCaller(self: string) {
+    this.controlCaller(self);
+  }
+
+  /** `paired` is the permission mode of a sender on a paired desktop, which checks its own side (see checkControlCaller). */
+  private agentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode) {
+    const target = this.controlTarget(self, threadId, false, { settledTarget: userRequested, anyPermission: userRequested }, paired);
     const queue = this.getQueue(threadId);
     if (self === threadId || !revision || revision !== this.queueRevisions.get(threadId)) {
       throw new Error("Queue changed. Refresh with get_queue before retrying.");
@@ -5005,8 +5011,8 @@ export class Backend {
     return this.queuedAuthor(item.id)?.sender === self && item.attachments.length === 0;
   }
 
-  resumeAgentQueue(self: string, threadId: string, revision: string, userRequested = false) {
-    const { target, queue } = this.agentQueue(self, threadId, revision, userRequested);
+  resumeAgentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode) {
+    const { target, queue } = this.agentQueue(self, threadId, revision, userRequested, paired);
     if (!queue.paused || target.status !== "idle" || target.snoozedUntil !== null) {
       throw new Error("Resume requires a paused queue and an idle, unsnoozed thread.");
     }
@@ -5019,10 +5025,10 @@ export class Backend {
   }
 
   changeAgentQueue(self: string, { threadId, messageId, revision }: { threadId: string; messageId: string; revision: string },
-    change: ({ kind: "edit"; text: string } | { kind: "remove" } | { kind: "move"; neighborId: string }) & { userRequested?: boolean }) {
+    change: ({ kind: "edit"; text: string } | { kind: "remove" } | { kind: "move"; neighborId: string }) & { userRequested?: boolean }, paired?: PermissionMode) {
     // userRequested reaches any queued message, including the user's own.
     const anyMessage = !!change.userRequested;
-    const { target, queue } = this.agentQueue(self, threadId, revision, anyMessage);
+    const { target, queue } = this.agentQueue(self, threadId, revision, anyMessage, paired);
     const ownedIndex = (id: string) => {
       const index = queue.items.findIndex((m) => m.id === id);
       if (index < 0) throw new Error("No queued message with that id. Refresh with get_queue.");
@@ -5040,7 +5046,8 @@ export class Backend {
       if (!body || isCompactCommand(body)) throw new Error("Supply nonempty message text without a compact command.");
       this.checkUsageStop(target.provider, self);
       const correction = this.queuedAuthor(messageId)?.correction;
-      if (correction && target.parentId !== self && !sameRepository(this.mustThread(self).projectId, target.projectId)) {
+      // A sender on a paired desktop is never in this Mac's projects.
+      if (correction && target.parentId !== self && (paired !== undefined || !sameRepository(this.mustThread(self).projectId, target.projectId))) {
         throw new Error("Withdraw the cross-project correction and send a new one.");
       }
       const item = queue.items[index];
@@ -6212,12 +6219,13 @@ export class Backend {
     return Object.fromEntries([...this.tasks].filter(([id]) => includePrivate || !this.isLocalOnly(id)).map(([id, tasks]) => [id, liveTasks(tasks)]));
   }
 
-  async stopOwnBackgroundTask(self: string, threadId: string, taskId: string, toolUseId: string, signal?: AbortSignal, userRequested = false): Promise<void> {
+  async stopOwnBackgroundTask(self: string, threadId: string, taskId: string, toolUseId: string, signal?: AbortSignal, userRequested = false,
+    paired?: PermissionMode): Promise<void> {
     if (threadId !== self && !userRequested) {
       throw new Error("stop_task stops only your own thread's background tasks unless the user asked: then pass userRequested. To stop another thread's turn, use interrupt_thread.");
     }
     const options = { anyPermission: userRequested };
-    const thread = this.controlTarget(self, threadId, userRequested, options);
+    const thread = this.controlTarget(self, threadId, userRequested, options, paired);
     const task = this.tasks.get(threadId)?.get(taskId);
     if (!task || !task.backgrounded
       || !(thread.provider === "claude" && task.active || thread.provider === "codex" && task.type === "command")
@@ -6228,7 +6236,7 @@ export class Backend {
     // Codex must make an asynchronous identity check before terminating a process.
     await this.stopTask(threadId, taskId, thread.provider === "codex" ? () => {
       signal?.throwIfAborted();
-      if (this.controlTarget(self, threadId, userRequested, options).permissionMode !== thread.permissionMode) {
+      if (this.controlTarget(self, threadId, userRequested, options, paired).permissionMode !== thread.permissionMode) {
         throw new Error("Permission mode changed. Request the stop again.");
       }
     } : undefined);

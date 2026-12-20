@@ -1,7 +1,7 @@
 // An agent on a paired desktop reaching one of this Mac's threads through Nimis's tools
 // (get_thread, send_message, interrupt_thread, answer_approval, answer_question, settle_thread,
-// unsettle_thread, snooze_thread, unsnooze_thread, rename_thread and the inspection tools in
-// mcpInspection.ts). Linked desktops act as one device for permissions:
+// unsettle_thread, snooze_thread, unsnooze_thread, rename_thread, the queue tools in mcpQueue.ts and
+// the inspection tools in mcpInspection.ts). Linked desktops act as one device for permissions:
 // the sender's Mac checks its own thread (see Backend.checkPairedSender), and this Mac checks the
 // target exactly as for a local sender. Private and Incognito threads stay unreachable.
 
@@ -52,6 +52,14 @@ const agentRequest = z.discriminatedUnion("kind", [
   // This Mac checks the timing as for a local caller.
   z.strictObject({ kind: z.literal("snooze"), id, sender, ...snoozeTiming, userRequested: z.boolean().optional() }),
   z.strictObject({ kind: z.literal("unsnooze"), id, sender, userRequested: z.boolean().optional() }),
+  // As the queue tools take them (see mcpQueue.ts).
+  z.strictObject({ kind: z.literal("resumeQueue"), id, sender, revision: id, userRequested: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("editQueued"), id, sender, revision: id, messageId: id,
+    text: z.string().trim().min(1).max(PAIRED_TEXT_MAX), userRequested: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("removeQueued"), id, sender, revision: id, messageId: id, userRequested: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("moveQueued"), id, sender, revision: id, messageId: id, neighborId: id, userRequested: z.boolean().optional() }),
+  // Another thread's task, so only at the user's request, as stop_task takes it.
+  z.strictObject({ kind: z.literal("stopTask"), id, sender, taskId: id, toolUseId: id }),
 ]);
 type PairedInspection = (typeof PAIRED_INSPECTIONS)[number];
 /** A request as the sender's Mac builds it, before adding the target and sender. */
@@ -63,7 +71,8 @@ export type AgentCall =
   | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: true }
   | { kind: "interrupt" }
   | { kind: "answer"; approvalId: string; allow: boolean; message?: string; answers?: Record<string, string>; userRequested?: boolean; callerBlocked?: string }
-  | OrganizeCall;
+  | OrganizeCall
+  | QueueCall;
 /** settle_thread, unsettle_thread, rename_thread, snooze_thread and unsnooze_thread. */
 export type OrganizeCall =
   | { kind: "settle"; userRequested?: boolean }
@@ -71,6 +80,13 @@ export type OrganizeCall =
   | { kind: "rename"; title: string }
   | { kind: "snooze"; minutes?: number; until?: number; userRequested?: boolean }
   | { kind: "unsnooze"; userRequested?: boolean };
+/** resume_queue, edit_queued, remove_queued, move_queued and stop_task. */
+export type QueueCall = ({ revision: string; userRequested?: boolean } & (
+  | { kind: "resumeQueue" }
+  | { kind: "editQueued"; messageId: string; text: string }
+  | { kind: "removeQueued"; messageId: string }
+  | { kind: "moveQueued"; messageId: string; neighborId: string }))
+  | { kind: "stopTask"; taskId: string; toolUseId: string };
 
 export const AGENT_FEATURE = "agents/1";
 /** Answering approvals and questions (answer_approval, answer_question). */
@@ -86,8 +102,17 @@ export const INSPECT_FEATURE = "agent-inspect/1";
  * fields they don't know, so bump it when a kind or argument is added, removed or changed.
  */
 export const ORGANIZE_FEATURE = "agent-organize/1";
+/**
+ * resume_queue, edit_queued, remove_queued and move_queued. Owners refuse fields they don't know,
+ * so bump it when a kind or argument is added, removed or changed.
+ */
+export const QUEUE_FEATURE = "agent-queue/1";
 /** Agent requests that change nothing, so a lost reply can be retried and replayed. */
 export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
+/** The tool that shows whether a change whose reply was lost landed, where get_thread doesn't. */
+export const OUTCOME_CHECKS: Readonly<Record<string, string>> = Object.freeze({
+  resumeQueue: "get_queue", editQueued: "get_queue", removeQueued: "get_queue", moveQueued: "get_queue", stopTask: "list_tasks",
+});
 
 /** How long a paired rename waits for a new name, well within a paired request's 15 seconds. */
 export const NAMING_WAIT_MS = 10_000;
@@ -178,5 +203,18 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
       const timing = a.kind === "snooze" ? { minutes: a.minutes, until: a.until } : null;
       return { result: b.changeSnooze(a.sender.thread, thread.id, timing, !!a.userRequested, a.sender.permissionMode) };
     }
+    case "resumeQueue":
+      return { result: b.resumeAgentQueue(a.sender.thread, thread.id, a.revision, a.userRequested, a.sender.permissionMode) };
+    case "editQueued":
+    case "removeQueued":
+    case "moveQueued": {
+      const change = a.kind === "editQueued" ? { kind: "edit" as const, text: a.text }
+        : a.kind === "removeQueued" ? { kind: "remove" as const } : { kind: "move" as const, neighborId: a.neighborId };
+      return { result: b.changeAgentQueue(a.sender.thread, { threadId: thread.id, messageId: a.messageId, revision: a.revision },
+        { ...change, userRequested: a.userRequested }, a.sender.permissionMode) };
+    }
+    case "stopTask":
+      await b.stopOwnBackgroundTask(a.sender.thread, thread.id, a.taskId, a.toolUseId, undefined, true, a.sender.permissionMode);
+      return { result: "Stop requested." };
   }
 }

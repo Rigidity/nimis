@@ -1,7 +1,7 @@
 // Linked desktops act as one device for agents (see pairedAgents.ts). Each probe here runs the same
 // calls against a thread on the caller's own Mac and one on a paired desktop, and expects the same
 // results, errors and effects. Private and Incognito threads are the exception, covered in desktops.test.ts.
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { Backend } from "./backend";
 import type { RunnerHooks } from "./runner";
@@ -12,6 +12,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commit, sh, waitFor } from "../test/helpers";
 import { setup } from "../test/pairedDesktops";
+import { feedSdk } from "../test/sdkEvents";
 
 type Side = { name: "local" | "paired"; backend: Backend; store: Store; worker: string; idle: string; hooks: RunnerHooks; sync: () => Promise<void> };
 type Call = (name: NimisToolName, args: Record<string, unknown>) => Promise<{ error: boolean; text: string }>;
@@ -55,7 +56,7 @@ function normalize(value: unknown, ids: Map<string, string>) {
   for (const [id, name] of ids) text = text.split(id).join(name);
   // Cursor proofs sign the thread's id, so they differ too, and the minute can turn between the sides.
   return JSON.parse(text.replace(/proof(\\*)":(\\*)"[\w-]+/g, 'proof$1":$2"<proof>')
-    .replace(/"at(\\*)":(\\*)"[^"\\]*/g, '"at$1":$2"<at>'));
+    .replace(/"at(\\*)":(\\*)"[^"\\]*/g, '"at$1":$2"<at>').replace(/"createdAt(\\*)":\d+/g, '"createdAt$1":0'));
 }
 
 for (const path of ["server", "direct"] as const)
@@ -342,6 +343,85 @@ for (const path of ["server", "direct"] as const)
       await record("snooze_thread", { threadId: idle, until });
       a.store.updateThread(lead, { settledAt: null });
       state(idle);
+      transcripts.push(normalize(log, ids));
+    }
+    expect(transcripts[1]).toEqual(transcripts[0]);
+  });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s lead changes and resumes a paired thread's queue as a local one's`, async (role) => {
+    const { lead, a, call, sides } = await pairedFixture(role, path);
+    const transcripts: unknown[] = [];
+    for (const { backend, store, worker, sync } of sides) {
+      const ids = new Map([[worker, "<worker>"]]);
+      const log: unknown[] = [];
+      // Queue revisions and message ids differ between the sides: name them in order.
+      const remember = (value: unknown) => {
+        if (typeof value === "string" && /^[0-9a-f-]{36}$/.test(value) && !ids.has(value)) ids.set(value, `<id ${ids.size}>`);
+        else if (value && typeof value === "object") Object.values(value).forEach(remember);
+      };
+      const record = async (name: NimisToolName, args: Record<string, unknown>) => {
+        await sync();
+        const result = await call(name, { threadId: worker, ...args });
+        const value = result.error || !result.text.startsWith("{") ? result.text : JSON.parse(result.text);
+        remember(value);
+        log.push([name, args, result]);
+        return value;
+      };
+      const revision = async () => (await record("get_queue", {})).revision as string;
+
+      // The lead's own messages, queued behind the running turn.
+      const first = (await record("send_message", { text: "first" })).messageId;
+      const second = (await record("send_message", { text: "second" })).messageId;
+      const stale = await revision();
+      await record("edit_queued", { messageId: first, revision: stale, text: "  first, edited  " });
+      await record("edit_queued", { messageId: first, revision: stale, text: "again" });
+      await record("move_queued", { messageId: first, neighborId: second, revision: await revision() });
+      await record("remove_queued", { messageId: second, revision: await revision() });
+      await record("remove_queued", { messageId: "missing", revision: await revision() });
+      // The user's own message, only on request.
+      store.enqueue({ threadId: worker, id: "users-message", text: "mine", createdAt: Date.now(), attachments: [] });
+      await record("edit_queued", { messageId: "users-message", revision: await revision(), text: "theirs" });
+      await record("edit_queued", { messageId: "users-message", revision: await revision(), text: "theirs", userRequested: true });
+      await record("move_queued", { messageId: "users-message", neighborId: first, revision: await revision() });
+      await record("move_queued", { messageId: "users-message", neighborId: first, revision: await revision(), userRequested: true });
+      store.enqueue({ threadId: worker, id: "users-other", text: "other", createdAt: Date.now(), attachments: [] });
+      await record("remove_queued", { messageId: "users-other", revision: await revision() });
+      await record("remove_queued", { messageId: "users-other", revision: await revision(), userRequested: true });
+      // The caller's checks, then the target's.
+      a.store.updateThread(lead, { permissionMode: "plan" });
+      await record("remove_queued", { messageId: first, revision: await revision() });
+      a.store.updateThread(lead, { permissionMode: "auto" });
+      store.updateThread(worker, { permissionMode: "bypassPermissions" });
+      await record("remove_queued", { messageId: first, revision: await revision() });
+      store.updateThread(worker, { permissionMode: "auto" });
+
+      // Resuming: only after the caller's own pause, and only its own messages unless asked.
+      await record("resume_queue", { revision: await revision() });
+      expect((await record("interrupt_thread", {}))).toBeDefined();
+      // The held session ends its turn as a stopped one, as a real session does once interrupted.
+      feedSdk(backend, worker, { type: "result", subtype: "error_during_execution", is_error: true });
+      await waitFor(() => backend.getThread(worker)!.status === "idle", "stopped");
+      // The user's message is in it.
+      expect(await record("resume_queue", { revision: await revision() })).toMatch(/only a queue of your own/);
+      expect(await record("resume_queue", { revision: await revision(), userRequested: true })).toMatchObject({ paused: false });
+      await waitFor(() => backend.getQueue(worker).items.length < 2, "resumed");
+      log.push(["queue", backend.getQueue(worker).items.map((m) => m.text)]);
+
+      // Another thread's background task: only at the user's request, and only a matching one.
+      const stopTask = vi.spyOn((backend as unknown as { runners: Map<string, { stopTask(id: string): Promise<void> }> }).runners.get(worker)!, "stopTask").mockResolvedValue();
+      feedSdk(backend, worker, { type: "system", subtype: "task_started", task_id: "task", tool_use_id: "call", description: "test", task_type: "local_bash", is_backgrounded: true });
+      const stop = { taskId: "task", toolUseId: "call", confirm: true };
+      await record("stop_task", stop);
+      await record("stop_task", { ...stop, toolUseId: "other", userRequested: true });
+      await record("stop_task", { ...stop, taskId: "other", userRequested: true });
+      a.store.updateThread(lead, { permissionMode: "plan" });
+      await record("stop_task", { ...stop, userRequested: true });
+      a.store.updateThread(lead, { permissionMode: "auto" });
+      // Whatever the target's permissions.
+      store.updateThread(worker, { permissionMode: "bypassPermissions" });
+      await record("stop_task", { ...stop, userRequested: true });
+      log.push(["stopped", stopTask.mock.calls]);
       transcripts.push(normalize(log, ids));
     }
     expect(transcripts[1]).toEqual(transcripts[0]);

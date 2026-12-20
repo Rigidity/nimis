@@ -578,7 +578,7 @@ const TOOLS = {
   }),
 
   interrupt_thread: def({
-    description: "Stop another thread’s turn, on this or a paired desktop, and pause its queue. Once idle, refresh get_queue before resume_queue. On a paired desktop the user resumes the queue, and a new message still runs on an idle thread.",
+    description: "Stop another thread’s turn, on this or a paired desktop, and pause its queue. Once idle, refresh get_queue before resume_queue.",
     shape: { threadId: threadIdArg },
     destructive: true,
     run: async ({ backend, self }, args) => {
