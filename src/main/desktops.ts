@@ -5,7 +5,7 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import { WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
@@ -200,7 +200,11 @@ function beforeDelivery(error: unknown) {
   if (!(error instanceof Error)) return false;
   // LAN marks failures before the TLS connection. Fetch wraps connection errors in cause.
   const cause = (error.cause ?? error) as NodeJS.ErrnoException;
-  return error.name === "BeforeDelivery" || ["ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"].includes(cause.code ?? "");
+  return error.name === "BeforeDelivery" || [
+    "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT",
+    "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  ].includes(cause.code ?? "");
 }
 type Transport = (url: string, channel: string, bearer: string, body: unknown) => Promise<any>;
 async function post(url: string, channel: string, bearer: string, body: unknown) {
@@ -1900,7 +1904,8 @@ export class Desktops {
         for (const exit of paths.exits) next.add(exit);
       } else {
         const target = this.pairedTarget(id);
-        if (!target) continue;
+        // Saved watches can be available before the first directory refresh after restart.
+        requireThat(target, "Can't check for circular watches yet. Retry after paired desktops refresh.");
         if (!target.p.features.includes(WATCH_PATHS_FEATURE)) continue;
         const read = await this.agent(watcher, target, { kind: "read", compact: true, paths: true });
         for (const exit of read.exits ?? []) next.add(exit);
@@ -1916,8 +1921,9 @@ export class Desktops {
     // permissions first. Older owners reject unknown fields, so this can never settle a request.
     const lengthError = long ? "each" : Buffer.byteLength(JSON.stringify(request)) > MAX_REQUEST_BYTES ? "total" : undefined;
     if (lengthError) {
+      requireThat(target.p.features.includes(WATCH_PATHS_FEATURE), ANSWER_LENGTH_ERRORS[lengthError]);
       request = { ...request, message: undefined, answers: request.answers && {}, lengthError };
-      requireThat(Buffer.byteLength(JSON.stringify(request)) <= MAX_REQUEST_BYTES, "Those answers are too long together to send to a paired desktop.");
+      requireThat(Buffer.byteLength(JSON.stringify(request)) <= MAX_REQUEST_BYTES, ANSWER_LENGTH_ERRORS.total);
     }
     // Sent along, so the owning Mac reports its own refusals first, as for a local caller.
     let callerBlocked = this.callerBlocked(self, target.thread.id, request.userRequested) ?? undefined;

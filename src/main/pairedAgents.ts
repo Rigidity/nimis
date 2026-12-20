@@ -109,9 +109,14 @@ export type QueueCall = ({ revision: string; userRequested?: boolean } & (
 export type CreateCall = { kind: "create"; project: string; args: WorkerArgs };
 
 export const AGENT_FEATURE = "agents/1";
+/** Watch paths on reads and refusal markers on answers. */
 export const WATCH_PATHS_FEATURE = "agent-watch-paths/1";
 /** Answering approvals and questions (answer_approval, answer_question). */
 export const ANSWER_FEATURE = "agent-answers/1";
+export const ANSWER_LENGTH_ERRORS = {
+  each: "Answers to a paired desktop are limited to 32,000 characters each.",
+  total: "Those answers are too long together to send to a paired desktop.",
+};
 /**
  * The inspection tools (get_events, search_thread, read_message, get_queue, list_tasks). get_changes and get_diff
  * have their own `changes` request.
@@ -210,8 +215,7 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
       const decision = a.answers ? { allow: true, answers: a.answers } : { allow: a.allow, message: a.message };
       // The news of the request answered, which the thread had while waiting for it.
       const stamp = needsInputStamp(thread);
-      const lengthError = a.lengthError === "each" ? "Answers to a paired desktop are limited to 32,000 characters each."
-        : a.lengthError === "total" ? "Those answers are too long together to send to a paired desktop." : undefined;
+      const lengthError = a.lengthError && ANSWER_LENGTH_ERRORS[a.lengthError];
       const request = b.answerForThread(a.sender.thread, thread.id, a.approvalId, decision, !!a.userRequested,
         { callerBlocked: a.callerBlocked, permissionMode: a.sender.permissionMode, lengthError }, a.circle);
       return { result: a.answers ? "Answered." : answerResult(request, a.allow), stamp };

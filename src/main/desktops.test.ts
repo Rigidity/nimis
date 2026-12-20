@@ -1885,10 +1885,24 @@ it("answers paired approvals only where the owning desktop takes them, never the
     expect(await call("allow" in args ? "answer_approval" : "answer_question", { threadId: worker.id, approvalId: plain.id, userRequested: true, ...args }))
       .toMatchObject({ error: true, text: "Answers to a paired desktop are limited to 32,000 characters each." });
   expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+  // An older answer-capable peer rejects unfamiliar fields. Keep its original size error.
+  const peer = x.pairedTarget(worker.id)!.p;
+  const features = peer.features;
+  peer.features = features.filter(f => f !== "agent-watch-paths/1");
+  const agent = vi.spyOn(x, "agent");
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: false, message: long, userRequested: true }))
+    .toEqual({ error: true, text: "Answers to a paired desktop are limited to 32,000 characters each." });
+  expect(agent).not.toHaveBeenCalled();
+  expect((await call("watch_thread", { threadId: worker.id, events: ["needs-input"] })).error).toBe(false);
+  expect(agent.mock.calls[0][2]).not.toHaveProperty("paths");
+  expect((await call("unwatch_thread", { threadId: worker.id })).error).toBe(false);
+  agent.mockRestore();
+  peer.features = features;
   // A route lost after the cycle check, before the answer leaves the caller.
   for (const failure of [
     Object.assign(new Error("No route"), { name: "BeforeDelivery" }),
     new TypeError("No route", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) }),
+    new TypeError("No route", { cause: Object.assign(new Error(), { code: "CERT_HAS_EXPIRED" }) }),
   ]) {
     let checking = true;
     x.transport = async (...args) => {
@@ -2757,6 +2771,12 @@ it("cancels a local answer during a paired cycle check and skips that check for 
   await waitFor(() => sessions.has(local.id), "local session");
   await x.poll();
   await x.watchPaired(local.id, x.pairedTarget(remote.id)!, ["finished"]);
+  const peer = x.pairedTarget(remote.id)!.p;
+  const directory = peer.directory;
+  peer.directory = undefined;
+  expect(await call("watch_thread", { threadId: local.id, events: ["finished"] }))
+    .toMatchObject({ error: true, text: expect.stringMatching(/Retry after paired desktops refresh/) });
+  peer.directory = directory;
   const outcome = sessions.get(local.id)!.requestApproval("Bash", { command: "pwd" }, "toolu_cancel", undefined, new AbortController().signal);
   await waitFor(() => a.backend.pendingApprovals().length === 1, "approval");
   const [{ id: approvalId }] = a.backend.pendingApprovals();
