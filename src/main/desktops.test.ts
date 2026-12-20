@@ -2354,6 +2354,11 @@ it("ends watches of another Mac's threads when it stops sharing control, and kee
   b.github.setStatus("acme/app", 1, { checks: "passing" });
   await b.backend.refreshLinks(worker.id);
   expect(owner.prNews?.[x.state().id]).toBeUndefined();
+  // A snoozed watcher keeps the watch, without news, until it can be told.
+  a.store.updateThread(lead.id, { snoozedUntil: Date.now() + 60_000 });
+  await x.poll();
+  expect(await watching()).toBeDefined();
+  a.store.updateThread(lead.id, { snoozedUntil: null });
   // The watcher's Mac ends the watch and says why.
   await x.poll();
   expect(await watching()).toBeUndefined();
@@ -2366,13 +2371,12 @@ it("ends watches of another Mac's threads when it stops sharing control, and kee
   await b.backend.refreshLinks(worker.id);
   await x.poll();
   expect(inbox().filter((line) => line.includes("acme/app#1"))).toEqual([expect.stringContaining("CI rollup failing")]);
-  void lead;
 });
 
 it("checks PR watches from other Macs on the owning Mac as local ones, and keeps a bounded amount of their news", async () => {
-  const { b, y } = await setup();
+  const { b, x, y } = await setup();
   const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
-  const device = "other-mac";
+  const device = x.state().id;
   const watcher = randomUUID();
   const key = randomUUID();
   const owner = y as unknown as { prNewsFor(device: string, request: unknown): { items: { seq: number; line: string }[]; error?: string; verbosePr?: string }; data: Record<string, any> };
