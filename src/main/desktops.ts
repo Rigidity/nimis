@@ -2000,6 +2000,8 @@ export class Desktops {
       const read = await this.agent(watcher, target, { kind: "read", compact: true, inputs: true,
         ...(!this.backend.getThread(watcher)?.assistant && target.p.features.includes(WATCH_PATHS_FEATURE) && { paths: true }) });
       if (await this.watchCircle(watcher, read.exits ?? [])) throw new Error(WATCH_CIRCLE);
+      // The original peer may have been unlinked while checking another Mac.
+      this.check(target.p);
       // Only from the same state as the listed row.
       if (read.thread?.status === target.thread.status && !isBusy(target.thread.status)) input = read.inputs?.latest;
     }

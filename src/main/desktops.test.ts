@@ -2814,3 +2814,18 @@ it("cancels a local answer during a paired cycle check and skips that check for 
   expect(await outcome).toMatchObject({ allow: true });
   x.transport = transport;
 });
+
+it("cannot restore a detached peer's watch after checking downstream paths", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { lead, call } = await pairedLead(a, sessions);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "worker" });
+  await x.poll();
+  const target = x.pairedTarget(worker.id)!;
+  vi.spyOn(x, "watchCircle").mockImplementationOnce(async () => {
+    x["detach"](target.p);
+    return false;
+  });
+  expect(await call("watch_thread", { threadId: worker.id, events: ["needs-input"] }))
+    .toMatchObject({ error: true, text: expect.stringMatching(/Access changed/) });
+  expect(x.pairedWatching(lead.id)).toEqual([]);
+});
