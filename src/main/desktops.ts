@@ -1964,12 +1964,13 @@ export class Desktops {
     let committed = false;
     const reply = await this.restatePr(target.p, { check, commit: verbose => {
       // Not over an unwatch or another change made meanwhile, nor once the owning Mac stopped sharing control.
-      if (this.pairedWatch(watcher, target.thread.id) !== previous || !this.agentReady(target.p)) return;
+      if (this.pairedWatch(watcher, target.thread.id) !== previous || target.p.peerSharing !== "control") return;
       this.putPairedWatch(watcher, target, events, input, seen, verbose ?? null, check.key);
       committed = true;
     } });
     requireThat(reply, `That thread is on ${target.device}, which is offline. Try again once it reconnects.`);
     if (reply.error) throw new Error(reply.error);
+    requireThat(committed || target.p.peerSharing === "control", `${target.device} no longer shares control. Watch it again once it does.`);
     requireThat(committed, "The watch changed meanwhile. Check current_thread.");
   }
   unwatchPaired(watcher: string, id: string) {
@@ -1986,7 +1987,6 @@ export class Desktops {
     return (this.data.pairedWatches ?? []).filter(w => w.watcher === watcher)
       .map(({ thread, device, events }) => ({ threadId: thread, device: desktopName({ device, name: this.peers.get(device)?.name }), events }));
   }
-  /** Ends this Mac's watches of `p`'s threads, telling each watcher why. */
   /**
    * Ends this Mac's watches of `p`'s threads, telling each watcher why. With `once`, each ends only once
    * its watcher took the note (not while snoozed, say), as an unreachable thread's watch does, and the
@@ -2000,8 +2000,9 @@ export class Desktops {
       // @prompt Paired watch removed
       const text = "Stopped watching thread " + w.thread + ": " + desktopName(p) + " " + why;
       // @endprompt
-      if (this.backend.pairedWatchNote(w.watcher, text) || !once || !this.backend.getThread(w.watcher)) ended.add(w);
+      if (this.backend.pairedWatchNote(w.watcher, text) || !once) ended.add(w);
     }
+    if (!ended.size) return;
     this.data.pairedWatches = this.data.pairedWatches!.filter(w => !ended.has(w));
     this.save();
   }
@@ -2169,19 +2170,21 @@ export class Desktops {
     if (!thread || thread.assistant || thread.settledAt !== null || this.backend.isLocalOnly(threadId)) return;
     const ref = news.ref.toLowerCase();
     let changed = false;
-    for (const [device, watches] of Object.entries(this.data.prWatches)) for (const w of watches) {
+    for (const [device, watches] of Object.entries(this.data.prWatches)) {
       // None is kept for a Mac this one doesn't share control with.
       if (!this.peers.get(device)?.host?.control) continue;
-      if (w.thread !== threadId || !w.events.includes(event)) continue;
-      if ("head" in news && w.verbosePr && w.verbosePr !== news.ref) continue;
-      const same = (item: PrNewsItem) => item.key === w.key && item.event === event && item.news.ref.toLowerCase() === ref;
-      let list = (this.data.prNews ??= {})[device] ?? [];
-      // Only the latest CI or review status per PR is useful, and the same change once, as in a local batch.
-      if ("head" in news) list = list.filter(item => !same(item));
-      else if (list.some(item => same(item) && JSON.stringify(item.news) === JSON.stringify(news))) continue;
-      list.push({ seq: this.data.prSeq = (this.data.prSeq ?? 0) + 1, watcher: w.watcher, thread: threadId, key: w.key, event, news });
-      this.data.prNews[device] = list.slice(-PR_NEWS_MAX);
-      changed = true;
+      for (const w of watches) {
+        if (w.thread !== threadId || !w.events.includes(event)) continue;
+        if ("head" in news && w.verbosePr && w.verbosePr !== news.ref) continue;
+        const same = (item: PrNewsItem) => item.key === w.key && item.event === event && item.news.ref.toLowerCase() === ref;
+        let list = (this.data.prNews ??= {})[device] ?? [];
+        // Only the latest CI or review status per PR is useful, and the same change once, as in a local batch.
+        if ("head" in news) list = list.filter(item => !same(item));
+        else if (list.some(item => same(item) && JSON.stringify(item.news) === JSON.stringify(news))) continue;
+        list.push({ seq: this.data.prSeq = (this.data.prSeq ?? 0) + 1, watcher: w.watcher, thread: threadId, key: w.key, event, news });
+        this.data.prNews[device] = list.slice(-PR_NEWS_MAX);
+        changed = true;
+      }
     }
     if (changed) this.save();
   }

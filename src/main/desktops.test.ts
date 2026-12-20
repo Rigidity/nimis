@@ -2348,12 +2348,16 @@ it("ends watches of another Mac's threads when it stops sharing control, and kee
   await b.backend.refreshLinks(worker.id);
   expect(owner.prNews?.[x.state().id]).toHaveLength(1);
   // The owning Mac stops keeping news for it at once.
+  const registered = owner.prWatches![x.state().id];
   await y.ui({ op: "sharing", trustId: y.state().trustId!, access: "view" });
   expect(owner.prWatches?.[x.state().id]).toBeUndefined();
   expect(owner.prNews?.[x.state().id]).toBeUndefined();
+  // Even a watch kept from before, say by an earlier version, gets none.
+  owner.prWatches![x.state().id] = registered;
   b.github.setStatus("acme/app", 1, { checks: "passing" });
   await b.backend.refreshLinks(worker.id);
   expect(owner.prNews?.[x.state().id]).toBeUndefined();
+  delete owner.prWatches![x.state().id];
   // A snoozed watcher keeps the watch, without news, until it can be told.
   a.store.updateThread(lead.id, { snoozedUntil: Date.now() + 60_000 });
   await x.poll();
@@ -2366,6 +2370,18 @@ it("ends watches of another Mac's threads when it stops sharing control, and kee
   expect(inbox().some((line) => line.includes("acme/app#1"))).toBe(false);
   // Once control is shared again, it can watch again, and hears only new news.
   await share(y, x, "control");
+  // A watch the owning Mac took just as it stopped sharing control isn't kept here.
+  const peer = [...(x as unknown as { peers: Map<string, { peerSharing?: string }> }).peers.values()][0];
+  const internals = y as unknown as { prNewsFor(...args: unknown[]): unknown };
+  const prNewsFor = internals.prNewsFor.bind(y);
+  vi.spyOn(internals, "prNewsFor").mockImplementationOnce((...args) => {
+    peer.peerSharing = "view";
+    return prNewsFor(...args);
+  });
+  expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"] }))
+    .toEqual({ error: true, text: expect.stringMatching(/no longer shares control\. Watch it again once it does\.$/) });
+  expect(await watching()).toBeUndefined();
+  await x.poll();
   expect(await call("watch_thread", { threadId: worker.id, events: ["pr-ci"] })).toMatchObject({ error: false });
   b.github.setStatus("acme/app", 1, { checks: "failing" });
   await b.backend.refreshLinks(worker.id);
