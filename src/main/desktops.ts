@@ -200,6 +200,8 @@ function beforeDelivery(error: unknown) {
   if (!(error instanceof Error)) return false;
   // LAN marks failures before the TLS connection. Fetch wraps connection errors in cause.
   const cause = (error.cause ?? error) as NodeJS.ErrnoException;
+  // An ordinary reset may follow delivery. Node distinguishes a reset during the handshake.
+  if (cause.code === "ECONNRESET" && cause.message === "Client network socket disconnected before secure TLS connection was established") return true;
   return error.name === "BeforeDelivery" || cause.syscall === "connect" || [
     "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT",
     "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "ERR_TLS_CERT_ALTNAME_INVALID", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",

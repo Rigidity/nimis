@@ -1910,6 +1910,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   for (const failure of [
     Object.assign(new Error("No route"), { name: "BeforeDelivery" }),
     new TypeError("No route", { cause: Object.assign(new Error(), { syscall: "connect", code: "EADDRNOTAVAIL" }) }),
+    new TypeError("No route", { cause: Object.assign(new Error("Client network socket disconnected before secure TLS connection was established"), { code: "ECONNRESET" }) }),
     new TypeError("No route", { cause: Object.assign(new Error(), { code: "ECONNREFUSED" }) }),
     new TypeError("No route", { cause: Object.assign(new Error(), { code: "CERT_HAS_EXPIRED" }) }),
   ]) {
@@ -1936,7 +1937,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
       return transport(...args);
     }
     await transport(...args);
-    throw new Error("Connection reset.");
+    throw Object.assign(new Error("Connection reset."), { code: "ECONNRESET" });
   };
   expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: true, userRequested: true }))
     .toMatchObject({ error: true, text: expect.stringMatching(/outcome is unknown/) });
