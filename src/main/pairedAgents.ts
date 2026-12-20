@@ -54,6 +54,8 @@ const agentRequest = z.discriminatedUnion("kind", [
     message: z.string().max(PAIRED_TEXT_MAX).optional(),
     answers: z.record(z.string().max(PAIRED_TEXT_MAX), z.string().max(PAIRED_TEXT_MAX)).optional(),
     userRequested: z.boolean().optional(),
+    lengthError: z.enum(["each", "total"]).optional(),
+    circle: z.literal(true).optional(),
     callerBlocked: z.string().min(1).max(2000).optional(),
   }),
   z.strictObject({ kind: z.literal("settle"), id, sender, userRequested: z.boolean().optional() }),
@@ -85,7 +87,7 @@ export type AgentCall =
   | ({ kind: "changes" } & ChangeQuery)
   | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: true }
   | { kind: "interrupt" }
-  | { kind: "answer"; approvalId: string; allow: boolean; message?: string; answers?: Record<string, string>; userRequested?: boolean; callerBlocked?: string }
+  | { kind: "answer"; approvalId: string; allow: boolean; message?: string; answers?: Record<string, string>; userRequested?: boolean; callerBlocked?: string; lengthError?: "each" | "total"; circle?: true }
   | OrganizeCall
   | QueueCall;
 /** settle_thread, unsettle_thread, rename_thread, snooze_thread and unsnooze_thread. */
@@ -142,7 +144,7 @@ export const NAMING_WAIT_MS = 10_000;
 /** What a paired watcher needs to tell a turn on watch news from others (see Desktops.pairedWatchNews). */
 export type WatchInputs = { latest?: number; onWatchNews: boolean };
 /** `stamp`: an answered thread's needs-input news, which the answerer already knows about. */
-export type AgentReply = { thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; stamp?: string; repo?: string | null };
+export type AgentReply = { thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; exits?: string[]; stamp?: string; repo?: string | null };
 
 /**
  * Whether a paired watcher hears that a turn ended. Not when watch news started it and nothing
@@ -185,7 +187,7 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
       return { result: await inspect(b, query.path === undefined && query.section === undefined ? "get_changes" : "get_diff", { ...query, threadId: thread.id }) };
     }
     case "read":
-      return { thread: pairedThreadDetails(b, thread, a.compact, a.reasons ? a.sender : undefined, a.cursors), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
+      return { thread: pairedThreadDetails(b, thread, a.compact, a.reasons ? a.sender : undefined, a.cursors), ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id), exits: b.watchPaths(thread.id).exits }) };
     case "send": {
       const text = withSenderNote(a.text, a.sender.thread);
       if (a.overrideUsageStop && !a.delivery) return { result: b.sendDespiteStop(thread.id, text, a.sender.thread, a.sender.permissionMode) };
@@ -205,7 +207,10 @@ export async function handleAgentRequest(b: Backend, input: unknown): Promise<Ag
       const decision = a.answers ? { allow: true, answers: a.answers } : { allow: a.allow, message: a.message };
       // The news of the request answered, which the thread had while waiting for it.
       const stamp = needsInputStamp(thread);
-      const request = b.answerForThread(a.sender.thread, thread.id, a.approvalId, decision, !!a.userRequested, { callerBlocked: a.callerBlocked, permissionMode: a.sender.permissionMode });
+      const lengthError = a.lengthError === "each" ? "Answers to a paired desktop are limited to 32,000 characters each."
+        : a.lengthError === "total" ? "Those answers are too long together to send to a paired desktop." : undefined;
+      const request = b.answerForThread(a.sender.thread, thread.id, a.approvalId, decision, !!a.userRequested,
+        { callerBlocked: a.callerBlocked, permissionMode: a.sender.permissionMode, lengthError }, a.circle);
       return { result: a.answers ? "Answered." : answerResult(request, a.allow), stamp };
     }
     case "settle":

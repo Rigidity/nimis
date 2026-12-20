@@ -1879,14 +1879,34 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // Long titles too.
   expect(await call("rename_thread", { threadId: worker.id, title: "x".repeat(32001) })).toEqual({ error: true, text: "Titles sent to a paired desktop are limited to 32,000 characters." });
   expect(b.backend.getThread(worker.id)!.title).not.toMatch(/^x+$/);
-  // Long answers get a clear error before anything is sent, as long messages do.
+  // The owner checks the request before refusing oversized text. No answer lands.
   const long = "x".repeat(32001);
   for (const args of [{ allow: false, message: long }, { answers: { [long]: "Blue" } }, { answers: { "Use blue?": long } }])
-    expect(await call("allow" in args ? "answer_approval" : "answer_question", { threadId: worker.id, approvalId: plain.id, ...args }))
+    expect(await call("allow" in args ? "answer_approval" : "answer_question", { threadId: worker.id, approvalId: plain.id, userRequested: true, ...args }))
       .toMatchObject({ error: true, text: "Answers to a paired desktop are limited to 32,000 characters each." });
+  expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
+  // A route lost after the cycle check, before the answer leaves the caller.
+  let checking = true;
+  x.transport = async (...args) => {
+    if (checking) {
+      checking = false;
+      return wire(...args);
+    }
+    throw Object.assign(new Error("No route"), { name: "BeforeDelivery" });
+  };
+  expect(await call("answer_approval", { threadId: worker.id, approvalId: plain.id, allow: true, userRequested: true }))
+    .toEqual({ error: true, text: "No route" });
+  x.transport = wire;
+  expect(b.backend.pendingApprovals().map(r => r.id)).toEqual([plain.id, secret.id]);
+  expect(JSON.parse((await call("current_thread", {})).text)).not.toHaveProperty("watchingPaired");
   // A lost reply keeps the watch the user's request set up: the answer may have landed.
   const transport = x.transport;
+  let preflight = true;
   x.transport = async (...args) => {
+    if (preflight) {
+      preflight = false;
+      return transport(...args);
+    }
     await transport(...args);
     throw new Error("Connection reset.");
   };
@@ -2190,7 +2210,12 @@ it("adds needs-input to an existing paired watch as a local answer would, and se
   // A lost reply from a desktop unpaired meanwhile sets up no watch of it.
   const peers = (x as unknown as { peers: Map<string, object> }).peers;
   const [device, peer] = [...peers.entries()][0];
+  let preflight = true;
   x.transport = async (...args) => {
+    if (preflight) {
+      preflight = false;
+      return transport(...args);
+    }
     await transport(...args);
     peers.set(device, { ...peer });
     throw new Error("Connection reset.");
