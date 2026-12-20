@@ -100,7 +100,7 @@ type Peer = Pair & {
   error?: string;
   polling?: boolean;
   refreshing?: Promise<void>;
-  /** When the current directory was requested. */
+  /** When the current directory was requested, by Desktops.ticks. */
   directoryAt?: number;
   timer?: NodeJS.Timeout;
   boot?: string;
@@ -115,8 +115,7 @@ type Peer = Pair & {
 /** A watch's `seen` for a thread it watched from its start, which no news matches. */
 const FROM_START = "created";
 /** `asked` is the thread's pending requests (approvals, questions and forms) already known to the watch: each new one is needs-input news, as locally. */
-/** `knownAt`: when an answer set `asked`, which a directory requested before then mustn't undo. */
-type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string; asked?: string[]; knownAt?: number };
+type PairedWatch = { watcher: string; device: string; thread: string; events: string[]; seen?: string; input?: number; stoppedByWatcher?: boolean; verbosePr?: string; prKey?: string; asked?: string[] };
 /** A watch of a thread on the owning Mac for PR news, as the watcher's Mac states it (see Desktops.restatePr). */
 const prWatchRequest = z.strictObject({ watcher: z.string().min(1).max(128), thread: z.string().min(1).max(128), key: z.string().uuid(),
   events: z.array(z.enum(PR_EVENTS)).max(PR_EVENTS.length), verbosePr: z.string().min(1).max(256).optional() });
@@ -291,6 +290,13 @@ export class Desktops {
    * Each paired desktop's current boot as it stated it, the boots it stated before, and the threads
    * there that sent agent requests during the current one. In memory only, like the control it ends.
    */
+  /**
+   * An in-memory order of directory requests and answers: `answered` holds, by watcher and thread,
+   * when an answer set a watch's `asked`, which a directory requested before then mustn't undo.
+   * A restart starts both afresh, and any directory after it is newer.
+   */
+  private ticks = 0;
+  private answered = new Map<string, number>();
   private callers = new Map<string, { boot?: string; ended: Set<string>; senders: Set<string> }>();
   readonly lan: Lan;
   private path?: string;
@@ -498,7 +504,7 @@ export class Desktops {
   // A mode switch and the ordinary pairing poll can overlap. Share their
   // directory request so an older response cannot overwrite a newer one.
   private refreshDirectory(p: Peer): Promise<void> {
-    const requested = Date.now();
+    const requested = ++this.ticks;
     return p.refreshing ??= this.send(p, "human", { op: "directory", device: p.device }).then(({ directory, schedules }) => {
       this.check(p);
       this.rememberSchedules(p, schedules);
@@ -2054,7 +2060,7 @@ export class Desktops {
     const watch = this.pairedWatch(watcher, target.thread.id)!;
     // Not what a poll passed over meanwhile, while the watch didn't include needs-input yet.
     watch.asked = typeof known === "string" ? [...new Set([...watch.asked ?? [], known])].sort() : [...new Set(known)].sort();
-    watch.knownAt = Date.now();
+    this.answered.set(watcher + "/" + target.thread.id, ++this.ticks);
     this.save();
   }
   /**
@@ -2178,12 +2184,11 @@ export class Desktops {
       }
       // As locally, each new approval, question or form is news, even within one waiting stretch.
       // A directory requested before an answer set what the watch knows is older than that.
-      const stale = !!w.knownAt && (p.directoryAt ?? 0) <= w.knownAt;
+      const key = w.watcher + "/" + w.thread;
+      const answeredAt = this.answered.get(key);
+      const stale = answeredAt !== undefined && (p.directoryAt ?? 0) <= answeredAt;
       const asked = stale ? w.asked : pendingInput(p.directory!, thread.id);
-      if (!stale && w.knownAt) {
-        delete w.knownAt;
-        changed = true;
-      }
+      if (!stale) this.answered.delete(key);
       const fresh = w.asked ? asked!.filter(id => !w.asked!.includes(id)) : [];
       if (fresh.length && w.events.includes("needs-input")) {
         // @prompt Paired needs-input news
