@@ -12,7 +12,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { PAIRED_TEXT_MAX } from "@shared/desktop";
 import { applyThreadChange, threadChange } from "./mcpManagement";
 import { changeQuery, type ChangeQuery } from "./mcpChanges";
-import { answerResult, pairedThreadDetails, rename, settleOther, unsettle } from "./mcp";
+import { answerResult, pairedDestination, pairedThreadDetails, rename, settleOther, startWorker, unsettle, workerShape, type WorkerArgs } from "./mcp";
 import { snoozeTiming } from "./snoozeTiming";
 import { CHANGES_UNAVAILABLE, inspect, INSPECTION_UNAVAILABLE, PAIRED_INSPECTIONS } from "./mcpInspection";
 import type { Backend } from "./backend";
@@ -27,6 +27,7 @@ export function isPrEvent(event: string): event is PrEvent {
 export const PR_NEWS_MAX = 200;
 
 const id = z.string().min(1).max(128);
+const text = z.string().max(PAIRED_TEXT_MAX);
 const sender = z.strictObject({
   thread: z.string().uuid(),
   permissionMode: z.preprocess(upgradePermissionMode, z.enum(PERMISSION_VALUES)),
@@ -69,6 +70,11 @@ const agentRequest = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("moveQueued"), id, sender, revision: id, messageId: id, neighborId: id, userRequested: z.boolean().optional() }),
   // Another thread's task, so only at the user's request, as stop_task takes it.
   z.strictObject({ kind: z.literal("stopTask"), id, sender, taskId: id, toolUseId: id }),
+  // create_thread's own arguments, bounded as the caller's Mac checks them.
+  z.strictObject({ kind: z.literal("create"), project: text, sender, args: z.strictObject(workerShape).extend({
+    prompt: text, title: text.optional(), model: text.optional(), reason: text.optional(), roleId: text.optional(),
+    links: z.array(z.strictObject({ ...workerShape.links.unwrap().element.shape, target: text })).optional(),
+  }) }),
 ]);
 type PairedInspection = (typeof PAIRED_INSPECTIONS)[number];
 /** A request as the sender's Mac builds it, before adding the target and sender. */
@@ -97,6 +103,9 @@ export type QueueCall = ({ revision: string; userRequested?: boolean } & (
   | { kind: "moveQueued"; messageId: string; neighborId: string }))
   | { kind: "stopTask"; taskId: string; toolUseId: string };
 
+/** `project` names one there as list_threads shows it, or is @no-project. */
+export type CreateCall = { kind: "create"; project: string; args: WorkerArgs };
+
 export const AGENT_FEATURE = "agents/1";
 /** Answering approvals and questions (answer_approval, answer_question). */
 export const ANSWER_FEATURE = "agent-answers/1";
@@ -118,11 +127,13 @@ export const ORGANIZE_FEATURE = "agent-organize/1";
 export const QUEUE_FEATURE = "agent-queue/1";
 /** PR news on watches (pr, pr-ci, pr-review and verbosePr in watch_thread). */
 export const PR_FEATURE = "agent-pr/1";
+/** create_thread on another desktop. Owners refuse arguments they don't know, so bump it when one is added, removed or changed. */
+export const CREATE_FEATURE = "agent-create/1";
 /** Agent requests that change nothing, so a lost reply can be retried and replayed. */
 export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
 /** The tool that shows whether a change whose reply was lost landed, where get_thread doesn't. */
 export const OUTCOME_CHECKS: Readonly<Record<string, string>> = Object.freeze({
-  resumeQueue: "get_queue", editQueued: "get_queue", removeQueued: "get_queue", moveQueued: "get_queue", stopTask: "list_tasks",
+  resumeQueue: "get_queue", editQueued: "get_queue", removeQueued: "get_queue", moveQueued: "get_queue", stopTask: "list_tasks", create: "list_threads (a thread that started isn't watched yet)",
 });
 
 /** How long a paired rename waits for a new name, well within a paired request's 15 seconds. */
@@ -131,7 +142,7 @@ export const NAMING_WAIT_MS = 10_000;
 /** What a paired watcher needs to tell a turn on watch news from others (see Desktops.pairedWatchNews). */
 export type WatchInputs = { latest?: number; onWatchNews: boolean };
 /** `stamp`: an answered thread's needs-input news, which the answerer already knows about. */
-export type AgentReply = { thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; stamp?: string };
+export type AgentReply = { thread?: any; result?: unknown; stopped?: boolean; inputs?: WatchInputs; stamp?: string; repo?: string | null };
 
 /**
  * Whether a paired watcher hears that a turn ended. Not when watch news started it and nothing
@@ -155,11 +166,17 @@ function reachable(b: Backend, threadId: string) {
 
 export async function handleAgentRequest(b: Backend, input: unknown): Promise<AgentReply> {
   const a = agentRequest.parse(input);
-  const thread = reachable(b, a.id);
-  if (!thread) throw new Error(a.kind === "inspect" ? INSPECTION_UNAVAILABLE : a.kind === "changes" ? CHANGES_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
   // The sender is on the other Mac. Never let it speak as one of this Mac's threads, which would
   // give it their queue ownership and attribution.
   if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
+  if (a.kind === "create") {
+    // Its Mac checked the caller and its turn (see Backend.checkPairedCreator); this one the rest, as for a local caller.
+    const project = pairedDestination(b, a.project);
+    // The repository, for the caller's Mac to route later work as for a thread started there.
+    return { result: await startWorker(b, { ...a.sender, paired: true }, project, b.sharedRoles(project.id), a.args, []), repo: project.githubRepo };
+  }
+  const thread = reachable(b, a.id);
+  if (!thread) throw new Error(a.kind === "inspect" ? INSPECTION_UNAVAILABLE : a.kind === "changes" ? CHANGES_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
   switch (a.kind) {
     case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.sender.permissionMode) };
     case "changes": {

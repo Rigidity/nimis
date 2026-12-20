@@ -12,6 +12,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commit, sh, waitFor } from "../test/helpers";
 import { setup } from "../test/pairedDesktops";
+import { PAIRED_TURN_NEWS } from "@shared/desktop";
 import { feedSdk } from "../test/sdkEvents";
 
 type Side = { name: "local" | "paired"; backend: Backend; store: Store; worker: string; idle: string; hooks: RunnerHooks; sync: () => Promise<void> };
@@ -490,4 +491,64 @@ for (const path of ["server", "direct"] as const)
     for (const news of ["acme/app#1 at a — CI rollup failing (1 failed)", "Review decision changes-requested, 2 unresolved", "now conflicts", "acme/app#2 at a — CI rollup passing", "was merged"])
       expect(notes).toContain(news);
     expect(notes).not.toContain("acme/app#2 at a — CI rollup failing");
+  });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s lead starts threads on a paired desktop as on its own`, async (role) => {
+    const { lead, a, b, call, sides } = await pairedFixture(role, path);
+    const transcripts: unknown[] = [];
+    // The paired desktop as list_threads shows it.
+    const listed = JSON.parse((await call("list_threads", {})).text) as { id: string; device?: string }[];
+    const device = listed.find((t) => t.id === sides[1].worker)!.device!;
+    for (const [i, { backend, name, sync }] of sides.entries()) {
+      const { project } = [a, b][i];
+      const ids = new Map([[`"${project.name}"`, '"<project>"'], [device, "<device>"]]);
+      const log: unknown[] = [];
+      const created: string[] = [];
+      const start = async (args: Record<string, unknown>) => {
+        const result = await call("create_thread", { ...(name === "paired" && { device }), watch: [], ...args });
+        const body = result.error ? result : { ...result, text: JSON.parse(result.text) };
+        if (!result.error) {
+          const id = body.text.id as string;
+          created.push(id);
+          ids.set(id, `<thread ${created.length}>`);
+          // Where it is shows only for the paired one, with what its watch hears differently, as watch_thread says.
+          expect(body.text.device).toBe(name === "paired" ? device : undefined);
+          expect(body.text.watch).toBe(name === "paired" && (args.watch as string[] | undefined)?.includes("finished") ? PAIRED_TURN_NEWS : undefined);
+          delete body.text.device;
+          delete body.text.watch;
+        }
+        log.push([args, body]);
+      };
+      await start({ project: project.name, prompt: "Probe", title: "Probe", exactTitle: true, workspace: "local", watch: ["finished", "needs-input"] });
+      await start({ project: "@no-project", prompt: "General", title: "General", exactTitle: true });
+      // The caller's ceiling, the project's roles and the arguments are checked where the thread starts.
+      await start({ project: project.name, prompt: "Probe", workspace: "local", permissionMode: "bypassPermissions" });
+      await start({ project: project.name, prompt: "Probe", workspace: "local", roleId: "missing" });
+      await start({ project: project.name, prompt: " " });
+      await start({ project: "@no-project", prompt: "Linked", links: [{ target: "acme/app#1" }] });
+      // A settled caller still can, wherever.
+      a.store.updateThread(lead, { settledAt: Date.now() });
+      await start({ project: project.name, prompt: "Probe", workspace: "local" });
+      a.store.updateThread(lead, { settledAt: null });
+      // Only the paired desktop's own projects count there.
+      expect(await call("create_thread", { ...(name === "paired" && { device }), watch: [], project: "missing", prompt: "Probe" })).toEqual({ error: true,
+        text: name === "paired" ? 'No project is "missing" on that desktop.' : 'No project is "missing". list_projects shows them.' });
+      await sync();
+      // The new thread is a thread like any other there, watched from the start.
+      for (const id of created) {
+        const read = await call("get_thread", { threadId: id, compact: true });
+        log.push(["read", read.error, JSON.parse(read.text).title]);
+      }
+      const self = JSON.parse((await call("current_thread", {})).text);
+      const all = [...self.watching ?? [], ...self.watchingPaired ?? []] as { threadId: string; events: string[] }[];
+      log.push(["watches", all.filter((w) => created.includes(w.threadId)).map((w) => [w.threadId, w.events])]);
+      const first = backend.getThread(created[0])!;
+      const { uuid: _, ...assignment } = backend.getEvents(first.id).find((e) => e.event.kind === "user")!.event as { uuid: string };
+      log.push(["first", first.title, first.permissionMode, assignment]);
+      // A thread on another Mac can't be a parent here.
+      expect(first.parentId).toBe(name === "paired" ? null : lead);
+      transcripts.push(normalize(log, ids));
+    }
+    expect(transcripts[1]).toEqual(transcripts[0]);
   });
