@@ -820,7 +820,9 @@ it("enforces privacy, delegation and user-requested changes on an explicit devic
 it.each([0, 1])("rechecks a requester interrupted while looking up the paired creator (side %i)", async side => {
   const { b, call, sides } = await pairedFixture("ordinary", "direct");
   const input = { projectId: b.project.id, name: "check", prompt: "report", threadId: sides[1].idle, workspace: "local",
-    model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when: { kind: "cron", cron: "@daily" } };
+    primaryId: (await b.backend.createAssistant({ permissionMode: "auto" })).id, delivery: "thread", condition: "ready",
+    when: { kind: "cron", cron: "@daily" } };
+  await sides[1].sync();
   const response = await call("create_schedule", { input, requestId: "interrupt" });
   expect(response.error, response.text).toBe(false);
   const { id } = JSON.parse(response.text);
@@ -871,6 +873,12 @@ it("keeps regular editor controls offline and refuses Run now interrupted during
   await api.updateSchedule(id, { ...input, name: "edited" });
   await api.setSchedulePaused(id, false);
   expect(b.store.getSchedule(id)).toMatchObject({ name: "edited", paused: false });
+  const paused = await api.setSchedulePaused(id, true);
+  const resume = await sides[1].hooks.nimis.call("set_schedule_paused", {
+    id, expectedUpdatedAt: paused.updatedAt, paused: false, userRequested: true,
+  });
+  expect(resume.isError).toBeFalsy();
+  expect(b.store.getSchedule(id)?.paused).toBe(false);
   await expect(b.backend.runScheduleNow(id)).rejects.toThrow(/offline/);
   b.backend.desktops.transport = wire;
   await b.backend.runScheduleNow(id);

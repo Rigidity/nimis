@@ -133,9 +133,9 @@ export class Scheduler {
   }
 
   /** A user-requested edit can involve both a paired caller and a different paired creator. */
-  async withOwner<T>(id: string, run: () => T, editor = false) {
-    // The app editor binds only assistant routes. Regular schedules recheck at dispatch.
-    if (editor && !this.must(id).route) return run();
+  async withOwner<T>(id: string, run: () => T, routesOnly = false) {
+    // App edits and resumes bind only assistant routes. Regular schedules recheck at dispatch.
+    if (routesOnly && !this.must(id).route) return run();
     const owner = this.store.scheduleDelegation(id)?.owner;
     const caller = this.creators[0];
     if (!owner?.startsWith("paired:") || caller?.id === owner) return run();

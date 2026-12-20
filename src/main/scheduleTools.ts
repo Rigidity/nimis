@@ -129,7 +129,7 @@ export function scheduleTools(def: typeof define) {
           recheckEditor(backend, self, args.userRequested);
           return result(backend.scheduleTools.pauseFor(self, args.id, args.expectedUpdatedAt, args.paused, args.userRequested));
         };
-        return args.userRequested && !args.paused ? backend.scheduleTools.withOwner(args.id, change) : change();
+        return args.userRequested && !args.paused ? backend.scheduleTools.withOwner(args.id, change, true) : change();
       },
     }),
     run_schedule_now: def({
