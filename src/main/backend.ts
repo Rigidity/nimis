@@ -1,4 +1,4 @@
-import { eventSentAt, sentNote } from "./agentTime";
+import { eventSentAt, sentNote, wakeTimes } from "./agentTime";
 import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
@@ -7095,11 +7095,14 @@ export class Backend {
 
   // Snoozing
 
-  /** Snooze or wake one thread as requested. Ownership, permission limits and an active turn still apply. */
-  changeSnooze(self: string, threadId: string, timing: { minutes?: number; until?: number } | null, userRequested = false) {
-    const sender = this.activeCaller(self, true);
-    if (sender.snoozedUntil !== null || !this.pending.has(self)) throw new Error("Request this from an awake thread during its turn.");
-    const target = this.controlTarget(self, threadId, true, { anyPermission: userRequested });
+  /**
+   * Snooze or wake one thread as requested. Ownership, permission limits and an active turn still apply.
+   * `paired` is the permission mode of a sender on a paired desktop, which checks its own side there
+   * (see checkSnoozeCaller): this Mac checks only the target.
+   */
+  changeSnooze(self: string, threadId: string, timing: { minutes?: number; until?: number } | null, userRequested = false, paired?: PermissionMode) {
+    if (paired === undefined) this.snoozeCaller(self);
+    const target = this.controlTarget(self, threadId, true, { anyPermission: userRequested }, paired);
     const now = this.now();
     let until: number | null = null;
     if (timing !== null) {
@@ -7119,9 +7122,18 @@ export class Backend {
       if (until === null) this.unsnoozeThread(threadId);
       else this.snoozeUntil(threadId, until);
     }
-    return { threadId, changed, ...(note && { note }), ...(until === null ? { snoozedUntil: null } : {
-      snoozedUntil: new Date(until).toISOString(), local: new Date(until).toString(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    }) };
+    return { threadId, changed, ...(note && { note }), ...(until === null ? { snoozedUntil: null } : wakeTimes(until)) };
+  }
+
+  private snoozeCaller(self: string) {
+    const sender = this.activeCaller(self, true);
+    if (sender.snoozedUntil !== null || !this.pending.has(self)) throw new Error("Request this from an awake thread during its turn.");
+  }
+
+  /** The calling thread's half of changeSnooze, checked first wherever the target is (on a paired desktop too). */
+  checkSnoozeCaller(self: string) {
+    this.snoozeCaller(self);
+    this.controlCaller(self);
   }
 
   /**

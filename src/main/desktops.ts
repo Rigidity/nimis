@@ -4,7 +4,8 @@ import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from
 import { desktopName, PAIRED_TEXT_MAX, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
-import { AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, READ_KINDS, handleAgentRequest, needsInputStamp, reportsTurn, type AgentCall, type AgentReply } from "./pairedAgents";
+import { wakeTimes } from "./agentTime";
+import { AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, READ_KINDS, handleAgentRequest, needsInputStamp, reportsTurn, type AgentCall, type AgentReply, type OrganizeCall } from "./pairedAgents";
 import { isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
@@ -155,7 +156,7 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_ANSWER_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -1681,6 +1682,23 @@ export class Desktops {
     // As locally, a caller that's gone can't inspect.
     requireThat(this.backend.getThread(self), INSPECTION_UNAVAILABLE);
     return (await this.agent(self, target, { kind: "inspect", tool, args })).result;
+  }
+  /** settle_thread, unsettle_thread, rename_thread, snooze_thread and unsnooze_thread for a paired thread. */
+  async organize(self: string, target: PairedTarget, call: OrganizeCall) {
+    requireThat(target.p.features.includes(ORGANIZE_FEATURE),
+      `That thread is on ${target.device}, which runs an older Nimis. Update Nimis there to settle, snooze or rename its threads from agents.`);
+    if (call.kind === "rename") {
+      // As locally, only the trimmed title counts.
+      call = { ...call, title: call.title.trim() };
+      requireThat(call.title.length <= PAIRED_TEXT_MAX, "Titles sent to a paired desktop are limited to 32,000 characters.");
+    }
+    return (await this.agent(self, target, call)).result;
+  }
+  /** snooze_thread and unsnooze_thread for a paired thread, once this Mac has checked the caller (see Backend.checkSnoozeCaller). */
+  async snoozePaired(self: string, target: PairedTarget, timing: { minutes?: number; until?: number } | null, userRequested?: boolean) {
+    const result = await this.organize(self, target, timing ? { kind: "snooze", ...timing, userRequested } : { kind: "unsnooze", userRequested }) as { snoozedUntil: string | null };
+    // The wake time in this Mac's time zone, as for a local thread.
+    return result.snoozedUntil === null ? result : { ...result, ...wakeTimes(Date.parse(result.snoozedUntil)) };
   }
   private pairedWatch(watcher: string, thread: string) {
     return this.data.pairedWatches?.find(w => w.watcher === watcher && w.thread === thread);

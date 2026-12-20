@@ -7,17 +7,19 @@ import { FakeRunner } from "../sandbox/fakeRunner";
 import type { RunnerHooks } from "../main/runner";
 
 export async function unpaired(lan: boolean, both = false) {
+  // Threads started on a while `hold.a` is set, or on b while `hold.b` is set, keep their turn
+  // running until stopped.
+  const hold = { a: true, b: false };
   const sessions = new Map<string, RunnerHooks>();
   const a = await makeProject({
     runner(t, h) {
       sessions.set(t.id, h);
+      if (!hold.a) return new FakeRunner(t, h, { timeScale: 0.02 });
       const runner = new FakeRunner(t, h);
       runner.send = () => {};
       return runner;
     },
   });
-  // Threads started on b while `hold.b` is set keep their turn running until stopped.
-  const hold = { b: false };
   const remote = new Map<string, RunnerHooks>();
   const b = await makeProject({
     runner(t, h) {

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { commit, sh, waitFor } from "../test/helpers";
 import { setup } from "../test/pairedDesktops";
 
-type Side = { name: "local" | "paired"; backend: Backend; store: Store; worker: string; hooks: RunnerHooks; sync: () => Promise<void> };
+type Side = { name: "local" | "paired"; backend: Backend; store: Store; worker: string; idle: string; hooks: RunnerHooks; sync: () => Promise<void> };
 type Call = (name: NimisToolName, args: Record<string, unknown>) => Promise<{ error: boolean; text: string }>;
 
 async function pairedFixture(role: "ordinary" | "assistant", path: "server" | "direct") {
@@ -34,14 +34,19 @@ async function pairedFixture(role: "ordinary" | "assistant", path: "server" | "d
   hold.b = true;
   const paired = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello" });
   await waitFor(() => sessions.has(local.id) && remote.has(paired.id), "workers active");
+  // And threads whose turn is over.
+  hold.a = hold.b = false;
+  const [localIdle, pairedIdle] = await Promise.all([a, b].map((t) => t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "done" })));
+  await waitFor(() => a.statusOf(localIdle.id) === "idle" && b.statusOf(pairedIdle.id) === "idle", "idle threads");
+  hold.a = hold.b = true;
   // The paired desktop's directory is how the lead finds its threads.
   const sync = () => x.poll();
   await sync();
   const sides: Side[] = [
-    { name: "local", backend: a.backend, store: a.store, worker: local.id, hooks: sessions.get(local.id)!, sync: async () => {} },
-    { name: "paired", backend: b.backend, store: b.store, worker: paired.id, hooks: remote.get(paired.id)!, sync },
+    { name: "local", backend: a.backend, store: a.store, worker: local.id, idle: localIdle.id, hooks: sessions.get(local.id)!, sync: async () => {} },
+    { name: "paired", backend: b.backend, store: b.store, worker: paired.id, idle: pairedIdle.id, hooks: remote.get(paired.id)!, sync },
   ];
-  return { lead: lead.id, a, b, call, sides };
+  return { lead: lead.id, leadHooks: sessions.get(lead.id)!, a, b, call, sides };
 }
 
 /** Replaces ids that differ between the two sides with stable names. */
@@ -256,6 +261,87 @@ for (const path of ["server", "direct"] as const)
         await record(name, args, "missing");
         if (assistant.id !== lead) expect(await call(name, { ...args, threadId: assistant.id })).toEqual(unavailable(name));
       }
+      transcripts.push(normalize(log, ids));
+    }
+    expect(transcripts[1]).toEqual(transcripts[0]);
+  });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s lead settles, snoozes and renames a paired thread as a local one`, async (role) => {
+    const { lead, leadHooks, a, call, sides } = await pairedFixture(role, path);
+    const until = Date.now() + 3_600_000;
+    const transcripts: unknown[] = [];
+    for (const { backend, store, worker, idle, sync } of sides) {
+      const ids = new Map([[worker, "<worker>"], [idle, "<idle>"]]);
+      const log: unknown[] = [];
+      const record = async (name: NimisToolName, args: Record<string, unknown>) => {
+        await sync();
+        const result = await call(name, args);
+        log.push([name, args, result]);
+        return result;
+      };
+      const state = (id: string) => {
+        const t = backend.getThread(id)!;
+        log.push(["state", { title: t.title, titleSource: t.titleSource, settled: t.settledAt !== null, snoozedUntil: t.snoozedUntil, queuePaused: backend.getQueue(id).paused }]);
+      };
+
+      // Names.
+      expect(await record("rename_thread", { threadId: idle, title: "  Release notes  " })).toEqual({ error: false, text: "Renamed." });
+      state(idle);
+      expect(await record("rename_thread", { threadId: idle, title: " " })).toEqual({ error: false, text: "Nimis will name it again." });
+      state(idle);
+
+      // Snoozing: the caller's checks, then the target's, then the timing.
+      await record("snooze_thread", { threadId: idle, minutes: 5, until });
+      await record("snooze_thread", { threadId: idle, until: 1 });
+      expect((await record("snooze_thread", { threadId: idle, until })).error).toBe(false);
+      await record("snooze_thread", { threadId: idle, until });
+      state(idle);
+      // An earlier wake time can resume held work sooner.
+      await record("snooze_thread", { threadId: idle, until: until - 60_000 });
+      await record("unsnooze_thread", { threadId: idle });
+      await record("unsnooze_thread", { threadId: idle });
+      state(idle);
+      // Work continues while snoozed.
+      expect((await record("snooze_thread", { threadId: worker, until })).error).toBe(false);
+      await record("unsnooze_thread", { threadId: worker });
+      store.updateThread(idle, { permissionMode: "bypassPermissions" });
+      await record("snooze_thread", { threadId: idle, until });
+      await record("snooze_thread", { threadId: idle, until, userRequested: true });
+      await record("unsnooze_thread", { threadId: idle, userRequested: true });
+      store.updateThread(idle, { permissionMode: "auto" });
+      a.store.updateThread(lead, { permissionMode: "plan" });
+      await record("snooze_thread", { threadId: idle, until });
+      a.store.updateThread(lead, { permissionMode: "auto" });
+      a.store.updateThread(lead, { snoozedUntil: until });
+      await record("unsnooze_thread", { threadId: idle });
+      a.store.updateThread(lead, { snoozedUntil: null });
+      const asking = leadHooks.requestApproval("Bash", { command: "ls" }, "toolu_lead", undefined, new AbortController().signal);
+      await waitFor(() => a.backend.pendingApprovals().some((r) => r.threadId === lead), "lead approval");
+      await record("snooze_thread", { threadId: idle, until });
+      a.backend.resolveApproval(a.backend.pendingApprovals().find((r) => r.threadId === lead)!.id, false);
+      await asking;
+      await record("snooze_thread", { threadId: "missing", until });
+
+      // Settling: only finished work, unless the user asked, and never a running turn.
+      await record("settle_thread", { threadId: worker });
+      await record("settle_thread", { threadId: worker, userRequested: true });
+      expect(await record("settle_thread", { threadId: idle })).toEqual({ error: false, text: "Settled." });
+      expect(await record("unsettle_thread", { threadId: idle })).toEqual({ error: false, text: "Unsettled." });
+      store.enqueue({ threadId: idle, id: "queued", text: "draft", createdAt: 1, attachments: [] });
+      await record("settle_thread", { threadId: idle });
+      await record("settle_thread", { threadId: idle, userRequested: true });
+      state(idle);
+      await record("settle_thread", { threadId: idle });
+      await record("snooze_thread", { threadId: idle, until });
+      // A settled caller can still settle, unsettle and rename, as locally.
+      a.store.updateThread(lead, { settledAt: Date.now() });
+      await record("unsettle_thread", { threadId: idle });
+      await record("unsettle_thread", { threadId: idle });
+      await record("rename_thread", { threadId: idle, title: "Shipped" });
+      await record("snooze_thread", { threadId: idle, until });
+      a.store.updateThread(lead, { settledAt: null });
+      state(idle);
       transcripts.push(normalize(log, ids));
     }
     expect(transcripts[1]).toEqual(transcripts[0]);
