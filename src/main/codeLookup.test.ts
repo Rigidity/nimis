@@ -185,7 +185,18 @@ describe("CodeLookup", () => {
     const c = makeClone(tempDir());
     c.advanceOrigin();
     const lookup = new CodeLookup(Date.now, { fetchWaitMs: 0 });
-    const early = await lookup.log(c.clone, {});
+    // A zero wait alone still lets Git update the ref before the fallback snapshot is read.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const run = git.gitBounded;
+    const spy = vi.spyOn(git, "gitBounded").mockImplementation(async (cwd, args, options) => {
+      if (args.includes("fetch")) await gate;
+      return run(cwd, args, options);
+    });
+    const early = await lookup.log(c.clone, {}).finally(() => {
+      spy.mockRestore();
+      release();
+    });
     expect(early).toMatch(/refreshing it didn't finish \(it's still running\), so this may be out of date/);
     expect(early).not.toContain("upstream-1");
     await waitFor(() => sh(c.clone, "rev-parse", "origin/main") === sh(c.origin, "rev-parse", "main"), "the fetch");
