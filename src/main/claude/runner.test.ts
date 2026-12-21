@@ -331,8 +331,10 @@ describe("ClaudeRunner", () => {
       "git commit -m \"Fix crash...\" && git push", "git commit -m \"Unlink the old thread\" && git push",
       "gh pr create --title \"Trash old drafts\"", "git commit -m 'rd fix'", "cp a ~/.config/github-copilot/x", "npm run cmd-check", "git commit -m \"Use pwsh for builds\"", "npm run watch", "pnpm watch", "make watch", "cargo watch -x test", "gh run watch 123", "gh pr checks --watch", "git log --oneline -3", "curl https://example.com/a.json"];
     const wy = ["/Users/x/.zprofile", "/r/.husky/pre-commit", "/r/.envrc", "~/.claude.json", "/r/.CLAUD~1/x", "/r/.claude./x", "/r/.claude /x", "C:\\r\\.git\\config",
-      "/h/.config/git/config", "/r/.pnp.cjs", "//./C:/r/x", "/r/.git\u200d/config", "/r/.gıt/config", "/r/.ｇit/config", "relative/a.ts"];
-    const wn = ["/r/src/a.ts", "/r/.github/workflows/ci.yml", "/r/docs/x.md", "/r/../r/a.ts", "/r/a.test.ts", "/r/HEAD~1.txt"];
+      "/h/.config/git/config", "/r/.pnp.cjs", "//./C:/r/x", "/r/.git\u200d/config", "/r/.gıt/config", "/r/.ｇit/config", "relative/a.ts",
+      "/r/lefthook.yml", "/r/.lefthook.yaml", "/r/lefthook.toml", "/r/.config/lefthook-local.jsonc", "/r/.lefthook-local.json", "/r/LEFTHO~1.YML",
+      "/r/.pre-commit-config.yml", "/r/prek.toml", "/r/.pnpmfile.mjs"];
+    const wn = ["/r/src/a.ts", "/r/.github/workflows/ci.yml", "/r/docs/x.md", "/r/../r/a.ts", "/r/a.test.ts", "/r/HEAD~1.txt", "/r/docs/lefthook.md", "/r/lefthook-notes.yml"];
     expect(yes.filter(c => !t(c))).toEqual([]);
     expect(no.filter(t)).toEqual([]);
     expect(wy.filter(p => !w(p))).toEqual([]);

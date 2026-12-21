@@ -7,9 +7,9 @@ import { nimisMcp } from "./mcp";
 const RULES: WorkerModels = {
   ...DEFAULT_WORKER_MODELS,
   enabled: true,
-  simple: { model: "claude-sonnet-5-5", effort: "low" },
-  complex: { model: "claude-opus-5-5", effort: "high" },
-  allowedModels: ["claude-sonnet-5-5", "claude-opus-5-5", "gpt-6-luna"],
+  simple: { model: "claude-sonnet-5-6", effort: "low" },
+  complex: { model: "claude-opus-5-6", effort: "high" },
+  allowedModels: ["claude-sonnet-5-6", "claude-opus-5-6", "gpt-6-luna"],
   minEffort: "low",
   maxEffort: "high",
   budgetPercent: 70,
@@ -66,30 +66,30 @@ describe("worker model rules in create_thread", () => {
       reason: "A refactor across modules.",
     });
     expect(complex).toMatchObject({
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       effort: "high",
       // The rules change no permissions: the user's default, within the starter's.
       permissionMode: "auto",
       modelChoice: {
         complexity: "complex",
         reason: "A refactor across modules.",
-        decision: expect.stringMatching(/^Opus 5.5 at high effort for a complex task \(Claude Code's 5-hour limit is at \d+%, under the 70% worker budget\)\.$/),
+        decision: expect.stringMatching(/^Opus 5.6 at high effort for a complex task \(Claude Code's 5-hour limit is at \d+%, under the 70% worker budget\)\.$/),
       },
     });
     // The fake agent reports its own model once it starts, so check the one it was started with.
     expect(t.runnerThreads.find((r) => r.id === complex.id)).toMatchObject({
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       effort: "high",
     });
     expect(t.thread(complex.id)).toMatchObject({ permissionMode: "auto" });
-    expect(await t.start({ complexity: "simple", reason: "A typo." })).toMatchObject({ model: "claude-sonnet-5-5", effort: "low" });
+    expect(await t.start({ complexity: "simple", reason: "A typo." })).toMatchObject({ model: "claude-sonnet-5-6", effort: "low" });
     expect(
       await t.start({
         complexity: "simple",
         reason: "The user asked for Opus.",
-        model: "claude-opus-5-5",
+        model: "claude-opus-5-6",
       }),
-    ).toMatchObject({ model: "claude-opus-5-5", effort: "low" });
+    ).toMatchObject({ model: "claude-opus-5-6", effort: "low" });
 
     // Overrides outside the rules are refused, and nothing starts.
     const before = t.backend.listThreads().length;
@@ -106,14 +106,14 @@ describe("worker model rules in create_thread", () => {
     expect(await t.start({ complexity: "complex", reason: "x", provider: "codex" })).toMatchObject({ error: expect.stringMatching(/pass one of its models/) });
     expect(t.backend.listThreads()).toHaveLength(before);
     // Naming the provider the rules chose is fine.
-    expect(await t.start({ complexity: "complex", reason: "x", provider: "claude" })).toMatchObject({ model: "claude-opus-5-5" });
+    expect(await t.start({ complexity: "complex", reason: "x", provider: "claude" })).toMatchObject({ model: "claude-opus-5-6" });
   });
 
   it("falls back to the simple choice past the budget or with usage unknown, and starts nothing once a limit is used up", async () => {
     const unknown = await setUp({ report: false });
     await unknown.backend.updateSettings({ workerModels: RULES });
     expect(await unknown.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       effort: "low",
       modelChoice: {
         decision: expect.stringMatching(/the fallback.*hasn't reported plan usage/),
@@ -125,7 +125,7 @@ describe("worker model rules in create_thread", () => {
       workerModels: { ...RULES, budgetPercent: 40 },
     });
     expect(await t.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       effort: "low",
       permissionMode: "auto",
       modelChoice: {
@@ -185,14 +185,14 @@ describe("worker model rules in create_thread", () => {
       },
     });
     expect(await t.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       modelChoice: { decision: expect.stringMatching(/Codex isn't installed/) },
     });
     // Naming the provider that can't run still gets the fallback on the other.
-    expect(await t.start({ complexity: "complex", reason: "Hard.", provider: "codex" })).toMatchObject({ model: "claude-sonnet-5-5", provider: "Claude Code" });
+    expect(await t.start({ complexity: "complex", reason: "Hard.", provider: "codex" })).toMatchObject({ model: "claude-sonnet-5-6", provider: "Claude Code" });
     await t.backend.updateSettings({ providers: ["claude"] });
     expect(await t.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       modelChoice: { decision: expect.stringMatching(/Codex is turned off/) },
     });
   });
@@ -202,11 +202,11 @@ describe("worker model rules in create_thread", () => {
     await t.backend.updateSettings({ workerModels: RULES });
     const role = (model: string | null, effort: "low" | "max" | null) =>
       t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: `R ${model} ${effort}`, text: "Fix it.", workspace: "local", permissionMode: null, model, effort }).id;
-    const sonnet = await t.start({ roleId: role("claude-sonnet-5-5", null), complexity: "complex", reason: "The role picks Sonnet." });
-    expect(sonnet).toMatchObject({ model: "claude-sonnet-5-5", effort: "high", modelChoice: { decision: expect.stringMatching(/as the R claude-sonnet-5-5 null role sets/) } });
-    expect(t.runnerThreads.find((r) => r.id === sonnet.id)).toMatchObject({ model: "claude-sonnet-5-5", effort: "high" });
+    const sonnet = await t.start({ roleId: role("claude-sonnet-5-6", null), complexity: "complex", reason: "The role picks Sonnet." });
+    expect(sonnet).toMatchObject({ model: "claude-sonnet-5-6", effort: "high", modelChoice: { decision: expect.stringMatching(/as the R claude-sonnet-5-6 null role sets/) } });
+    expect(t.runnerThreads.find((r) => r.id === sonnet.id)).toMatchObject({ model: "claude-sonnet-5-6", effort: "high" });
     // A role without presets gets the rules' choice.
-    expect(await t.start({ roleId: role(null, null), complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
+    expect(await t.start({ roleId: role(null, null), complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
     // Presets outside the rules are refused, and nothing starts.
     const before = t.backend.listThreads().length;
     expect(await t.start({ roleId: role("claude-haiku-5-5", null), complexity: "simple", reason: "x" })).toMatchObject({ error: expect.stringMatching(/Haiku .* isn't one of the models/) });
@@ -221,16 +221,16 @@ describe("worker model rules in create_thread", () => {
     await t.backend.updateSettings({ workerModels: RULES });
     // The rules' choice wins over the destination project's defaults.
     t.backend.updateProject(t.project.id, { defaults: { model: "claude-haiku-5-5", effort: "medium", workspace: "local" } });
-    expect(await t.start({ complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
-    const opusRole = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Opus", text: "Go.", workspace: "local", permissionMode: null, model: "claude-opus-5-5", effort: null }).id;
+    expect(await t.start({ complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
+    const opusRole = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Opus", text: "Go.", workspace: "local", permissionMode: null, model: "claude-opus-5-6", effort: null }).id;
     await t.backend.updateSettings({ workerModels: { ...RULES, budgetPercent: 40 } });
     expect(await t.start({ roleId: opusRole, complexity: "complex", reason: "x" })).toMatchObject({
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       effort: "low",
-      modelChoice: { decision: expect.stringMatching(/the fallback, in place of Opus 5.5/) },
+      modelChoice: { decision: expect.stringMatching(/the fallback, in place of Opus 5.6/) },
     });
     // A worker without a project follows the same rules.
-    expect(await t.start({ project: "@no-project", complexity: "simple", reason: "x" })).toMatchObject({ project: "@no-project", model: "claude-sonnet-5-5", effort: "low" });
+    expect(await t.start({ project: "@no-project", complexity: "simple", reason: "x" })).toMatchObject({ project: "@no-project", model: "claude-sonnet-5-6", effort: "low" });
     expect(await t.start({ project: "@no-project", complexity: "simple", reason: "x", model: "claude-haiku-5-5" })).toMatchObject({ error: expect.stringMatching(/isn't one of the models/) });
   });
 
@@ -250,8 +250,8 @@ describe("worker model rules in create_thread", () => {
     const usage = JSON.parse((await t.tools.call("get_usage", {})).content[0].text);
     expect(usage.workerModels).toMatchObject({
       efforts: "low to high",
-      nowForSimple: expect.stringMatching(/^Sonnet 5.5 at low effort/),
-      nowForComplex: expect.stringMatching(/^Opus 5.5 at high effort/),
+      nowForSimple: expect.stringMatching(/^Sonnet 5.6 at low effort/),
+      nowForComplex: expect.stringMatching(/^Opus 5.6 at high effort/),
     });
   });
 
@@ -259,7 +259,7 @@ describe("worker model rules in create_thread", () => {
     const t = await setUp();
     await expect(
       t.backend.updateSettings({
-        workerModels: { ...RULES, allowedModels: ["claude-sonnet-5-5"] },
+        workerModels: { ...RULES, allowedModels: ["claude-sonnet-5-6"] },
       }),
     ).rejects.toThrow(/must be one of the allowed models/);
     expect(t.backend.getSettings().workerModels).toEqual(DEFAULT_WORKER_MODELS);

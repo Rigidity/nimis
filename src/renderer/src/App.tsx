@@ -298,7 +298,7 @@ function usageStopOptions(current: number | null) {
 }
 
 /**
- * One composer pill for a new thread's model and reasoning effort, e.g. "Opus 5.5 · Medium". The
+ * One composer pill for a new thread's model and reasoning effort, e.g. "Opus 5.6 · Medium". The
  * models are those of `providers`, under each provider's name when
  * there's more than one: a model's provider is the one the thread runs with.
  */

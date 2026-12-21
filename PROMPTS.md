@@ -1399,7 +1399,7 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `exactTitle` — Disable automatic naming only for an exact user-specified title.
 - `workspace` — worktree creates a branch. local shares the main checkout. Defaults to the project's default, else worktree. @no-project uses its own local folder.
 - `provider` — The coding agent to run it with: "claude" (Claude Code), "codex" (Codex). Defaults to the provider of `model`, else of the default model.
-- `model` — A model id of the provider's, like claude-fable-5-2 or claude-opus-5-5. Defaults to the project's or user's default model, if it's the provider's, or the worker model rules' choice while they're on.
+- `model` — A model id of the provider's, like claude-fable-5-2 or claude-opus-5-6. Defaults to the project's or user's default model, if it's the provider's, or the worker model rules' choice while they're on.
 - `effort` — Reasoning effort. Defaults to the project's or user's default, or the worker model rules' choice while they're on.
 - `complexity` — How hard the task is. Required while the user's worker model rules are on (get_usage shows them): they pick the model and effort for it, and fall back to the simple choice when the budget runs low. Pass model or effort only to override them, as the user asked; overrides outside the rules are refused.
 - `reason` — Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override.

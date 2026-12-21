@@ -133,13 +133,15 @@ export function forUserOnly(toolName: string, options: AskDetails, input: Record
 const SHELLS = new Set(["Bash", "PowerShell", "Monitor"]);
 const WRITERS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 // The files and folders Claude Code's protected-path check guards: its own, git's, editors', shells' and
-// package managers' configuration (Claude Code 0.3.337), plus .ssh.
+// package managers' configuration (Claude Code 0.3.354), plus .ssh. LEFTHOOK covers lefthook's many names;
+// lefthook.yml is also here for its short name (see SHORT_STEMS).
 const PROTECTED_NAMES = new Set([".gitconfig", ".gitmodules", ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".zshenv",
   ".zlogin", ".zlogout", ".bash_login", ".bash_aliases", ".bash_logout", ".envrc", ".ripgreprc", ".mcp.json", ".claude.json", ".npmrc",
-  ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion", ".bazeliskrc",
-  ".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "gradle-wrapper.properties",
+  ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".pnpmfile.mjs", "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion", ".bazeliskrc",
+  ".pre-commit-config.yaml", ".pre-commit-config.yml", "prek.toml", "lefthook.yml", "gradle-wrapper.properties",
   "maven-wrapper.properties", ".devcontainer.json", "pyrightconfig.json",
   ".git", ".vscode", ".idea", ".claude", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude-science", ".ssh"]);
+const LEFTHOOK = /^\.?lefthook(-local)?\.(ya?ml|toml|jsonc?)$/;
 const PROTECTED_NESTED = [".config/git", ".docker/config.json", ".docker/contexts", ".docker/cli-plugins"];
 // Each as a whole path, so .config/github-copilot isn't .config/git.
 const NESTED = PROTECTED_NESTED.map(nested => new RegExp(`${nested.replace(/\./g, "\\.")}(?![\\w.~-])`));
@@ -184,7 +186,7 @@ function touchesProtected(text: string): boolean {
   return folded.split(/[/\s"'=<>;&|(),`:]+/).some(raw => {
     // Trailing dots and spaces are dropped by Windows, so .claude. is .claude.
     const part = raw.replace(/^~(?=\.)/, "").replace(/[. ]+$/, "");
-    if (PROTECTED_NAMES.has(part) || part.startsWith(".pnp.")) return true;
+    if (PROTECTED_NAMES.has(part) || LEFTHOOK.test(part) || part.startsWith(".pnp.")) return true;
     const short = /^\.?([a-z0-9_-]{1,6})~\d+/.exec(part);
     return !!short && SHORT_STEMS.some(stem => stem.startsWith(short[1]));
   });

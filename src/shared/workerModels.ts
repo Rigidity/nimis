@@ -34,7 +34,7 @@ export interface WorkerModels {
 
 export const DEFAULT_WORKER_MODELS: WorkerModels = {
   enabled: false,
-  simple: { model: "claude-sonnet-5-5", effort: "medium" },
+  simple: { model: "claude-sonnet-5-6", effort: "medium" },
   complex: { model: PROVIDERS.claude.defaultModel, effort: "high" },
   allowedModels: [],
   minEffort: "low",

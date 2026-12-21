@@ -15,7 +15,7 @@ function thread(id: string, patch: Partial<Thread> = {}): Thread {
     permissionMode: "auto",
     effort: "medium",
     provider: "claude",
-    model: "claude-opus-5-5",
+    model: "claude-opus-5-6",
     cwd: "/tmp/x",
     ...patch,
   } as Thread;
@@ -153,7 +153,7 @@ describe("the thread on screen's commands", () => {
     const i = input({ currentThread: thread("a", { permissionMode: "auto", effort: "high" }), view: view("a", "hide") });
     expect(item(i, "mode")?.hint).toBe("Auto (classifier)");
     expect(item(i, "effort")?.hint).toBe("High");
-    expect(item(i, "model")?.hint).toBe("Opus 5.5");
+    expect(item(i, "model")?.hint).toBe("Opus 5.6");
     expect(item(i, "browser")?.label).toBe("Hide browser");
     item(i, "browser")!.run!();
     expect(i.view!.toggleBrowser).toHaveBeenCalled();
