@@ -4,6 +4,7 @@ import { foldedMacs, machines, macSection, ordered, organize, remoteClient, sear
 import { desktopName, type DesktopState, type SidebarAction } from "@shared/desktop";
 import { incognitoOpener, localWindow } from "./localWindow";
 import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
+import { ComposerSend } from "./ComposerSend";
 import { ComposerOptions, type ComposerSettings } from "./PendingSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
@@ -118,7 +119,7 @@ import { SettleChildrenDialog, StartedBy, ThreadNavContext, type ElsewhereThread
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { fileSize, showSendFailure } from "./attachmentFiles";
-import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenPage, useOpenRef } from "./ComposerAttachments";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useOpenPage, useOpenRef } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
@@ -1795,18 +1796,6 @@ export function App() {
 
 const composerClass = "rounded-xl bg-card shadow-lg [&_[data-slot=input-group]]:rounded-xl";
 
-/** Stops the running turn; shown in place of the send button while Claude works. */
-function StopButton({ onClick, label = "Stop" }: { onClick: () => void; label?: string }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  );
-}
-
 /**
  * The reply box under a thread. It holds the draft itself, so a keystroke re-renders only the
  * composer, not the thread view and its timeline. The draft is saved as it's typed (see drafts.ts).
@@ -1940,23 +1929,6 @@ const Composer = memo(function Composer({
     </>
   );
 });
-
-/** Keep Stop beside Send if the current sandbox is still in effect. */
-function ComposerSend({ keepStop, threadId, busy, sending, canSend, hasText }: { keepStop: boolean; threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
-  const hasAttachments = useHasAttachments();
-  const hasDraft = hasText || hasAttachments;
-  // Stopping the turn and cancelling the upload are separate actions.
-  if (busy && sending) return <StopButton label="Stop the current turn (files keep copying)" onClick={() => void interruptThread(threadId)} />;
-  if (busy && !hasDraft) return <StopButton onClick={() => void interruptThread(threadId)} />;
-  return (
-    <>
-      {busy && keepStop && <StopButton onClick={() => void interruptThread(threadId)} />}
-      <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
-        <ArrowUp />
-      </PromptInputSubmit>
-    </>
-  );
-}
 
 const TAB_LABELS: Record<ThreadTab, { label: string; icon: ReactNode }> = {
   chat: { label: "Chat", icon: <MessageSquare /> },

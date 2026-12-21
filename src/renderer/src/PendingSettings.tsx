@@ -4,7 +4,7 @@ import { EffortSelect, PermissionSelect } from "./FormParts";
 import { setEffort, setPermissionMode } from "./threadActions";
 import { effortLabel, modelLabel, permissionModeLabel, type PermissionMode, type Thread } from "@shared/types";
 import { useCodexModels } from "./codexModels";
-import { pillTrigger, type PendingOption } from "./OptionSelect";
+import { PendingTooltip, pillTrigger, type PendingOption } from "./OptionSelect";
 import { cn } from "@/lib/utils";
 
 export type ComposerSettings = Pick<Thread, "provider" | "model" | "permissionMode" | "effort" | "activeSettings" | "permissionChange">;
@@ -52,10 +52,12 @@ function PendingStatus({ pending }: { pending: ReturnType<typeof usePendingSetti
 
 function PendingPill({ option }: { option: PendingOption }) {
   return (
-    <span tabIndex={0} role="group" title={option.hint} aria-label={option.hint}
-      className={cn(pillTrigger, "inline-flex items-center border text-warning")}>
-      <span className="truncate">{option.label}</span>
-    </span>
+    <PendingTooltip option={option}>
+      <span tabIndex={0} role="group" aria-label={option.hint}
+        className={cn(pillTrigger, "inline-flex items-center border text-warning")}>
+        <span className="truncate">{option.label}</span>
+      </span>
+    </PendingTooltip>
   );
 }
 
