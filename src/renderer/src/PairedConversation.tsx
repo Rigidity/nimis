@@ -26,7 +26,7 @@ import { LinksContext } from "./Links";
 import { Owner } from "./decisionOwner";
 import { errorText, showError } from "./errors";
 import { type DraftStore, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
-import { TurnSettings } from "./TurnSettings";
+import { PairedSettings } from "./PendingSettings";
 import { Timeline } from "./Timeline";
 import { useWindowFocused } from "./alerts";
 
@@ -432,13 +432,7 @@ export function PairedConversation({
       {(create ? start.legacyPermissions : current?.legacyPermissions) && (
         <p role="status" className="px-4 py-2 text-sm">
           {machine} still uses legacy permissions. Update that Mac to migrate them to Auto.
-          {current?.legacyPolicyChange && " Codex keeps its current sandbox until this turn ends. The permission change applies next turn."}
         </p>
-      )}
-      {thread && (thread.permissionChange || thread.activeSettings) && (
-        <div className="px-5">
-          <TurnSettings thread={thread} paired />
-        </div>
       )}
       {(!online || error || loadError) && <PeerNotice error={error || loadError} />}
       {create && !project ? (
@@ -513,6 +507,7 @@ export function PairedConversation({
           </Button>
         </div>
       )}
+      {thread && <PairedSettings thread={thread} legacyPolicyChange={current?.legacyPolicyChange} control={control} />}
       {(create || current) && (control || !!queue?.items.length || queue?.paused) && (
         <div className="mx-auto w-full max-w-3xl space-y-2 p-3">
           {queue && (
