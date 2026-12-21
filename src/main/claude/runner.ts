@@ -133,7 +133,8 @@ export function forUserOnly(toolName: string, options: AskDetails, input: Record
 const SHELLS = new Set(["Bash", "PowerShell", "Monitor"]);
 const WRITERS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 // The files and folders Claude Code's protected-path check guards: its own, git's, editors', shells' and
-// package managers' configuration (Claude Code 0.3.354), plus .ssh. LEFTHOOK covers lefthook's many names.
+// package managers' configuration (Claude Code 0.3.354), plus .ssh. LEFTHOOK covers lefthook's many names;
+// lefthook.yml is also here for its short name (see SHORT_STEMS).
 const PROTECTED_NAMES = new Set([".gitconfig", ".gitmodules", ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".zshenv",
   ".zlogin", ".zlogout", ".bash_login", ".bash_aliases", ".bash_logout", ".envrc", ".ripgreprc", ".mcp.json", ".claude.json", ".npmrc",
   ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".pnpmfile.mjs", "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion", ".bazeliskrc",
