@@ -34,7 +34,6 @@ const rules: WorkerModels = {
   allowedModels: ["claude-sonnet-5-6", "claude-opus-5-6", "gpt-6.3-astra", "gpt-6-luna"],
   minEffort: "low",
   maxEffort: "high",
-  capPercent: 90,
 };
 /** A plan with a weekly limit `weekly` used when `elapsed` of the week has gone, and a 5-hour one. */
 const plan = (weekly: number, elapsed = 0.5, { fiveHour = 0.1, at = now, id = "seven_day" }: { fiveHour?: number; at?: number; id?: string } = {}): PlanUsage => ({
@@ -67,25 +66,24 @@ describe("chooseWorkerModel", () => {
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.04, 0.001), codex: plan(0) }))).toMatchObject({ model: "claude-opus-5-6" });
   });
 
-  it("passes over a provider at the cap even on pace, for any limit that counts", () => {
-    // Late in the week 91% is on pace but past the 90% cap.
+  it("leaves the cap to the usage stop: no other percentage passes a choice over", () => {
+    // Late in the week 91% is on pace, so the first choice runs.
     const late = at({ claude: plan(0.91, 0.97), codex: plan(0.5, 0.97) });
-    expect(chooseWorkerModel(rules, { complexity: "complex" }, late)).toMatchObject({ model: "gpt-6.3-astra", why: expect.stringMatching(/at 91% with 97% of the week gone, at or past the 90% cap/) });
-    // The 5-hour limit has no pace, only the cap.
+    expect(chooseWorkerModel(rules, { complexity: "complex" }, late)).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/at 91% with 97% of the week gone\)\.$/) });
+    // The 5-hour limit has no pace: nearly full, it's named as the tightest, and still has room until it's used up.
     const burst = at({ claude: plan(0.1, 0.5, { fiveHour: 0.95 }), codex: plan(0.1) });
-    expect(chooseWorkerModel(rules, { complexity: "complex" }, burst)).toMatchObject({ model: "gpt-6.3-astra", why: expect.stringMatching(/5-hour limit is at 95%, at or past the 90% cap/) });
-    expect(chooseWorkerModel({ ...rules, capPercent: 96 }, { complexity: "complex" }, burst)).toMatchObject({ model: "claude-opus-5-6" });
-  });
-
-  it("applies the cap to every limit, early in the week and whichever limit is tightest", () => {
-    // 95% weekly with a tenth of the week gone is at the cap, not just over pace: even an override gives way.
+    expect(chooseWorkerModel(rules, { complexity: "complex" }, burst)).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/\(Claude Code's 5-hour limit is at 95%\)\.$/) });
+    // Far ahead early in the week is over pace, which an override runs over as asked.
     const early = at({ claude: plan(0.95, 0.1), codex: plan(0.05, 0.1) });
-    expect(weighChoice(rules, opus, early)).toMatchObject({ kind: "over", capped: true, why: expect.stringMatching(/at 95% with 10% of the week gone, at or past the 90% cap/) });
-    expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6" }, early)).toMatchObject({ model: "gpt-6.3-astra" });
-    // The 5-hour limit at the cap while the weekly one is further over pace.
-    const both = at({ claude: plan(0.4, 0.2, { fiveHour: 0.95 }), codex: plan(0.05) });
-    expect(weighChoice(rules, opus, both)).toMatchObject({ kind: "over", capped: true, why: expect.stringMatching(/5-hour limit is at 95%/) });
-    expect(chooseWorkerModel(rules, { complexity: "complex", provider: "claude" }, both)).toMatchObject({ model: "gpt-6.3-astra" });
+    expect(weighChoice(opus, early)).toMatchObject({ kind: "over", why: expect.stringMatching(/at 95% with 10% of the week gone, over pace/) });
+    expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6" }, early)).toMatchObject({ model: "claude-opus-5-6", rank: null });
+    // A provider stopped at the usage stop can't run, even when asked for.
+    const stopped = at({ claude: plan(0.3), codex: plan(0.1) }, (p) => (p === "claude" ? "Claude Code's work is stopped at its usage limit" : null));
+    expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6" }, stopped)).toMatchObject({
+      model: "gpt-6.3-astra",
+      rank: 2,
+      why: expect.stringMatching(/passed over: Opus 5.6 at high effort \(Claude Code's work is stopped at its usage limit\)/),
+    });
   });
 
   it("finds a limit over pace wherever it is in the report", () => {
@@ -98,60 +96,56 @@ describe("chooseWorkerModel", () => {
       ],
       at: now,
     };
-    expect(weighChoice(rules, opus, at({ claude: usage }))).toMatchObject({ kind: "over", capped: false, why: expect.stringMatching(/^Claude Code's weekly limit is at 80%/) });
+    expect(weighChoice(opus, at({ claude: usage }))).toMatchObject({ kind: "over", why: expect.stringMatching(/^Claude Code's weekly limit is at 80%/) });
     // A reset time more than a week away reads as the week just begun.
-    expect(weighChoice(rules, opus, at({ claude: plan(0.04, -0.5) }))).toMatchObject({ kind: "room", why: expect.stringMatching(/with 0% of the week gone/) });
+    expect(weighChoice(opus, at({ claude: plan(0.04, -0.5) }))).toMatchObject({ kind: "room", why: expect.stringMatching(/with 0% of the week gone/) });
   });
 
-  it("treats the exact pace and cap as over, and a weekly limit with no reset time by the cap alone", () => {
-    expect(weighChoice(rules, opus, at({ claude: plan(0.55, 0.5) }))).toMatchObject({ kind: "over", capped: false });
-    expect(weighChoice(rules, opus, at({ claude: plan(0.549, 0.5) }))).toMatchObject({ kind: "room" });
-    expect(weighChoice(rules, opus, at({ claude: plan(0.9, 0.99) }))).toMatchObject({ kind: "over", capped: true });
+  it("treats the exact pace as over, and a weekly limit with no reset time as having no pace", () => {
+    expect(weighChoice(opus, at({ claude: plan(0.55, 0.5) }))).toMatchObject({ kind: "over" });
+    expect(weighChoice(opus, at({ claude: plan(0.549, 0.5) }))).toMatchObject({ kind: "room" });
+    // Nearly through the week, nearly full is on pace.
+    expect(weighChoice(opus, at({ claude: plan(0.9, 0.99) }))).toMatchObject({ kind: "room" });
     const noReset = (u: number): PlanUsage => ({ windows: [{ id: "seven_day", utilization: u, resetsAt: null, status: "allowed" }], at: now });
-    expect(weighChoice(rules, opus, at({ claude: noReset(0.8) }))).toEqual({ kind: "room", why: "Claude Code's weekly limit is at 80%, under the 90% cap" });
-    expect(weighChoice(rules, opus, at({ claude: noReset(0.95) }))).toMatchObject({ kind: "over", capped: true });
+    expect(weighChoice(opus, at({ claude: noReset(0.95) }))).toEqual({ kind: "room", why: "Claude Code's weekly limit is at 95%" });
   });
 
   it("picks the choice with the most headroom when every one is over, rather than refusing", () => {
     // Claude 10 points ahead of pace, Codex 20: Claude has more headroom.
     const both = at({ claude: plan(0.65), codex: plan(0.75) });
     const d = chooseWorkerModel(rules, { complexity: "complex" }, both);
-    expect(d).toMatchObject({ ok: true, model: "claude-opus-5-6", rank: 1, why: expect.stringMatching(/no choice has room, so the closest runs \(under the cap first, then the most headroom\); the others: GPT-6.3-Astra/) });
+    expect(d).toMatchObject({ ok: true, model: "claude-opus-5-6", rank: 1, why: expect.stringMatching(/no choice has room, so the one closest to pace runs; the others: GPT-6.3-Astra/) });
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.8), codex: plan(0.6) }))).toMatchObject({ model: "gpt-6.3-astra", rank: 2 });
-    // Under the cap beats at the cap, even with less headroom by pace: Claude 30 points over pace, Codex 2 past the cap.
-    expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.85, 0.5), codex: plan(0.92, 0.99) }))).toMatchObject({ model: "claude-opus-5-6" });
     // Ties go to the earlier choice.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.7), codex: plan(0.7) }))).toMatchObject({ model: "claude-opus-5-6" });
-    // An override past the cap with the most headroom of them all still runs, as asked.
-    expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6" }, at({ claude: plan(0.91, 0.99), codex: plan(0.97, 0.99) }))).toMatchObject({ model: "claude-opus-5-6", rank: null, why: expect.stringMatching(/as asked .*no choice has room/) });
-    // A single choice at the cap still runs, saying why.
-    expect(chooseWorkerModel({ ...rules, complex: [opus] }, { complexity: "complex" }, at({ claude: plan(0.92, 0.99) })).why).toMatch(/at or past the 90% cap\); no choice has room, so the closest runs/);
+    // An override over pace runs as asked, even with less headroom than another choice.
+    expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6" }, at({ claude: plan(0.9), codex: plan(0.7) }))).toMatchObject({ model: "claude-opus-5-6", rank: null, why: expect.stringMatching(/as asked \(.*over pace\)\.$/) });
+    // A single choice over pace still runs, saying why.
+    expect(chooseWorkerModel({ ...rules, complex: [opus] }, { complexity: "complex" }, at({ claude: plan(0.8) })).why).toMatch(/over pace\); no choice has room, so the one closest to pace runs\.$/);
     // A choice that can't run isn't called over.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.8) }, (p) => (p === "codex" ? "Codex is turned off" : null))).why).toMatch(/the others: GPT-6.3-Astra at high effort \(Codex is turned off\)\.$/);
-    // A single choice over pace still runs.
-    expect(chooseWorkerModel({ ...rules, complex: [opus] }, { complexity: "complex" }, at({ claude: plan(0.8) }))).toMatchObject({ ok: true, model: "claude-opus-5-6" });
   });
 
   it("keeps the order for usage that isn't reported or is stale, but never lets stale usage hide that a provider is over", () => {
     // Nothing reported: the first choice.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({}))).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/hasn't reported plan usage/), weighed: [{ state: { kind: "unknown" } }, { state: { kind: "unknown" } }] });
-    // Claude unreported, Codex at the cap: Claude, unknown, goes first.
+    // Claude unreported, Codex over pace: Claude, unknown, goes first.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ codex: plan(0.9, 0.5, { fiveHour: 0.1 }) }))).toMatchObject({ model: "claude-opus-5-6" });
     // A stale report with room is unknown, so the order decides.
     const stale = plan(0.1, 0.5, { at: now - WORKER_USAGE_STALE_MS - HOUR });
-    expect(weighChoice(rules, opus, at({ claude: stale }))).toEqual({ kind: "unknown", why: "Claude Code last reported usage 4 hours ago" });
+    expect(weighChoice(opus, at({ claude: stale }))).toEqual({ kind: "unknown", why: "Claude Code last reported usage 4 hours ago" });
     // Exactly 3 hours old still counts.
-    expect(weighChoice(rules, opus, at({ claude: plan(0.1, 0.5, { at: now - WORKER_USAGE_STALE_MS }) }))).toMatchObject({ kind: "room" });
+    expect(weighChoice(opus, at({ claude: plan(0.1, 0.5, { at: now - WORKER_USAGE_STALE_MS }) }))).toMatchObject({ kind: "room" });
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: stale, codex: plan(0.1) }))).toMatchObject({ model: "claude-opus-5-6" });
     // A stale report over pace still counts against the provider: usage only grows until a reset.
     const staleOver = plan(0.8, 0.5, { at: now - WORKER_USAGE_STALE_MS - HOUR });
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: staleOver, codex: plan(0.1) }))).toMatchObject({ model: "gpt-6.3-astra" });
     const staleUsedUp: PlanUsage = { ...plan(0.3), windows: [{ id: "seven_day", utilization: 0.3, resetsAt: now + WEEK / 2, status: "rejected" }], at: now - WORKER_USAGE_STALE_MS - HOUR };
-    expect(weighChoice(rules, opus, at({ claude: staleUsedUp }))).toMatchObject({ kind: "blocked" });
+    expect(weighChoice(opus, at({ claude: staleUsedUp }))).toMatchObject({ kind: "blocked" });
     // A window that has reset since the report is empty again.
     const reset: PlanUsage = { windows: [{ id: "seven_day", utilization: 0.99, resetsAt: now - 1, status: "allowed" }], at: now - 2 * HOUR };
-    // Its share of the week is unknown until the next report, so only the cap applies.
-    expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: reset }))).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/weekly limit is at 0%, under the 90% cap/) });
+    // Its share of the week is unknown until the next report, so it has no pace.
+    expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: reset }))).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/\(Claude Code's weekly limit is at 0%\)\.$/) });
   });
 
   it("never runs a choice that can't, and starts nothing when none can", () => {
@@ -186,11 +180,9 @@ describe("chooseWorkerModel", () => {
     expect(chooseWorkerModel({ ...rules, allowedModels: [] }, { complexity: "simple", model: "claude-fable-5-2" }, c)).toMatchObject({ ok: true, model: "claude-fable-5-2" });
   });
 
-  it("runs an override over pace as asked, but not past the cap or where it can't run", () => {
+  it("runs an override over pace as asked, but not where it can't run", () => {
     const overPace = at({ claude: plan(0.7), codex: plan(0.1) });
     expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6", from: "as the Opus role sets" }, overPace)).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/as the Opus role sets \(.*over pace\)/) });
-    const capped = at({ claude: plan(0.95, 0.99), codex: plan(0.1) });
-    expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6" }, capped)).toMatchObject({ model: "gpt-6.3-astra", rank: 2, why: expect.stringMatching(/passed over: Opus 5.6 at high effort \(.*cap\)/) });
     const codexMissing = (p: string) => (p === "codex" ? "Codex isn't installed" : null);
     expect(chooseWorkerModel(rules, { complexity: "complex", model: "gpt-6.3-astra" }, at({ claude: plan(0.1) }, codexMissing))).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/Codex isn't installed/) });
   });
@@ -198,8 +190,6 @@ describe("chooseWorkerModel", () => {
   it("puts a named provider's choices first", () => {
     const c = at({ claude: plan(0.1), codex: plan(0.1) });
     expect(chooseWorkerModel(rules, { complexity: "complex", provider: "codex" }, c)).toMatchObject({ model: "gpt-6.3-astra", rank: null, why: expect.stringMatching(/as asked/) });
-    // Past the cap, it gives way to the task's choices.
-    expect(chooseWorkerModel(rules, { complexity: "complex", provider: "codex" }, at({ claude: plan(0.1), codex: plan(0.92, 0.95) }))).toMatchObject({ model: "claude-opus-5-6", rank: 1 });
     // Over pace as asked; where it can't run, the other choices.
     expect(chooseWorkerModel(rules, { complexity: "complex", provider: "codex" }, at({ claude: plan(0.1), codex: plan(0.7) }))).toMatchObject({ model: "gpt-6.3-astra" });
     // Among the provider's choices, one with room before one over pace.
@@ -245,7 +235,7 @@ describe("limits that apply to a model", () => {
     // Weekly Opus used up sends Opus work to the next choice.
     expect(chooseWorkerModel(claudeOnly, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["seven_day_opus", 1, "rejected"]) }))).toMatchObject({ model: "claude-sonnet-5-6", rank: 2 });
     // A report with no limit for the model leaves it unknown.
-    expect(weighChoice(claudeOnly, opus, at({ claude: windows(["overage", 0.2]) }))).toEqual({ kind: "unknown", why: "Claude Code hasn't reported a limit that counts for Opus 5.6" });
+    expect(weighChoice(opus, at({ claude: windows(["overage", 0.2]) }))).toEqual({ kind: "unknown", why: "Claude Code hasn't reported a limit that counts for Opus 5.6" });
     // Weekly Opus over pace sends Opus work to the next choice, Sonnet, whose limits have room.
     expect(chooseWorkerModel(claudeOnly, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["seven_day", 0.3], ["seven_day_opus", 0.8]) }))).toMatchObject({
       model: "claude-sonnet-5-6",
@@ -333,7 +323,6 @@ describe("checkWorkerModels", () => {
     expect(() => checkWorkerModels({ ...rules, minEffort: "high", maxEffort: "low" })).toThrow(/lowest allowed effort/);
     expect(() => checkWorkerModels({ ...rules, allowedModels: ["claude-sonnet-5-6", "gpt-6-luna", "claude-opus-5-6"] })).toThrow(/complex-task model GPT-6.3-Astra must be one of the allowed models/);
     expect(() => checkWorkerModels({ ...rules, simple: [{ model: "claude-sonnet-5-6", effort: "max" }] })).toThrow(/simple-task effort/);
-    expect(() => checkWorkerModels({ ...rules, capPercent: 0 })).toThrow(/cap/);
     expect(() => checkWorkerModels({ ...rules, simple: [{ model: "", effort: "low" }] })).toThrow(/Choose from 1 to 4/);
     expect(() => checkWorkerModels({ ...rules, complex: [] })).toThrow(/Choose from 1 to 4/);
     expect(() => checkWorkerModels({ ...rules, complex: [opus, astra, sonnet, luna, { ...opus, effort: "low" }] })).toThrow(/Choose from 1 to 4/);
@@ -341,32 +330,32 @@ describe("checkWorkerModels", () => {
     expect(checkWorkerModels({ ...rules, complex: [opus, astra, opus] }).complex).toEqual([opus, astra]);
   });
 
-  it("carries rules from before ranked choices over as one-choice lists, the budget as the cap", () => {
+  it("carries rules from before ranked choices over as one-choice lists, dropping the old budget", () => {
     const legacy = { enabled: true, simple: sonnet, complex: opus, allowedModels: [], minEffort: "low", maxEffort: "xhigh", budgetPercent: 90 };
-    const migrated = { enabled: true, simple: [sonnet], complex: [opus], allowedModels: [], minEffort: "low", maxEffort: "xhigh", capPercent: 90 };
+    const migrated = { enabled: true, simple: [sonnet], complex: [opus], allowedModels: [], minEffort: "low", maxEffort: "xhigh" };
     expect(checkWorkerModels(legacy, false)).toEqual(migrated);
     // A save from something that still sends the old shape works too.
     expect(checkWorkerModels(legacy)).toEqual(migrated);
-    expect(checkWorkerModels({ ...legacy, budgetPercent: 70 }, false)).toMatchObject({ capPercent: 70 });
-    // A cap wins over a leftover budget.
-    expect(checkWorkerModels({ ...migrated, budgetPercent: 70 })).toMatchObject({ capPercent: 90 });
+    // The usage stop is the one cap: a budget is dropped whatever it was, as are keys the rules don't have.
+    expect(checkWorkerModels({ ...legacy, budgetPercent: 70 }, false)).toEqual(migrated);
+    expect(checkWorkerModels({ ...migrated, capPercent: 0, budgetPercent: "x" })).toEqual(migrated);
     // Explicit choices of models no longer listed, like the 5.5 ones, carry over as they were.
     const older = { ...legacy, simple: { model: "claude-sonnet-5-5", effort: "medium" }, complex: { model: "claude-opus-5-5", effort: "high" } };
     expect(checkWorkerModels(older, false)).toMatchObject({ simple: [{ model: "claude-sonnet-5-5", effort: "medium" }], complex: [{ model: "claude-opus-5-5", effort: "high" }] });
     // And route by their own ids.
     expect(chooseWorkerModel(checkWorkerModels(older), { complexity: "complex" }, at({ claude: plan(0.3) }))).toMatchObject({ ok: true, model: "claude-opus-5-5", rank: 1, why: expect.stringMatching(/^claude-opus-5-5 at high effort as complex-task choice 1/) });
-    // One choice, with the budget as the cap: below it, the same choice as before.
+    // One choice: below the old budget, the same choice as before.
     expect(chooseWorkerModel(checkWorkerModels(legacy), { complexity: "complex" }, at({ claude: plan(0.3) }))).toMatchObject({ ok: true, model: "claude-opus-5-6", rank: 1 });
-    // Past a 70% budget the old rules gave a complex task the simple choice; now it stays complex, as the closest choice there is.
+    // Past a 70% budget the old rules gave a complex task the simple choice; now it stays complex, on pace late in the week.
     const seventy = checkWorkerModels({ ...legacy, budgetPercent: 70 });
-    expect(chooseWorkerModel(seventy, { complexity: "complex" }, at({ claude: plan(0.75, 0.9) }))).toMatchObject({ ok: true, model: "claude-opus-5-6", rank: 1, why: expect.stringMatching(/at or past the 70% cap\); no choice has room/) });
+    expect(chooseWorkerModel(seventy, { complexity: "complex" }, at({ claude: plan(0.75, 0.9) }))).toMatchObject({ ok: true, model: "claude-opus-5-6", rank: 1, why: expect.stringMatching(/at 75% with 90% of the week gone\)\.$/) });
   });
 
   it("puts the defaults back for stored rules that don't fit, when loading", () => {
     expect(checkWorkerModels(undefined, false)).toEqual(DEFAULT_WORKER_MODELS);
     // Rules that were on stay on, with the defaults: a cost limit never turns itself off.
-    expect(checkWorkerModels({ ...rules, capPercent: "x" }, false)).toEqual({ ...DEFAULT_WORKER_MODELS, enabled: true });
-    expect(checkWorkerModels({ ...rules, enabled: false, capPercent: "x" }, false)).toEqual(DEFAULT_WORKER_MODELS);
+    expect(checkWorkerModels({ ...rules, minEffort: "x" }, false)).toEqual({ ...DEFAULT_WORKER_MODELS, enabled: true });
+    expect(checkWorkerModels({ ...rules, enabled: false, minEffort: "x" }, false)).toEqual(DEFAULT_WORKER_MODELS);
     expect(checkWorkerModels(DEFAULT_WORKER_MODELS)).toEqual(DEFAULT_WORKER_MODELS);
   });
 });

@@ -21,12 +21,11 @@ import {
   withChoiceMoved,
   withEffortRange,
   withoutChoice,
-  WORKER_CAP_PERCENTS,
   type WorkerModels,
 } from "@shared/workerModels";
 import { useCodexModels } from "./codexModels";
 import { EffortSelect, ModelSelect, SettingRow } from "./FormParts";
-import { OptionSelect, withCurrent } from "./OptionSelect";
+import { OptionSelect } from "./OptionSelect";
 
 /**
  * Settings for how threads pick the models and efforts of workers they start (Settings.workerModels):
@@ -53,7 +52,6 @@ export function WorkerModelsCard({
   const models = [...modelOptions(null, providers, codexModels)];
   for (const m of rules.allowedModels) if (!models.some((o) => o.value === m)) models.push({ value: m, label: modelLabel(m, codexModels) });
   const locked = rules.allowedModels.length ? choiceModels(rules) : [];
-  const caps = withCurrent(WORKER_CAP_PERCENTS, rules.capPercent);
   const now = Date.now();
   // Installed or not is the backend's to check when a worker starts; this shows what's known here.
   const unavailable = (provider: ProviderId) => providerUnavailable(provider, { providers, stopped: (p) => usageStopFor(p, usage[p], stopPercent, now) !== null });
@@ -135,9 +133,9 @@ export function WorkerModelsCard({
               refused.
             </p>
             <p>
-              Each task tries its choices in order and takes the first whose provider has room: every limit under the cap, and weekly use less than 5 points ahead of the share of the week gone. Usage a provider hasn't reported (an API key never does), or reported hours ago, keeps
-              the order. When every choice is over, the closest runs: one under the cap first, then the most headroom. A complex task never gets a simple choice. A model-specific limit, such as weekly Opus, only counts for that model. No worker starts on a model whose limit is used up, or on a provider that is
-              stopped at its usage limit, turned off or not installed. A worker's permissions never change with its model.
+              Each task tries its choices in order and takes the first whose provider has room: weekly use less than 5 points ahead of the share of the week gone. Usage a provider hasn't reported (an API key never does), or reported hours ago, keeps
+              the order. When every choice is over pace, the one closest to pace runs. A complex task never gets a simple choice. A model-specific limit, such as weekly Opus, only counts for that model. No worker starts on a model whose limit is used up, or on a provider that is
+              stopped by the usage stop above (the only cap), turned off or not installed. A worker's permissions never change with its model.
             </p>
           </>
         }
@@ -187,18 +185,6 @@ export function WorkerModelsCard({
               <OptionSelect label="Highest effort" options={EFFORT_LEVELS} value={rules.maxEffort} onChange={(e: EffortLevel) => onChange(withEffortRange(rules, "maxEffort", e))} />
             </div>
           </SettingRow>
-          <SettingRow id="worker-cap" title="Cap" description="A choice is passed over once a limit for its model reaches this, even when on pace.">
-            <OptionSelect
-              id="worker-cap"
-              label="Worker cap"
-              options={caps.map((p) => ({
-                value: String(p),
-                label: `${p}% of a limit`,
-              }))}
-              value={String(rules.capPercent)}
-              onChange={(v) => set({ capPercent: Number(v) })}
-            />
-          </SettingRow>
         </>
       )}
     </Card>
@@ -211,7 +197,7 @@ function withProvider(providers: readonly ProviderId[], model: string): readonly
   return providers.includes(provider) ? providers : [...providers, provider];
 }
 
-/** Where a choice stands now, in a few words: picked, has room, usage unknown, over pace or the cap, or can't run. */
+/** Where a choice stands now, in a few words: picked, has room, usage unknown, over pace, or can't run. */
 function ChoiceStatus({ state, picked }: { state: ChoiceState; picked: boolean }) {
   const tone = picked ? "font-medium text-foreground" : state.kind === "over" ? "text-warning" : state.kind === "blocked" ? "text-destructive" : "text-muted-foreground";
   return <span className={cn("w-24 shrink-0 text-xs", tone)}>{picked ? "Picked now" : choiceStateLabel(state)}</span>;

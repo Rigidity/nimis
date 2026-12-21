@@ -1,9 +1,9 @@
 // How a thread that starts another (a worker, through create_thread) picks the worker's model and
 // reasoning effort when the user has rules for it (Settings.workerModels): ranked choices for simple
-// tasks and for complex ones, which may mix providers, the models and efforts allowed, and a cap on
-// a provider's plan limits. A worker gets the first choice for its task whose provider has room, on
-// pace for the week and under the cap. The backend decides by chooseWorkerModel, and Settings shows
-// what it would choose now with the same function.
+// tasks and for complex ones, which may mix providers, and the models and efforts allowed. A worker
+// gets the first choice for its task whose provider has room: on pace for the week, and not stopped
+// by the usage stop (Settings.usageStopPercent), the one cap there is. The backend decides by
+// chooseWorkerModel, and Settings shows what it would choose now with the same function.
 
 import { enabledModel, modelLabel, modelOptions, PROVIDERS, providerOfModel, type ProviderId } from "./providers";
 import { EFFORT_LEVELS, effortLabel, type EffortLevel, formatPercent, providerLabel, type ProviderUsage, usageAt, usageWindowLabel, usageWindowParts, windowHasReset, windowLength } from "./types";
@@ -29,12 +29,6 @@ export interface WorkerModels {
   /** The efforts a worker may run at, from `minEffort` to `maxEffort`. */
   minEffort: EffortLevel;
   maxEffort: EffortLevel;
-  /**
-   * A choice is passed over once a limit that counts for its model is at this percentage, even on
-   * pace. No worker starts on a provider whose limit is used up, or that's stopped
-   * (Settings.usageStopPercent).
-   */
-  capPercent: number;
 }
 
 export const DEFAULT_WORKER_MODELS: WorkerModels = {
@@ -44,11 +38,7 @@ export const DEFAULT_WORKER_MODELS: WorkerModels = {
   allowedModels: [],
   minEffort: "low",
   maxEffort: "xhigh",
-  capPercent: 90,
 };
-
-/** The caps Settings offers. */
-export const WORKER_CAP_PERCENTS = [70, 80, 90, 95];
 
 /** Each task's usual model, of a provider's (ProviderInfo). */
 const USUAL_MODEL = { simple: "utilityModel", complex: "defaultModel" } as const;
@@ -168,7 +158,8 @@ export function withAllowedModel(rules: WorkerModels, model: string, allowed: bo
  * Checks worker model rules from Settings. `strict` throws on anything wrong (a save); otherwise a
  * stored value that no longer fits gives way to the defaults (a load), staying on if it was on, so
  * a cost limit never quietly turns itself off. Rules from before ranked choices (one choice per task
- * and a `budgetPercent`) carry over as one-choice lists, the budget as the cap.
+ * and a `budgetPercent`) carry over as one-choice lists, without the budget: the usage stop is the
+ * one cap.
  */
 export function checkWorkerModels(value: unknown, strict = true): WorkerModels {
   const fail = (message: string): WorkerModels => {
@@ -194,8 +185,6 @@ export function checkWorkerModels(value: unknown, strict = true): WorkerModels {
   if (!simple || !complex) return fail(`Choose from 1 to ${MAX_WORKER_CHOICES} models and efforts for simple and for complex tasks.`);
   if (!Array.isArray(v.allowedModels) || !v.allowedModels.every((m) => typeof m === "string" && m.trim())) return fail("The allowed models must be a list of model ids.");
   if (!isEffort(v.minEffort) || !isEffort(v.maxEffort) || effortRank(v.minEffort) > effortRank(v.maxEffort)) return fail("The lowest allowed effort must be at most the highest.");
-  const cap = v.capPercent ?? v.budgetPercent;
-  if (!(typeof cap === "number" && Number.isInteger(cap) && cap >= 1 && cap <= 100)) return fail("The worker cap must be a whole percentage from 1 to 100.");
   const rules: WorkerModels = {
     enabled: v.enabled,
     simple,
@@ -203,7 +192,6 @@ export function checkWorkerModels(value: unknown, strict = true): WorkerModels {
     allowedModels: [...new Set((v.allowedModels as string[]).map((m) => m.trim()))],
     minEffort: v.minEffort,
     maxEffort: v.maxEffort,
-    capPercent: cap,
   };
   for (const complexity of TASK_COMPLEXITIES) {
     for (const c of rules[complexity]) {
@@ -249,16 +237,15 @@ export interface WorkerConditions {
 
 /**
  * Where a choice stands: "room" when its provider has room; "unknown" when its usage isn't reported
- * or is stale, where the order decides as for room; "over" when a limit for its model is at the cap
- * (`capped`) or a weekly one is over pace, with how far (`headroom`, negative); "blocked" when it
- * can't run at all.
+ * or is stale, where the order decides as for room; "over" when a weekly limit for its model is over
+ * pace, with how far (`headroom`, negative); "blocked" when it can't run at all, as when its provider
+ * is stopped at the usage stop or a limit for its model is used up.
  */
-export type ChoiceState = { kind: "room" | "unknown"; why: string } | { kind: "over"; why: string; headroom: number; capped: boolean } | { kind: "blocked"; why: string };
+export type ChoiceState = { kind: "room" | "unknown"; why: string } | { kind: "over"; why: string; headroom: number } | { kind: "blocked"; why: string };
 
 /** A choice's state in a few words, for Settings and get_usage. */
 export function choiceStateLabel(state: ChoiceState): string {
-  if (state.kind === "over") return state.capped ? "At the cap" : "Over pace";
-  return { room: "Has room", unknown: "Usage unknown", blocked: "Can't run" }[state.kind];
+  return { room: "Has room", unknown: "Usage unknown", over: "Over pace", blocked: "Can't run" }[state.kind];
 }
 
 /** A choice the decision weighed, and where it stood. */
@@ -303,13 +290,13 @@ export function windowCountsFor(windowId: string, model: string): boolean {
 const WEEK = 7 * 24 * 3_600_000;
 
 /**
- * Where `choice` stands under the rules: blocked when its provider is unavailable or a limit for its
- * model is used up; over when any limit for it is at the cap, or a weekly one is more than
- * PACE_SLACK ahead of the share of the week gone; else room. Usage that isn't reported is unknown,
+ * Where `choice` stands: blocked when its provider is unavailable (stopped at the usage stop among
+ * them) or a limit for its model is used up; over when a weekly limit for it is more than PACE_SLACK
+ * ahead of the share of the week gone; else room. Usage that isn't reported is unknown,
  * and so is a stale report that shows room, but a stale one still counts against a provider, since
  * usage only grows until a reset.
  */
-export function weighChoice(rules: WorkerModels, choice: WorkerChoice, c: WorkerConditions): ChoiceState {
+export function weighChoice(choice: WorkerChoice, c: WorkerConditions): ChoiceState {
   const provider = providerOfModel(choice.model);
   const name = providerLabel(provider);
   const unavailable = c.unavailable(provider);
@@ -321,25 +308,23 @@ export function weighChoice(rules: WorkerModels, choice: WorkerChoice, c: Worker
   const limit = (id: string) => `${name}'s ${usageWindowLabel(id).toLowerCase()} limit`;
   const used = windows.find((w) => w.utilization >= 1 - 1e-9 || w.status === "rejected");
   if (used) return { kind: "blocked", why: `${limit(used.id)} is used up` };
-  const cap = rules.capPercent / 100;
   const measured = windows.map((w) => {
     // The share of the week gone, for a weekly limit that says when it resets and hasn't since the report.
     const elapsed = windowLength(w.id) === WEEK && w.resetsAt !== null && !windowHasReset(w, c.now) ? Math.max(0, 1 - (w.resetsAt - c.now) / WEEK) : null;
     return {
       at: `${limit(w.id)} is at ${formatPercent(w.utilization)}${elapsed === null ? "" : ` with ${formatPercent(elapsed)} of the week gone`}`,
-      capRoom: cap - w.utilization,
+      // Without pace (a 5-hour limit, or a weekly one that doesn't say when it resets), only its use, to name the fullest.
       paceRoom: elapsed === null ? Infinity : elapsed + PACE_SLACK - w.utilization,
+      used: w.utilization,
     };
   });
-  const least = (room: (m: (typeof measured)[number]) => number) => measured.reduce((a, b) => (room(b) < room(a) ? b : a));
-  const capped = least((m) => m.capRoom);
-  if (capped.capRoom <= 1e-9) return { kind: "over", why: `${capped.at}, at or past the ${rules.capPercent}% cap`, headroom: capped.capRoom, capped: true };
-  const paced = least((m) => m.paceRoom);
-  if (paced.paceRoom <= 1e-9) return { kind: "over", why: `${paced.at}, over pace`, headroom: paced.paceRoom, capped: false };
+  const paced = measured.reduce((a, b) => (b.paceRoom < a.paceRoom ? b : a));
+  if (paced.paceRoom <= 1e-9) return { kind: "over", why: `${paced.at}, over pace`, headroom: paced.paceRoom };
   const age = c.now - report.at;
   if (age > WORKER_USAGE_STALE_MS) return { kind: "unknown", why: `${name} last reported usage ${Math.round(age / 3_600_000)} hours ago` };
-  const tightest = least((m) => Math.min(m.capRoom, m.paceRoom));
-  return { kind: "room", why: tightest.paceRoom < tightest.capRoom ? tightest.at : `${tightest.at}, under the ${rules.capPercent}% cap` };
+  // The limit nearest pace, or else the fullest.
+  const tightest = measured.reduce((a, b) => (Math.min(b.paceRoom, 1 - b.used) < Math.min(a.paceRoom, 1 - a.used) ? b : a));
+  return { kind: "room", why: tightest.at };
 }
 
 const describe = (model: string, effort: EffortLevel) => `${modelLabel(model)} at ${effortLabel(effort).toLowerCase()} effort`;
@@ -348,9 +333,9 @@ const describe = (model: string, effort: EffortLevel) => `${modelLabel(model)} a
  * The model and effort a worker runs with under `rules`, or why none can start. Explicit overrides
  * outside the rules are refused rather than changed, so the starter knows. Otherwise the worker gets
  * the first of its task's choices with room or unknown usage (see weighChoice); when every one that
- * can run is over, one under the cap before one at it, then the most headroom. An override (a model,
- * or a provider whose choices go first) runs over pace as asked, but gives way to the task's choices
- * once it's at the cap or can't run, as nothing gets around the cap. An effort alone applies to
+ * can run is over pace, the one with the most headroom. An override (a model, or a provider whose
+ * choices go first) runs over pace as asked, but gives way to the task's choices when it can't run,
+ * as at the usage stop, which only the user gets around (overrideUsageStop). An effort alone applies to
  * whichever choice runs. A complex task never gets a simple choice, and nothing starts when no choice
  * can run. Never changes anything else about the worker, such as its permissions.
  */
@@ -380,14 +365,14 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
     ...e,
     model: e.ch.model,
     effort: effort ?? e.ch.effort,
-    state: weighChoice(rules, e.ch, c),
+    state: weighChoice(e.ch, c),
   }));
   type Entry = (typeof entries)[number];
   const weighed = entries.map(({ model, effort, state }) => ({ model, effort, state }));
   const roomy = (e: Entry) => e.state.kind === "room" || e.state.kind === "unknown";
-  const fits = (e: Entry) => roomy(e) || (e.preferred && e.state.kind === "over" && !e.state.capped);
-  // When none fits: under the cap before at it, then the most headroom; ties go to the earlier.
-  const better = (a: Entry, b: Entry) => a.state.kind === "over" && b.state.kind === "over" && (a.state.capped !== b.state.capped ? b.state.capped : a.state.headroom > b.state.headroom);
+  const fits = (e: Entry) => roomy(e) || (e.preferred && e.state.kind === "over");
+  // When none fits, the most headroom; ties go to the earlier.
+  const better = (a: Entry, b: Entry) => a.state.kind === "over" && b.state.kind === "over" && a.state.headroom > b.state.headroom;
   const runnable = entries.filter((e) => e.state.kind !== "blocked");
   // A preferred choice with room before one over pace, which runs as asked before the others.
   const chosen = entries.find((e) => e.preferred && roomy(e)) ?? entries.find(fits) ?? runnable.reduce<Entry | undefined>((best, e) => (!best || better(e, best) ? e : best), undefined);
@@ -404,7 +389,7 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
   const passed = entries.filter((e, i) => i < at);
   const rest = entries.filter((e) => e !== chosen);
   const instead = allOver
-    ? `; no choice has room, so the closest runs (under the cap first, then the most headroom)${rest.length ? `; the others: ${others(rest)}` : ""}`
+    ? `; no choice has room, so the one closest to pace runs${rest.length ? `; the others: ${others(rest)}` : ""}`
     : passed.length
       ? `; passed over: ${others(passed)}`
       : "";

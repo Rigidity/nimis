@@ -9,7 +9,7 @@ import { WorkerModelsCard } from "./WorkerModelsCard";
 const WEEK = 7 * 24 * 3_600_000;
 const opus = { model: "claude-opus-5-6", effort: "high" } as const;
 const astra = { model: "gpt-6.3-astra", effort: "high" } as const;
-const rules: WorkerModels = { ...DEFAULT_WORKER_MODELS, enabled: true, complex: [opus, astra], capPercent: 90 };
+const rules: WorkerModels = { ...DEFAULT_WORKER_MODELS, enabled: true, complex: [opus, astra] };
 /** Weekly use `used` with `elapsed` of the week gone, reported now. */
 const plan = (used: number, elapsed = 0.5): PlanUsage => {
   const now = Date.now();
@@ -37,9 +37,11 @@ it("marks the picked choice and shows why each stands where it does", () => {
   expect(html).toContain('class="w-24 shrink-0 text-xs text-warning"');
 });
 
-it("tells the cap from pace, and unknown usage from room", () => {
-  const [capped, unreported] = rows(render(rules, { claude: plan(0.95, 0.99) }));
-  expect(capped).toMatch(/^1 At the cap .*at or past the 90% cap$/);
+it("tells unknown usage from room, and has no cap but the usage stop", () => {
+  // Nearly full late in the week is on pace: with no usage stop, nothing else holds it back.
+  expect(rows(render(rules, { claude: plan(0.95, 0.99) }))[0]).toBe("1 Picked now Claude Code's weekly limit is at 95% with 99% of the week gone");
+  const [over, unreported] = rows(render(rules, { claude: plan(0.95, 0.1) }));
+  expect(over).toMatch(/^1 Over pace .*over pace$/);
   expect(unreported).toBe("2 Picked now Codex hasn't reported plan usage");
   const [first, second] = rows(render(rules, { claude: plan(0.2), codex: plan(0.1) }));
   expect(first).toMatch(/^1 Picked now/);
@@ -78,4 +80,10 @@ it("offers to add a choice until there are as many as allowed, and disables move
   expect(disabled(html, "Remove Simple tasks choice 1")).toBe(true);
   const full = { ...rules, complex: ["claude-opus-5-6", "gpt-6.3-astra", "claude-sonnet-5-6", "gpt-6-luna"].slice(0, MAX_WORKER_CHOICES).map((model) => ({ ...opus, model })) };
   expect(render(full, {})).not.toContain('aria-label="Add a choice to complex tasks"');
+});
+
+it("leaves the cap to the usage stop, with no setting of its own", () => {
+  const html = render(rules, {});
+  expect(html).not.toContain('id="worker-cap"');
+  expect(html).not.toMatch(/% of a limit/);
 });

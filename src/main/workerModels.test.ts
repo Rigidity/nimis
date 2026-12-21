@@ -12,7 +12,6 @@ const RULES: WorkerModels = {
   allowedModels: ["claude-sonnet-5-6", "claude-opus-5-6", "gpt-6-luna"],
   minEffort: "low",
   maxEffort: "high",
-  capPercent: 70,
 };
 /** RULES with Codex's GPT-6-Luna after Opus for complex tasks. */
 const CROSS: WorkerModels = { ...RULES, complex: [...RULES.complex, { model: "gpt-6-luna", effort: "high" }] };
@@ -31,17 +30,25 @@ async function setUp({ report = true, options = {} }: { report?: boolean; option
   });
   await waitFor(() => t.statusOf(self.id) === "idle", "the first turn");
   const tools = nimisMcp(t.backend, self.id);
-  const start = async (input: Record<string, unknown>): Promise<{ id: string; error?: string; [key: string]: unknown }> => {
-    const result = await tools.call("create_thread", {
-      watch: [],
-      prompt: "Do the work",
-      workspace: "local",
-      ...input,
-    });
-    const text = result.content[0].text;
-    return result.isError ? { id: "", error: text } : JSON.parse(text);
+  const startFrom =
+    (lead: ReturnType<typeof nimisMcp>) =>
+    async (input: Record<string, unknown>): Promise<{ id: string; error?: string; [key: string]: unknown }> => {
+      const result = await lead.call("create_thread", {
+        watch: [],
+        prompt: "Do the work",
+        workspace: "local",
+        ...input,
+      });
+      const text = result.content[0].text;
+      return result.isError ? { id: "", error: text } : JSON.parse(text);
+    };
+  /** create_thread from a Codex thread that hasn't reported usage, for when the usage stop stops Claude's threads, the starter's among them. */
+  const codexLead = async () => {
+    const lead = await t.backend.createThread({ projectId: t.project.id, provider: "codex", prompt: "quiet hello", workspace: "local", permissionMode: "bypassPermissions" });
+    await waitFor(() => t.statusOf(lead.id) === "idle", "the Codex lead's first turn");
+    return startFrom(nimisMcp(t.backend, lead.id));
   };
-  return { ...t, self: self.id, tools, start };
+  return { ...t, self: self.id, tools, start: startFrom(tools), codexLead };
 }
 
 describe("worker model rules in create_thread", () => {
@@ -57,7 +64,7 @@ describe("worker model rules in create_thread", () => {
     });
   });
 
-  it("picks by complexity under budget, honours overrides within the rules, and says why", async () => {
+  it("picks by complexity, honours overrides within the rules, and says why", async () => {
     const t = await setUp();
     await t.backend.updateSettings({ workerModels: RULES });
     expect(await t.start({})).toMatchObject({
@@ -78,7 +85,7 @@ describe("worker model rules in create_thread", () => {
         complexity: "complex",
         reason: "A refactor across modules.",
         choice: "complex choice 1 of 1",
-        decision: expect.stringMatching(/^Opus 5.6 at high effort as complex-task choice 1 \(Claude Code's 5-hour limit is at \d+%, under the 70% cap\)\.$/),
+        decision: expect.stringMatching(/^Opus 5.6 at high effort as complex-task choice 1 \(Claude Code's [\w-]+ limit is at \d+%[^)]*\)\.$/),
       },
     });
     // The fake agent reports its own model once it starts, so check the one it was started with.
@@ -117,7 +124,7 @@ describe("worker model rules in create_thread", () => {
     expect(await t.start({ complexity: "complex", reason: "x", provider: "claude" })).toMatchObject({ model: "claude-opus-5-6" });
   });
 
-  it("moves complex work to another provider's choice past the cap, keeps the order with usage unknown, and starts nothing once a limit is used up", async () => {
+  it("moves complex work to another provider's choice when one is stopped or over pace, keeps the order with usage unknown, and starts nothing once a limit is used up", async () => {
     const unknown = await setUp({ report: false });
     await unknown.backend.updateSettings({ workerModels: RULES });
     expect(await unknown.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
@@ -127,21 +134,22 @@ describe("worker model rules in create_thread", () => {
     });
 
     const t = await setUp({ options: BOTH });
-    await t.backend.updateSettings({ providers: ["claude", "codex"], workerModels: { ...CROSS, capPercent: 40 } });
-    // Claude's 5-hour limit is past the cap; Codex hasn't reported, so its usage is unknown and the order decides. The task stays complex.
-    expect(await t.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
+    // The usage stop is the cap: the fake's weekly limit is past 10%, so Claude can't run. Codex hasn't reported, so its usage is unknown and the order decides. The task stays complex.
+    await t.backend.updateSettings({ providers: ["claude", "codex"], workerModels: CROSS, usageStopPercent: 10 });
+    const fromCodex = await t.codexLead();
+    expect(await fromCodex({ complexity: "complex", reason: "Hard." })).toMatchObject({
       provider: "Codex",
       model: "gpt-6-luna",
       effort: "high",
       permissionMode: "auto",
-      modelChoice: { choice: "complex choice 2 of 2", decision: expect.stringMatching(/complex-task choice 2.*passed over: Opus 5.6 at high effort \(Claude Code's 5-hour limit is at \d+%, at or past the 40% cap\)/) },
+      modelChoice: { choice: "complex choice 2 of 2", decision: expect.stringMatching(/complex-task choice 2.*passed over: Opus 5.6 at high effort \(Claude Code's work is stopped at its usage limit\)/) },
     });
-    // With no other choice, the one over the cap runs rather than nothing.
-    expect(await t.start({ complexity: "simple", reason: "Small." })).toMatchObject({ model: "claude-sonnet-5-6", modelChoice: { decision: expect.stringMatching(/simple-task choice 1 \(.*40% cap\)/) } });
+    // With no other choice, nothing starts.
+    expect(await fromCodex({ complexity: "simple", reason: "Small." })).toMatchObject({ error: expect.stringMatching(/No worker can start: Sonnet 5.6 at low effort: Claude Code's work is stopped at its usage limit/) });
 
     // Over pace, from the provider's own report: the fake's week is about half gone, so 75% weekly is ahead of it.
     await waitFor(() => t.backend.listThreads().every((thread) => t.statusOf(thread.id) === "idle"), "every turn");
-    await t.backend.updateSettings({ workerModels: { ...CROSS, capPercent: 90 } });
+    await t.backend.updateSettings({ usageStopPercent: null });
     setFakeUsage({ weekly: 0.75 });
     t.backend.sendMessage(t.self, "go on");
     await waitFor(() => t.backend.getUsage().claude!.windows.some((w) => w.id === "seven_day" && w.utilization === 0.75), "the report");
@@ -241,70 +249,67 @@ describe("worker model rules in create_thread", () => {
     expect(await t.start({ roleId: role(null, null) })).toMatchObject({ error: expect.stringMatching(/pass complexity/) });
   });
 
-  it("replaces project defaults, moves a role's preset past the cap to the task's choices, and works without a project", async () => {
+  it("replaces project defaults, moves a role's preset its provider can't run to the task's choices, and works without a project", async () => {
     const t = await setUp({ options: BOTH });
     await t.backend.updateSettings({ providers: ["claude", "codex"], workerModels: CROSS });
     // The rules' choice wins over the destination project's defaults.
     t.backend.updateProject(t.project.id, { defaults: { model: "claude-haiku-5-5", effort: "medium", workspace: "local" } });
     expect(await t.start({ complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
     const sonnetRole = t.backend.createTemplate({ kind: "role", projectId: t.project.id, name: "Sonnet", text: "Go.", workspace: "local", permissionMode: null, model: "claude-sonnet-5-6", effort: null }).id;
-    await t.backend.updateSettings({ workerModels: { ...CROSS, capPercent: 40 } });
-    expect(await t.start({ roleId: sonnetRole, complexity: "complex", reason: "x" })).toMatchObject({
+    await t.backend.updateSettings({ usageStopPercent: 10 });
+    // The stop stops the Claude starter too, so a Codex thread starts the rest.
+    const fromCodex = await t.codexLead();
+    expect(await fromCodex({ roleId: sonnetRole, complexity: "complex", reason: "x" })).toMatchObject({
       model: "gpt-6-luna",
       effort: "high",
-      modelChoice: { decision: expect.stringMatching(/complex-task choice 2.*passed over: Sonnet 5.6 at high effort/) },
+      modelChoice: { decision: expect.stringMatching(/complex-task choice 2.*passed over: Sonnet 5.6 at high effort \(Claude Code's work is stopped/) },
     });
     // A worker without a project follows the same rules.
-    await t.backend.updateSettings({ workerModels: RULES });
-    expect(await t.start({ project: "@no-project", complexity: "simple", reason: "x" })).toMatchObject({ project: "@no-project", model: "claude-sonnet-5-6", effort: "low" });
-    expect(await t.start({ project: "@no-project", complexity: "simple", reason: "x", model: "claude-haiku-5-5" })).toMatchObject({ error: expect.stringMatching(/isn't one of the models/) });
+    await t.backend.updateSettings({ workerModels: RULES, usageStopPercent: null });
+    expect(await fromCodex({ project: "@no-project", complexity: "simple", reason: "x" })).toMatchObject({ project: "@no-project", model: "claude-sonnet-5-6", effort: "low" });
+    expect(await fromCodex({ project: "@no-project", complexity: "simple", reason: "x", model: "claude-haiku-5-5" })).toMatchObject({ error: expect.stringMatching(/isn't one of the models/) });
   });
 
   it("loads missing or broken stored rules as the defaults, keeping them on if they were", async () => {
     const t = await setUp();
     expect(t.backend.getSettings().workerModels).toEqual(DEFAULT_WORKER_MODELS);
-    t.store.setSetting("workerModels", { ...RULES, capPercent: "x" });
+    t.store.setSetting("workerModels", { ...RULES, minEffort: "x" });
     expect(t.backend.getSettings().workerModels).toEqual({ ...DEFAULT_WORKER_MODELS, enabled: true });
     t.store.setSetting("workerModels", RULES);
     expect(t.backend.getSettings().workerModels).toEqual(RULES);
-    // Rules saved before ranked choices load as one-choice lists, the budget as the cap.
-    const { capPercent: _, ...rest } = RULES;
-    t.store.setSetting("workerModels", { ...rest, simple: RULES.simple[0], complex: RULES.complex[0], budgetPercent: 90 });
-    expect(t.backend.getSettings().workerModels).toEqual({ ...RULES, capPercent: 90 });
+    // Rules saved before ranked choices load as one-choice lists, without the old budget: the usage stop is the one cap.
+    t.store.setSetting("workerModels", { ...RULES, simple: RULES.simple[0], complex: RULES.complex[0], budgetPercent: 90 });
+    expect(t.backend.getSettings().workerModels).toEqual(RULES);
     expect(await t.start({ complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
     // A save in the old shape, from something that still sends it, is stored in the new one.
-    await t.backend.updateSettings({ workerModels: { ...rest, simple: { model: "claude-sonnet-5-5", effort: "low" }, complex: RULES.complex[0], allowedModels: [], budgetPercent: 80 } as unknown as WorkerModels });
-    expect(t.backend.getSettings().workerModels).toEqual({ ...RULES, simple: [{ model: "claude-sonnet-5-5", effort: "low" }], allowedModels: [], capPercent: 80 });
+    await t.backend.updateSettings({ workerModels: { ...RULES, simple: { model: "claude-sonnet-5-5", effort: "low" }, complex: RULES.complex[0], allowedModels: [], budgetPercent: 80 } as unknown as WorkerModels });
+    expect(t.backend.getSettings().workerModels).toEqual({ ...RULES, simple: [{ model: "claude-sonnet-5-5", effort: "low" }], allowedModels: [] });
   });
 
   it("shows the rules and today's choices in get_usage", async () => {
-    const t = await setUp();
+    // Codex counts as installed whatever the machine has, as in the other tests that turn it on.
+    const t = await setUp({ options: BOTH });
     expect(JSON.parse((await t.tools.call("get_usage", {})).content[0].text).workerModels).toBeUndefined();
     await t.backend.updateSettings({ workerModels: RULES });
     const usage = JSON.parse((await t.tools.call("get_usage", {})).content[0].text);
     expect(usage.workerModels).toMatchObject({
       efforts: "low to high",
-      cap: "70% of any limit for the model",
       overPace: expect.stringMatching(/^Weekly use 5 or more points ahead/),
       simple: { choices: [{ model: "claude-sonnet-5-6", effort: "low", status: expect.stringMatching(/^Has room: Claude Code's/) }], now: { model: "claude-sonnet-5-6", effort: "low", why: expect.stringMatching(/^Sonnet 5.6 at low effort/) } },
       complex: { choices: [{ model: "claude-opus-5-6", effort: "high" }], now: { model: "claude-opus-5-6", why: expect.stringMatching(/^Opus 5.6 at high effort/) } },
     });
-    // Across providers: Claude past the cap, Codex unreported, so the second choice is picked, each choice's state in order.
-    await t.backend.updateSettings({ providers: ["claude", "codex"], workerModels: { ...CROSS, capPercent: 40 } });
+    expect(usage.workerModels).not.toHaveProperty("cap");
+    // Across providers: Claude stopped at the usage stop, Codex unreported, so the second choice is picked, each choice's state in order.
+    await t.backend.updateSettings({ providers: ["claude", "codex"], workerModels: CROSS, usageStopPercent: 10 });
     expect(JSON.parse((await t.tools.call("get_usage", {})).content[0].text).workerModels.complex).toMatchObject({
       choices: [
-        { model: "claude-opus-5-6", status: expect.stringMatching(/^At the cap: .*40% cap/) },
+        { model: "claude-opus-5-6", status: expect.stringMatching(/^Can't run: Claude Code's work is stopped/) },
         { model: "gpt-6-luna", status: expect.stringMatching(/^Usage unknown: Codex hasn't reported/) },
       ],
       now: { model: "gpt-6-luna", why: expect.stringMatching(/complex-task choice 2/) },
     });
-    await t.backend.updateSettings({ providers: ["claude"] });
-    // Past the cap with nowhere else to go, the choice shows as over, and still runs.
-    await t.backend.updateSettings({ workerModels: { ...RULES, capPercent: 40 } });
-    const over = JSON.parse((await t.tools.call("get_usage", {})).content[0].text).workerModels;
-    expect(over.complex).toMatchObject({ choices: [{ status: expect.stringMatching(/^At the cap: .*40% cap/) }], now: { model: "claude-opus-5-6" } });
     // Nothing able to run says so.
-    await t.backend.updateSettings({ usageStopPercent: 10 });
+    await t.backend.updateSettings({ providers: ["claude"], workerModels: RULES });
     expect(JSON.parse((await t.tools.call("get_usage", {})).content[0].text).workerModels.simple).toMatchObject({ choices: [{ status: expect.stringMatching(/^Can't run: .*stopped/) }], now: { none: expect.stringMatching(/No worker can start/) } });
   });
 
