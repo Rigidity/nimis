@@ -214,10 +214,14 @@ describe("editing the rules in Settings", () => {
     expect(withoutChoice({ ...rules, complex: [opus] }, "complex", 0).complex).toEqual([opus]);
   });
 
-  it("suggests another provider's model to add, then the first provider's", () => {
+  it("suggests another provider's model to add, then another model", () => {
     expect(nextChoice({ ...rules, complex: [opus] }, "complex", ["claude", "codex"])).toEqual({ model: PROVIDERS.codex.defaultModel, effort: "high" });
     expect(nextChoice({ ...rules, simple: [sonnet] }, "simple", ["claude", "codex"])).toEqual({ model: PROVIDERS.codex.utilityModel, effort: "medium" });
-    expect(nextChoice({ ...rules, complex: [opus] }, "complex", ["claude"])).toEqual({ model: PROVIDERS.claude.defaultModel, effort: "high" });
+    // With every provider used, another of their models, an allowed one first.
+    expect(nextChoice({ ...rules, complex: [opus] }, "complex", ["claude"])).toEqual({ model: "claude-sonnet-5-5", effort: "high" });
+    expect(nextChoice({ ...rules, complex: [opus], allowedModels: [] }, "complex", ["claude"]).model).not.toBe("claude-opus-5-5");
+    // Picking a model and effort another choice has merges the two.
+    expect(withChoice(rules, "complex", 1, opus).complex).toEqual([opus]);
   });
 
   it("keeps the choices within the allowed models and efforts", () => {

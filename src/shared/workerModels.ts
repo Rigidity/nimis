@@ -5,7 +5,7 @@
 // pace for the week and under the cap. The backend decides by chooseWorkerModel, and Settings shows
 // what it would choose now with the same function.
 
-import { enabledModel, modelLabel, PROVIDERS, providerOfModel, type ProviderId } from "./providers";
+import { enabledModel, modelLabel, modelOptions, PROVIDERS, providerOfModel, type ProviderId } from "./providers";
 import { EFFORT_LEVELS, effortLabel, type EffortLevel, formatPercent, providerLabel, type ProviderUsage, usageAt, usageWindowLabel, usageWindowParts, windowLength } from "./types";
 
 export type TaskComplexity = "simple" | "complex";
@@ -74,6 +74,7 @@ function modelAllowed(rules: Pick<WorkerModels, "allowedModels">, model: string)
 }
 
 const sameChoice = (a: WorkerChoice, b: WorkerChoice) => a.model === b.model && a.effort === b.effort;
+const dedupe = (choices: WorkerChoice[]) => choices.filter((c, i) => choices.findIndex((d) => sameChoice(c, d)) === i);
 
 // Edits from Settings that keep the rules valid, so each one saves: every choice always stays within
 // the allowed models and efforts.
@@ -83,6 +84,7 @@ const clampEffort = (e: EffortLevel, min: EffortLevel, max: EffortLevel) => (byR
 
 /** `rules` with a task's choices replaced, allowing their models and widening the efforts to include them. */
 function withChoices(rules: WorkerModels, complexity: TaskComplexity, choices: WorkerChoice[]): WorkerModels {
+  choices = dedupe(choices);
   const added = choices.map((c) => c.model).filter((m) => !rules.allowedModels.includes(m));
   const efforts = choices.map((c) => c.effort);
   return {
@@ -117,15 +119,18 @@ export function withChoiceMoved(rules: WorkerModels, complexity: TaskComplexity,
 }
 
 /**
- * A choice to add to a task's: the usual model of an enabled provider the task doesn't use yet, so a
- * second choice moves work to another plan; else of the first provider, at the last choice's effort.
+ * A choice to add to a task's, at its last choice's effort: the usual model of an enabled provider
+ * the task doesn't use yet, so a second choice moves work to another plan; else another model of an
+ * enabled provider, preferring allowed ones.
  */
 export function nextChoice(rules: WorkerModels, complexity: TaskComplexity, providers: readonly ProviderId[]): WorkerChoice {
   const choices = rules[complexity];
-  const used = new Set(choices.map((c) => providerOfModel(c.model)));
-  const provider = providers.find((p) => !used.has(p)) ?? providers[0] ?? providerOfModel(choices[0].model);
-  const kind = complexity === "simple" ? "utilityModel" : "defaultModel";
-  return { model: PROVIDERS[provider][kind], effort: choices[choices.length - 1].effort };
+  const effort = choices[choices.length - 1].effort;
+  const usedProviders = new Set(choices.map((c) => providerOfModel(c.model)));
+  const fresh = providers.find((p) => !usedProviders.has(p));
+  if (fresh) return { model: PROVIDERS[fresh][complexity === "simple" ? "utilityModel" : "defaultModel"], effort };
+  const unused = modelOptions(null, providers).map((o) => o.value).filter((m) => !choices.some((c) => c.model === m));
+  return { model: unused.find((m) => modelAllowed(rules, m)) ?? unused[0] ?? choices[0].model, effort };
 }
 
 /** `rules` with one end of the allowed efforts moved, moving the other end and the choices' efforts to fit. */
@@ -157,8 +162,6 @@ export function withAllowedModel(rules: WorkerModels, model: string, allowed: bo
   if (!allowed) return { ...rules, allowedModels: choiceModels(rules).includes(model) ? rules.allowedModels : rules.allowedModels.filter((m) => m !== model) };
   return { ...rules, allowedModels: [...new Set([...choiceModels(rules), ...rules.allowedModels, model])] };
 }
-
-const dedupe = (choices: WorkerChoice[]) => choices.filter((c, i) => choices.findIndex((d) => sameChoice(c, d)) === i);
 
 /**
  * Checks worker model rules from Settings. `strict` throws on anything wrong (a save); otherwise a
