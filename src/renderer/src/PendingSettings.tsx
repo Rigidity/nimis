@@ -1,4 +1,6 @@
 import { PromptInputTools } from "@/components/ai-elements/prompt-input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { touchScreen } from "./narrow";
 import { memo } from "react";
 import { EffortSelect, PermissionSelect } from "./FormParts";
 import { setEffort, setPermissionMode } from "./threadActions";
@@ -51,12 +53,19 @@ function PendingStatus({ pending }: { pending: ReturnType<typeof usePendingSetti
 }
 
 function PendingPill({ option }: { option: PendingOption }) {
+  const style = cn(pillTrigger, "inline-flex items-center border text-warning");
+  const label = <span className="truncate">{option.label}</span>;
+  if (typeof window !== "undefined" && touchScreen()) {
+    return (
+      <Popover>
+        <PopoverTrigger className={style} aria-label={option.hint}>{label}</PopoverTrigger>
+        <PopoverContent className="text-sm wrap-anywhere">{option.hint}</PopoverContent>
+      </Popover>
+    );
+  }
   return (
     <PendingTooltip option={option}>
-      <span tabIndex={0} role="group" aria-label={option.hint}
-        className={cn(pillTrigger, "inline-flex items-center border text-warning")}>
-        <span className="truncate">{option.label}</span>
-      </span>
+      <span tabIndex={0} role="group" aria-label={option.hint} className={style}>{label}</span>
     </PendingTooltip>
   );
 }
