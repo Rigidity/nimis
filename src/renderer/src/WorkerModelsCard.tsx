@@ -59,7 +59,7 @@ export function WorkerModelsCard({
   const choicesRow = (complexity: TaskComplexity, title: string, description: string) => {
     const choices = rules[complexity];
     // With no override, the decision weighs the task's choices in order.
-    const decision = chooseWorkerModel(rules, { complexity }, { usage, now, unavailable });
+    const decision = chooseWorkerModel(rules, { complexity }, { usage, now, unavailable, stopPercent });
     const picked = decision.ok && decision.rank !== null ? decision.rank - 1 : -1;
     const added = nextChoice(rules, complexity, providers);
     return (
@@ -133,9 +133,9 @@ export function WorkerModelsCard({
               refused.
             </p>
             <p>
-              Each task tries its choices in order and takes the first whose provider has room: weekly use less than 5 points ahead of the share of the week gone. Usage a provider hasn't reported (an API key never does), or reported hours ago, keeps
-              the order. When every choice is over pace, the one closest to pace runs. A complex task never gets a simple choice. A model-specific limit, such as weekly Opus, only counts for that model. No worker starts on a model whose limit is used up, or on a provider that is
-              stopped by the usage stop above (the only cap), turned off or not installed. A worker's permissions never change with its model.
+              Each task tries its choices in order and takes the first whose provider has room: weekly use less than 5 points ahead of the share of the week gone, and every limit for the model, the 5-hour one too, under the usage stop above, the only cap. Usage a provider hasn't reported (an API key never does), or reported hours ago, keeps
+              the order. When every choice is over, one under the usage stop runs before one at it, then the one with the most headroom. A complex task never gets a simple choice. A model-specific limit, such as weekly Opus, only counts for that model. No worker starts on a model whose limit is used up, or on a provider that is
+              stopped by the usage stop, turned off or not installed. A worker's permissions never change with its model.
             </p>
           </>
         }
@@ -197,7 +197,7 @@ function withProvider(providers: readonly ProviderId[], model: string): readonly
   return providers.includes(provider) ? providers : [...providers, provider];
 }
 
-/** Where a choice stands now, in a few words: picked, has room, usage unknown, over pace, or can't run. */
+/** Where a choice stands now, in a few words: picked, has room, usage unknown, over pace or at the usage stop, or can't run. */
 function ChoiceStatus({ state, picked }: { state: ChoiceState; picked: boolean }) {
   const tone = picked ? "font-medium text-foreground" : state.kind === "over" ? "text-warning" : state.kind === "blocked" ? "text-destructive" : "text-muted-foreground";
   return <span className={cn("w-24 shrink-0 text-xs", tone)}>{picked ? "Picked now" : choiceStateLabel(state)}</span>;
