@@ -772,7 +772,7 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
     const standalone = !tools.length && !messages;
     const first = entries[0];
     const preview = standalone && !open && !("id" in first) &&
-      (ctx.intermediateText === "show" || (live && ctx.intermediateText === "after")) && first.text.trim().slice(0, 120);
+      (ctx.intermediateText === "show" || (live && ctx.intermediateText === "after")) && first.text.trim().split("\n", 1)[0];
     const toggle = (
       <button
         key={`run-${entries[0].key}`}

@@ -323,7 +323,7 @@ it("uses two compact timeline selects with help for the current choices", async 
   expect(defaults).toContain('aria-label="Tool calls"');
   expect(defaults).toContain('aria-label="Intermediate text"');
   expect(defaults).not.toContain('role="radio');
-  expect(defaults).toMatch(/Keep failures.*Show reasoning/);
+  expect(defaults).toMatch(/Keep failures.*Show progress messages.*read reasoning/);
   expect(render("none", "after")).toMatch(/Show each call.*Fold updates/);
   expect(render("all", "hide")).toMatch(/Show failure counts.*one live status line/);
 });
@@ -479,6 +479,7 @@ it("previews standalone reasoning only when intermediate text is visible", () =>
       const html = renderPairedTimeline(event, "none", { intermediateText, running });
       expect(html).toMatch(/aria-expanded="false"[^>]*>.*Reasoning.*<\/button>.*Read/s);
       expect(html.includes("Check the files")).toBe(intermediateText === "show" || (running && intermediateText === "after"));
+      expect(html.includes("More details")).toBe(running && intermediateText === "hide");
     }
   }
 });
