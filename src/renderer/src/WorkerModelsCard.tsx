@@ -68,12 +68,13 @@ export function WorkerModelsCard({
       <SettingRow title={title} description={description} stacked>
         <ol className="flex flex-col gap-2" aria-label={`${title} choices, in order`}>
           {choices.map((choice, i) => {
-            const name = `${title} choice ${i + 1}`;
+            const nameOf = (place: number) => `${title} choice ${place + 1}`;
+            const name = nameOf(i);
             const state = decision.weighed[i].state;
             const move = (by: -1 | 1) => {
               onChange(withChoiceMoved(rules, complexity, i, by));
-              // Rows are kept by place, so focus follows the moved choice to its new one.
-              requestAnimationFrame(() => focusMove(`${title} choice ${i + by + 1}`, by));
+              // Rows are kept by place, and a move changes no row's buttons, so focus can follow the moved choice now.
+              focusMove(nameOf(i + by), by);
             };
             return (
               // Keyed by place, so editing a row's model or effort keeps it, and its focus.
@@ -105,7 +106,7 @@ export function WorkerModelsCard({
           })}
         </ol>
         {choices.length < MAX_WORKER_CHOICES && added && (
-          <Button variant="outline" size="sm" className="self-start" aria-label={`Add a ${complexity}-task choice`} onClick={() => onChange(withChoice(rules, complexity, choices.length, added))}>
+          <Button variant="outline" size="sm" className="self-start" aria-label={`Add a choice to ${title.toLowerCase()}`} onClick={() => onChange(withChoice(rules, complexity, choices.length, added))}>
             <Plus />
             Add a choice
           </Button>

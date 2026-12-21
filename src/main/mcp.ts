@@ -1267,7 +1267,7 @@ async function workerModel(
   if (!args.complexity || !args.reason?.trim()) throw new Error("The user's worker model rules are on: pass complexity (simple or complex) and a one-sentence reason.");
   await backend.freshUsage();
   const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, provider: requested.provider, from: requested.from }, args.overrideUsageStop === true);
-  if (!choice.ok) throw new Error(`${choice.why} Don't work around the rules: end your turn and tell the user.`);
+  if (!choice.ok) throw new Error(choice.fixable ? choice.why : `${choice.why} Don't work around the rules: end your turn and tell the user.`);
   const which = choice.rank === null ? "an override" : `${args.complexity} choice ${choice.rank} of ${backend.getSettings().workerModels[args.complexity].length}`;
   return { provider: choice.provider, model: choice.model, effort: choice.effort, modelChoice: { complexity: args.complexity, reason: args.reason, choice: which, decision: choice.why } };
 }

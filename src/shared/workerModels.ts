@@ -88,12 +88,11 @@ const clampEffort = (e: EffortLevel, min: EffortLevel, max: EffortLevel) => (byR
 /** `rules` with a task's choices replaced, allowing their models and widening the efforts to include them. */
 function withChoices(rules: WorkerModels, complexity: TaskComplexity, choices: WorkerChoice[]): WorkerModels {
   choices = dedupe(choices);
-  const added = choices.map((c) => c.model).filter((m) => !rules.allowedModels.includes(m));
   const efforts = choices.map((c) => c.effort);
   return {
     ...rules,
     [complexity]: choices,
-    allowedModels: rules.allowedModels.length ? [...new Set([...rules.allowedModels, ...added])] : rules.allowedModels,
+    allowedModels: rules.allowedModels.length ? [...new Set([...rules.allowedModels, ...choices.map((c) => c.model)])] : rules.allowedModels,
     minEffort: efforts.reduce((min, e) => (byRank(e, min) < 0 ? e : min), rules.minEffort),
     maxEffort: efforts.reduce((max, e) => (byRank(e, max) > 0 ? e : max), rules.maxEffort),
   };
@@ -279,7 +278,13 @@ export type WorkerDecision =
       /** Every choice weighed, in the order they were: the task's choices, unless an override came first. */
       weighed: WeighedChoice[];
     }
-  | { ok: false; why: string; weighed: WeighedChoice[] };
+  | {
+      ok: false;
+      why: string;
+      weighed: WeighedChoice[];
+      /** The request's own arguments don't fit together or with the choices, so the starter can fix them and try again. */
+      fixable?: boolean;
+    };
 
 /**
  * Whether a plan limit counts against `model`: the provider's general limits do, and a Claude
@@ -310,8 +315,8 @@ export function weighChoice(rules: WorkerModels, choice: WorkerChoice, c: Worker
   const unavailable = c.unavailable(provider);
   if (unavailable) return { kind: "blocked", why: unavailable };
   const report = c.usage[provider];
-  const windows = report ? usageAt(report, c.now).windows.filter((w) => windowCountsFor(w.id, choice.model)) : [];
   if (!report) return { kind: "unknown", why: `${name} hasn't reported plan usage` };
+  const windows = usageAt(report, c.now).windows.filter((w) => windowCountsFor(w.id, choice.model));
   if (!windows.length) return { kind: "unknown", why: `${name} hasn't reported a limit that counts for ${modelLabel(choice.model)}` };
   const limit = (id: string) => `${name}'s ${usageWindowLabel(id).toLowerCase()} limit`;
   const used = windows.find((w) => w.utilization >= 1 - 1e-9 || w.status === "rejected");
@@ -353,13 +358,13 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
   const { complexity, effort } = request;
   // An empty override is none; one with spaces around it is the model it names.
   const model = request.model?.trim() || undefined;
-  const refuse = (why: string): WorkerDecision => ({ ok: false, why, weighed: [] });
+  const refuse = (why: string, fixable?: true): WorkerDecision => ({ ok: false, why, weighed: [], ...(fixable && { fixable }) });
   if (model !== undefined && !modelAllowed(rules, model)) return refuse(`${modelLabel(model)} isn't one of the models workers may use (${rules.allowedModels.map((m) => modelLabel(m)).join(", ")}).`);
   if (effort !== undefined && !effortAllowed(rules, effort)) {
     return refuse(`Workers may run from ${effortLabel(rules.minEffort).toLowerCase()} to ${effortLabel(rules.maxEffort).toLowerCase()} effort, not ${effortLabel(effort).toLowerCase()}.`);
   }
   if (model !== undefined && request.provider !== undefined && providerOfModel(model) !== request.provider) {
-    return refuse(`${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, not one of ${providerLabel(request.provider)}'s.`);
+    return refuse(`${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, not one of ${providerLabel(request.provider)}'s.`, true);
   }
   const listed = rules[complexity];
   const preferred: WorkerChoice[] = model
@@ -368,10 +373,10 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
       ? listed.filter((ch) => providerOfModel(ch.model) === request.provider)
       : [];
   if (request.provider && !preferred.length) {
-    return refuse(`The ${complexity}-task choices have no ${providerLabel(request.provider)} model; to run on ${providerLabel(request.provider)}, pass one of its models.`);
+    return refuse(`The ${complexity}-task choices have no ${providerLabel(request.provider)} model; to run on ${providerLabel(request.provider)}, pass one of its models.`, true);
   }
   // Weighing reads only the model, so an effort override is applied to whichever choice runs.
-  const entries = [...preferred.map((ch) => ({ ch, preferred: true })), ...listed.filter((ch) => !preferred.includes(ch) && ch.model !== model).map((ch) => ({ ch, preferred: false }))].map((e) => ({
+  const entries = [...preferred.map((ch) => ({ ch, preferred: true })), ...listed.filter((ch) => !preferred.some((p) => p.model === ch.model)).map((ch) => ({ ch, preferred: false }))].map((e) => ({
     ...e,
     model: e.ch.model,
     effort: effort ?? e.ch.effort,
@@ -379,11 +384,13 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
   }));
   type Entry = (typeof entries)[number];
   const weighed = entries.map(({ model, effort, state }) => ({ model, effort, state }));
-  const fits = (e: Entry) => e.state.kind === "room" || e.state.kind === "unknown" || (e.preferred && e.state.kind === "over" && !e.state.capped);
+  const roomy = (e: Entry) => e.state.kind === "room" || e.state.kind === "unknown";
+  const fits = (e: Entry) => roomy(e) || (e.preferred && e.state.kind === "over" && !e.state.capped);
   // When none fits: under the cap before at it, then the most headroom; ties go to the earlier.
   const better = (a: Entry, b: Entry) => a.state.kind === "over" && b.state.kind === "over" && (a.state.capped !== b.state.capped ? b.state.capped : a.state.headroom > b.state.headroom);
   const runnable = entries.filter((e) => e.state.kind !== "blocked");
-  const chosen = entries.find(fits) ?? runnable.reduce<Entry | undefined>((best, e) => (!best || better(e, best) ? e : best), undefined);
+  // A preferred choice with room before one over pace, which runs as asked before the others.
+  const chosen = entries.find((e) => e.preferred && roomy(e)) ?? entries.find(fits) ?? runnable.reduce<Entry | undefined>((best, e) => (!best || better(e, best) ? e : best), undefined);
   if (!chosen) {
     const all = entries.map((e) => `${describe(e.model, e.effort)}: ${e.state.why}`).join("; ");
     return { ok: false, why: `No worker can start: ${all}. Try again once usage resets or the rules change.`, weighed };
@@ -392,8 +399,15 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
   const asked = request.from ?? "as asked";
   const how = rank === null ? asked : `as ${complexity}-task choice ${rank}${effort !== undefined ? `, ${asked}` : ""}`;
   const allOver = !fits(chosen);
-  const passed = entries.filter((e, i) => e !== chosen && (allOver || i < entries.indexOf(chosen)));
-  const instead = passed.length ? `; ${allOver ? "no choice has room, so this one, the closest (under the cap first, then the most headroom), runs over" : "passed over"}: ${passed.map((e) => `${describe(e.model, e.effort)} (${e.state.why})`).join(", ")}` : "";
+  const at = entries.indexOf(chosen);
+  const others = (list: Entry[]) => list.map((e) => `${describe(e.model, e.effort)} (${e.state.why})`).join(", ");
+  const passed = entries.filter((e, i) => i < at);
+  const rest = entries.filter((e) => e !== chosen);
+  const instead = allOver
+    ? `; no choice has room, so the closest runs (under the cap first, then the most headroom)${rest.length ? `; the others: ${others(rest)}` : ""}`
+    : passed.length
+      ? `; passed over: ${others(passed)}`
+      : "";
   return {
     ok: true,
     model: chosen.model,

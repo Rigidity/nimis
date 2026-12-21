@@ -108,7 +108,10 @@ describe("worker model rules in create_thread", () => {
       error: expect.stringMatching(/Fable 5.2 isn't one of the models workers may use.*tell the user/),
     });
     expect(await t.start({ complexity: "simple", reason: "x", effort: "max" })).toMatchObject({ error: expect.stringMatching(/not max/) });
-    expect(await t.start({ complexity: "complex", reason: "x", provider: "codex" })).toMatchObject({ error: expect.stringMatching(/pass one of its models/) });
+    // Arguments that don't fit the choices can be fixed and retried, so they aren't refused as against the rules.
+    const noCodex = await t.start({ complexity: "complex", reason: "x", provider: "codex" });
+    expect(noCodex.error).toMatch(/pass one of its models\.$/);
+    expect(noCodex.error).not.toMatch(/work around/);
     expect(t.backend.listThreads()).toHaveLength(before);
     // Naming the provider the rules chose is fine.
     expect(await t.start({ complexity: "complex", reason: "x", provider: "claude" })).toMatchObject({ model: "claude-opus-5-6" });

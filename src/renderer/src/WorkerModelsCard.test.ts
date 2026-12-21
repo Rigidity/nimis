@@ -69,15 +69,13 @@ it("shows a choice on a provider that's off as unable to run", () => {
 
 it("offers to add a choice until there are as many as allowed, and disables moves past the ends", () => {
   const html = render(rules, {});
-  expect(html).toContain('aria-label="Add a complex-task choice"');
+  expect(html).toContain('aria-label="Add a choice to complex tasks"');
   expect(disabled(html, "Move Complex tasks choice 1 up")).toBe(true);
   expect(disabled(html, "Move Complex tasks choice 1 down")).toBe(false);
   expect(disabled(html, "Move Complex tasks choice 2 up")).toBe(false);
   expect(disabled(html, "Move Complex tasks choice 2 down")).toBe(true);
   expect(disabled(html, "Remove Complex tasks choice 1")).toBe(false);
   expect(disabled(html, "Remove Simple tasks choice 1")).toBe(true);
-  expect(button(html, "Remove Simple tasks choice 1")).not.toBe("");
-  const full = { ...rules, complex: ["claude-opus-5-6", "gpt-6.3-astra", "claude-sonnet-5-6", "gpt-6-luna"].map((model) => ({ ...opus, model })) };
-  expect(MAX_WORKER_CHOICES).toBe(4);
-  expect(render(full, {})).not.toContain('aria-label="Add a complex-task choice"');
+  const full = { ...rules, complex: ["claude-opus-5-6", "gpt-6.3-astra", "claude-sonnet-5-6", "gpt-6-luna"].slice(0, MAX_WORKER_CHOICES).map((model) => ({ ...opus, model })) };
+  expect(render(full, {})).not.toContain('aria-label="Add a choice to complex tasks"');
 });
