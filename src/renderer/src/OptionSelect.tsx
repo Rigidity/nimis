@@ -1,5 +1,18 @@
-import type { ReactNode } from "react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { ReactElement, ReactNode } from "react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+
+export type PendingOption = { label: string; hint: string };
+
+export function PendingTooltip({ option, children }: { option?: PendingOption; children: ReactElement }) {
+  if (!option) return children;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent className="max-w-xs wrap-anywhere">{option.hint}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 /** A composer toolbar pill's trigger. */
 export const pillTrigger = "h-7! min-w-0 rounded-full px-2.5 text-xs gap-1.5 shadow-none";
@@ -13,16 +26,21 @@ export function OptionSelect<T extends string>(props: {
   onChange: (value: T) => void;
   onOpenChange?: (open: boolean) => void;
   pill?: boolean;
+  pending?: PendingOption;
   id?: string;
   disabled?: boolean;
 }) {
   return (
     <Select onOpenChange={props.onOpenChange} value={props.value} onValueChange={(v) => props.onChange(v as T)} disabled={props.disabled}>
-      <SelectTrigger id={props.id} size="sm" className={props.pill ? pillTrigger : "w-full"} aria-label={props.label}>
-        {props.pill && props.icon}
-        <SelectValue />
-      </SelectTrigger>
+      <PendingTooltip option={props.pending}>
+        <SelectTrigger id={props.id} size="sm" className={props.pending ? pillTrigger + " text-warning" : props.pill ? pillTrigger : "w-full"}
+          aria-label={props.pending ? `${props.label}. ${props.pending.hint}` : props.label}>
+          {props.pill && props.icon}
+          <SelectValue>{props.pending?.label}</SelectValue>
+        </SelectTrigger>
+      </PendingTooltip>
       <SelectContent>
+        {props.pending && <p className="hidden max-w-64 p-2 text-xs text-warning pointer-coarse:block">{props.pending.hint}</p>}
         {props.options.map((m) => (
           <SelectItem key={m.value} value={m.value}>
             {m.label}

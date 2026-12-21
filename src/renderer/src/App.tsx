@@ -4,7 +4,8 @@ import { foldedMacs, machines, macSection, ordered, organize, remoteClient, sear
 import { desktopName, type DesktopState, type SidebarAction } from "@shared/desktop";
 import { incognitoOpener, localWindow } from "./localWindow";
 import { PrivacyDisclosure } from "./components/PrivacyDisclosure";
-import { TurnSettings } from "./TurnSettings";
+import { ComposerSend } from "./ComposerSend";
+import { ComposerOptions, type ComposerSettings } from "./PendingSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
 import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
@@ -118,7 +119,7 @@ import { SettleChildrenDialog, StartedBy, ThreadNavContext, type ElsewhereThread
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
 import { fileSize, showSendFailure } from "./attachmentFiles";
-import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useHasAttachments, useOpenPage, useOpenRef } from "./ComposerAttachments";
+import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useOpenPage, useOpenRef } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
 import { AutosaveStatus } from "./AutosaveStatus";
@@ -165,8 +166,6 @@ import {
   onSettleRequest,
   regenerateTitle,
   setAutoSettle,
-  setEffort,
-  setPermissionMode,
   settleThread,
   settleThreadNow,
   snoozeChoices,
@@ -1797,35 +1796,12 @@ export function App() {
 
 const composerClass = "rounded-xl bg-card shadow-lg [&_[data-slot=input-group]]:rounded-xl";
 
-/** Stops the running turn; shown in place of the send button while Claude works. */
-function StopButton({ onClick, label = "Stop" }: { onClick: () => void; label?: string }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <PromptInputSubmit status="streaming" type="button" variant="secondary" className="rounded-full bg-foreground text-background hover:bg-foreground/85" aria-label={label} onClick={onClick} />
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  );
-}
-
-/** The thread's permission mode and effort, under the composer. Memoized, so typing doesn't re-render their menus. */
-const ComposerOptions = memo(function ComposerOptions({ threadId, provider, permissionMode, effort }: { provider: ProviderId; threadId: string; permissionMode: PermissionMode; effort: EffortLevel }) {
-  return (
-    // Narrowed (their labels cut short) on a phone rather than pushing the send button out of the box.
-    <PromptInputTools className="min-w-0">
-      <PermissionSelect provider={provider} pill value={permissionMode} onChange={(mode) => void setPermissionMode(threadId, mode)} />
-      <EffortSelect pill value={effort} onChange={(effort) => void setEffort(threadId, effort)} />
-    </PromptInputTools>
-  );
-});
-
 /**
  * The reply box under a thread. It holds the draft itself, so a keystroke re-renders only the
  * composer, not the thread view and its timeline. The draft is saved as it's typed (see drafts.ts).
  */
 const Composer = memo(function Composer({
-  model, provider, sessionId,
+  model, provider, sessionId, activeSettings, permissionChange,
   threadId,
   permissionMode,
   effort,
@@ -1842,15 +1818,11 @@ const Composer = memo(function Composer({
   dropZone,
   quotes,
   removeQuotes,
-}: {
+}: ComposerSettings & {
   quotes: DiffQuote[];
   removeQuotes: (quotes: DiffQuote[]) => void;
-  model: string | null;
-  provider: ProviderId;
   sessionId: string | null;
   threadId: string;
-  permissionMode: PermissionMode;
-  effort: EffortLevel;
   busy: boolean;
   settingUp: boolean;
   /** Whether the thread is waiting on the user: an approval or a question. */
@@ -1943,34 +1915,20 @@ const Composer = memo(function Composer({
             canClear={assistant && !busy} quoted={quotes.length > 0} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>
         <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
-          <ComposerOptions provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
+          <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
           <div className="flex shrink-0 items-center gap-1">
             {readAloud && !conversing && <AutoReadButton />}
             {assistant && voice && <VoiceConversationControl threadId={threadId} busy={busy} waiting={waiting} readAloud={readAloud} disabled={!canSend} />}
             <VoiceInput assistant={assistant} enabled={voice && !conversing} disabled={!canSend || guard.sending} context={{ threadId }} onText={insertIntoDraft(textareaRef, draft, setDraft)} />
             <SnippetMenu snippets={snippets} onPick={insertSnippet} returnFocus={focusComposer} disabled={!canSend || guard.sending} />
             <AttachButton disabled={!canSend || guard.sending} />
-            <ComposerSend threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
+            <ComposerSend keepStop={!!activeSettings && activeSettings.permissionMode !== permissionMode} threadId={threadId} busy={busy} sending={guard.sending} canSend={canSend && !guard.sending} hasText={!!draft.trim() || quotes.length > 0} />
           </div>
         </PromptInputFooter>
       </PromptInput>
     </>
   );
 });
-
-/** Sends the draft, or stops the running turn while there's nothing to send. */
-function ComposerSend({ threadId, busy, sending, canSend, hasText }: { threadId: string; busy: boolean; sending: boolean; canSend: boolean; hasText: boolean }) {
-  const hasAttachments = useHasAttachments();
-  const hasDraft = hasText || hasAttachments;
-  // Stopping the turn and cancelling the upload are separate actions.
-  if (busy && sending) return <StopButton label="Stop the current turn (files keep copying)" onClick={() => void interruptThread(threadId)} />;
-  if (busy && !hasDraft) return <StopButton onClick={() => void interruptThread(threadId)} />;
-  return (
-    <PromptInputSubmit className="rounded-full" disabled={!canSend || !hasDraft} aria-label="Send">
-      <ArrowUp />
-    </PromptInputSubmit>
-  );
-}
 
 const TAB_LABELS: Record<ThreadTab, { label: string; icon: ReactNode }> = {
   chat: { label: "Chat", icon: <MessageSquare /> },
@@ -2382,9 +2340,9 @@ const ThreadView = memo(function ThreadView({
               <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
             )}
             <ReadAloudBar threadId={thread.id} onOpenThread={onOpenThread} />
-            <TurnSettings thread={thread} />
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
+              activeSettings={thread.activeSettings} permissionChange={thread.permissionChange}
               model={thread.model} provider={thread.provider} sessionId={thread.sessionId}
               threadId={thread.id}
               permissionMode={thread.permissionMode}

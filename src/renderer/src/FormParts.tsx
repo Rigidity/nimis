@@ -8,15 +8,15 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ProviderId } from "@shared/providers";
-import { OptionSelect } from "./OptionSelect";
+import { OptionSelect, type PendingOption } from "./OptionSelect";
 
 // Form pieces and buttons shared by the new-thread page, Settings, the sidebar and Schedules.
 
-export function PermissionSelect({ provider, ...props }: { provider: ProviderId | undefined; value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean; disabled?: boolean }) {
+export function PermissionSelect({ provider, ...props }: { provider: ProviderId | undefined; value: PermissionMode; onChange: (mode: PermissionMode) => void; pill?: boolean; pending?: PendingOption; disabled?: boolean }) {
   return <OptionSelect label="Permission mode" icon={<Shield className="size-3.5" />} options={permissionModes(provider)} {...props} />;
 }
 
-export function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean; label?: string }) {
+export function EffortSelect(props: { value: EffortLevel; onChange: (effort: EffortLevel) => void; pill?: boolean; pending?: PendingOption; label?: string }) {
   return <OptionSelect label="Reasoning effort" icon={<Brain className="size-3.5" />} options={EFFORT_LEVELS} {...props} />;
 }
 
