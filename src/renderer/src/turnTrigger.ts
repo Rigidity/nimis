@@ -13,7 +13,7 @@ export interface InputOrigin {
   directEdit?: true;
   scheduled?: ScheduledInput;
   fromNimis?: true;
-  pairedAssignment?: true;
+  delegatedBy?: string;
   restored?: true;
 }
 
@@ -38,12 +38,12 @@ export function describeInput(input: InputOrigin): InputDisplay | null {
     };
   }
   const kind = input.restored ? "restored" : "message";
-  if (input.pairedAssignment) return { kind, heading: "Message from the paired desktop lead", body: input.text };
-  // A sender note takes precedence over a paired prefix in a thread's own words.
-  if (!input.fromNimis && sent) return { kind, heading: "Message from another thread", sender: sent.senderId, body };
-  if (!input.fromNimis && input.text.startsWith(PEER_PREFIX)) {
+  if (input.delegatedBy === "paired desktop") return { kind, heading: "Message from the paired desktop lead", body: input.text };
+  // Paired steering can quote a sender note. Otherwise a thread message can quote the prefix.
+  if (!input.fromNimis && (!sent || input.delegatedBy === "peer") && input.text.startsWith(PEER_PREFIX)) {
     return { kind, heading: "Message from the paired desktop lead", body: input.text.slice(PEER_PREFIX.length) };
   }
+  if (!input.fromNimis && sent) return { kind, heading: "Message from another thread", sender: sent.senderId, body };
   // Only what Nimis is known to have written is summarized loosely. Older history has no such mark,
   // and parseNotice takes only an exact note, so an edited one stays the bubble it was.
   const notice = parseNotice(input.text) ?? joinedNotices(input.text) ?? (input.fromNimis ? nimisNote(input.text) : null);

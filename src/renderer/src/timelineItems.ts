@@ -235,7 +235,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
     const key = String(seq);
     switch (event.kind) {
       case "user": {
-        const origin = { ...(event.delegatedBy === "paired desktop" && { pairedAssignment: true as const }), ...(event.fromUser && { fromUser: true as const }), ...(event.directEdit && { directEdit: true as const }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }) };
+        const origin = { ...(event.delegatedBy && { delegatedBy: event.delegatedBy }), ...(event.fromUser && { fromUser: true as const }), ...(event.directEdit && { directEdit: true as const }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }) };
         items.push({ kind: "user", key, text: event.text, ...origin, ...(event.sentAt !== undefined && { sentAt: event.sentAt }), ...(restored.has(seq) && { restored: true as const }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
         if (event.uuid) awaiting.push({ uuid: event.uuid, input: { text: event.text, ...origin } });
         between = null;
