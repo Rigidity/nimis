@@ -39,10 +39,18 @@ describe("what started a turn", () => {
 
   it("shows messages from other threads and the paired desktop lead by sender", () => {
     expect(describeInput({ text: withSenderNote("Please review #12", "worker") }))
-      .toEqual({ kind: "message", heading: "Message from another thread", sender: "worker", body: "Please review #12" });
-    // Even restored from the queue after a restart, with no sender recorded.
+      .toEqual({ kind: "bubble", heading: "Message from another thread", sender: "worker", body: "Please review #12" });
+    // Steering has no sender id.
     expect(describeInput({ text: PEER_PREFIX + "stop after tests" }))
-      .toEqual({ kind: "message", heading: "Message from the paired desktop lead", body: "stop after tests" });
+      .toEqual({ kind: "bubble", heading: "Message from the paired desktop lead", body: "stop after tests" });
+  });
+
+  it("keeps restored inputs on cards, including delegated and paired messages", () => {
+    for (const text of ["hello", withSenderNote("hello", "w"), PEER_PREFIX + "hello"]) {
+      expect(describeInput({ text, restored: true })).toMatchObject({ kind: "restored", body: "hello" });
+    }
+    expect(describeInput({ text: withSenderNote("hello", "w"), restored: true })).toMatchObject({ sender: "w" });
+    expect(describeInput({ text: "hello", restored: true, fromUser: true })).toMatchObject({ kind: "restored" });
   });
 
   it("summarizes each of Nimis's notes in a line or two instead of its instructions", () => {

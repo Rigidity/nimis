@@ -1,6 +1,4 @@
-// What started each of a thread's turns, as the timeline shows it. Anything the user didn't write
-// themselves (a schedule, another thread, Nimis's own updates, the session carrying on by itself)
-// shows as an event card (see NoticeCard) with a short summary, never as a bare bubble or nothing.
+// Agent messages use attributed bubbles. Automation and recovery use event cards.
 
 import { githubLink, parseGitHubRef } from "@shared/links";
 import { parseSenderNote, PEER_PREFIX } from "@shared/threadRefs";
@@ -15,17 +13,20 @@ export interface InputOrigin {
   directEdit?: true;
   scheduled?: ScheduledInput;
   fromNimis?: true;
+  pairedAssignment?: true;
+  restored?: true;
 }
 
-export type InputCard =
+export type InputDisplay =
   /** `sender`: the thread that sent it or set it up, if one did. */
   | ({ kind: "notice"; sender?: string } & Notice)
   /** A message with words of its own: `body` is them, `sender` the thread that sent it, if one did. */
-  | { kind: "message"; heading: string; sender?: string; body: string };
+  | { kind: "bubble" | "restored"; heading: string; sender?: string; body: string };
 
-/** How a message that started a turn shows: null for the user's own, which stay bubbles. */
-export function describeInput(input: InputOrigin): InputCard | null {
-  if (input.fromUser || input.directEdit) return null;
+/** How a message that started a turn shows: null for ordinary unattributed bubbles. */
+export function describeInput(input: InputOrigin): InputDisplay | null {
+  const restored = input.restored ? { kind: "restored" as const, heading: "Restored message", body: input.text } : null;
+  if (input.fromUser || input.directEdit) return restored;
   const sent = parseSenderNote(input.text);
   const body = sent?.text ?? input.text;
   if (input.scheduled) {
@@ -36,15 +37,17 @@ export function describeInput(input: InputOrigin): InputCard | null {
       rows: [excerpt(body.trim().split("\n")[0] ?? "")], ...(sent && { sender: sent.senderId }),
     };
   }
-  // A thread's message ends with the note naming it, so its text can't pass for the lead's.
-  if (sent) return { kind: "message", heading: "Message from another thread", sender: sent.senderId, body };
-  if (input.text.startsWith(PEER_PREFIX)) {
-    return { kind: "message", heading: "Message from the paired desktop lead", body: input.text.slice(PEER_PREFIX.length) };
+  const kind = input.restored ? "restored" : "bubble";
+  if (input.pairedAssignment) return { kind, heading: "Message from the paired desktop lead", body: input.text };
+  // A sender note takes precedence over a paired prefix in a thread's own words.
+  if (!input.fromNimis && sent) return { kind, heading: "Message from another thread", sender: sent.senderId, body };
+  if (!input.fromNimis && input.text.startsWith(PEER_PREFIX)) {
+    return { kind, heading: "Message from the paired desktop lead", body: input.text.slice(PEER_PREFIX.length) };
   }
   // Only what Nimis is known to have written is summarized loosely. Older history has no such mark,
   // and parseNotice takes only an exact note, so an edited one stays the bubble it was.
   const notice = parseNotice(input.text) ?? joinedNotices(input.text) ?? (input.fromNimis ? nimisNote(input.text) : null);
-  return notice && { kind: "notice", ...notice };
+  return notice ? { kind: "notice", ...notice } : restored;
 }
 
 /** Several PRs' activity in one message (see Backend.sendNimisNote): one card, every PR's rows. */
@@ -74,8 +77,8 @@ function prUrl(ref: string): string {
 }
 
 /** Nimis's notes parseNotice doesn't rebuild exactly: recognized by their first line, else summarized by it. */
-function nimisNote(text: string): Notice | null {
-  if (!isNimisNote(text)) return null;
+function nimisNote(text: string): Notice {
+  if (!isNimisNote(text)) return { heading: "Note from Nimis", rows: [excerpt(text)] };
   // Updates whose rows the structured reader couldn't take apart: each row in full, as written.
   const lines = watchNoteLines(text);
   if (lines) {

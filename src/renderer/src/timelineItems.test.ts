@@ -1,3 +1,4 @@
+import { describeInput } from "./turnTrigger";
 import { withSenderNote } from "@shared/threadRefs";
 import { prActivityMessage } from "@shared/notices";
 import { describe, expect, it } from "vitest";
@@ -16,7 +17,14 @@ const toolResult = (id: string, content: unknown, isError = false) =>
   sdk({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } });
 const result = (fields: Record<string, unknown>) => sdk({ type: "result", duration_ms: 1000, num_turns: 1, total_cost_usd: 0.01, ...fields });
 
-it("marks only restored bubbles when the recovery notice arrives", () => {
+it("attributes paired assignments without a sender note and keeps delivery times", () => {
+  const [item] = buildItems(stored({ kind: "user", text: "Delegated from Studio", delegatedBy: "paired desktop", sentAt: 10 }));
+  expect(item).toMatchObject({ kind: "user", sentAt: 10, at: 0 });
+  if (item?.kind !== "user") throw new Error("missing input");
+  expect(describeInput(item)).toEqual({ kind: "bubble", heading: "Message from the paired desktop lead", body: item.text });
+});
+
+it("marks only restored inputs when the recovery notice arrives", () => {
   const report = prActivityMessage("acme/project", 12, { failed: [], newThreads: 1, changesRequested: false, conflicts: false }, true);
   const items = buildItems(stored(
     { kind: "user", text: "first" },
