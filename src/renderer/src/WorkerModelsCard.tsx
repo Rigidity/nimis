@@ -66,55 +66,58 @@ export function WorkerModelsCard({
     const added = nextChoice(rules, complexity, providers);
     return (
       <SettingRow title={title} description={description} stacked>
-        <ol className="flex flex-col gap-2" aria-label={`${title} choices, in order`}>
-          {choices.map((choice, i) => {
-            const nameOf = (place: number) => `${title} choice ${place + 1}`;
-            const name = nameOf(i);
-            const state = decision.weighed[i].state;
-            const move = (by: -1 | 1) => {
-              onChange(withChoiceMoved(rules, complexity, i, by));
-              // Rows are kept by place, and a move changes no row's buttons, so focus can follow the moved choice now.
-              focusMove(nameOf(i + by), by);
-            };
-            return (
-              // Keyed by place, so editing a row's model or effort keeps it, and its focus.
-              <li key={i} className="flex flex-col gap-1">
-                <div className="flex items-center gap-2 max-md:flex-wrap">
-                  <span className="w-4 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
-                  <div className="min-w-0 flex-1">
-                    <ModelSelect label={`${name} model`} value={choice.model} onChange={(model) => onChange(withChoice(rules, complexity, i, { ...choice, model }))} providers={withProvider(providers, choice.model)} />
+        {/* The stacked slot is a plain block, so the list, the add button and the pick need their own spacing. */}
+        <div className="flex flex-col gap-3">
+          <ol className="flex flex-col gap-3" aria-label={`${title} choices, in order`}>
+            {choices.map((choice, i) => {
+              const nameOf = (place: number) => `${title} choice ${place + 1}`;
+              const name = nameOf(i);
+              const state = decision.weighed[i].state;
+              const move = (by: -1 | 1) => {
+                onChange(withChoiceMoved(rules, complexity, i, by));
+                // Rows are kept by place, and a move changes no row's buttons, so focus can follow the moved choice now.
+                focusMove(nameOf(i + by), by);
+              };
+              return (
+                // Keyed by place, so editing a row's model or effort keeps it, and its focus.
+                <li key={i} className="flex flex-col gap-0.5">
+                  <div className="flex items-center gap-2 max-md:flex-wrap">
+                    <span className="w-4 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
+                    <div className="min-w-0 flex-1">
+                      <ModelSelect label={`${name} model`} value={choice.model} onChange={(model) => onChange(withChoice(rules, complexity, i, { ...choice, model }))} providers={withProvider(providers, choice.model)} />
+                    </div>
+                    <div className="w-32 shrink-0">
+                      <EffortSelect label={`${name} effort`} value={choice.effort} onChange={(effort) => onChange(withChoice(rules, complexity, i, { ...choice, effort }))} />
+                    </div>
+                    <ChoiceStatus state={state} picked={i === picked} />
+                    <div className="flex shrink-0">
+                      <Button variant="ghost" size="icon-xs" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => move(-1)}>
+                        <ArrowUp />
+                      </Button>
+                      <Button variant="ghost" size="icon-xs" aria-label={`Move ${name} down`} disabled={i === choices.length - 1} onClick={() => move(1)}>
+                        <ArrowDown />
+                      </Button>
+                      <Button variant="ghost" size="icon-xs" aria-label={`Remove ${name}`} disabled={choices.length === 1} onClick={() => onChange(withoutChoice(rules, complexity, i))}>
+                        <X />
+                      </Button>
+                    </div>
                   </div>
-                  <div className="w-32 shrink-0">
-                    <EffortSelect label={`${name} effort`} value={choice.effort} onChange={(effort) => onChange(withChoice(rules, complexity, i, { ...choice, effort }))} />
-                  </div>
-                  <ChoiceStatus state={state} picked={i === picked} />
-                  <div className="flex shrink-0">
-                    <Button variant="ghost" size="icon-xs" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => move(-1)}>
-                      <ArrowUp />
-                    </Button>
-                    <Button variant="ghost" size="icon-xs" aria-label={`Move ${name} down`} disabled={i === choices.length - 1} onClick={() => move(1)}>
-                      <ArrowDown />
-                    </Button>
-                    <Button variant="ghost" size="icon-xs" aria-label={`Remove ${name}`} disabled={choices.length === 1} onClick={() => onChange(withoutChoice(rules, complexity, i))}>
-                      <X />
-                    </Button>
-                  </div>
-                </div>
-                <p className="pl-6 text-xs text-muted-foreground">{state.why}</p>
-              </li>
-            );
-          })}
-        </ol>
-        {choices.length < MAX_WORKER_CHOICES && added && (
-          <Button variant="outline" size="sm" className="self-start" aria-label={`Add a choice to ${title.toLowerCase()}`} onClick={() => onChange(withChoice(rules, complexity, choices.length, added))}>
-            <Plus />
-            Add a choice
-          </Button>
-        )}
-        <p className="text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">Right now: </span>
-          {decision.why}
-        </p>
+                  <p className="pl-6 text-xs text-muted-foreground">{state.why}</p>
+                </li>
+              );
+            })}
+          </ol>
+          {choices.length < MAX_WORKER_CHOICES && added && (
+            <Button variant="outline" size="sm" className="self-start" aria-label={`Add a choice to ${title.toLowerCase()}`} onClick={() => onChange(withChoice(rules, complexity, choices.length, added))}>
+              <Plus />
+              Add a choice
+            </Button>
+          )}
+          <p className="text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">Right now: </span>
+            {decision.why}
+          </p>
+        </div>
       </SettingRow>
     );
   };
@@ -151,30 +154,32 @@ export function WorkerModelsCard({
             description={rules.allowedModels.length ? "Workers may only use these. The models of the choices stay allowed." : "Any model. Tick some to allow only those."}
             stacked
           >
-            <div className="grid grid-cols-2 gap-x-4 gap-y-2 max-md:grid-cols-1">
-              {models.map((m) => {
-                const id = `worker-model-${m.value}`;
-                const checked = rules.allowedModels.includes(m.value);
-                return (
-                  <div key={m.value} className="flex items-center gap-2">
-                    <Checkbox
-                      id={id}
-                      checked={checked}
-                      disabled={locked.includes(m.value)}
-                      onCheckedChange={(v) => onChange(withAllowedModel(rules, m.value, v === true))}
-                    />
-                    <Label htmlFor={id} className="font-normal">
-                      {m.label}
-                    </Label>
-                  </div>
-                );
-              })}
+            <div className="flex flex-col gap-3">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-2 max-md:grid-cols-1">
+                {models.map((m) => {
+                  const id = `worker-model-${m.value}`;
+                  const checked = rules.allowedModels.includes(m.value);
+                  return (
+                    <div key={m.value} className="flex items-center gap-2">
+                      <Checkbox
+                        id={id}
+                        checked={checked}
+                        disabled={locked.includes(m.value)}
+                        onCheckedChange={(v) => onChange(withAllowedModel(rules, m.value, v === true))}
+                      />
+                      <Label htmlFor={id} className="font-normal">
+                        {m.label}
+                      </Label>
+                    </div>
+                  );
+                })}
+              </div>
+              {rules.allowedModels.length > 0 && (
+                <Button variant="outline" size="sm" className="self-start" onClick={() => set({ allowedModels: [] })}>
+                  Allow any model
+                </Button>
+              )}
             </div>
-            {rules.allowedModels.length > 0 && (
-              <Button variant="outline" size="sm" className="self-start" onClick={() => set({ allowedModels: [] })}>
-                Allow any model
-              </Button>
-            )}
           </SettingRow>
           <SettingRow title="Allowed efforts" description="From the lowest to the highest a worker may run at. The choices' efforts move to fit.">
             <div className="flex gap-2">
