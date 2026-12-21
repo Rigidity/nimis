@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { type EffortLevel, formatPercent, isBusy, leastPermissive, PERMISSION_VALUES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
-import { PACE_SLACK, type TaskComplexity } from "@shared/workerModels";
+import { choiceStateLabel, PACE_SLACK, type TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
@@ -1174,13 +1174,10 @@ function workerModelRules(backend: Backend) {
   const rules = backend.getSettings().workerModels;
   if (!rules.enabled) return {};
   const tier = (complexity: TaskComplexity) => {
+    // With no override, the decision weighs the task's choices in order.
     const decision = backend.workerModel({ complexity });
-    const weighed = decision.weighed ?? [];
     return {
-      choices: rules[complexity].map((c) => {
-        const state = weighed.find((w) => w.model === c.model && w.effort === c.effort)?.state;
-        return { model: c.model, effort: c.effort, ...(state && { status: `${state.kind === "room" ? "has room" : state.kind === "over" ? "over" : "can't run"}: ${state.why}` }) };
-      }),
+      choices: decision.weighed.map((w) => ({ model: w.model, effort: w.effort, status: `${choiceStateLabel(w.state)}: ${w.state.why}` })),
       now: decision.ok ? { model: decision.model, effort: decision.effort, why: decision.why } : { none: decision.why },
     };
   };
@@ -1190,7 +1187,7 @@ function workerModelRules(backend: Backend) {
       complex: tier("complex"),
       allowedModels: rules.allowedModels.length ? rules.allowedModels : "any",
       efforts: `${rules.minEffort} to ${rules.maxEffort}`,
-      routing: `Each task gets the first of its choices whose provider has room: weekly use no more than ${PACE_SLACK * 100} points ahead of the share of the week gone, and every limit for the model under the ${rules.capPercent}% cap. Unreported or stale usage keeps the order. When every choice is over, the one with the most headroom. A complex task never gets a simple choice.`,
+      routing: `Each task gets the first of its choices whose provider has room: every limit for the model under the ${rules.capPercent}% cap, and weekly use at most ${PACE_SLACK * 100} points ahead of the share of the week gone. Unreported or stale usage keeps the order. When every choice is over, one under the cap first, then the most headroom. A complex task never gets a simple choice.`,
     },
   };
 }
@@ -1270,8 +1267,8 @@ async function workerModel(
   await backend.freshUsage();
   const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, provider: requested.provider, from: requested.from }, args.overrideUsageStop === true);
   if (!choice.ok) throw new Error(`${choice.why} Don't work around the rules: end your turn and tell the user.`);
-  const rank = choice.rank === null ? "an override" : `${args.complexity} choice ${choice.rank} of ${backend.getSettings().workerModels[args.complexity].length}`;
-  return { provider: choice.provider, model: choice.model, effort: choice.effort, modelChoice: { complexity: args.complexity, reason: args.reason, choice: rank, decision: choice.why } };
+  const which = choice.rank === null ? "an override" : `${args.complexity} choice ${choice.rank} of ${backend.getSettings().workerModels[args.complexity].length}`;
+  return { provider: choice.provider, model: choice.model, effort: choice.effort, modelChoice: { complexity: args.complexity, reason: args.reason, choice: which, decision: choice.why } };
 }
 
 /**

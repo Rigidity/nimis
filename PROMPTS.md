@@ -1398,11 +1398,11 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `links.items.role` — Default implementing.
 - `exactTitle` — Disable automatic naming only for an exact user-specified title.
 - `workspace` — worktree creates a branch. local shares the main checkout. Defaults to the project's default, else worktree. @no-project uses its own local folder.
-- `provider` — The coding agent to run it with: "claude" (Claude Code), "codex" (Codex). Defaults to the provider of `model`, else of the default model.
+- `provider` — The coding agent to run it with: "claude" (Claude Code), "codex" (Codex). Defaults to the provider of `model`, else of the default model. While the worker model rules are on, their choices on this provider go first.
 - `model` — A model id of the provider's, like claude-fable-5-2 or claude-opus-5-6. Defaults to the project's or user's default model, if it's the provider's, or the worker model rules' choice while they're on.
 - `effort` — Reasoning effort. Defaults to the project's or user's default, or the worker model rules' choice while they're on.
-- `complexity` — How hard the task is. Required while the user's worker model rules are on (get_usage shows them): they pick the model and effort for it, and fall back to the simple choice when the budget runs low. Pass model or effort only to override them, as the user asked; overrides outside the rules are refused.
-- `reason` — Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override.
+- `complexity` — How hard the task is. Required while the user's worker model rules are on (get_usage shows them): each complexity has ranked model and effort choices, which may span providers, and the worker gets the first whose provider has room (weekly use on pace and every limit under the cap), else the one with the most headroom. A complex task stays complex and only changes provider. Pass model, effort or provider only to override them, as the user asked; overrides outside the rules are refused.
+- `reason` — Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override. The result's modelChoice says which choice the rules picked and why.
 - `permissionMode` — From least to most allowed: "plan", "auto", "bypassPermissions" (skips ordinary prompts and applies shared proposals directly, keeps questions for the user, follows Settings for safety checks and sandbox exceptions: Ask by default, Approve or Reject). At most this thread's own mode. Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.
 
 ### current_thread
@@ -1474,7 +1474,7 @@ Thread status, links, pending input and recent messages, on this or a paired des
 
 ### get_usage
 
-Last reported provider limits, resets, weekly stop threshold and thread cost. API keys show cost only.
+Last reported provider limits, resets, weekly stop threshold, worker model routing and thread cost. API keys show cost only.
 
 ### git_log
 

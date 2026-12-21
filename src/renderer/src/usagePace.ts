@@ -4,8 +4,6 @@
 import { formatPercent, USAGE_READINGS_MS, type UsageWindow, windowHasReset, windowLength } from "@shared/types";
 import { formatDuration } from "./time";
 
-export { windowLength } from "@shared/types";
-
 /** Within this much of the elapsed share, usage counts as on pace rather than ahead or behind. */
 const ON_PACE = 0.02;
 /**

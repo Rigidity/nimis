@@ -6,7 +6,7 @@
 // what it would choose now with the same function.
 
 import { enabledModel, modelLabel, modelOptions, PROVIDERS, providerOfModel, type ProviderId } from "./providers";
-import { EFFORT_LEVELS, effortLabel, type EffortLevel, formatPercent, providerLabel, type ProviderUsage, usageAt, usageWindowLabel, usageWindowParts, windowLength } from "./types";
+import { EFFORT_LEVELS, effortLabel, type EffortLevel, formatPercent, providerLabel, type ProviderUsage, usageAt, usageWindowLabel, usageWindowParts, windowHasReset, windowLength } from "./types";
 
 export type TaskComplexity = "simple" | "complex";
 
@@ -119,18 +119,17 @@ export function withChoiceMoved(rules: WorkerModels, complexity: TaskComplexity,
 }
 
 /**
- * A choice to add to a task's, at its last choice's effort: the usual model of an enabled provider
- * the task doesn't use yet, so a second choice moves work to another plan; else another model of an
- * enabled provider, preferring allowed ones.
+ * A choice to add to a task's, at its last choice's effort, or null when there's no model left to
+ * add: the usual model of an enabled provider the task doesn't use yet, so a second choice moves
+ * work to another plan, then the other models of the enabled providers; an allowed one first.
  */
-export function nextChoice(rules: WorkerModels, complexity: TaskComplexity, providers: readonly ProviderId[]): WorkerChoice {
+export function nextChoice(rules: WorkerModels, complexity: TaskComplexity, providers: readonly ProviderId[]): WorkerChoice | null {
   const choices = rules[complexity];
-  const effort = choices[choices.length - 1].effort;
-  const usedProviders = new Set(choices.map((c) => providerOfModel(c.model)));
-  const fresh = providers.find((p) => !usedProviders.has(p));
-  if (fresh) return { model: PROVIDERS[fresh][complexity === "simple" ? "utilityModel" : "defaultModel"], effort };
-  const unused = modelOptions(null, providers).map((o) => o.value).filter((m) => !choices.some((c) => c.model === m));
-  return { model: unused.find((m) => modelAllowed(rules, m)) ?? unused[0] ?? choices[0].model, effort };
+  const kind = complexity === "simple" ? "utilityModel" : "defaultModel";
+  const fresh = providers.filter((p) => !choices.some((c) => providerOfModel(c.model) === p)).map((p) => PROVIDERS[p][kind]);
+  const unused = [...fresh, ...modelOptions(null, providers).map((o) => o.value)].filter((m) => !choices.some((c) => c.model === m));
+  const model = unused.find((m) => modelAllowed(rules, m)) ?? unused[0];
+  return model ? { model, effort: choices[choices.length - 1].effort } : null;
 }
 
 /** `rules` with one end of the allowed efforts moved, moving the other end and the choices' efforts to fit. */
@@ -146,8 +145,7 @@ export function turnedOn(rules: WorkerModels, providers: readonly ProviderId[]):
   let next = { ...rules, enabled: true };
   for (const complexity of TASK_COMPLEXITIES) {
     const kind = complexity === "simple" ? "utilityModel" : "defaultModel";
-    const moved = dedupe(next[complexity].map((c) => ({ ...c, model: enabledModel(c.model, providers, kind) })));
-    if (moved.length !== next[complexity].length || moved.some((c, i) => !sameChoice(c, next[complexity][i]))) next = withChoices(next, complexity, moved);
+    next = withChoices(next, complexity, next[complexity].map((c) => ({ ...c, model: enabledModel(c.model, providers, kind) })));
   }
   return next;
 }
@@ -247,15 +245,21 @@ export interface WorkerConditions {
 }
 
 /**
- * Where a choice stands: "room" when its provider has room, or its usage is unknown (the order
- * decides then); "over" when a limit for its model is past the pace or the cap, with how far
- * (`headroom`, negative) and whether it's the cap; "blocked" when it can't run at all.
+ * Where a choice stands: "room" when its provider has room; "unknown" when its usage isn't reported
+ * or is stale, where the order decides as for room; "over" when a limit for its model is at the cap
+ * (`capped`) or a weekly one is over pace, with how far (`headroom`, negative); "blocked" when it
+ * can't run at all.
  */
-export type ChoiceState = { kind: "room"; why: string } | { kind: "over"; why: string; headroom: number; capped: boolean } | { kind: "blocked"; why: string };
+export type ChoiceState = { kind: "room" | "unknown"; why: string } | { kind: "over"; why: string; headroom: number; capped: boolean } | { kind: "blocked"; why: string };
+
+/** A choice's state in a few words, for Settings and get_usage. */
+export function choiceStateLabel(state: ChoiceState): string {
+  if (state.kind === "over") return state.capped ? "At the cap" : "Over pace";
+  return { room: "Has room", unknown: "Usage unknown", blocked: "Can't run" }[state.kind];
+}
 
 /** A choice the decision weighed, and where it stood. */
 export interface WeighedChoice extends WorkerChoice {
-  provider: ProviderId;
   state: ChoiceState;
 }
 
@@ -265,13 +269,13 @@ export type WorkerDecision =
       model: string;
       effort: EffortLevel;
       provider: ProviderId;
-      /** Its place in the task's choices, from 1; null for an override that isn't one. */
+      /** Its place in the task's choices, from 1; null when it ran as an override asked. */
       rank: number | null;
       why: string;
-      /** Every choice weighed, in the order they were. */
+      /** Every choice weighed, in the order they were: the task's choices, unless an override came first. */
       weighed: WeighedChoice[];
     }
-  | { ok: false; why: string; weighed?: WeighedChoice[] };
+  | { ok: false; why: string; weighed: WeighedChoice[] };
 
 /**
  * Whether a plan limit counts against `model`: the provider's general limits do, and a Claude
@@ -291,9 +295,10 @@ const WEEK = 7 * 24 * 3_600_000;
 
 /**
  * Where `choice` stands under the rules: blocked when its provider is unavailable or a limit for its
- * model is used up; over when a limit for it is at the cap, or a weekly one is more than PACE_SLACK
- * ahead of the share of the week gone; else room. Usage that isn't reported counts as room, and a
- * stale report only counts against a provider, since usage only grows until a reset.
+ * model is used up; over when any limit for it is at the cap, or a weekly one is more than
+ * PACE_SLACK ahead of the share of the week gone; else room. Usage that isn't reported is unknown,
+ * and so is a stale report that shows room, but a stale one still counts against a provider, since
+ * usage only grows until a reset.
  */
 export function weighChoice(rules: WorkerModels, choice: WorkerChoice, c: WorkerConditions): ChoiceState {
   const provider = providerOfModel(choice.model);
@@ -302,95 +307,95 @@ export function weighChoice(rules: WorkerModels, choice: WorkerChoice, c: Worker
   if (unavailable) return { kind: "blocked", why: unavailable };
   const report = c.usage[provider];
   const windows = report ? usageAt(report, c.now).windows.filter((w) => windowCountsFor(w.id, choice.model)) : [];
-  if (!report || !windows.length) return { kind: "room", why: `${name} hasn't reported plan usage, so its room is unknown` };
+  if (!report || !windows.length) return { kind: "unknown", why: `${name} hasn't reported plan usage` };
   const limit = (id: string) => `${name}'s ${usageWindowLabel(id).toLowerCase()} limit`;
   const used = windows.find((w) => w.utilization >= 1 - 1e-9 || w.status === "rejected");
   if (used) return { kind: "blocked", why: `${limit(used.id)} is used up` };
   const cap = rules.capPercent / 100;
-  // Each limit's allowance: the cap, or for a weekly one the share of the week gone (plus the slack) if that's less.
   const measured = windows.map((w) => {
-    const elapsed = windowLength(w.id) === WEEK && w.resetsAt !== null ? Math.min(1, Math.max(0, 1 - (w.resetsAt - c.now) / WEEK)) : null;
-    const paced = elapsed !== null && elapsed + PACE_SLACK < cap;
-    const allowance = paced ? elapsed + PACE_SLACK : cap;
-    const at = `${limit(w.id)} is at ${formatPercent(w.utilization)}`;
-    const why = paced ? `${at} with ${formatPercent(elapsed)} of the week gone` : `${at}${elapsed === null ? "" : ` with ${formatPercent(elapsed)} of the week gone`}, ${w.utilization >= cap - 1e-9 ? "at or past" : "under"} the ${rules.capPercent}% cap`;
-    return { headroom: allowance - w.utilization, capped: !paced, why };
+    // The share of the week gone, for a weekly limit that says when it resets and hasn't since the report.
+    const elapsed = windowLength(w.id) === WEEK && w.resetsAt !== null && !windowHasReset(w, c.now) ? Math.min(1, Math.max(0, 1 - (w.resetsAt - c.now) / WEEK)) : null;
+    return {
+      at: `${limit(w.id)} is at ${formatPercent(w.utilization)}${elapsed === null ? "" : ` with ${formatPercent(elapsed)} of the week gone`}`,
+      capRoom: cap - w.utilization,
+      paceRoom: elapsed === null ? Infinity : elapsed + PACE_SLACK - w.utilization,
+    };
   });
-  const tightest = measured.reduce((a, b) => (b.headroom < a.headroom ? b : a));
-  if (tightest.headroom <= 1e-9) return { kind: "over", why: `${tightest.why}${tightest.capped ? "" : ", over pace"}`, headroom: tightest.headroom, capped: tightest.capped };
+  const least = (room: (m: (typeof measured)[number]) => number) => measured.reduce((a, b) => (room(b) < room(a) ? b : a));
+  const capped = least((m) => m.capRoom);
+  if (capped.capRoom <= 1e-9) return { kind: "over", why: `${capped.at}, at or past the ${rules.capPercent}% cap`, headroom: capped.capRoom, capped: true };
+  const paced = least((m) => m.paceRoom);
+  if (paced.paceRoom <= 1e-9) return { kind: "over", why: `${paced.at}, over pace`, headroom: paced.paceRoom, capped: false };
   const age = c.now - report.at;
-  if (age > WORKER_USAGE_STALE_MS) return { kind: "room", why: `${name} last reported usage ${Math.round(age / 3_600_000)} hours ago, so its room is unknown` };
-  return { kind: "room", why: tightest.why };
+  if (age > WORKER_USAGE_STALE_MS) return { kind: "unknown", why: `${name} last reported usage ${Math.round(age / 3_600_000)} hours ago` };
+  const tightest = least((m) => Math.min(m.capRoom, m.paceRoom));
+  return { kind: "room", why: tightest.paceRoom < tightest.capRoom ? tightest.at : `${tightest.at}, under the ${rules.capPercent}% cap` };
 }
 
 const describe = (model: string, effort: EffortLevel) => `${modelLabel(model)} at ${effortLabel(effort).toLowerCase()} effort`;
 
-const ordinal = (n: number) => ["first", "second", "third", "fourth"][n - 1] ?? `${n}th`;
-
 /**
  * The model and effort a worker runs with under `rules`, or why none can start. Explicit overrides
  * outside the rules are refused rather than changed, so the starter knows. Otherwise the worker gets
- * the first of its task's choices with room (see weighChoice); when every one that can run is over
- * pace or the cap, the one with the most headroom. An override (a model, or a provider whose choices
- * go first) runs over pace as asked, but gives way to the task's choices once it's past the cap or
- * can't run, as nothing gets around the cap. A complex task never gets a simple choice, and nothing
- * starts when no choice can run. Never changes anything else about the worker, such as its permissions.
+ * the first of its task's choices with room or unknown usage (see weighChoice); when every one that
+ * can run is over, one under the cap before one at it, then the most headroom. An override (a model,
+ * or a provider whose choices go first) runs over pace as asked, but gives way to the task's choices
+ * once it's at the cap or can't run, as nothing gets around the cap. An effort alone applies to
+ * whichever choice runs. A complex task never gets a simple choice, and nothing starts when no choice
+ * can run. Never changes anything else about the worker, such as its permissions.
  */
 export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c: WorkerConditions): WorkerDecision {
-  const { complexity } = request;
+  const { complexity, effort } = request;
   // An empty override is none; one with spaces around it is the model it names.
   const model = request.model?.trim() || undefined;
-  if (model !== undefined && !modelAllowed(rules, model)) {
-    return { ok: false, why: `${modelLabel(model)} isn't one of the models workers may use (${rules.allowedModels.map((m) => modelLabel(m)).join(", ")}).` };
-  }
-  if (request.effort !== undefined && !effortAllowed(rules, request.effort)) {
-    return {
-      ok: false,
-      why: `Workers may run from ${effortLabel(rules.minEffort).toLowerCase()} to ${effortLabel(rules.maxEffort).toLowerCase()} effort, not ${effortLabel(request.effort).toLowerCase()}.`,
-    };
+  const refuse = (why: string): WorkerDecision => ({ ok: false, why, weighed: [] });
+  if (model !== undefined && !modelAllowed(rules, model)) return refuse(`${modelLabel(model)} isn't one of the models workers may use (${rules.allowedModels.map((m) => modelLabel(m)).join(", ")}).`);
+  if (effort !== undefined && !effortAllowed(rules, effort)) {
+    return refuse(`Workers may run from ${effortLabel(rules.minEffort).toLowerCase()} to ${effortLabel(rules.maxEffort).toLowerCase()} effort, not ${effortLabel(effort).toLowerCase()}.`);
   }
   if (model !== undefined && request.provider !== undefined && providerOfModel(model) !== request.provider) {
-    return { ok: false, why: `${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, not one of ${providerLabel(request.provider)}'s.` };
+    return refuse(`${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, not one of ${providerLabel(request.provider)}'s.`);
   }
   const listed = rules[complexity];
-  const choices = dedupe(listed.map((ch) => (request.effort ? { ...ch, effort: request.effort } : ch)));
   const preferred: WorkerChoice[] = model
-    ? [{ model, effort: request.effort ?? listed.find((ch) => ch.model === model)?.effort ?? listed[0].effort }]
+    ? [{ model, effort: listed.find((ch) => ch.model === model)?.effort ?? listed[0].effort }]
     : request.provider
-      ? choices.filter((ch) => providerOfModel(ch.model) === request.provider)
+      ? listed.filter((ch) => providerOfModel(ch.model) === request.provider)
       : [];
   if (request.provider && !preferred.length) {
-    return { ok: false, why: `The ${complexity}-task choices have no ${providerLabel(request.provider)} model; to run on ${providerLabel(request.provider)}, pass one of its models.` };
+    return refuse(`The ${complexity}-task choices have no ${providerLabel(request.provider)} model; to run on ${providerLabel(request.provider)}, pass one of its models.`);
   }
-  const weighed: (WeighedChoice & { preferred: boolean })[] = [
-    ...preferred.map((ch) => ({ ...ch, preferred: true })),
-    ...choices.filter((ch) => !preferred.some((p) => sameChoice(p, ch))).map((ch) => ({ ...ch, preferred: false })),
-  ].map((ch) => ({ ...ch, provider: providerOfModel(ch.model), state: weighChoice(rules, ch, c) }));
-
-  const fits = (w: (typeof weighed)[number]) => w.state.kind === "room" || (w.preferred && w.state.kind === "over" && !w.state.capped);
-  const runnable = weighed.filter((w) => w.state.kind !== "blocked");
-  const headroom = (w: WeighedChoice) => (w.state.kind === "over" ? w.state.headroom : Infinity);
-  const chosen = weighed.find(fits) ?? runnable.reduce<(typeof weighed)[number] | undefined>((best, w) => (!best || headroom(w) > headroom(best) ? w : best), undefined);
-  const report = weighed.map(({ preferred: _, ...w }) => w);
+  // Weighing reads only the model, so an effort override is applied to whichever choice runs.
+  const entries = [...preferred.map((ch) => ({ ch, preferred: true })), ...listed.filter((ch) => !preferred.includes(ch) && ch.model !== model).map((ch) => ({ ch, preferred: false }))].map((e) => ({
+    ...e,
+    model: e.ch.model,
+    effort: effort ?? e.ch.effort,
+    state: weighChoice(rules, e.ch, c),
+  }));
+  type Entry = (typeof entries)[number];
+  const weighed = entries.map(({ model, effort, state }) => ({ model, effort, state }));
+  const fits = (e: Entry) => e.state.kind === "room" || e.state.kind === "unknown" || (e.preferred && e.state.kind === "over" && !e.state.capped);
+  // When none fits: under the cap before at it, then the most headroom; ties go to the earlier.
+  const score = (e: Entry) => (e.state.kind === "over" ? (e.state.capped ? -10 : 0) + e.state.headroom : -Infinity);
+  const runnable = entries.filter((e) => e.state.kind !== "blocked");
+  const chosen = entries.find(fits) ?? runnable.reduce<Entry | undefined>((best, e) => (!best || score(e) > score(best) ? e : best), undefined);
   if (!chosen) {
-    const all = weighed.map((w) => `${describe(w.model, w.effort)}: ${w.state.why}`).join("; ");
-    return { ok: false, why: `No worker can start: ${all}. Try again once usage resets or the rules change.`, weighed: report };
+    const all = entries.map((e) => `${describe(e.model, e.effort)}: ${e.state.why}`).join("; ");
+    return { ok: false, why: `No worker can start: ${all}. Try again once usage resets or the rules change.`, weighed };
   }
-  const index = listed.findIndex((ch) => ch.model === chosen.model && (request.effort !== undefined || ch.effort === chosen.effort));
-  const rank = index < 0 ? null : index + 1;
+  const rank = chosen.preferred ? null : listed.indexOf(chosen.ch) + 1;
   const asked = request.from ?? "as asked";
-  // Preferred choices exist only for an override; an effort alone changes the choices' efforts.
-  const how = chosen.preferred ? asked : `as the ${ordinal(rank ?? 1)} ${complexity}-task choice${request.effort !== undefined ? `, ${asked}` : ""}`;
+  const how = rank === null ? asked : `as ${complexity}-task choice ${rank}${effort !== undefined ? `, ${asked}` : ""}`;
   const allOver = !fits(chosen);
-  const passed = weighed.slice(0, weighed.indexOf(chosen)).concat(allOver ? weighed.slice(weighed.indexOf(chosen) + 1) : []);
-  const instead = passed.length ? `; ${allOver ? "every choice is over, and this has the most headroom" : "passed over"}: ${passed.map((w) => `${describe(w.model, w.effort)} (${w.state.why})`).join(", ")}` : "";
+  const passed = entries.filter((e, i) => e !== chosen && (allOver || i < entries.indexOf(chosen)));
+  const instead = passed.length ? `; ${allOver ? "every choice is over, and this has the most headroom" : "passed over"}: ${passed.map((e) => `${describe(e.model, e.effort)} (${e.state.why})`).join(", ")}` : "";
   return {
     ok: true,
     model: chosen.model,
     effort: chosen.effort,
-    provider: chosen.provider,
+    provider: providerOfModel(chosen.model),
     rank,
     why: `${describe(chosen.model, chosen.effort)} ${how} (${chosen.state.why})${instead}.`,
-    weighed: report,
+    weighed,
   };
 }

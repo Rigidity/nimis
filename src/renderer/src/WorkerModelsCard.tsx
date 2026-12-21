@@ -14,7 +14,8 @@ import {
   providerUnavailable,
   type TaskComplexity,
   turnedOn,
-  type WeighedChoice,
+  type ChoiceState,
+  choiceStateLabel,
   withAllowedModel,
   withChoice,
   withChoiceMoved,
@@ -59,17 +60,17 @@ export function WorkerModelsCard({
 
   const choicesRow = (complexity: TaskComplexity, title: string, description: string) => {
     const choices = rules[complexity];
+    // With no override, the decision weighs the task's choices in order.
     const decision = chooseWorkerModel(rules, { complexity }, { usage, now, unavailable });
-    const picked = decision.ok ? choices.findIndex((c) => c.model === decision.model && c.effort === decision.effort) : -1;
-    const weighed = (i: number) => decision.weighed?.find((w) => w.model === choices[i].model && w.effort === choices[i].effort);
+    const picked = decision.ok && decision.rank !== null ? decision.rank - 1 : -1;
+    const added = nextChoice(rules, complexity, providers);
     return (
       <SettingRow title={title} description={description} stacked>
         <ol className="flex flex-col gap-2" aria-label={`${title} choices, in order`}>
           {choices.map((choice, i) => {
             const name = `${title} choice ${i + 1}`;
-            const w = weighed(i);
             return (
-              <li key={`${choice.model}-${choice.effort}-${i}`} className="flex items-center gap-2 max-md:flex-wrap">
+              <li key={`${choice.model}-${choice.effort}`} className="flex items-center gap-2 max-md:flex-wrap">
                 <span className="w-4 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
                 <div className="min-w-0 flex-1">
                   <ModelSelect label={`${name} model`} value={choice.model} onChange={(model) => onChange(withChoice(rules, complexity, i, { ...choice, model }))} providers={withProvider(providers, choice.model)} />
@@ -77,7 +78,7 @@ export function WorkerModelsCard({
                 <div className="w-32 shrink-0">
                   <EffortSelect label={`${name} effort`} value={choice.effort} onChange={(effort) => onChange(withChoice(rules, complexity, i, { ...choice, effort }))} />
                 </div>
-                <ChoiceStatus weighed={w} picked={i === picked} />
+                <ChoiceStatus state={decision.weighed[i]?.state} picked={i === picked} />
                 <div className="flex shrink-0">
                   <Button variant="ghost" size="icon-xs" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => onChange(withChoiceMoved(rules, complexity, i, -1))}>
                     <ArrowUp />
@@ -93,8 +94,8 @@ export function WorkerModelsCard({
             );
           })}
         </ol>
-        {choices.length < MAX_WORKER_CHOICES && (
-          <Button variant="outline" size="sm" className="self-start" onClick={() => onChange(withChoice(rules, complexity, choices.length, nextChoice(rules, complexity, providers)))}>
+        {choices.length < MAX_WORKER_CHOICES && added && (
+          <Button variant="outline" size="sm" className="self-start" aria-label={`Add a ${complexity}-task choice`} onClick={() => onChange(withChoice(rules, complexity, choices.length, added))}>
             <Plus />
             Add a choice
           </Button>
@@ -194,19 +195,16 @@ function withProvider(providers: readonly ProviderId[], model: string): readonly
   return providers.includes(provider) ? providers : [...providers, provider];
 }
 
-/** Where a choice stands now: picked, has room, over pace or the cap, or can't run; the reason on hover. */
-function ChoiceStatus({ weighed, picked }: { weighed: WeighedChoice | undefined; picked: boolean }) {
-  const state = weighed?.state;
-  const label = picked ? "Picked now" : !state ? "" : state.kind === "room" ? "Has room" : state.kind === "blocked" ? "Can't run" : state.capped ? "At the cap" : "Over pace";
+/** Where a choice stands now: picked, has room, usage unknown, over pace or the cap, or can't run; the reason on hover and for screen readers. */
+function ChoiceStatus({ state, picked }: { state: ChoiceState | undefined; picked: boolean }) {
+  if (!state) return <span className="w-24 shrink-0" />;
   return (
     <span
-      title={state?.why}
-      className={cn(
-        "w-20 shrink-0 text-xs",
-        picked ? "font-medium text-foreground" : state?.kind === "over" ? "text-warning" : state?.kind === "blocked" ? "text-destructive" : "text-muted-foreground",
-      )}
+      title={state.why}
+      className={cn("w-24 shrink-0 text-xs", picked ? "font-medium text-foreground" : state.kind === "over" ? "text-warning" : state.kind === "blocked" ? "text-destructive" : "text-muted-foreground")}
     >
-      {label}
+      {picked ? "Picked now" : choiceStateLabel(state)}
+      <span className="sr-only">: {state.why}</span>
     </span>
   );
 }
