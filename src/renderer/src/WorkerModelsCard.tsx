@@ -69,27 +69,37 @@ export function WorkerModelsCard({
         <ol className="flex flex-col gap-2" aria-label={`${title} choices, in order`}>
           {choices.map((choice, i) => {
             const name = `${title} choice ${i + 1}`;
+            const state = decision.weighed[i].state;
+            const move = (by: -1 | 1) => {
+              onChange(withChoiceMoved(rules, complexity, i, by));
+              // Rows are kept by place, so focus follows the moved choice to its new one.
+              requestAnimationFrame(() => focusMove(`${title} choice ${i + by + 1}`, by));
+            };
             return (
-              <li key={`${choice.model}-${choice.effort}`} className="flex items-center gap-2 max-md:flex-wrap">
-                <span className="w-4 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
-                <div className="min-w-0 flex-1">
-                  <ModelSelect label={`${name} model`} value={choice.model} onChange={(model) => onChange(withChoice(rules, complexity, i, { ...choice, model }))} providers={withProvider(providers, choice.model)} />
+              // Keyed by place, so editing a row's model or effort keeps it, and its focus.
+              <li key={i} className="flex flex-col gap-1">
+                <div className="flex items-center gap-2 max-md:flex-wrap">
+                  <span className="w-4 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
+                  <div className="min-w-0 flex-1">
+                    <ModelSelect label={`${name} model`} value={choice.model} onChange={(model) => onChange(withChoice(rules, complexity, i, { ...choice, model }))} providers={withProvider(providers, choice.model)} />
+                  </div>
+                  <div className="w-32 shrink-0">
+                    <EffortSelect label={`${name} effort`} value={choice.effort} onChange={(effort) => onChange(withChoice(rules, complexity, i, { ...choice, effort }))} />
+                  </div>
+                  <ChoiceStatus state={state} picked={i === picked} />
+                  <div className="flex shrink-0">
+                    <Button variant="ghost" size="icon-xs" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => move(-1)}>
+                      <ArrowUp />
+                    </Button>
+                    <Button variant="ghost" size="icon-xs" aria-label={`Move ${name} down`} disabled={i === choices.length - 1} onClick={() => move(1)}>
+                      <ArrowDown />
+                    </Button>
+                    <Button variant="ghost" size="icon-xs" aria-label={`Remove ${name}`} disabled={choices.length === 1} onClick={() => onChange(withoutChoice(rules, complexity, i))}>
+                      <X />
+                    </Button>
+                  </div>
                 </div>
-                <div className="w-32 shrink-0">
-                  <EffortSelect label={`${name} effort`} value={choice.effort} onChange={(effort) => onChange(withChoice(rules, complexity, i, { ...choice, effort }))} />
-                </div>
-                <ChoiceStatus state={decision.weighed[i]?.state} picked={i === picked} />
-                <div className="flex shrink-0">
-                  <Button variant="ghost" size="icon-xs" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => onChange(withChoiceMoved(rules, complexity, i, -1))}>
-                    <ArrowUp />
-                  </Button>
-                  <Button variant="ghost" size="icon-xs" aria-label={`Move ${name} down`} disabled={i === choices.length - 1} onClick={() => onChange(withChoiceMoved(rules, complexity, i, 1))}>
-                    <ArrowDown />
-                  </Button>
-                  <Button variant="ghost" size="icon-xs" aria-label={`Remove ${name}`} disabled={choices.length === 1} onClick={() => onChange(withoutChoice(rules, complexity, i))}>
-                    <X />
-                  </Button>
-                </div>
+                <p className="pl-6 text-xs text-muted-foreground">{state.why}</p>
               </li>
             );
           })}
@@ -121,8 +131,8 @@ export function WorkerModelsCard({
               refused.
             </p>
             <p>
-              Each task tries its choices in order and takes the first whose provider has room: its weekly use no more than a few points ahead of the share of the week gone, and every limit under the cap. Usage a provider hasn't reported (an API key never does), or reported hours ago,
-              keeps the order. When every choice is over, the one with the most headroom runs. A complex task never gets a simple choice. A model-specific limit, such as weekly Opus, only counts for that model. No worker starts on a model whose limit is used up, or on a provider that is
+              Each task tries its choices in order and takes the first whose provider has room: every limit under the cap, and weekly use less than 5 points ahead of the share of the week gone. Usage a provider hasn't reported (an API key never does), or reported hours ago, keeps
+              the order. When every choice is over, the closest runs: one under the cap first, then the most headroom. A complex task never gets a simple choice. A model-specific limit, such as weekly Opus, only counts for that model. No worker starts on a model whose limit is used up, or on a provider that is
               stopped at its usage limit, turned off or not installed. A worker's permissions never change with its model.
             </p>
           </>
@@ -195,16 +205,15 @@ function withProvider(providers: readonly ProviderId[], model: string): readonly
   return providers.includes(provider) ? providers : [...providers, provider];
 }
 
-/** Where a choice stands now: picked, has room, usage unknown, over pace or the cap, or can't run; the reason on hover and for screen readers. */
-function ChoiceStatus({ state, picked }: { state: ChoiceState | undefined; picked: boolean }) {
-  if (!state) return <span className="w-24 shrink-0" />;
-  return (
-    <span
-      title={state.why}
-      className={cn("w-24 shrink-0 text-xs", picked ? "font-medium text-foreground" : state.kind === "over" ? "text-warning" : state.kind === "blocked" ? "text-destructive" : "text-muted-foreground")}
-    >
-      {picked ? "Picked now" : choiceStateLabel(state)}
-      <span className="sr-only">: {state.why}</span>
-    </span>
-  );
+/** Where a choice stands now, in a few words: picked, has room, usage unknown, over pace or the cap, or can't run. */
+function ChoiceStatus({ state, picked }: { state: ChoiceState; picked: boolean }) {
+  const tone = picked ? "font-medium text-foreground" : state.kind === "over" ? "text-warning" : state.kind === "blocked" ? "text-destructive" : "text-muted-foreground";
+  return <span className={cn("w-24 shrink-0 text-xs", tone)}>{picked ? "Picked now" : choiceStateLabel(state)}</span>;
+}
+
+/** Focuses the move button of the choice named `name` in direction `by`, or the other one at an end. */
+function focusMove(name: string, by: -1 | 1) {
+  const button = (dir: -1 | 1) => document.querySelector<HTMLButtonElement>(`[aria-label="Move ${name} ${dir < 0 ? "up" : "down"}"]`);
+  const target = button(by);
+  (target && !target.disabled ? target : button(by < 0 ? 1 : -1))?.focus();
 }

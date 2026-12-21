@@ -101,14 +101,14 @@ describe("chooseWorkerModel", () => {
     // Claude 10 points ahead of pace, Codex 20: Claude has more headroom.
     const both = at({ claude: plan(0.65), codex: plan(0.75) });
     const d = chooseWorkerModel(rules, { complexity: "complex" }, both);
-    expect(d).toMatchObject({ ok: true, model: "claude-opus-5-6", rank: 1, why: expect.stringMatching(/every choice is over, and this has the most headroom: GPT-6.3-Astra/) });
+    expect(d).toMatchObject({ ok: true, model: "claude-opus-5-6", rank: 1, why: expect.stringMatching(/no choice has room, so this one, the closest .*runs over: GPT-6.3-Astra/) });
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.8), codex: plan(0.6) }))).toMatchObject({ model: "gpt-6.3-astra", rank: 2 });
     // Under the cap beats at the cap, even with less headroom by pace: Claude 30 points over pace, Codex 2 past the cap.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.85, 0.5), codex: plan(0.92, 0.99) }))).toMatchObject({ model: "claude-opus-5-6" });
     // Ties go to the earlier choice.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.7), codex: plan(0.7) }))).toMatchObject({ model: "claude-opus-5-6" });
     // An override past the cap with the most headroom of them all still runs, as asked.
-    expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6" }, at({ claude: plan(0.91, 0.99), codex: plan(0.97, 0.99) }))).toMatchObject({ model: "claude-opus-5-6", rank: null, why: expect.stringMatching(/as asked .*every choice is over/) });
+    expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6" }, at({ claude: plan(0.91, 0.99), codex: plan(0.97, 0.99) }))).toMatchObject({ model: "claude-opus-5-6", rank: null, why: expect.stringMatching(/as asked .*no choice has room/) });
     // A single choice over pace still runs.
     expect(chooseWorkerModel({ ...rules, complex: [opus] }, { complexity: "complex" }, at({ claude: plan(0.8) }))).toMatchObject({ ok: true, model: "claude-opus-5-6" });
   });
@@ -116,7 +116,7 @@ describe("chooseWorkerModel", () => {
   it("keeps the order for usage that isn't reported or is stale, but never lets stale usage hide that a provider is over", () => {
     // Nothing reported: the first choice.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({}))).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/hasn't reported plan usage/), weighed: [{ state: { kind: "unknown" } }, { state: { kind: "unknown" } }] });
-    // Claude unreported, Codex over pace: Claude, unknown, goes first.
+    // Claude unreported, Codex at the cap: Claude, unknown, goes first.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ codex: plan(0.9, 0.5, { fiveHour: 0.1 }) }))).toMatchObject({ model: "claude-opus-5-6" });
     // A stale report with room is unknown, so the order decides.
     const stale = plan(0.1, 0.5, { at: now - WORKER_USAGE_STALE_MS - HOUR });
@@ -215,6 +215,14 @@ describe("limits that apply to a model", () => {
     expect(chooseWorkerModel(claudeOnly, { complexity: "simple" }, sonnetOut)).toMatchObject({ ok: false, why: expect.stringMatching(/weekly sonnet limit is used up/) });
     // Extra usage used up doesn't stop work the plan still covers.
     expect(chooseWorkerModel(claudeOnly, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["overage", 1, "rejected"]) }))).toMatchObject({ ok: true, model: "claude-opus-5-6" });
+    // The Fable limit used up turns a Fable override over to the task's choices, and leaves Opus alone.
+    const fableOut = at({ claude: windows(["five_hour", 0.2], ["seven_day_overage_included", 1, "rejected"]) });
+    expect(chooseWorkerModel({ ...claudeOnly, allowedModels: [] }, { complexity: "complex", model: "claude-fable-5-2" }, fableOut)).toMatchObject({ ok: true, model: "claude-opus-5-6", why: expect.stringMatching(/passed over: Fable 5.2 at high effort \(Claude Code.s weekly with extra usage limit is used up\)/) });
+    expect(chooseWorkerModel(claudeOnly, { complexity: "complex" }, fableOut)).toMatchObject({ model: "claude-opus-5-6", rank: 1 });
+    // Weekly Opus used up sends Opus work to the next choice.
+    expect(chooseWorkerModel(claudeOnly, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["seven_day_opus", 1, "rejected"]) }))).toMatchObject({ model: "claude-sonnet-5-6", rank: 2 });
+    // A report with no limit for the model leaves it unknown.
+    expect(weighChoice(claudeOnly, opus, at({ claude: windows(["overage", 0.2]) }))).toEqual({ kind: "unknown", why: "Claude Code hasn't reported a limit that counts for Opus 5.6" });
     // Weekly Opus over pace sends Opus work to the next choice, Sonnet, whose limits have room.
     expect(chooseWorkerModel(claudeOnly, { complexity: "complex" }, at({ claude: windows(["five_hour", 0.2], ["seven_day", 0.3], ["seven_day_opus", 0.8]) }))).toMatchObject({
       model: "claude-sonnet-5-6",
@@ -229,6 +237,10 @@ describe("editing the rules in Settings", () => {
     const codex = turnedOn(DEFAULT_WORKER_MODELS, ["codex"]);
     expect(codex).toMatchObject({ enabled: true, simple: [{ model: PROVIDERS.codex.utilityModel }], complex: [{ model: PROVIDERS.codex.defaultModel }] });
     expect(checkWorkerModels(codex)).toEqual(codex);
+    // A restricted list gains the models the choices moved to, so the rules stay valid.
+    const allowed = turnedOn({ ...rules, simple: [sonnet], complex: [opus], allowedModels: ["claude-sonnet-5-6", "claude-opus-5-6"] }, ["codex"]);
+    expect(allowed.allowedModels).toEqual(["claude-sonnet-5-6", "claude-opus-5-6", PROVIDERS.codex.utilityModel, PROVIDERS.codex.defaultModel]);
+    expect(checkWorkerModels(allowed)).toEqual(allowed);
     // Choices that land on the same model and effort merge.
     expect(turnedOn({ ...rules, complex: [astra, { ...opus, model: "claude-fable-5-2" }], allowedModels: [] }, ["codex"]).complex).toEqual([astra]);
   });
@@ -240,6 +252,8 @@ describe("editing the rules in Settings", () => {
     expect(fable).toMatchObject({ complex: [opus, astra, { model: "claude-fable-5-2", effort: "max" }], maxEffort: "max", allowedModels: [...narrow.allowedModels, "claude-fable-5-2"] });
     expect(checkWorkerModels(fable)).toEqual(fable);
     expect(withChoice(rules, "complex", 0, { ...opus, effort: "low" }).complex).toEqual([{ ...opus, effort: "low" }, astra]);
+    // With any model allowed, a new choice keeps it so.
+    expect(withChoice({ ...rules, allowedModels: [] }, "complex", 2, { model: "claude-fable-5-2", effort: "low" }).allowedModels).toEqual([]);
     expect(withChoiceMoved(rules, "complex", 1, -1).complex).toEqual([astra, opus]);
     expect(withChoiceMoved(rules, "complex", 1, 1)).toBe(rules);
     expect(withChoiceMoved(rules, "complex", 0, -1)).toBe(rules);
@@ -253,9 +267,14 @@ describe("editing the rules in Settings", () => {
     expect(nextChoice({ ...rules, simple: [sonnet] }, "simple", ["claude", "codex"])).toEqual({ model: PROVIDERS.codex.utilityModel, effort: "medium" });
     // With every provider used, another of their models, an allowed one first.
     expect(nextChoice({ ...rules, complex: [opus] }, "complex", ["claude"])).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
-    expect(nextChoice({ ...rules, complex: [opus], allowedModels: [] }, "complex", ["claude"])?.model).not.toBe("claude-opus-5-6");
-    // An allowed model before another provider's that isn't.
+    // With any model allowed: the usual model, then the strongest for complex tasks, the cheapest for simple ones.
+    expect(nextChoice({ ...rules, complex: [sonnet], allowedModels: [] }, "complex", ["claude"])).toEqual({ model: "claude-opus-5-6", effort: "medium" });
+    expect(nextChoice({ ...rules, complex: [opus], allowedModels: [] }, "complex", ["claude"])).toEqual({ model: "claude-fable-5-2", effort: "high" });
+    expect(nextChoice({ ...rules, simple: [sonnet], allowedModels: [] }, "simple", ["claude"])).toEqual({ model: PROVIDERS.claude.utilityModel, effort: "medium" });
+    expect(nextChoice({ ...rules, simple: [sonnet, { model: PROVIDERS.claude.utilityModel, effort: "low" }], allowedModels: [] }, "simple", ["claude"])?.model).toBe("claude-opus-5-6");
+    // Only allowed models while they're restricted: never another provider's that isn't, and nothing once they're all used.
     expect(nextChoice({ ...rules, complex: [opus], allowedModels: ["claude-opus-5-6", "claude-sonnet-5-6"] }, "complex", ["claude", "codex"])).toEqual({ model: "claude-sonnet-5-6", effort: "high" });
+    expect(nextChoice({ ...rules, complex: [opus], allowedModels: ["claude-opus-5-6"] }, "complex", ["claude", "codex"])).toBeNull();
     // Nothing left to add.
     const every = PROVIDERS.claude.models.map((m) => ({ model: m.value, effort: "high" as const }));
     expect(nextChoice({ ...rules, complex: every, allowedModels: [] }, "complex", ["claude"])).toBeNull();
@@ -307,6 +326,8 @@ describe("checkWorkerModels", () => {
     // Explicit choices of models no longer listed, like the 5.5 ones, carry over as they were.
     const older = { ...legacy, simple: { model: "claude-sonnet-5-5", effort: "medium" }, complex: { model: "claude-opus-5-5", effort: "high" } };
     expect(checkWorkerModels(older, false)).toMatchObject({ simple: [{ model: "claude-sonnet-5-5", effort: "medium" }], complex: [{ model: "claude-opus-5-5", effort: "high" }] });
+    // And route as before, by their own ids.
+    expect(chooseWorkerModel(checkWorkerModels(older), { complexity: "complex" }, at({ claude: plan(0.3) }))).toMatchObject({ ok: true, model: "claude-opus-5-5", rank: 1, why: expect.stringMatching(/^claude-opus-5-5 at high effort as complex-task choice 1/) });
     // And routes the same: one choice, the cap as the budget was.
     expect(chooseWorkerModel(checkWorkerModels(legacy), { complexity: "complex" }, at({ claude: plan(0.3) }))).toMatchObject({ ok: true, model: "claude-opus-5-6", rank: 1 });
   });

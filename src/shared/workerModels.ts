@@ -50,6 +50,9 @@ export const DEFAULT_WORKER_MODELS: WorkerModels = {
 /** The caps Settings offers. */
 export const WORKER_CAP_PERCENTS = [70, 80, 90, 95];
 
+/** Each task's usual model, of a provider's (ProviderInfo). */
+const USUAL_MODEL = { simple: "utilityModel", complex: "defaultModel" } as const;
+
 /** The most choices a task may have. */
 export const MAX_WORKER_CHOICES = 4;
 
@@ -120,15 +123,17 @@ export function withChoiceMoved(rules: WorkerModels, complexity: TaskComplexity,
 
 /**
  * A choice to add to a task's, at its last choice's effort, or null when there's no model left to
- * add: the usual model of an enabled provider the task doesn't use yet, so a second choice moves
- * work to another plan, then the other models of the enabled providers; an allowed one first.
+ * add: the usual model of an enabled provider the task doesn't use yet, so a second choice moves work
+ * to another plan, then the enabled providers' usual and other models, cheapest first for simple
+ * tasks. Only allowed models while the allowed models are restricted, so adding never widens them.
  */
 export function nextChoice(rules: WorkerModels, complexity: TaskComplexity, providers: readonly ProviderId[]): WorkerChoice | null {
   const choices = rules[complexity];
-  const kind = complexity === "simple" ? "utilityModel" : "defaultModel";
-  const fresh = providers.filter((p) => !choices.some((c) => providerOfModel(c.model) === p)).map((p) => PROVIDERS[p][kind]);
-  const unused = [...fresh, ...modelOptions(null, providers).map((o) => o.value)].filter((m) => !choices.some((c) => c.model === m));
-  const model = unused.find((m) => modelAllowed(rules, m)) ?? unused[0];
+  const usual = (p: ProviderId) => PROVIDERS[p][USUAL_MODEL[complexity]];
+  const fresh = providers.filter((p) => !choices.some((c) => providerOfModel(c.model) === p)).map(usual);
+  // Provider lists go strongest first.
+  const others = modelOptions(null, providers).map((o) => o.value);
+  const model = [...fresh, ...providers.map(usual), ...(complexity === "simple" ? others.reverse() : others)].find((m) => !choices.some((c) => c.model === m) && modelAllowed(rules, m));
   return model ? { model, effort: choices[choices.length - 1].effort } : null;
 }
 
@@ -144,8 +149,7 @@ export function withEffortRange(rules: WorkerModels, end: "minEffort" | "maxEffo
 export function turnedOn(rules: WorkerModels, providers: readonly ProviderId[]): WorkerModels {
   let next = { ...rules, enabled: true };
   for (const complexity of TASK_COMPLEXITIES) {
-    const kind = complexity === "simple" ? "utilityModel" : "defaultModel";
-    next = withChoices(next, complexity, next[complexity].map((c) => ({ ...c, model: enabledModel(c.model, providers, kind) })));
+    next = withChoices(next, complexity, next[complexity].map((c) => ({ ...c, model: enabledModel(c.model, providers, USUAL_MODEL[complexity]) })));
   }
   return next;
 }
@@ -307,14 +311,15 @@ export function weighChoice(rules: WorkerModels, choice: WorkerChoice, c: Worker
   if (unavailable) return { kind: "blocked", why: unavailable };
   const report = c.usage[provider];
   const windows = report ? usageAt(report, c.now).windows.filter((w) => windowCountsFor(w.id, choice.model)) : [];
-  if (!report || !windows.length) return { kind: "unknown", why: `${name} hasn't reported plan usage` };
+  if (!report) return { kind: "unknown", why: `${name} hasn't reported plan usage` };
+  if (!windows.length) return { kind: "unknown", why: `${name} hasn't reported a limit that counts for ${modelLabel(choice.model)}` };
   const limit = (id: string) => `${name}'s ${usageWindowLabel(id).toLowerCase()} limit`;
   const used = windows.find((w) => w.utilization >= 1 - 1e-9 || w.status === "rejected");
   if (used) return { kind: "blocked", why: `${limit(used.id)} is used up` };
   const cap = rules.capPercent / 100;
   const measured = windows.map((w) => {
     // The share of the week gone, for a weekly limit that says when it resets and hasn't since the report.
-    const elapsed = windowLength(w.id) === WEEK && w.resetsAt !== null && !windowHasReset(w, c.now) ? Math.min(1, Math.max(0, 1 - (w.resetsAt - c.now) / WEEK)) : null;
+    const elapsed = windowLength(w.id) === WEEK && w.resetsAt !== null && !windowHasReset(w, c.now) ? Math.max(0, 1 - (w.resetsAt - c.now) / WEEK) : null;
     return {
       at: `${limit(w.id)} is at ${formatPercent(w.utilization)}${elapsed === null ? "" : ` with ${formatPercent(elapsed)} of the week gone`}`,
       capRoom: cap - w.utilization,
@@ -376,9 +381,9 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
   const weighed = entries.map(({ model, effort, state }) => ({ model, effort, state }));
   const fits = (e: Entry) => e.state.kind === "room" || e.state.kind === "unknown" || (e.preferred && e.state.kind === "over" && !e.state.capped);
   // When none fits: under the cap before at it, then the most headroom; ties go to the earlier.
-  const score = (e: Entry) => (e.state.kind === "over" ? (e.state.capped ? -10 : 0) + e.state.headroom : -Infinity);
+  const better = (a: Entry, b: Entry) => a.state.kind === "over" && b.state.kind === "over" && (a.state.capped !== b.state.capped ? b.state.capped : a.state.headroom > b.state.headroom);
   const runnable = entries.filter((e) => e.state.kind !== "blocked");
-  const chosen = entries.find(fits) ?? runnable.reduce<Entry | undefined>((best, e) => (!best || score(e) > score(best) ? e : best), undefined);
+  const chosen = entries.find(fits) ?? runnable.reduce<Entry | undefined>((best, e) => (!best || better(e, best) ? e : best), undefined);
   if (!chosen) {
     const all = entries.map((e) => `${describe(e.model, e.effort)}: ${e.state.why}`).join("; ");
     return { ok: false, why: `No worker can start: ${all}. Try again once usage resets or the rules change.`, weighed };
@@ -388,7 +393,7 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
   const how = rank === null ? asked : `as ${complexity}-task choice ${rank}${effort !== undefined ? `, ${asked}` : ""}`;
   const allOver = !fits(chosen);
   const passed = entries.filter((e, i) => e !== chosen && (allOver || i < entries.indexOf(chosen)));
-  const instead = passed.length ? `; ${allOver ? "every choice is over, and this has the most headroom" : "passed over"}: ${passed.map((e) => `${describe(e.model, e.effort)} (${e.state.why})`).join(", ")}` : "";
+  const instead = passed.length ? `; ${allOver ? "no choice has room, so this one, the closest (under the cap first, then the most headroom), runs over" : "passed over"}: ${passed.map((e) => `${describe(e.model, e.effort)} (${e.state.why})`).join(", ")}` : "";
   return {
     ok: true,
     model: chosen.model,

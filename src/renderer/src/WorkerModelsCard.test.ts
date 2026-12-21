@@ -23,39 +23,61 @@ const rows = (html: string) => {
   return [...list.slice(0, list.indexOf("</ol>")).matchAll(/<li[^>]*>(.*?)<\/li>/g)].map((m) => m[1].replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim());
 };
 
-it("marks the picked choice and why the others were passed over", () => {
+/** The opening tag of the button labelled `label`. */
+const button = (html: string, label: string) => html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`))?.[0] ?? "";
+const disabled = (html: string, label: string) => button(html, label).includes(' disabled=""');
+
+it("marks the picked choice and shows why each stands where it does", () => {
   // Claude over pace, Codex behind: the second choice is picked.
   const html = render(rules, { claude: plan(0.7), codex: plan(0.2) });
   const [first, second] = rows(html);
-  expect(first).toMatch(/^1 .*Over pace : Claude Code's weekly limit is at 70% with 50% of the week gone, over pace/);
-  expect(second).toMatch(/^2 .*Picked now : Codex's weekly limit is at 20%/);
+  expect(first).toBe("1 Over pace Claude Code's weekly limit is at 70% with 50% of the week gone, over pace");
+  expect(second).toBe("2 Picked now Codex's weekly limit is at 20% with 50% of the week gone");
   expect(html).toMatch(/Right now: <\/span>GPT-6.3-Astra at high effort as complex-task choice 2/);
   expect(html).toContain('class="w-24 shrink-0 text-xs text-warning"');
 });
 
 it("tells the cap from pace, and unknown usage from room", () => {
-  const [capped, unknown] = rows(render(rules, { claude: plan(0.95, 0.99) }));
-  expect(capped).toMatch(/At the cap : .*at or past the 90% cap/);
-  expect(unknown).toMatch(/Picked now : Codex hasn't reported plan usage/);
+  const [capped, unreported] = rows(render(rules, { claude: plan(0.95, 0.99) }));
+  expect(capped).toMatch(/^1 At the cap .*at or past the 90% cap$/);
+  expect(unreported).toBe("2 Picked now Codex hasn't reported plan usage");
   const [first, second] = rows(render(rules, { claude: plan(0.2), codex: plan(0.1) }));
-  expect(first).toMatch(/Picked now/);
-  expect(second).toMatch(/Has room : Codex's weekly limit is at 10%/);
+  expect(first).toMatch(/^1 Picked now/);
+  expect(second).toMatch(/^2 Has room Codex's weekly limit is at 10%/);
+  expect(rows(render(rules, { claude: plan(0.2) }))[1]).toBe("2 Usage unknown Codex hasn't reported plan usage");
+});
+
+it("still picks one when every choice is over, and none when none can run", () => {
+  const [first, second] = rows(render(rules, { claude: plan(0.6), codex: plan(0.8) }));
+  expect(first).toMatch(/^1 Picked now .*over pace$/);
+  expect(second).toMatch(/^2 Over pace/);
+  // Both stopped at a 10% usage stop.
+  const stopped = renderToStaticMarkup(
+    createElement(TooltipProvider, { children: createElement(WorkerModelsCard, { rules, providers: ["claude", "codex"], usage: { claude: plan(0.2), codex: plan(0.2) }, stopPercent: 10, onChange: () => {} }) }),
+  );
+  expect(rows(stopped)).toEqual(["1 Can't run Claude Code's work is stopped at its usage limit", "2 Can't run Codex's work is stopped at its usage limit"]);
+  expect(stopped).toMatch(/Right now: <\/span>No worker can start/);
 });
 
 it("shows a choice on a provider that's off as unable to run", () => {
   const html = render(rules, { claude: plan(0.7) }, ["claude"]);
   const [first, second] = rows(html);
-  expect(first).toMatch(/Picked now/);
-  expect(second).toMatch(/Can't run : Codex is turned off/);
+  expect(first).toMatch(/^1 Picked now/);
+  expect(second).toBe("2 Can't run Codex is turned off");
   expect(html).toContain('class="w-24 shrink-0 text-xs text-destructive"');
 });
 
-it("offers to add a choice until there are as many as allowed, and keeps the ends' moves disabled", () => {
+it("offers to add a choice until there are as many as allowed, and disables moves past the ends", () => {
   const html = render(rules, {});
   expect(html).toContain('aria-label="Add a complex-task choice"');
-  expect(html).toMatch(/aria-label="Move Complex tasks choice 1 up"[^>]*disabled|disabled[^>]*aria-label="Move Complex tasks choice 1 up"/);
-  expect(html).toMatch(/aria-label="Move Complex tasks choice 2 down"[^>]*disabled|disabled[^>]*aria-label="Move Complex tasks choice 2 down"/);
-  expect(html).toMatch(/aria-label="Remove Simple tasks choice 1"[^>]*disabled|disabled[^>]*aria-label="Remove Simple tasks choice 1"/);
-  const full = { ...rules, complex: Array.from({ length: MAX_WORKER_CHOICES }, (_, i) => ({ ...opus, model: ["claude-opus-5-6", "gpt-6.3-astra", "claude-sonnet-5-6", "gpt-6-luna"][i] })) };
+  expect(disabled(html, "Move Complex tasks choice 1 up")).toBe(true);
+  expect(disabled(html, "Move Complex tasks choice 1 down")).toBe(false);
+  expect(disabled(html, "Move Complex tasks choice 2 up")).toBe(false);
+  expect(disabled(html, "Move Complex tasks choice 2 down")).toBe(true);
+  expect(disabled(html, "Remove Complex tasks choice 1")).toBe(false);
+  expect(disabled(html, "Remove Simple tasks choice 1")).toBe(true);
+  expect(button(html, "Remove Simple tasks choice 1")).not.toBe("");
+  const full = { ...rules, complex: ["claude-opus-5-6", "gpt-6.3-astra", "claude-sonnet-5-6", "gpt-6-luna"].map((model) => ({ ...opus, model })) };
+  expect(MAX_WORKER_CHOICES).toBe(4);
   expect(render(full, {})).not.toContain('aria-label="Add a complex-task choice"');
 });

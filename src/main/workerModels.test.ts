@@ -136,6 +136,23 @@ describe("worker model rules in create_thread", () => {
     // With no other choice, the one over the cap runs rather than nothing.
     expect(await t.start({ complexity: "simple", reason: "Small." })).toMatchObject({ model: "claude-sonnet-5-6", modelChoice: { decision: expect.stringMatching(/simple-task choice 1 \(.*40% cap\)/) } });
 
+    // Over pace, from the provider's own report: the fake's week is about half gone, so 75% weekly is ahead of it.
+    await waitFor(() => t.backend.listThreads().every((thread) => t.statusOf(thread.id) === "idle"), "every turn");
+    await t.backend.updateSettings({ workerModels: { ...CROSS, capPercent: 90 } });
+    setFakeUsage({ weekly: 0.75 });
+    t.backend.sendMessage(t.self, "go on");
+    await waitFor(() => t.backend.getUsage().claude!.windows.some((w) => w.id === "seven_day" && w.utilization === 0.75), "the report");
+    await waitFor(() => t.statusOf(t.self) === "idle", "the turn");
+    expect(await t.start({ complexity: "complex", reason: "Hard." })).toMatchObject({
+      model: "gpt-6-luna",
+      modelChoice: { decision: expect.stringMatching(/passed over: Opus 5.6 at high effort \(Claude Code's weekly limit is at 75% with \d+% of the week gone, over pace\)/) },
+    });
+    // Naming the provider runs its choice over pace, as asked.
+    expect(await t.start({ complexity: "complex", reason: "The user asked for Claude.", provider: "claude" })).toMatchObject({
+      model: "claude-opus-5-6",
+      modelChoice: { choice: "an override", decision: expect.stringMatching(/as asked \(.*over pace\)/) },
+    });
+
     // Used up: the weekly limit at 100%, once the worker's turn has reported its own usage.
     await waitFor(() => t.backend.listThreads().every((thread) => t.statusOf(thread.id) === "idle"), "every turn");
     setFakeUsage({ weekly: 1 });
@@ -208,6 +225,8 @@ describe("worker model rules in create_thread", () => {
     const sonnet = await t.start({ roleId: role("claude-sonnet-5-6", null), complexity: "complex", reason: "The role picks Sonnet." });
     expect(sonnet).toMatchObject({ model: "claude-sonnet-5-6", effort: "high", modelChoice: { decision: expect.stringMatching(/as the R claude-sonnet-5-6 null role sets/) } });
     expect(t.runnerThreads.find((r) => r.id === sonnet.id)).toMatchObject({ model: "claude-sonnet-5-6", effort: "high" });
+    // A role with only an effort gets the rules' choice at that effort.
+    expect(await t.start({ roleId: role(null, "low"), complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-6", effort: "low", modelChoice: { choice: "complex choice 1 of 1", decision: expect.stringMatching(/complex-task choice 1, as the R null low role sets/) } });
     // A role without presets gets the rules' choice.
     expect(await t.start({ roleId: role(null, null), complexity: "complex", reason: "x" })).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
     // Presets outside the rules are refused, and nothing starts.
@@ -262,7 +281,8 @@ describe("worker model rules in create_thread", () => {
     const usage = JSON.parse((await t.tools.call("get_usage", {})).content[0].text);
     expect(usage.workerModels).toMatchObject({
       efforts: "low to high",
-      routing: expect.stringMatching(/first of its choices whose provider has room.*70% cap.*never gets a simple choice/),
+      cap: "70% of any limit for the model",
+      overPace: expect.stringMatching(/^Weekly use 5 or more points ahead/),
       simple: { choices: [{ model: "claude-sonnet-5-6", effort: "low", status: expect.stringMatching(/^Has room: Claude Code's/) }], now: { model: "claude-sonnet-5-6", effort: "low", why: expect.stringMatching(/^Sonnet 5.6 at low effort/) } },
       complex: { choices: [{ model: "claude-opus-5-6", effort: "high" }], now: { model: "claude-opus-5-6", why: expect.stringMatching(/^Opus 5.6 at high effort/) } },
     });
