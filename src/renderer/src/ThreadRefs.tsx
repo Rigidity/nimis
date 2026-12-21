@@ -100,12 +100,12 @@ export function ThreadChip({ threadId, className }: { threadId: string; classNam
 }
 
 /** Under a message another thread's agent sent: which thread sent it. */
-export function SenderLine({ senderId }: { senderId: string }) {
+export function SenderLine({ senderId }: { senderId?: string }) {
   return (
     <div className="ml-auto flex max-w-full min-w-0 items-center justify-end gap-1.5 text-xs text-muted-foreground">
       <MessagesSquare className="size-3.25 shrink-0" />
-      <span className="shrink-0">Sent by</span>
-      <ThreadChip threadId={senderId} className="text-xs" />
+      <span className="shrink-0">From</span>
+      {senderId ? <ThreadChip threadId={senderId} className="text-xs" /> : <span className="rounded-md border px-1.5">paired desktop lead</span>}
     </div>
   );
 }

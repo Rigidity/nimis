@@ -1,3 +1,4 @@
+import { PEER_PREFIX, withSenderNote } from "@shared/threadRefs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
@@ -622,4 +623,24 @@ it("shows desktop work in Settings on a Remote access client too", () => {
   const desk = settings({ ...base, localName: "Desk", peers: [base], jobs: [job] });
   expect(desk).toContain("Linked devices");
   expect(desk).toContain("Desktop work");
+});
+
+it("renders attributed messages and delayed delivery times alongside paired automation cards", () => {
+  const html = renderPairedTimeline([
+    { kind: "user", text: withSenderNote("Review this", "lead"), sentAt: -120000 },
+    { kind: "user", text: withSenderNote("Check in", "lead"), scheduled: { id: "s", name: "Daily" } },
+    { kind: "user", text: "Report", watchUpdates: [{ id: "w", title: "Build", status: "Finished", body: "" }] },
+  ], "routine");
+  expect(html).toMatch(/is-user.*Review this.*From.*Thread lead.*Sent .*Delivered/s);
+  expect(html).not.toContain("Message from another thread");
+  expect(html).not.toContain("Sent by another Nimis thread");
+  expect(html).toMatch(/Schedule · Daily.*Set up by.*Check in.*1 thread update.*Finished/s);
+});
+
+it("keeps the paired lead attribution when steering quotes a sender note", () => {
+  const quote = withSenderNote("Check layout", "quoted");
+  const html = renderPairedTimeline({ kind: "user", text: PEER_PREFIX + quote, delegatedBy: "peer" }, "routine");
+  expect(html).toContain(quote);
+  expect(html).toContain("paired desktop lead");
+  expect(html).not.toContain(PEER_PREFIX);
 });

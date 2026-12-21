@@ -121,6 +121,7 @@ describe("schedules", () => {
     expect(worker.worktreePath).not.toBe(t.repo);
     expect(t.runnerThreads[0].cwd).toBe(worker.worktreePath);
     const event = t.backend.getEvents(id).find(e => e.event.kind === "user")!.event;
+    expect(event).toMatchObject({ scheduled: { id: s.id, name: s.name } });
     expect(event).not.toHaveProperty("fromUser");
     expect(event).not.toHaveProperty("delegatedBy");
     t.backend.shutdown();
@@ -971,7 +972,7 @@ describe("schedules", () => {
     expect(thread).toMatchObject({ workspace: "local", permissionMode: "auto", effort: "low" });
     // The fake agent reports a model of its own once it runs; the session was started with the schedule's.
     expect(t.runnerThreads[0]).toMatchObject({ model: "claude-haiku-5-5" });
-    expect(t.backend.getEvents(thread.id)[0].event).toMatchObject({ kind: "user", text: "check my PRs" });
+    expect(t.backend.getEvents(thread.id)[0].event).toMatchObject({ kind: "user", text: "check my PRs", scheduled: { id: s.id, name: s.name } });
     expect(t.backend.listSchedules()[0]).toMatchObject({ nextRunAt: s.nextRunAt! + HOUR, lastRunAt: s.nextRunAt, lastThreadId: thread.id, lastError: null });
     // It finishes like any thread, and then needs the user.
     await waitFor(() => t.statusOf(thread.id) === "idle", "the scheduled turn");

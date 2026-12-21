@@ -58,7 +58,7 @@ export interface ScheduleHost {
   now(): number;
   getThread(id: string): Thread | undefined;
   /** Starts a new thread; throws if it can't (work is stopped at the usage limit, the project is gone…). */
-  createThread(input: CreateThreadInput, owner?: string, recheck?: () => void, creatorId?: string, action?: "run"): Promise<Thread>;
+  createThread(input: CreateThreadInput, scheduled: ScheduledInput, owner?: string, recheck?: () => void, creatorId?: string, action?: "run"): Promise<Thread>;
   /** False waits for transient work, an exception pauses for user review. */
   idleReady(thread: Thread): boolean;
   recovering(id: string): boolean;
@@ -667,7 +667,7 @@ export class Scheduler {
         recipient = await this.host.createThread({
           projectId: s.projectId, prompt, workspace: s.workspace, provider: owner.provider, model: owner.model ?? undefined,
           permissionMode: s.permissionMode, effort: owner.effort, workerRole: { id: role.id, updatedAt: role.updatedAt },
-        }, owner.id, () => {
+        }, scheduledInput(s), owner.id, () => {
           // Repository lookup yields before insertion. Cancellation and live settings still win.
           if (this.stopped || this.must(s.id).updatedAt !== claim.updatedAt) throw new Error("Schedule cancelled.");
           const live = this.assistantRoute(s, s);
@@ -695,7 +695,7 @@ export class Scheduler {
       this.running.delete(s.id);
       if (this.stopped) return;
       if (s.briefing) this.host.briefingStarted(recipient.id, null);
-    } else this.host.sendMessage(recipient.id, prompt, s.creatorId && sender(s.creatorId), { id: s.id, name: s.name.trim() || null });
+    } else this.host.sendMessage(recipient.id, prompt, s.creatorId && sender(s.creatorId), scheduledInput(s));
     const delivered = { lastThreadId: recipient.id, lastError: null,
       nextRunAt: s.when.kind === "cron" ? safeNextRun(s, this.host.now()) : null, ...(s.briefing && { briefedAt: now }) };
     if (binding?.role) this.record(s.id, delivered);
@@ -816,7 +816,7 @@ export class Scheduler {
     const own = s.briefing ? `${s.prompt}\n\n${this.host.briefingContext(s.projectId, this.lastBriefing(s.projectId))}` : s.prompt;
     const prompt = delegation && delegation.owner !== s.threadId ? withSenderNote(own, sender(delegation.owner)) : own;
     if (s.threadId === null) {
-      const thread = await this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, delegation?.owner, delegation ? recheck : undefined, s.creatorId, action);
+      const thread = await this.host.createThread({ projectId: s.projectId, prompt, workspace: s.workspace, model: s.model, permissionMode: s.permissionMode, effort: s.effort }, scheduledInput(s), delegation?.owner, delegation ? recheck : undefined, s.creatorId, action);
       if (s.briefing) this.host.briefingStarted(thread.id, s.name);
       return thread;
     }
@@ -826,7 +826,7 @@ export class Scheduler {
     // waiting is skipped, so a thread held at an approval overnight doesn't wake to a pile of copies.
     if (this.host.queued(thread.id).includes(s.prompt)) throw new Error("Skipped: the prompt from its last run is still waiting in the thread's queue.");
     if (delegation && (thread.status !== "idle" || this.host.queued(thread.id).length)) throw new Error("Skipped: scheduled target is busy. Run again when it is idle.");
-    this.host.sendMessage(thread.id, prompt, delegation && sender(delegation.owner), { id: s.id, name: s.name.trim() || null });
+    this.host.sendMessage(thread.id, prompt, delegation && sender(delegation.owner), scheduledInput(s));
     return thread;
   }
 
@@ -881,4 +881,8 @@ export class Scheduler {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
+}
+
+function scheduledInput(s: Schedule): ScheduledInput {
+  return { id: s.id, name: s.name.trim() || null };
 }
