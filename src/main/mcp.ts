@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { type EffortLevel, formatPercent, isBusy, leastPermissive, PERMISSION_VALUES, PROVIDER_PERMISSION_HELP, permissionModeLabel, type PermissionMode, permissionWithin, type PlanUsage, providerLabel, replyText, type StoredEvent, type Thread, type ThreadLink, usageAt, USAGE_REFRESH_NOTES, usageWindowLabel } from "@shared/types";
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
-import type { TaskComplexity } from "@shared/workerModels";
+import { PACE_SLACK, type TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
@@ -131,16 +131,16 @@ export const workerShape = {
   provider: z
     .enum(PROVIDER_IDS as [ProviderId, ...ProviderId[]])
     .optional()
-    .describe(`The coding agent to run it with: ${PROVIDER_IDS.map((p) => `"${p}" (${providerLabel(p)})`).join(", ")}. Defaults to the provider of \`model\`, else of the default model.`),
+    .describe(`The coding agent to run it with: ${PROVIDER_IDS.map((p) => `"${p}" (${providerLabel(p)})`).join(", ")}. Defaults to the provider of \`model\`, else of the default model. While the worker model rules are on, their choices on this provider go first.`),
   model: z.string().optional().describe(`A model id of the provider's, like ${allModels().map((m) => m.value).slice(0, 2).join(" or ")}. Defaults to the project's or user's default model, if it's the provider's, or the worker model rules' choice while they're on.`),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort. Defaults to the project's or user's default, or the worker model rules' choice while they're on."),
   complexity: z
     .enum(["simple", "complex"])
     .optional()
     .describe(
-      "How hard the task is. Required while the user's worker model rules are on (get_usage shows them): they pick the model and effort for it, and fall back to the simple choice when the budget runs low. Pass model or effort only to override them, as the user asked; overrides outside the rules are refused.",
+      "How hard the task is. Required while the user's worker model rules are on (get_usage shows them): each complexity has ranked model and effort choices, which may span providers, and the worker gets the first whose provider has room (weekly use on pace and every limit under the cap), else the one with the most headroom. A complex task stays complex and only changes provider. Pass model, effort or provider only to override them, as the user asked; overrides outside the rules are refused.",
     ),
-  reason: z.string().optional().describe("Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override."),
+  reason: z.string().optional().describe("Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override. The result's modelChoice says which choice the rules picked and why."),
   permissionMode: z
     .enum(PERMISSION_VALUES)
     .optional()
@@ -784,7 +784,7 @@ const TOOLS = {
 
   get_usage: def({
     description:
-      "Last reported provider limits, resets, weekly stop threshold and thread cost. API keys show cost only.",
+      "Last reported provider limits, resets, weekly stop threshold, worker model routing and thread cost. API keys show cost only.",
     shape: {},
     readOnly: true,
     run: async ({ backend, self }) => {
@@ -1166,20 +1166,31 @@ function usd(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/** The user's worker model rules for get_usage, with what create_thread would choose now; nothing while they're off. */
+/**
+ * The user's worker model rules for get_usage: each task's ranked choices with where each stands, and
+ * what create_thread would choose now and why; nothing while they're off.
+ */
 function workerModelRules(backend: Backend) {
   const rules = backend.getSettings().workerModels;
   if (!rules.enabled) return {};
-  const now = (complexity: TaskComplexity) => backend.workerModel({ complexity }).why;
+  const tier = (complexity: TaskComplexity) => {
+    const decision = backend.workerModel({ complexity });
+    const weighed = decision.weighed ?? [];
+    return {
+      choices: rules[complexity].map((c) => {
+        const state = weighed.find((w) => w.model === c.model && w.effort === c.effort)?.state;
+        return { model: c.model, effort: c.effort, ...(state && { status: `${state.kind === "room" ? "has room" : state.kind === "over" ? "over" : "can't run"}: ${state.why}` }) };
+      }),
+      now: decision.ok ? { model: decision.model, effort: decision.effort, why: decision.why } : { none: decision.why },
+    };
+  };
   return {
     workerModels: {
-      simple: rules.simple,
-      complex: rules.complex,
+      simple: tier("simple"),
+      complex: tier("complex"),
       allowedModels: rules.allowedModels.length ? rules.allowedModels : "any",
       efforts: `${rules.minEffort} to ${rules.maxEffort}`,
-      budget: `Simple choice only once a limit that applies to the model is at ${rules.budgetPercent}%`,
-      nowForSimple: now("simple"),
-      nowForComplex: now("complex"),
+      routing: `Each task gets the first of its choices whose provider has room: weekly use no more than ${PACE_SLACK * 100} points ahead of the share of the week gone, and every limit for the model under the ${rules.capPercent}% cap. Unreported or stale usage keeps the order. When every choice is over, the one with the most headroom. A complex task never gets a simple choice.`,
     },
   };
 }
@@ -1253,16 +1264,14 @@ async function workerModel(
   backend: Backend,
   args: { complexity?: TaskComplexity; reason?: string; overrideUsageStop?: boolean },
   requested: { provider?: ProviderId; model?: string; effort?: EffortLevel; from?: string },
-): Promise<{ provider?: ProviderId; model?: string; effort?: EffortLevel; modelChoice?: { complexity: TaskComplexity; reason: string; decision: string } }> {
+): Promise<{ provider?: ProviderId; model?: string; effort?: EffortLevel; modelChoice?: { complexity: TaskComplexity; reason: string; choice: string; decision: string } }> {
   if (!backend.getSettings().workerModels.enabled) return { provider: requested.provider, model: requested.model, effort: requested.effort };
   if (!args.complexity || !args.reason?.trim()) throw new Error("The user's worker model rules are on: pass complexity (simple or complex) and a one-sentence reason.");
   await backend.freshUsage();
-  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, from: requested.from }, args.overrideUsageStop === true);
+  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, provider: requested.provider, from: requested.from }, args.overrideUsageStop === true);
   if (!choice.ok) throw new Error(`${choice.why} Don't work around the rules: end your turn and tell the user.`);
-  if (requested.provider !== undefined && requested.provider !== choice.provider && !choice.fellBack) {
-    throw new Error(`The worker model rules chose ${providerLabel(choice.provider)}; to run on ${providerLabel(requested.provider)}, pass one of its models.`);
-  }
-  return { provider: choice.provider, model: choice.model, effort: choice.effort, modelChoice: { complexity: args.complexity, reason: args.reason, decision: choice.why } };
+  const rank = choice.rank === null ? "an override" : `${args.complexity} choice ${choice.rank} of ${backend.getSettings().workerModels[args.complexity].length}`;
+  return { provider: choice.provider, model: choice.model, effort: choice.effort, modelChoice: { complexity: args.complexity, reason: args.reason, choice: rank, decision: choice.why } };
 }
 
 /**

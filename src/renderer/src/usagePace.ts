@@ -1,18 +1,10 @@
 // Whether the plan's usage is running ahead of or behind its windows, from how much of each limit is
 // used and how much of the window has gone by. Kept free of React so it can be unit tested.
 
-import { formatPercent, USAGE_READINGS_MS, type UsageWindow, usageWindowParts, windowHasReset } from "@shared/types";
+import { formatPercent, USAGE_READINGS_MS, type UsageWindow, windowHasReset, windowLength } from "@shared/types";
 import { formatDuration } from "./time";
 
-const HOUR = 3_600_000;
-
-/** How long each window lasts, by Claude Code's name for it. Windows not listed have no pace. */
-export function windowLength(id: string): number | null {
-  id = usageWindowParts(id).duration;
-  if (id === "five_hour") return 5 * HOUR;
-  if (id === "seven_day" || id.startsWith("seven_day_")) return 7 * 24 * HOUR;
-  return null;
-}
+export { windowLength } from "@shared/types";
 
 /** Within this much of the elapsed share, usage counts as on pace rather than ahead or behind. */
 const ON_PACE = 0.02;
