@@ -1452,11 +1452,11 @@ for (const path of ["server", "direct"] as const) {
     const outside = backend.createTemplate({ kind: "role", projectId: project, name: "Haiku", text: "Go.", workspace: "local", permissionMode: null, model: "claude-haiku-5-5", effort: null });
     await invoke("create_thread", { ...useRole, roleId: outside.id, complexity: "simple", reason: "x" }, /isn't one of the models/);
     expect(backend.listThreads()).toHaveLength(beforeRules);
-    // These sessions report no plan usage, so even a complex task gets the simple choice.
+    // These sessions report no plan usage, so a complex task keeps its first choice, the order deciding.
     const ruledChild = JSON.parse(await invoke("create_thread", { ...ruled, complexity: "complex", reason: "A refactor." }));
-    expect(ruledChild).toMatchObject({ model: "claude-sonnet-5-6", effort: "medium", permissionMode: "auto", modelChoice: { complexity: "complex", reason: "A refactor.", decision: expect.stringMatching(/the fallback/) } });
+    expect(ruledChild).toMatchObject({ model: "claude-opus-5-6", effort: "high", permissionMode: "auto", modelChoice: { complexity: "complex", reason: "A refactor.", choice: "complex choice 1 of 1", decision: expect.stringMatching(/hasn't reported plan usage/) } });
     expect(t.thread(ruledChild.id)?.permissionMode).toBe("auto");
-    expect(JSON.parse(await invoke("get_usage")).workerModels).toMatchObject({ nowForComplex: expect.stringMatching(/the fallback/) });
+    expect(JSON.parse(await invoke("get_usage")).workerModels).toMatchObject({ complex: { now: { model: "claude-opus-5-6", why: expect.stringMatching(/hasn't reported plan usage/) } } });
     await backend.updateSettings({ workerModels: DEFAULT_WORKER_MODELS });
     await invoke("complete_worker", { threadId: child.id, completionToken: "forged", fullyResolved: true }, /No current review/);
     await invoke("rename_thread", { threadId, title: "review" });

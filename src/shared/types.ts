@@ -1352,6 +1352,16 @@ export function usageWindowParts(id: string) {
   return separator > 0 ? { duration: id.slice(0, separator), limitId: id.slice(separator + 1) } : { duration: id, limitId: null };
 }
 
+const HOUR = 3_600_000;
+
+/** How long each window lasts, by Claude Code's name for it. Windows not listed have no pace. */
+export function windowLength(id: string): number | null {
+  id = usageWindowParts(id).duration;
+  if (id === "five_hour") return 5 * HOUR;
+  if (id === "seven_day" || id.startsWith("seven_day_")) return 7 * 24 * HOUR;
+  return null;
+}
+
 export function usageWindowLabel(id: string): string {
   const { duration, limitId } = usageWindowParts(id);
   const name = WINDOW_LABELS[duration] ?? duration.replaceAll("_", " ");

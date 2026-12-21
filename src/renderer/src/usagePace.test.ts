@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { UsageWindow } from "@shared/types";
-import { describePace, recentRate, windowLength, windowPace } from "./usagePace";
+import { windowLength } from "@shared/types";
+import { describePace, recentRate, windowPace } from "./usagePace";
 
 const minute = 60_000;
 const hour = 60 * minute;
