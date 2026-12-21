@@ -388,7 +388,7 @@ describe("steering threads", () => {
     expect(await t.fails("create_thread", { watch: [], prompt: "x", project: "nope" })).toMatch(/No project/);
     // Without a model or effort, the user's defaults.
     const plain = await t.json("create_thread", { watch: [], prompt: "Another", workspace: "local" });
-    expect(t.runnerThreads.find((r) => r.id === plain.id)).toMatchObject({ model: "claude-opus-5-5", effort: "medium", cwd: t.repo });
+    expect(t.runnerThreads.find((r) => r.id === plain.id)).toMatchObject({ model: "claude-opus-5-6", effort: "medium", cwd: t.repo });
     // Empty before the note saying who sent it, so not sent.
     expect(await t.fails("create_thread", { watch: [], prompt: "  " })).toMatch(/empty/);
   });

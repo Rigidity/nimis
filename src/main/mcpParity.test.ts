@@ -1443,7 +1443,7 @@ for (const path of ["server", "direct"] as const) {
     await revoked;
     await invoke("create_thread", useRole, /unavailable/);
     // Worker model rules refuse and choose alike for both roles and both call paths, never touching permissions.
-    await backend.updateSettings({ workerModels: { ...DEFAULT_WORKER_MODELS, enabled: true, allowedModels: ["claude-sonnet-5-5", "claude-opus-5-5"] } });
+    await backend.updateSettings({ workerModels: { ...DEFAULT_WORKER_MODELS, enabled: true, allowedModels: ["claude-sonnet-5-6", "claude-opus-5-6"] } });
     const ruled = { ...create, permissionMode: "auto" };
     const beforeRules = backend.listThreads().length;
     await invoke("create_thread", ruled, /pass complexity/);
@@ -1454,7 +1454,7 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.listThreads()).toHaveLength(beforeRules);
     // These sessions report no plan usage, so even a complex task gets the simple choice.
     const ruledChild = JSON.parse(await invoke("create_thread", { ...ruled, complexity: "complex", reason: "A refactor." }));
-    expect(ruledChild).toMatchObject({ model: "claude-sonnet-5-5", effort: "medium", permissionMode: "auto", modelChoice: { complexity: "complex", reason: "A refactor.", decision: expect.stringMatching(/the fallback/) } });
+    expect(ruledChild).toMatchObject({ model: "claude-sonnet-5-6", effort: "medium", permissionMode: "auto", modelChoice: { complexity: "complex", reason: "A refactor.", decision: expect.stringMatching(/the fallback/) } });
     expect(t.thread(ruledChild.id)?.permissionMode).toBe("auto");
     expect(JSON.parse(await invoke("get_usage")).workerModels).toMatchObject({ nowForComplex: expect.stringMatching(/the fallback/) });
     await backend.updateSettings({ workerModels: DEFAULT_WORKER_MODELS });

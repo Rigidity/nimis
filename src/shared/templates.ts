@@ -74,7 +74,7 @@ export function insertAt(draft: string, start: number, end: number, text: string
   return { draft: draft.slice(0, from) + text + draft.slice(to), cursor: from + text.length };
 }
 
-/** What a template sets besides its prompt, in short, like "Local · Opus 5.5"; "" when it sets nothing. */
+/** What a template sets besides its prompt, in short, like "Local · Opus 5.6"; "" when it sets nothing. */
 export function presetSummary(t: TemplatePresets): string {
   return [t.workspace && workspaceLabel(t.workspace), t.permissionMode && permissionModeLabel(t.permissionMode, t.model ? providerOfModel(t.model) : undefined), t.model && modelLabel(t.model), t.effort && effortLabel(t.effort)]
     .filter(Boolean)
