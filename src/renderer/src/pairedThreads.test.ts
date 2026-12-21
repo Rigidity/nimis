@@ -326,7 +326,7 @@ it("uses two compact timeline selects with help for the current choices", async 
   expect(defaults).not.toContain('role="radio');
   expect(defaults).toMatch(/Keep failures.*Show progress messages.*read reasoning/);
   expect(render("none", "after")).toMatch(/Show each call.*Fold updates/);
-  expect(render("all", "hide")).toMatch(/Show failure counts.*one live status line/);
+  expect(render("all", "hide")).toMatch(/Fold every call into steps.*one live status line/);
 });
 
 function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCalls: Settings["collapseToolCalls"] | undefined,
