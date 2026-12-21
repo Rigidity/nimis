@@ -80,6 +80,19 @@ describe("toolRuns", () => {
     expect(toolRuns(tools, new Map(), true, "all", byAgent).map(run => run.collapsible)).toEqual([false, true]);
   });
 
+  it("retains both reasoning blocks in order when expanding a routine call", () => {
+    const think = (text: string): ThreadEvent => ({ kind: "reply", blocks: [{ type: "reasoning", text }] });
+    const items = buildItems(stored(think("Before"), toolUse("a"), toolResult("a", "ok"), think("After")));
+    const rows = timelineRows(items, 0, null, "show", new Set());
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    if (row.kind !== "activity") throw new Error("Expected activity");
+    expect(toolRuns(row.entries, new Map(), false)).toMatchObject([{
+      collapsible: true,
+      entries: [{ kind: "reasoning", text: "Before" }, { id: "a" }, { kind: "reasoning", text: "After" }],
+    }]);
+  });
+
   it("preserves mixed order, questions, final replies and the boundary between turns", () => {
     const say = (text: string): ThreadEvent => ({ kind: "reply", blocks: [{ type: "text", text }] });
     const items = buildItems(stored(toolUse("a"), say("Progress"), toolUse("b"), say("Final"), result({ subtype: "success" }),

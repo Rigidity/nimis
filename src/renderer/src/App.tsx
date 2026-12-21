@@ -3249,7 +3249,7 @@ export function TimelineSettings({ draft, set }: {
             { value: "hide", label: "Always hide" },
           ]} />
         <p className="mt-1 text-xs text-muted-foreground">
-          {draft.intermediateText === "show" ? "Show reasoning and progress messages."
+          {draft.intermediateText === "show" ? "Show progress messages. Expand tool groups or previews to read reasoning."
             : draft.intermediateText === "after" ? "Fold updates when the turn ends."
             : "Keep one live status line. Expand to read more."}
         </p>

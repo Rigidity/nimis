@@ -323,7 +323,7 @@ it("uses two compact timeline selects with help for the current choices", async 
   expect(defaults).toContain('aria-label="Tool calls"');
   expect(defaults).toContain('aria-label="Intermediate text"');
   expect(defaults).not.toContain('role="radio');
-  expect(defaults).toMatch(/Keep failures.*Show reasoning/);
+  expect(defaults).toMatch(/Keep failures.*Show progress messages.*read reasoning/);
   expect(render("none", "after")).toMatch(/Show each call.*Fold updates/);
   expect(render("all", "hide")).toMatch(/Show failure counts.*one live status line/);
 });
@@ -444,16 +444,43 @@ it.each(["show", "after", "hide"] as const)("renders paired live and completed p
   const live = renderPairedTimeline(event, "all", { running: true, intermediateText });
   expect(live).toContain("Latest status");
   expect(live.includes("First line")).toBe(intermediateText !== "hide");
-  expect(live.includes("Consider options")).toBe(intermediateText !== "hide");
+  expect(live).not.toContain("Consider options");
+  expect(live).toContain("· reasoning");
   const finished = renderPairedTimeline([event, { kind: "reply", blocks: [{ type: "text", text: "Final answer" }] }], "all", { intermediateText });
   expect(finished).toContain("Final answer");
   expect(finished.includes("Latest status")).toBe(intermediateText === "show");
-  expect(finished.includes("Consider options")).toBe(intermediateText === "show");
+  expect(finished).not.toContain("Consider options");
+  expect(finished).toContain("· reasoning");
   if (intermediateText !== "show") {
-    expect(finished).toMatch(/2 tool calls.*2 messages/);
+    expect(finished).toMatch(/2 tool calls.*1 message.*· reasoning/);
     const separate = renderPairedTimeline(event, "none", { intermediateText });
-    expect(separate).toContain("Show 2 messages");
+    expect(separate).toContain("Show 1 message");
     expect(separate).toContain("Read");
+  }
+});
+
+it("folds reasoning on both sides of a routine call without hiding the final answer", () => {
+  const html = renderPairedTimeline([
+    { kind: "reply", blocks: [{ type: "reasoning", text: "Before call" }, { type: "tool", id: "a", name: "Read", input: {} }] },
+    { kind: "tool-results", results: [{ toolId: "a", text: "ok", isError: false }] },
+    { kind: "reply", blocks: [{ type: "reasoning", text: "After call" }, { type: "text", text: "Final answer" }] },
+  ], "routine");
+  expect(html).toMatch(/aria-expanded="false".*1 tool call.*· reasoning.*<\/button>.*Final answer/s);
+  expect(html).not.toMatch(/Before call|After call/);
+});
+
+it("previews standalone reasoning only when intermediate text is visible", () => {
+  const event: ThreadEvent = { kind: "reply", blocks: [
+    { type: "reasoning", text: "Check the files\nMore details" },
+    { type: "tool", id: "a", name: "Read", input: {} },
+  ] };
+  for (const intermediateText of ["show", "after", "hide"] as const) {
+    for (const running of [false, true]) {
+      const html = renderPairedTimeline(event, "none", { intermediateText, running });
+      expect(html).toMatch(/aria-expanded="false"[^>]*>.*Reasoning.*<\/button>.*Read/s);
+      expect(html.includes("Check the files")).toBe(intermediateText === "show" || (running && intermediateText === "after"));
+      expect(html.includes("More details")).toBe(running && intermediateText === "hide");
+    }
   }
 });
 

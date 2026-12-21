@@ -767,7 +767,12 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
       if (state === "running" || state === "input-available") running++;
       if (state === "failed" || state === "output-error") failed++;
     }
-    const messages = entries.length - tools.length;
+    const reasoning = entries.filter(entry => !("id" in entry) && entry.kind === "reasoning").length;
+    const messages = entries.length - tools.length - reasoning;
+    const standalone = !tools.length && !messages;
+    const first = entries[0];
+    const preview = standalone && !open && !("id" in first) &&
+      (ctx.intermediateText === "show" || (live && ctx.intermediateText === "after")) && first.text.trim().split("\n", 1)[0];
     const toggle = (
       <button
         key={`run-${entries[0].key}`}
@@ -779,9 +784,13 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
         <ChevronRight aria-hidden className={cn("size-3.5", open && "rotate-90")} />
         {tools.length > 0 && <span>{tools.length} {tools.length === 1 ? "tool call" : "tool calls"}</span>}
         {messages > 0 && <span>{!tools.length && (open ? "Hide " : "Show ")}{messages} {messages === 1 ? "message" : "messages"}</span>}
+        {reasoning > 0 && <span>{standalone ? "Reasoning" : "· reasoning"}</span>}
+        {preview && (
+          <span className="min-w-0 flex-1 truncate text-left font-normal">{preview}</span>
+        )}
         {failed > 0 && <span className="text-destructive">{failed} failed</span>}
         {running > 0 && <span className="text-info">{running} running</span>}
-        <span className="h-px flex-1 bg-border" />
+        {!preview && <span className="h-px flex-1 bg-border" />}
         <Timestamp at={entries[0].at} />
       </button>
     );
@@ -895,7 +904,7 @@ const ItemList = memo(function ItemList({
       }
       case "reasoning":
         return <div key={item.key} className="text-sm whitespace-pre-wrap text-muted-foreground wrap-anywhere">
-          <span className="block text-xs font-medium">Reasoning</span>{item.text}
+          {item.text}
         </div>;
       case "setup":
         return <SetupCard key={item.key} at={item.at} lines={item.lines} failed={item.failed} active={settingUp && item.key === lastSetupKey} />;

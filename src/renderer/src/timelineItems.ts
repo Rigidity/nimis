@@ -670,7 +670,7 @@ export function progressStatus(items: Item[], liveAfter: number, revealed: Reado
   }
 }
 
-/** Combine only adjacent calls and hidden messages. Keep original indices for history and live turn boundaries. */
+/** Combine adjacent calls, reasoning and hidden progress messages. Keep original indices for history and live turn boundaries. */
 export function timelineRows(items: Item[], from: number, liveAfter: number | null, mode: Settings["intermediateText"], days: ReadonlySet<string>): Row[] {
   const rows: Row[] = [];
   // A completed reply can span several text blocks. A later call marks the preceding prose as progress.
@@ -682,14 +682,14 @@ export function timelineRows(items: Item[], from: number, liveAfter: number | nu
     if (item.kind === "tools") beforeCall = true;
     if (item.kind === "result" || item.kind === "resumed" || item.kind === "user" || item.kind === "error" || i === liveAfter) beforeCall = false;
     if (live && mode === "after") continue;
-    if ((item.kind === "reasoning" || item.kind === "assistant-text") && isProgress(item, live, beforeCall)) {
+    if (item.kind === "assistant-text" && isProgress(item, live, beforeCall)) {
       intermediate.add(item.key);
     }
   }
   for (let i = from; i < items.length; i++) {
     const item = items[i];
     const live = liveAfter !== null && i > liveAfter;
-    if (item.kind !== "tools" && !((item.kind === "assistant-text" || item.kind === "reasoning") && intermediate.has(item.key))) {
+    if (item.kind !== "tools" && item.kind !== "reasoning" && !(item.kind === "assistant-text" && intermediate.has(item.key))) {
       rows.push(item);
       continue;
     }
