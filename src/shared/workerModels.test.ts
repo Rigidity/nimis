@@ -43,7 +43,7 @@ const plan = (weekly: number, elapsed = 0.5, { fiveHour = 0.1, at = now, id = "s
   ],
   at,
 });
-const at = (usage: ProviderUsage, unavailable: WorkerConditions["unavailable"] = () => null): WorkerConditions => ({ usage, unavailable, now });
+const at = (usage: ProviderUsage, unavailable: WorkerConditions["unavailable"] = () => null, stopPercent: number | null = null): WorkerConditions => ({ usage, unavailable, now, stopPercent });
 
 describe("chooseWorkerModel", () => {
   it("gives a task its first choice while that provider is on pace, saying why", () => {
@@ -66,11 +66,11 @@ describe("chooseWorkerModel", () => {
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.04, 0.001), codex: plan(0) }))).toMatchObject({ model: "claude-opus-5-6" });
   });
 
-  it("leaves the cap to the usage stop: no other percentage passes a choice over", () => {
+  it("has no cap but the usage stop: with it off, only pace passes a choice over", () => {
     // Late in the week 91% is on pace, so the first choice runs.
     const late = at({ claude: plan(0.91, 0.97), codex: plan(0.5, 0.97) });
     expect(chooseWorkerModel(rules, { complexity: "complex" }, late)).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/at 91% with 97% of the week gone\)\.$/) });
-    // The 5-hour limit has no pace: nearly full, it's named as the tightest, and still has room until it's used up.
+    // The 5-hour limit has no pace: with the usage stop off, nearly full, it's named as the tightest, and still has room until it's used up.
     const burst = at({ claude: plan(0.1, 0.5, { fiveHour: 0.95 }), codex: plan(0.1) });
     expect(chooseWorkerModel(rules, { complexity: "complex" }, burst)).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/\(Claude Code's 5-hour limit is at 95%\)\.$/) });
     // Far ahead early in the week is over pace, which an override runs over as asked.
@@ -84,6 +84,24 @@ describe("chooseWorkerModel", () => {
       rank: 2,
       why: expect.stringMatching(/passed over: Opus 5.6 at high effort \(Claude Code's work is stopped at its usage limit\)/),
     });
+  });
+
+  it("passes over a choice once any limit for its model reaches the usage stop, the 5-hour one too", () => {
+    const codexOn = () => null;
+    // The stop watches weekly limits; for workers its percentage holds every limit, so a nearly full 5-hour limit moves the work.
+    const burst = at({ claude: plan(0.1, 0.5, { fiveHour: 0.95 }), codex: plan(0.1) }, codexOn, 90);
+    expect(weighChoice(opus, burst)).toMatchObject({ kind: "over", atStop: true, why: "Claude Code's 5-hour limit is at 95%, at or past the 90% usage stop" });
+    expect(chooseWorkerModel(rules, { complexity: "complex" }, burst)).toMatchObject({ model: "gpt-6.3-astra", rank: 2 });
+    // Under it, the room names whichever limit is nearest the stop or pace.
+    expect(weighChoice(opus, at({ claude: plan(0.1, 0.5, { fiveHour: 0.85 }) }, codexOn, 90))).toEqual({ kind: "room", why: "Claude Code's 5-hour limit is at 85%" });
+    // An override gives way at the stop, though it runs over pace.
+    expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6" }, burst)).toMatchObject({ model: "gpt-6.3-astra", why: expect.stringMatching(/passed over: Opus 5.6 at high effort \(.*90% usage stop\)/) });
+    // Started despite the stop, the stopped provider isn't unavailable, but its weekly limit is still at the stop: a choice with room goes first.
+    const despite = at({ claude: plan(0.92, 0.97), codex: plan(0.1, 0.97) }, codexOn, 90);
+    expect(chooseWorkerModel(rules, { complexity: "complex" }, despite)).toMatchObject({ model: "gpt-6.3-astra", why: expect.stringMatching(/weekly limit is at 92% with 97% of the week gone, at or past the 90% usage stop/) });
+    // With every choice over, one under the stop runs before one at it, even with less headroom by pace.
+    const both = at({ claude: plan(0.85, 0.5), codex: plan(0.1, 0.5, { fiveHour: 0.92 }) }, codexOn, 90);
+    expect(chooseWorkerModel(rules, { complexity: "complex" }, both)).toMatchObject({ model: "claude-opus-5-6", why: expect.stringMatching(/no choice has room, so the closest runs \(under the usage stop first, then the most headroom\)/) });
   });
 
   it("finds a limit over pace wherever it is in the report", () => {
@@ -114,14 +132,14 @@ describe("chooseWorkerModel", () => {
     // Claude 10 points ahead of pace, Codex 20: Claude has more headroom.
     const both = at({ claude: plan(0.65), codex: plan(0.75) });
     const d = chooseWorkerModel(rules, { complexity: "complex" }, both);
-    expect(d).toMatchObject({ ok: true, model: "claude-opus-5-6", rank: 1, why: expect.stringMatching(/no choice has room, so the one closest to pace runs; the others: GPT-6.3-Astra/) });
+    expect(d).toMatchObject({ ok: true, model: "claude-opus-5-6", rank: 1, why: expect.stringMatching(/no choice has room, so the closest runs \(under the usage stop first, then the most headroom\); the others: GPT-6.3-Astra/) });
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.8), codex: plan(0.6) }))).toMatchObject({ model: "gpt-6.3-astra", rank: 2 });
     // Ties go to the earlier choice.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.7), codex: plan(0.7) }))).toMatchObject({ model: "claude-opus-5-6" });
     // An override over pace runs as asked, even with less headroom than another choice.
     expect(chooseWorkerModel(rules, { complexity: "complex", model: "claude-opus-5-6" }, at({ claude: plan(0.9), codex: plan(0.7) }))).toMatchObject({ model: "claude-opus-5-6", rank: null, why: expect.stringMatching(/as asked \(.*over pace\)\.$/) });
     // A single choice over pace still runs, saying why.
-    expect(chooseWorkerModel({ ...rules, complex: [opus] }, { complexity: "complex" }, at({ claude: plan(0.8) })).why).toMatch(/over pace\); no choice has room, so the one closest to pace runs\.$/);
+    expect(chooseWorkerModel({ ...rules, complex: [opus] }, { complexity: "complex" }, at({ claude: plan(0.8) })).why).toMatch(/over pace\); no choice has room, so the closest runs \(under the usage stop first, then the most headroom\)\.$/);
     // A choice that can't run isn't called over.
     expect(chooseWorkerModel(rules, { complexity: "complex" }, at({ claude: plan(0.8) }, (p) => (p === "codex" ? "Codex is turned off" : null))).why).toMatch(/the others: GPT-6.3-Astra at high effort \(Codex is turned off\)\.$/);
   });

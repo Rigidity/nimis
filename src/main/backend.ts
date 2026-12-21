@@ -2226,6 +2226,7 @@ export class Backend {
     return chooseWorkerModel(settings.workerModels, request, {
       usage: this.usage,
       now: this.now(),
+      stopPercent: settings.usageStopPercent,
       unavailable: (provider) =>
         providerUnavailable(provider, {
           providers: settings.providers,
