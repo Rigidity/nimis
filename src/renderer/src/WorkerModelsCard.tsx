@@ -1,7 +1,7 @@
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import { modelLabel, modelOptions, type ProviderId } from "@shared/providers";
+import { modelLabel, modelOptions, providerOfModel, type ProviderId } from "@shared/providers";
 import { EFFORT_LEVELS, type EffortLevel, type ProviderUsage, usageStopFor } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -72,7 +72,7 @@ export function WorkerModelsCard({
               <li key={`${choice.model}-${choice.effort}-${i}`} className="flex items-center gap-2 max-md:flex-wrap">
                 <span className="w-4 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{i + 1}</span>
                 <div className="min-w-0 flex-1">
-                  <ModelSelect label={`${name} model`} value={choice.model} onChange={(model) => onChange(withChoice(rules, complexity, i, { ...choice, model }))} providers={providers} />
+                  <ModelSelect label={`${name} model`} value={choice.model} onChange={(model) => onChange(withChoice(rules, complexity, i, { ...choice, model }))} providers={withProvider(providers, choice.model)} />
                 </div>
                 <div className="w-32 shrink-0">
                   <EffortSelect label={`${name} effort`} value={choice.effort} onChange={(effort) => onChange(withChoice(rules, complexity, i, { ...choice, effort }))} />
@@ -186,6 +186,12 @@ export function WorkerModelsCard({
       )}
     </Card>
   );
+}
+
+/** `providers` with `model`'s, so a choice on a provider that's off still shows its model. */
+function withProvider(providers: readonly ProviderId[], model: string): readonly ProviderId[] {
+  const provider = providerOfModel(model);
+  return providers.includes(provider) ? providers : [...providers, provider];
 }
 
 /** Where a choice stands now: picked, has room, over pace or the cap, or can't run; the reason on hover. */
