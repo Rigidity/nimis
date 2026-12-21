@@ -344,6 +344,12 @@ function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCa
   }));
 }
 
+/** The text of each group summary row: what a collapsed or expanded group says about itself. */
+function groupRows(html: string): string[] {
+  return [...html.matchAll(/<button type="button" aria-expanded="(?:true|false)" class="flex min-h-8[^"]*">(.*?)<\/button>/g)]
+    .map(([, row]) => row.replace(/<time[^>]*>.*?<\/time>/, "").replace(/<svg[^>]*animate-spin[^>]*>.*?<\/svg>/, "[spinner]").replace(/<[^>]+>/g, ""));
+}
+
 it.each(["routine", "none", "all", undefined] as const)("renders paired tool calls with collapse set to %s", (collapse) => {
   const html = renderPairedTimeline({
     kind: "reply", blocks: [{ type: "tool", id: "call", name: "Bash", input: { command: "pwd" } }],
@@ -353,7 +359,7 @@ it.each(["routine", "none", "all", undefined] as const)("renders paired tool cal
     expect(html).toContain("pwd");
     expect(html).not.toContain("1 step");
   } else {
-    expect(html).toMatch(/1 step<.*animate-spin.*, running/);
+    expect(html).toMatch(/>1 step<\/span><svg[^>]*animate-spin[^>]*>.*?<span class="sr-only">, running<\/span>/);
     expect(html).not.toContain("1 running");
     expect(html).not.toContain("Bash");
   }
@@ -363,7 +369,7 @@ it("shows one step count and a spinner for a running paired burst", () => {
   const html = renderPairedTimeline({
     kind: "reply", blocks: ["a", "b"].map((id) => ({ type: "tool", id, name: "Read", input: {} })),
   }, "routine", { running: true });
-  expect(html).toMatch(/2 steps<.*animate-spin.*, running/);
+  expect(html).toMatch(/>2 steps<\/span><svg[^>]*animate-spin[^>]*>.*?<span class="sr-only">, running<\/span>/);
   expect(html).not.toMatch(/tool calls?|2 running/);
 });
 
@@ -413,7 +419,7 @@ it("shows only the newest status while streaming, and reveals folded search matc
   const live = renderPairedTimeline(event, "all", { intermediateText: "hide", running: true, partial: "New status" });
   expect(live).toContain("New status");
   expect(live).not.toContain("Previous progress");
-  expect(live).toContain("2 steps");
+  expect(live).toContain(">2 steps<");
   const found = renderPairedTimeline(event, "all", { intermediateText: "after", focus: { seq: 1 } });
   expect(found).toMatch(/data-seq="1".*Previous progress.*Read/);
 });
@@ -433,10 +439,14 @@ it("keeps failures off the collapsed row and pending decisions outside groups un
   const events: ThreadEvent[] = [calls, { kind: "tool-results", results: [{ toolId: "bad", text: "error", isError: true }] }];
   const pending = renderPairedTimeline(events, "all", { approvals: [request], running: true });
   expect(pending).toMatch(/1 step<.*Bash/);
-  expect(pending).not.toContain("failed");
+  expect(groupRows(pending)).toEqual(["1 step"]);
+  // In "routine" mode the failed call is its own row and keeps its error state.
+  const routine = renderPairedTimeline(events, "routine");
+  expect(routine).toMatch(/Bash.*Error/);
+  expect(groupRows(routine)).toEqual([]);
   const done = renderPairedTimeline(events, "all");
-  expect(done).toMatch(/aria-expanded="false".*2 steps</);
-  expect(done).not.toMatch(/failed|text-destructive|animate-spin/);
+  expect(done).toMatch(/aria-expanded="false".*>2 steps</);
+  expect(groupRows(done)).toEqual(["2 steps"]);
 });
 
 it.each(["show", "after", "hide"] as const)("renders paired live and completed progress with %s", (intermediateText) => {
@@ -450,14 +460,13 @@ it.each(["show", "after", "hide"] as const)("renders paired live and completed p
   expect(live).toContain("Latest status");
   expect(live.includes("First line")).toBe(intermediateText !== "hide");
   expect(live).not.toContain("Consider options");
-  expect(live).toMatch(/\d steps</);
+  expect(groupRows(live)).toEqual(intermediateText === "hide" ? ["4 steps[spinner], running"] : ["2 steps[spinner], running", "1 step[spinner], running"]);
   const finished = renderPairedTimeline([event, { kind: "reply", blocks: [{ type: "text", text: "Final answer" }] }], "all", { intermediateText });
   expect(finished).toContain("Final answer");
   expect(finished.includes("Latest status")).toBe(intermediateText === "show");
   expect(finished).not.toContain("Consider options");
-  expect(finished).toMatch(/\d steps</);
+  expect(groupRows(finished)).toEqual(intermediateText === "show" ? ["2 steps", "1 step"] : ["4 steps"]);
   if (intermediateText !== "show") {
-    expect(finished).toMatch(/4 steps</);
     expect(finished).not.toMatch(/tool calls|1 message|animate-spin/);
     const separate = renderPairedTimeline(event, "none", { intermediateText });
     expect(separate).toContain("Show 1 message");

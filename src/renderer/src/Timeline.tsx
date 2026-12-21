@@ -781,9 +781,10 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
       >
         <ChevronRight aria-hidden className={cn("size-3.5", open && "rotate-90")} />
         {/* A group with work in it counts its tool calls, messages and reasoning together as steps. */}
-        {tools.length > 0 && <span>{entries.length} {entries.length === 1 ? "step" : "steps"}</span>}
-        {!tools.length && messages > 0 && <span>{open ? "Hide " : "Show "}{messages} {messages === 1 ? "message" : "messages"}</span>}
-        {!tools.length && reasoning > 0 && <span>{standalone ? "Reasoning" : "· reasoning"}</span>}
+        {tools.length ? <span>{entries.length} {entries.length === 1 ? "step" : "steps"}</span> : <>
+          {messages > 0 && <span>{open ? "Hide " : "Show "}{messages} {messages === 1 ? "message" : "messages"}</span>}
+          {reasoning > 0 && <span>{standalone ? "Reasoning" : "· reasoning"}</span>}
+        </>}
         {preview && (
           <span className="min-w-0 flex-1 truncate text-left font-normal">{preview}</span>
         )}
