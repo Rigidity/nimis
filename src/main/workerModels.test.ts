@@ -135,6 +135,7 @@ describe("worker model rules in create_thread", () => {
 
     const t = await setUp({ options: BOTH });
     // The usage stop is the cap: the fake's weekly limit is past 10%, so Claude can't run. Codex hasn't reported, so its usage is unknown and the order decides. The task stays complex.
+    expect(t.backend.getUsage().claude!.windows.find((w) => w.id === "seven_day")!.utilization).toBeGreaterThanOrEqual(0.1);
     await t.backend.updateSettings({ providers: ["claude", "codex"], workerModels: CROSS, usageStopPercent: 10 });
     const fromCodex = await t.codexLead();
     expect(await fromCodex({ complexity: "complex", reason: "Hard." })).toMatchObject({

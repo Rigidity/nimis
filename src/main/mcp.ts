@@ -138,7 +138,7 @@ export const workerShape = {
     .enum(["simple", "complex"])
     .optional()
     .describe(
-      "How hard the task is. Required while the user's worker model rules are on (get_usage shows them): each complexity has ranked model and effort choices, which may span providers, and the worker gets the first whose provider has room (weekly use on pace and not stopped at the usage stop), else the one closest to pace. A complex task never gets a simple choice. Pass model, effort or provider only to override them, as the user asked; overrides outside the rules are refused.",
+      "How hard the task is. Required while the user's worker model rules are on (get_usage shows them): each complexity has ranked model and effort choices, which may span providers, and the worker gets the first whose provider has room (weekly use on pace, and every limit for the model under the usage stop, the only cap), else the closest. A complex task never gets a simple choice. Pass model, effort or provider only to override them, as the user asked; overrides outside the rules are refused.",
     ),
   reason: z.string().optional().describe("Required while the worker model rules are on: one sentence on why the task is simple or complex, and why any override. The result's modelChoice says which choice the rules picked and why."),
   permissionMode: z
