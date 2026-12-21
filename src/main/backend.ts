@@ -1513,11 +1513,11 @@ export class Backend {
         inbound: id => this.desktops.inbound(id),
         scheduleCreator: (trust, thread, action) => this.desktops.scheduleCreator(trust, thread, action),
         scheduleLinked: trust => this.desktops.scheduleLinked(trust),
-        createThread: (input, owner, recheck, creator, action) => {
+        createThread: (input, scheduled, owner, recheck, creator, action) => {
           const pairedLead = owner?.startsWith("paired:") ? owner.split(":")[2] : undefined;
           const refreshSchedule = creator?.startsWith("paired:") && recheck
             ? () => this.scheduler.refreshCreator(creator, recheck, action) : undefined;
-          return this.createThread(input, pairedLead ? undefined : owner, [], recheck, undefined, { pairedLead, refreshSchedule });
+          return this.createThread(input, pairedLead ? undefined : owner, [], recheck, undefined, { pairedLead, refreshSchedule, scheduled });
         },
         workerRoles: (owner, project) => this.workerRoles(owner, project),
         recovering: id => this.resumes.has(id),
@@ -3472,7 +3472,7 @@ export class Backend {
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
     // pairedLead: the thread on a paired desktop that asked for this one, which can't be its parent here (see Desktops.createPaired).
-    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; refreshSchedule?: () => Promise<() => void> }): Promise<Thread> {
+    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; scheduled?: ScheduledInput; refreshSchedule?: () => Promise<() => void> }): Promise<Thread> {
     const overrideUsageStop = request?.overrideUsageStop === true;
     // Who delegated it, here or on a paired desktop.
     const lead = fromThread ?? request?.pairedLead;
@@ -3579,7 +3579,7 @@ export class Backend {
     const uuid = randomUUID();
     const paired = reservedId && this.desktops.inbound(id);
     const delegatedBy = paired ? "paired desktop" : recheckSchedule ? undefined : lead;
-    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...withAttachments(attachments) });
+    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(request?.scheduled && { scheduled: request.scheduled }), ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...withAttachments(attachments) });
     if (fromThread) this.delegated(fromThread);
     if (request?.pairedDevice) this.store.setSetting("pairedLead:" + id, { device: request.pairedDevice, owner: lead });
     if ((fromThread || request?.pairedDevice) && !recheckSchedule && !fork && workspace === "worktree") {

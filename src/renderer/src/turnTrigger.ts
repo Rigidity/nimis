@@ -21,7 +21,7 @@ export type InputDisplay =
   /** `sender`: the thread that sent it or set it up, if one did. */
   | ({ kind: "notice"; sender?: string } & Notice)
   /** A message with words of its own: `body` is them, `sender` the thread that sent it, if one did. */
-  | { kind: "bubble" | "restored"; heading: string; sender?: string; body: string };
+  | { kind: "message" | "restored"; heading: string; sender?: string; body: string };
 
 /** How a message that started a turn shows: null for ordinary unattributed bubbles. */
 export function describeInput(input: InputOrigin): InputDisplay | null {
@@ -37,7 +37,7 @@ export function describeInput(input: InputOrigin): InputDisplay | null {
       rows: [excerpt(body.trim().split("\n")[0] ?? "")], ...(sent && { sender: sent.senderId }),
     };
   }
-  const kind = input.restored ? "restored" : "bubble";
+  const kind = input.restored ? "restored" : "message";
   if (input.pairedAssignment) return { kind, heading: "Message from the paired desktop lead", body: input.text };
   // A sender note takes precedence over a paired prefix in a thread's own words.
   if (!input.fromNimis && sent) return { kind, heading: "Message from another thread", sender: sent.senderId, body };

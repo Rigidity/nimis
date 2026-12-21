@@ -21,7 +21,7 @@ it("attributes paired assignments without a sender note and keeps delivery times
   const [item] = buildItems(stored({ kind: "user", text: "Delegated from Studio", delegatedBy: "paired desktop", sentAt: 10 }));
   expect(item).toMatchObject({ kind: "user", sentAt: 10, at: 0 });
   if (item?.kind !== "user") throw new Error("missing input");
-  expect(describeInput(item)).toEqual({ kind: "bubble", heading: "Message from the paired desktop lead", body: item.text });
+  expect(describeInput(item)).toEqual({ kind: "message", heading: "Message from the paired desktop lead", body: item.text });
 });
 
 it("marks only restored inputs when the recovery notice arrives", () => {
