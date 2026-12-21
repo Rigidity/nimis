@@ -1,6 +1,6 @@
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
-import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
+import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
 import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
@@ -759,14 +759,12 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
     const ids = entries.map(disclosureId);
     const open = ids.some((id) => ctx.revealed.has(id));
     if (runs.length === 1 && !open) divider = true;
-    let running = 0;
-    let failed = 0;
-    for (const tool of tools) {
+    // Failures show inside the expanded group, on each call, not on the collapsed row.
+    const running = tools.some((tool) => {
       const agent = ctx.timeline.agents.get(tool.id);
       const state = agent ? ctx.statusOf(agent) : toolCallState(tool, false, live);
-      if (state === "running" || state === "input-available") running++;
-      if (state === "failed" || state === "output-error") failed++;
-    }
+      return state === "running" || state === "input-available";
+    });
     const reasoning = entries.filter(entry => !("id" in entry) && entry.kind === "reasoning").length;
     const messages = entries.length - tools.length - reasoning;
     const standalone = !tools.length && !messages;
@@ -782,14 +780,14 @@ function ToolRow({ row, ctx, renderText }: { row: Activity; ctx: Ctx; renderText
         onClick={() => ctx.reveal(ids, !open)}
       >
         <ChevronRight aria-hidden className={cn("size-3.5", open && "rotate-90")} />
-        {tools.length > 0 && <span>{tools.length} {tools.length === 1 ? "tool call" : "tool calls"}</span>}
-        {messages > 0 && <span>{!tools.length && (open ? "Hide " : "Show ")}{messages} {messages === 1 ? "message" : "messages"}</span>}
-        {reasoning > 0 && <span>{standalone ? "Reasoning" : "· reasoning"}</span>}
+        {/* A group with work in it counts its tool calls, messages and reasoning together as steps. */}
+        {tools.length > 0 && <span>{entries.length} {entries.length === 1 ? "step" : "steps"}</span>}
+        {!tools.length && messages > 0 && <span>{open ? "Hide " : "Show "}{messages} {messages === 1 ? "message" : "messages"}</span>}
+        {!tools.length && reasoning > 0 && <span>{standalone ? "Reasoning" : "· reasoning"}</span>}
         {preview && (
           <span className="min-w-0 flex-1 truncate text-left font-normal">{preview}</span>
         )}
-        {failed > 0 && <span className="text-destructive">{failed} failed</span>}
-        {running > 0 && <span className="text-info">{running} running</span>}
+        {running && <><LoaderCircle aria-hidden className="size-3 animate-spin text-info" /><span className="sr-only">, running</span></>}
         {!preview && <span className="h-px flex-1 bg-border" />}
         <Timestamp at={entries[0].at} />
       </button>

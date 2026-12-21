@@ -351,18 +351,20 @@ it.each(["routine", "none", "all", undefined] as const)("renders paired tool cal
   expect(html).toContain(`aria-expanded="${collapse === "none"}"`);
   if (collapse === "none") {
     expect(html).toContain("pwd");
-    expect(html).not.toContain("1 tool call");
+    expect(html).not.toContain("1 step");
   } else {
-    expect(html).toMatch(/1 tool call<.*1 running/);
+    expect(html).toMatch(/1 step<.*animate-spin.*, running/);
+    expect(html).not.toContain("1 running");
     expect(html).not.toContain("Bash");
   }
 });
 
-it("shows the total and running count for a paired burst", () => {
+it("shows one step count and a spinner for a running paired burst", () => {
   const html = renderPairedTimeline({
     kind: "reply", blocks: ["a", "b"].map((id) => ({ type: "tool", id, name: "Read", input: {} })),
   }, "routine", { running: true });
-  expect(html).toMatch(/2 tool calls<.*2 running/);
+  expect(html).toMatch(/2 steps<.*animate-spin.*, running/);
+  expect(html).not.toMatch(/tool calls?|2 running/);
 });
 
 it("keeps an interrupted paired call visible on its own", () => {
@@ -370,7 +372,7 @@ it("keeps an interrupted paired call visible on its own", () => {
     kind: "reply", blocks: [{ type: "tool", id: "call", name: "Bash", input: { command: "pwd" } }],
   }, "routine");
   expect(html).toContain("Bash");
-  expect(html).not.toContain("1 tool call");
+  expect(html).not.toContain("1 step");
 });
 
 it.each(["show", "after", "hide"] as const)("distinguishes Codex partial and final replies with %s", (intermediateText) => {
@@ -411,7 +413,7 @@ it("shows only the newest status while streaming, and reveals folded search matc
   const live = renderPairedTimeline(event, "all", { intermediateText: "hide", running: true, partial: "New status" });
   expect(live).toContain("New status");
   expect(live).not.toContain("Previous progress");
-  expect(live).toContain("1 tool call");
+  expect(live).toContain("2 steps");
   const found = renderPairedTimeline(event, "all", { intermediateText: "after", focus: { seq: 1 } });
   expect(found).toMatch(/data-seq="1".*Previous progress.*Read/);
 });
@@ -426,13 +428,15 @@ it("shows structured optional Codex choices even without prose or interaction ac
   expect(render(true)).toMatch(/Which color.*Blue.*Green.*Write a reply.*Adds to your draft/);
 });
 
-it("counts paired failures and keeps pending decisions outside groups until resolved", () => {
+it("keeps failures off the collapsed row and pending decisions outside groups until resolved", () => {
   const calls: ThreadEvent = { kind: "reply", blocks: ["bad", "tool"].map(id => ({ type: "tool", id, name: "Bash", input: {} })) };
   const events: ThreadEvent[] = [calls, { kind: "tool-results", results: [{ toolId: "bad", text: "error", isError: true }] }];
   const pending = renderPairedTimeline(events, "all", { approvals: [request], running: true });
-  expect(pending).toMatch(/1 tool call.*1 failed/);
-  expect(pending).toContain("Bash");
-  expect(renderPairedTimeline(events, "all")).toMatch(/2 tool calls.*1 failed/);
+  expect(pending).toMatch(/1 step<.*Bash/);
+  expect(pending).not.toContain("failed");
+  const done = renderPairedTimeline(events, "all");
+  expect(done).toMatch(/aria-expanded="false".*2 steps</);
+  expect(done).not.toMatch(/failed|text-destructive|animate-spin/);
 });
 
 it.each(["show", "after", "hide"] as const)("renders paired live and completed progress with %s", (intermediateText) => {
@@ -446,14 +450,15 @@ it.each(["show", "after", "hide"] as const)("renders paired live and completed p
   expect(live).toContain("Latest status");
   expect(live.includes("First line")).toBe(intermediateText !== "hide");
   expect(live).not.toContain("Consider options");
-  expect(live).toContain("· reasoning");
+  expect(live).toMatch(/\d steps</);
   const finished = renderPairedTimeline([event, { kind: "reply", blocks: [{ type: "text", text: "Final answer" }] }], "all", { intermediateText });
   expect(finished).toContain("Final answer");
   expect(finished.includes("Latest status")).toBe(intermediateText === "show");
   expect(finished).not.toContain("Consider options");
-  expect(finished).toContain("· reasoning");
+  expect(finished).toMatch(/\d steps</);
   if (intermediateText !== "show") {
-    expect(finished).toMatch(/2 tool calls.*1 message.*· reasoning/);
+    expect(finished).toMatch(/4 steps</);
+    expect(finished).not.toMatch(/tool calls|1 message|animate-spin/);
     const separate = renderPairedTimeline(event, "none", { intermediateText });
     expect(separate).toContain("Show 1 message");
     expect(separate).toContain("Read");
@@ -466,7 +471,7 @@ it("folds reasoning on both sides of a routine call without hiding the final ans
     { kind: "tool-results", results: [{ toolId: "a", text: "ok", isError: false }] },
     { kind: "reply", blocks: [{ type: "reasoning", text: "After call" }, { type: "text", text: "Final answer" }] },
   ], "routine");
-  expect(html).toMatch(/aria-expanded="false".*1 tool call.*· reasoning.*<\/button>.*Final answer/s);
+  expect(html).toMatch(/aria-expanded="false".*3 steps<.*<\/button>.*Final answer/s);
   expect(html).not.toMatch(/Before call|After call/);
 });
 
