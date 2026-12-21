@@ -3195,7 +3195,7 @@ export function TimelineSettings({ draft, set }: {
           ]} />
         <p className="mt-1 text-xs text-muted-foreground">
           {draft.collapseToolCalls === "none" ? "Show each call with its input and output."
-            : draft.collapseToolCalls === "all" ? "Show failure counts. Keep pending decisions visible."
+            : draft.collapseToolCalls === "all" ? "Fold every call into steps. Keep pending decisions visible."
             : "Keep failures, decisions and subagents visible."}
         </p>
       </SettingRow>
