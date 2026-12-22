@@ -265,8 +265,8 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
 
 /** The built-in appearances as palettes, for previews and for a theme that only changes something else. */
 export const BUILT_IN_PALETTES: Record<PaletteMode, Palette> = {
-  light: { background: "#ffffff", sidebar: "#fafafa", panel: "#ffffff", text: "#09090b", mutedText: "#71717b", accent: "#009767" },
-  dark: { background: "#0c0c0e", sidebar: "#111113", panel: "#141417", text: "#ececee", mutedText: "#8f8f98", accent: "#00bb7c" },
+  light: { background: "#ffffff", sidebar: "#fafafa", panel: "#ffffff", text: "#09090b", mutedText: "#71717b", accent: "#009966" },
+  dark: { background: "#0d0d0f", sidebar: "#111114", panel: "#151517", text: "#ececee", mutedText: "#8e8e98", accent: "#00bc7d" },
 };
 
 /** A saved theme. One with a single palette keeps that appearance whatever the system's is. */
@@ -310,7 +310,7 @@ export function resolveTheme(state: ThemeState, systemDark: boolean): ResolvedTh
   return { mode, theme, palette: theme[mode] ?? null };
 }
 
-/** Every correction a theme's palettes need, for telling whoever made it. */
-export function themeCorrections(theme: Pick<Theme, "light" | "dark">): Correction[] {
-  return (["light", "dark"] as const).flatMap((mode) => (theme[mode] ? derivePalette(theme[mode], mode).corrections : []));
+/** Every palette a theme has, as it's drawn. */
+export function derivedPalettes(theme: Pick<Theme, PaletteMode>): DerivedPalette[] {
+  return (["light", "dark"] as const).flatMap((mode) => (theme[mode] ? [derivePalette(theme[mode], mode)] : []));
 }

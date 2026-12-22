@@ -6,7 +6,7 @@ A saved theme has a light palette, a dark one or both. With both it follows the 
 
 ## On a phone
 
-Every device shows the theme picked on the computer. To give a phone its own, open **Settings → Appearance** on the phone and turn on **Use a different theme on this device**. The phone remembers its last theme, so it opens in it even before the computer answers.
+A phone shows the same theme as the computer it's connected to, and picking one on either changes both. To give a phone its own, open **Settings → Appearance** on the phone and turn on **Use a different theme on this device** first. The phone remembers its last theme, so it opens in it even before the computer answers.
 
 Linked Macs each have their own themes.
 

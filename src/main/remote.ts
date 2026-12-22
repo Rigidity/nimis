@@ -26,11 +26,11 @@ import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, Remo
 import { glassesReply } from "./assistant";
 import { serveDesktop } from "./desktopLan";
 import { BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
+import { DEVICES_KEY } from "./remoteDevices";
 
 export const DEFAULT_REMOTE_PORT = 4780;
 /** Where the settings table keeps remote access's own values, outside the user's Settings. */
 const CONFIG_KEY = "remoteAccess";
-export const DEVICES_KEY = "remoteDevices";
 const VOICE_KEY = "remoteVoice";
 /** Dictation is a few sentences; a voice request is refused past this. */
 const MAX_VOICE_BODY = 16 * 1024;

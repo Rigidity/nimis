@@ -105,9 +105,12 @@ export function startAppearance(): void {
   void load().catch(() => {});
 }
 
+// The same getter for a page drawn without a window, as tests draw them.
+const getAppearance = () => appearance;
+const getThemeState = () => state;
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 };
-export const useAppearance = (): Appearance => useSyncExternalStore(subscribe, () => appearance);
-export const useThemeState = (): ThemeState => useSyncExternalStore(subscribe, () => state);
+export const useAppearance = (): Appearance => useSyncExternalStore(subscribe, getAppearance, getAppearance);
+export const useThemeState = (): ThemeState => useSyncExternalStore(subscribe, getThemeState, getThemeState);

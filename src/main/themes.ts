@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { BUILT_IN_CHOICES, CODE_COLORS, type Hex, isBuiltInChoice, OPTIONAL_COLORS, REQUIRED_COLORS, type Theme, type ThemeChoice, type ThemeState } from "@shared/theme";
-import { DEVICES_KEY } from "./remote";
+import { DEVICES_KEY } from "./remoteDevices";
 
 const THEMES_KEY = "themes";
 const CHOICE_KEY = "themeChoice";
@@ -101,11 +101,9 @@ export class Themes {
     return next;
   }
 
-  /** Deletes a theme. Whatever showed it goes back to the shared theme, or to the system's appearance. */
+  /** Deletes a theme. Whatever showed it goes back to the shared theme, or to the system's appearance (see state). */
   delete(id: string): void {
     this.must(id);
-    this.store.setSetting(OVERRIDES_KEY, Object.fromEntries(Object.entries(this.overrides()).filter(([, choice]) => choice !== id)));
-    if (this.store.getValue(CHOICE_KEY) === id) this.store.setSetting(CHOICE_KEY, "system");
     this.save(this.list().filter((t) => t.id !== id));
   }
 

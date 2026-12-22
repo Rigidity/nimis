@@ -1,5 +1,5 @@
 import { bundledThemes } from "shiki";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { contrast, type Hex, resolveTheme, type Theme, type ThemeState } from "@shared/theme";
 import { type Appearance, appearanceOf, applyAppearance, readCache, type ThemeRoot } from "./appearance";
 import { codeColors, SHIKI_COLORS } from "./codeColors";
@@ -72,5 +72,50 @@ describe("codeColors", () => {
       for (const color of Object.values(colorReplacements!)) expect(contrast(color as Hex, appearance.derived!.codeSurface)).toBeGreaterThanOrEqual(4.5);
       for (const comment of SHIKI_COLORS[mode].comment) if (mode === "dark") expect(colorReplacements![comment]).toBe(appearance.derived!.code.comment);
     }
+  });
+});
+
+describe("a window", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A page with its own copy of the module, and nimis's answers in the test's hands. */
+  async function page(saved?: ThemeState) {
+    const { el, vars } = root();
+    const storage = new Map(saved ? [["nimis.themeState", JSON.stringify(saved)]] : []);
+    const asked: ((next: ThemeState) => void)[] = [];
+    let tell!: (e: { type: string }) => void;
+    const answer = () => new Promise<ThemeState>((resolve) => asked.push(resolve));
+    vi.stubGlobal("document", { documentElement: el });
+    vi.stubGlobal("localStorage", { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => void storage.set(k, v) });
+    const nimis = { themeState: vi.fn(answer), chooseTheme: vi.fn(answer), onEvent: (listener: typeof tell) => ((tell = listener), () => {}) };
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false, addEventListener: () => {} }), nimis });
+    vi.resetModules();
+    const appearance = await import("./appearance");
+    appearance.startAppearance();
+    const reply = async (n: number, next: ThemeState) => (asked[n](next), new Promise((r) => setTimeout(r)));
+    return { ...appearance, el, vars, storage, nimis, reply, tell: (type: string) => tell({ type }) };
+  }
+
+  it("opens in its last theme, then follows each change nimis tells it about", async () => {
+    const p = await page(state("t", [theme({ dark })]));
+    expect(p.vars.get("--background")).toBe("#1f1410");
+    await p.reply(0, state("light"));
+    expect(p.vars.size).toBe(0);
+    p.tell("themes-changed");
+    await p.reply(1, state("t", [theme({ light })]));
+    expect(p.vars.get("--background")).toBe("#f6efe2");
+    expect(JSON.parse(p.storage.get("nimis.themeState")!)).toMatchObject({ shared: "t" });
+    p.tell("thread-updated");
+    p.tell("resync");
+    expect(p.nimis.themeState).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps a newer choice when an older answer comes late", async () => {
+    const p = await page();
+    const chosen = p.chooseTheme("t", "shared");
+    await p.reply(1, state("t", [theme({ dark })]));
+    await chosen;
+    await p.reply(0, state("light"));
+    expect(p.vars.get("--background")).toBe("#1f1410");
   });
 });

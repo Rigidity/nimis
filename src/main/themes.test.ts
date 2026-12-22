@@ -1,6 +1,8 @@
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { tempDir } from "../test/helpers";
+import { expect, it, onTestFinished } from "vitest";
+import { FakeSpeech } from "../sandbox/fakeSpeech";
+import { makeProject, tempDir } from "../test/helpers";
+import { createHandlers } from "./api";
 import { Store } from "./db";
 import { MAX_THEMES, Themes, type ThemeEdit } from "./themes";
 
@@ -100,4 +102,37 @@ it("keeps a limited number of themes", () => {
   const { themes } = fixture();
   for (let i = 0; i < MAX_THEMES; i++) themes.create({ name: `T${i}`, dark });
   expect(() => themes.create({ name: "More", dark })).toThrow(`up to ${MAX_THEMES}`);
+});
+
+it("tells every window and device about each change", async () => {
+  const { themes, changes } = fixture();
+  const { id } = themes.create({ name: "Ember", dark });
+  expect(changes()).toBe(1);
+  themes.choose(id);
+  expect(changes()).toBe(2);
+  themes.choose("light", { device: "phone" });
+  expect(changes()).toBe(3);
+  themes.update(id, { light });
+  expect(changes()).toBe(4);
+  themes.delete(id);
+  expect(changes()).toBe(5);
+  const t = await makeProject();
+  onTestFinished(() => t.backend.shutdown());
+  t.backend.themes.choose("dark");
+  expect(t.events).toContainEqual({ type: "themes-changed" });
+});
+
+it("keeps a phone's choice for itself apart from one for every device", async () => {
+  const t = await makeProject();
+  onTestFinished(() => t.backend.shutdown());
+  t.store.setSetting("remoteDevices", [{ id: "phone", name: "Phone" }]);
+  const { chooseTheme, themeState } = createHandlers(t.backend, { pickDirectory: async () => null, openPath: async () => {}, launch: async () => {}, speech: new FakeSpeech(() => {}) }) as unknown as {
+    chooseTheme(choice: string | null, where: string, device?: string): unknown; themeState(device?: string): unknown;
+  };
+  expect(await chooseTheme("dark", "device", "phone")).toEqual({ themes: [], shared: "system", own: "dark" });
+  expect(await themeState()).toEqual({ themes: [], shared: "system" });
+  expect(await chooseTheme("light", "shared", "phone")).toEqual({ themes: [], shared: "light", own: "dark" });
+  expect(await chooseTheme(null, "device", "phone")).toEqual({ themes: [], shared: "light", own: null });
+  await expect((async () => chooseTheme("dark", "device"))()).rejects.toThrow("Only a paired device");
+  await expect((async () => chooseTheme("dark", "all", "phone"))()).rejects.toThrow("for every device or for this one");
 });

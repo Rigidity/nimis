@@ -1,6 +1,6 @@
 import { Trash2 } from "lucide-react";
-import { useState } from "react";
-import { BUILT_IN_PALETTES, derivePalette, type Palette, type PaletteMode, type Theme, type ThemeChoice, themeCorrections } from "@shared/theme";
+import { useMemo, useState } from "react";
+import { BUILT_IN_PALETTES, type DerivedPalette, derivedPalettes, derivePalette, type PaletteMode, type Theme, type ThemeChoice } from "@shared/theme";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -16,8 +16,7 @@ const BUILT_INS: { choice: ThemeChoice; name: string; description: string; modes
 ];
 
 /** A palette in miniature: its page, a panel with text on it and its accent. */
-function Swatch({ palette, mode }: { palette: Palette; mode: PaletteMode }) {
-  const { vars } = derivePalette(palette, mode);
+function Swatch({ vars }: { vars: DerivedPalette["vars"] }) {
   return (
     <span className="flex h-9 min-w-0 flex-1 items-center gap-1 px-1.5 max-md:px-1" style={{ background: vars.background }}>
       <span className="flex h-5 flex-1 items-center rounded-sm px-1 text-[10px] leading-none font-semibold" style={{ background: vars.card, color: vars.foreground }}>Aa</span>
@@ -26,9 +25,10 @@ function Swatch({ palette, mode }: { palette: Palette; mode: PaletteMode }) {
   );
 }
 
-function describe(theme: Theme): string {
+function describe(theme: Theme, palettes: DerivedPalette[]): string {
   const modes = theme.light && theme.dark ? "Follows the device’s light or dark setting." : theme.dark ? "Always dark." : "Always light.";
-  const moved = themeCorrections(theme).length;
+  // The accent can move twice, once for buttons and once for text, but it's one color.
+  const moved = palettes.reduce((n, { corrections }) => n + new Set(corrections.map((c) => c.color.replace(" as text", ""))).size, 0);
   return moved ? `${modes} ${moved} ${moved === 1 ? "color was" : "colors were"} adjusted to stay readable.` : modes;
 }
 
@@ -39,18 +39,19 @@ export function AppearanceSettings() {
   const choice = state.own ?? state.shared;
   const paired = state.own !== undefined;
   const pick = (next: ThemeChoice | null, where: "shared" | "device") => void chooseTheme(next, where).catch(showError);
-  const options = [
-    ...BUILT_INS.map((b) => ({ ...b, palettes: b.modes.map((mode) => [mode, BUILT_IN_PALETTES[mode]] as const), theme: null })),
-    ...state.themes.map((theme) => ({
-      choice: theme.id, name: theme.name, description: describe(theme), theme,
-      palettes: (["light", "dark"] as const).flatMap((mode) => (theme[mode] ? [[mode, theme[mode]] as const] : [])),
-    })),
-  ];
+  // Working out a palette takes a few milliseconds, too long to repeat whenever the page is drawn.
+  const options = useMemo(() => [
+    ...BUILT_INS.map((b) => ({ ...b, palettes: b.modes.map((mode) => derivePalette(BUILT_IN_PALETTES[mode], mode)), theme: null })),
+    ...state.themes.map((theme) => {
+      const palettes = derivedPalettes(theme);
+      return { choice: theme.id, name: theme.name, description: describe(theme, palettes), theme, palettes };
+    }),
+  ], [state.themes]);
   return (
     <>
       {paired && (
         <Card className="gap-0 py-0">
-          <SettingRow id="own-theme" title="Use a different theme on this device" description="Off, this device shows the same theme as the computer." compact>
+          <SettingRow id="own-theme" title="Use a different theme on this device" description="Off, it shows the computer’s theme, and picking one here changes both." compact>
             <Checkbox id="own-theme" checked={state.own !== null} onCheckedChange={(on) => pick(on === true ? state.shared : null, "device")} />
           </SettingRow>
         </Card>
@@ -62,7 +63,7 @@ export function AppearanceSettings() {
               <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
                 <RadioGroupItem value={value} aria-describedby={`theme-${value}`} />
                 <span aria-hidden className="flex w-28 shrink-0 overflow-hidden rounded-md border max-md:w-24">
-                  {palettes.map(([mode, palette]) => <Swatch key={mode} palette={palette} mode={mode} />)}
+                  {palettes.map(({ mode, vars }) => <Swatch key={mode} vars={vars} />)}
                 </span>
                 <span className="min-w-0">
                   <span className="block truncate text-sm font-medium">{name}</span>
