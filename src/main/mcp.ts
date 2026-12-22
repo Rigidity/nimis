@@ -1256,7 +1256,7 @@ export async function startWorker(backend: Backend, lead: { thread: string; perm
     ...(worker.modelChoice && { modelChoice: worker.modelChoice }) };
 }
 
-/** add_project on this Mac, for a thread here or on a paired desktop. A clone that takes long is `cloning`, until `holder` asks again. */
+/** add_project on this Mac, for a thread here or on a paired desktop. `cloning` while a clone is still going: `holder` asks again to keep it going. */
 export async function addProject(backend: Backend, source: { path: string } | { repo: string }, holder: string, signal?: AbortSignal) {
   const project = "path" in source ? await backend.addProject(source.path) : await backend.cloneProject(source.repo, holder, signal);
   return project ? { id: project.id, name: project.name, path: project.path } : { cloning: true as const };

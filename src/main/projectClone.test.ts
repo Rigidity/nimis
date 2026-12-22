@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -94,6 +94,11 @@ it("finds a registered project by its repository or its origin, wherever it is",
   const project = await t.add(fork);
   expect(await clone(t.clones, "me/app")).toBe(project);
   expect(await clone(t.clones, "acme/app")).toBe(project);
+  // The repository itself comes before a fork of it.
+  const own = makeRepo(join(t.dir, "own"));
+  sh(own, "remote", "add", "origin", "https://github.com/acme/app");
+  const main = await t.add(own);
+  expect(await clone(t.clones, "acme/app")).toBe(main);
   expect(existsSync(t.root)).toBe(false);
 });
 
@@ -306,11 +311,17 @@ it("stops at once when its only caller cancels, when git makes no progress, and 
   const upload = heldUpload(t.dir);
   const make = (stallMs?: number) => new ProjectClones({ root: () => t.root, projects: () => [], add: t.add }, { env: { ...t.github.env, ...upload.env }, stallMs });
   const cancel = new AbortController();
-  const cancelled = make().request("acme/app", "a", cancel.signal, 30_000);
+  const clones = make();
+  const cancelled = clones.request("acme/app", "a", cancel.signal, 30_000);
   cancelled.catch(() => {});
   const pid = await waitForPid(upload.pid);
   cancel.abort();
+  // Asking again meanwhile starts another, not one that's being cancelled.
+  const again = clones.request("acme/app", "a", undefined, 50);
   await expect(cancelled).rejects.toThrow(/cancelled/);
+  expect(await again).toBeNull();
+  clones.stop();
+  await waitFor(() => t.partials().length === 0, "the second clone to stop");
   await waitFor(() => !isAlive(pid), "git's own processes to stop");
   await expect(clone(make(300), "acme/app")).rejects.toThrow(/no progress/);
   const quitting = make();
@@ -396,6 +407,12 @@ it("starts and works with a project that holds the clones folder, and refuses on
   let cloned: Project | null = null;
   while (!cloned) cloned = await backend.cloneProject("acme/app", "a");
   expect(cloned.path).toBe(join(dir, "../clones/acme/app"));
+  // A project whose folder is gone gets it back.
+  rmSync(cloned.path, { recursive: true });
+  let again: Project | null = null;
+  while (!again) again = await backend.cloneProject("acme/app", "a");
+  expect(again.id).toBe(cloned.id);
+  expect(existsSync(join(cloned.path, "README.md"))).toBe(true);
 });
 
 it("stops a clone as Nimis quits", async () => {

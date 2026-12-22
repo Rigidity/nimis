@@ -19,7 +19,7 @@ const CLONE_WAIT_MS = 8_000;
 const LEASE_MS = 60_000;
 /** How long git may stay silent before the repository starts arriving. It's stuck then, on a sign-in window say. */
 const STALL_MS = 120_000;
-/** For the whole clone. Large files can take long to check out without a word from git. */
+/** For each attempt. Large files can take long to check out without a word from git. */
 const LIMIT_MS = 60 * 60_000;
 const PARTIAL = ".nimis-clone-";
 /** Leftovers of a crash. No clone runs for this long (see LIMIT_MS). */
@@ -121,13 +121,13 @@ export class ProjectClones {
     return this.host.add(folder);
   }
 
-  /** The project for `repo`, as Nimis names its repository, or else one cloned from it (a fork, say). */
+  /** The project cloned from `repo`, or else one Nimis names by it (a fork with it as upstream). */
   private async registered(repo: string) {
     const projects = await Promise.all(this.host.projects().filter((p) => !p.assistant).map(async (project) => {
       const remotes = await listRemotes(project.path);
       return { project, repo: pickGitHubRepo(remotes), cloned: await hasOrigin(project.path, repo, remotes) };
     }));
-    return (projects.find((p) => sameRepo(p.repo, repo)) ?? projects.find((p) => p.cloned))?.project;
+    return (projects.find((p) => p.cloned) ?? projects.find((p) => sameRepo(p.repo, repo)))?.project;
   }
 
   private async clone(repo: string, root: string, folder: string, signal: AbortSignal) {

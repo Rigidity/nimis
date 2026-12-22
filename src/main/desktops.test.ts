@@ -2932,6 +2932,13 @@ it("stops waiting for a clone here or on a paired desktop once add_project is ca
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(cloning).toHaveBeenCalledTimes(length);
   }
+  // Here too, a caller switched to plan mode meanwhile stops waiting.
+  const cloning = vi.spyOn(a.backend, "cloneProject").mockClear().mockRejectedValue(new Error("Asked again.")).mockImplementationOnce(async () => {
+    a.store.updateThread(lead.id, { permissionMode: "plan" });
+    return null;
+  });
+  expect((await sessions.get(lead.id)!.nimis.call("add_project", { repo: "acme/tool", userRequested: true })).content[0].text).toMatch(/plan mode/);
+  expect(cloning).toHaveBeenCalledOnce();
 });
 
 it.each([["finished"], ["finished", "pr"]])("watches a paired thread whose first turn ends before this Mac sees it (%s)", async (...watch) => {

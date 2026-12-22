@@ -39,7 +39,7 @@ For a finished single-turn worktree assignment, use the full `get_thread` and it
 
 Use `desktop_work` to check ownership, routing and your assignments. Use `manage_desktop_work` to assign, steer or stop within the existing authority limits. Inbound workers cannot delegate onward. A request ID stays bound to the original destination. Duplicate active assignments from this Mac are checked across known checkouts. Different leads in a partition can still start overlapping work. Inspect the owning Mac after an uncertain delivery. No automatic reroute or repeat launch occurs.
 
-When you ask for it, an agent can also add a project with `add_project`, on its own Mac or a linked one: a folder that's already there, or a GitHub repository to clone. The Mac that clones uses its own Git or `gh` sign-in and its own **Settings → General → Clones folder** (`~/Projects` unless you change it), with an `owner/repo` subfolder for each. It never overwrites existing files, and returns the project it already has for that repository instead of cloning again. Cloning runs no hooks, submodules or setup scripts. Both Macs need a version of Nimis with this feature.
+When you ask for it, an agent can also add a project with `add_project`, on its own Mac or a linked one: a folder that's already there, or a GitHub repository to clone. The Mac that clones uses its own Git or `gh` sign-in and its own **Settings → General → Clones folder** (`~/Projects` unless you change it), with an `owner/repo` subfolder for each. It never overwrites existing files, and returns the project it already has for that repository instead of cloning again. Cloning runs no hooks, submodules or setup scripts.
 
 ## Sidebar on linked Macs
 
