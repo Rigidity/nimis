@@ -38,7 +38,7 @@ export interface ThemeStore {
 export class Themes {
   constructor(private store: ThemeStore, private changed: () => void, private images: ThemeImages | null = null) {
     // Left by a crash between keeping an image and saving its theme.
-    this.keepImages();
+    this.dropUnusedImages();
   }
 
   /** What a window shows: the Mac's own, or the paired device `device`'s. */
@@ -155,7 +155,7 @@ export class Themes {
 
   private save(themes: Theme[]): void {
     this.store.setSetting(THEMES_KEY, themes);
-    this.keepImages();
+    this.dropUnusedImages();
     this.changed();
   }
 
@@ -169,7 +169,7 @@ export class Themes {
   }
 
   /** Deletes the images no saved theme uses. */
-  private keepImages(): void {
+  private dropUnusedImages(): void {
     this.images?.keepOnly(this.list().flatMap((t) => (t.image ? [t.image.file] : [])));
   }
 

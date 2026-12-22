@@ -137,6 +137,10 @@ it("changes the image for one device alone when others show its theme too", () =
     themes.choose("light");
     themes.choose(null, { device: "tablet" });
   }
+  // One made from a built-in is the phone's alone too.
+  themes.choose("dark", { device: "phone" });
+  const { shared } = themes.state(), mine = themes.setImage("dark", png(), "phone");
+  expect(themes.state("phone")).toMatchObject({ shared, own: mine.id });
   // A phone that follows the shared theme changes it for all, as picking one there does.
   themes.choose(id);
   themes.choose(null, { device: "phone" });

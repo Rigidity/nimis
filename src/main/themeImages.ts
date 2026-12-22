@@ -4,9 +4,9 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { imageTypeFromHeader } from "@shared/imageType";
 import { MAX_THEME_IMAGE_BYTES, MAX_THEME_IMAGE_SIDE, type ThemeImage } from "@shared/theme";
 import { IMAGE_EXTENSIONS } from "@shared/types";
+import { sniffImageType } from "./attachments";
 import { MEDIA_TYPES } from "./images";
 
 /** The folder they're in, in Nimis's data folder. */
@@ -71,7 +71,7 @@ export function checkThemeImageSize(bytes: number): void {
 
 /** What an image is, or why it can't be a background. */
 export function checkThemeImage(data: Buffer): Size & { extension: string } {
-  const type = imageTypeFromHeader(data.toString("latin1", 0, 12));
+  const type = sniffImageType(data);
   if (!type || type === "image/gif") throw new Error(`${WANTED}. SVG, GIF and other formats can't be backgrounds: export a PNG instead.`);
   checkThemeImageSize(data.length);
   let size: Size;
