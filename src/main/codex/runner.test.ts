@@ -255,24 +255,25 @@ describe("Codex forks", () => {
       },
     });
     await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    const finish = async (id: string) => {
+      const { server } = state;
+      const { threadId, clientUserMessageId } = server.last("turn/start")!;
+      server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId } });
+      server.notify("turn/completed", { threadId, turn: { id: "x", status: "completed" } });
+      await waitFor(() => t.statusOf(id) === "idle", "turn finished");
+    };
     /** Sends a message and finishes its turn. Returns what the server was sent. */
     const turn = async (id: string, text: string) => {
       const { server } = state;
       const prior = server.count("turn/start");
       t.backend.sendUserMessage(id, text);
       await waitFor(() => t.statusOf(id) === "error" || server.count("turn/start") > prior, "turn started");
-      const { threadId, clientUserMessageId } = server.last("turn/start")!;
-      server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId } });
-      server.notify("turn/completed", { threadId, turn: { id: "x", status: "completed" } });
-      await waitFor(() => t.statusOf(id) === "idle", "turn finished");
+      await finish(id);
       return JSON.stringify(server.last("turn/start")!.input);
     };
     const source = (await t.backend.createThread({ projectId: t.project.id, prompt: "source request", workspace: "local", provider: "codex" })).id;
     await waitFor(() => !!state.server.last("turn/start"), "source started");
-    const { threadId, clientUserMessageId } = state.server.last("turn/start")!;
-    state.server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId } });
-    state.server.notify("turn/completed", { threadId, turn: { id: "x", status: "completed" } });
-    await waitFor(() => t.statusOf(source) === "idle", "source idle");
+    await finish(source);
     const { seq } = t.store.appendEvent(source, { kind: "reply", blocks: [{ type: "text", text: "source answer" }] });
     t.store.appendEvent(source, { kind: "user", text: "after the fork point", fromUser: true });
     const fork = (from = source, at = seq) => t.store.insertThread({ ...thread, projectId: t.project.id, cwd: t.repo, workspace: "local", branch: null, worktreePath: null,
@@ -335,6 +336,20 @@ describe("Codex forks", () => {
     await t.turn(id, "first");
     expect(t.state.server.count("thread/fork")).toBe(0);
     expect(JSON.stringify(t.state.server.last("thread/start")!.dynamicTools)).not.toContain("navigate");
+    t.backend.shutdown();
+  });
+
+  it("forks natively when the source is deleted while the fork's session starts", async () => {
+    const t = await forkProject();
+    const id = t.fork();
+    t.state.extra = true;
+    await t.restart({
+      initialize: () => { t.store.deleteThread(t.source); return {}; },
+      "thread/fork": (p: Record<string, unknown>) => ({ thread: { ...child, forkedFromId: p.threadId }, cwd: p.cwd }),
+    });
+    await t.turn(id, "first");
+    expect(t.state.server.count("thread/fork")).toBe(1);
+    expect(t.state.server.count("thread/start")).toBe(0);
     t.backend.shutdown();
   });
 

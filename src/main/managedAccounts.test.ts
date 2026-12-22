@@ -120,7 +120,7 @@ it("preserves a confirmed write when the deadline expires during session cleanup
 });
 
 /** A server whose cursors work only in the session that issued them, as MCP allows. */
-function pagedServer(pages: string[][], broken?: "endless" | "repeats" | "fails") {
+function pagedServer(pages: string[][], broken?: "endless" | "repeats" | "fails" | "ends empty") {
   const accounts = new ManagedAccounts(() => true);
   const calls: { method: string; session: string | null }[] = [];
   const state = { pages, onList: (_page: number) => {}, description: "x".repeat(900) };
@@ -134,14 +134,14 @@ function pagedServer(pages: string[][], broken?: "endless" | "repeats" | "fails"
     if (method === "initialize") return Response.json({ jsonrpc: "2.0", id, result: {
       protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "demo", version: "1" },
     } }, { headers: { "mcp-session-id": "session-" + ++sessions } });
-    const [owner, at] = params.cursor?.split("/") ?? [session, "0"];
+    const [owner, at] = (params.cursor || undefined)?.split("/") ?? [session, "0"];
     if (owner !== session) return Response.json({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid cursor" } });
     const next = Number(at) + 1;
     state.onList(next);
     if (broken === "fails" && next === 2) return Response.json({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid cursor" } });
     return Response.json({ jsonrpc: "2.0", id, result: {
       tools: (state.pages[Number(at)] ?? []).map(name => ({ name, description: state.description, inputSchema: { type: "object" } })),
-      nextCursor: broken === "repeats" ? `${session}/1` : broken === "endless" || next < state.pages.length ? `${session}/${next}` : undefined,
+      nextCursor: broken === "repeats" ? `${session}/1` : broken === "endless" || next < state.pages.length ? `${session}/${next}` : broken === "ends empty" ? "" : undefined,
     } });
   });
   accounts.connect("home", "primary", endpoint, "test-a", { accountId: "test", serverId: "calendar.invalid", service: "custom" });
@@ -198,6 +198,14 @@ it.each([["endless", 100], ["repeats", 2], ["fails", 2]] as const)("fails instea
   expect(result.isError).toBe(true);
   expect(result.text).not.toMatch(/edit|read"/);
   expect(lists()).toBe(requests);
+});
+
+it("reads a whole list that ends with an empty cursor", async () => {
+  const { list, lists } = pagedServer([["edit"], ["read"]], "ends empty");
+  const result = await list();
+  expect(result.tools!.map(t => t.name)).toEqual(["edit", "read"]);
+  expect(result.nextCursor).toBeUndefined();
+  expect(lists()).toBe(3);
 });
 
 it("returns a tool too large for a page on its own", async () => {

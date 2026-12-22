@@ -5532,17 +5532,17 @@ export class Backend {
     let runner = this.runners.get(threadId);
     // Once a thread it descends from is deleted, a fork's earlier conversation is only in the session it's
     // forked from. Keep that until Codex accepts the first ordinary turn, which records the instructions.
-    const pendingFork = currentThread.provider === "codex" && this.forkSourceMissing(currentThread)
+    const pendingFork = () => currentThread.provider === "codex" && this.forkSourceMissing(currentThread)
       && !this.store.sessionInstructions(threadId);
     // Interrupted work owns its original transcript until all inputs and approvals finish. A message
     // recovery sends again never reached the session, so it isn't interrupted work.
     const interrupted = recovered !== undefined && !this.store.userMessage(threadId, uuid);
-    const preserveSession = interrupted || isCompactCommand(text) || pendingFork;
+    const preserveSession = () => interrupted || isCompactCommand(text) || pendingFork();
     // Refreshing closes the old session, including ambient dev servers.
     // Check here because approval cleanup can release the queue after turn-end.
     if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
       && !this.handoffs.has(threadId) && !this.tasks.has(threadId) && !this.hasPendingApproval(threadId)
-      && !preserveSession) {
+      && !preserveSession()) {
       void this.stopRunner(threadId);
       runner = undefined;
     }
@@ -5581,7 +5581,7 @@ export class Backend {
         codexChildren: sessionId => this.store.codexChildren(threadId, sessionId),
         sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
           const continuity = this.store.continuity(threadId);
-          const defer = pending || preserveSession || this.handoffs.has(threadId)
+          const defer = pending || preserveSession() || this.handoffs.has(threadId)
             || (continuity?.pending === true && continuity.kind !== "compaction");
           if (defer) this.deferredCatalogs.add(created);
           return defer;
@@ -5730,7 +5730,7 @@ export class Backend {
     const saved = this.store.codexTools(id);
     // A new fork gets its source session's tools, known only while that's still the source's session.
     const source = !sessionId && forkedFrom ? this.store.codexTools(forkedFrom.threadId) : null;
-    const known = source?.sessionId === forkedFrom?.sessionId ? source : null;
+    const known = source && source.sessionId === forkedFrom?.sessionId ? source : null;
     let end = saved?.end;
     return {
       given: (saved ?? known)?.fingerprint ?? null,

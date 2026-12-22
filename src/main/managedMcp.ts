@@ -69,16 +69,18 @@ const MAX_SERVER_PAGES = 100;
  */
 async function toolsPage(client: Client, { prefix, after }: ListRequest, signal: AbortSignal) {
   const tools = new Map<string, Tool>();
-  const seen = new Set<string>();
+  const seen = new Set<string | undefined>();
   let cursor: string | undefined;
   do {
+    if (seen.has(cursor) || seen.size >= MAX_SERVER_PAGES) throw new Error("Endless tool list.");
+    seen.add(cursor);
+    const before = tools.size;
     const page = await client.request({ method: "tools/list", params: { cursor } }, ListToolsResultSchema, { signal });
     for (const tool of page.tools) tools.set(tool.name, tool);
+    // Some servers end with an empty cursor, which only starts their list again.
+    if (cursor === "" && tools.size === before) break;
     cursor = page.nextCursor;
-    if (cursor === undefined) break;
-    if (seen.has(cursor) || seen.size + 1 >= MAX_SERVER_PAGES) throw new Error("Endless tool list.");
-    seen.add(cursor);
-  } while (true);
+  } while (cursor !== undefined);
   const rest = [...tools.values()].filter(t => after === undefined || t.name > after).sort((a, b) => (a.name < b.name ? -1 : 1));
   let size = 0;
   const end = rest.findIndex((tool, i) => (size += JSON.stringify(tool).length) > PAGE_CHARS && i > 0);
