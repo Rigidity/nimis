@@ -81,7 +81,7 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
           </div>
         </div>
         {text?.text && <TextBody kind={kind} name={preview.path ?? title} text={text.text} renderMarkdown={source ? undefined : preview.renderMarkdown} />}
-        {result instanceof Blob && <MediaBody kind={kind} name={title} blob={result} onError={() => setUnplayable(true)} />}
+        {result instanceof Blob && !(unplayable && kind === "image") && <MediaBody kind={kind} name={title} blob={result} onError={() => setUnplayable(true)} />}
       </DialogContent>
     </Dialog>
   );
