@@ -30,11 +30,11 @@ export function handoffValidator(validate, pin, seal, verify = verifySigner, rea
   };
 }
 
-// Linux (install-linux.mjs) has one fixed location, so it passes its own find, name and publishedName.
+// Linux (install-linux.mjs) has one fixed location, so it passes its own find and name.
 export async function replace({ stage, target, roots, original, commit, validate, running, open, ready, stop,
-  find = () => findInstallation(roots), name = appName, publishedName = replacementName }) {
+  find = () => findInstallation(roots), name }) {
   const backup = join(stage, "previous.app");
-  const next = join(stage, name);
+  const next = join(stage, name ?? appName);
   let launch = target;
   const unchanged = () => find() === (original ? target : undefined) && identity(target) === original;
   if (!unchanged()) throw Error("Install location changed during handoff");
@@ -47,7 +47,7 @@ export async function replace({ stage, target, roots, original, commit, validate
     if (commit) {
       const candidate = identity(next);
       validate(next, commit);
-      launch = join(dirname(target), publishedName(next));
+      launch = join(dirname(target), name ?? replacementName(next));
       if (!candidate || running(target) || !unchanged() || identity(next) !== candidate) throw Error("Install changed during validation");
       if (original) {
         publish(target, backup);

@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { appImage, desktopEntry, digest, sealFile, validate } from "../scripts/linux-app.mjs";
 import { identity } from "../scripts/mac-app.mjs";
 import { replace } from "../scripts/mac-update.mjs";
 
 const launch = new URL("../scripts/linux/launch.sh", import.meta.url).pathname;
+const installer = new URL("../scripts/install-linux.mjs", import.meta.url).pathname;
+// Without the desktop, so what these run can't show its notifications there.
+const quiet = { ...process.env, DISPLAY: "", DBUS_SESSION_BUS_ADDRESS: "" };
 const linuxOnly = process.platform === "linux" ? false : "needs GNU coreutils, flock and /proc";
 
 function temporary(t) {
@@ -70,22 +74,31 @@ test("the menu entry quotes its path", () => {
   assert.throws(() => desktopEntry("/a\nExec=evil", "/icon"), /Unsupported/);
 });
 
-for (const [what, starts] of [["swaps in a build that starts", true], ["puts the old version back when a build doesn't start", false]]) {
+for (const [what, starts, swapped] of [
+  ["swaps in a build that starts", true],
+  ["puts the old version back when a build doesn't start", false],
+  ["never opens a build swapped since it was approved", false, true],
+]) {
   test("the shared update " + what, async t => {
     const root = temporary(t);
     const target = app(join(root, "app"), "old");
     const stage = join(root, ".stage-1");
     const seal = digest(app(join(stage, "app"), "new"));
+    if (swapped) {
+      // Sealed again, so only the approved checksum can tell.
+      appendFileSync(join(stage, "app/icon.png"), "swapped");
+      writeFileSync(join(stage, "app", sealFile), digest(join(stage, "app")));
+    }
     const opened = [];
     const update = replace({
       stage, target, original: identity(target), commit: "new",
-      name: "app", find: () => identity(target) ? target : undefined, publishedName: () => "app",
+      name: "app", find: () => identity(target) ? target : undefined,
       validate: (dir, expected) => validate(dir, expected, expected ? seal : undefined),
       running: () => false, open: (fallback, dir) => opened.push([fallback, commitIn(dir)]), ready: async () => starts, stop: async () => {},
     });
     if (starts) await update;
-    else await assert.rejects(update, /did not report ready/);
-    assert.deepEqual(opened, starts ? [[false, "new"]] : [[false, "new"], [true, "old"]]);
+    else await assert.rejects(update, swapped ? /doesn't match its checksum/ : /did not report ready/);
+    assert.deepEqual(opened, starts ? [[false, "new"]] : swapped ? [[true, "old"]] : [[false, "new"], [true, "old"]]);
     assert.equal(commitIn(target), starts ? "new" : "old");
   });
 }
@@ -115,10 +128,29 @@ for (const [what, state, expected] of [
   test("opening Nimis after an update cut off " + what + " starts a working version", { skip: linuxOnly }, t => {
     const { root } = interrupted(t, state);
     // The fake app isn't Electron, so the sandbox check has nothing to object to.
-    const out = execFileSync(join(root, "nimis-launch"), ["--flag"], { encoding: "utf8", env: { ...process.env, NIMIS_RUN_DIR: root } });
+    const out = execFileSync(join(root, "nimis-launch"), ["--flag"], { encoding: "utf8", env: { ...quiet, NIMIS_RUN_DIR: root } });
     assert.equal(out, `started ${expected} --flag\n`);
     validate(join(root, "app"));
     assert.equal(existsSync(join(root, "launch.log")), what === "before the new version started");
+    assert.deepEqual(readdirSync(root).filter(name => name.startsWith(".stage-")), []);
+  });
+}
+
+for (const during of ["previous.app", ".stage-1"]) {
+  test(`a version that started stays when clearing ${during} is cut off`, { skip: linuxOnly }, t => {
+    const { root } = interrupted(t, { installed: "new", previous: "old", started: true });
+    // Deletes what matters most of `during`, then takes the launcher down with it.
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "rm"), `#!/bin/sh
+for last; do :; done
+case "$last" in */${during}) /bin/rm -f "$last/started" "$last/build.json" "$last/seal"; kill -9 $PPID ;; *) exec /bin/rm "$@" ;; esac
+`, { mode: 0o755 });
+    const env = { ...quiet, NIMIS_RUN_DIR: root };
+    const cut = spawnSync(join(root, "nimis-launch"), { encoding: "utf8", env: { ...env, PATH: `${bin}:${env.PATH}` } });
+    assert.equal(cut.signal, "SIGKILL");
+    assert.equal(execFileSync(join(root, "nimis-launch"), { encoding: "utf8", env }), "started new \n");
+    validate(join(root, "app"));
     assert.deepEqual(readdirSync(root).filter(name => name.startsWith(".stage-")), []);
   });
 }
@@ -147,4 +179,58 @@ test("opening Nimis waits for an update in progress, and says so when there's no
   app(join(root, "ready"), "new");
   await new Promise(ok => updater.stdout.once("data", ok));
   assert.equal(execFileSync(join(root, "nimis-launch"), { encoding: "utf8" }), "started new \n");
+});
+
+/** A home folder of its own to install in, and a checkout with a built package. */
+function checkout(t) {
+  const home = temporary(t);
+  const root = join(home, ".local/opt/nimis");
+  const built = app(join(home, "checkout/dist/linux/app"), "one");
+  const env = { ...quiet, HOME: home, XDG_DATA_HOME: "" };
+  return {
+    home, root, built, installed: join(root, "app"), launcher: join(root, "nimis-launch"), entry: join(home, ".local/share/applications/nimis.desktop"),
+    run: (args, options) => spawnSync(process.execPath, [installer, ...args], { cwd: join(home, "checkout"), encoding: "utf8", ...options, env: { ...env, ...options?.env } }),
+  };
+}
+
+test("installing again finishes an install that was cut off, and explains one it can't", { skip: linuxOnly }, t => {
+  const { root, installed, launcher, entry, run } = checkout(t);
+  mkdirSync(installed, { recursive: true });
+  const first = run(["install"]);
+  assert.equal(first.status, 0, first.stderr);
+  validate(installed, "one");
+  rmSync(launcher);
+  rmSync(entry);
+  const second = run(["install"]);
+  assert.equal(second.status, 1);
+  assert.match(second.stderr, /already exists\. Use npm run relaunch/);
+  assert.ok(existsSync(launcher) && existsSync(entry));
+  appendFileSync(join(installed, "icon.png"), "damaged");
+  const third = run(["install"]);
+  assert.equal(third.status, 1);
+  assert.match(third.stderr, /is damaged .*Delete that folder and install again/);
+  assert.equal(readFileSync(join(installed, "icon.png"), "utf8"), "icon.pngdamaged");
+  assert.deepEqual(readdirSync(root).filter(name => name.startsWith(".stage-")), []);
+});
+
+test("an update cancelled because something still uses Nimis's files opens Nimis again", { skip: linuxOnly }, async t => {
+  const { home, root, built, installed, run } = checkout(t);
+  // A real program, so its process counts as the app's. Bash runs $BASH_ENV first.
+  cpSync(realpathSync("/bin/bash"), appImage(built));
+  writeFileSync(join(built, sealFile), digest(built));
+  assert.equal(run(["install"]).status, 0);
+  const holder = spawn(appImage(installed), ["-c", "echo open; read line"], { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => holder.kill("SIGKILL"));
+  await new Promise(ok => holder.stdout.once("data", ok));
+  const opened = join(home, "opened");
+  writeFileSync(join(home, "note"), `[ -z "$NIMIS_LAUNCH_WATCHED" ] || echo "$NIMIS_LAUNCH_ID $NIMIS_LAUNCH_FELL_BACK" >> "${opened}"\n`);
+  const log = openSync(join(home, "log"), "a");
+  const prepared = run(["prepare", home, "0", "asked", "", installed, ""], { stdio: ["ignore", log, "pipe"], env: { BASH_ENV: join(home, "note") } });
+  closeSync(log);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  for (let i = 0; i < 150 && readdirSync(root).some(name => name.startsWith(".stage-")); i++) await sleep(200);
+  assert.deepEqual(readdirSync(root).filter(name => name.startsWith(".stage-")), []);
+  assert.match(readFileSync(join(home, "log"), "utf8"), /still in use\. Update cancelled/);
+  assert.equal(readFileSync(opened, "utf8"), "asked 1\n");
+  validate(installed, "one");
 });

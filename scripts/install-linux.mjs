@@ -58,6 +58,7 @@ function recover() {
 function installLauncher() {
   const next = launcher + ".new";
   copyFileSync(join(app, "launch.sh"), next);
+  execFileSync("sync", [next]); // A power cut mustn't leave an empty one.
   renameSync(next, launcher);
 }
 function installMenuEntry() {
@@ -113,7 +114,7 @@ if (mode === "apply") {
     }
     await replace({
       stage, target: app, original, commit, running, open, ready, stop,
-      name: "app", find: () => identity(app) ? app : undefined, publishedName: () => "app",
+      name: "app", find: () => identity(app) ? app : undefined,
       validate: (dir, expected) => validate(dir, expected, expected ? seal : undefined),
     });
     if (commit) installLauncher();

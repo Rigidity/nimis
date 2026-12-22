@@ -41,8 +41,8 @@ const isInstalled = (dir: string) =>
   dir.endsWith(".app/Contents/Resources/app") || (process.platform === "linux" && existsSync(join(dir, "Nimis.AppImage")));
 
 /** Whether builds go into an installed app. On Linux that's once install-linux.mjs has put its launcher there. */
-const packagesBuilds = () =>
-  process.platform === "darwin" || (process.platform === "linux" && existsSync(join(homedir(), ".local/opt/nimis/nimis-launch")));
+export const packagesBuilds = (home = homedir()) =>
+  process.platform === "darwin" || (process.platform === "linux" && existsSync(join(home, ".local/opt/nimis/nimis-launch")));
 
 const SLOTS = ["a", "b"];
 

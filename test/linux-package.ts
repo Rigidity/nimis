@@ -68,6 +68,20 @@ async function quit(pid: number): Promise<void> {
   process.kill(pid, "SIGTERM");
   await until("Nimis to quit", () => !isAlive(pid) && serving().length === 0);
 }
+let logRead = 0;
+/** What launch.log gained since the last call. */
+function newLog(): string {
+  const log = readFileSync(join(runRoot, "launch.log"), "utf8");
+  const added = log.slice(logRead);
+  logRead = log.length;
+  return added;
+}
+/** Whether an updater opened the app for `id`, telling it that it fell back or not. */
+function openedFor(pid: number, id: string, fellBack: boolean): void {
+  const environment = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+  assert(environment.includes(`NIMIS_LAUNCH_ID=${id}`));
+  assert(environment.includes(`NIMIS_LAUNCH_FELL_BACK=${fellBack ? 1 : 0}`));
+}
 const stages = () => readdirSync(root).filter((name) => name.startsWith(".stage-"));
 async function settled(): Promise<void> {
   await until("the updater to finish", () => stages().length === 0);
@@ -177,7 +191,7 @@ const broken = "f".repeat(40);
 writeFileSync(join(next, "build.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(next, "build.json"), "utf8")), commit: broken }));
 const seal: string = digest(next);
 writeFileSync(join(next, "seal"), seal);
-const update = () => launchWhenExited(runRoot, slot, pid, { commit: broken, macSeal: seal, fallback: app });
+const update = () => launchWhenExited(runRoot, slot, pid, { commit: broken, macSeal: seal, fallback: app, relaunchId: "ci-update" });
 
 step("Refuses a build that isn't the approved one");
 await assert.rejects(async () => launchWhenExited(runRoot, slot, pid, { commit: broken, fallback: app }), /Missing the approved build's checksum/);
@@ -195,21 +209,25 @@ assert.equal(digest(next), seal);
 assert(isAlive(pid));
 assert.equal(commitIn(app), built);
 await settled();
+newLog();
 // Swapped after it was staged and checked, while the updater waits for Nimis to quit.
 await update();
 swap(join(root, stages()[0], "app"));
 process.kill(pid, "SIGTERM");
 pid = await started(built, pid);
 await settled();
-assert.match(readFileSync(join(runRoot, "launch.log"), "utf8"), /doesn't match its checksum/);
+const swapped = newLog();
+assert.match(swapped, /doesn't match its checksum/);
+assert.doesNotMatch(swapped, /did not report ready/, "the swapped package was opened");
+openedFor(pid, "ci-update", true);
 
 step("Restarts the version it runs");
 await launchWhenExited(runRoot, app, pid, { fallback: app, relaunchId: "ci-restart" });
 process.kill(pid, "SIGTERM");
 pid = await started(built, pid);
 await settled();
-const restarted = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-assert(restarted.includes("NIMIS_LAUNCH_ID=ci-restart") && restarted.includes("NIMIS_LAUNCH_FELL_BACK=0"));
+openedFor(pid, "ci-restart", false);
+newLog();
 
 step("Rolls back when the new version doesn't start");
 await update();
@@ -217,7 +235,8 @@ assert(stages().length === 1);
 process.kill(pid, "SIGTERM");
 pid = await started(built, pid);
 await settled();
-assert.match(readFileSync(join(runRoot, "launch.log"), "utf8"), /did not report ready/);
+assert.match(newLog(), /did not report ready/);
+openedFor(pid, "ci-update", true);
 assert.equal(digest(app), readFileSync(join(app, "seal"), "utf8"));
 
 step("Rolls back when the new version never finishes starting");
@@ -227,6 +246,7 @@ process.kill(pid, "SIGTERM");
 await until("the new version to be tried", () => commitIn(app) === broken, 30);
 pid = await started(built, pid, 150);
 await settled();
+assert.match(newLog(), /did not report ready/);
 
 step("Goes back to the old version when an update is cut off");
 await update();
@@ -242,7 +262,7 @@ assert.equal(commitIn(app), broken);
 execFileSync("gio", ["launch", entry], { env: menu, stdio: "inherit" });
 pid = await started(built, pid);
 await settled();
-assert.match(readFileSync(join(runRoot, "launch.log"), "utf8"), /cut off, so Nimis went back/);
+assert.match(newLog(), /cut off, so Nimis went back/);
 
 /** A new commit on a branch of the remote updates come from. */
 function publish(branch: string): string {

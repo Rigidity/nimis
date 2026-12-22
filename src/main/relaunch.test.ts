@@ -26,6 +26,7 @@ import {
   loginShell,
   migrationWarning,
   packageForRelaunch,
+  packagesBuilds,
   readDatabaseState,
   readMigrations,
   readPidFile,
@@ -362,6 +363,16 @@ describe("the database check", () => {
 });
 
 describe("launching", () => {
+  it("keeps running slots on Linux until Nimis is installed there", () => {
+    const home = tempDir();
+    const mac = process.platform === "darwin";
+    expect(packagesBuilds(home)).toBe(mac);
+    mkdirSync(join(home, ".local/opt/nimis"), { recursive: true });
+    expect(packagesBuilds(home)).toBe(mac);
+    writeFileSync(join(home, ".local/opt/nimis/nimis-launch"), "");
+    expect(packagesBuilds(home)).toBe(mac || process.platform === "linux");
+  });
+
   /** A slot whose "Electron" records its arguments. */
   function fakeSlot(): { dir: string; record: string } {
     const dir = tempDir();

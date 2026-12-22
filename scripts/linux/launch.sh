@@ -33,7 +33,8 @@ recover() {
         echo "[nimis] $went_back" | tee -a "${NIMIS_RUN_DIR:-$HOME/.nimis/app}/launch.log" >&2
       fi
     fi
-    rm -rf "$stage"
+    # The previous version goes first, while "started" still says it isn't needed.
+    rm -rf "$previous" && rm -rf "$stage"
   done
 }
 
