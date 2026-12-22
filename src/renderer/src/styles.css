@@ -8,7 +8,8 @@
 @custom-variant dark (&:is(.dark *));
 
 /* shadcn/ui theme: zinc neutrals with an emerald primary. `.dark` follows the system
-   appearance (see main.tsx). */
+   appearance (see main.tsx). A custom theme (src/shared/theme.ts) sets these variables to its own
+   colors, on an <html> with a data-theme attribute; the rules at the end of this file are for those only. */
 :root {
   --radius: 0.625rem;
   --background: oklch(1 0 0);
@@ -43,6 +44,33 @@
   --info: oklch(0.546 0.245 262.881);
   /* A merged PR or completed issue, as GitHub shows them */
   --merged: oklch(0.541 0.247 293.009);
+  /* The status colors as fills (bars, dots, tints), apart from the same colors as text. */
+  --success-fill: var(--success);
+  --warning-fill: var(--warning);
+  --info-fill: var(--info);
+  --merged-fill: var(--merged);
+  --destructive-fill: var(--destructive);
+  --destructive-button: var(--destructive);
+  --destructive-foreground: oklch(1 0 0);
+  /* A field's outline, apart from its fill */
+  --input-border: var(--input);
+  /* Status text among the assistant's updates */
+  --warning-strong: oklch(0.473 0.137 46.201);
+  --destructive-strong: oklch(0.505 0.213 27.518);
+  /* Added lines in an assistant settings diff */
+  --added: oklch(0.696 0.17 162.48);
+  /* How strongly a diff's changed words are tinted */
+  --diff-word: 25%;
+  /* Series colors, which read on bg-muted in both appearances */
+  --chart-1: oklch(0.685 0.169 237.323);
+  --chart-2: oklch(0.769 0.188 70.08);
+  --chart-3: oklch(0.606 0.25 292.717);
+  --chart-4: oklch(0.696 0.17 162.48);
+  --chart-5: oklch(0.645 0.246 16.439);
+  --chart-6: oklch(0.718 0.202 349.761);
+  --chart-7: oklch(0.673 0.182 276.935);
+  --chart-8: oklch(0.777 0.152 181.912);
+  --chart-9: oklch(0.705 0.015 286.067);
 }
 
 .dark {
@@ -76,6 +104,9 @@
   --warning: oklch(0.795 0.15 70);
   --info: oklch(0.707 0.165 254.624);
   --merged: oklch(0.702 0.183 293.541);
+  --destructive-button: color-mix(in oklab, var(--destructive) 60%, transparent);
+  --warning-strong: var(--warning);
+  --destructive-strong: var(--destructive);
 }
 
 @theme inline {
@@ -115,6 +146,27 @@
   --color-warning: var(--warning);
   --color-info: var(--info);
   --color-merged: var(--merged);
+  --color-destructive-button: var(--destructive-button);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-warning-strong: var(--warning-strong);
+  --color-destructive-strong: var(--destructive-strong);
+  --color-added: var(--added);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+  --color-chart-7: var(--chart-7);
+  --color-chart-8: var(--chart-8);
+  --color-chart-9: var(--chart-9);
+  /* bg-success and the like use the fills, and border-input the field's outline. */
+  --background-color-success: var(--success-fill);
+  --background-color-warning: var(--warning-fill);
+  --background-color-info: var(--info-fill);
+  --background-color-merged: var(--merged-fill);
+  --background-color-destructive: var(--destructive-fill);
+  --border-color-input: var(--input-border);
 
   /* The text shimmer (components/ai-elements/shimmer.tsx): the band's mask sweeps across while the
      text inside it holds still. Transforms only, so the compositor runs both without the main thread;
@@ -206,5 +258,40 @@ body[inert] * {
   [role="dialog"],
   [role="alertdialog"] {
     -webkit-app-region: no-drag;
+  }
+}
+
+/* Custom themes only. Their colors are corrected to be just readable (src/shared/theme.ts), so nothing
+   may fade them further: text a class would fade gets a solid color instead. themeColors.test.ts fails
+   for a faded text class that isn't here. The :where()s keep a rule as weak as the class it replaces, so
+   hover: and the like still win. */
+@layer utilities {
+  :where(:root[data-theme]) :is(.text-muted-foreground\/45, .text-muted-foreground\/50, .text-muted-foreground\/60, .text-muted-foreground\/70, .text-muted-foreground\/80) {
+    color: var(--muted-foreground);
+  }
+  :where(:root[data-theme]) :is(.text-foreground\/75, .text-foreground\/80, .text-foreground\/85) {
+    color: var(--foreground-soft);
+  }
+  :where(:root[data-theme]) :is(.text-sidebar-foreground\/55, .text-sidebar-foreground\/60, .text-sidebar-foreground\/70, .text-sidebar-foreground\/75, .text-sidebar-foreground\/80, .text-sidebar-foreground\/85) {
+    color: var(--foreground-soft);
+  }
+  :where(:root[data-theme]) [class*="text-destructive/90"] [data-slot="alert-description"] {
+    color: var(--destructive);
+  }
+  :where(:root[data-theme]) :is(.bg-foreground\/50, .bg-foreground\/55) {
+    background-color: var(--foreground-bar);
+  }
+  :where(:root[data-theme]) :is(.opacity-60, .opacity-70, .opacity-75, .opacity-80, .hover\:opacity-80:hover) {
+    opacity: 1;
+  }
+}
+:root[data-theme] {
+  color-scheme: light;
+  &.dark {
+    color-scheme: dark;
+  }
+  & ::selection {
+    background-color: var(--selection);
+    color: var(--selection-foreground);
   }
 }

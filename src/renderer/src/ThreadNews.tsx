@@ -14,7 +14,7 @@ function UpdateRow({ update }: { update: UpdateRowData }) {
   if (update.goal) {
     return (
       <li className="py-1 [overflow-wrap:anywhere]">
-        <span className={cn("font-medium", update.warning && "text-amber-800 dark:text-warning")}>
+        <span className={cn("font-medium", update.warning && "text-warning-strong")}>
           {update.count > 1 && "Latest · "}{update.status}
         </span>
         {update.title && ` · ${update.title}`}
@@ -34,7 +34,7 @@ function UpdateRow({ update }: { update: UpdateRowData }) {
   return (
     <li className="min-w-0 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-baseline gap-x-2">
-        <span className={cn("font-medium", update.request ? "text-amber-800 dark:text-warning" : update.warning ? "text-red-700 dark:text-destructive" : "text-foreground/75")}>
+        <span className={cn("font-medium", update.request ? "text-warning-strong" : update.warning ? "text-destructive-strong" : "text-foreground/75")}>
           {update.status.replace("CI rollup ", "CI ").replace("Review decision ", "Review · ")}{update.count > 1 && ` ×${update.count}`}
         </span>
         {thread ? (
