@@ -205,7 +205,7 @@ it("keeps schedules when the user asks to settle their owner or destination", as
   t.backend.sendUserMessage(t.owner, "slow");
   const settled = await t.tools.call("settle_thread", { threadId: target, userRequested: true });
   expect(settled.content[0].text.split("\n")).toEqual(["Settled.", "Left as is:",
-    `- Schedule "morning" (${s.id}) is kept. Its runs are skipped while this thread is settled.`,
+    `- Schedule "morning" (${s.id}, with thread ${t.owner}) is kept. Its runs are skipped while this thread is settled.`,
     `- Schedule "mine" (${own.id}) is kept. It reopens this thread when it next runs.`,
     `- Schedule "later" (${paused.id}) is kept. It's paused.`]);
   await t.backend.interruptThread(t.owner);
@@ -213,7 +213,7 @@ it("keeps schedules when the user asks to settle their owner or destination", as
   const other = await t.thread();
   t.backend.sendUserMessage(other, "slow");
   const owner = await nimisMcp(t.backend, other).call("settle_thread", { threadId: t.owner, userRequested: true });
-  expect(owner.content[0].text).toBe(`Settled.\nLeft as is:\n- Schedule "morning" (${s.id}) is kept. Its runs are skipped while its owner is settled.`);
+  expect(owner.content[0].text).toBe(`Settled.\nLeft as is:\n- Schedule "morning" (${s.id}, with thread ${target}) is kept. Its runs are skipped while its owner is settled.`);
   expect(t.backend.listSchedules().map(item => item.id).sort()).toEqual([s.id, own.id, paused.id].sort());
 });
 
