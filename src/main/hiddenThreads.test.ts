@@ -100,13 +100,14 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   expect(await ask({ kind: "read", id: secret, after: 0 })).toEqual({ missingThread: true });
   const operation = () => ({ operation: randomUUID(), revision: "0".repeat(64) });
   for (const request of [
-    { kind: "changes" }, { kind: "diff", section: "branch", path: "README.md", untracked: false },
+    { kind: "changes" }, { kind: "diff", section: "committed", path: "README.md", untracked: false },
     { kind: "queue", ...operation(), text: "hi" }, { kind: "interrupt", ...operation() },
     { kind: "sidebar", ...operation(), command: { action: "settle" } },
   ]) {
     const refusal = async (id: string) => {
       const error = await ask({ ...request, ...("operation" in request && { operation: randomUUID() }), id } as DesktopRequest).then(() => null, (e: Error) => e.message);
-      expect(error).toBeTruthy();
+      // Refused by the owner, not for how it was asked.
+      expect(error, request.kind).toMatch(/unavailable/);
       return error;
     };
     expect(await refusal(secret), request.kind).toBe(await refusal(missing));
@@ -249,7 +250,17 @@ it("takes a thread off a linked desktop when hidden, ends its watches and brings
   b.store.saveSchedule({ ...b.store.getSchedule(JSON.parse(planned.text).id)!, nextRunAt: Date.now() - 60_000 });
   await b.backend.runDueSchedules();
   await waitFor(() => fresh().length === 2, "scheduled thread");
-  expect(fresh().map(t => t.hideFromComputers)).toEqual([false, false]);
+  // So is a worker this computer's assistant starts for a follow-up asked for there.
+  const primary = await b.backend.createAssistant({ permissionMode: "auto" });
+  known.add(primary.id);
+  const role = b.backend.createTemplate({ kind: "role", projectId: b.project.id, name: "Reports", text: "Summarize.", workspace: null, permissionMode: null, effort: null, model: null });
+  const { model: _model, effort: _effort, permissionMode: _mode, ...basics } = scheduleFor(b.project.id);
+  const followUp = await tool("create_schedule", { device, requestId: "worker", input: { ...basics, primaryId: primary.id, condition: "ready", delivery: "worker", roleId: role.id, when: { kind: "cron", cron: "@hourly" } } });
+  expect(followUp.error, followUp.text).toBe(false);
+  b.store.saveSchedule({ ...b.store.getSchedule(JSON.parse(followUp.text).id)!, nextRunAt: Date.now() - 60_000 });
+  await b.backend.runDueSchedules();
+  await waitFor(() => fresh().length === 3, "the follow-up's worker");
+  expect(fresh().map(t => t.hideFromComputers)).toEqual([false, false, false]);
 });
 
 it("stops a linked desktop's schedules, PR news and assignments for a thread once it's hidden", async () => {
@@ -470,13 +481,18 @@ it("refuses a diff when the thread is hidden while it's read, and names no hidde
   const id = await start("hello", "Visible lead");
   await idle(id);
   await x.poll();
-  const changes = b.backend.getChanges.bind(b.backend);
-  vi.spyOn(b.backend, "getChanges").mockImplementationOnce(async (...args) => {
-    b.backend.setHideFromComputers(id, true);
-    return changes(...args);
-  });
-  await expect(ask({ kind: "changes", id })).rejects.toThrow(/unavailable/);
-  b.backend.setHideFromComputers(id, false);
+  for (const [request, method] of [
+    [{ kind: "changes", id }, "getChanges"],
+    [{ kind: "diff", id, section: "committed", path: "README.md", untracked: false }, "getFileDiff"],
+  ] as const) {
+    const read = vi.spyOn(b.backend, method).mockImplementationOnce(async () => {
+      b.backend.setHideFromComputers(id, true);
+      return {} as never;
+    });
+    await expect(ask(request)).rejects.toThrow(/unavailable/);
+    expect(read).toHaveBeenCalledOnce();
+    b.backend.setHideFromComputers(id, false);
+  }
   // An agent's reads, too.
   const sender = { thread: randomUUID(), permissionMode: "auto" as const };
   const hiding = async () => void b.backend.setHideFromComputers(id, true);
