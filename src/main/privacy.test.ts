@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultAttentionRules } from "@shared/attention";
+import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { isOrdinary, localEvent } from "@shared/privacy";
 import { guardsTellCaseApart, makeBackend, makeProject, sh, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
@@ -258,6 +259,8 @@ describe("local-only conversations", () => {
     const second = await backend.createAssistant({ profile });
     for (const assistantId of ["hidden", "hidden-thread", "", "stale", project.id]) {
       expect(() => backend.getAssistantInstructions(assistantId)).toThrow(/unavailable/);
+      expect(() => backend.getAssistantPresetUpdated(assistantId)).toThrow(/unavailable/);
+      expect(() => backend.keepAssistantInstructions(assistantId, CODING_PRESET_VERSION)).toThrow(/unavailable/);
       expect(() => backend.getAssistantPreferences(assistantId)).toThrow(/unavailable/);
       expect(() => backend.getAssistantMemory(assistantId)).toThrow(/unavailable/);
       await expect(backend.createAssistant({ profile: { ...profile, assistantId } })).rejects.toThrow(/unavailable/);

@@ -60,3 +60,23 @@ After a successful remote start, keep the assignment ID. Check desktop_work once
 Never duplicate remote work locally or redispatch while offline or delivery is uncertain unless the user asks.
 Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
 Nimis sends updates asynchronously. On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.`;
+
+/**
+ * Every Coding preset nimis has shipped since assistants began saving copies, oldest first and ending
+ * with the one above. Saved copies are recognized by these (see codingPreset.ts), so when the wording
+ * changes, append the new preset and keep the rest. A version is its place in the list, from 1.
+ */
+export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
+  { length: 4841, sha256: "966bf7df5d2a821c448deb3491def480597f2ca271feb03c827eb2f5d42fa7f4" },
+  { length: 4879, sha256: "7da8b2504b5595446e9b13b16cc301f26e80c94f00a2bb9305357fd2bdb06dec" },
+  { length: 4859, sha256: "bcf9bc8c5b99af6ab7888e498b57e17832ad53d1bde2691b0bc7f0f77ffaf66d" },
+  { length: 5012, sha256: "dbb33a20236191cf9a51d60bd22676f126801b95f223d4f1aecc9ee90d9d0f3f" },
+];
+export const CODING_PRESET_VERSION = CODING_PRESETS.length;
+
+/** The current preset for an edited copy to move to, with whatever the copy has after the preset's last line. */
+export function adoptCodingPreset(saved: string): string {
+  const lastLine = ASSISTANT_INSTRUCTIONS.slice(ASSISTANT_INSTRUCTIONS.lastIndexOf("\n"));
+  const end = saved.lastIndexOf(lastLine + "\n");
+  return ASSISTANT_INSTRUCTIONS + (end < 0 ? "" : saved.slice(end + lastLine.length));
+}

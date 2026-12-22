@@ -3,7 +3,7 @@ import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleT
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
 import { insideFolder } from "./insideFolder";
-import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
+import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
 import { allowsAlert, completedAssistant, defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
 import { AssistantIntegrations } from "./assistantIntegrations";
@@ -4275,6 +4275,21 @@ export class Backend {
   getAssistantInstructions(assistantId: string) {
     if (!assistantId || !this.store.getAssistantHome(assistantId)) throw new Error("Assistant unavailable.");
     return this.store.assistantInstructions(assistantId);
+  }
+
+  /** Whether an edited copy of the Coding preset has an update to compare (see Store.codingPresetUpdated). */
+  getAssistantPresetUpdated(assistantId: string) {
+    if (!assistantId || !this.store.getAssistantHome(assistantId)) throw new Error("Assistant unavailable.");
+    return this.store.codingPresetUpdated(assistantId);
+  }
+
+  /** Keeps the user's edited copy over the preset they compared it with, which a page from before an app update has old. */
+  keepAssistantInstructions(assistantId: string, version: number) {
+    if (!assistantId || !this.store.getAssistantHome(assistantId)) throw new Error("Assistant unavailable.");
+    if (version !== CODING_PRESET_VERSION) throw new Error("The Coding preset changed again. Reload to compare it.");
+    this.store.reviewCodingPreset(assistantId);
+    const thread = this.store.getAssistantThread(assistantId);
+    if (thread) this.emit({ type: "assistant-settings-changed", threadId: thread.id });
   }
 
   getAssistantMemory(assistantId?: string, view?: "expanded") {

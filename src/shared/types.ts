@@ -2038,9 +2038,14 @@ export interface NimisApi {
   cancelAssistantCalendarConnection(primary: string, attempt: string): Promise<void>;
   disconnectAssistantCalendar(home: string, primary: string, revision: number, choiceId: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
+  /** The full text the assistant gets, with the current Coding preset if its saved copy follows it. */
   getAssistantInstructions(assistantId: string): Promise<string | null>;
   /** The checklist and linked Macs' watches of the assistant whose thread this is. Read-only. */
   getAssistantTracking(threadId: string): Promise<import("./checklist").AssistantTracking>;
+  /** Whether the Coding preset has an update for the user to compare with their edited copy. */
+  getAssistantPresetUpdated(assistantId: string): Promise<boolean>;
+  /** Keeps the edited copy, having compared it with this version of the preset (CODING_PRESET_VERSION). */
+  keepAssistantInstructions(assistantId: string, version: number): Promise<void>;
   getAssistantMemory(assistantId?: string, view?: "expanded"): Promise<import("./memory").Memory>;
   changeAssistantMemory(version: string, change: import("./memory").MemoryChange, assistantId?: string): Promise<import("./memory").Memory>;
   getAssistantPreferences(assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
