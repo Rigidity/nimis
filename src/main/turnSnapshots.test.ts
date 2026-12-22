@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reviewKey, turnSource } from "@shared/types";
@@ -129,6 +129,16 @@ describe("writeTree", { timeout: 60_000 }, () => {
     expect((await t.snapshot()).read("a.txt")).toBe("two");
   });
 
+  it("isn't put off by the user's line ending and index settings", async () => {
+    const t = repo();
+    sh(t.path, "config", "core.autocrlf", "true");
+    sh(t.path, "config", "core.safecrlf", "true");
+    sh(t.path, "config", "core.splitIndex", "true");
+    t.write("mixed.txt", "one\r\ntwo\n");
+    expect((await t.snapshot()).files).toContain("mixed.txt");
+    expect(readdirSync(join(t.path, ".git")).filter((f) => f.startsWith("sharedindex"))).toEqual([]);
+  });
+
   it("doesn't run the user's hooks", async () => {
     const t = repo();
     const hook = join(t.path, ".git", "hooks", "post-index-change");
@@ -157,7 +167,7 @@ async function project({ provider = "claude", dir, fake: options, backend: backe
     };
     return fake;
   };
-  const t = dir ? { ...(await makeBackend(dir, { runner, backend: backendOptions })), dir } : await makeProject({ runner });
+  const t = dir ? { ...(await makeBackend(dir, { runner, backend: backendOptions })), dir } : await makeProject({ runner, backend: backendOptions });
   backend = t.backend;
   await backend.updateSettings({ providers: ["claude", "codex"] });
   const ended = (id: string) => t.backend.getEvents(id).filter((e) => e.event.kind === "turn-end" || e.event.kind === "error").length;
@@ -392,6 +402,52 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     expect(again.turns(second)[0]).toMatchObject({ files: 1, since: "last-turn", reopened: false });
   });
 
+  it("don't take an error for a turn once the wait for a report was given up", async () => {
+    let finish = () => {};
+    const t = await project({ fake: { backgroundRuns: () => new Promise((resolve) => (finish = resolve)), reportsBackground: () => false }, backend: { ownTurnWaitMs: 50 } });
+    const id = await t.start(() => {}, "background");
+    const cancel = vi.spyOn(t.backend["turns"], "cancel");
+    finish();
+    await waitFor(() => cancel.mock.calls.length > 0, "giving up");
+    t.runners[0]["hooks"].onExit(new Error("The session died."));
+    await t.backend.turnsRecorded();
+    expect(t.eventKinds(id).at(-1)).toBe("error");
+    expect(t.turns(id)).toHaveLength(1);
+  });
+
+  it("say so when git fails, and count the turn with the next", async () => {
+    const t = await project();
+    const [{ path }] = t.backend.listProjects();
+    const index = join(path, ".git", "index");
+    const good = readFileSync(index);
+    const id = await t.start(() => {
+      writeFileSync(join(path, "a.txt"), "a\n");
+      writeFileSync(index, "not an index");
+    });
+    expect(t.turns(id)).toMatchObject([{ files: 0, problem: "Git couldn't record the folder." }]);
+    writeFileSync(index, good);
+    await t.turn(id, () => writeFileSync(join(path, "b.txt"), "b\n"));
+    expect(await t.files(id, t.turns(id)[0].seq)).toEqual(["added a.txt", "added b.txt"]);
+    expect(t.turns(id)[0].since).toBe("last-turn");
+    // The same at a turn's start.
+    writeFileSync(index, "not an index");
+    await t.turn(id, () => writeFileSync(index, good));
+    expect(t.turns(id)[0].problem).toBe("Git couldn't record the folder.");
+  });
+
+  it("leave nothing behind when the thread is deleted during one", async () => {
+    const t = await project();
+    const [{ path }] = t.backend.listProjects();
+    const id = await t.start(() => {});
+    t.edits.push(() => writeFileSync(join(path, "a.txt"), "a\n"));
+    t.backend.sendMessage(id, "slow");
+    await waitFor(() => existsSync(join(path, "a.txt")), "the edit");
+    await t.backend.deleteThread(id, false);
+    await t.backend.turnsRecorded();
+    expect(refs(path)).toEqual([]);
+    expect(t.store.runningTurns()).toEqual([]);
+  });
+
   it("say so when the folder went away during the turn", async () => {
     const t = await project();
     const id = await t.start(() => rmSync(t.thread(t.backend.listThreads()[0].id)!.worktreePath!, { recursive: true }), "first", "worktree");
@@ -404,6 +460,16 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     const id = await t.start(() => {});
     const { seq } = t.store.appendEvent(id, { kind: "user", text: "", uuid: "u" });
     expect(t.store.turnPrompt(id, seq + 1)).toBe("Attachment");
+  });
+
+  it("don't name a turn the session began by itself after a message it left for the next", async () => {
+    const t = await project();
+    const id = await t.start(() => {});
+    const end = { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null } as const;
+    t.store.appendEvent(id, { kind: "user", text: "steered", uuid: "u" });
+    const own = t.store.appendEvent(id, end);
+    const next = t.store.appendEvent(id, { ...end, answers: ["u"] });
+    expect([own, next].map((e) => t.store.turnPrompt(id, e.seq))).toEqual([null, "steered"]);
   });
 
   it("carry on from the same start when a restart cuts the turn off", async () => {
@@ -422,7 +488,24 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     await again.backend.turnsRecorded();
     const [turn] = again.turns(id);
     expect(await again.files(id, turn.seq)).toEqual(["added after.txt", "added before.txt"]);
-    expect(turn).toMatchObject({ since: "last-turn", reopened: false });
+    expect(turn).toMatchObject({ since: "resumed", reopened: false });
+  });
+
+  it("are recorded at the next launch if Nimis quit before it could", async () => {
+    const t = await project();
+    const [{ path }] = t.backend.listProjects();
+    const id = await t.start(() => {});
+    const turns = t.backend["turns"];
+    // Stopped as shutdown does, just as the turn's result comes in.
+    const end = vi.spyOn(turns, "end").mockImplementation(() => {});
+    await t.turn(id, () => writeFileSync(join(path, "a.txt"), "a\n"));
+    expect(end).toHaveBeenCalledOnce();
+    expect(t.turns(id)).toHaveLength(1);
+    await t.backend.shutdown();
+    const again = await project({ dir: t.dir });
+    await again.backend.turnsRecorded();
+    expect(again.turns(id)).toHaveLength(2);
+    expect(again.turns(id)[0]).toMatchObject({ seq: end.mock.calls[0][1], files: 1, prompt: "next", since: null, reopened: true });
   });
 
   it("run up to when Nimis opened again if a turn it cut off isn't resumed", async () => {
@@ -461,6 +544,13 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
   });
 
   it("go with the project, or at the next cleanup if the repository couldn't be written then", async () => {
+    const other = await project();
+    const [{ path: otherPath }] = other.backend.listProjects();
+    await other.start(() => {});
+    await other.backend.removeProject(other.backend.listProjects()[0].id);
+    await other.backend.turnsRecorded();
+    expect(refs(otherPath)).toEqual([]);
+
     const t = await project();
     const [{ id: projectId, path }] = t.backend.listProjects();
     await t.start(() => writeFileSync(join(path, "a.txt"), "a\n"));
@@ -506,10 +596,13 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     await t.turn(id, () => {});
     expect(t.turns(id)).toHaveLength(KEEP_TURNS);
 
-    t.store.saveTurnSnapshot({ ...row, at: Date.now() - KEEP_MS - 1000 });
+    const old = Date.now() - KEEP_MS - 1000;
+    t.store.saveTurnSnapshot({ ...row, at: old });
+    t.store.saveTurnSnapshot({ ...row, seq: 0, at: old });
     await t.backend.shutdown();
     const again = await project({ dir: t.dir, backend: { sweepIntervalMs: 20 } });
     await waitFor(() => again.turns(id).length === KEEP_TURNS - 1, "the cleanup");
+    expect(again.store.turnSnapshot(id, 0)).toBeUndefined();
   });
 
   it("leave out files too large to hold or newly ignored, naming the ones that changed", async () => {

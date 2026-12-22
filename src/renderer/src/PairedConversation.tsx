@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { pickedTurn, TurnOptions, turnScope, turnTime } from "./turnChanges";
-import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopState } from "@shared/desktop";
+import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopResponse, type DesktopState } from "@shared/desktop";
 import {
   checkCommand,
   isBusy,
@@ -19,8 +19,6 @@ import {
   type StoredEvent,
   type ThreadQueue,
   type FileChange,
-  type ReviewList,
-  type ThreadChanges,
   turnSource,
   type TurnChanges,
 } from "@shared/types";
@@ -98,7 +96,7 @@ export function RunOn({
   );
 }
 
-type Call = (request: DesktopRequest) => Promise<import("@shared/desktop").DesktopResponse>;
+type Call = (request: DesktopRequest) => Promise<DesktopResponse>;
 
 type ChangesProps = { id: string; call: Call; local: boolean };
 
@@ -126,8 +124,9 @@ function Changes({ turns, picked, pick, ...props }: ChangesProps & {
 /** One turn's changes, or all of them; made anew for each. */
 function ChangesList({ id, call, local, turn }: ChangesProps & { turn: TurnChanges | undefined }) {
   const seq = turn?.seq;
-  const [changes, set] = useState<ThreadChanges | null>();
-  const [turnFiles, list] = useState<ReviewList>();
+  const [found, set] = useState<DesktopResponse>();
+  const changes = found?.changes;
+  const turnFiles = found?.turn;
   const [file, choose] = useState<Extract<DesktopRequest, { kind: "diff" }>>();
   const [patch, show] = useState<string>();
   const [error, fail] = useState("");
@@ -136,16 +135,12 @@ function ChangesList({ id, call, local, turn }: ChangesProps & { turn: TurnChang
     let live = true;
     fail("");
     show(undefined);
-    if (!file) {
-      set(undefined);
-      list(undefined);
-    }
+    if (!file) set(undefined);
     void call(file ?? { kind: "changes", id, ...(seq && { turn: seq }) }).then(
       (r) => {
         if (!live) return;
         if (file) show(r.diff);
-        else if (seq) list(r.turn);
-        else set(r.changes);
+        else set(r);
       },
       (e) => {
         if (live) fail(errorText(e));

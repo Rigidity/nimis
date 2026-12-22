@@ -3,7 +3,7 @@ import { access, constants, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import type { BackendEvent, FileChange, TurnChanges } from "@shared/types";
 import type { Store } from "./db";
-import { diffFiles, fileDiff, gitBounded, headCommit, privateIndex, reviewEntries, sumChanges } from "./git";
+import { diffFiles, fileDiff, gitBounded, privateIndex, reviewEntries, sumChanges } from "./git";
 
 /** Files larger than this are left out of a snapshot, and named instead. */
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -204,12 +204,12 @@ export class TurnSnapshots {
     try {
       const [where, head] = await Promise.all([
         gitBounded(folder, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-path", "index"], { timeoutMs: LIMITS.gitMs, maxChars: 64 * 1024 }),
-        headCommit(folder),
+        gitBounded(folder, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { timeoutMs: LIMITS.gitMs, maxChars: 1024 }),
       ]);
-      if (where.timedOut) throw new SlowCheckout();
+      if (where.timedOut || head.timedOut) throw new SlowCheckout();
       if (where.code !== 0) return null; // Not a repository.
       const [cwd, repo, index] = where.stdout.split("\n");
-      return { cwd, repo, head, ...(await writeTree(cwd, read, index)) };
+      return { cwd, repo, head: head.stdout.trim() || null, ...(await writeTree(cwd, read, index)) };
     } catch (err) {
       if (err instanceof SlowCheckout) this.slow.set(folder, this.now() + SLOW_PAUSE_MS);
       throw err;
@@ -239,8 +239,9 @@ export class TurnSnapshots {
       try {
         const open = this.store.turnSnapshot(threadId, 0);
         if (open?.start) {
-          // Left open: the turn before was cut off, or left work running that may have changed files since.
-          if (!turn.opened) this.store.saveTurnSnapshot({ ...open, since: open.since ?? "last-turn", running: true });
+          // Left open: this turn is being resumed, or the one before wasn't recorded or left work running
+          // that may have changed files since.
+          if (!turn.opened) this.store.saveTurnSnapshot({ ...open, since: open.since ?? (open.running ? "resumed" : "last-turn"), running: true });
           return;
         }
         let problem: string | undefined;
@@ -254,10 +255,7 @@ export class TurnSnapshots {
           }
           if (!late) return await this.open(threadId, now);
         } catch (err) {
-          if (!(err instanceof NoSnapshot)) {
-            this.saveStart(threadId, { problem: GIT_FAILED });
-            throw err;
-          }
+          if (!(err instanceof NoSnapshot)) throw err;
           problem = err.message;
         }
         // Too slow: the agent may have changed files already. Where the last turn ended is the next
@@ -266,9 +264,20 @@ export class TurnSnapshots {
         if (last?.end && existsSync(last.repo)) await this.open(threadId, { ...last, skipped: last.skipped.filter((f) => !f.gone), tree: `${last.end}^{tree}` }, { since: "last-turn" });
         else if (now?.head) await this.open(threadId, { ...now, tree: `${now.head}^{tree}` }, { since: "commit" });
         else this.saveStart(threadId, { problem: problem ?? "The agent was already working before Nimis could record how the folder started." });
+      } catch (err) {
+        this.saveStart(threadId, { problem: err instanceof NoSnapshot ? err.message : GIT_FAILED });
+        throw err;
       } finally {
         if (this.starting.get(threadId) === turn) this.starting.delete(threadId);
       }
+    });
+  }
+
+  /** The turn that began isn't coming after all. */
+  cancel(threadId: string): void {
+    this.enqueue(threadId, async () => {
+      const open = this.store.turnSnapshot(threadId, 0);
+      if (open?.running) this.store.saveTurnSnapshot({ ...open, running: false });
     });
   }
 
@@ -287,6 +296,8 @@ export class TurnSnapshots {
     this.enqueue(threadId, async () => {
       const open = this.store.turnSnapshot(threadId, 0);
       if (!open?.running) return; // A session can fail while it's idle.
+      // Nimis quit before it could note that it had recorded this one.
+      if (this.store.turnSnapshot(threadId, seq)) return this.store.saveTurnSnapshot({ ...open, running: false });
       const turn: TurnSnapshot = {
         ...open, seq, at: this.now(), reopened, running: false, skipped: [], prompt: this.store.turnPrompt(threadId, seq), problem: null,
       };
@@ -306,6 +317,7 @@ export class TurnSnapshots {
         if (turn.repo !== now.repo) turn.start = null;
         turn.repo = now.repo;
         turn.head = now.head;
+        // Kept even if the turn can't be shown: the next one may have to count from here.
         turn.end = await commitTree(now.repo, now.tree, [now.head, turn.start], `Nimis snapshot: thread ${threadId}, end of turn ${seq}`);
         if (turn.start) await this.compare(turn, open.skipped, now);
         else turn.problem = open.problem ?? "The folder was in another repository when this turn started.";
@@ -372,7 +384,7 @@ export class TurnSnapshots {
     }
   }
 
-  /** The snapshots of deleted threads, of turns past KEEP_TURNS and of ones older than KEEP_MS. */
+  /** The snapshots of deleted threads, of turns past KEEP_TURNS and of ones older than KEEP_MS, the start of one that never came included. */
   private stale(threadId?: string): TurnSnapshot[] {
     return this.store.staleTurnSnapshots(KEEP_TURNS, this.now() - KEEP_MS, threadId);
   }

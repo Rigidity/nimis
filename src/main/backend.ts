@@ -1524,6 +1524,7 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
+    for (const id of store.runningTurns()) this.recordLeftTurn(id);
     this.saveQueuePauses();
     this.recordBackgroundTasks();
     // Retired once: from now on they're ordinary threads.
@@ -1841,8 +1842,16 @@ export class Backend {
         }
       } finally {
         this.dropResume(threadId);
+        this.recordLeftTurn(threadId);
       }
     }
+  }
+
+  /** Records the turn a quit cut off, if it's over (not resumed, or its result came just before the quit). */
+  private recordLeftTurn(threadId: string): void {
+    const thread = this.store.getThread(threadId);
+    const seq = thread && !isBusy(thread.status) && this.store.lastTurnEnd(threadId);
+    if (seq) this.turns.end(threadId, seq);
   }
 
   private async resumeThread(threadId: string): Promise<void> {
@@ -6471,6 +6480,7 @@ export class Backend {
     const report = this.pendingReports.get(threadId);
     if (report) report.expired = true;
     if (!this.ownTurns.delete(threadId) || this.pending.has(threadId)) return;
+    this.turns.cancel(threadId);
     if (this.store.getThread(threadId)?.status === "running") this.update(threadId, { status: "idle" });
     // As at a turn's end: a due handoff goes up before the queue moves on.
     if (this.rotationDue.has(threadId)) this.retryRotation(threadId);
@@ -11058,6 +11068,7 @@ export class Backend {
     if (this.onlyAwaitingOwnTurn(threadId)) {
       this.clearOwnTurnWait(threadId);
       this.ownTurns.delete(threadId);
+      this.turns.cancel(threadId);
       if (this.store.getThread(threadId)?.status === "running") this.update(threadId, { status: "idle" });
     }
     // First, while the turn's messages are still pending: a turn cut off waiting for an approval is still busy.

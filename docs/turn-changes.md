@@ -6,14 +6,15 @@
 
 Nimis records the folder as a turn starts and as it ends, and shows the difference: committed, uncommitted and untracked files, but not ignored ones. **It can't tell who made a change.** Anything you, another thread or a merge changed in that folder while the turn ran is included. What you change between turns isn't.
 
-Sometimes a turn has to be counted from an earlier point. The panel says when it was.
+Sometimes a turn has to be counted from an earlier point. The panel says so when that happens.
 
-- **From the end of the turn before**, when that one left background work running, or when the agent got to work before the start was recorded. In a thread's first turn, the second case counts from the commit it started on.
-- **From the start of the turn before**, when that one was cut off or couldn't be recorded.
+- **From the end of the turn before**, when that one left background work running, or when this one's start couldn't be recorded (in a thread's first turn, from the commit it started on).
+- **From the start of the turn before**, when that one couldn't be recorded. If several in a row couldn't, from the start of the first.
+- **From before Nimis closed**, when it closed during the turn and then resumed it.
 
 If Nimis closes during a turn that isn't resumed, the turn's changes run up to when Nimis opened again.
 
-Files over 10 MB aren't recorded. The panel names those that changed. A turn isn't recorded at all with more than 200 MB (or 20,000 files) new or changed and neither committed nor ignored, when Git takes too long to read the folder, or when the folder is gone by the end. Its entry in the list says why. Folders that aren't Git repositories, assistants, Private threads and turns from before this feature have nothing to show.
+Files over 10 MB aren't recorded. The panel names those that changed. A turn isn't recorded if the folder has more than 200 MB, or 20,000 files, of uncommitted work (ignored files don't count), if Git takes too long to read it, or if it's gone by the end. The turn's entry in the list says why. Folders that aren't Git repositories, assistants, Private threads and turns from before this feature have nothing to show.
 
 ## Where it's kept
 

@@ -2234,7 +2234,7 @@ export class Store {
   staleTurnSnapshots(keep: number, since: number, threadId?: string): TurnSnapshot[] {
     return this.toSnapshots(this.db.prepare(`
       SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY thread_id ORDER BY seq DESC) AS nth FROM turn_snapshots ${threadId === undefined ? "" : "WHERE thread_id = ?"})
-      WHERE thread_id NOT IN (SELECT id FROM threads) OR (seq > 0 AND (nth > ? OR at < ?))`).all(...(threadId === undefined ? [] : [threadId]), keep, since));
+      WHERE thread_id NOT IN (SELECT id FROM threads) OR (seq > 0 AND nth > ?) OR (at < ? AND NOT snapshot ->> '$.running')`).all(...(threadId === undefined ? [] : [threadId]), keep, since));
   }
 
   /** Forgets snapshots, with what was marked viewed in them. */
@@ -2245,16 +2245,27 @@ export class Store {
     }
   }
 
+  /** The threads whose turn in progress was being recorded. */
+  runningTurns(): string[] {
+    return this.db.prepare("SELECT thread_id FROM turn_snapshots WHERE seq = 0 AND snapshot ->> '$.running'").all().map((r) => r.thread_id as string);
+  }
+
+  /** The last event before `seq` that ended one of the thread's turns: a result, or an error with `closes`. */
+  lastTurnEnd(threadId: string, seq = Number.MAX_SAFE_INTEGER): number | undefined {
+    return this.db.prepare(`SELECT seq FROM events WHERE thread_id = ? AND seq < ? AND json ->> '$.agent' IS NULL
+      AND (json ->> '$.kind' = 'turn-end' OR json ->> '$.closes' IS NOT NULL) ORDER BY seq DESC LIMIT 1`).get(threadId, seq)?.seq as number | undefined;
+  }
+
   /** The start of the message that began the turn the event `seq` ended, or null if none did. */
   turnPrompt(threadId: string, seq: number): string | null {
-    const before = "FROM events WHERE thread_id = ? AND seq < ?";
+    const text = (sql: string, ...args: (string | number)[]) => this.db.prepare(`SELECT json ->> '$.text' AS text FROM events WHERE thread_id = ? AND seq < ? AND ${sql} LIMIT 1`).get(threadId, seq, ...args)?.text;
+    const end = this.db.prepare("SELECT json ->> '$.kind' AS kind, coalesce(json ->> '$.answers[0]', json ->> '$.closes[0]') AS uuid FROM events WHERE thread_id = ? AND seq = ?").get(threadId, seq);
     // The message it answered, or gave up on, may have been sent during the turn before.
-    const uuid = this.db.prepare("SELECT coalesce(json ->> '$.answers[0]', json ->> '$.closes[0]') AS uuid FROM events WHERE thread_id = ? AND seq = ?").get(threadId, seq)?.uuid;
-    const answered = uuid && this.db.prepare(`SELECT json ->> '$.text' AS text ${before} AND json ->> '$.uuid' = ? ORDER BY seq DESC LIMIT 1`).get(threadId, seq, uuid)?.text;
-    // An error with `closes` ended a turn too.
-    const since = this.db.prepare(`SELECT seq ${before} AND json ->> '$.agent' IS NULL AND (json ->> '$.kind' = 'turn-end' OR json ->> '$.closes' IS NOT NULL) ORDER BY seq DESC LIMIT 1`).get(threadId, seq)?.seq ?? 0;
-    const text = answered ?? this.db.prepare("SELECT json ->> '$.text' AS text FROM events WHERE thread_id = ? AND seq > ? AND seq < ? AND json ->> '$.kind' = 'user' ORDER BY seq LIMIT 1").get(threadId, since, seq)?.text;
-    return typeof text === "string" ? text.trim().split("\n", 1)[0].slice(0, 80) || "Attachment" : null;
+    let prompt = end?.uuid && text("json ->> '$.uuid' = ? ORDER BY seq DESC", end.uuid as string);
+    // A result that answered nothing, from a session that says what its results answer, is of a turn it began by itself.
+    if (end?.kind === "turn-end" && !end.uuid && text("json ->> '$.answers[0]' IS NOT NULL") !== undefined) return null;
+    prompt ??= text("seq > ? AND json ->> '$.kind' = 'user' ORDER BY seq", this.lastTurnEnd(threadId, seq) ?? 0);
+    return typeof prompt === "string" ? prompt.trim().split("\n", 1)[0].slice(0, 80) || "Attachment" : null;
   }
 
   descendants(id: string): { id: string; parentId: string }[] {

@@ -15,8 +15,9 @@ it("names a turn by when it ended, how many files it changed and what it was ask
 
 it("says whose edits it can't tell apart, and when it counts from before the turn", () => {
   expect(turnScope(turn, true)).toContain("project folder while this turn ran. Nimis can’t tell the agent’s edits from yours or another thread’s.");
-  expect(turnScope({ ...turn, since: "last-turn" }, false)).toContain("worktree since the turn before. This can include some of that turn’s changes");
+  expect(turnScope({ ...turn, since: "last-turn" }, false)).toContain("worktree since an earlier turn. This can include changes from earlier turns");
   expect(turnScope({ ...turn, since: "commit" }, true)).toContain("since the last commit before this turn. This includes uncommitted work");
+  expect(turnScope({ ...turn, since: "resumed" }, true)).toContain("since this turn first started, including while Nimis was closed.");
   expect(turnScope({ ...turn, reopened: true }, true)).toContain("while this turn ran, up to when Nimis opened again.");
 });
 

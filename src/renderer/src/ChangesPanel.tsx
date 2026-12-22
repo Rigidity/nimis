@@ -1,5 +1,5 @@
 // What a thread has changed, next to the chat: its worktree's commits since its base and what isn't
-// committed yet, file by file, with each file's diff on demand.
+// committed yet, or one turn, commit or PR, file by file, with each file's diff on demand.
 
 import { Button } from "@/components/ui/button";
 import { ChevronRight, FileDiff, Loader2, RotateCw } from "lucide-react";
