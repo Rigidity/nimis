@@ -629,7 +629,14 @@ it("shows hidden threads to a connected phone as usual, and lets it hide and sho
   const turns = await request("turnChanges", id);
   expect(turns).toContain(WORDS);
   await request("reviewList", id, `turn:${JSON.parse(turns)[0].seq}`);
-  // Live updates aren't filtered either.
+  // Nothing Nimis wrote about it is taken out either.
+  const { id: other } = await backend.createThread({ projectId: project.id, workspace: "local", title: "Visible", prompt: "hello", hideFromComputers: false });
+  await waitFor(() => t.results(other).length === 1, "a visible thread");
+  backend["deliverMessage"](other, `From Nimis: Watched thread ${id} finished its turn.`, { note: true, unsnooze: false });
+  await waitFor(() => t.results(other).length === 2, "a turn begun by news of it");
+  await backend.turnsRecorded();
+  expect(await request("turnChanges", other)).toContain(id);
+  // Nor are live updates.
   remote.broadcast({ type: "thread-updated", thread: t.thread(id)! });
   await waitFor(() => live.text().includes(id), "live update");
   remote.broadcast({ type: "turn-changes-updated", threadId: id });

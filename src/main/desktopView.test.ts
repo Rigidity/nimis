@@ -81,21 +81,30 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
 
 it("lists a turn by its message as a linked desktop sees it, even when the start is cut within a hidden thread's id", async () => {
   const { store, view, secret, open } = await fixture();
-  const turn = (event: Extract<ThreadEvent, { kind: "user" }>) => {
+  const turn = (event: Extract<ThreadEvent, { kind: "user" }>, resumed = false, threadId = open.id) => {
     const uuid = randomUUID();
-    store.appendEvent(open.id, { ...event, uuid });
-    const { seq } = store.appendEvent(open.id, { kind: "turn-end", ok: true, answers: [uuid] } as ThreadEvent);
-    return { seq, at: 1, files: 1, added: 1, removed: 0, prompt: store.turnPrompt(open.id, seq), problem: null, since: null, reopened: false, skipped: 0 };
+    store.appendEvent(threadId, { ...event, uuid });
+    // Cut off by a restart, it answers what told the agent to go on.
+    const nudge = randomUUID();
+    if (resumed) store.appendEvent(threadId, { kind: "resumed", uuid: nudge, covers: [uuid] } as ThreadEvent);
+    const { seq } = store.appendEvent(threadId, { kind: "turn-end", ok: true, answers: [resumed ? nudge : uuid] } as ThreadEvent);
+    return { seq, at: 1, files: 1, added: 1, removed: 0, prompt: store.turnPrompt(threadId, seq), problem: null, since: null, reopened: false, skipped: 0 };
   };
   const news = turn({ kind: "user", fromNimis: true, text: `From Nimis: the work that you were waiting for is over in thread ${secret.id}.` });
   expect(news.prompt).toContain(secret.id.slice(0, 8));
   expect(news.prompt).not.toContain(secret.id);
   const own = turn({ kind: "user", fromUser: true, text: "  Tidy up\nand test" });
   const none = { ...own, prompt: null };
-  const all = [none, own, news];
-  const shown = [none, own, { ...news, prompt: `From Nimis: ${HIDDEN_NOTE}` }];
+  const resumed = turn({ kind: "user", fromUser: true, text: "Long job" }, true);
+  expect(resumed.prompt).toBe("Long job");
+  // Events are numbered in each thread by itself.
+  const elsewhere = turn({ kind: "user", fromUser: true, text: "Elsewhere" }, false, secret.id);
+  expect(elsewhere.seq).toBe(news.seq);
+  const all = [resumed, none, own, news];
+  const shown = [resumed, none, own, { ...news, prompt: `From Nimis: ${HIDDEN_NOTE}` }];
   expect(view.turns(open.id, all)).toEqual(shown);
   expect(view.turns(open.id, all)).toEqual(shown);
+  expect(view.turns(secret.id, [elsewhere])).toEqual([elsewhere]);
   // Shown again, it's listed as it is.
   store.updateThread(secret.id, { hideFromComputers: false });
   expect(view.turns(open.id, all)).toEqual(all);

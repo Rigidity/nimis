@@ -526,7 +526,7 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     await again.backend.turnsRecorded();
     const [turn] = again.turns(id);
     expect(await again.files(id, turn.seq)).toEqual(["added after.txt", "added before.txt"]);
-    expect(turn).toMatchObject({ since: "resumed", reopened: false });
+    expect(turn).toMatchObject({ since: "resumed", reopened: false, prompt: "slow" });
   });
 
   it("are recorded at the next launch if Nimis quit before it could", async () => {

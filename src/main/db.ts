@@ -2412,22 +2412,23 @@ export class Store {
       AND (json ->> '$.kind' = 'turn-end' OR json ->> '$.closes' IS NOT NULL) ORDER BY seq DESC LIMIT 1`).get(threadId, seq)?.seq as number | undefined;
   }
 
-  /** The message that began the turn the event `seq` ended, if one did. */
-  turnMessage(threadId: string, seq: number): { seq: number; text: string | null } | undefined {
+  /** Where the message is that began the turn the event `seq` ended, if one did. */
+  turnMessage(threadId: string, seq: number): number | undefined {
     const find = (sql: string, ...args: (string | number)[]) =>
-      this.db.prepare(`SELECT seq, json ->> '$.text' AS text FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq < ? AND ${sql} LIMIT 1`).get(threadId, seq, ...args) as { seq: number; text: string | null } | undefined;
+      this.db.prepare(`SELECT seq FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq < ? AND ${sql} LIMIT 1`).get(threadId, seq, ...args)?.seq as number | undefined;
     const end = this.db.prepare(`SELECT json ->> '$.kind' AS kind, coalesce(json ->> '$.answers[0]', json ->> '$.closes[0]') AS uuid FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq = ?`).get(threadId, seq);
-    // The message it answered, or gave up on, may have been sent during the turn before.
-    const answered = end?.uuid ? find("json ->> '$.uuid' = ? ORDER BY seq DESC", end.uuid as string) : undefined;
+    // The message it answered, or gave up on, may have been sent during the turn before. A turn resumed after a restart answers no message.
+    const answered = end?.uuid ? find("json ->> '$.kind' = 'user' AND json ->> '$.uuid' = ? ORDER BY seq DESC", end.uuid as string) : undefined;
     // A result that answered nothing, from a session that says what its results answer, is of a turn it began by itself.
-    if (end?.kind === "turn-end" && !end.uuid && find("json ->> '$.answers[0]' IS NOT NULL")) return undefined;
+    if (end?.kind === "turn-end" && !end.uuid && find("json ->> '$.answers[0]' IS NOT NULL") !== undefined) return undefined;
     return answered ?? find("seq > ? AND json ->> '$.kind' = 'user' ORDER BY seq", this.lastTurnEnd(threadId, seq) ?? 0);
   }
 
   /** The start of the message that began the turn the event `seq` ended, or null if none did. */
   turnPrompt(threadId: string, seq: number): string | null {
-    const text = this.turnMessage(threadId, seq)?.text;
-    return typeof text === "string" ? promptStart(text) : null;
+    const message = this.turnMessage(threadId, seq);
+    const event = message === undefined ? undefined : this.getEvent(threadId, message)?.event;
+    return event?.kind === "user" ? promptStart(event.text) : null;
   }
 
   descendants(id: string): { id: string; parentId: string }[] {

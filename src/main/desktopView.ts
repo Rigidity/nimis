@@ -99,7 +99,7 @@ export class DesktopView {
     return event === e.event ? e : { ...e, event };
   }
 
-  /** The messages that began turns, by thread and turn. Neither changes once a turn has ended, and an open conversation asks often. */
+  /** Which message began each turn, by thread and turn. That never changes once the turn has ended, and an open conversation asks often. */
   private openings = new Map<string, number | undefined>();
 
   /** What a thread's turns changed. Each is listed by the start of a message, too short to tell what it names, so the whole message is looked at. */
@@ -108,7 +108,7 @@ export class DesktopView {
     return all.map((turn) => {
       if (turn.prompt === null) return turn;
       const key = `${threadId}:${turn.seq}`;
-      if (!this.openings.has(key)) this.openings.set(key, this.store.turnMessage(threadId, turn.seq)?.seq);
+      if (!this.openings.has(key)) this.openings.set(key, this.store.turnMessage(threadId, turn.seq));
       const seq = this.openings.get(key);
       const message = seq === undefined ? undefined : this.store.getEvent(threadId, seq);
       const shown = message && this.event(message).event;
