@@ -1,6 +1,9 @@
 // A paired phone reviews, edits, applies and cancels assistant settings and worker role proposals
 // through remote access, against the real backend and handlers, as the Mac does.
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { defaultAttentionRules, hiddenPreview } from "@shared/attention";
 import type { TemplateInput } from "@shared/templates";
 import type { NimisToolName } from "./mcp";
@@ -111,6 +114,38 @@ it("reviews, edits and applies assistant settings from a paired phone, and tells
   expect((await result).isError).toBeFalsy();
   expect(t.backend.getAssistantInstructions(t.home)).toBe("Edited on the phone");
   expect(t.backend.pendingApprovals()).toEqual([]);
+});
+
+it("reviews a proposal against the text the assistant gets now, and keeps an edited copy from a paired phone", async () => {
+  const t = await fixture();
+  const old = readFileSync(join(import.meta.dirname, "../test/codingPreset1.txt"), "utf8");
+  t.store.setSetting(`assistantInstructions:${t.home}`, old + "\nPrefer small changes.");
+  const { id } = t.propose("propose_assistant_settings", { primaryId: t.assistant, change: { action: "instructions", text: "Proposed" } });
+  expect(await t.request("reviewAssistantSettings", id)).toMatchObject({ body: { before: ASSISTANT_INSTRUCTIONS + "\nPrefer small changes." } });
+  expect(await t.request("getAssistantPresetUpdate", t.home)).toMatchObject({ status: 200, body: null });
+  const edited = old.replace("## Review", "## Reviews");
+  expect((await t.request("approveAssistantSettings", id, edited)).status).toBe(200);
+  expect(await t.request("getAssistantPresetUpdate", t.home)).toMatchObject({ body: null });
+
+  // The dialog doesn't show a waiting update, so approving there leaves it for Settings.
+  t.store.compareCodingPreset(t.home, 1);
+  const next = t.propose("propose_assistant_settings", { primaryId: t.assistant, change: { action: "instructions", text: edited + "\nMine." } });
+  await t.request("reviewAssistantSettings", next.id);
+  expect((await t.request("approveAssistantSettings", next.id, edited + "\nMine.")).status).toBe(200);
+  expect(await t.request("getAssistantPresetUpdate", t.home)).toMatchObject({ body: "open" });
+  expect((await t.request("keepAssistantInstructions", t.home, 1)).status).toBe(500);
+  expect((await t.request("keepAssistantInstructions", t.home, CODING_PRESET_VERSION)).status).toBe(200);
+  expect(await t.request("getAssistantPresetUpdate", t.home)).toMatchObject({ body: null });
+  expect(t.backend.getAssistantInstructions(t.home)).toBe(edited + "\nMine.");
+});
+
+it("keeps preset lines deleted while reviewing a new assistant deleted", async () => {
+  const t = await fixture();
+  const old = readFileSync(join(import.meta.dirname, "../test/codingPreset1.txt"), "utf8");
+  const { id } = t.propose("propose_assistant_settings", { primaryId: null, change: { action: "create", name: "Second", preset: "coding" } });
+  const { body } = await t.request("reviewAssistantSettings", id) as { body: { home: string } };
+  expect((await t.request("approveAssistantSettings", id, old, "Second")).status).toBe(200);
+  expect(t.backend.getAssistantInstructions(body.home)).toBe(old);
 });
 
 it("cancels from a paired phone, which frees the assistant for the next proposal", async () => {

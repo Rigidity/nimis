@@ -60,3 +60,31 @@ After a successful remote start, keep the assignment ID. Check desktop_work once
 Never duplicate remote work locally or redispatch while offline or delivery is uncertain unless the user asks.
 Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
 Nimis sends updates asynchronously. On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.`;
+
+/**
+ * Every Coding preset an assistant may have saved a copy of, oldest first and ending with the one
+ * above. Saved copies are recognized by these (see codingPreset.ts), so when the wording changes,
+ * append the new preset and keep the rest. A version is its place in the list, from 1.
+ * They all end with the same line. If that changes, adoptCodingPreset has to drop the old one.
+ */
+export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
+  { length: 4841, sha256: "966bf7df5d2a821c448deb3491def480597f2ca271feb03c827eb2f5d42fa7f4" },
+  { length: 4879, sha256: "7da8b2504b5595446e9b13b16cc301f26e80c94f00a2bb9305357fd2bdb06dec" },
+  { length: 4859, sha256: "bcf9bc8c5b99af6ab7888e498b57e17832ad53d1bde2691b0bc7f0f77ffaf66d" },
+  { length: 5012, sha256: "dbb33a20236191cf9a51d60bd22676f126801b95f223d4f1aecc9ee90d9d0f3f" },
+  { length: 5453, sha256: "b5158965ac5feafadd042c966f852aeca653ea5d0c9d7a8c0d7c213a95ccdc05" },
+];
+export const CODING_PRESET_VERSION = CODING_PRESETS.length;
+
+/**
+ * The current preset for an edited copy to move to, with whatever the copy has after the preset: what
+ * follows its last line, or the nearest line before that if the user changed the last ones.
+ */
+export function adoptCodingPreset(copy: string): string {
+  const text = "\n" + copy + "\n";
+  for (const line of ASSISTANT_INSTRUCTIONS.split("\n").reverse()) {
+    const at = line.trim() ? text.lastIndexOf("\n" + line + "\n") : -1;
+    if (at >= 0) return ASSISTANT_INSTRUCTIONS + copy.slice(at + line.length);
+  }
+  return ASSISTANT_INSTRUCTIONS;
+}

@@ -1,13 +1,14 @@
 import { BellRing, Copy, Glasses, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { providerLabel, providerOfModel } from "@shared/providers";
-import { permissionModeLabel, type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
+import { permissionModeLabel, type PermissionMode, type PresetUpdate, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
 import { MAX_INSTRUCTIONS } from "@shared/assistantPreferences";
-import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
+import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
+import { CodingPresetUpdate, comparedVersion, isEdit, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
@@ -28,19 +29,24 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const name = nameOverride ?? homeName ?? (additional ? "" : "Assistant");
   const [creating, setCreating] = useState(false);
   const [saved, setSaved] = useState<string | undefined>(homeId ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
-  const [draft, setDraft] = useState<string>();
-  const editInstructions = (value: string) => setDraft(value === saved ? undefined : value);
+  const [presetUpdate, setPresetUpdate] = useState<PresetUpdate | null>(null);
+  const [edit, setEdit] = useState<InstructionsEdit>({});
+  const { draft } = edit;
+  const presetVersion = comparedVersion(!!presetUpdate, edit);
+  const asDraft = (value: string) => isEdit(value, saved, presetUpdate) ? value : undefined;
+  const editInstructions = (value: string) => setEdit({ ...edit, draft: asDraft(value) });
   const instructions = draft ?? saved;
   useEffect(() => {
     if (!settings.assistantProfiles || !homeId) return;
     let request = 0;
     function refresh(id: string) {
       const current = ++request;
-      void window.nimis.getAssistantInstructions(id).then(value => {
+      void Promise.all([window.nimis.getAssistantInstructions(id), window.nimis.getAssistantPresetUpdate(id)]).then(([value, update]) => {
         if (current !== request) return;
+        setPresetUpdate(update);
         const committed = value ?? ASSISTANT_INSTRUCTIONS;
         setSaved(committed);
-        setDraft(draft => draft === committed ? undefined : draft);
+        setEdit(edit => edit.draft === undefined || isEdit(edit.draft, committed, update) ? edit : {});
       }, showError);
     }
     refresh(homeId);
@@ -50,13 +56,24 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     });
     return () => { request++; off(); };
   }, [homeId, assistant?.id, settings.assistantProfiles]);
+  const keepMine = async (id: string) => {
+    try {
+      await window.nimis.keepAssistantInstructions(id, CODING_PRESET_VERSION);
+      setPresetUpdate(null);
+    } catch (error) {
+      showError(error);
+    }
+  };
   const editor = settings.assistantProfiles && (
-    <SettingRow stacked title="Instructions" description={assistant ? "Start a new session below to apply changes. Blank keeps only shared Nimis guidance." : "Start blank or customize the coding preset. Nimis tool guidance is always included."}>
+    <SettingRow stacked title="Instructions" description={assistant ? "Start a new session below to apply changes. Blank keeps only shared Nimis guidance." : "Start blank or customize the coding preset. Nimis tool guidance is always included."}
+      details={<p>The Coding preset improves with Nimis updates. Lines you add after it are kept, and each new session gets the latest preset. If you edit the preset itself, your copy stays as it is and updates are shown here to compare.</p>}>
       <div className="mb-2 flex gap-2">
-        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => editInstructions("")}>Blank</Button>
-        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => editInstructions(ASSISTANT_INSTRUCTIONS)}>Coding</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit({ draft: asDraft("") })}>Blank</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, asDraft(ASSISTANT_INSTRUCTIONS)))}>Coding</Button>
       </div>
       {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">Switching assistants discards unsaved instructions.</p>}
+      {presetUpdate && homeId && saved !== undefined && draft !== "" &&
+        <CodingPresetUpdate {...{ saved, edit, setEdit }} saving={presetUpdate === "saving"} disabled={creating} onKeep={() => void keepMine(homeId)} />}
       <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={MAX_INSTRUCTIONS} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
     </SettingRow>
   );
@@ -92,8 +109,10 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     const startNew = async () => {
       setCreating(true);
       try {
-        await window.nimis.startNewSession(assistant.id, sessionModel, ...(draft === undefined ? [] : [draft]));
+        await (draft === undefined ? window.nimis.startNewSession(assistant.id, sessionModel)
+          : window.nimis.startNewSession(assistant.id, sessionModel, draft, presetVersion));
         toast.success("New session requested. Changes apply when the new session starts.");
+        if (homeId && presetUpdate) setPresetUpdate(await window.nimis.getAssistantPresetUpdate(homeId));
       } catch (err) {
         showError(err);
       } finally {
@@ -171,7 +190,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const create = async () => {
     setCreating(true);
     try {
-      const thread = await window.nimis.createAssistant({ profile: settings.assistantProfiles ? { name, instructions: instructions ?? "", assistantId: homeId } : undefined, model, permissionMode: mode, folder: home ? undefined : folder.trim() || undefined });
+      const thread = await window.nimis.createAssistant({ profile: settings.assistantProfiles ? { name, instructions: instructions ?? "", assistantId: homeId, presetVersion } : undefined, model, permissionMode: mode, folder: home ? undefined : folder.trim() || undefined });
       onOpenThread(thread.id);
     } catch (err) {
       showError(err);

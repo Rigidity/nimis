@@ -51,6 +51,9 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     // A device's change goes to RemoteAccess itself (see handle), as the app's handler would send it.
     updateRemoteAccess: vi.fn(),
     inspectReplyMemory: vi.fn(),
+    getAssistantInstructions: vi.fn(),
+    getAssistantPresetUpdate: vi.fn(),
+    keepAssistantInstructions: vi.fn(),
     getAssistantBrowserProfile: vi.fn(),
     setAssistantBrowserProfile: vi.fn(),
     connectAssistantCalendar: vi.fn(),
@@ -182,6 +185,10 @@ describe("RemoteAccess", () => {
       await refused("cancelAssistantCalendarConnection", ["hidden-assistant", crypto.randomUUID()]);
       await refused("getAssistantTracking", ["hidden-assistant"]);
       expect(env.calls.getAssistantTracking).not.toHaveBeenCalled();
+      for (const name of ["getAssistantInstructions", "getAssistantPresetUpdate", "keepAssistantInstructions"] as const) {
+        await refused(name, ["hidden-home", 1], name);
+        expect(env.calls[name]).not.toHaveBeenCalled();
+      }
       for (const name of ["connectAssistantCalendar", "disconnectAssistantCalendar", "cancelAssistantCalendarConnection"] as const) expect(env.calls[name]).not.toHaveBeenCalled();
       expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
       expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();

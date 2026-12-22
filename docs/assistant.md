@@ -16,6 +16,10 @@ To search those files for one turn, start a message to the assistant with `Recal
 
 Nimis keeps notes and overrides with the assistant home project in its local database. Their combined JSON limit is 32,000 characters. They accompany subsequent assistant turns as advisory context, including after a handoff. Raw files stay available to the agent in its home. Exclusion is a recall instruction, not access control or erasure of prior conversations. Keep secrets and grants out of notes. Notes do not assign work or grant permission. Older notes that pause automatic conflict resolution are marked. Changing their links changes the scope of that pause, and removing them removes that particular pause. To stop or resume it, use the live controls or give direct instructions.
 
+## Instructions
+
+**Settings → Assistant → Instructions** shows the full text an assistant gets. Start from **Blank** or the **Coding** preset, which improves with Nimis updates. Add your own lines after the preset and each new session gets the latest preset with your lines kept. If you edit the preset itself, your copy stays exactly as you saved it. After an update, Settings shows what the new preset would change so you can use it or keep yours. Copies saved by earlier versions of Nimis work the same way.
+
 ## Preferences
 
 Use **Settings → Assistant → Personal preferences** to add, edit or delete up to 12 entries of 300 characters each. This global list lives in local SQLite. The assistant receives it as advisory context with its next message, including after restart or a handoff. Current instructions take priority. Preferences never authorize actions. Keep secrets, temporary grants and task notes out of this list.
