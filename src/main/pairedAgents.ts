@@ -51,7 +51,7 @@ const agentRequest = z.discriminatedUnion("kind", [
     userRequested: z.boolean().optional(), overrideUsageStop: z.boolean().optional(),
   }),
   z.strictObject({ kind: z.literal("changes"), id, sender, ...changeQuery.shape }),
-  z.strictObject({ kind: z.literal("manage"), id, sender, change: threadChange, userRequested: z.literal(true) }),
+  z.strictObject({ kind: z.literal("manage"), id, sender, change: threadChange, userRequested: z.boolean().optional() }),
   z.strictObject({ kind: z.literal("interrupt"), id, sender }),
   z.strictObject({
     kind: z.literal("answer"), id, sender,
@@ -94,7 +94,7 @@ export type AgentCall =
   | { kind: "inspect"; tool: PairedInspection; args: Record<string, unknown> }
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
   | ({ kind: "changes" } & ChangeQuery)
-  | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: true }
+  | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: boolean }
   | { kind: "interrupt" }
   | { kind: "answer"; approvalId: string; allow: boolean; message?: string; answers?: Record<string, string>; userRequested?: boolean; callerBlocked?: string; lengthError?: "each" | "total"; circle?: true }
   | OrganizeCall
@@ -147,6 +147,8 @@ export const QUEUE_FEATURE = "agent-queue/1";
 export const PR_FEATURE = "agent-pr/1";
 /** create_thread on another desktop. Owners refuse arguments they don't know, so bump it when one is added, removed or changed. */
 export const CREATE_FEATURE = "agent-create/1";
+/** manage_thread without userRequested, for a model or effort within the worker model rules. Earlier owners take only the user's requests. */
+export const WORKER_MODEL_FEATURE = "agent-worker-model/1";
 /** Agent requests that change nothing, so a lost reply can be retried and replayed. */
 export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
 /** The tool that shows whether a change whose reply was lost landed, where get_thread doesn't. */
@@ -211,7 +213,7 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
   const thread = reachable(b, a.id);
   if (!thread) throw new Error(a.kind === "inspect" ? INSPECTION_UNAVAILABLE : a.kind === "changes" ? CHANGES_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
   switch (a.kind) {
-    case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.sender.permissionMode) };
+    case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.userRequested === true, { device, permissionMode: a.sender.permissionMode }) };
     case "changes": {
       // As get_changes or get_diff runs for a local caller, with the same checks and errors.
       const { id: _, kind: __, sender: ___, ...query } = a;

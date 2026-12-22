@@ -95,7 +95,7 @@ import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./sc
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
-import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
+import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   git,
@@ -6498,6 +6498,26 @@ export class Backend {
     if (!modelFits(trimmed, thread.provider)) throw new Error(`${modelLabel(trimmed)} isn't one of ${providerLabel(thread.provider)}'s models, and a thread keeps the provider it started with.`);
     // Like effort: a model the live session refused isn't shown as the thread's.
     await this.changeSetting(threadId, "model", runner => runner.setModel(trimmed), { model: trimmed });
+  }
+
+  /**
+   * Checks a model or effort an agent sets without the user's request, before giving a worker new
+   * work. Only while the worker model rules are on and allow it, and only on an idle worker the
+   * caller started: nothing records who picked a thread's model, and one the user started may run on
+   * their own choice. The model changes last, onto an effort within the rules, so the pair fits them.
+   */
+  checkWorkerModelChange(self: string, threadId: string, change: { model?: string; effort?: EffortLevel }, remote?: { device?: string; permissionMode: PermissionMode }): void {
+    const rules = this.getSettings().workerModels;
+    if (!rules.enabled) throw new Error("The worker model rules are off, so a model or effort changes only on the user's explicit request (userRequested).");
+    const target = this.controlTarget(self, threadId, false, { settledTarget: true }, remote?.permissionMode);
+    if (!this.childOf(target, self, remote?.device)) throw new Error("You didn't start this thread, so its model and effort may be the user's choice. Keep them or start a new thread.");
+    if (target.status !== "idle" || this.inTurn(threadId) || this.resumes.has(threadId) || this.hasActiveTasks(threadId) || this.store.listQueue(threadId).length) {
+      throw new Error("The worker must be idle with an empty queue to change its model or effort.");
+    }
+    const outside = outsideWorkerRules(rules, change);
+    if (outside) throw new Error(`${outside} Anything else needs the user's explicit request (userRequested).`);
+    const first = change.model !== undefined && outsideWorkerRules(rules, { effort: target.effort });
+    if (first) throw new Error(`Set the worker's effort first. ${first}`);
   }
 
   private changingSettings = { model: new WeakSet<AgentRunner>(), effort: new WeakSet<AgentRunner>() };

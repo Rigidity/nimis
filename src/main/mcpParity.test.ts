@@ -1289,6 +1289,8 @@ for (const path of ["server", "direct"] as const) {
     await invoke("get_changes", target);
     const manage = { userRequested: true, threadId, change: { action: "effort", effort: "high" } };
     await invoke("manage_thread", { ...manage, change: { action: "permission", permissionMode: "bypassPermissions" } }, /permission/);
+    for (const change of [manage.change, { action: "delete", removeWorktree: false }]) await invoke("manage_thread", { threadId, change }, /userRequested/);
+    expect(t.thread(threadId)?.effort).not.toBe("high");
     await invoke("manage_thread", manage);
     expect(t.thread(threadId)?.effort).toBe("high");
     const repoEdit = { userRequested: true, projectId: project, change: { action: "update", name: "Renamed" } };

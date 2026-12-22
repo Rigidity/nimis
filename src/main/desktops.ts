@@ -5,7 +5,7 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import { WATCH_EVENTS, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
@@ -203,7 +203,7 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_REQUEST_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -2035,6 +2035,11 @@ export class Desktops {
       requireThat(call.title.length <= PAIRED_TEXT_MAX, "Titles sent to a paired desktop are limited to 32,000 characters.");
     }
     return (await this.agent(self, target, call)).result;
+  }
+  /** manage_thread for a paired thread. The desktop holding it applies its own worker model rules. */
+  async managePaired(self: string, target: PairedTarget, change: Extract<AgentCall, { kind: "manage" }>["change"], userRequested: boolean) {
+    requireThat(userRequested || target.p.features.includes(WORKER_MODEL_FEATURE), this.olderOwner(target, "change a worker's model or effort without the user's request"));
+    return (await this.agent(self, target, { kind: "manage", change, userRequested })).result;
   }
   /** The queue tools for a paired thread, once this Mac has checked the caller (see Backend.checkControlCaller). */
   async queuePaired(self: string, target: PairedTarget, call: QueueCall) {

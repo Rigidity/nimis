@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { commit, makeClone, sh, waitFor } from "../test/helpers";
 import { approve, setup } from "../test/pairedDesktops";
 import { PAIRED_TURN_NEWS } from "@shared/desktop";
+import { DEFAULT_WORKER_MODELS, type WorkerModels } from "@shared/workerModels";
 import { feedSdk } from "../test/sdkEvents";
 
 type Side = { name: "local" | "paired"; backend: Backend; store: Store; worker: string; idle: string; hooks: RunnerHooks; sync: () => Promise<void> };
@@ -569,6 +570,97 @@ for (const path of ["server", "direct"] as const)
       log.push(["first", first.title, first.permissionMode, assignment]);
       // A thread on another Mac can't be a parent here.
       expect(first.parentId).toBe(name === "paired" ? null : lead);
+      transcripts.push(normalize(log, ids));
+    }
+    expect(transcripts[1]).toEqual(transcripts[0]);
+  });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s lead sets its idle workers' model and effort within the worker model rules without the user's request, on either Mac`, async (role) => {
+    const { hold, a, b, call, sides } = await pairedFixture(role, path);
+    const device = JSON.parse((await call("list_threads", {})).text).find((t: { id: string }) => t.id === sides[1].worker).device;
+    const peer = [...(a.backend.desktops as unknown as { peers: Map<string, { features: string[] }> }).peers.values()][0];
+    const sent = vi.spyOn(a.backend.desktops as unknown as { send(...args: unknown[]): Promise<unknown> }, "send");
+    const managed = () => sent.mock.calls.map(([, , body]) => (body as { request?: { kind: string; userRequested?: boolean } }).request).filter((r) => r?.kind === "manage");
+    const rules: WorkerModels = { ...DEFAULT_WORKER_MODELS, enabled: true, simple: [{ model: "claude-sonnet-5-6", effort: "low" }], complex: [{ model: "claude-opus-5-6", effort: "high" }],
+      allowedModels: ["claude-sonnet-5-6", "claude-opus-5-6", "gpt-6-luna"], minEffort: "low", maxEffort: "high" };
+    const transcripts: unknown[] = [];
+    for (const side of sides) {
+      const { backend, store, idle, sync } = side;
+      const start = async (held: boolean) => {
+        hold.a = hold.b = held;
+        const started = await call("create_thread", { prompt: "Work", workspace: "local", watch: [], ...(side.name === "paired" ? { device, project: b.project.name } : { project: a.project.name }) });
+        expect(started.error, started.text).toBe(false);
+        const { id } = JSON.parse(started.text) as { id: string };
+        await waitFor(() => backend.getThread(id)!.status === (held ? "running" : "idle"), "worker " + (held ? "busy" : "idle"));
+        await sync();
+        return id;
+      };
+      const worker = await start(false);
+      const busy = await start(true);
+      const ids = new Map([[worker, "<worker>"], [busy, "<busy>"], [idle, "<idle>"]]);
+      const log: unknown[] = [];
+      const change = async (fields: Record<string, unknown>, denial?: RegExp, threadId = worker, userRequested?: boolean) => {
+        const before = backend.getThread(threadId)!;
+        const result = await call("manage_thread", { threadId, change: fields, ...(userRequested !== undefined && { userRequested }) });
+        expect(result.error, result.text).toBe(!!denial);
+        if (denial) {
+          expect(result.text).toMatch(denial);
+          expect(backend.getThread(threadId)).toMatchObject({ model: before.model, effort: before.effort, permissionMode: before.permissionMode });
+        }
+        log.push([fields, result]);
+      };
+      const model = (name: string) => ({ action: "model", model: name });
+      const effort = (level: string) => ({ action: "effort", effort: level });
+
+      await change(model("claude-opus-5-6"), /rules are off.*userRequested/);
+      await change(effort("high"), /rules are off/);
+      await backend.updateSettings({ workerModels: rules });
+      // A worker from before the rules. Its effort comes first, so no pair outside the rules is ever set.
+      store.updateThread(worker, { model: "claude-opus-5-5", effort: "max" });
+      await change(model("claude-opus-5-6"), /Set the worker's effort first.*not max/);
+      await change(effort("xhigh"), /low to high effort, not extra high.*userRequested/);
+      await change(effort("high"));
+      await change(model("claude-haiku-5-5"), /Haiku 5.5 isn't one of the models workers may use.*userRequested/);
+      await change(model("gpt-6-luna"), /keeps the provider it started with/);
+      await change(model("claude-opus-5-6"));
+      expect(backend.getThread(worker)).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
+      // Only an idle worker the lead started.
+      await change(effort("low"), /must be idle/, busy);
+      await change(model("claude-sonnet-5-6"), /must be idle/, busy);
+      await change(effort("low"), /didn't start this thread/, idle);
+      await change(model("claude-sonnet-5-6"), /didn't start this thread/, idle);
+      // Everything else still takes the user's request, and false isn't one.
+      for (const asked of [undefined, false])
+        for (const fields of [{ action: "delete", removeWorktree: false }, { action: "permission", permissionMode: "plan" }, { action: "compact" },
+          { action: "fork", seq: 1, prompt: "continue" }, { action: "autoReview", pr: "acme/app#3", enabled: true }])
+          await change(fields, /Only on the user's explicit request/, worker, asked);
+      expect(backend.getThread(worker)).toBeDefined();
+      // One settled after its last assignment can be set up for the next.
+      await backend.settleThread(worker);
+      await sync();
+      await change(model("claude-sonnet-5-6"));
+      await change(effort("low"));
+      expect(backend.getThread(worker)).toMatchObject({ model: "claude-sonnet-5-6", effort: "low" });
+      if (side.name === "paired") {
+        // Never sent as the user's request.
+        expect(managed().length).toBeGreaterThan(0);
+        expect(managed().every((r) => r!.userRequested === false)).toBe(true);
+        // An earlier version there takes only the user's requests, so nothing is sent.
+        const count = managed().length;
+        const { features } = peer;
+        peer.features = features.filter((f) => f !== "agent-worker-model/1");
+        const old = await call("manage_thread", { threadId: worker, change: effort("high") });
+        expect(old).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*without the user's request/) });
+        expect(managed()).toHaveLength(count);
+        expect(await call("manage_thread", { threadId: worker, change: effort("high"), userRequested: true })).toMatchObject({ error: false });
+        expect(managed().at(-1)!.userRequested).toBe(true);
+        peer.features = features;
+      }
+      // The user's request goes past the rules, as before.
+      await change(effort("max"), undefined, worker, true);
+      await change(model("claude-opus-5-5"), undefined, worker, true);
+      await change(model("claude-opus-5-5"), undefined, idle, true);
       transcripts.push(normalize(log, ids));
     }
     expect(transcripts[1]).toEqual(transcripts[0]);
