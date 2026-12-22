@@ -172,7 +172,7 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   report("background", palette.background, background);
   report("sidebar", palette.sidebar, sidebar);
   report("panel", palette.panel, card);
-  /** Hover and selected rows, and quiet fills: a touch of the text's color, as a surface of its own. */
+  /** Hover and selected rows, and quiet fills: a touch of white in a dark palette or black in a light one, as a surface of its own. */
   const raised = (base: Hex, amount: number) => surface(mix(dark ? "#ffffff" : "#000000", base, amount));
   const popover = palette.panel ? card : dark ? raised(background, 0.055) : background;
   const muted = raised(background, dark ? 0.065 : 0.035);

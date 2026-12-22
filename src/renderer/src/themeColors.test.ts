@@ -74,7 +74,7 @@ describe("the UI's colors", () => {
     expect(color(String.raw`\.opacity-`)).toEqual(["opacity: 1;"]);
     expect(rules).toHaveLength(9);
     // The system's own controls and selected text.
-    expect(css).toMatch(/\n}\n:root\[data-theme\] \{\n  color-scheme: light;[^}]*}\n  & ::selection \{/);
+    expect(css).toMatch(/\n}\n:root\[data-theme\] \{\n  color-scheme: light;[^}]*}\n  & ::selection \{\n    background-color: var\(--primary(?:-fill)?\);\n    color: var\(--primary-foreground\);/);
     expect(css.slice(css.indexOf("@layer utilities")).match(/color-scheme:|::selection/g)).toHaveLength(3);
     for (const [, selector] of rules) expect(selector.trim()).toMatch(/^:where\(:root\[data-theme\]\) /);
   });
