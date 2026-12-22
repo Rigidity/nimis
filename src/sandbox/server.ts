@@ -135,6 +135,9 @@ if (backend.getSettings().worktreesDir === DEFAULT_SETTINGS.worktreesDir) {
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "sandbox/" });
 }
 
+// Likewise clones, which would otherwise go to the user's own folder.
+if (backend.getSettings().clonesDir === DEFAULT_SETTINGS.clonesDir) await backend.updateSettings({ clonesDir: join(dir, "clones") });
+
 // Real sessions here are for testing nimis, so default new threads to the cheapest model instead of
 // the app's default. A thread can still pick another, and a sandbox default other than the app's is kept.
 if (backend.getSettings().defaultModel === DEFAULT_SETTINGS.defaultModel) {

@@ -163,7 +163,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     runners.push(runner);
     return runner;
   }, titler, github, { readTranscript: readFakeTranscript, resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, countChangesOnStart: false, changesDelayMs: 20, imagesDir: join(dir, "images"), ...options.backend });
-  await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
+  await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), clonesDir: join(dir, "clones"), branchPrefix: "test/" });
   return {
     store,
     backend,

@@ -131,6 +131,8 @@ describe("nimis MCP server", () => {
     expect(await t.json("add_project", { path: repo })).toEqual(added);
     expect(await t.fails("add_project", { path: "second" })).toContain("isn't a full path");
     expect(await t.fails("add_project", { path: t.dir })).toContain("is not a git repository");
+    expect(await t.fails("add_project", {})).toBe("Give either path or repo.");
+    expect(await t.fails("add_project", { path: repo, repo: "acme/app", userRequested: true })).toBe("Give either path or repo.");
   });
 
   it("serves every tool over MCP, as the session sees them", async () => {

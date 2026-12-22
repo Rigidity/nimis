@@ -1281,9 +1281,12 @@ Union of assistant and worker tools, including optional Beads and build slots. I
 
 ### add_project
 
-Register or return a local git repository when requested.
+Register or return a git repository when requested, here or on a paired desktop. Give its folder as path, or a GitHub repo to clone where that Mac keeps clones, using that Mac's GitHub access. Returns the existing project if the repo is already registered. Waits for the clone. Use the returned ID as create_thread's project, with the same device.
 
-- `path` — The repository's folder: an absolute path, or one starting with ~/.
+- `path` — The repository's folder: an absolute path, or one starting with ~/. With device, a folder on that desktop.
+- `repo` — Instead of path: a GitHub repository to clone, as owner/repo or its https://github.com URL.
+- `device` — Add it on a paired desktop instead: its name or ID, as list_threads shows it.
+- `userRequested` — When the user asked for this. Required with repo or device.
 
 ### answer_approval
 

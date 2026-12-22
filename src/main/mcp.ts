@@ -27,6 +27,7 @@ import { slotTools } from "./mcpSlots";
 import { settingsChangeShape } from "./settingsTool";
 import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINES } from "./codeLookup";
 import type { Backend } from "./backend";
+import { githubRepoArg } from "./projectClone";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
 import { replyPage } from "./replyPage";
@@ -174,7 +175,7 @@ function scheduleCall(name: string, d: ToolDef<z.ZodRawShape>, caller: Caller, a
   const { device, confirm: _, ...wire } = args;
   const input = (wire.input ?? wire) as Record<string, unknown>;
   const id = input.primaryId ?? input.threadId;
-  const peer = typeof device === "string" ? backend.desktops.pairedDesktop(device, true)
+  const peer = typeof device === "string" ? backend.desktops.pairedDesktop(device, "schedule")
     : d === schedules.create_schedule && typeof id === "string" ? backend.desktops.pairedTarget(id)?.p : undefined;
   if (!peer) return d.run(caller, args);
   if (typeof input.projectId === "string") {
@@ -292,11 +293,28 @@ const TOOLS = {
 
   add_project: def({
     description:
-      "Register or return a local git repository when requested.",
-    shape: { path: z.string().describe("The repository's folder: an absolute path, or one starting with ~/.") },
-    run: async ({ backend }, args) => {
-      const project = await backend.addProject(args.path);
-      return { id: project.id, name: project.name, path: project.path };
+      "Register or return a git repository when requested, here or on a paired desktop. Give its folder as path, or a GitHub repo to clone where that Mac keeps clones, using that Mac's GitHub access. Returns the existing project if the repo is already registered. Waits for the clone. Use the returned ID as create_thread's project, with the same device.",
+    shape: {
+      path: z.string().optional().describe("The repository's folder: an absolute path, or one starting with ~/. With device, a folder on that desktop."),
+      repo: z.string().optional().describe("Instead of path: a GitHub repository to clone, as owner/repo or its https://github.com URL."),
+      device: z.string().optional().describe("Add it on a paired desktop instead: its name or ID, as list_threads shows it."),
+      userRequested: userAsked("Required with repo or device."),
+    },
+    run: async ({ backend, self, call }, { path, repo, device, userRequested }) => {
+      if ((path === undefined) === (repo === undefined)) throw new Error("Give either path or repo.");
+      const source = repo === undefined ? { path: path! } : { repo: githubRepoArg(repo) };
+      if (repo === undefined && device === undefined) return addProject(backend, source, self);
+      if (userRequested !== true) throw new Error("Only when the user asked for it: pass userRequested.");
+      backend.checkProjectCaller(self);
+      if (path !== undefined) checkPairedText(path, "Paths sent to a paired desktop are limited to 32,000 characters.");
+      const desktop = device === undefined ? undefined : backend.desktops.pairedDesktop(device, "project");
+      for (;;) {
+        const added = desktop ? await backend.desktops.addProjectPaired(self, desktop, source) : await addProject(backend, source, self, call.signal);
+        if (!("cloning" in added)) return added;
+        // A clone nobody asks for again is stopped (see ProjectClones).
+        call.signal?.throwIfAborted();
+        backend.activeCaller(self, true);
+      }
     },
   }),
 
@@ -386,7 +404,7 @@ const TOOLS = {
       if (device !== undefined) {
         // This Mac checks its own thread; the paired desktop checks the rest, as for a local thread.
         backend.checkPairedCreator(self);
-        const desktop = backend.desktops.pairedDesktop(device);
+        const desktop = backend.desktops.pairedDesktop(device, "create");
         // As withSender trims it here.
         const prompt = checkPairedText(worker.prompt.trim());
         for (const text of [requested, worker.title, worker.model, worker.reason, worker.roleId, ...worker.links?.map((l) => l.target) ?? []])
@@ -1235,6 +1253,12 @@ export async function startWorker(backend: Backend, lead: { thread: string; perm
   return { id: thread.id, title: thread.title, project: destinationKey(project), status: thread.status, provider: providerLabel(thread.provider), model: thread.model, permissionMode: thread.permissionMode,
     workspace: thread.workspace, effort: thread.effort, ...(args.overrideUsageStop === true && { usage: "First turn only overrides the usage stop. Settings unchanged." }), ...(workerRole && { roleId: workerRole.id, access: ROLE_CONTEXT }),
     ...(worker.modelChoice && { modelChoice: worker.modelChoice }) };
+}
+
+/** add_project on this Mac, for a thread here or on a paired desktop. A clone that takes long is `cloning`, until `holder` asks again. */
+export async function addProject(backend: Backend, source: { path: string } | { repo: string }, holder: string, signal?: AbortSignal) {
+  const project = "path" in source ? await backend.addProject(source.path) : await backend.cloneProject(source.repo, holder, signal);
+  return project ? { id: project.id, name: project.name, path: project.path } : { cloning: true as const };
 }
 
 /** create_thread's project here for a lead on a paired desktop, which names it as list_threads shows it. */

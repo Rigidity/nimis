@@ -5,7 +5,8 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import type { addProject } from "./mcp";
 import { WATCH_EVENTS, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
@@ -203,7 +204,7 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_REQUEST_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, PROJECT_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -1871,23 +1872,31 @@ export class Desktops {
     return { thread: self, permissionMode: caller.permissionMode };
   }
   /** Sends `request` to `p`. A request that changes something and may have arrived is never retried blindly. */
-  private async ask(sender: ReturnType<Desktops["sender"]>, p: Peer, request: (AgentCall & { id: string }) | CreateCall | ScheduleCall, readOnly = false): Promise<AgentReply> {
+  private async ask(sender: ReturnType<Desktops["sender"]>, p: Peer, request: (AgentCall & { id: string }) | CreateCall | AddProjectCall | ScheduleCall, readOnly = false): Promise<AgentReply> {
     try {
       return await this.send(p, "human", { op: "agent", device: p.device, boot: this.boot, request: { ...request, sender } });
     } catch (error) {
       // A lost reply can follow delivery. Never invite a blind repeat.
       const cannotLand = request.kind === "answer" && (request.lengthError || request.circle || beforeDelivery(error));
       if (!readOnly && !READ_KINDS.includes(request.kind) && !(error instanceof PeerRefusal) && !cannotLand) {
+        if (request.kind === "addProject") throw new UnknownOutcome(message(error) + " The outcome is unknown. Call add_project again: it never adds or clones a project twice.");
         throw new UnknownOutcome(message(error) + ` The outcome is unknown: check ${OUTCOME_CHECKS[request.kind] ?? "get_thread"} before trying again.`);
       }
       throw error;
     }
   }
+  /** add_project on `p`, once this Mac has checked the caller (see Backend.checkProjectCaller). Still `cloning` until asked again. */
+  async addProjectPaired(self: string, p: Peer, source: AddProjectCall["source"]) {
+    const added = (await this.ask(this.sender(self, p), p, { kind: "addProject", source, userRequested: true })).result as Awaited<ReturnType<typeof addProject>>;
+    return "cloning" in added ? added : { ...added, device: desktopName(p) };
+  }
   /**
-   * The paired desktop an agent named for create_thread, by its name or ID as list_threads shows
+   * The paired desktop an agent named for create_thread, add_project or a schedule, by its name or ID as list_threads shows
    * it. Throws when it can't take an agent's request now, so nothing falls back to this Mac.
    */
-  pairedDesktop(name: string, schedule = false): Peer {
+  pairedDesktop(name: string, use: "create" | "project" | "schedule"): Peer {
+    const [feature, action] = { create: [CREATE_FEATURE, "start threads on it from agents"], project: [PROJECT_FEATURE, "add projects on it from agents"],
+      schedule: [SCHEDULE_FEATURE, "use schedules"] }[use];
     const wanted = name.trim().toLowerCase();
     const peers = [...this.peers.values()];
     const exact = peers.filter(p => p.device.toLowerCase() === wanted || desktopName(p).toLowerCase() === wanted);
@@ -1896,8 +1905,8 @@ export class Desktops {
     requireThat(matches.length === 1, `Several paired desktops are named "${name}". Use the device list_threads shows.`);
     const [p] = matches;
     requireThat(this.enabled() && p.online, `${desktopName(p)} is offline. Try again once it reconnects.`);
-    requireThat(this.agentReady(p) && p.features.includes(schedule ? SCHEDULE_FEATURE : CREATE_FEATURE),
-      `${desktopName(p)} runs an older Nimis or shares view only. Update Nimis there to ${schedule ? "use schedules" : "start threads on it from agents"}.`);
+    requireThat(this.agentReady(p) && p.features.includes(feature),
+      `${desktopName(p)} runs an older Nimis or shares view only. Update Nimis there to ${action}.`);
     return p;
   }
   // Polls and tool replies can arrive out of order. The destination orders snapshots per boot.

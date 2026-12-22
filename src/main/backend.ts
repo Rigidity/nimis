@@ -15,7 +15,7 @@ import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } fr
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
-import { rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
+import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -163,6 +163,7 @@ import { changePreference, preferenceContext, profileValue, readPreferences, typ
 import type { SettingsToolChange } from "./settingsTool";
 import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantProfileChange, type AssistantProfilePreview, type AssistantSettingsPreview, type FollowUpPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
+import { githubRepoArg, ProjectClones, type CloneOptions } from "./projectClone";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
@@ -562,6 +563,8 @@ export interface BackendOptions {
   wake?: (request: WakeRequest, accepted: () => void) => Promise<WakeResult>;
   /** How notifications reach ntfy; tests and the sandbox catch them instead. */
   fetch?: typeof fetch;
+  /** Tests clone from local folders. */
+  clones?: CloneOptions;
 }
 
 /** What the backend needs of the host's Relauncher. */
@@ -589,6 +592,7 @@ export const DEFAULT_SETTINGS: Settings = {
   providers: [DEFAULT_PROVIDER],
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
+  clonesDir: join(homedir(), "Projects"),
   defaultModel: PROVIDERS[DEFAULT_PROVIDER].defaultModel,
   utilityModel: PROVIDERS[DEFAULT_PROVIDER].utilityModel,
   defaultPermissionMode: "auto",
@@ -1134,6 +1138,7 @@ export class Backend {
   private processes: SessionProcesses;
   /** The ports each thread's commands listen on (see devServers.ts). */
   private devServers: DevServerWatch;
+  private clones: ProjectClones;
   /** Stopping what earlier starts left running (see SessionProcesses.sweep). */
   private leftovers: Promise<SweepResult>;
   /**
@@ -1322,6 +1327,11 @@ export class Backend {
       load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
       save: (records) => store.setSetting(SESSION_PROCESSES_KEY, records),
     }, options.processSystem);
+    this.clones = new ProjectClones({
+      root: (repo) => this.checkClonesFolder(this.getSettings().clonesDir, repo),
+      projects: () => this.listProjects(),
+      add: (path) => this.addProject(path),
+    }, options.clones);
     this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs);
     this.devServers.start();
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
@@ -2432,6 +2442,7 @@ export class Backend {
     }
     // Resolve the local remotes before merging edits, including immediately after restart.
     if (patch.assistantUpdates) await Promise.allSettled(this.githubRepoLookups.values());
+    if (patch.clonesDir !== undefined) patch = { ...patch, clonesDir: this.checkClonesFolder(patch.clonesDir) };
     const collect = patch.attentionMode === "normal" && this.getSettings().attentionMode === "focus"
       ? await this.desktops.prepareCatchUp() : undefined;
     const current = this.getSettings();
@@ -3230,6 +3241,45 @@ export class Backend {
     this.emit({ type: "projects-changed" });
     void this.lookUpGitHubRepo(path);
     return project;
+  }
+
+  /**
+   * The project for a GitHub repository, cloning it on this Mac if none is (see ProjectClones), or
+   * null while that's still going on. `holder` is who asks, and asks again to keep it going.
+   */
+  cloneProject(repo: string, holder: string, signal?: AbortSignal): Promise<Project | null> {
+    return this.clones.request(githubRepoArg(repo), holder, signal);
+  }
+
+  /**
+   * The folder to clone into as its full path, once it's one Nimis can use. Checked when it's saved and
+   * again for each clone (`repo`), since the folders around it can change.
+   */
+  private checkClonesFolder(input: string, repo = ""): string {
+    const root = projectPath(input);
+    const inside = (folder: string, other: string) => insideFolder(protectedPath(folder), protectedPath(other));
+    this.checkProtectedFolder(root, true);
+    // Checkouts in there count as threads' worktrees, which cleanup can delete.
+    if (inside(join(root, repo), projectPath(this.getSettings().worktreesDir))) throw new Error(`${root} is in the worktrees folder. Choose another folder for clones.`);
+    const project = this.store.listProjects().find((p) => inside(root, p.path));
+    if (project) throw new Error(`${root} is in the project ${project.name}. Choose a folder outside your projects for clones.`);
+    // It's made by the first clone, so until then its closest parent counts.
+    let existing = root;
+    while (!lstatSync(existing, { throwIfNoEntry: false }) && dirname(existing) !== existing) existing = dirname(existing);
+    try {
+      if (!statSync(existing).isDirectory()) throw new Error();
+      accessSync(existing, constants.W_OK | constants.X_OK);
+    } catch {
+      throw new Error(`Nimis can't make folders in ${existing}. Choose another folder for clones.`);
+    }
+    return root;
+  }
+
+  /** The caller's half of the checks for cloning a project or adding one on a paired desktop, as for manage_project. */
+  checkProjectCaller(self: string) {
+    this.checkManagementCaller(self);
+    if (this.isLocalOnly(self)) throw new Error("Thread unavailable.");
+    if (this.desktops.inbound(self)) throw new Error("Paired workers cannot clone projects or add them on other desktops. Ask the lead to.");
   }
 
   beadAccess(self: string, thread = this.store.getThread(self)) {
@@ -8699,6 +8749,7 @@ export class Backend {
     this.watchNews.clear();
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     this.devServers.stop();
+    this.clones.stop();
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.usageRefresher?.stop();
     this.scheduler.stop();
