@@ -1,7 +1,7 @@
 import { renameSync, existsSync, linkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
+import { guardsTellCaseApart, makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
 import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
 import { speakableText } from "@shared/speakable";
@@ -145,7 +145,7 @@ describe("the assistant", () => {
     const first = await t.backend.createAssistant({});
     const profile = { name: "Research", instructions: "" };
     const second = await t.backend.createAssistant({ profile });
-    const sameHome = join(first.cwd, "..", "ASSISTANT");
+    const sameHome = guardsTellCaseApart ? first.cwd : join(first.cwd, "..", "ASSISTANT");
     await expect(t.backend.createAssistant({ profile, folder: sameHome })).rejects.toThrow(/projects/);
     await t.backend.updateSettings({ worktreesDir: join(sameHome, "worktrees") });
     await expect(t.backend.manageAssistant(second.id, "reset")).rejects.toThrow(/outside/);
@@ -389,6 +389,44 @@ describe("the assistant", () => {
     await u.backend.deleteThread(b.id, false);
     expect(u.events).toContainEqual(expect.objectContaining({ type: "thread-updated", thread: expect.objectContaining({ id, watchedThreadIds: [] }) }));
     u.backend.shutdown();
+  });
+
+  it("gives the user each assistant's own checklist and announces its changes without the text", async () => {
+    const t = await setUp();
+    const first = await t.backend.createAssistant({});
+    const second = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
+    const worker = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+    const changes = () => t.events.filter((e) => e.type === "assistant-tracking-changed");
+    const texts = (id: string) => t.backend.getAssistantTracking(id).checklist.map((item) => item.text);
+    expect(t.backend.getAssistantTracking(first.id)).toEqual({ checklist: [], paired: [] });
+
+    expect((await t.call(first.id, "edit_checklist", { add: ["Release notes", "Ask about the logo"] })).error).toBe(false);
+    expect((await t.call(second.id, "edit_checklist", { add: ["Read the paper"] })).error).toBe(false);
+    expect(changes()).toEqual([first.id, second.id].map((threadId) => ({ type: "assistant-tracking-changed", threadId })));
+    expect(texts(first.id)).toEqual(["Release notes", "Ask about the logo"]);
+    expect(texts(second.id)).toEqual(["Read the paper"]);
+    const [done] = t.backend.getAssistantTracking(first.id).checklist;
+    expect((await t.call(first.id, "edit_checklist", { remove: [done.id] })).error).toBe(false);
+    expect(changes()).toHaveLength(3);
+    expect(texts(first.id)).toEqual(["Ask about the logo"]);
+
+    // Another thread's own checklist isn't part of this view, and none of it is on the threads agents and linked Macs read.
+    expect((await t.call(worker.id, "edit_checklist", { add: ["Worker note"] })).error).toBe(false);
+    expect(changes()).toHaveLength(3);
+    expect(() => t.backend.getAssistantTracking(worker.id)).toThrow("Assistant unavailable.");
+    expect(JSON.stringify(t.backend.listThreads())).not.toMatch(/logo|paper|Worker note/);
+
+    // Still readable by the user while the assistant itself is unavailable or turned off, and after a restart.
+    const unavailable = vi.spyOn(t.backend, "activeCaller").mockImplementation(() => { throw new Error("Thread unavailable for this action."); });
+    expect(texts(first.id)).toEqual(["Ask about the logo"]);
+    unavailable.mockRestore();
+    await waitFor(() => t.idle(worker.id), "worker done");
+    await t.backend.manageAssistant(second.id, "disable");
+    expect(texts(second.id)).toEqual(["Read the paper"]);
+    await t.backend.shutdown();
+    const u = await makeBackend(t.dir);
+    expect(u.backend.getAssistantTracking(first.id).checklist.map((item) => item.text)).toEqual(["Ask about the logo"]);
+    await u.backend.shutdown();
   });
 
   // Pin the shipped text independently of the upgrade matcher.

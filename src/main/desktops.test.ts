@@ -1165,6 +1165,19 @@ async function pairedLead(a: Awaited<ReturnType<typeof setup>>["a"], sessions: M
   return { lead, call, inbox };
 }
 
+it("says why a paired worker can't take a message now, and queues it on request", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "first turn", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "worker idle");
+  b.backend.snoozeThread(worker.id, 60);
+  await x.poll();
+  const send = { threadId: worker.id, text: "continue", delivery: "steer" };
+  expect(await call("send_message", send)).toMatchObject({ error: true, text: expect.stringMatching(/The worker is snoozed\..*pass userRequested/) });
+  const queued = await call("send_message", { ...send, userRequested: true });
+  expect(JSON.parse(queued.text)).toMatchObject({ status: "Queued", reason: expect.stringMatching(/^Not steered\. The worker is snoozed\./) });
+});
+
 it("applies a requested usage exception to one paid turn on the paired host", async () => {
   const { a, b, x, sessions } = await setup();
   const { call } = await pairedLead(a, sessions);
@@ -1173,8 +1186,8 @@ it("applies a requested usage exception to one paid turn on the paired host", as
   await x.poll();
   await b.backend.updateSettings({ usageStopPercent: 10 });
   const send = { threadId: worker.id, text: "continue" };
-  expect((await call("send_message", send)).error).toBe(true);
-  expect((await call("send_message", { ...send, overrideUsageStop: true })).error).toBe(false);
+  expect(await call("send_message", send)).toMatchObject({ error: true, text: expect.stringMatching(/pass overrideUsageStop without delivery or pr/) });
+  expect(await call("send_message", { ...send, overrideUsageStop: true })).toMatchObject({ error: false, text: expect.stringMatching(/one-turn usage stop override/) });
   await waitFor(() => b.results(worker.id).length === 2 && b.statusOf(worker.id) === "idle", "requested turn");
   expect((await call("send_message", send)).error).toBe(true);
 });
@@ -1435,7 +1448,8 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly" })).rejects.toThrow(/higher permissions/);
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, permissionMode: "plan" }, text: "go", delivery: "steer" }))
     .rejects.toThrow(/plan mode/);
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly", userRequested: true })).resolves.toEqual({ result: "Sent." });
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly", userRequested: true }))
+    .resolves.toEqual({ result: "Sent. On the user's request, this went to a worker with higher permissions than your thread." });
   // Snoozing checks the target against the sender's mode, as locally; settling and naming check only the target.
   await expect(handleAgentRequest(b.backend, { kind: "snooze", id: worker.id, sender, minutes: 5 })).rejects.toThrow(/higher permissions/);
   await expect(handleAgentRequest(b.backend, { kind: "snooze", id: worker.id, sender: { ...sender, permissionMode: "plan" }, minutes: 5, userRequested: true }))
@@ -1476,7 +1490,7 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   await expect(handleAgentRequest(b.backend, { kind: "read", id: worker.id, sender, extra: 1 })).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: " " })).rejects.toThrow();
   // Inspections stay on the thread the host checked, and take only the arguments a local call does.
-  const unavailable = "Inspection unavailable for this thread or selection.";
+  const unavailable = "Inspection unavailable. No thread with that ID can be inspected from here.";
   const inspect = (id: string, tool: string, args: Record<string, unknown>, extra = {}) =>
     handleAgentRequest(b.backend, { kind: "inspect", id, sender, tool, args, ...extra });
   await expect(inspect(hidden.id, "get_events", {})).rejects.toThrow(unavailable);
@@ -1484,16 +1498,17 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   expect(events).toContain("work");
   expect(events).not.toContain("secret");
   const [hiddenReply] = b.backend.getEvents(hidden.id).filter((e) => e.event.kind === "reply");
-  await expect(inspect(worker.id, "read_message", { threadId: hidden.id, ...replyCursor(hidden.id, hiddenReply.seq, 0) })).rejects.toThrow(unavailable);
-  for (const args of [{ limit: 0 }, { limit: 1, after: 2 }]) await expect(inspect(worker.id, "get_events", args)).rejects.toThrow(unavailable);
+  await expect(inspect(worker.id, "read_message", { threadId: hidden.id, ...replyCursor(hidden.id, hiddenReply.seq, 0) })).rejects.toThrow("Inspection unavailable for this thread or selection.");
+  for (const [args, field] of [[{ limit: 0 }, "→ at limit"], [{ limit: 1, after: 2 }, 'Unrecognized key: "after"']] as const)
+    await expect(inspect(worker.id, "get_events", args)).rejects.toThrow(field);
   await expect(inspect(worker.id, "read_code", {})).rejects.toThrow();
   await expect(inspect(worker.id, "get_events", {}, { extra: 1 })).rejects.toThrow();
   // get_changes and get_diff have their own request, run as for a local caller too.
   const changes = (id: string, query: Record<string, unknown>) => handleAgentRequest(b.backend, { kind: "changes", id, sender, ...query });
-  const changesUnavailable = "Inspection unavailable. Check thread access, Git checkout and diff size (1 MiB limit).";
   await expect(changes(worker.id, {})).resolves.toMatchObject({ result: { items: [] } });
-  for (const query of [{ path: "README.md" }, { section: "staged" }, { section: "staged", path: "README.md", limit: 1 }])
-    await expect(changes(worker.id, query)).rejects.toThrow(changesUnavailable);
+  for (const [query, field] of [[{ path: "README.md" }, "→ at section"], [{ section: "staged" }, "→ at path"], [{ section: "staged", path: "README.md", limit: 1 }, 'Unrecognized key: "limit"']] as const)
+    await expect(changes(worker.id, query)).rejects.toThrow(field);
+  await expect(changes(hidden.id, {})).rejects.toThrow(unavailable);
   await expect(inspect(worker.id, "get_changes", {})).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "inspect", id: worker.id, sender: { ...sender, thread: hidden.id }, tool: "get_events", args: {} }))
     .rejects.toThrow(/Sender unavailable/);
@@ -1505,7 +1520,7 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   expect(JSON.stringify(read)).not.toContain("private words");
   await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/assistant conversation is private/);
   await expect(inspect(assistant.id, "get_events", {})).rejects.toThrow(unavailable);
-  await expect(changes(assistant.id, {})).rejects.toThrow(changesUnavailable);
+  await expect(changes(assistant.id, {})).rejects.toThrow(unavailable);
   await expect(handleAgentRequest(b.backend, { kind: "settle", id: assistant.id, sender, userRequested: true })).rejects.toThrow(/assistant doesn't settle/);
   await expect(handleAgentRequest(b.backend, { kind: "snooze", id: assistant.id, sender, minutes: 5, userRequested: true })).rejects.toThrow(/assistant conversation is private/);
   // Any thread may name the assistant, as locally, and a blank name gives it back its own.
@@ -3053,6 +3068,39 @@ it("cancels a local answer during a paired cycle check and skips that check for 
   x.transport = transport;
 });
 
+it("shows the user an assistant's watches on a paired Mac, and announces each change to them", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { lead, call } = await pairedLead(a, sessions, true);
+  const other = await pairedLead(a, sessions);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "worker" });
+  await x.poll();
+  const device = x.pairedTarget(worker.id)!.device;
+  const changes = () => a.events.filter(e => e.type === "assistant-tracking-changed");
+  const watched = () => a.backend.getAssistantTracking(lead.id).paired;
+  // An ordinary thread's watch isn't an assistant's.
+  expect((await other.call("watch_thread", { threadId: worker.id, events: ["finished"] })).error).toBe(false);
+  expect([changes(), watched()]).toEqual([[], []]);
+  expect((await call("watch_thread", { threadId: worker.id, events: ["finished"] })).error).toBe(false);
+  expect(watched()).toEqual([{ threadId: worker.id, device }]);
+  expect(changes()).toEqual([{ type: "assistant-tracking-changed", threadId: lead.id }]);
+  expect((await call("unwatch_thread", { threadId: worker.id })).error).toBe(false);
+  expect(watched()).toEqual([]);
+  expect(changes()).toHaveLength(2);
+  // Deleting the thread there ends the watch, as does unpairing.
+  const gone = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "gone" });
+  await waitFor(() => b.statusOf(gone.id) === "idle" && b.statusOf(worker.id) === "idle", "workers done");
+  await x.poll();
+  for (const threadId of [gone.id, worker.id]) expect((await call("watch_thread", { threadId, events: ["finished"] })).error).toBe(false);
+  expect(changes()).toHaveLength(4);
+  await b.backend.deleteThread(gone.id, false);
+  await x.poll();
+  await waitFor(() => changes().length === 5, "deleted thread's watch ended");
+  expect(watched()).toEqual([{ threadId: worker.id, device }]);
+  x["detach"](x.pairedTarget(worker.id)!.p);
+  expect(watched()).toEqual([]);
+  expect(changes()).toHaveLength(6);
+});
+
 it("cannot restore a detached peer's watch after checking downstream paths", async () => {
   const { a, b, x, sessions } = await setup();
   const { lead, call } = await pairedLead(a, sessions);
@@ -3120,7 +3168,12 @@ it.each([["stop", true], ["Pause conflict resolution on acme/app#1", true], ["Ch
   expect((await call("watch_thread", { threadId: id, events: ["finished"] })).error).toBe(false);
   expect(b.backend.prFollowUp(id)?.parent).toBe(next.id);
   expect(b.backend.getThread(id)?.links[0].conflictResolution?.paused).not.toBe(true);
+  const registered = vi.spyOn(y as unknown as { prNewsFor(...args: unknown[]): { tookOver?: boolean } }, "prNewsFor");
   expect((await watch()).error).toBe(false);
+  // The owner repeats what the takeover passed if its first reply was lost.
+  const [takeover] = registered.mock.calls.filter(([, request]) => !!(request as { check?: { follow?: unknown } }).check?.follow);
+  expect((y as unknown as { prNewsFor(...args: unknown[]): unknown }).prNewsFor(...takeover)).toMatchObject({ tookOver: true });
+  registered.mockRestore();
   const checks = vi.spyOn(y, "checkFollow");
   const transport = y.transport;
   y.transport = async () => { throw new Error("offline"); };

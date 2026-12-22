@@ -5,28 +5,29 @@
 // bypasses this thread; the backend asks this process for what needs Electron.
 
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { closeSync, openSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isatty } from "node:tty";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { app, BrowserWindow, contentTracing, dialog, ipcMain, MessageChannelMain, Notification, shell, utilityProcess, type UtilityProcess } from "electron";
 import { processMetrics } from "./electronMetrics";
 import { Rpc } from "@shared/rpc";
 import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
 import type { BackendConfig } from "./backendService";
 import { ringOnMac } from "./wakeRpc";
-import { wakeAlarm } from "./electronWake";
+import { canRing, createWakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
 import { INCOGNITO_ENABLED } from "@shared/incognito";
 import { installIncognito } from "./incognitoView";
 import { ElectronBrowserHost } from "./electronBrowser";
+import { controlPlayers } from "./mpris";
 import { ReadAloudMusic } from "./readAloudMusic";
-import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
+import { externalLinkAllowed, localLinkSender, revealLocalLink, viewLocalLink } from "./localLink";
 import { PrivateTraceGuard, type TraceStep } from "./privateTrace";
 import { LoopSampler, startCpuProfile } from "./perf";
 import type { NotificationSpec } from "./notifications";
 import { SystemNotifications } from "./systemNotifications";
-import { defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
+import { confirmStarted, defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
 
 // The name Electron's menus show ("About Nimis", "Quit Nimis"). It defaults to package.json's name,
 // which also names the data folder, so keep the folder where that name put it.
@@ -36,12 +37,19 @@ if (smoke) {
   app.setPath("sessionData", app.getPath("userData"));
   process.env.NIMIS_RUN_DIR = join(smoke, "run");
 }
-const installedMac = app.isPackaged && process.platform === "darwin";
-if (installedMac) {
-  // The updater already waits for exit. A Finder duplicate must leave before
+const installed = app.isPackaged;
+// An AppImage's own files are only mounted while it runs, so go by the folder it's installed in, which
+// updates replace. What its runtime sets is for it alone, not for agents and the apps Nimis opens.
+const appImage = installed && process.platform === "linux" ? process.env.APPIMAGE : undefined;
+if (appImage) for (const key of ["APPIMAGE", "APPDIR", "ARGV0", "OWD"]) delete process.env[key];
+const appDir = appImage ? dirname(appImage) : app.getAppPath();
+if (installed) {
+  // The updater already waits for exit. A Finder or app menu duplicate must leave before
   // shell startup, app.whenReady and any window or shutdown handlers.
   if (!app.requestSingleInstanceLock()) process.exit(0);
   delete process.env.ELECTRON_RENDERER_URL;
+}
+if (installed && process.platform === "darwin") {
   // LaunchServices supplies a minimal PATH.
   importLoginPath("/bin/zsh", ["/opt/homebrew/bin", "/usr/local/bin"]);
 } else if (process.platform === "linux" && !isatty(0)) {
@@ -52,9 +60,12 @@ if (installedMac) {
 
 /** Takes PATH from the user's login shell. Imports only PATH, never shell output or secrets. */
 function importLoginPath(defaultShell: string, fallback: string[]): void {
+  // An AppImage stays mounted while anything has the pipe its runtime opened (a low descriptor, which
+  // children inherit). Cover it, or an ssh-agent the shell's startup files leave running would hold it.
+  const unused = appImage ? openSync("/dev/null", "r") : null;
   try {
     const output = execFileSync(process.env.SHELL || defaultShell, ["-ilc", 'printf "\\0%s\\0" "$PATH"'], {
-      encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore", ...(unused === null ? [] : Array<number>(13).fill(unused))],
     });
     const path = output.split("\0")[1];
     // Keep what the caller added (node_modules/.bin, an nvm choice) after the login shell's entries.
@@ -62,6 +73,8 @@ function importLoginPath(defaultShell: string, fallback: string[]): void {
     if (path) process.env.PATH = [path, ...extra].join(":");
   } catch {
     process.env.PATH += ":" + fallback.join(":");
+  } finally {
+    if (unused !== null) closeSync(unused);
   }
 }
 
@@ -100,6 +113,8 @@ let backendReady: Promise<void> = new Promise(() => {});
 /** When the backend process last stopped without being asked to, to give up on one that keeps crashing. */
 const crashes: number[] = [];
 
+const wakeAlarm = createWakeAlarm((phrase) => backend ? backend.call("speakAlarm", phrase) : Promise.reject(new Error("The backend isn't running.")));
+
 const notifications = new SystemNotifications(tellBackend);
 
 function startBackend(): void {
@@ -113,7 +128,7 @@ function startBackend(): void {
     { send: (m) => child.postMessage(m), listen: (r) => (receive = r) },
     {
       wake(request: WakeRequest, id: number) {
-        if (quitting || process.platform !== "darwin") return "alarm unavailable";
+        if (quitting || !canRing) return "alarm unavailable";
         return ringOnMac(rpc, wakeAlarm, request, id);
       },
       async pickDirectory() {
@@ -169,7 +184,7 @@ function startBackend(): void {
   backend = rpc;
   const config: BackendConfig = {
     userData: app.getPath("userData"),
-    appPath: app.getAppPath(),
+    appPath: appDir,
     runRoot,
     mainPid: process.pid,
     rendererUrl: process.env.ELECTRON_RENDERER_URL ?? null,
@@ -246,6 +261,14 @@ ipcMain.handle("nimis:view-local-link", (event, url: unknown) => {
   });
 });
 
+// Linux has no Quick Look: files preview in the app, and this selects them in the file manager.
+ipcMain.handle("nimis:reveal-local-link", (event, url: unknown) => {
+  if (!mainWindow || quitting || !localLinkSender(process.platform, mainWindow.webContents, event, "linux")) {
+    throw new Error("Showing local files requires the Linux desktop window.");
+  }
+  return revealLocalLink(url, (path) => shell.showItemInFolder(path));
+});
+
 /** The backend Incognito talks to, while there is one. */
 const incognitoBackend = () => quitting || !backend ? null : { rpc: backend, ready: backendReady };
 
@@ -260,7 +283,7 @@ ipcMain.handle("nimis:open-incognito", (event) => {
 
 // Preview is available only to the desktop settings window. No remote or MCP route.
 ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
-  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || quitting || process.platform !== "darwin") {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || quitting || !canRing) {
     throw new Error("Alarm tests require the Mac desktop window.");
   }
   if (start !== true) return wakeAlarm.stopTest();
@@ -268,7 +291,7 @@ ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
   return wakeAlarm.test();
 });
 
-const music = new ReadAloudMusic();
+const music = process.platform === "linux" ? new ReadAloudMusic((_id, resume) => controlPlayers(resume), ["mpris"]) : new ReadAloudMusic();
 ipcMain.handle("nimis:reading-music", (event, active: boolean) => {
   if (event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame && !quitting) {
     return music.setActive(active === true);
@@ -408,7 +431,7 @@ async function takeSingleInstanceLock(): Promise<boolean> {
   }
   return true;
 }
-const locked = installedMac || takeSingleInstanceLock();
+const locked = installed || takeSingleInstanceLock();
 app.on("second-instance", () => {
   // A nimis on its way out leaves the window to the one replacing it.
   if (quitting) return;
@@ -431,7 +454,8 @@ function started(): void {
 function markReady(): void {
   if (hasStarted || !backendProcess || quitting) return;
   hasStarted = true;
-  writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
+  if (appImage) confirmStarted(appDir);
+  writePidFile(runRoot, { pid: process.pid, dir: appDir });
   tellBackend("started");
 }
 

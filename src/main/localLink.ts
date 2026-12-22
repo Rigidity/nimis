@@ -1,18 +1,20 @@
 import { constants, type Stats } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { access, lstat, open, realpath } from "node:fs/promises";
 import { relative, sep } from "node:path";
 import { sniffImageType } from "./attachments";
+import { foldPath } from "./insideFolder";
 import { canPreviewLocalImage, localLinkPath, localImageSource } from "@shared/localLink";
 import { canPreviewLocalText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
 
-/** Only the primary renderer has the Mac preview capability, never its
- * subframes or a page running alongside it in the browser panel. */
+/** Only the primary renderer on the `required` platform has its local link capability,
+ * never its subframes or a page running alongside it in the browser panel. */
 export function localLinkSender(
   platform: NodeJS.Platform,
   contents: { mainFrame: object },
   event: { sender: object; senderFrame: object | null },
+  required: "darwin" | "linux" = "darwin",
 ): boolean {
-  return platform === "darwin" && event.sender === contents && event.senderFrame === contents.mainFrame;
+  return platform === required && event.sender === contents && event.senderFrame === contents.mainFrame;
 }
 
 /** Keep ordinary external links separate from local previews. Electron
@@ -21,11 +23,32 @@ export function externalLinkAllowed(url: string): boolean {
   return /^(?:https?|mailto|tel|ircs?|xmpp):/i.test(url);
 }
 
+const localItemPath = (url: unknown): string => {
+  const path = localLinkPath(url)?.replace(/\/+$/, "");
+  if (!path) throw new Error("Invalid local link.");
+  return path;
+};
+
+/**
+ * On Linux: selects a file or folder in the file manager, without opening it. Electron's request to the
+ * desktop portal opens the item for reading, which follows a link, waits on a pipe, and shows the wrong
+ * folder when it fails. So only regular files and folders the user can read get that far.
+ */
+export async function revealLocalLink(url: unknown, reveal: (path: string) => void): Promise<void> {
+  const path = localItemPath(url);
+  const info = await lstat(path).catch(() => null);
+  if (!info) throw new Error("Can't find or access this item.");
+  if (!info.isFile() && !info.isDirectory()) throw new Error("Only files and folders can be shown, not symbolic links or devices.");
+  await access(path, constants.R_OK).catch(() => {
+    throw new Error("You don't have permission to read this item.");
+  });
+  reveal(path);
+}
+
 /** No path is ever dispatched to its associated application. Quick Look
  * previews the file and Finder selects the directory in its parent. */
 export async function viewLocalLink(url: unknown, actions: { preview(path: string): void; reveal(path: string): void }): Promise<void> {
-  const path = localLinkPath(url)?.replace(/\/+$/, "");
-  if (!path) throw new Error("Invalid local link.");
+  const path = localItemPath(url);
   const info = await lstat(path).catch(() => null);
   if (!info) throw new Error("Can't find or access this item on your Mac.");
   if (info.isDirectory() && !/\.app$/i.test(path)) return actions.reveal(path);
@@ -81,8 +104,14 @@ function below(root: string, path: string): string[] | null {
   return rel.split(sep);
 }
 
-/** How macOS compares names by default: ignoring case and Unicode normalization. */
-const folded = (path: string) => path.normalize("NFC").toLowerCase();
+/**
+ * Whether resolving `path` to `real` followed a symlink, rather than only finding the filesystem's own
+ * spelling of a name (its case or Unicode form), as macOS does. Linux keeps the spelling it's given, so
+ * any difference there is a link, even from Notes.md to notes.md.
+ */
+export function followedLink(path: string, real: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "linux" ? real !== path : foldPath(real) !== foldPath(path);
+}
 
 type Places = { home: string; worktrees: string; roots: () => string[] };
 
@@ -120,9 +149,8 @@ async function checkedPreview(path: string, places: Places, allowed: (name: stri
   if (!allowed(path)) throw new Error(BLOCKED);
   const real = await realpath(path).catch(() => null);
   if (!real) throw new Error(MISSING);
-  // A symlink along the way changes the real path. The filesystem's own spelling of a name (its
-  // case or Unicode form) doesn't count, and every check below runs on the real path.
-  if (folded(real) !== folded(path) || !allowed(real)) throw new Error(BLOCKED);
+  // Every check below runs on the real path.
+  if (followedLink(path, real) || !allowed(real)) throw new Error(BLOCKED);
   const resolve = (root: string) => realpath(root).catch(() => null);
   const home = (await resolve(places.home)) ?? places.home;
   const worktrees = await resolve(places.worktrees);

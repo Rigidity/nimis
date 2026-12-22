@@ -29,6 +29,7 @@ const methods = {
   createAssistant: true,
   inspectReplyMemory: true,
   getAssistantInstructions: true,
+  getAssistantTracking: true,
   getAssistantMemory: true,
   changeAssistantMemory: true,
   getAssistantBrowserProfile: true,

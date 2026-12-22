@@ -7,9 +7,11 @@ Commands, layout and tooling for working on Nimis itself.
 | `npm run sandbox:fake` | Serve the UI at the printed URL with a scripted agent that uses no tokens. |
 | `npm run sandbox` | Run the browser sandbox with real agent sessions. |
 | `npm run typecheck` | Check TypeScript across the app. |
-| `npm run test:all` | Run the macOS packaging tests and, if they pass, the Vitest suite. Exits non-zero if either fails. On other platforms the macOS-only cases are skipped. Extra arguments go to Vitest, e.g. `-- --maxWorkers=4`. |
+| `npm run test:all` | Run the macOS and Linux packaging tests and, if they pass, the Vitest suite. Exits non-zero if either fails. Cases for another platform are skipped. Extra arguments go to Vitest, e.g. `-- --maxWorkers=4`. |
 | `npm test` | Run the Vitest suite. |
 | `node --test test/mac*.test.mjs` | Exercise macOS signing, replacement and rollback in temporary directories with mocked launches. |
+| `node --test test/linux*.test.mjs` | Exercise the Linux package's checksum, replacement and recovery in temporary directories. CI also installs, updates and rolls back a real AppImage. |
+| `npm run package:linux` | Build the AppImage and its checksum in `dist/linux/app` without installing it. |
 | `npm run package:mac` | Build and sign `dist/mac/Nimis.app` without installing it. |
 | `npm run build` | Build the desktop app into `out/`. |
 | `npm run relaunch -- my-branch` | Build a remote branch in `~/.nimis/app` and restart nimis using your existing database. |

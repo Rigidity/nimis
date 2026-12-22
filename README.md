@@ -40,7 +40,7 @@ npm run dev
 
 `npm run dev` opens the Nimis window. To install Nimis as a regular Mac app instead, follow [Installing on macOS](docs/install-macos.md).
 
-On Linux, follow [Run on Linux from a checkout](docs/linux.md) first.
+On Linux, follow [Nimis on Linux](docs/linux.md) to install it as an app or run it from a checkout.
 
 ### Your first thread
 
@@ -70,7 +70,7 @@ The [documentation index](docs/README.md) lists every page:
 - [Linked Macs](docs/linked-devices.md)
 - [Beads tasks](docs/beads.md)
 - [Installing on macOS](docs/install-macos.md): signing, installing, updating and rollback
-- [Run on Linux from a checkout](docs/linux.md): prerequisites, Electron's sandbox and relaunch slots
+- [Nimis on Linux](docs/linux.md): installing, updating, Electron's sandbox and running from a checkout
 - [Nimis MCP tools for agents](docs/agent-tools.md): schedules, build slots, thread inspection and permissions
 - [Development](docs/development.md): commands, the browser sandbox, prompts and usage measurement
 

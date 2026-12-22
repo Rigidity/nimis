@@ -291,7 +291,7 @@ for (const delivery of ["idleOnly", "steer"] as const) {
     feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
     t.backend.snoozeThread(t.threadId, 60);
     const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery, userRequested: true });
-    expect(result.content[0].text).toContain("Queued");
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ status: "Queued", reason: expect.stringMatching(/^Not (steered|sent now)\. The worker is snoozed\./) });
     expect(t.queue().items).toHaveLength(1);
     expect(t.dispatch).not.toHaveBeenCalled();
     t.backend.unsnoozeThread(t.threadId);
@@ -311,16 +311,86 @@ it("holds a requested fallback after a stop with an empty queue", async () => {
   const t = await steeringFixture();
   feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
   t.backend["lastTurnStopped"].add(t.threadId);
+  const refused = await t.send("requested", "steer");
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toMatch(/last turn was stopped.*pass userRequested/);
   const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery: "steer", userRequested: true });
   expect(JSON.parse(result.content[0].text)).toMatchObject({ status: "Queued", reason: expect.stringContaining("Not steered") });
   expect(t.queue().paused).toBeTruthy();
   expect(t.dispatch).not.toHaveBeenCalled();
 });
 
+it("says when a requested steer reaches running work above the permission ceiling", async () => {
+  const t = await steeringFixture();
+  t.backend["store"].updateThread(t.senderId, { permissionMode: "auto" });
+  t.backend["store"].updateThread(t.threadId, { permissionMode: "bypassPermissions" });
+  const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery: "steer", userRequested: true });
+  expect(JSON.parse(result.content[0].text)).toMatchObject({ status: "Steering requested", note: expect.stringMatching(/higher permissions than your thread/) });
+});
+
+it.each(["steer", "idleOnly"] as const)("says when a requested %s starts an idle worker above the permission ceiling", async delivery => {
+  const t = await steeringFixture();
+  const { backend, threadId } = t;
+  const send = (args = {}) => t.tools.call("send_message", { threadId, text: "requested", delivery, ...args });
+  backend["store"].updateThread(t.senderId, { permissionMode: "auto" });
+  backend["store"].updateThread(threadId, { permissionMode: "bypassPermissions" });
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  expect(backend.getThread(threadId)?.status).toBe("idle");
+  expect((await send()).content[0].text).toMatch(/it has higher permissions than your thread/);
+  t.dispatch.mockClear();
+  // An idle worker starts a turn, whichever way it was asked for.
+  expect((await send({ userRequested: true })).content[0].text).toMatch(/^Sent\. On the user's request, .*higher permissions than your thread/);
+  expect(t.dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("names each state that keeps a worker from taking a message now", async () => {
+  const t = await steeringFixture();
+  const { backend, threadId } = t;
+  const refusal = async (args: object) => {
+    const result = await t.tools.call("send_message", { threadId, text: "next", ...args });
+    expect(result.isError).toBe(true);
+    return result.content[0].text;
+  };
+  expect(await refusal({ delivery: "idleOnly" })).toMatch(/^Not sent\. The worker's status is running\. idleOnly needs/);
+  expect(await refusal({ overrideUsageStop: true })).toMatch(/^Not sent\. The worker's status is running\./);
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  // Sending a queued message now also interrupts the turn, which isn't a stop.
+  backend["interrupted"].add(threadId);
+  expect(await refusal({ delivery: "steer" })).toMatch(/^Not sent\. The worker is stopping\. If the user asked/);
+  backend["forcing"].set(threadId, "queued");
+  expect(await refusal({ delivery: "steer" })).toMatch(/^Not sent\. The worker is switching to a queued message\./);
+  backend["forcing"].delete(threadId);
+  backend["interrupted"].delete(threadId);
+  backend["resumes"].set(threadId, {} as never);
+  for (const args of [{ delivery: "steer" }, { overrideUsageStop: true }]) expect(await refusal(args)).toMatch(/^Not sent\. The worker is resuming after a restart\./);
+  backend["resumes"].delete(threadId);
+  backend["settleAfterTurn"].add(threadId);
+  expect(await refusal({ delivery: "steer" })).toMatch(/^Not sent\. The worker is about to settle\./);
+  backend["settleAfterTurn"].delete(threadId);
+  const tasks = vi.spyOn(backend, "hasActiveTasks").mockReturnValue(true);
+  expect(await refusal({ delivery: "idleOnly" })).toMatch(/^Not sent\. The worker has background tasks running\./);
+  tasks.mockRestore();
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
+it.each(["steer", "idleOnly"])("names a paused queue when refusing %s", async delivery => {
+  const t = await steeringFixture();
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  t.backend["queuePaused"].set(t.threadId, "Paused");
+  const refused = await t.send("next", delivery);
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toMatch(/The worker's queue is paused\. If the user asked/);
+  const queued = await t.tools.call("send_message", { threadId: t.threadId, text: "next", delivery, userRequested: true });
+  expect(JSON.parse(queued.content[0].text)).toMatchObject({ status: "Queued", reason: expect.stringContaining("The worker's queue is paused.") });
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
 it("keeps steering out of a snoozed worker", async () => {
   const t = await steeringFixture();
   t.backend.snoozeThread(t.threadId, 60);
-  expect((await t.send("Use a stable merge sort", "steer")).isError).toBe(true);
+  const refused = await t.send("Use a stable merge sort", "steer");
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toMatch(/The worker is snoozed\. If the user asked/);
   expect(t.dispatch).not.toHaveBeenCalled();
   expect(t.queue().items).toEqual([]);
 });
@@ -477,7 +547,7 @@ it.each(["user", "editor"])("queues behind protected work (%s)", async protectio
     backend.sendMessage(t.senderId, "fresh check");
     const blocked = await t.send("authorize", "idleOnly");
     expect(blocked.isError).toBe(true);
-    expect(blocked.content[0].text).toContain("idle with an empty queue");
+    expect(blocked.content[0].text).toMatch(/^Not sent\. The worker's queue has messages\./);
     expect(t.queue().items).toMatchObject([first, { id: receipt.messageId }]);
     expect(t.dispatch).not.toHaveBeenCalled();
   }

@@ -40,6 +40,8 @@ The fresh session's first message carries a short note from Nimis, the watch lis
 
 Each coordinator keeps a private checklist for tasks that don't yet have a thread. Once a worker takes a task, the coordinator follows it through watches.
 
+The assistant's header shows both: **Checklist** counts its items and **Watching** the threads it watches, here and on linked desktops. Open it to read the items, see each thread's status and open a thread. It works on a paired phone too. It's read-only, so tell the assistant to change an item. Settling a thread here pauses its watch and leaves it out. A thread on a linked desktop that's offline shows its last known title, except on a phone, which isn't sent those titles. A phone also isn't told about background work there, so it shows such a thread as **Idle** rather than **Finished**.
+
 Give instructions in the conversation. Open a linked PR from the thread header. Nimis does not merge automatically.
 
 Both ordinary threads and the assistant can steer and reuse workers across local projects without an extra delivery prompt. A message can start a turn and spend usage. Provider permissions still apply.
@@ -59,6 +61,8 @@ Open **Project settings → Updates from GitHub** to tell the assistant about de
 **Settings → Assistant → Updates from GitHub** controls timing and quiet periods across projects. The first check establishes a baseline. Deliveries can start assistant turns and count toward usage.
 
 ## Wake-up alarms on Mac
+
+On Linux the sound needs a player program and the voice needs Read aloud's model. See [Run on Linux](linux.md#wake-up-alarm).
 
 Enable **Settings → Notifications → Allow wake-up alarms** to let the assistant and worker threads call the `wake_user` MCP tool. This is separate from ordinary chimes and phone notifications. Example requests include
 

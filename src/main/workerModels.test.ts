@@ -172,7 +172,7 @@ describe("worker model rules in create_thread", () => {
     await waitFor(() => t.backend.getUsage().claude!.windows.some((w) => w.id === "seven_day" && w.utilization === 1), "the report");
     const before = t.backend.listThreads().length;
     expect(await t.start({ complexity: "simple", reason: "Small." })).toMatchObject({
-      error: expect.stringMatching(/No worker can start: .*used up/),
+      error: expect.stringMatching(/No worker can start: .*used up.*tell the user\.$/),
     });
     expect(t.backend.listThreads()).toHaveLength(before);
   });
@@ -186,7 +186,7 @@ describe("worker model rules in create_thread", () => {
     const once = await mcp.call("create_thread", { ...args, overrideUsageStop: true });
     expect(once.isError, once.content[0].text).toBeFalsy();
     expect(JSON.parse(once.content[0].text).model).toBe(RULES.simple[0].model);
-    expect((await mcp.call("create_thread", args)).content[0].text).toMatch(/stopped at its usage limit/);
+    expect((await mcp.call("create_thread", args)).content[0].text).toMatch(/stopped at its usage limit.*tell the user\. If the user asks to start one turn anyway, pass overrideUsageStop\./);
   });
 
   it("never gets around the provider's usage stop", async () => {

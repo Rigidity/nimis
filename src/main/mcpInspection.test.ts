@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
@@ -243,10 +243,13 @@ it.each(["local", "worktree"] as const)("returns tracked changes and patches in 
   expect(await t.call("get_diff", staged)).toEqual({
     ...staged, patch: expect.stringContaining("+new private body"), hunks: [{ oldStart: 1, newStart: 1, added: 1, removed: 1 }], truncated: false,
   });
-  for (const path of ["../code.ts", ":(glob)*", ".", ".env", "image.png", "draft", "README.md", cwd]) {
+  // A withheld name reads the same whether or not the file exists or changed.
+  const withheld = /^Inspection unavailable\. The path is withheld because its name/, unchanged = /^Inspection unavailable\. No text change at that path and section/;
+  for (const [path, why] of [["../code.ts", withheld], [":(glob)*", withheld], [".", withheld], [".env", withheld], ["none/.env", withheld], [cwd, withheld],
+    ["image.png", /^Inspection unavailable\. Binary change/], ["draft", unchanged], ["README.md", unchanged]] as const) {
     const result = await t.tools.call("get_diff", { threadId: t.id, section: "staged", path });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toMatch(/Inspection unavailable/);
+    expect(result.content[0].text).toMatch(why);
   }
   expect(sh(cwd, "status", "--porcelain")).toBe(before);
   expect(existsSync(join(cwd, "marker"))).toBe(false);
@@ -268,6 +271,44 @@ it("allows ordinary names containing token but withholds credential-bearing patc
   expect(denied.isError).toBe(true);
   expect(denied.content[0].text).toContain("credentials");
   expect(denied.content[0].text).not.toContain("hidden");
+});
+
+it("names why changes can't be read without telling private threads from missing ones", async () => {
+  const t = await fixture("worktree");
+  const cwd = t.thread(t.id)!.cwd;
+  const refusal = async (name: "get_changes" | "get_diff", args = {}) => {
+    const result = await t.tools.call(name, { threadId: t.id, ...args });
+    expect(result.isError).toBe(true);
+    return result.content[0].text;
+  };
+  const assistant = await t.backend.createAssistant({});
+  const hidden = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "secret", privacy: "private", fromUser: true });
+  const file = { section: "staged", path: "code.ts" };
+  const missing = await refusal("get_diff", { ...file, threadId: "missing" });
+  expect(missing).toMatch(/No thread with that ID can be inspected/);
+  for (const threadId of [assistant.id, hidden.id]) expect(await refusal("get_diff", { ...file, threadId })).toBe(missing);
+  for (const name of ["get_events", "search_thread", "read_message", "get_queue", "list_tasks", "get_changes", "get_diff"] as const)
+    for (const threadId of ["missing", assistant.id, hidden.id]) {
+      const args = { threadId, query: "secret", seq: 1, offset: 0, proof: "x", ...(name === "get_diff" && file) };
+      const direct = await t.tools.call(name, args), server = await t.tools.server().tools.find(d => d.name === name)!.run(args);
+      for (const result of [direct, server]) expect(result).toEqual({ isError: true, content: [{ type: "text", text: missing }] });
+    }
+  for (const [name, args, field] of [["get_diff", { section: "staged" }, "path"], ["get_changes", { limit: 99 }, "limit"]] as const) {
+    const direct = await refusal(name, args);
+    expect(direct).toContain(`→ at ${field}`);
+    expect((await t.tools.server().tools.find(d => d.name === name)!.run({ threadId: t.id, ...args })).content).toEqual([{ type: "text", text: direct }]);
+  }
+  writeFileSync(join(cwd, "code.ts"), "a line of ordinary text\n".repeat(60_000));
+  sh(cwd, "add", ".");
+  expect(await refusal("get_diff", file)).toMatch(/exceed the 1 MiB limit/);
+  writeFileSync(join(cwd, ".git"), `gitdir: ${t.dir}/elsewhere\n`);
+  const broken = await refusal("get_changes");
+  expect(broken).toMatch(/Git could not read the thread's checkout/);
+  expect(broken).not.toContain(t.dir);
+  rmSync(cwd, { recursive: true });
+  const gone = await refusal("get_changes");
+  expect(gone).toMatch(/The thread's folder, its Git data or Git itself is missing/);
+  expect(gone).not.toContain(cwd);
 });
 
 it("does not include descendants when a file becomes a folder", async () => {

@@ -48,7 +48,7 @@ jobs:
         run: echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
       # Real bundle moves and rollback, with launches mocked. mac-signing signs a fixture.
       - name: Smoke test macOS updates
-        run: node --test test/mac-update.test.mjs
+        run: node --test test/mac-update.test.mjs test/mac-signing.test.mjs
       # The app postinstall signs and registers Electron on macOS.
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
@@ -89,3 +89,38 @@ jobs:
       - name: Launch, relaunch through the slot launcher, and quit
         if: ${{ !cancelled() }}
         run: xvfb-run -a node_modules/.bin/tsx test/linux-smoke.ts
+
+  linux-package:
+    concurrency:
+      group: ci-linux-package-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    # Advisory, like the job above. Nothing it builds is uploaded.
+    name: Install, update and roll back the Linux package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # What a Mint desktop already has.
+      - run: sudo apt-get update -qq && sudo apt-get install -qq --no-install-recommends desktop-file-utils fuse3 libglib2.0-bin x11-utils
+      - name: Test the updater
+        run: node --test test/linux-update.test.mjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node node_modules/electron/install.js
+      # Updates come from a local copy of this checkout, never from GitHub.
+      - name: Use a local remote
+        run: |
+          git clone --quiet --bare . "$RUNNER_TEMP/origin.git"
+          git remote set-url origin "$RUNNER_TEMP/origin.git"
+      - run: npm run install:linux
+      - name: Start, update and roll back
+        run: xvfb-run -a node_modules/.bin/tsx test/linux-package.ts
+      - name: Launch log
+        if: ${{ failure() }}
+        run: cat ~/.nimis/app/launch.log

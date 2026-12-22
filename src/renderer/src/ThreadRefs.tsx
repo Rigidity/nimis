@@ -5,6 +5,8 @@
 import { CornerLeftUp, MessagesSquare } from "lucide-react";
 import { createContext, useContext, useRef } from "react";
 import { isWorking } from "./activity";
+import { desktopName, type DesktopState } from "@shared/desktop";
+import type { LimitedView } from "./Desktops";
 import { isBusy, type Project, type TaskCounts, type Thread } from "@shared/types";
 import {
   AlertDialog,
@@ -26,7 +28,7 @@ import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
  * titles it last listed are `known`, and nothing opens.
  */
 export type ElsewhereThreads = { where: string; trustId?: string } & (
-  { threads: readonly Thread[]; open: (threadId: string) => void } | { known: readonly { id: string; title: string }[] }
+  { threads: readonly Thread[]; tasks?: Readonly<Record<string, TaskCounts>>; open: (threadId: string) => void } | { known: readonly { id: string; title: string }[] }
 );
 
 /**
@@ -38,11 +40,29 @@ export const ThreadNavContext = createContext<{
   elsewhere?: readonly ElsewhereThreads[];
 }>({ threads: [], tasks: {}, projects: [], open: () => {} });
 
+/**
+ * The linked Macs' threads: those a Mac online now lists, in full or as the basic list a phone gets (no
+ * task counts), else the titles it last listed. `key` changes when anything shown does.
+ */
+export function linkedThreads(peers: readonly DesktopState[], limited: Readonly<Record<string, LimitedView>>, open: (threadId: string, trustId: string) => void) {
+  const elsewhere = peers.flatMap((p): ElsewhereThreads[] => {
+    const trustId = p.trustId!, where = desktopName(p), basic = limited[trustId];
+    const list = !p.online ? undefined : p.directory ?? (basic?.stale ? undefined : basic?.view);
+    if (list) return [{ where, trustId, threads: list.threads, tasks: p.directory?.tasks, open: (id) => open(id, trustId) }];
+    // A basic list that couldn't be refreshed still names its threads.
+    const known = p.known ?? (p.online ? basic?.view?.threads.map(({ id, title }) => ({ id, title })) : undefined);
+    return known?.length ? [{ where, trustId, known }] : [];
+  });
+  const key = JSON.stringify(elsewhere.map((e) => [e.trustId, e.where, "known" in e ? e.known
+    : [e.threads.map((t) => [t.id, t.title, t.status, t.settledAt !== null, t.snoozedUntil !== null]), e.tasks]]));
+  return { key, elsewhere };
+}
+
 /** A thread by id, here first, else on a linked Mac (`where`), and how to open it. */
-export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>, "threads" | "open" | "elsewhere">, threadId: string):
-  { thread: Thread; open: (threadId: string) => void; where?: string } | { known: { id: string; title: string }; where: string } | undefined {
+export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>, "threads" | "tasks" | "open" | "elsewhere">, threadId: string):
+  { thread: Thread; open: (threadId: string) => void; where?: string; tasks?: TaskCounts; tasksUnknown?: boolean } | { known: { id: string; title: string }; where: string } | undefined {
   const local = nav.threads.find((t) => t.id === threadId);
-  if (local) return { thread: local, open: nav.open };
+  if (local) return { thread: local, open: nav.open, tasks: nav.tasks[threadId] };
   for (const e of nav.elsewhere ?? []) {
     if ("known" in e) {
       const known = e.known.find((t) => t.id === threadId);
@@ -50,7 +70,7 @@ export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>,
       continue;
     }
     const thread = e.threads.find((t) => t.id === threadId);
-    if (thread) return { thread, open: e.open, where: e.where };
+    if (thread) return { thread, open: e.open, where: e.where, tasks: e.tasks?.[threadId], tasksUnknown: !e.tasks };
   }
   return undefined;
 }

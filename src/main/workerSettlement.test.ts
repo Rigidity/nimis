@@ -79,7 +79,9 @@ it.each([
     return path === "direct" ? mcp.call("complete_worker", args) : tool.run(args);
   };
   expect((await complete("false")).isError).toBe(true);
-  expect((await complete(true)).isError).toBeFalsy();
+  const completed = await complete(true);
+  expect(completed.isError).toBeFalsy();
+  expect(completed.content[0]).toMatchObject({ text: expect.stringMatching(/Accepted on the user's request although your review is from an earlier turn\./) });
   await waitFor(() => !!t.current().settledAt, "settled");
 });
 
@@ -174,7 +176,9 @@ it.each([true, false])("completes another thread's worker only on the user's req
   expect(token).toBeTruthy();
   const complete = (userRequested?: boolean) => mcp.call("complete_worker", { threadId: t.threadId, completionToken: token, fullyResolved: true, userRequested });
   expect((await complete()).content[0].text).toMatch(/Another thread delegated this worker.*userRequested/);
-  expect((await complete(true)).isError).toBeFalsy();
+  const completed = await complete(true);
+  expect(completed.isError).toBeFalsy();
+  expect(completed.content[0].text).toMatch(/Accepted on the user's request although another thread delegated it\./);
   // Its parent can't replace a completion the user asked another thread for.
   t.backend.sendMessage(t.id, "slow report");
   expect(await t.inspect()).toBeUndefined();

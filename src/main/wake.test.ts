@@ -2,8 +2,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Rpc } from "@shared/rpc";
 import { WakeClient, ringOnMac } from "./wakeRpc";
 import { WakeAlarm, type WakeRequest } from "./wake";
-import { existsSync, readFileSync } from "node:fs";
-import { alarmGain, alarmTones, macAlarmAudio, RATE } from "./wakeAudio";
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { alarmGain, alarmTones, linuxAlarmAudio, macAlarmAudio, RATE } from "./wakeAudio";
+import { tempDir } from "../test/helpers";
 
 const request: WakeRequest = { requestId: "batch", thread: "Private title", message: "Private details", spokenReason: "The build passed." };
 afterEach(() => { vi.useRealTimers(); });
@@ -146,6 +150,128 @@ it("renders speech offline and passes both files to a bounded, cancellable playe
     controller.abort();
   }
   expect(existsSync(tones)).toBe(false);
+});
+
+/** Linux's alarm audio with every command faked: `failing` ones reject as given, and pactl names `sink`. */
+function onLinux(speak = async (_phrase: string) => new Uint8Array([1, 2, 3])) {
+  const controller = new AbortController();
+  const failing = new Map<string, { code?: string; killed?: boolean }>();
+  const state = { sink: "alsa_output.speakers" };
+  const run = vi.fn(async (file: string, _args: string[], options: { signal: AbortSignal; timeout: number }) => {
+    options.signal.throwIfAborted();
+    if (failing.has(file)) throw Object.assign(new Error(`${file} failed`), failing.get(file));
+    return { stdout: file === "pactl" ? `${state.sink}\n` : "" };
+  });
+  const audio = linuxAlarmAudio(controller.signal, run, speak);
+  /** The players run since the last call, with their arguments. */
+  const played = () => {
+    const calls = run.mock.calls.filter(([file]) => file !== "pactl").map(([file, args]) => [file, ...args]);
+    run.mockClear();
+    return calls;
+  };
+  return { controller, failing, state, run, audio, played };
+}
+
+it("plays the tones and the speech on Linux at the same gain as the Mac", async () => {
+  const t = onLinux();
+  await t.audio.prepare("The build passed.");
+  await t.audio.play("speech", 1);
+  const [[player, volume, speech]] = t.played() as [string[]];
+  expect([player, volume, ...readFileSync(speech!)]).toEqual(["paplay", "--volume=65536", 1, 2, 3]);
+  // paplay's volume is the cube root of the gain: half of 65536 is an eighth as loud.
+  await t.audio.play("tones", 0.125);
+  const tones = t.run.mock.calls[1]![1][1]!;
+  const options = { signal: t.controller.signal, killSignal: "SIGKILL", env: expect.objectContaining({ LC_ALL: "C", PATH: process.env.PATH }) };
+  expect(t.run.mock.calls).toEqual([
+    ["pactl", ["get-default-sink"], { ...options, timeout: 1000 }],
+    ["paplay", ["--volume=32768", tones], { ...options, timeout: 6000 }],
+  ]);
+  expect(readFileSync(tones).toString("ascii", 0, 4)).toBe("RIFF");
+  t.controller.abort();
+  expect(existsSync(tones)).toBe(false);
+});
+
+it("falls back to the next Linux player and fails when none works", async () => {
+  const t = onLinux();
+  const tones = expect.stringMatching(/tones\.wav$/);
+  const missing = { code: "ENOENT" };
+  t.failing.set("paplay", missing).set("pactl", missing);
+  await t.audio.play("tones", 0.5);
+  expect(t.played()).toEqual([["paplay", "--volume=52016", tones], ["pw-play", "--volume=0.5", tones]]);
+  t.failing.set("pw-play", missing);
+  await t.audio.play("tones", 0.5);
+  expect(t.played().at(-1)).toEqual(["aplay", "-q", tones]);
+  t.failing.set("aplay", missing);
+  await expect(t.audio.play("tones", 0.5)).rejects.toThrow("Nothing could play");
+  expect(t.played()).toHaveLength(3);
+  // A failure that passes doesn't leave it on aplay, which can't play softly.
+  t.failing.clear();
+  await t.audio.play("tones", 0.5);
+  expect(t.played().map(([file]) => file)).toEqual(["paplay"]);
+  t.controller.abort();
+});
+
+it("tries a Linux player that hung last from then on", async () => {
+  const t = onLinux();
+  t.failing.set("paplay", { killed: true });
+  await t.audio.play("tones", 0.5);
+  expect(t.played().map(([file]) => file)).toEqual(["paplay", "pw-play"]);
+  t.failing.clear();
+  t.failing.set("pw-play", {});
+  await t.audio.play("tones", 0.5);
+  expect(t.played().map(([file]) => file)).toEqual(["pw-play", "aplay"]);
+  t.controller.abort();
+});
+
+it("doesn't take a hung Linux player that exits cleanly when stopped for one that played", async () => {
+  const dir = tempDir();
+  const log = join(dir, "log");
+  const script = (name: string, body: string) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  script("pactl", "echo speakers");
+  // As paplay does: exit 0 when asked to stop.
+  script("paplay", `trap "exit 0" TERM; echo ready >> ${log}; while :; do sleep 0.05; done > /dev/null 2>&1`);
+  script("pw-play", `echo "pw-play $1 $LC_ALL" >> ${log}`);
+  const controller = new AbortController();
+  // The time limit passes once the script is ready, however slow this machine is.
+  const audio = linuxAlarmAudio(controller.signal, (file, args, options) => {
+    const done = promisify(execFile)(join(dir, file), args, { ...options, timeout: 0 });
+    if (file === "paplay") void vi.waitFor(() => readFileSync(log), { timeout: 15_000 }).then(() => done.child.kill(options.killSignal));
+    return done;
+  }, async () => new Uint8Array());
+  try {
+    await audio.play("tones", 0.25);
+    expect(readFileSync(log, "utf8")).toBe("ready\npw-play --volume=0.25 C\n");
+  } finally {
+    controller.abort();
+  }
+});
+
+it("counts a dummy Linux output as no sound", async () => {
+  const t = onLinux();
+  t.state.sink = "auto_null";
+  await expect(t.audio.play("tones", 1)).rejects.toThrow("No sound output");
+  expect(t.played()).toEqual([]);
+  t.state.sink = "alsa_output.hdmi";
+  await t.audio.play("tones", 1);
+  expect(t.played()).toHaveLength(1);
+  t.controller.abort();
+});
+
+it("starts no other Linux player, and keeps no speech, once stopped", async () => {
+  let speak!: () => void;
+  const t = onLinux(() => new Promise((resolve) => { speak = () => resolve(new Uint8Array(1)); }));
+  const prepared = t.audio.prepare("The build passed.");
+  t.run.mockImplementation((_file, _args, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("aborted")));
+  }));
+  t.run.mockImplementationOnce(async () => ({ stdout: "speakers" }));
+  const playing = t.audio.play("tones", 1);
+  await vi.waitFor(() => expect(t.run).toHaveBeenCalledTimes(2));
+  t.controller.abort();
+  speak();
+  await expect(playing).rejects.toThrow();
+  await expect(prepared).rejects.toThrow();
+  expect(t.played().map(([file]) => file)).toEqual(["paplay"]);
 });
 
 it("reports the latest playback status when another request joins", async () => {

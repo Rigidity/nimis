@@ -17,7 +17,7 @@ import { readPlanUsage } from "./providers";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { LoopSample, PerfProcess } from "@shared/perf";
-import type { BackendEvent, BrowserState } from "@shared/types";
+import { type BackendEvent, type BrowserState, DEFAULT_READ_ALOUD_VOICE } from "@shared/types";
 import { createHandlers, type Handlers } from "./api";
 import type { WakeRequest, WakeResult } from "./wake";
 import { Backend, DEFAULT_SETTINGS } from "./backend";
@@ -89,6 +89,8 @@ export interface BackendService {
   notificationDismissed(id: string): void;
   notificationClicked(id: string): void;
   notificationAction(id: string, index: number): void;
+  /** The wake-up alarm's phrase as a WAV file, in Read aloud's voice. Rejects if that's off or its model was never downloaded. */
+  speakAlarm(phrase: string): Promise<Uint8Array>;
   /** A thread's browser page changed (or closed, with null). */
   browserUpdated(threadId: string, state: BrowserState | null): void;
   /**
@@ -269,6 +271,10 @@ export function startBackend(config: BackendConfig, main: MainHost, makeBackend:
     notificationDismissed: (id) => shown.get(id)?.dismiss(),
     notificationClicked: (id) => shown.get(id)?.click(),
     notificationAction: (id, index) => shown.get(id)?.action(index),
+    speakAlarm: async (phrase) => {
+      if (!running.getSettings().readAloud || !readAloud.installed()) throw new Error("Read aloud is off, or its model isn't downloaded.");
+      return readAloud.speak(phrase, DEFAULT_READ_ALOUD_VOICE, "alarm");
+    },
     browserUpdated: (threadId, state) => emit({ type: "browser-updated", threadId, state }),
     started: () => void running.resumeInterrupted(),
     async shutdown() {

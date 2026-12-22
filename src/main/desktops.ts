@@ -130,14 +130,14 @@ const prWatchRequest = z.strictObject({ reopened: z.literal(true).optional(), ho
 type PrWatchRequest = z.infer<typeof prWatchRequest>;
 // The owning desktop alone adds the ref it accepted, even if a live check
 // retires the route before the matching withdrawal arrives.
-type RegisteredWatch = PrWatchRequest & { acceptedRef?: string };
+type RegisteredWatch = PrWatchRequest & { acceptedRef?: string; tookOver?: boolean };
 type PrWatchChange = { check: PrWatchRequest; follow?: z.infer<typeof followRequest>; recheck?: () => void; commit: (verbosePr?: string) => void };
 const prNewsRequest = z.strictObject({ op: z.literal("prNews"), device: z.string(), gen: z.number().int().positive(),
   ack: z.array(z.number().int().nonnegative()).max(PR_NEWS_MAX), watches: z.array(prWatchRequest).max(1000),
   check: z.strictObject({ follow: followRequest.optional(), watcher: z.string(), thread: z.string() }).optional() });
 const prNewsReply = z.object({
   items: z.array(z.object({ seq: z.number(), watcher: z.string(), thread: z.string(), key: z.string(), event: z.enum(PR_EVENTS), line: z.string() })),
-  active: z.array(uuid).optional(), error: z.string().optional(), verbosePr: z.string().optional(), applied: z.number().optional(),
+  active: z.array(uuid).optional(), error: z.string().optional(), verbosePr: z.string().optional(), applied: z.number().optional(), tookOver: z.boolean().optional(),
 });
 /** PR news this Mac found for a watch on another Mac, kept until that Mac acknowledges it. */
 type PrNewsItem = { seq: number; watcher: string; thread: string; key: string; event: PrEvent; news: Extract<WatchNews, { ref: string }> };
@@ -2068,8 +2068,9 @@ export class Desktops {
     requireThat(target.p.features.includes(LEAD_FEATURE), this.olderOwner(target, "complete its workers"));
     const turn = this.backend.reviewTurn(owner);
     requireThat(turn, "No current review of this completed assignment.");
-    await this.agent(owner, target, { kind: "confirm", token, turn, userRequested });
+    const { result } = await this.agent(owner, target, { kind: "confirm", token, turn, userRequested });
     this.backend.recordPairedReview(owner, target.thread.id, target.p.device, token, turn);
+    return result as string | undefined;
   }
 
   private reports = new Map<string, { device: string; owner: string; id: string; report: number }>();
@@ -2146,6 +2147,13 @@ export class Desktops {
     }
   }
 
+  /** Replaces the watches, telling the window which watchers' changed. The caller saves. */
+  private setPairedWatches(next: PairedWatch[]) {
+    const previous = this.data.pairedWatches ?? [];
+    this.data.pairedWatches = next;
+    const changed = [...previous.filter(w => !next.includes(w)), ...next.filter(w => !previous.includes(w))];
+    for (const watcher of new Set(changed.map(w => w.watcher))) this.backend.trackingChanged(watcher);
+  }
   private pairedWatch(watcher: string, thread: string) {
     return this.data.pairedWatches?.find(w => w.watcher === watcher && w.thread === thread);
   }
@@ -2272,7 +2280,7 @@ export class Desktops {
       if (watch.prKey !== prKey) delete watch.reopened;
       watch.prKey = prKey;
     }
-    this.data.pairedWatches = [...(this.data.pairedWatches ?? []).filter(w => w !== previous), watch];
+    this.setPairedWatches([...(this.data.pairedWatches ?? []).filter(w => w !== previous), watch]);
     this.save();
   }
   async watchPaired(watcher: string, target: PairedTarget, events: string[], options: { verbosePr?: string; seen?: typeof FROM_START; followPr?: string; continueOnPass?: boolean; userRequested?: boolean; maxTurns?: number } = {}, signal?: AbortSignal) {
@@ -2328,12 +2336,13 @@ export class Desktops {
     if (reply.error) throw new Error(reply.error);
     requireThat(committed || target.p.peerSharing === "control", lost);
     requireThat(committed, "The watch changed meanwhile. Check current_thread.");
+    return reply.tookOver;
   }
   unwatchPaired(watcher: string, id: string) {
     const watches = this.data.pairedWatches ?? [];
     const removed = watches.find(w => w.watcher === watcher && w.thread === id);
     if (!removed) return false;
-    this.data.pairedWatches = watches.filter(w => w !== removed);
+    this.setPairedWatches(watches.filter(w => w !== removed));
     this.save();
     const p = this.peers.get(removed.device);
     if (p && (removed.events.some(isPrEvent) || p.features.includes(LEAD_FEATURE))) void this.restatePr(p).catch(() => {});
@@ -2374,7 +2383,7 @@ export class Desktops {
       if (this.backend.pairedWatchNote(w.watcher, text) || !once) ended.add(w);
     }
     if (!ended.size) return;
-    this.data.pairedWatches = this.data.pairedWatches!.filter(w => !ended.has(w));
+    this.setPairedWatches(this.data.pairedWatches!.filter(w => !ended.has(w)));
     this.save();
   }
   private async pairedWatchNews(p: Peer) {
@@ -2384,7 +2393,7 @@ export class Desktops {
     const current = (w: PairedWatch) => this.data.pairedWatches?.includes(w);
     let changed = false;
     const drop = (w: PairedWatch) => {
-      this.data.pairedWatches = this.data.pairedWatches!.filter(other => other !== w);
+      this.setPairedWatches(this.data.pairedWatches!.filter(other => other !== w));
       changed = true;
     };
     for (const w of watches) {
@@ -2515,6 +2524,7 @@ export class Desktops {
     const before = state();
     let error: string | undefined;
     let verbosePr: string | undefined;
+    let tookOver: boolean | undefined;
     const applied = this.data.prApplied?.[device] ?? 0;
     // The same restatement again (a retry) is applied again, with the same result.
     if (request.gen >= applied) {
@@ -2542,16 +2552,17 @@ export class Desktops {
             if (follow && request.gen === applied) {
               requireThat(previous.some(old => old.followKey === w.followKey && old.watcher === w.watcher && old.thread === w.thread),
                 "The follow-up was not assigned. Check get_thread.");
+              tookOver = old?.tookOver;
             } else if (follow) {
               requireThat(w.followKey && w.events.includes("pr") === follow.events.includes("pr") && uuid.safeParse(w.watcher).success);
               const stale = follow.boot !== this.boot || follow.revision !== this.inputChanges.get(thread.id);
-              this.backend.watchThread(w.watcher, thread.id, follow.events, follow, false, { device, key: w.followKey, permissionMode: follow.permissionMode, stale });
+              ({ tookOver } = this.backend.watchThread(w.watcher, thread.id, follow.events, follow, false, { device, key: w.followKey, permissionMode: follow.permissionMode, stale }));
             }
           }
           const acceptedRef = !w.followKey ? undefined : checked && request.check?.follow && request.gen > applied
             ? this.backend.prFollowUp(w.thread)?.ref
             : previous.find(old => old.thread === w.thread && old.watcher === w.watcher && old.followKey === w.followKey)?.acceptedRef;
-          watches.push({ ...w, ...(acceptedRef && { acceptedRef }), ...(verbose !== undefined && { verbosePr: verbose }) });
+          watches.push({ ...w, ...(acceptedRef && { acceptedRef }), ...(checked && tookOver && { tookOver }), ...(verbose !== undefined && { verbosePr: verbose }) });
         } catch (e) {
           if (!checked) continue;
           error = message(e);
@@ -2587,7 +2598,7 @@ export class Desktops {
     if (!watches.length) delete this.data.prWatches?.[device];
     if (state() !== before) this.save();
     const active = watches.flatMap(w => w.followKey && this.backend.prFollowUp(w.thread)?.parent === w.watcher ? [w.followKey] : []);
-    return { items, ...(request.watches.some(w => w.followKey) && { active }), ...(error !== undefined && { error }), ...(verbosePr !== undefined && { verbosePr }), ...(request.gen < applied && { applied }) };
+    return { items, ...(request.watches.some(w => w.followKey) && { active }), ...(error !== undefined && { error }), ...(verbosePr !== undefined && { verbosePr }), ...(tookOver && { tookOver }), ...(request.gen < applied && { applied }) };
   }
   /** Keeps PR news of `threadId` for watchers on other Macs that watch it for that (see Backend.tellWatchers). */
   remotePrNews(threadId: string, news: Extract<WatchNews, { ref: string }>) {

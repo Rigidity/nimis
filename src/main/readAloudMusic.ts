@@ -36,13 +36,12 @@ async function control(id: string, resume: string): Promise<string> {
  * Serialize changes per app and recheck the latest request before acting on a queued stop. */
 export class ReadAloudMusic {
   private active = false;
-  private readonly players = ["com.apple.Music", "com.spotify.client"].map((id) => ({
-    id,
-    paused: "",
-    pending: Promise.resolve(),
-  }));
+  private readonly players;
 
-  constructor(private readonly command = control) {}
+  /** `command` pauses the player and returns what it paused, or resumes that. Linux's covers every player (see controlPlayers). */
+  constructor(private readonly command = control, ids = ["com.apple.Music", "com.spotify.client"]) {
+    this.players = ids.map((id) => ({ id, paused: "", pending: Promise.resolve() }));
+  }
 
   async setActive(active: boolean): Promise<void> {
     if (active !== this.active) {
