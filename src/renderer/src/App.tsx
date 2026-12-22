@@ -112,7 +112,7 @@ import { Badge } from "@/components/ui/badge";
 import { AttentionBadge, STATUS, TONE } from "./status";
 import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 import { type DropPlace, moveId } from "./reorder";
-import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
+import { CUSTOM_APP, openAppOptions, type OpenApps } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { CommitPrDialog } from "./CommitPr";
 import { QueuePanel } from "./QueuePanel";
@@ -4037,7 +4037,11 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
 function OpenAppSetting({ target, draft, set }: { target: "editor" | "terminal"; draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
   const { title, commandKey, example } = OPEN_APP_SETTINGS[target];
   const custom = draft[target] === CUSTOM_APP;
-  const options = [...openPresets(target).map((p) => ({ value: p.id, label: p.label })), { value: CUSTOM_APP, label: "Custom command" }];
+  const [installed, setInstalled] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (target === "terminal") window.nimis.listTerminals().then(setInstalled, showError);
+  }, [target]);
+  const options = openAppOptions(target, draft[target], installed);
   return (
     <SettingRow
       id={`${target}-command`}

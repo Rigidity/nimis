@@ -37,6 +37,8 @@ import type {
   Workspace,
 } from "@shared/types";
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
+import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
+import { followCodingPreset, fromCodingPreset, textHash } from "./codingPreset";
 import { MAX_CHECKLIST, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
 import { type LinkRecord } from "./links";
@@ -1799,14 +1801,14 @@ export class Store {
   }
 
   /** Publish the home, preset and primary together, including when restoring a deleted primary. */
-  setupAssistant(thread: Parameters<Store["insertThread"]>[0], newHome?: { defaultAssistant: boolean }, instructions?: string): Thread {
+  setupAssistant(thread: Parameters<Store["insertThread"]>[0], newHome?: { defaultAssistant: boolean }, instructions?: string, presetVersion?: number): Thread {
     this.db.exec("BEGIN");
     try {
       if (newHome) this.insertProject({
         id: thread.projectId, name: thread.title, path: thread.cwd, setupScript: "",
         createdAt: thread.createdAt, assistant: true, defaultAssistant: newHome.defaultAssistant,
       });
-      if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions);
+      if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions, presetVersion);
       const result = this.insertThread(thread);
       this.db.exec("COMMIT");
       if (isOrdinary(thread)) {
@@ -1819,8 +1821,31 @@ export class Store {
     }
   }
 
+  /** What the assistant is told: its saved instructions, with the current Coding preset if they follow it. */
   assistantInstructions(home: string): string | null {
-    return this.getValue<string>(`assistantInstructions:${home}`);
+    const saved = this.savedInstructions(home);
+    return saved && (followCodingPreset(saved.text, saved.version) ?? saved.text);
+  }
+
+  /** The text as saved, and the preset version it was last compared with, unless an older nimis saved it since. */
+  private savedInstructions(home: string): { text: string; version: number | null } | null {
+    const text = this.getValue<string>(`assistantInstructions:${home}`);
+    if (text === null) return null;
+    const compared = this.getValue<{ version: number; text: string }>(`assistantPreset:${home}`);
+    return { text, version: compared?.text === textHash(text) ? compared.version : null };
+  }
+
+  /** Whether the Coding preset may have changed since the user last compared it with their edited copy. */
+  codingPresetUpdated(home: string): boolean {
+    const saved = this.savedInstructions(home);
+    return !!saved && followCodingPreset(saved.text, saved.version) === undefined
+      && (saved.version ?? 0) < CODING_PRESET_VERSION && fromCodingPreset(saved.text);
+  }
+
+  /** Records that the user compared these saved instructions with this version of the preset. */
+  compareCodingPreset(home: string, version: number): void {
+    const saved = this.savedInstructions(home);
+    if (saved) this.setSetting(`assistantPreset:${home}`, { version, text: textHash(saved.text) });
   }
 
   // Proposals live only in this process. Invalidate captured versions even on a
@@ -1837,8 +1862,14 @@ export class Store {
     for (const scope of this.proposalScopes) if (scope.ids.has(id)) this.proposalScopes.delete(scope);
   }
 
-  setAssistantInstructions(home: string, instructions: string): void {
+  /** `version` is the Coding preset the user had when they wrote these. Without it, any update stays open to compare. */
+  setAssistantInstructions(home: string, instructions: string, version?: number): void {
+    const known = Number.isInteger(version) && version! > 0 && version! <= CODING_PRESET_VERSION;
+    const compared = followCodingPreset(instructions, CODING_PRESET_VERSION) !== undefined ? CODING_PRESET_VERSION
+      // Version 0 follows no older preset, so editing an edited copy can't turn into one.
+      : known ? version : this.codingPresetUpdated(home) ? 0 : this.savedInstructions(home)?.version;
     this.setSetting(`assistantInstructions:${home}`, instructions);
+    if (compared != null) this.compareCodingPreset(home, compared);
     this.invalidateProposals(home);
   }
 
@@ -1967,7 +1998,7 @@ export class Store {
 
   /** Even if the app exits during shutdown, later messages must never
    * resume the old conversation or summarize anything before the reset. */
-  resetAssistant(id: string, provider: ProviderId, model: string, instructions?: string): StoredEvent {
+  resetAssistant(id: string, provider: ProviderId, model: string, instructions?: string, presetVersion?: number): StoredEvent {
     this.db.exec("BEGIN");
     try {
       this.db.prepare(`UPDATE threads SET assistant_continuity = NULL, rotation_checkpoint = NULL, session_id = NULL,
@@ -1975,7 +2006,7 @@ export class Store {
       if (instructions !== undefined) {
         const home = this.getThread(id)?.assistantId;
         if (!home) throw new Error("Assistant unavailable.");
-        this.setAssistantInstructions(home, instructions);
+        this.setAssistantInstructions(home, instructions, presetVersion);
       }
       const divider = this.appendEvent(id, { kind: "new-session", provider, model });
       this.db.exec("COMMIT");

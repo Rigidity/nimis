@@ -442,6 +442,14 @@ it("pins an ordinary primary and passes only its instructions at the first send"
   expect(await session.send(6, "during reset", [], id)).toBeNull();
   expect(session.active()).toBe(false);
 
+  // An old copy of the Coding preset brings the current one here too.
+  const old = readFileSync(join(import.meta.dirname, "../test/codingPreset1.txt"), "utf8");
+  t.db.setSetting(`assistantInstructions:${id}`, old + "\nMine.");
+  await session.start(9);
+  expect(await session.send(9, "preset", [], id)).toBe("preset");
+  expect(send).toHaveBeenLastCalledWith("preset", [], ASSISTANT_INSTRUCTIONS + "\nMine.");
+  await session.close(9);
+
   read.mockReturnValueOnce(null).mockReturnValueOnce("");
   for (const [owner, instructions] of [[7, ASSISTANT_INSTRUCTIONS], [8, ""]] as const) {
     await session.start(owner);

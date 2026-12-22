@@ -13,6 +13,13 @@ it("shows removed and edited text literally, including large replacements", () =
   }
 });
 
+it("shortens only longer unchanged parts, to the lines next to a change", () => {
+  const diff = (unchanged: string) => renderToStaticMarkup(createElement(AssistantSettingsDiff, { short: true, before: `a\n${unchanged}b\n`, after: `A\n${unchanged}B\n` }));
+  expect(diff("same\n")).toMatch(/<span[^>]*>  same<\/span>/);
+  expect(diff("1\n2\n3\n")).toMatch(/<span[^>]*>  1\n  2\n  3<\/span>/);
+  expect(diff("1\n2\n3\n4\n")).toMatch(/<span[^>]*>  1\n  …\n  4<\/span>/);
+});
+
 import { Dialog } from "@/components/ui/dialog";
 import { SettingsEditor } from "./AssistantSettingsReview";
 

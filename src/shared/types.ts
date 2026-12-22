@@ -370,10 +370,13 @@ export interface ReplyHeadline {
   source: "rule" | "model";
 }
 
+/** "saving" while a new session is on its way that will replace the edited copy with other instructions. */
+export type PresetUpdate = "open" | "saving";
+
 /** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
 export interface CreateAssistantInput {
   /** Omitted for legacy setup. An explicit home always means restore that home only. */
-  profile?: { name: string; instructions: string; assistantId?: string };
+  profile?: { name: string; instructions: string; assistantId?: string; presetVersion?: number };
   /** The agent it runs with: the model's provider when not given. Switched later only by a new session (not yet). */
   provider?: ProviderId;
   model?: string | null;
@@ -2040,9 +2043,14 @@ export interface NimisApi {
   cancelAssistantCalendarConnection(primary: string, attempt: string): Promise<void>;
   disconnectAssistantCalendar(home: string, primary: string, revision: number, choiceId: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
+  /** The full text the assistant gets, with the current Coding preset if its saved copy follows it. */
   getAssistantInstructions(assistantId: string): Promise<string | null>;
   /** The checklist and linked Macs' watches of the assistant whose thread this is. Read-only. */
   getAssistantTracking(threadId: string): Promise<import("./checklist").AssistantTracking>;
+  /** An update of the Coding preset that the user hasn't compared with their edited copy, if there is one. */
+  getAssistantPresetUpdate(assistantId: string): Promise<PresetUpdate | null>;
+  /** Keeps the edited copy, having compared it with this version of the preset (CODING_PRESET_VERSION). */
+  keepAssistantInstructions(assistantId: string, version: number): Promise<void>;
   getAssistantMemory(assistantId?: string, view?: "expanded"): Promise<import("./memory").Memory>;
   changeAssistantMemory(version: string, change: import("./memory").MemoryChange, assistantId?: string): Promise<import("./memory").Memory>;
   getAssistantPreferences(assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;
@@ -2050,8 +2058,10 @@ export interface NimisApi {
   /**
    * Starts the assistant on a new session, with `model` (another provider's, to switch to it) or the
    * one it has. With automatic saving on, the current session is asked to update its notes first.
+   * `presetVersion` is the Coding preset the page has (CODING_PRESET_VERSION), left out while its
+   * update still waits to be compared with new instructions.
    */
-  startNewSession(threadId: string, model?: string, instructions?: string): Promise<void>;
+  startNewSession(threadId: string, model?: string, instructions?: string, presetVersion?: number): Promise<void>;
   /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
   testNotification(topic: string, token: string): Promise<void>;
   /**
@@ -2166,6 +2176,8 @@ export interface NimisApi {
    * in Settings, or in Finder. Rejects if the folder is gone or the app couldn't be started.
    */
   openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
+  /** The ids of the terminals Settings offers for `terminal`: on Linux, only installed ones. */
+  listTerminals(): Promise<string[]>;
   /** Opens a file attached to one of the thread's messages (its `path`) in its app. Refuses any other path. */
   openAttachment(threadId: string, path: string): Promise<void>;
   /** A file attached to one of the thread's messages (its `path`), as base64, for a device that can't open it on the Mac. Refuses any other path. */
