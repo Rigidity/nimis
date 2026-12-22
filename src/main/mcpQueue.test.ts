@@ -320,6 +320,36 @@ it("holds a requested fallback after a stop with an empty queue", async () => {
   expect(t.dispatch).not.toHaveBeenCalled();
 });
 
+it("names each state that keeps a worker from taking a message now", async () => {
+  const t = await steeringFixture();
+  const { backend, threadId } = t;
+  const refusal = async (args: object) => {
+    const result = await t.tools.call("send_message", { threadId, text: "next", ...args });
+    expect(result.isError).toBe(true);
+    return result.content[0].text;
+  };
+  expect(await refusal({ delivery: "idleOnly" })).toMatch(/^Not sent\. The worker's status is running\. idleOnly needs/);
+  expect(await refusal({ overrideUsageStop: true })).toMatch(/^Not sent\. The worker's status is running\./);
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  // Sending a queued message now also interrupts the turn, which isn't a stop.
+  backend["interrupted"].add(threadId);
+  expect(await refusal({ delivery: "steer" })).toMatch(/^Not sent\. The worker is stopping\. If the user asked/);
+  backend["forcing"].set(threadId, "queued");
+  expect(await refusal({ delivery: "steer" })).toMatch(/^Not sent\. The worker is switching to a queued message\./);
+  backend["forcing"].delete(threadId);
+  backend["interrupted"].delete(threadId);
+  backend["resumes"].set(threadId, {} as never);
+  for (const args of [{ delivery: "steer" }, { overrideUsageStop: true }]) expect(await refusal(args)).toMatch(/^Not sent\. The worker is resuming after a restart\./);
+  backend["resumes"].delete(threadId);
+  backend["settleAfterTurn"].add(threadId);
+  expect(await refusal({ delivery: "steer" })).toMatch(/^Not sent\. The worker is about to settle\./);
+  backend["settleAfterTurn"].delete(threadId);
+  const tasks = vi.spyOn(backend, "hasActiveTasks").mockReturnValue(true);
+  expect(await refusal({ delivery: "idleOnly" })).toMatch(/^Not sent\. The worker has background tasks running\./);
+  tasks.mockRestore();
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
 it.each(["steer", "idleOnly"])("names a paused queue when refusing %s", async delivery => {
   const t = await steeringFixture();
   feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });

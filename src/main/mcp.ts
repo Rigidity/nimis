@@ -77,7 +77,7 @@ interface ToolDef<S extends z.ZodRawShape> {
   /** Reads only. Sets the MCP readOnlyHint; otherwise it may change things (destructive if `destructive`). */
   readOnly?: boolean;
   destructive?: boolean;
-  /** What a private thread's ID gets, where a missing one gets more than "Thread unavailable." */
+  /** The refusal for a private thread's ID, matching what the tool says for a missing one. "Thread unavailable." by default. */
   unavailable?: string;
   /** Returns text, or anything else to send as JSON. Throws to report an error to the agent. */
   run(caller: Caller, args: z.infer<z.ZodObject<S>>): unknown;
@@ -223,9 +223,8 @@ const TOOLS = {
     },
     run: ({ backend, self }, args) => {
       const assignment = backend.desktops.submit(self, args);
-      // A requested start never starts a worker (see Desktops.submit). A repeated request can come after another takeover.
-      const leads = args.userRequested && args.action === "start" && backend.desktops.leads(self, assignment);
-      return { assignment, ...(leads && { note: "On the user's request, you now lead this active assignment in place of any earlier lead. No second worker started." }) };
+      // A requested start only ever takes over (see Desktops.submit).
+      return { assignment, ...(args.userRequested && args.action === "start" && { note: "On the user's request, this took over the active assignment from any earlier lead. No second worker started." }) };
     },
   }),
   ...beads,
@@ -1276,8 +1275,12 @@ async function workerModel(
   if (!backend.getSettings().workerModels.enabled) return { provider: requested.provider, model: requested.model, effort: requested.effort };
   if (!args.complexity || !args.reason?.trim()) throw new Error("The user's worker model rules are on: pass complexity (simple or complex) and a one-sentence reason.");
   await backend.freshUsage();
-  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, provider: requested.provider, from: requested.from }, args.overrideUsageStop === true);
-  if (!choice.ok) throw new Error(choice.fixable ? choice.why : `${choice.why} Don't work around the rules: end your turn and tell the user.`);
+  const request = { complexity: args.complexity, model: requested.model, effort: requested.effort, provider: requested.provider, from: requested.from };
+  const choice = backend.workerModel(request, args.overrideUsageStop === true);
+  if (!choice.ok) {
+    const override = !args.overrideUsageStop && backend.workerModel(request, true).ok ? " If the user asks to start one turn anyway, pass overrideUsageStop." : "";
+    throw new Error(choice.fixable ? choice.why : `${choice.why} Don't work around the rules: end your turn and tell the user.${override}`);
+  }
   const which = choice.rank === null ? "an override" : `${args.complexity} choice ${choice.rank} of ${backend.getSettings().workerModels[args.complexity].length}`;
   return { provider: choice.provider, model: choice.model, effort: choice.effort, modelChoice: { complexity: args.complexity, reason: args.reason, choice: which, decision: choice.why } };
 }

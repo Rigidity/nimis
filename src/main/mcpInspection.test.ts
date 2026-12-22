@@ -287,9 +287,10 @@ it("names why changes can't be read without telling private threads from missing
   const missing = await refusal("get_diff", { ...file, threadId: "missing" });
   expect(missing).toMatch(/No thread with that ID can be inspected/);
   for (const threadId of [assistant.id, hidden.id]) expect(await refusal("get_diff", { ...file, threadId })).toBe(missing);
-  for (const name of ["get_events", "get_queue", "list_tasks", "get_changes"] as const)
+  for (const name of ["get_events", "search_thread", "read_message", "get_queue", "list_tasks", "get_changes", "get_diff"] as const)
     for (const threadId of ["missing", assistant.id, hidden.id]) {
-      const direct = await t.tools.call(name, { threadId }), server = await t.tools.server().tools.find(d => d.name === name)!.run({ threadId });
+      const args = { threadId, query: "secret", seq: 1, offset: 0, proof: "x", ...(name === "get_diff" && file) };
+      const direct = await t.tools.call(name, args), server = await t.tools.server().tools.find(d => d.name === name)!.run(args);
       for (const result of [direct, server]) expect(result).toEqual({ isError: true, content: [{ type: "text", text: missing }] });
     }
   for (const [name, args, field] of [["get_diff", { section: "staged" }, "path"], ["get_changes", { limit: 99 }, "limit"]] as const) {
@@ -300,6 +301,10 @@ it("names why changes can't be read without telling private threads from missing
   writeFileSync(join(cwd, "code.ts"), "a line of ordinary text\n".repeat(60_000));
   sh(cwd, "add", ".");
   expect(await refusal("get_diff", file)).toMatch(/exceed the 1 MiB limit/);
+  writeFileSync(join(cwd, ".git"), `gitdir: ${t.dir}/elsewhere\n`);
+  const broken = await refusal("get_changes");
+  expect(broken).toMatch(/Git could not read the thread's checkout/);
+  expect(broken).not.toContain(t.dir);
   rmSync(cwd, { recursive: true });
   const gone = await refusal("get_changes");
   expect(gone).toMatch(/The thread's folder, its Git data or Git itself is missing/);

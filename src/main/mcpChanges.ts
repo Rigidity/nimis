@@ -54,8 +54,8 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
 
   const base = (await changesBase(project.path, cwd))?.commit ?? null;
   const files: (Selection & { added: number; removed: number })[] = [];
-  let missing = "No text change at that path and section. Refresh get_changes";
-  if (selection?.section === "committed" && !base) missing = "No merge base with the default branch was found to compare commits with";
+  if (selection?.section === "committed" && !base)
+    throw new InspectionError("Inspection unavailable. No merge base with the default branch was found to compare commits with.");
   for (const section of ["committed", "staged"] as const) {
     if (selection && selection.section !== section) continue;
     if (section === "committed" && !base) continue;
@@ -63,7 +63,7 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
     const diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=all"];
     const stats = await git(cwd, ...diff, "--numstat", "-z", ...range, "--");
     for (const record of stats.split("\0")) {
-      if (selection && record === `-\t-\t${selection.path}`) missing = "Binary change without a text patch";
+      if (selection && record === `-\t-\t${selection.path}`) throw new InspectionError("Inspection unavailable. Binary change without a text patch.");
       const match = /^(\d+)\t(\d+)\t([^\t\r\n]+)$/.exec(record);
       if (!match || !eligible(match[3])) continue;
       const [, added, removed, path] = match;
@@ -87,7 +87,7 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
       }
     }
   }
-  if (selection) throw new InspectionError(`Inspection unavailable. ${missing}.`);
+  if (selection) throw new InspectionError("Inspection unavailable. No text change at that path and section. Refresh get_changes.");
   return { files, base };
 }
 

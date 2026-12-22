@@ -83,8 +83,11 @@ it("recovers one desktop catch-up and one phone recap across restart and overlap
   expect(await t.backend.notifyUser(a.id, { message: "now" }, false, true)).toBe("Sent.");
   await t.backend.updateSettings({ attentionMode: "normal" });
   expect(await t.backend.notifyUser(a.id, { message: "now" }, true, true)).toBe("Sent now despite quiet hours. Settings unchanged.");
-  await t.backend.updateSettings({ attentionMode: "focus" });
-  expect(fetch).toHaveBeenCalledTimes(3);
+  const digest = { normal: { routine: "digest" as const, decision: "immediate" as const }, focus: defaultAttentionRules.focus };
+  await t.backend.updateSettings({ attentionRules: { [a.projectId]: digest }, phoneQuietHours: { ...hours, enabled: false } });
+  expect(await t.backend.notifyUser(a.id, { message: "now" }, true, true)).toBe("Sent now despite the catch-up digest. Settings unchanged.");
+  await t.backend.updateSettings({ attentionMode: "focus", attentionRules: {}, phoneQuietHours: hours });
+  expect(fetch).toHaveBeenCalledTimes(4);
   fetch.mockClear();
   for (const thread of [a, b]) {
     t.backend.sendUserMessage(thread.id, "hello");

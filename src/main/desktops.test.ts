@@ -1165,6 +1165,19 @@ async function pairedLead(a: Awaited<ReturnType<typeof setup>>["a"], sessions: M
   return { lead, call, inbox };
 }
 
+it("says why a paired worker can't take a message now, and queues it on request", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "first turn", fromUser: true });
+  await waitFor(() => b.statusOf(worker.id) === "idle", "worker idle");
+  b.backend.snoozeThread(worker.id, 60);
+  await x.poll();
+  const send = { threadId: worker.id, text: "continue", delivery: "steer" };
+  expect(await call("send_message", send)).toMatchObject({ error: true, text: expect.stringMatching(/The worker is snoozed\..*pass userRequested/) });
+  const queued = await call("send_message", { ...send, userRequested: true });
+  expect(JSON.parse(queued.text)).toMatchObject({ status: "Queued", reason: expect.stringMatching(/^Not steered\. The worker is snoozed\./) });
+});
+
 it("applies a requested usage exception to one paid turn on the paired host", async () => {
   const { a, b, x, sessions } = await setup();
   const { call } = await pairedLead(a, sessions);
@@ -1173,8 +1186,8 @@ it("applies a requested usage exception to one paid turn on the paired host", as
   await x.poll();
   await b.backend.updateSettings({ usageStopPercent: 10 });
   const send = { threadId: worker.id, text: "continue" };
-  expect((await call("send_message", send)).error).toBe(true);
-  expect((await call("send_message", { ...send, overrideUsageStop: true })).error).toBe(false);
+  expect(await call("send_message", send)).toMatchObject({ error: true, text: expect.stringMatching(/pass overrideUsageStop without delivery or pr/) });
+  expect(await call("send_message", { ...send, overrideUsageStop: true })).toMatchObject({ error: false, text: expect.stringMatching(/one-turn usage stop override/) });
   await waitFor(() => b.results(worker.id).length === 2 && b.statusOf(worker.id) === "idle", "requested turn");
   expect((await call("send_message", send)).error).toBe(true);
 });
@@ -1764,7 +1777,6 @@ it.each([true, false])("transfers an active assignment and stops the same remote
   const takeover = { ...start, request: randomUUID(), userRequested: true };
   expect(() => x.submit(other.id, { ...takeover, id: randomUUID() })).toThrow(/No matching active/);
   expect(x.submit(other.id, { ...takeover, id })).toBe(id);
-  expect([other.id, lead.id].map(owner => x.leads(owner, id))).toEqual([true, false]);
   expect(x.inspect(lead.id).jobs).toHaveLength(0);
   if (human) await x.ui({ op: "cancel", id });
   else x.submit(other.id, { action: "stop", device: start.device, request: randomUUID(), id });
@@ -1772,9 +1784,6 @@ it.each([true, false])("transfers an active assignment and stops the same remote
   await waitFor(() => b.statusOf(worker.id) === "idle", "stopped");
   expect(b.backend.listThreads()).toHaveLength(1);
   x["data"].jobs.find(j => j.id === id)!.closed = true;
-  // The same request again returns the assignment, which it no longer leads.
-  expect(x.submit(other.id, { ...takeover, id })).toBe(id);
-  expect(x.leads(other.id, id)).toBe(false);
   expect(() => x.submit(lead.id, { ...takeover, request: randomUUID() })).toThrow(/No matching active/);
   expect(x.state().jobs).toHaveLength(1);
 });

@@ -766,7 +766,7 @@ const prompt = first?.kind === "user" && first.uuid ? {
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.${overridable ? " If the user asks to start one turn anyway, pass overrideUsageStop." : ""}`);
+throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.${override ? ` If the user asks to start one turn anyway, pass ${override}.` : ""}`);
 ~~~~
 
 ### Another assistant settings proposal pending
@@ -857,7 +857,7 @@ throw new Error("Not sent. Instructions changed. Use the latest instructions nex
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-throw new Error("Not sent. The worker must be idle with an empty queue.");
+if (busy) throw new Error(`Not sent. ${busy} idleOnly needs an idle worker with an empty queue and no background tasks.`);
 ~~~~
 
 ### Immediate delivery

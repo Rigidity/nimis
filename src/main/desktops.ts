@@ -1590,10 +1590,6 @@ export class Desktops {
     this.schedule(p);
     return id;
   }
-  /** Whether `owner` leads this assignment and it's still open. */
-  leads(owner: string, id: string) {
-    return this.data.jobs.some(j => j.id === id && j.owner === owner && !j.closed);
-  }
   // Private feedback on a worker is human direction.
   supersedePending(owner: string) {
     let changed = false;
