@@ -4,7 +4,7 @@
 // and desktops.ts all go through here. Phones connected to this computer come in through remote.ts, with
 // credentials of their own, and see hidden threads as usual.
 //
-// Text an agent or the user wrote is left alone: only what Nimis supplies is covered.
+// Text an agent or the user wrote is left alone, except as the input of a call to one of Nimis's own tools.
 
 import type { ApprovalRequest, Schedule, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult } from "@shared/types";
 import type { PrAssignment } from "@shared/workDecision";
@@ -49,7 +49,9 @@ export class DesktopView {
       // Whether it was ever hidden is this computer's business.
       hideFromComputers: null,
       parentId: this.hidden(t.parentId) ? null : t.parentId,
-      forkedFrom: this.hidden(t.forkedFrom?.threadId) ? null : t.forkedFrom,
+      // Its folders include earlier ancestors', which can be hidden, and only a session here needs them.
+      forkedFrom: !t.forkedFrom || this.hidden(t.forkedFrom.threadId) ? null : { ...t.forkedFrom, cwds: [] },
+      error: this.mentions(t.error ?? undefined) ? HIDDEN_NOTE : t.error,
       ...(t.watchedThreadIds && { watchedThreadIds: t.watchedThreadIds.filter((id) => !this.hidden(id)) }),
     };
   }

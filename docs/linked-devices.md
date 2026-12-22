@@ -43,7 +43,7 @@ When you ask for it, an agent can also add a project with `add_project`, on its 
 
 ## Hide threads from other computers
 
-Right-click a thread and check **Hide from other computers**, or use the command palette. **Settings → Threads → Hide threads from other computers** sets the default for every thread without its own choice, including existing ones. It starts off.
+Right-click a thread and check **Hide from other computers**, or use the command palette. **Settings → Threads → Hide threads from other computers** sets the default for every thread without its own choice, including existing ones. It starts off. You can also ask an agent to hide or show a thread, change the default or start a thread hidden.
 
 - **Linked desktops** don't list, open, search or change a hidden thread, and their agents can't reach it. That includes a phone or agent looking at your threads through another desktop. The owning Mac enforces this for every request.
 - **Your phone**, connected to the Mac that has the thread, sees it as usual, with its notifications, and can hide or show it. Nimis goes by how a device was paired: anything paired as a phone counts as one, including a browser on another computer.
@@ -53,7 +53,7 @@ A thread that a hidden thread starts, or a fork of one, starts hidden. You can s
 
 Hiding takes effect at the next sync, within seconds. An offline desktop can keep showing the last title it saw until it reconnects. Watches from other desktops end with a note that the thread is no longer reachable. Assignments from there become unavailable, and scheduled runs that were set up there are skipped while the thread is hidden, so a one-time run that comes due then doesn't happen. A follow-up you asked for there that waits for the thread to be idle is this Mac's own, so it still runs. A hidden thread's agent can still work with threads on other desktops: messaging, watching, starting or scheduling one shows the hidden thread's ID there.
 
-Nimis removes a hidden thread from what it writes itself in visible threads: parent and fork links, watch updates, sender notes, briefings and the results of its own tools. It doesn't edit what you or an agent wrote, so a reply, title, branch, commit or PR can still mention the thread. A Nimis version from before this setting ignores it, so going back to one shows hidden threads on linked desktops again.
+Nimis removes a hidden thread from what it writes itself in visible threads: parent and fork links, watch updates, sender notes, briefings and the calls and results of its own tools. It doesn't edit what else you or an agent wrote, so a reply, title, branch, commit or PR can still mention the thread. A Nimis version from before this setting ignores it, so going back to one shows hidden threads on linked desktops again.
 
 ## Sidebar on linked Macs
 

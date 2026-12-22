@@ -710,7 +710,6 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   snoozeChoices: readonly number[];
   /** Whether threads settle on their own once their PRs are done, unless one says otherwise (Settings.autoSettleMerged). */
   autoSettle: boolean;
-  /** Whether threads are hidden from other computers unless one says otherwise (Settings.hideFromComputers). */
   /** The editor and terminal its menu opens the folder in. */
   openApps: OpenApps | null;
   actions: RowActions;
@@ -799,7 +798,6 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   wakeLong: string;
   snoozeChoices: readonly number[];
   autoSettle: boolean;
-  /** Whether threads are hidden from other computers unless one says otherwise (Settings.hideFromComputers). */
   openApps: OpenApps | null;
   actions: RowActions;
 }) {

@@ -317,7 +317,7 @@ it("refuses hidden threads on their own computer, whatever the other one asks, a
   const sender = { thread: randomUUID(), permissionMode: "auto" as const };
   const requests = (id: string) => [
     { kind: "read", id, sender }, { kind: "send", id, sender, text: "hi" }, { kind: "interrupt", id, sender }, { kind: "settle", id, sender, userRequested: true },
-    { kind: "snooze", id, sender, minutes: 5 }, { kind: "rename", id, sender, title: "Mine" }, { kind: "changes", id, sender },
+    { kind: "snooze", id, sender, minutes: 5 }, { kind: "answer", id, sender, approvalId: randomUUID(), allow: true }, { kind: "unsettle", id, sender }, { kind: "unsnooze", id, sender }, { kind: "rename", id, sender, title: "Mine" }, { kind: "changes", id, sender },
     { kind: "manage", id, sender, change: { action: "delete", removeWorktree: false }, userRequested: true },
     { kind: "inspect", id, sender, tool: "get_events", args: { threadId: id } },
   ];
@@ -509,6 +509,14 @@ it("starts a hidden thread's children and forks hidden, leaves assistants out, a
   const seq = backend.getEvents(secret.id).findLast(e => e.event.kind === "reply")!.seq;
   const fork = await backend.createThread({ projectId: project.id, prompt: "hello", fork: { threadId: secret.id, seq } });
   expect(own(fork)).toBe(true);
+  // A fork shown, then forked again: a linked desktop learns nothing of the first one's folder.
+  backend.setHideFromComputers(fork.id, false);
+  await waitFor(() => t.statusOf(fork.id) === "idle", "idle fork");
+  const last = backend.getEvents(fork.id).findLast(e => e.event.kind === "reply")!.seq;
+  const again = await backend.createThread({ projectId: project.id, prompt: "hello", fork: { threadId: fork.id, seq: last } });
+  expect(own(again)).toBeNull();
+  expect(t.thread(again.id)!.forkedFrom!.cwds).toHaveLength(2);
+  expect(backend.desktopView.thread(t.thread(again.id)!).forkedFrom).toMatchObject({ threadId: fork.id, cwds: [] });
   // Showing the parent leaves its children as they are.
   backend.setHideFromComputers(secret.id, false);
   expect([own(secret), own(child)]).toEqual([false, true]);

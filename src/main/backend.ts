@@ -1573,7 +1573,7 @@ export class Backend {
             ? () => this.scheduler.refreshCreator(creator, recheck, action) : undefined;
           // Whoever scheduled it from another computer must be able to reach it.
           if (pairedLead || creator?.startsWith("paired:")) input = { ...input, hideFromComputers: false };
-          return this.createThread(input, pairedLead ? undefined : owner, [], recheck, undefined, { pairedLead, refreshSchedule, scheduled });
+          return this.createThread(input, pairedLead ? undefined : owner, [], recheck, undefined, { pairedLead, refreshSchedule, scheduled, creator });
         },
         workerRoles: (owner, project) => this.workerRoles(owner, project),
         recovering: id => this.resumes.has(id),
@@ -3622,7 +3622,7 @@ export class Backend {
    */
   async createThread(input: CreateThreadInput & { suggestedTitle?: string; links?: ExplicitLink[]; fromUser?: true }, fromThread?: string, watch: WatchEvent[] = [], recheckSchedule?: () => void, reservedId?: string,
     // pairedLead: the thread on a paired desktop that asked for this one, which can't be its parent here (see Desktops.createPaired).
-    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; scheduled?: ScheduledInput; refreshSchedule?: () => Promise<() => void> }): Promise<Thread> {
+    request?: { recheck?: () => void; overrideUsageStop?: boolean; pairedLead?: string; pairedDevice?: string; scheduled?: ScheduledInput; refreshSchedule?: () => Promise<() => void>; creator?: string }): Promise<Thread> {
     const overrideUsageStop = request?.overrideUsageStop === true;
     // Who delegated it, here or on a paired desktop.
     const lead = fromThread ?? request?.pairedLead;
@@ -3721,7 +3721,7 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       parentId: fromThread ?? null,
-      hideFromComputers: this.startsHidden(input.hideFromComputers, [fromThread, fork?.origin.threadId]),
+      hideFromComputers: this.startsHidden(input.hideFromComputers, [fromThread, fork?.origin.threadId, request?.creator]),
       ...(local && { privacy: "private" as const }),
     });
     // Watched from the start, so no news is missed.
@@ -7538,7 +7538,7 @@ export class Backend {
         : s.creatorId === id ? "Its runs are skipped while its owner is settled."
         : s.creatorId ? "Its runs are skipped while this thread is settled."
         : "It reopens this thread when it next runs.";
-      const other = [s.threadId, s.creatorId, s.route?.primaryId].find(t => t && t !== id)?.split(":").at(-1);
+      const other = [s.threadId, s.creatorId].find(t => t && t !== id)?.split(":").at(-1);
       left.push(`Schedule "${s.name}" (${s.id}${other ? `, with thread ${other}` : ""}) is kept. ${effect}`);
     }
     if (this.desktops.scheduleDependsOn(id, "active"))

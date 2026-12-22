@@ -337,6 +337,19 @@ it.each(["stopped", "private", "settled", "role", "deleted role", "missing deleg
     backend.shutdown();
   });
 
+it("starts what a hidden thread scheduled hidden, also when the assistant delivers it", async () => {
+  const t = await followUpFixture();
+  t.backend.setHideFromComputers(t.owner, true);
+  const ran = async (s: { id: string; nextRunAt: number }) => {
+    await t.due(s.nextRunAt);
+    const id = t.store.getSchedule(s.id)!.lastThreadId!;
+    return t.store.getThread(id)!;
+  };
+  const delivered = await ran(await t.schedule());
+  expect(delivered).toMatchObject({ parentId: t.primary.id, hideFromComputers: true });
+  t.backend.shutdown();
+});
+
 it("honors role and creator limits, locks local edits and never reuses a creation request", async () => {
   const t = await followUpFixture();
   t.backend.updateTemplate(t.role.id, { permissionMode: "plan" });
