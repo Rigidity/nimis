@@ -12,6 +12,36 @@ Neither provider can open the other's sessions. Your next message starts a new o
 
 A thread can't switch while a turn, approval, question or background task is open, or while it's settled. A paused queue stays paused. If the new session fails before doing any work, the thread returns to its old provider and session, and your message waits in the queue. Switching back restores the old session too, unless the new one has done something or you stopped it. Then it gets a handoff. Each turn's usage counts for the provider that ran it. Assistants switch in **Settings → Assistant**.
 
+## Rolling back to an earlier turn
+
+**Roll back to here** under an earlier reply puts the thread's files and conversation back to how they were after it. The later turns stay in the timeline, dimmed, and the agent no longer knows about them. Your next message continues from that reply. It works with Claude Code and Codex, on this Mac and from a paired phone.
+
+The confirmation lists every file that would change. It marks those that also changed outside this thread's turns, which are probably your own edits, because they are undone too.
+
+**Undo** beside the rollback puts the files, the conversation and what was staged back. It's there until the thread's next turn. After that you can still roll back to any recorded turn, including one that was undone.
+
+**What stays as it is:**
+
+- **The branch and its commits.** Files changed by later commits show as uncommitted changes. Pushes, PRs and anything else outside the folder aren't undone.
+- **Ignored files.** Nimis doesn't record them, so it can't tell you if they changed.
+- **Files over 10 MB, unreadable files and submodules.** The confirmation names those that changed. The same goes for an ignored file that's now where a recorded one was. Undo can't bring these back either.
+- **The queue.** Its messages are kept, and wait until you resume it.
+
+Staged changes are unstaged. A turn from before a provider switch takes the thread back to the provider that ran it, if that's still available.
+
+**When you can't roll back:**
+
+- The thread is working, has background work running, is waiting for an answer or is settled.
+- Another thread is working in the same folder, or has worked there since that turn. Nimis can't tell if a thread that has since been deleted did.
+- The branch was switched, rebased or reset since, has merged other work, or its commits are already on the remote's default branch. A merge or rebase that's unfinished has to be finished first.
+- The provider can't restore the conversation. Nimis checks that before it touches any file.
+
+**Fork from here** still works for most of these, since a fork gets its own worktree. Only turns that finished with a reply and whose files were recorded can be gone back to (see [What each turn changed](turn-changes.md)). You can't go back to before the first turn.
+
+If something fails partway, Nimis puts the files back. If it can't, or it closed partway, the timeline says so, the conversation stays where it was, and **Undo** restores the files.
+
+Agents can't roll threads back. A linked Mac's thread can only be rolled back on that Mac.
+
 ## Tasks without a project
 
 On desktop or phone, use **No project → +** in the sidebar, or **New thread without a project** on the welcome screen. No repositories need to be registered. Each thread has its own folder under the app data directory (`general/<thread id>`) and its own browser partition. Reopening or resuming uses that same folder. Deleting the thread removes an empty folder and leaves saved files in place. Normal provider permissions still apply. The working directory alone does not restrict filesystem access.

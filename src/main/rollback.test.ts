@@ -286,12 +286,12 @@ describe("a rollback is refused", { timeout: 90_000 }, () => {
     await t.turn(id, write("a.txt", "two\n"));
     const [point] = t.points(id);
     expect((await t.preview(id, point.seq)).blocked).toBeNull();
-    let release = () => {};
+    let release: (() => void) | undefined;
     t.edits.push(() => new Promise((resolve) => (release = resolve)));
-    t.backend.sendMessage(earlier, "slow");
-    await waitFor(() => !t.edits.length, "the other thread's turn");
+    t.backend.sendMessage(earlier, "more");
+    await waitFor(() => !!release, "the other thread's turn");
     await refused(t, id, point.seq, /^The thread “.*” is working in this folder. You can use Fork from here instead/);
-    release();
+    release!();
     await t.idle(earlier, 2);
     await refused(t, id, point.seq, /has worked in this folder since then.*Fork from here/);
     // Its own folder is only its own.

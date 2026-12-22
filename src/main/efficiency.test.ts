@@ -127,3 +127,18 @@ test("counts a thread that moved between providers for whichever did each turn, 
   expect(report.codex.workers).toMatchObject({ results: 1, directListUsd: 2 });
   expect([report.claude.retainedMergedPRs, report.codex.retainedMergedPRs, report.unknown.retainedMergedPRs]).toEqual([1, 0, 1]);
 });
+
+test("counts a turn that was rolled back for the provider that ran it", () => {
+  event("w", 10, { ...result, turnCostUsd: 1 });
+  event("w", 11, { kind: "provider-switched", from: { provider: "claude" }, provider: "codex" });
+  event("w", 20, { ...result, turnCostUsd: 2 });
+  // Back to Claude, and then within it. Codex, where the thread is now, ran what follows the last switch.
+  event("w", 21, { kind: "rolled-back", to: 1, from: { provider: "codex" }, provider: "claude" });
+  event("w", 30, { ...result, turnCostUsd: 4 });
+  event("w", 31, { kind: "rolled-back", to: 5 });
+  event("w", 40, { ...result, turnCostUsd: 8 });
+  event("w", 41, { kind: "provider-switched", from: { provider: "claude" }, provider: "codex" });
+  const report = efficiency(db);
+  expect(report.claude.workers).toMatchObject({ results: 3, directListUsd: 13 });
+  expect(report.codex.workers).toMatchObject({ results: 1, directListUsd: 2 });
+});

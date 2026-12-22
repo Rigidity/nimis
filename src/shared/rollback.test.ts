@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import { forkPoints } from "./forks";
+import { liveEvents, rollbackPoints, undoableRollback, undoneRanges, undoneSeqs } from "./rollback";
+import type { StoredEvent, ThreadEvent } from "./types";
+
+const events = (...list: ThreadEvent[]): StoredEvent[] => list.map((event, i) => ({ seq: i + 1, threadId: "t", at: i, event }));
+/** A turn that finished, as three events. */
+const turn = (id: string): ThreadEvent[] => [
+  { kind: "user", text: id, uuid: `u-${id}` },
+  { kind: "reply", id, sessionId: "s", blocks: [{ type: "text", text: "Done." }] },
+  { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null },
+];
+const back = (to: number, over: Partial<Extract<ThreadEvent, { kind: "rolled-back" }>> = {}): ThreadEvent => ({ kind: "rolled-back", to, prompt: null, ...over });
+const live = (list: StoredEvent[]) => liveEvents(list).map((e) => e.seq);
+const ids = (list: { uuid: string }[]) => list.map((p) => p.uuid);
+
+describe("undone events", () => {
+  it("are those between a rollback and the turn it went back to", () => {
+    const list = events(...turn("a"), ...turn("b"), back(3), ...turn("c"));
+    expect(live(list)).toEqual([1, 2, 3, 7, 8, 9, 10]);
+    expect([...undoneSeqs(list)]).toEqual([4, 5, 6]);
+    expect(liveEvents(events(...turn("a")))).toHaveLength(3);
+  });
+
+  it("count again once the rollback was undone, or a later one went forward", () => {
+    // b, back to a, undone: only the rollback itself is gone.
+    expect(live(events(...turn("a"), ...turn("b"), back(3), back(6, { undo: true })))).toEqual([1, 2, 3, 4, 5, 6, 8]);
+    // Back to a, then forward to b.
+    expect(live(events(...turn("a"), ...turn("b"), ...turn("c"), back(3), back(6)))).toEqual([1, 2, 3, 4, 5, 6, 11]);
+    // Two that both stand.
+    expect(undoneRanges([{ seq: 10, to: 3 }, { seq: 20, to: 13 }])).toEqual([{ after: 13, before: 20 }, { after: 3, before: 10 }]);
+  });
+
+  it("aren't any for one that only changed files", () => {
+    expect(live(events(...turn("a"), ...turn("b"), back(6, { cutShort: "Failed." })))).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+});
+
+describe("rollbackPoints", () => {
+  it("are the finished turns, less the one the conversation is at", () => {
+    expect(ids(rollbackPoints(events(...turn("a"), ...turn("b")), "claude"))).toEqual(["a"]);
+    // A turn that failed since makes the last finished one somewhere to go back to.
+    expect(ids(rollbackPoints(events(...turn("a"), { kind: "user", text: "b" }, { kind: "interrupted" }), "claude"))).toEqual(["a"]);
+    // At a now, so b, which was undone, is.
+    expect(ids(rollbackPoints(events(...turn("a"), ...turn("b"), back(3)), "claude"))).toEqual(["b"]);
+    expect(ids(rollbackPoints(events(...turn("a"), ...turn("b"), back(3), back(6, { undo: true })), "claude"))).toEqual(["a"]);
+  });
+
+  it("include those from before a provider switch, with the provider that ran each", () => {
+    const list = events(...turn("a"), { kind: "provider-switched", from: { provider: "codex", model: null }, provider: "claude", model: null }, ...turn("b"),
+      back(3, { from: { provider: "claude", model: null }, provider: "codex", model: null }), { kind: "user", text: "c" });
+    expect(rollbackPoints(list, "codex").map((p) => [p.uuid, p.provider])).toEqual([["b", "claude"]]);
+    const codex = events({ kind: "user", text: "a" }, { kind: "reply", id: "a", sessionId: "s", codexTurnId: "t1", phase: "final_answer", blocks: [{ type: "text", text: "Done." }] },
+      { kind: "turn-end", ok: true, codexTurnId: "t1", durationMs: 0, turns: 1, sessionCostUsd: null }, ...list.slice(3).map((e) => e.event));
+    expect(rollbackPoints(codex, "codex").map((p) => [p.uuid, p.provider])).toEqual([["a", "codex"], ["b", "claude"]]);
+  });
+});
+
+it("forks start only from turns that still count", () => {
+  const moved: ThreadEvent = { kind: "provider-switched", from: { provider: "claude", model: null }, provider: "claude", model: null };
+  expect(ids(forkPoints(events(...turn("a"), ...turn("b"), back(3), ...turn("c"))))).toEqual(["a", "c"]);
+  // Going back over a switch makes the session before it the thread's again.
+  expect(ids(forkPoints(events(...turn("a"), moved, ...turn("b"))))).toEqual(["b"]);
+  expect(ids(forkPoints(events(...turn("a"), moved, ...turn("b"), back(3))))).toEqual(["a"]);
+});
+
+it("a rollback can be undone until something else happens", () => {
+  const rolled = events(...turn("a"), ...turn("b"), back(3));
+  expect(undoableRollback(rolled)?.seq).toBe(7);
+  expect(undoableRollback(events(...rolled.map((e) => e.event), { kind: "setup", text: "ok" } as unknown as ThreadEvent))?.seq).toBe(7);
+  expect(undoableRollback(events(...rolled.map((e) => e.event), { kind: "user", text: "c" }))).toBeNull();
+  expect(undoableRollback(events(...rolled.map((e) => e.event), back(6, { undo: true })))).toBeNull();
+  expect(undoableRollback(events(...turn("a")))).toBeNull();
+});

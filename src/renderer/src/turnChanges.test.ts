@@ -18,6 +18,8 @@ it("says whose edits it can't tell apart, and when it counts from before the tur
   expect(turnScope({ ...turn, since: "last-turn" }, false)).toContain("worktree since an earlier turn. This can include changes from earlier turns");
   expect(turnScope({ ...turn, since: "commit" }, true)).toContain("since the last commit before this turn. This includes uncommitted work");
   expect(turnScope({ ...turn, since: "resumed" }, true)).toContain("since this turn first started, including while Nimis was closed.");
+  expect(turnScope({ ...turn, since: "rollback" }, true)).toBe("What rolling back changed in the project folder.");
+  expect(turnOption({ ...turn, since: "rollback" }, turn.at)).toContain("· Rolled back");
   expect(turnScope({ ...turn, reopened: true }, true)).toContain("while this turn ran, up to when Nimis opened again.");
 });
 

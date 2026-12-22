@@ -728,6 +728,31 @@ it("shows a provider switch to an older Nimis as a new session, which it knows",
   expect(older.at(-1)!.event).toEqual({ kind: "new-session", provider: "codex", model: "gpt-6-luna" });
 });
 
+it("shows a rollback to an older Nimis as a new session", async () => {
+  const { x, y, a } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
+  const { call } = await share(x, y, "control");
+  a.store.appendEvent(id, { kind: "rolled-back", to: 1, prompt: "first" });
+  a.store.appendEvent(id, { kind: "rolled-back", to: 1, prompt: null, from: { provider: "claude", model: null }, provider: "codex", model: "gpt-6-luna" });
+  const read = async () => (await call({ kind: "read", id, after: 0 })).events!;
+  const peer = [...(x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()][0];
+  const features = peer.features;
+  peer.features = [...new Set([...features, "rollback-events/1", "agent-provider/1"])];
+  expect(await read()).toEqual(a.backend.getEvents(id));
+  peer.features = features.filter((f) => f !== "rollback-events/1");
+  expect((await read()).slice(-2).map((e) => e.event)).toEqual([{ kind: "new-session", provider: "claude", model: null }, { kind: "new-session", provider: "codex", model: "gpt-6-luna" }]);
+});
+
+it("doesn't roll back a linked desktop's thread, and says where it is", async () => {
+  const { x, a, b } = await setup();
+  const { id } = await b.backend.createThread({ projectId: b.project.id, prompt: "first", workspace: "local" });
+  await x.poll();
+  const { device } = a.backend.desktops.pairedTarget(id)!;
+  const reason = `That thread is on ${device}, and rolling back works only with threads on this desktop.`;
+  await expect(a.backend.rollbacks.preview(id, 1)).rejects.toThrow(reason);
+  await expect(a.backend.rollbacks.run(id, 1)).rejects.toThrow(reason);
+});
+
 it("pages history and streams in the other direction, steering, queuing and refusing stale delivery", async () => {
   const { x, y, a, b, sessions } = await setup(true);
   const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
