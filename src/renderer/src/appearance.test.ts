@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { bundledThemes } from "shiki";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { contrast, type Hex, resolveTheme, type Theme, type ThemeState } from "@shared/theme";
@@ -126,7 +128,7 @@ describe("a window", () => {
     expect(p.classes.has("dark")).toBe(false);
   });
 
-  it("offers a paired device a theme of its own, and changes the one it's showing", async () => {
+  it("offers a paired device a theme of its own, and shows which one is picked", async () => {
     const p = await page();
     const { AppearanceSettings } = await import("./AppearanceSettings");
     const { TooltipProvider } = await import("./components/ui/tooltip");
@@ -141,15 +143,37 @@ describe("a window", () => {
     expect(drawn()).toEqual({ own: undefined, picked: ["light"] });
     expect(drawn(null)).toEqual({ own: "false", picked: ["light"] });
     expect(drawn("t")).toEqual({ own: "true", picked: ["t"] });
-    expect([undefined, null, "dark"].map((own) => p.scope(state("light", [], own)))).toEqual(["shared", "shared", "device"]);
+  });
+
+  it("changes everyone's theme, or this device's alone once it has its own", async () => {
+    const p = await page();
+    const asks = (own: string | null | undefined, act: () => void) => {
+      p.setThemeState(state("light", [], own));
+      p.nimis.chooseTheme.mockClear();
+      act();
+      return (p.nimis.chooseTheme.mock.calls as unknown[][])[0];
+    };
+    expect(asks(undefined, () => void p.pickTheme("dark"))).toEqual(["dark", "shared"]);
+    expect(asks(null, () => void p.pickTheme("dark"))).toEqual(["dark", "shared"]);
+    expect(asks("system", () => void p.pickTheme("dark"))).toEqual(["dark", "device"]);
+    expect(asks(null, () => void p.setOwnTheme(true))).toEqual(["light", "device"]);
+    expect(asks("dark", () => void p.setOwnTheme(false))).toEqual([null, "device"]);
   });
 
   it("keeps a newer choice when an older answer comes late", async () => {
     const p = await page();
-    const chosen = p.chooseTheme("t", "shared");
+    const chosen = p.pickTheme("t");
     await p.reply(1, state("t", [theme({ dark })]));
     await chosen;
     await p.reply(0, state("light"));
     expect(p.vars.get("--background")).toBe("#1f1410");
   });
+});
+
+it("starts with the app, and colors its code and toasts", () => {
+  const source = (file: string) => readFileSync(join(import.meta.dirname, file), "utf8");
+  expect(source("main.tsx")).toMatch(/^startAppearance\(\);$/m);
+  expect(source("components/ai-elements/code-block.tsx")).toContain("codeColors(useAppearance())");
+  expect(source("ReviewDiff.tsx")).toContain("...colors, tokenizeMaxLineLength");
+  expect(source("components/ui/sonner.tsx")).toContain("theme={mode}");
 });

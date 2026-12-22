@@ -3,7 +3,7 @@
 // custom theme sets those variables to its own, checked colors (see src/shared/theme.ts).
 
 import { useSyncExternalStore } from "react";
-import { type DerivedPalette, derivePalette, type PaletteMode, type ResolvedTheme, resolveTheme, type ThemeState } from "@shared/theme";
+import { type DerivedPalette, derivePalette, type PaletteMode, type ResolvedTheme, resolveTheme, type ThemeChoice, type ThemeState } from "@shared/theme";
 import { showError } from "./errors";
 
 /** The last state this device saw, so a page opens in its theme before nimis has answered. */
@@ -87,12 +87,17 @@ async function load(): Promise<void> {
   if (ask === asked) setThemeState(next);
 }
 
-/** Picks a theme and shows it at once. */
-export async function chooseTheme(...choice: Parameters<typeof window.nimis.chooseTheme>): Promise<void> {
+async function choose(...choice: Parameters<typeof window.nimis.chooseTheme>): Promise<void> {
   const ask = ++asked;
   const next = await window.nimis.chooseTheme(...choice);
   if (ask === asked) setThemeState(next);
 }
+
+/** Picks a theme and shows it at once: for this device alone once it has one of its own, or for all. */
+export const pickTheme = (choice: ThemeChoice): Promise<void> => choose(choice, state.own ? "device" : "shared");
+
+/** Gives this device a theme of its own, the shared one to begin with, or takes it back to that. */
+export const setOwnTheme = (on: boolean): Promise<void> => choose(on ? state.shared : null, "device");
 
 /** Shows the saved theme now, then follows nimis and the system. Call once, after window.nimis is set. */
 export function startAppearance(): void {
@@ -108,9 +113,6 @@ export function startAppearance(): void {
 // The same getter for a page drawn without a window, as tests draw them.
 const getAppearance = () => appearance;
 const getThemeState = () => state;
-/** Whose theme a change made here is: this device's own once it has one, or everyone's. */
-export const scope = ({ own }: ThemeState): "shared" | "device" => (own ? "device" : "shared");
-
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);

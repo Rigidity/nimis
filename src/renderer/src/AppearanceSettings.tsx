@@ -5,7 +5,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { chooseTheme, scope, useThemeState } from "./appearance";
+import { pickTheme, setOwnTheme, useThemeState } from "./appearance";
 import { showError } from "./errors";
 import { IconButton, SettingRow } from "./FormParts";
 
@@ -38,7 +38,6 @@ export function AppearanceSettings() {
   const [deleting, setDeleting] = useState<Theme | null>(null);
   const choice = state.own ?? state.shared;
   const paired = state.own !== undefined;
-  const pick = (next: ThemeChoice | null, where: "shared" | "device") => void chooseTheme(next, where).catch(showError);
   // Working out a palette takes a few milliseconds, too long to repeat whenever the page is drawn.
   const options = useMemo(() => [
     ...BUILT_INS.map((b) => ({ ...b, palettes: b.modes.map((mode) => derivePalette(BUILT_IN_PALETTES[mode], mode)), theme: null })),
@@ -52,12 +51,12 @@ export function AppearanceSettings() {
       {paired && (
         <Card className="gap-0 py-0">
           <SettingRow id="own-theme" title="Use a different theme on this device" description="Off, it shows the computer’s theme, and picking one here changes both." compact>
-            <Checkbox id="own-theme" checked={state.own !== null} onCheckedChange={(on) => pick(on === true ? state.shared : null, "device")} />
+            <Checkbox id="own-theme" checked={state.own !== null} onCheckedChange={(on) => void setOwnTheme(on === true).catch(showError)} />
           </SettingRow>
         </Card>
       )}
       <Card className="gap-0 py-0">
-        <RadioGroup aria-label="Theme" value={choice} onValueChange={(next) => pick(next, scope(state))} className="gap-0">
+        <RadioGroup aria-label="Theme" value={choice} onValueChange={(next) => void pickTheme(next).catch(showError)} className="gap-0">
           {options.map(({ choice: value, name, description, palettes, theme }) => (
             <div key={value} className="flex items-center gap-3 px-4.5 py-3 not-first:border-t">
               <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
