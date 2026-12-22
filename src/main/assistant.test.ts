@@ -1,7 +1,7 @@
 import { renameSync, existsSync, linkSync, symlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
+import { caseSensitive, makeBackend, makeClone, tempDir, waitFor } from "../test/helpers";
 import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
 import { speakableText } from "@shared/speakable";
@@ -145,7 +145,7 @@ describe("the assistant", () => {
     const first = await t.backend.createAssistant({});
     const profile = { name: "Research", instructions: "" };
     const second = await t.backend.createAssistant({ profile });
-    const sameHome = join(first.cwd, "..", "ASSISTANT");
+    const sameHome = caseSensitive ? first.cwd : join(first.cwd, "..", "ASSISTANT");
     await expect(t.backend.createAssistant({ profile, folder: sameHome })).rejects.toThrow(/projects/);
     await t.backend.updateSettings({ worktreesDir: join(sameHome, "worktrees") });
     await expect(t.backend.manageAssistant(second.id, "reset")).rejects.toThrow(/outside/);

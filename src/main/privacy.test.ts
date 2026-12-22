@@ -4,15 +4,13 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultAttentionRules } from "@shared/attention";
 import { isOrdinary, localEvent } from "@shared/privacy";
-import { makeBackend, makeProject, sh, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
+import { caseSensitive, makeBackend, makeProject, sh, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 import { memoryContext } from "./memory";
 import { nimisMcp } from "./mcp";
 import { PairedThreads } from "./pairedThreads";
 
 const secret = "sentinelBlueHeron490";
-/** Whether folders that differ only in case are different ones to Nimis, as on most Linux filesystems. */
-const caseSensitive = process.platform === "linux" && !existsSync(tempDir().toUpperCase());
 const row = {
   id: "ordinary", projectId: "p", title: "public", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
   worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
@@ -189,7 +187,7 @@ describe("local-only conversations", () => {
     const alias = join(dir, "alias");
     symlinkSync(home.path, alias, "dir");
     await expect(backend.addProject(alias)).rejects.toThrow(/unavailable/);
-    for (const folder of [alias, join(alias, "new", "home"), join(dir, "HIDDEN")]) {
+    for (const folder of [alias, join(alias, "new", "home"), ...(caseSensitive ? [] : [join(dir, "HIDDEN")])]) {
       await expect(backend.createAssistant({ folder })).rejects.toThrow(/unavailable/);
     }
     for (const privacy of ["private", "incognito", "unknown"]) {
@@ -252,7 +250,7 @@ describe("local-only conversations", () => {
     store.insertThread({ ...row, id: "hidden-thread", projectId: "hidden", cwd: path, assistant: true, privacy: "private" });
     const first = await backend.createAssistant({});
     const profile = { name: "Research", instructions: "Summarize" };
-    for (const folder of [alias, join(alias, "nested"), join(dir, "PRIVATE")]) {
+    for (const folder of [alias, join(alias, "nested"), ...(caseSensitive ? [] : [join(dir, "PRIVATE")])]) {
       await expect(backend.createAssistant({ profile, folder })).rejects.toThrow(/unavailable/);
     }
     const second = await backend.createAssistant({ profile });
