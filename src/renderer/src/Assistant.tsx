@@ -69,7 +69,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
       details={<p>The Coding preset improves with Nimis updates. Lines you add after it are kept, and each new session gets the latest preset. If you edit the preset itself, your copy stays as it is and updates are shown here to compare.</p>}>
       <div className="mb-2 flex gap-2">
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit({ draft: asDraft("") })}>Blank</Button>
-        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, asDraft(ASSISTANT_INSTRUCTIONS)))}>Coding</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, instructions!, ASSISTANT_INSTRUCTIONS))}>Coding</Button>
       </div>
       {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">Switching assistants discards unsaved instructions.</p>}
       {presetUpdated && homeId && saved !== undefined && draft !== "" &&

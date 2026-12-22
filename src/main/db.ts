@@ -1867,9 +1867,9 @@ export class Store {
     const known = Number.isInteger(version) && version! > 0 && version! <= CODING_PRESET_VERSION;
     const compared = followCodingPreset(instructions, CODING_PRESET_VERSION) !== undefined ? CODING_PRESET_VERSION
       // Version 0 follows no older preset, so editing an edited copy can't turn into one.
-      : known ? version : this.savedInstructions(home)?.version ?? (this.codingPresetUpdated(home) ? 0 : null);
+      : known ? version : this.codingPresetUpdated(home) ? 0 : this.savedInstructions(home)?.version;
     this.setSetting(`assistantInstructions:${home}`, instructions);
-    if (compared !== undefined && compared !== null) this.compareCodingPreset(home, compared);
+    if (compared != null) this.compareCodingPreset(home, compared);
     this.invalidateProposals(home);
   }
 

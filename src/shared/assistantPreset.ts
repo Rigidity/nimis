@@ -62,8 +62,7 @@ Unless the user explicitly asks to wait, finish independent work and end the tur
 Nimis sends updates asynchronously. On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.`;
 
 /**
- * Every Coding preset nimis has shipped since assistants began saving copies, oldest first and ending
- * with the one above. Saved copies are recognized by these (see codingPreset.ts), so when the wording
+ * Every Coding preset an assistant may have saved a copy of, oldest first and ending with the one above. Saved copies are recognized by these (see codingPreset.ts), so when the wording
  * changes, append the new preset and keep the rest. A version is its place in the list, from 1.
  */
 export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [

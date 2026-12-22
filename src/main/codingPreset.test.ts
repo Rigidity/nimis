@@ -31,7 +31,7 @@ it("lists every preset, ending with the current one", () => {
   const current = { length: ASSISTANT_INSTRUCTIONS.length, sha256: hash(ASSISTANT_INSTRUCTIONS) };
   expect(CODING_PRESETS.at(-1), "The preset changed. Append its length and hash to CODING_PRESETS, keeping the ones there.").toEqual(current);
   // Never replace an entry: assistants still have copies of it. Add each new one here too.
-  expect(CODING_PRESETS.slice(0, 5)).toEqual([
+  expect(CODING_PRESETS).toEqual([
     { length: 4841, sha256: "966bf7df5d2a821c448deb3491def480597f2ca271feb03c827eb2f5d42fa7f4" },
     { length: 4879, sha256: "7da8b2504b5595446e9b13b16cc301f26e80c94f00a2bb9305357fd2bdb06dec" },
     { length: 4859, sha256: "bcf9bc8c5b99af6ab7888e498b57e17832ad53d1bde2691b0bc7f0f77ffaf66d" },
@@ -138,11 +138,14 @@ it("never puts back preset lines the user deleted, even when that leaves an olde
   await t.backend.startNewSession(id, undefined, FIRST, CODING_PRESET_VERSION);
   expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
   expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
-  // Nor by undoing the other edits of a copy saved before versions were kept.
-  t.store.setSetting(`assistantInstructions:${home}`, EDITED);
-  await t.backend.startNewSession(id, undefined, FIRST);
-  expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
-  expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
+  // Nor by undoing the other edits of a copy, whether or not its version is known.
+  for (const version of [null, 1]) {
+    t.store.setSetting(`assistantInstructions:${home}`, EDITED);
+    if (version) t.store.compareCodingPreset(home, version);
+    await t.backend.startNewSession(id, undefined, FIRST);
+    expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
+    expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
+  }
   await t.backend.startNewSession(id, undefined, FIRST, CODING_PRESET_VERSION);
   // Nor through a later edit that leaves the version out, or an update.
   t.store.compareCodingPreset(home, CODING_PRESET_VERSION - 1);
@@ -150,6 +153,17 @@ it("never puts back preset lines the user deleted, even when that leaves an olde
   expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
   await t.backend.startNewSession(id, undefined, FIRST + "\nMine.");
   expect(t.backend.getAssistantInstructions(home)).toBe(FIRST + "\nMine.");
+  await t.backend.shutdown();
+});
+
+it("records the version when a session starts right away on a copy saved before versions were kept", async () => {
+  const t = await setUp();
+  for (const instructions of [FIRST, ASSISTANT_INSTRUCTIONS.replace("## Review", "## Reviews")]) {
+    const { id, projectId: home } = await t.legacy(FIRST);
+    await t.backend.startNewSession(id, undefined, instructions, CODING_PRESET_VERSION);
+    expect(t.backend.getAssistantInstructions(home)).toBe(instructions);
+    expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+  }
   await t.backend.shutdown();
 });
 
