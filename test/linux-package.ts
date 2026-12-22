@@ -4,7 +4,7 @@
 //   xvfb-run -a node_modules/.bin/tsx test/linux-package.ts
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -108,9 +108,14 @@ await until("the checkout to quit", () => checkout.exitCode !== null || checkout
 await until("its profile to be free", async () => (await processesUsing(database))?.length === 0);
 
 step("Starts from the menu entry");
+// Commands only the login shell's PATH has, which note the environment Nimis runs them in.
 const probe = mkdtempSync(join(tmpdir(), "nimis-login-path-"));
+const seen = join(probe, "seen");
+mkdirSync(seen);
+for (const [name, then] of [["claude", "exit 1"], ["codex", "exit 1"], ["gh", "exit 1"], ["git", 'exec /usr/bin/git "$@"']])
+  writeFileSync(join(probe, name), `#!/bin/sh\nenv > "${seen}/${name}.$$"\n${then}\n`, { mode: 0o755 });
 const profile = [".bash_profile", ".bash_login", ".profile"].map((name) => join(homedir(), name)).find((file) => existsSync(file)) ?? join(homedir(), ".profile");
-appendFileSync(profile, `\nexport PATH="$PATH:${probe}"\n`);
+appendFileSync(profile, `\nexport PATH="${probe}:$PATH"\n`);
 execFileSync("desktop-file-validate", [entry], { stdio: "inherit" });
 execFileSync("gio", ["launch", entry], { env: menu, stdio: "inherit" });
 let pid = await started(built);
@@ -128,9 +133,13 @@ const renderer = running("--type=renderer")[0];
 const status = readFileSync(`/proc/${renderer}/status`, "utf8");
 assert.match(status, /^NSpid:\s+\d+\s+\d+/m, "the renderer has no namespace of its own");
 assert.match(status, /^Seccomp:\s+2$/m);
-const [backend] = (await processesUsing(database))!.filter((opener) => opener !== pid);
-const environment = readFileSync(`/proc/${backend}/environ`, "utf8").split("\0");
-assert(environment.find((line) => line.startsWith("PATH="))?.split(/[=:]/).includes(probe), "the login shell's PATH is missing");
+const [ran] = await until("Nimis to run a command from the login shell's PATH", () => {
+  const files = readdirSync(seen);
+  return files.length > 0 && files;
+});
+console.log(`Ran ${ran}`);
+const environment = readFileSync(join(seen, ran), "utf8").split("\n");
+assert(environment.some((line) => line.startsWith(`PATH=${probe}:`)));
 assert.deepEqual(environment.filter((line) => /^(APPIMAGE|APPDIR|ARGV0|OWD)=/.test(line)), []);
 
 step("A second click brings the running one forward");
