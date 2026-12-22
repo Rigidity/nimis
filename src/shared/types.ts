@@ -370,10 +370,10 @@ export interface ReplyHeadline {
   source: "rule" | "model";
 }
 
-/** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
 /** "saving" while a new session is on its way that will replace the edited copy with other instructions. */
 export type PresetUpdate = "open" | "saving";
 
+/** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
 export interface CreateAssistantInput {
   /** Omitted for legacy setup. An explicit home always means restore that home only. */
   profile?: { name: string; instructions: string; assistantId?: string; presetVersion?: number };

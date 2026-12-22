@@ -33,7 +33,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const [edit, setEdit] = useState<InstructionsEdit>({});
   const { draft } = edit;
   const presetVersion = comparedVersion(!!presetUpdate, edit);
-  const asDraft = (value: string) => value === saved ? undefined : value;
+  // Text that matches the saved copy is still an edit while a session is about to save something else.
+  const asDraft = (value: string) => value === saved && presetUpdate !== "saving" ? undefined : value;
   const editInstructions = (value: string) => setEdit({ ...edit, draft: asDraft(value) });
   const instructions = draft ?? saved;
   useEffect(() => {
@@ -112,6 +113,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         await (draft === undefined ? window.nimis.startNewSession(assistant.id, sessionModel)
           : window.nimis.startNewSession(assistant.id, sessionModel, draft, presetVersion));
         toast.success("New session requested. Changes apply when the new session starts.");
+        if (homeId && presetUpdate) setPresetUpdate(await window.nimis.getAssistantPresetUpdate(homeId));
       } catch (err) {
         showError(err);
       } finally {

@@ -34,11 +34,11 @@ export function CodingPresetUpdate({ saved, edit, saving, disabled: off, setEdit
     <section aria-label="Coding preset update" className="mb-2 space-y-2 rounded-md border p-3 text-xs">
       <p className="font-medium">The Coding preset was updated</p>
       <p className="text-muted-foreground">{saving
-        ? "The session you started will save your new instructions. This is how the editor differs from your saved copy."
+        ? `The session you started will save your new instructions.${text === saved ? "" : " This is how the editor differs from your saved copy."}`
         : replaced
         ? "The new preset is in the editor below, not saved yet. This is how the editor differs from your saved copy."
         : "You edited your copy, so it wasn’t changed. Using the new preset would make these changes and keep what you added after it."}</p>
-      <AssistantSettingsDiff short before={saving || replaced ? saved : text} after={saving || replaced ? text : next} />
+      {!(saving && text === saved) && <AssistantSettingsDiff short before={saving || replaced ? saved : text} after={saving || replaced ? text : next} />}
       <div className="flex flex-wrap gap-2">
         {replaced
           ? <Button size="sm" variant="outline" disabled={disabled} onClick={() => setEdit(replaced)}>Go back to my copy</Button>

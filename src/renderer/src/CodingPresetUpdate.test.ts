@@ -65,7 +65,12 @@ it("offers no way back once a session is about to save the editor", () => {
     const html = renderToStaticMarkup(createElement(CodingPresetUpdate, input));
     expect(html).toContain("The session you started will save your new instructions");
     expect(html).not.toContain("not saved yet");
+    expect(html).toContain("differs from your saved copy");
   }
+  // Reopened, the editor has the saved copy again, with nothing to compare.
+  const html = renderToStaticMarkup(createElement(CodingPresetUpdate, { ...props(), saving: true }));
+  expect(html).toContain("The session you started will save your new instructions.</p>");
+  expect(html).not.toContain("Changes");
 });
 
 it("compares the editor with the saved copy once the new preset is there", () => {
