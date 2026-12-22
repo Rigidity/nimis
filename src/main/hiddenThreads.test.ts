@@ -297,6 +297,11 @@ it("stops a linked desktop's schedules, PR news and assignments for a thread onc
 
   for (const t of [id, worker.id]) b.backend.setHideFromComputers(t, true);
   wire.length = 0;
+  // News that comes before the watch ends isn't kept for it.
+  expect(owner.prWatches?.[x.state().id]).toHaveLength(1);
+  b.github.setStatus("acme/app", 1, { checks: "passing" });
+  await b.backend.refreshLinks(id);
+  expect(owner.prNews?.[x.state().id] ?? []).toEqual([]);
   // Watching it again before the directory catches up keeps nothing either.
   expect((await tool("watch_thread", { threadId: id, events: ["pr-ci"] })).error).toBe(true);
   expect(owner.prWatches?.[x.state().id]).toBeUndefined();
@@ -314,9 +319,6 @@ it("stops a linked desktop's schedules, PR news and assignments for a thread onc
   // Agents on its own computer still see who has the PR.
   const local = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "lead", hideFromComputers: true });
   expect(JSON.stringify(y.inspect(local.id, { project: b.project.name, ref: "acme/app#1" }).route)).toContain(id);
-  b.github.setStatus("acme/app", 1, { checks: "passing" });
-  await b.backend.refreshLinks(id);
-  expect(owner.prNews?.[x.state().id]).toBeUndefined();
   const before = prompts();
   await due();
   expect(prompts()).toBe(before);

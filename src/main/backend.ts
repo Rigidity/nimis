@@ -198,7 +198,7 @@ import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecis
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
-import { DesktopView } from "./desktopView";
+import { DesktopView, othersWorking } from "./desktopView";
 import { Desktops } from "./desktops";
 import type { WatchInputs } from "./pairedAgents";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
@@ -9056,7 +9056,7 @@ export class Backend {
       const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
       const resumes = settings.resumeOnLaunch;
       const effect =
-        `Every thread's session stops, this one's included. ${working === 0 ? "No other thread is working" : `${working} other ${working === 1 ? "thread is" : "threads are"} working`}` +
+        `Every thread's session stops, this one's included. ${othersWorking(working)}` +
         (resumes
           ? "; a turn that's cut off carries on once Nimis is back, and approvals still waiting are asked again then."
           : "; resuming after a restart is off in Settings, so a turn that's cut off stops until it's sent a message.") +

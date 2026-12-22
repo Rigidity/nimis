@@ -1,12 +1,12 @@
 // What a linked desktop may see of this one. A thread hidden from other computers (see
 // hiddenFromComputers) isn't there for them: it's left out of every list, refused by id, and taken out
-// of what Nimis itself writes about it in threads that are visible. pairedThreads.ts, pairedAgents.ts
-// and desktops.ts all go through here. Phones connected to this computer come in through remote.ts, with
+// of what Nimis itself writes about it in threads that are visible. Whatever answers a linked desktop goes
+// through here. Phones connected to this computer come in through remote.ts, with
 // credentials of their own, and see hidden threads as usual.
 //
 // Text an agent or the user wrote is left alone, except as the input of a call to one of Nimis's own tools.
 
-import type { ApprovalRequest, Schedule, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult } from "@shared/types";
+import type { ApprovalRequest, Schedule, ScheduledInput, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult } from "@shared/types";
 import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
 import { FOLLOW_UP_FOR, FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL } from "@shared/threadRefs";
@@ -14,7 +14,7 @@ import { BRIEFING_CONTEXT_START } from "./briefing";
 import type { Store } from "./db";
 import { frameWatchNote, isNimisNote, watchNoteLines } from "@shared/watchNote";
 
-type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "getValue" | "toolCallInput" | "toolCallResult">;
+type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "getSchedule" | "getValue" | "toolCallInput" | "toolCallResult">;
 type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
 
 const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -28,8 +28,12 @@ const FOLLOW_UP = new RegExp(`(\\n\\n${FOLLOW_UP_FOR})thread ([0-9a-f-]{36})(?=\
 const WATCHER = new RegExp(`(${literal(WATCHER_ANSWER)}|${literal(WATCHER_DENIAL)})([0-9a-f-]{36})`, "g");
 // A watch update quotes the call that waits for approval, which can be one that starts a hidden thread (see watchLine).
 const WAITING_CALL = /( is waiting for approval \S+ to use Nimis · [\w ]+): "(?:[^"\\]|\\.)*"/g;
+/** What a relaunch's approval says of the other threads. */
+export const othersWorking = (n: number): string => (n === 0 ? "No other thread is working" : `${n} other ${n === 1 ? "thread is" : "threads are"} working`);
 /** How many threads there are, as a relaunch's approval and list_projects give it, which tells of hidden ones. */
 const WORKING = / (?:No other thread is|\d+ other threads? (?:is|are)) working(?=[;.])/;
+/** What a briefing says of the threads past the ones it lists. */
+const UNLISTED = /^- … and \d+ more\.$/gm;
 const ACTIVE = /("activeThreads":\s*)\d+/g;
 const REQUEST = /^(Nimis · [\w ]+): "[\s\S]*"$/;
 const FORK = new RegExp(`^${FORKED_FROM}[\\s\\S]*”\\.`);
@@ -98,7 +102,10 @@ export class DesktopView {
   /** A message Nimis put together: a report on watched threads, or another thread's message and its sender. */
   messageText(text: string): string {
     if (isNimisNote(text)) text = text.replace(WAITING_CALL, "$1.");
-    if (!this.mentions(text)) return text;
+    if (!this.mentions(text)) {
+      const briefing = text.indexOf(BRIEFING_CONTEXT_START);
+      return briefing >= 0 && this.store.hasHiddenThreads() ? text.slice(0, briefing) + text.slice(briefing).replace(UNLISTED, "- … and more.") : text;
+    }
     // What a scheduled follow-up adds to its prompt (see Scheduler.checkReady).
     text = text.replace(FOLLOW_UP, (all, lead: string, id: string) =>
       this.hidden(id) ? `${lead}a thread hidden from this computer` : all);
@@ -119,9 +126,10 @@ export class DesktopView {
         const text = event.fromUser ? event.text : event.fromNimis && this.mentions(event.text) && !isNimisNote(event.text) ? HIDDEN_UPDATE : this.messageText(event.text);
         const rows = event.watchUpdates?.filter((row: WatchDisplay) => !this.mentions(row)).map((row) => "request" in row && row.request
           ? { ...row, body: row.body.replace(WAITING_CALL, "$1."), request: row.request.replace(REQUEST, "$1.") } : row);
-        if (!lead && text === event.text && !rows) return event;
+        const scheduled = this.scheduled(event.scheduled);
+        if (!lead && text === event.text && !rows && scheduled === event.scheduled) return event;
         const { delegatedBy, watchUpdates, ...rest } = event;
-        return { ...rest, text, ...(delegatedBy && !lead && { delegatedBy }), ...(rows?.length && { watchUpdates: rows }) };
+        return { ...rest, text, ...(scheduled && { scheduled }), ...(delegatedBy && !lead && { delegatedBy }), ...(rows?.length && { watchUpdates: rows }) };
       }
       case "auto-answered":
         return this.hidden(event.byThread) ? { ...event, byThread: "hidden" } : event;
@@ -167,6 +175,13 @@ export class DesktopView {
     if (call?.name === NIMIS_TOOL + "list_projects") return { ...r, text: r.text.replace(ACTIVE, "$1null") };
     const text = r.text.replace(WATCHER, (all, lead: string, id: string) => (this.hidden(id) ? `${lead}hidden` : all));
     return text === r.text ? r : { ...r, text };
+  }
+
+  /** The schedule a message came from. One that's gone may have been a hidden thread's. */
+  private scheduled(from: ScheduledInput | undefined): ScheduledInput | undefined {
+    if (!from || !this.store.hasHiddenThreads()) return from;
+    const schedule = this.store.getSchedule(from.id);
+    return schedule && !this.hidesSchedule(schedule) ? from : { id: "hidden", name: null };
   }
 
   hidesSchedule(s: Pick<Schedule, "threadId" | "creatorId">): boolean {

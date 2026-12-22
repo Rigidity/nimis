@@ -10,8 +10,10 @@ export const PEER_PREFIX = "From the lead on the paired desktop (agent input): "
 // How Nimis names another thread in text it adds. DesktopView finds a hidden thread by these.
 export const FORKED_FROM = "Forked from “";
 export const FOLLOW_UP_FOR = "Scheduled follow-up for ";
+// @prompt Watcher answer and denial openings
 export const WATCHER_ANSWER = "Answer from watching thread ";
 export const WATCHER_DENIAL = "Denied by the thread watching this one (";
+// @endprompt
 
 /** The message as another thread's agent sent it: its text, then a note naming the sender's id. */
 export function withSenderNote(text: string, senderId: string): string {

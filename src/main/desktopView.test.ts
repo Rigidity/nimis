@@ -1,11 +1,12 @@
 // What a linked desktop is given instead of what Nimis wrote about a hidden thread, one case per kind.
+import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished } from "vitest";
-import type { ApprovalRequest, ThreadEvent } from "@shared/types";
+import type { ApprovalRequest, ScheduledInput, Thread, ThreadEvent } from "@shared/types";
 import { WATCHER_ANSWER, withSenderNote } from "@shared/threadRefs";
 import { frameWatchNote } from "@shared/watchNote";
 import { makeProject, waitFor } from "../test/helpers";
-import { briefingContext } from "./briefing";
-import { HIDDEN_NOTE } from "./desktopView";
+import { briefingContext, MAX_LISTED_THREADS } from "./briefing";
+import { HIDDEN_NOTE, othersWorking } from "./desktopView";
 import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 
 const TITLE = "Sentinel heron plans";
@@ -30,7 +31,7 @@ async function fixture() {
 }
 
 it("takes a hidden thread out of messages Nimis put together, and keeps the rest", async () => {
-  const { view, seen, secret, open, project } = await fixture();
+  const { backend, view, seen, secret, open, project } = await fixture();
   const line = (id: string, title: string) => `Watched thread ${id} "${title}" finished its turn.`;
   expect(seen({ kind: "user", text: withSenderNote("go on", secret.id), delegatedBy: secret.id })).toEqual({ kind: "user", text: "go on" });
   expect(seen({ kind: "user", fromNimis: true, text: frameWatchNote([line(secret.id, TITLE), line(open.id, open.title)]) }))
@@ -51,6 +52,15 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   const follow = `Check on it.\n\nScheduled follow-up for thread ${secret.id}.`;
   const shown = "Check on it.\n\nScheduled follow-up for a thread hidden from this computer.";
   expect(seen({ kind: "user", text: follow, scheduled: { id: "s", name: null } })).toMatchObject({ text: shown });
+  // Nor whose schedule a message came from, when that was a hidden thread's or is gone.
+  const from = async (creator: string) => {
+    const made = await nimisMcp(backend, creator).call("create_schedule", { requestId: creator, input: { name: "Heron check", projectId: project.id, threadId: open.id, prompt: `Go, ${creator}`, when: { kind: "cron", cron: "@hourly" }, workspace: "local", model: "claude-haiku-5-5", permissionMode: "auto", effort: "low" } }) as { isError?: boolean; content: { text: string }[] };
+    expect(made.isError, made.content[0].text).toBeFalsy();
+    return { id: JSON.parse(made.content[0].text).id as string, name: "Heron check" };
+  };
+  const [theirs, own, gone] = [await from(secret.id), await from(open.id), { id: randomUUID(), name: "Heron check" }];
+  const source = (scheduled: ScheduledInput) => (seen({ kind: "user", text: "Go", scheduled }) as { scheduled?: unknown }).scheduled;
+  expect([theirs, own, gone].map(source)).toEqual([{ id: "hidden", name: null }, own, { id: "hidden", name: null }]);
   expect(seen({ kind: "user", text: withSenderNote(follow, open.id) })).toMatchObject({ text: withSenderNote(shown, open.id) });
   const briefing = `Brief me.\n\n${briefingContext({ projectName: project.name, since: null, now: Date.now(), github: { unavailable: false, checkedAt: null }, threads: [secret, open].map(t => ({ ...t, headline: { seq: 1, text: `About ${t.title}`, source: "rule" as const } })) })}`;
   expect(briefing).toContain(TITLE);
@@ -58,6 +68,11 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   // One about visible threads only is left as it is.
   const clear = `Brief me.\n\n${briefingContext({ projectName: project.name, since: null, now: Date.now(), github: { unavailable: false, checkedAt: null }, threads: [open] })}`;
   expect(seen({ kind: "user", text: clear })).toEqual({ kind: "user", text: clear });
+  // Except for how many it doesn't list, which can count hidden ones.
+  const long = (threads: Thread[]) => briefingContext({ projectName: project.name, since: null, now: Date.now(), github: { unavailable: false, checkedAt: null }, threads });
+  const many = long([...Array(MAX_LISTED_THREADS).fill(open), secret]);
+  expect(many).toContain("- … and 1 more.");
+  expect(seen({ kind: "user", text: many })).toEqual({ kind: "user", text: many.replace("and 1 more.", "and more.") });
   // What the user typed is theirs to share.
   const typed: ThreadEvent = { kind: "user", fromUser: true, text: `Look at ${secret.id}` };
   expect(view.event({ threadId: open.id, seq: 1, event: typed }).event).toBe(typed);
@@ -101,7 +116,7 @@ it("takes a hidden thread out of tool calls, answers, errors and references", as
   expect(notes).not.toContain(TITLE);
 });
 
-it("takes thread counts out while a thread is hidden, and only then", async () => {
+it("takes thread counts out while a thread is hidden", async () => {
   const { backend, view, seen, secret, open, store } = await fixture();
   const list = await nimisMcp(backend, open.id).call("list_projects", {}) as { content: { text: string }[] };
   const [{ text }] = list.content;
@@ -112,7 +127,7 @@ it("takes thread counts out while a thread is hidden, and only then", async () =
     return seen({ kind: "tool-results", results: [{ toolId: "p", text, isError: false }] });
   };
   const relaunch = (working: string) => ({ id: "r", threadId: open.id, toolName: RELAUNCH_TOOL, input: { relaunchInto: "main", effect: `Every thread's session stops, this one's included.${working}; a turn that's cut off carries on.` } }) as unknown as ApprovalRequest;
-  const all = [" No other thread is working", " 1 other thread is working", " 12 other threads are working"].map(relaunch);
+  const all = [0, 1, 12].map((n) => relaunch(" " + othersWorking(n)));
   expect(shown()).toMatchObject({ results: [{ text: uncounted }] });
   expect(view.approvals(all)).toEqual(all.map(() => relaunch(" Other threads may be working")));
   backend.setHideFromComputers(secret.id, false);

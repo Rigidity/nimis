@@ -1310,6 +1310,15 @@ return `${NIMIS_NOTE} ${post ? "Re-review to post" : "Read-only re-review"} (pre
   "Start with PRs, new and resolved findings and gaps in under 300 characters, then file, line and impact.";
 ~~~~
 
+### Watcher answer and denial openings
+
+[`src/shared/threadRefs.ts`](src/shared/threadRefs.ts)
+
+~~~~ts
+export const WATCHER_ANSWER = "Answer from watching thread ";
+export const WATCHER_DENIAL = "Denied by the thread watching this one (";
+~~~~
+
 ### Older watch footer (recognition only)
 
 [`src/shared/watchNote.ts`](src/shared/watchNote.ts)
