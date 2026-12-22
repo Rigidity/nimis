@@ -1,7 +1,7 @@
 import { BellRing, Copy, Glasses, KeyRound, Mic, RotateCcw, Sparkles } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { providerLabel, providerOfModel } from "@shared/providers";
-import { permissionModeLabel, type PermissionMode, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
+import { permissionModeLabel, type PermissionMode, type PresetUpdate, type RemoteAccessState, type Settings, type Thread } from "@shared/types";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -29,12 +29,10 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const name = nameOverride ?? homeName ?? (additional ? "" : "Assistant");
   const [creating, setCreating] = useState(false);
   const [saved, setSaved] = useState<string | undefined>(homeId ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
-  const [presetUpdated, setPresetUpdated] = useState(false);
+  const [presetUpdate, setPresetUpdate] = useState<PresetUpdate | null>(null);
   const [edit, setEdit] = useState<InstructionsEdit>({});
-  /** A session the user started will save new instructions, once the one before it has updated its notes. */
-  const [saving, setSaving] = useState(false);
   const { draft } = edit;
-  const presetVersion = comparedVersion(presetUpdated, edit);
+  const presetVersion = comparedVersion(!!presetUpdate, edit);
   const asDraft = (value: string) => value === saved ? undefined : value;
   const editInstructions = (value: string) => setEdit({ ...edit, draft: asDraft(value) });
   const instructions = draft ?? saved;
@@ -43,9 +41,9 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     let request = 0;
     function refresh(id: string) {
       const current = ++request;
-      void Promise.all([window.nimis.getAssistantInstructions(id), window.nimis.getAssistantPresetUpdated(id)]).then(([value, updated]) => {
+      void Promise.all([window.nimis.getAssistantInstructions(id), window.nimis.getAssistantPresetUpdate(id)]).then(([value, update]) => {
         if (current !== request) return;
-        setPresetUpdated(updated);
+        setPresetUpdate(update);
         const committed = value ?? ASSISTANT_INSTRUCTIONS;
         setSaved(committed);
         setEdit(edit => edit.draft === committed ? {} : edit);
@@ -53,17 +51,15 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     }
     refresh(homeId);
     const off = window.nimis.onEvent(e => {
-      const kind = e.type === "thread-event" && e.event.threadId === assistant?.id ? e.event.event.kind : undefined;
-      // The new session started, or an error called it off.
-      if (e.type === "resync" || kind === "new-session" || kind === "error") setSaving(false);
-      if (e.type === "resync" || (e.type === "assistant-settings-changed" && e.threadId === assistant?.id) || kind === "new-session") refresh(homeId);
+      if (e.type === "resync" || (e.type === "assistant-settings-changed" && e.threadId === assistant?.id)
+          || (e.type === "thread-event" && e.event.threadId === assistant?.id && e.event.event.kind === "new-session")) refresh(homeId);
     });
     return () => { request++; off(); };
   }, [homeId, assistant?.id, settings.assistantProfiles]);
   const keepMine = async (id: string) => {
     try {
       await window.nimis.keepAssistantInstructions(id, CODING_PRESET_VERSION);
-      setPresetUpdated(false);
+      setPresetUpdate(null);
     } catch (error) {
       showError(error);
     }
@@ -76,8 +72,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, asDraft(ASSISTANT_INSTRUCTIONS)))}>Coding</Button>
       </div>
       {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">Switching assistants discards unsaved instructions.</p>}
-      {presetUpdated && homeId && saved !== undefined && draft !== "" &&
-        <CodingPresetUpdate {...{ saved, edit, saving, setEdit }} disabled={creating} onKeep={() => void keepMine(homeId)} />}
+      {presetUpdate && homeId && saved !== undefined && draft !== "" &&
+        <CodingPresetUpdate {...{ saved, edit, setEdit }} saving={presetUpdate === "saving"} disabled={creating} onKeep={() => void keepMine(homeId)} />}
       <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={MAX_INSTRUCTIONS} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
     </SettingRow>
   );
@@ -112,13 +108,11 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Disconnects managed MCP accounts. Reconnect to use them. Other threads and projects keep running.";
     const startNew = async () => {
       setCreating(true);
-      if (draft !== undefined) setSaving(true);
       try {
         await (draft === undefined ? window.nimis.startNewSession(assistant.id, sessionModel)
           : window.nimis.startNewSession(assistant.id, sessionModel, draft, presetVersion));
         toast.success("New session requested. Changes apply when the new session starts.");
       } catch (err) {
-        setSaving(saving);
         showError(err);
       } finally {
         setCreating(false);

@@ -52,7 +52,7 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     updateRemoteAccess: vi.fn(),
     inspectReplyMemory: vi.fn(),
     getAssistantInstructions: vi.fn(),
-    getAssistantPresetUpdated: vi.fn(),
+    getAssistantPresetUpdate: vi.fn(),
     keepAssistantInstructions: vi.fn(),
     getAssistantBrowserProfile: vi.fn(),
     setAssistantBrowserProfile: vi.fn(),
@@ -185,7 +185,7 @@ describe("RemoteAccess", () => {
       await refused("cancelAssistantCalendarConnection", ["hidden-assistant", crypto.randomUUID()]);
       await refused("getAssistantTracking", ["hidden-assistant"]);
       expect(env.calls.getAssistantTracking).not.toHaveBeenCalled();
-      for (const name of ["getAssistantInstructions", "getAssistantPresetUpdated", "keepAssistantInstructions"] as const) {
+      for (const name of ["getAssistantInstructions", "getAssistantPresetUpdate", "keepAssistantInstructions"] as const) {
         await refused(name, ["hidden-home", 1], name);
         expect(env.calls[name]).not.toHaveBeenCalled();
       }

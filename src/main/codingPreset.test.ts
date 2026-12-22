@@ -87,7 +87,7 @@ it("gives a copy of an old preset the current one at its next session, and leave
   const { id, projectId: home } = await t.legacy(old);
   const current = ASSISTANT_INSTRUCTIONS + "\n\nPrefer small changes.";
   expect(t.backend.getAssistantInstructions(home)).toBe(current);
-  expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+  expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
   await t.backend.startNewSession(id);
   t.backend.sendMessage(id, "hello");
   await waitFor(() => t.results(id).length === 1, "first message");
@@ -103,33 +103,33 @@ it("gives a copy of an old preset the current one at its next session, and leave
 it("never rewrites an edited copy, and offers the update until the user keeps theirs or takes it", async () => {
   const t = await setUp();
   const { id, projectId: home } = await t.legacy(EDITED);
-  const updated = () => t.backend.getAssistantPresetUpdated(home);
+  const update = () => t.backend.getAssistantPresetUpdate(home);
   expect(t.backend.getAssistantInstructions(home)).toBe(EDITED);
-  expect(updated()).toBe(true);
+  expect(update()).toBe("open");
   // Edits made without comparing it leave it open.
   await t.backend.startNewSession(id, undefined, EDITED + "\nUse short answers.");
   expect(t.backend.getAssistantInstructions(home)).toBe(EDITED + "\nUse short answers.");
-  expect(updated()).toBe(true);
+  expect(update()).toBe("open");
 
   const events = t.events.length;
   expect(() => t.backend.keepAssistantInstructions(home, CODING_PRESET_VERSION - 1)).toThrow(/changed again/);
-  expect(updated()).toBe(true);
+  expect(update()).toBe("open");
   t.backend.keepAssistantInstructions(home, CODING_PRESET_VERSION);
-  expect(updated()).toBe(false);
+  expect(update()).toBeNull();
   expect(t.events.slice(events)).toContainEqual({ type: "assistant-settings-changed", threadId: id });
   expect(t.saved(home)).toBe(EDITED + "\nUse short answers.");
 
   // The next version of the preset asks again.
   t.store.compareCodingPreset(home, CODING_PRESET_VERSION - 1);
-  expect(updated()).toBe(true);
+  expect(update()).toBe("open");
   await t.backend.startNewSession(id, undefined, adoptCodingPreset(EDITED), CODING_PRESET_VERSION);
-  expect(updated()).toBe(false);
+  expect(update()).toBeNull();
   expect(t.backend.getAssistantInstructions(home)).toBe(ASSISTANT_INSTRUCTIONS + "\n\nPrefer small changes.");
   // Taking it and changing it in one go is done with it too.
   const tweaked = ASSISTANT_INSTRUCTIONS.replace("## Review", "## Reviews");
   await t.backend.startNewSession(id, undefined, tweaked, CODING_PRESET_VERSION);
   expect(t.backend.getAssistantInstructions(home)).toBe(tweaked);
-  expect(updated()).toBe(false);
+  expect(update()).toBeNull();
   await t.backend.shutdown();
 });
 
@@ -138,7 +138,7 @@ it("never puts back preset lines the user deleted, even when that leaves an olde
   const { id, projectId: home } = await t.create(ASSISTANT_INSTRUCTIONS);
   await t.backend.startNewSession(id, undefined, FIRST, CODING_PRESET_VERSION);
   expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
-  expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+  expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
   // Nor when the version is left out, with no update waiting.
   const { id: other, projectId: otherHome } = await t.create(ASSISTANT_INSTRUCTIONS);
   await t.backend.startNewSession(other, undefined, FIRST);
@@ -149,13 +149,13 @@ it("never puts back preset lines the user deleted, even when that leaves an olde
     if (version) t.store.compareCodingPreset(home, version);
     await t.backend.startNewSession(id, undefined, FIRST);
     expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
-    expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
+    expect(t.backend.getAssistantPresetUpdate(home)).toBe("open");
   }
   await t.backend.startNewSession(id, undefined, FIRST, CODING_PRESET_VERSION);
   // Nor through a later edit that leaves the version out, or an update.
   t.store.compareCodingPreset(home, CODING_PRESET_VERSION - 1);
   expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
-  expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
+  expect(t.backend.getAssistantPresetUpdate(home)).toBe("open");
   await t.backend.startNewSession(id, undefined, FIRST + "\nMine.");
   expect(t.backend.getAssistantInstructions(home)).toBe(FIRST + "\nMine.");
   await t.backend.shutdown();
@@ -167,7 +167,7 @@ it("records the version when a session starts right away on a copy saved before 
     const { id, projectId: home } = await t.legacy(FIRST);
     await t.backend.startNewSession(id, undefined, instructions, CODING_PRESET_VERSION);
     expect(t.backend.getAssistantInstructions(home)).toBe(instructions);
-    expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+    expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
   }
   await t.backend.shutdown();
 });
@@ -177,7 +177,7 @@ it("shows the update for edits from a page opened before it, and follows a copy 
   for (const version of [1, undefined, 0, 1.5, CODING_PRESET_VERSION + 1]) {
     const { projectId: edited } = await t.backend.createAssistant({ profile: { name: "Edited", instructions: EDITED, presetVersion: version } });
     expect(t.backend.getAssistantInstructions(edited)).toBe(EDITED);
-    expect(t.backend.getAssistantPresetUpdated(edited)).toBe(true);
+    expect(t.backend.getAssistantPresetUpdate(edited)).toBe("open");
     const { projectId: copy } = await t.backend.createAssistant({ profile: { name: "Copy", instructions: FIRST, presetVersion: version } });
     expect(t.backend.getAssistantInstructions(copy)).toBe(ASSISTANT_INSTRUCTIONS);
   }
@@ -188,12 +188,12 @@ it("forgets the version when an older nimis saves other text", async () => {
   const t = await setUp();
   const { projectId: home } = await t.create("Summarize books.");
   t.store.setSetting(`assistantInstructions:${home}`, EDITED);
-  expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
+  expect(t.backend.getAssistantPresetUpdate(home)).toBe("open");
   t.store.setSetting(`assistantInstructions:${home}`, FIRST);
   expect(t.backend.getAssistantInstructions(home)).toBe(ASSISTANT_INSTRUCTIONS);
   t.store.setSetting(`assistantInstructions:${home}`, "Read books.");
   expect(t.backend.getAssistantInstructions(home)).toBe("Read books.");
-  expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+  expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
   await t.backend.shutdown();
 });
 
@@ -203,23 +203,23 @@ it("has no update for edits of the current preset, or for blank and custom instr
   for (const instructions of [edited, "", "Summarize books."]) {
     const { projectId: home } = await t.create(instructions);
     expect(t.backend.getAssistantInstructions(home)).toBe(instructions);
-    expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+    expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
   }
   for (const instructions of ["", "Summarize books."]) {
     const { id, projectId: home } = await t.legacy(instructions);
-    expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+    expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
     // Text that stops being the preset stops hearing about it, even after an update was left open.
     t.store.setSetting(`assistantInstructions:${home}`, EDITED);
-    expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
+    expect(t.backend.getAssistantPresetUpdate(home)).toBe("open");
     await t.backend.startNewSession(id, undefined, instructions);
     expect(t.backend.getAssistantInstructions(home)).toBe(instructions);
-    expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+    expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
   }
   // An assistant that never saved any follows the preset as before.
   const { projectId: home } = await t.create("");
   t.store.setSetting(`assistantInstructions:${home}`, null);
   expect(t.backend.getAssistantInstructions(home)).toBeNull();
-  expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+  expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
   await t.backend.shutdown();
 });
 
@@ -255,7 +255,7 @@ it("keeps an edited copy and its waiting update when a deleted assistant is rest
   await t.backend.manageAssistant(id, "delete");
   await t.backend.createAssistant({ profile: { name: "Builder", instructions: EDITED, assistantId: home, presetVersion: CODING_PRESET_VERSION } });
   expect(t.saved(home)).toBe(EDITED);
-  expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
+  expect(t.backend.getAssistantPresetUpdate(home)).toBe("open");
   await t.backend.shutdown();
 });
 
@@ -265,11 +265,45 @@ it("refuses to keep a copy that a session switch is about to replace", async () 
   t.backend.sendMessage(id, "hello");
   await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "first message");
   // The notes turn runs first, and the new instructions are saved after it.
+  const changed = { type: "assistant-settings-changed", threadId: id };
+  let events = t.events.length;
   await t.backend.startNewSession(id, undefined, adoptCodingPreset(EDITED), CODING_PRESET_VERSION);
   expect(t.saved(home)).toBe(EDITED);
   expect(() => t.backend.keepAssistantInstructions(home, CODING_PRESET_VERSION)).toThrow(/on its way/);
-  await waitFor(() => t.eventKinds(id).includes("new-session"), "new session");
+  // Any page learns that it's coming, and when it's called off.
+  expect(t.backend.getAssistantPresetUpdate(home)).toBe("saving");
+  expect(t.events.slice(events)).toContainEqual(changed);
+  events = t.events.length;
+  await t.backend.interruptThread(id);
+  await waitFor(() => t.backend.getAssistantPresetUpdate(home) === "open", "switch called off");
+  expect(t.events.slice(events)).toContainEqual(changed);
+  await waitFor(() => t.statusOf(id) === "idle", "stopped");
+  // A switch that keeps the instructions has nothing to save.
+  await t.backend.startNewSession(id);
+  expect(t.backend.getAssistantPresetUpdate(home)).toBe("open");
+  await waitFor(() => t.eventKinds(id).includes("new-session") && t.statusOf(id) === "idle", "same instructions");
+  await t.backend.startNewSession(id, undefined, adoptCodingPreset(EDITED), CODING_PRESET_VERSION);
+  await waitFor(() => t.saved(home) !== EDITED, "new session");
   expect(t.saved(home)).toBe(adoptCodingPreset(EDITED));
+  expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
+  await t.backend.shutdown();
+});
+
+it("has the update open again as soon as a switch saves another edit, before the old session stops", async () => {
+  const t = await setUp();
+  const { id, projectId: home } = await t.legacy(EDITED);
+  t.backend.sendMessage(id, "hello");
+  await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "first message");
+  const seen: unknown[] = [];
+  const push = t.events.push.bind(t.events);
+  t.events.push = event => {
+    if (event.type === "thread-event" && event.event.event.kind === "new-session") seen.push(t.backend.getAssistantPresetUpdate(home));
+    return push(event);
+  };
+  await t.backend.startNewSession(id, undefined, EDITED + "\nMore.");
+  expect(t.backend.getAssistantPresetUpdate(home)).toBe("saving");
+  await waitFor(() => seen.length > 0, "new session");
+  expect(seen).toEqual(["open"]);
   await t.backend.shutdown();
 });
 
@@ -295,6 +329,6 @@ it("records the version when a running session updates its notes before the swit
   await t.backend.startNewSession(id, undefined, FIRST, CODING_PRESET_VERSION);
   await waitFor(() => t.eventKinds(id).includes("new-session"), "new session");
   expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
-  expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+  expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
   await t.backend.shutdown();
 });

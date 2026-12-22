@@ -371,6 +371,9 @@ export interface ReplyHeadline {
 }
 
 /** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
+/** "saving" while a new session is on its way that will replace the edited copy with other instructions. */
+export type PresetUpdate = "open" | "saving";
+
 export interface CreateAssistantInput {
   /** Omitted for legacy setup. An explicit home always means restore that home only. */
   profile?: { name: string; instructions: string; assistantId?: string; presetVersion?: number };
@@ -2042,8 +2045,8 @@ export interface NimisApi {
   getAssistantInstructions(assistantId: string): Promise<string | null>;
   /** The checklist and linked Macs' watches of the assistant whose thread this is. Read-only. */
   getAssistantTracking(threadId: string): Promise<import("./checklist").AssistantTracking>;
-  /** Whether the Coding preset has an update for the user to compare with their edited copy. */
-  getAssistantPresetUpdated(assistantId: string): Promise<boolean>;
+  /** An update of the Coding preset that the user hasn't compared with their edited copy, if there is one. */
+  getAssistantPresetUpdate(assistantId: string): Promise<PresetUpdate | null>;
   /** Keeps the edited copy, having compared it with this version of the preset (CODING_PRESET_VERSION). */
   keepAssistantInstructions(assistantId: string, version: number): Promise<void>;
   getAssistantMemory(assistantId?: string, view?: "expanded"): Promise<import("./memory").Memory>;

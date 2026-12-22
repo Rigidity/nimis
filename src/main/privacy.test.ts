@@ -259,7 +259,7 @@ describe("local-only conversations", () => {
     const second = await backend.createAssistant({ profile });
     for (const assistantId of ["hidden", "hidden-thread", "", "stale", project.id]) {
       expect(() => backend.getAssistantInstructions(assistantId)).toThrow(/unavailable/);
-      expect(() => backend.getAssistantPresetUpdated(assistantId)).toThrow(/unavailable/);
+      expect(() => backend.getAssistantPresetUpdate(assistantId)).toThrow(/unavailable/);
       expect(() => backend.keepAssistantInstructions(assistantId, CODING_PRESET_VERSION)).toThrow(/unavailable/);
       expect(() => backend.getAssistantPreferences(assistantId)).toThrow(/unavailable/);
       expect(() => backend.getAssistantMemory(assistantId)).toThrow(/unavailable/);

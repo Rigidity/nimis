@@ -30,7 +30,7 @@ const methods = {
   inspectReplyMemory: true,
   getAssistantInstructions: true,
   getAssistantTracking: true,
-  getAssistantPresetUpdated: true,
+  getAssistantPresetUpdate: true,
   keepAssistantInstructions: true,
   getAssistantMemory: true,
   changeAssistantMemory: true,

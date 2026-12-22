@@ -185,7 +185,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
+import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
 import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
@@ -3929,11 +3929,13 @@ export class Backend {
     this.checkUsageStop(thread.provider);
     const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);
     this.handoffs.set(threadId, { ...target, instructions, presetVersion, noteUuid, verify });
+    if (instructions !== undefined) this.emit({ type: "assistant-settings-changed", threadId });
   }
 
   /** Calls off the assistant's new session, saying why, and lets the messages held for it go to the current one. */
   private callOffHandoff(threadId: string, why: string): void {
     if (!this.handoffs.delete(threadId)) return;
+    this.emit({ type: "assistant-settings-changed", threadId });
     this.pokeRotation(threadId);
     this.appendEvent(threadId, { kind: "error", text: `The new session wasn't started: ${why} Start a new session again when it's ready.` });
     this.drainQueue(threadId);
@@ -3977,6 +3979,8 @@ export class Backend {
       if (awaitingReset) throw error;
       return;
     }
+    // Saved, even while the old session is still stopping.
+    target.instructions = undefined;
     this.emit({ type: "assignments-changed" });
     this.clearRotationDue(threadId, false);
     this.emitThread(threadId);
@@ -4278,20 +4282,27 @@ export class Backend {
     return this.store.assistantInstructions(assistantId);
   }
 
-  /** Whether an edited copy of the Coding preset has an update to compare (see Store.codingPresetUpdated). */
-  getAssistantPresetUpdated(assistantId: string) {
+  /** The update an edited copy of the Coding preset has to compare (see Store.codingPresetUpdated). */
+  getAssistantPresetUpdate(assistantId: string): PresetUpdate | null {
     if (!assistantId || !this.store.getAssistantHome(assistantId)) throw new Error("Assistant unavailable.");
-    return this.store.codingPresetUpdated(assistantId);
+    if (!this.store.codingPresetUpdated(assistantId)) return null;
+    return this.savingInstructions(assistantId) ? "saving" : "open";
+  }
+
+  /** Whether a new session with new instructions is on its way, which saves them once the one before it has updated its notes. */
+  private savingInstructions(assistantId: string): boolean {
+    const thread = this.store.getAssistantThread(assistantId);
+    return !!thread && this.handoffs.get(thread.id)?.instructions !== undefined;
   }
 
   /** Keeps the user's edited copy over the preset they compared it with, which a page from before an app update has old. */
   keepAssistantInstructions(assistantId: string, version: number) {
     if (!assistantId || !this.store.getAssistantHome(assistantId)) throw new Error("Assistant unavailable.");
     if (version !== CODING_PRESET_VERSION) throw new Error("The Coding preset changed again. Reload to compare it.");
-    const thread = this.store.getAssistantThread(assistantId);
-    if (thread && this.handoffs.get(thread.id)?.instructions !== undefined) throw new Error("A new session with new instructions is on its way. Wait for it to start.");
+    if (this.savingInstructions(assistantId)) throw new Error("A new session with new instructions is on its way. Wait for it to start.");
     if (!this.store.codingPresetUpdated(assistantId)) return;
     this.store.compareCodingPreset(assistantId, version);
+    const thread = this.store.getAssistantThread(assistantId);
     if (thread) this.emit({ type: "assistant-settings-changed", threadId: thread.id });
   }
 

@@ -122,20 +122,20 @@ it("reviews a proposal against the text the assistant gets now, and keeps an edi
   t.store.setSetting(`assistantInstructions:${t.home}`, old + "\nPrefer small changes.");
   const { id } = t.propose("propose_assistant_settings", { primaryId: t.assistant, change: { action: "instructions", text: "Proposed" } });
   expect(await t.request("reviewAssistantSettings", id)).toMatchObject({ body: { before: ASSISTANT_INSTRUCTIONS + "\nPrefer small changes." } });
-  expect(await t.request("getAssistantPresetUpdated", t.home)).toMatchObject({ status: 200, body: false });
+  expect(await t.request("getAssistantPresetUpdate", t.home)).toMatchObject({ status: 200, body: null });
   const edited = old.replace("## Review", "## Reviews");
   expect((await t.request("approveAssistantSettings", id, edited)).status).toBe(200);
-  expect(await t.request("getAssistantPresetUpdated", t.home)).toMatchObject({ body: false });
+  expect(await t.request("getAssistantPresetUpdate", t.home)).toMatchObject({ body: null });
 
   // The dialog doesn't show a waiting update, so approving there leaves it for Settings.
   t.store.compareCodingPreset(t.home, 1);
   const next = t.propose("propose_assistant_settings", { primaryId: t.assistant, change: { action: "instructions", text: edited + "\nMine." } });
   await t.request("reviewAssistantSettings", next.id);
   expect((await t.request("approveAssistantSettings", next.id, edited + "\nMine.")).status).toBe(200);
-  expect(await t.request("getAssistantPresetUpdated", t.home)).toMatchObject({ body: true });
+  expect(await t.request("getAssistantPresetUpdate", t.home)).toMatchObject({ body: "open" });
   expect((await t.request("keepAssistantInstructions", t.home, 1)).status).toBe(500);
   expect((await t.request("keepAssistantInstructions", t.home, CODING_PRESET_VERSION)).status).toBe(200);
-  expect(await t.request("getAssistantPresetUpdated", t.home)).toMatchObject({ body: false });
+  expect(await t.request("getAssistantPresetUpdate", t.home)).toMatchObject({ body: null });
   expect(t.backend.getAssistantInstructions(t.home)).toBe(edited + "\nMine.");
 });
 
