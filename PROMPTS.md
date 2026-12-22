@@ -907,6 +907,15 @@ const origin = recovered?.length
 if (origin) input.origin = NIMIS_NOTE + " " + origin;
 ~~~~
 
+### Fork source history
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+const from = `Before the fork, in thread ${fork.threadId}:`;
+const own = `After the fork, in thread ${id}:`;
+~~~~
+
 ### Automatic denial
 
 [`src/main/backend.ts`](src/main/backend.ts)

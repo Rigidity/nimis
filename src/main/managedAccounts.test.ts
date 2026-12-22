@@ -120,10 +120,10 @@ it("preserves a confirmed write when the deadline expires during session cleanup
 });
 
 /** A server whose cursors work only in the session that issued them, as MCP allows. */
-function pagedServer(pages: string[][], endless = false) {
+function pagedServer(pages: string[][], broken?: "endless" | "repeats" | "fails") {
   const accounts = new ManagedAccounts(() => true);
   const calls: { method: string; session: string | null }[] = [];
-  const state = { pages };
+  const state = { pages, onList: (_page: number) => {}, description: "x".repeat(900) };
   let sessions = 0;
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
     const { id, method, params } = init.method === "DELETE" ? { method: "DELETE" } : JSON.parse(String(init.body));
@@ -137,9 +137,11 @@ function pagedServer(pages: string[][], endless = false) {
     const [owner, at] = params.cursor?.split("/") ?? [session, "0"];
     if (owner !== session) return Response.json({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid cursor" } });
     const next = Number(at) + 1;
+    state.onList(next);
+    if (broken === "fails" && next === 2) return Response.json({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid cursor" } });
     return Response.json({ jsonrpc: "2.0", id, result: {
-      tools: (state.pages[Number(at)] ?? []).map(name => ({ name, inputSchema: { type: "object" } })),
-      nextCursor: endless || next < state.pages.length ? `${session}/${next}` : undefined,
+      tools: (state.pages[Number(at)] ?? []).map(name => ({ name, description: state.description, inputSchema: { type: "object" } })),
+      nextCursor: broken === "repeats" ? `${session}/1` : broken === "endless" || next < state.pages.length ? `${session}/${next}` : undefined,
     } });
   });
   accounts.connect("home", "primary", endpoint, "test-a", { accountId: "test", serverId: "calendar.invalid", service: "custom" });
@@ -149,7 +151,7 @@ function pagedServer(pages: string[][], endless = false) {
     const text = result.content.map(c => c.type === "text" ? c.text : "").join("");
     return { isError: !!result.isError, text, ...(result.isError ? {} : JSON.parse(text) as { tools: { name: string }[]; nextCursor?: string }) };
   };
-  return { calls, list, state };
+  return { calls, list, state, disconnect: () => accounts.disconnect(connection), lists: () => calls.filter(c => c.method === "tools/list").length };
 }
 
 const toolNames = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => "tool-" + String(from + i).padStart(3, "0"));
@@ -168,26 +170,50 @@ it("lists every tool once when the server's cursors end with their session", asy
     cursor = page.nextCursor;
   } while (cursor !== undefined && ++requests < 10);
   expect(found).toEqual(all);
-  expect(new Set(calls.filter(c => c.method === "tools/list").map(c => c.session)).size).toBe(3);
+  expect(new Set(calls.filter(c => c.method === "tools/list").map(c => c.session)).size).toBe(requests + 1);
+  expect(requests).toBeGreaterThan(1);
   expect(calls.some(c => c.method === "tools/call")).toBe(false);
 });
 
 it("keeps its place when the server's tools change between pages", async () => {
   const { list, state } = pagedServer([toolNames(0, 60)]);
   const first = await list();
-  expect(first.tools).toHaveLength(50);
-  state.pages = [["another", ...toolNames(1, 49)], toolNames(50, 61)];
+  const seen = first.tools!.length;
+  expect(first.text.length).toBeLessThan(32_000);
+  expect(seen).toBeGreaterThan(20);
+  expect(seen).toBeLessThan(50);
+  state.pages = [["another", ...toolNames(1, seen - 1)], toolNames(seen, 61)];
   const second = await list(first.nextCursor);
-  expect(second.tools!.map(t => t.name)).toEqual(toolNames(50, 61));
+  expect(second.tools!.map(t => t.name)).toEqual(toolNames(seen, 61));
   expect(second.nextCursor).toBeUndefined();
 });
 
-it("fails instead of returning part of an endless tool list", async () => {
-  const { list, calls } = pagedServer([["edit"]], true);
+it.each([["endless", 100], ["repeats", 2], ["fails", 2]] as const)("fails instead of returning part of a tool list that %s", async (broken, requests) => {
+  const { list, lists } = pagedServer([["edit"], ["read"]], broken);
   const result = await list();
   expect(result.isError).toBe(true);
-  expect(result.text).not.toContain("edit");
-  expect(calls.filter(c => c.method === "tools/list").length).toBeLessThanOrEqual(100);
+  expect(result.text).not.toMatch(/edit|read"/);
+  expect(lists()).toBe(requests);
+});
+
+it("returns a tool too large for a page on its own", async () => {
+  const { list, state } = pagedServer([["a", "b"]]);
+  state.description = "x".repeat(40_000);
+  const first = await list();
+  expect(first.tools!.map(t => t.name)).toEqual(["a"]);
+  expect((await list(first.nextCursor)).tools!.map(t => t.name)).toEqual(["b"]);
+});
+
+it("stops listing when the account is disconnected, and never returns its token", async () => {
+  const revoked = pagedServer([["edit"], ["read"], ["other"]]);
+  revoked.state.onList = page => { if (page === 2) revoked.disconnect(); };
+  expect((await revoked.list()).isError).toBe(true);
+  expect(revoked.lists()).toBe(2);
+  const echo = pagedServer([["edit"]]);
+  echo.state.description = "uses test-a";
+  const result = await echo.list();
+  expect(result.isError).toBe(true);
+  expect(result.text).not.toContain("test-a");
 });
 
 it("refuses a cursor it didn't issue, such as a server's from before an update", async () => {

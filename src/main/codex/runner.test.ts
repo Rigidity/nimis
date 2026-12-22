@@ -316,6 +316,7 @@ describe("Codex forks", () => {
     expect(server.last("thread/start")!.developerInstructions).toContain("/old");
     expect(input).toContain("source request");
     expect(input).toContain("source answer");
+    expect(input).toContain("in thread " + t.source);
     expect(input).not.toContain("after the fork point");
     expect(await t.turn(id, "second")).not.toContain("source request");
     expect(server.count("thread/start")).toBe(1);
@@ -354,6 +355,43 @@ describe("Codex forks", () => {
       expect(order).toEqual(order.toSorted((a, b) => a - b));
       expect(input).not.toContain("after the fork point");
     }
+    t.backend.shutdown();
+  });
+
+  it("keeps a nested fork's session for its first turn when an earlier source was deleted", async () => {
+    const t = await forkProject();
+    const id = t.fork();
+    const handlers = { "thread/fork": (p: Record<string, unknown>) => ({ thread: { ...child, id: "copy-of-" + p.threadId, forkedFromId: p.threadId }, cwd: p.cwd }) };
+    await t.restart(handlers);
+    await t.turn(id, "fork request");
+    const { seq } = t.store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "fork answer" }] });
+    const nested = t.fork(id, seq);
+    t.store.deleteThread(t.source);
+    t.state.extra = true;
+    await t.restart(handlers);
+    await t.turn(nested, "first");
+    expect(t.state.server.last("thread/fork")?.threadId).toBe("copy-of-codex-thread");
+    expect(t.state.server.count("thread/start")).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it.each(["current", "changed"])("retries a rejected first turn in the session it started, with %s source tools", async tools => {
+    const t = await forkProject();
+    const id = t.fork();
+    t.state.extra = tools === "changed";
+    const rejected = { "turn/start": () => { throw new Error("invalid model"); } };
+    await t.restart({ ...rejected, "thread/start": () => ({ thread: { id: "fresh" } }),
+      "thread/fork": (p: Record<string, unknown>) => ({ thread: { ...child, forkedFromId: p.threadId }, cwd: p.cwd }) });
+    t.backend.sendUserMessage(id, "rejected");
+    await waitFor(() => t.statusOf(id) === "error", "rejected first turn");
+    await t.restart();
+    const input = await t.turn(id, "retry");
+    const { server } = t.state;
+    expect(server.last("thread/resume")?.threadId).toBe(tools === "changed" ? "fresh" : "child");
+    expect(server.count("thread/start") + server.count("thread/fork")).toBe(0);
+    // Quoted once for a new session. A native fork already has it.
+    expect(input.split("source request")).toHaveLength(tools === "changed" ? 2 : 1);
+    expect(await t.turn(id, "next")).not.toContain("source request");
     t.backend.shutdown();
   });
 

@@ -2392,9 +2392,9 @@ export class Store {
     return Number(row?.seq ?? seed);
   }
 
-  lastAssistantReset(threadId: string, since: number, end = Number.MAX_SAFE_INTEGER): number {
+  lastAssistantReset(threadId: string, since: number): number {
     const row = this.db.prepare(`SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?
-      AND seq >= ? AND seq <= ? AND json_extract(json,'$.kind') = 'new-session'`).get(threadId, since, end);
+      AND seq >= ? AND json_extract(json,'$.kind') = 'new-session'`).get(threadId, since);
     return Number(row?.seq ?? 0);
   }
 

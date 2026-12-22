@@ -5530,14 +5530,14 @@ export class Backend {
     }
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
     let runner = this.runners.get(threadId);
-    // Without its source thread, a fork's earlier conversation is only in the session it's forked from.
-    // Keep that until Codex accepts the first ordinary turn, which records the worktree instructions.
-    const pendingFork = currentThread.provider === "codex" && currentThread.forkedFrom
-      && !this.store.getThread(currentThread.forkedFrom.threadId) && !this.store.sessionInstructions(threadId);
+    // Once a thread it descends from is deleted, a fork's earlier conversation is only in the session it's
+    // forked from. Keep that until Codex accepts the first ordinary turn, which records the instructions.
+    const pendingFork = currentThread.provider === "codex" && this.forkSourceMissing(currentThread)
+      && !this.store.sessionInstructions(threadId);
     // Interrupted work owns its original transcript until all inputs and approvals finish. A message
     // recovery sends again never reached the session, so it isn't interrupted work.
     const interrupted = recovered !== undefined && !this.store.userMessage(threadId, uuid);
-    const preserveSession = interrupted || isCompactCommand(text) || !!pendingFork;
+    const preserveSession = interrupted || isCompactCommand(text) || pendingFork;
     // Refreshing closes the old session, including ambient dev servers.
     // Check here because approval cleanup can release the queue after turn-end.
     if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
@@ -5699,25 +5699,43 @@ export class Backend {
     runner.send(input, uuid, steer ? "next" : undefined);
   }
 
+  /** Whether a thread this one descends from by forking was deleted, so handoffHistory can't quote it. */
+  private forkSourceMissing(thread: Thread): boolean {
+    for (let fork = thread.forkedFrom; fork;) {
+      const source = this.store.getThread(fork.threadId);
+      if (!source) return true;
+      fork = source.forkedFrom;
+    }
+    return false;
+  }
+
   /** A thread's conversation through event `end`. A fork's starts with its source's, through the reply it was forked from. */
   private handoffHistory(id: string, end: number): { recent: string; earlier: string } {
-    const since = this.store.lastAssistantReset(id, 0, end);
+    const since = this.store.lastAssistantReset(id, 0);
     const { text: recent, oldest } = recentMessages(this.store.recentEvents(id, end, since), since);
     const earlier = this.assignmentHistory(id, since, Math.min(oldest, end + 1));
-    const fork = since ? null : this.store.getThread(id)?.forkedFrom;
+    const fork = this.store.getThread(id)?.forkedFrom;
     if (!fork) return { recent, earlier };
     const source = this.handoffHistory(fork.threadId, fork.seq);
-    if (!recent && !earlier) return source;
-    return { recent, earlier: [source.earlier, source.recent, earlier].filter(Boolean).join("\n\n") };
+    // Event numbers in the quotes are each thread's own.
+    // @prompt Fork source history
+    const from = `Before the fork, in thread ${fork.threadId}:`;
+    const own = `After the fork, in thread ${id}:`;
+    // @endprompt
+    if (!recent && !earlier) return { recent: source.recent, earlier: source.earlier && `${from}\n${source.earlier}` };
+    const inherited = [source.earlier, source.recent].filter(Boolean).join("\n\n");
+    return { recent, earlier: [inherited && `${from}\n${inherited}`, earlier && `${own}\n${earlier}`].filter(Boolean).join("\n\n") };
   }
 
   private codexTools(thread: Thread, uuid: string, defer: (pending: boolean) => boolean): RunnerHooks["sessionTools"] {
     const { id, sessionId, forkedFrom } = thread;
     const saved = this.store.codexTools(id);
+    // A new fork gets its source session's tools, known only while that's still the source's session.
     const source = !sessionId && forkedFrom ? this.store.codexTools(forkedFrom.threadId) : null;
+    const inherited = source?.sessionId === forkedFrom?.sessionId ? source?.fingerprint : undefined;
     let end = saved?.end;
     return {
-      given: (saved ?? (source?.sessionId === forkedFrom?.sessionId ? source : null))?.fingerprint ?? null,
+      given: saved?.fingerprint ?? inherited ?? null,
       // Interrupted work needs its original transcript. Never replace a pending handoff.
       deferRefresh: () => defer(end !== undefined),
       started: (next, fingerprint, refresh) => {

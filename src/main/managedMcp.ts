@@ -57,7 +57,8 @@ async function session<T>(
   return output;
 }
 
-const PAGE_TOOLS = 50;
+/** Keeps a page, whose cursor comes last, well within what agents show of a tool result. */
+const PAGE_CHARS = 30_000;
 const MAX_SERVER_PAGES = 100;
 const NEXT_PAGE = "after:";
 
@@ -86,8 +87,15 @@ async function toolsPage(client: Client, after: string | undefined, signal: Abor
     seen.add(cursor);
   } while (true);
   const names = [...tools.keys()].filter(name => after === undefined || name > after).sort();
-  const page = names.slice(0, PAGE_TOOLS);
-  return { tools: page.map(name => tools.get(name)), nextCursor: names.length > page.length ? NEXT_PAGE + page.at(-1) : undefined };
+  const page: Tool[] = [];
+  let size = 0;
+  for (const name of names) {
+    const tool = tools.get(name)!;
+    size += JSON.stringify(tool).length;
+    if (page.length && size > PAGE_CHARS) break;
+    page.push(tool);
+  }
+  return { tools: page, nextCursor: page.length < names.length ? NEXT_PAGE + page.at(-1)!.name : undefined };
 }
 
 /** Linked servers own their tool schemas, authorization and discovery. Never
