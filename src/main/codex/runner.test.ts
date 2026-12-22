@@ -194,7 +194,7 @@ describe("Codex forks", () => {
     await resumed.runner.stop();
   });
 
-  it.each(["none", "live", "restart"])("refreshes only after the child accepts its first turn (retry=%s)", async retry => {
+  it.each(["none", "live", "restart"])("without its source thread, refreshes only after the child accepts its first turn (retry=%s)", async retry => {
     let fork = new FakeCodexServer({ "thread/fork": p => ({ thread: child, cwd: p.cwd }) });
     const fresh = new FakeCodexServer();
     let refresh = false;
@@ -207,6 +207,8 @@ describe("Codex forks", () => {
     t.store.insertThread({ ...base, id: "source", sessionId: "parent" });
     t.store.appendEvent("source", { kind: "user", text: "private parent message", fromUser: true });
     const { id } = t.store.insertThread({ ...base, forkedFrom });
+    // Nimis can't quote the source's conversation once the thread is gone.
+    t.store.deleteThread("source");
     if (retry !== "none") {
       fork.handle("turn/start", () => { throw new Error("invalid model"); });
       t.backend.sendUserMessage(id, "first attempt");
@@ -237,6 +239,121 @@ describe("Codex forks", () => {
     const input = JSON.stringify(fresh.last("turn/start")!.input);
     expect(input).toContain("child restriction");
     expect(input).not.toContain("private parent message");
+    t.backend.shutdown();
+  });
+
+  async function forkProject() {
+    const state = { server: new FakeCodexServer(), extra: false, browser: false };
+    const t = await makeProject({
+      backend: { findAgent: () => "/opt/codex" },
+      runner: (th, hooks) => {
+        const nimis = hooks.nimis.server();
+        if (state.extra) nimis.tools.push(tool("extra"));
+        const browser = state.browser ? { name: "browser", instructions: "Browse", tools: [tool("navigate")] } : undefined;
+        return new CodexRunner(th, { ...hooks, browser, nimis: { ...hooks.nimis, server: () => nimis } }, () => state.server, async () => []);
+      },
+    });
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    /** Sends a message and finishes its turn. Returns what the server was sent. */
+    const turn = async (id: string, text: string) => {
+      const { server } = state;
+      const prior = server.count("turn/start");
+      t.backend.sendUserMessage(id, text);
+      await waitFor(() => t.statusOf(id) === "error" || server.count("turn/start") > prior, "turn started");
+      const { threadId, clientUserMessageId } = server.last("turn/start")!;
+      server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId } });
+      server.notify("turn/completed", { threadId, turn: { id: "x", status: "completed" } });
+      await waitFor(() => t.statusOf(id) === "idle", "turn finished");
+      return JSON.stringify(server.last("turn/start")!.input);
+    };
+    const source = (await t.backend.createThread({ projectId: t.project.id, prompt: "source request", workspace: "local", provider: "codex" })).id;
+    await waitFor(() => !!state.server.last("turn/start"), "source started");
+    const { threadId, clientUserMessageId } = state.server.last("turn/start")!;
+    state.server.notify("item/started", { threadId, item: { type: "userMessage", id: "u", clientId: clientUserMessageId } });
+    state.server.notify("turn/completed", { threadId, turn: { id: "x", status: "completed" } });
+    await waitFor(() => t.statusOf(source) === "idle", "source idle");
+    const { seq } = t.store.appendEvent(source, { kind: "reply", blocks: [{ type: "text", text: "source answer" }] });
+    t.store.appendEvent(source, { kind: "user", text: "after the fork point", fromUser: true });
+    const fork = (from = source, at = seq) => t.store.insertThread({ ...thread, projectId: t.project.id, cwd: t.repo, workspace: "local", branch: null, worktreePath: null,
+      id: crypto.randomUUID(), forkedFrom: { ...forkedFrom, threadId: from, seq: at, sessionId: t.thread(from)!.sessionId! } }).id;
+    const restart = async (handlers = {}) => {
+      await state.server.close();
+      state.server = new FakeCodexServer(handlers);
+    };
+    return { ...t, state, turn, source, fork, restart };
+  }
+
+  it("keeps the whole source session across turns when its tools are current", async () => {
+    const t = await forkProject();
+    const id = t.fork();
+    await t.restart({ "thread/fork": (p: Record<string, unknown>) => ({ thread: { ...child, forkedFromId: p.threadId }, cwd: p.cwd }) });
+    await t.turn(id, "first");
+    await t.turn(id, "second");
+    expect(t.state.server.last("thread/fork")?.threadId).toBe("codex-thread");
+    expect(t.state.server.count("thread/fork")).toBe(1);
+    expect(t.state.server.count("thread/start")).toBe(0);
+    await t.restart();
+    await t.turn(id, "third");
+    expect(t.state.server.last("thread/resume")?.threadId).toBe("child");
+    expect(t.state.server.count("thread/start")).toBe(0);
+    t.backend.shutdown();
+  });
+
+  it.each(["changed", "unknown", "replaced"])("gives a fork of a session with %s tools its own current ones from the first turn", async why => {
+    const t = await forkProject();
+    // A session from before Nimis recorded tools.
+    if (why === "unknown") t.store.updateThread(t.source, { sessionId: "legacy" });
+    const id = t.fork();
+    if (why === "changed") t.state.extra = true;
+    // The source has started another session since.
+    if (why === "replaced") t.store.startCodexSession(t.source, "codex-thread", "later", t.store.codexTools(t.source)!.fingerprint);
+    await t.restart({ "thread/start": () => ({ thread: { id: "fresh" } }) });
+    const input = await t.turn(id, "first");
+    const { server } = t.state;
+    expect(server.count("thread/fork")).toBe(0);
+    const catalog = server.last("thread/start")!.dynamicTools as { name: string; tools: { name: string }[] }[];
+    expect(catalog[0].tools.some(x => x.name === "extra")).toBe(why === "changed");
+    expect(server.last("thread/start")!.developerInstructions).toContain("/old");
+    expect(input).toContain("source request");
+    expect(input).toContain("source answer");
+    expect(input).not.toContain("after the fork point");
+    expect(await t.turn(id, "second")).not.toContain("source request");
+    expect(server.count("thread/start")).toBe(1);
+    t.backend.shutdown();
+  });
+
+  it("never carries over a source's tools the fork isn't given", async () => {
+    const t = await forkProject();
+    t.state.browser = true;
+    await t.restart();
+    await t.turn(t.source, "browse");
+    expect(t.state.server.last("thread/start")?.dynamicTools).toContainEqual(expect.objectContaining({ name: "browser" }));
+    const id = t.fork();
+    t.state.browser = false;
+    await t.restart({ "thread/start": () => ({ thread: { id: "fresh" } }) });
+    await t.turn(id, "first");
+    expect(t.state.server.count("thread/fork")).toBe(0);
+    expect(JSON.stringify(t.state.server.last("thread/start")!.dynamicTools)).not.toContain("navigate");
+    t.backend.shutdown();
+  });
+
+  it("keeps the source's conversation, in order, when a later refresh replaces a fork's session", async () => {
+    const t = await forkProject();
+    const id = t.fork();
+    await t.restart({ "thread/fork": (p: Record<string, unknown>) => ({ thread: { ...child, forkedFromId: p.threadId }, cwd: p.cwd }) });
+    await t.turn(id, "fork request");
+    const { seq } = t.store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "fork answer" }] });
+    const grandchild = t.fork(id, seq);
+    t.state.extra = true;
+    for (const [target, session] of [[id, "refreshed"], [grandchild, "nested"]]) {
+      await t.restart({ "thread/start": () => ({ thread: { id: session } }) });
+      const input = await t.turn(target, "latest");
+      expect(t.state.server.count("thread/start")).toBe(1);
+      const order = ["source request", "source answer", "fork request", "fork answer"].map(text => input.indexOf(text));
+      expect(order[0]).toBeGreaterThan(-1);
+      expect(order).toEqual(order.toSorted((a, b) => a - b));
+      expect(input).not.toContain("after the fork point");
+    }
     t.backend.shutdown();
   });
 
@@ -418,6 +535,34 @@ describe("CodexRunner", () => {
     expect(servers[1]?.count("thread/start")).toBe(1);
     expect(servers[1]?.count("turn/start")).toBe(1);
     expect(servers[1]?.last("turn/start")?.input).toContainEqual(expect.objectContaining({ text: server ? "refresh now" : "queued follow-up" }));
+    t.backend.shutdown();
+  });
+
+  it("refreshes before sending again a message the old session never received", async () => {
+    const first = await makeProject();
+    await first.backend.updateSettings({ providers: ["claude", "codex"] });
+    const { id } = await first.backend.createThread({ projectId: first.project.id, prompt: "earlier", workspace: "local", provider: "codex" });
+    await waitFor(() => first.statusOf(id) === "idle", "first turn");
+    const received = new Set(first.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" && event.uuid ? [event.uuid] : []));
+    first.store.appendEvent(id, { kind: "user", uuid: "unsent", text: "never delivered", fromUser: true });
+    first.store.updateThread(id, { status: "running" });
+    first.backend.shutdown();
+    await tick();
+    const server = new FakeCodexServer({ "thread/start": () => ({ thread: { id: "fresh" } }) });
+    const t = await makeBackend(first.dir, {
+      backend: { findAgent: () => "/opt/codex", readTranscript: async () => ({ received, compactedAt: null, codex: {} }) },
+      runner: (th, hooks) => new CodexRunner(th, hooks, () => server, async () => []),
+    });
+    await t.backend.resumeInterrupted();
+    await waitFor(() => !!server.last("turn/start"), "sent again");
+    expect(server.count("thread/resume")).toBe(0);
+    expect(server.last("thread/start")?.dynamicTools).toEqual(expect.any(Array));
+    expect(server.count("turn/start")).toBe(1);
+    expect(server.last("turn/start")).toMatchObject({ threadId: "fresh", clientUserMessageId: "unsent" });
+    const inputs = server.last("turn/start")!.input as { text: string }[];
+    expect(inputs[0].text).toContain("earlier");
+    expect(inputs[0].text).not.toContain("never delivered");
+    expect(inputs.at(-1)?.text).toContain("never delivered");
     t.backend.shutdown();
   });
 

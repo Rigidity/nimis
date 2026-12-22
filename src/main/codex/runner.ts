@@ -210,13 +210,14 @@ export class CodexRunner implements AgentRunner {
       config: { "features.default_mode_request_user_input": true },
       developerInstructions: instructions,
     };
-    // The installed protocol has no dynamicTools override on resume. Hash the exact wire catalog.
+    // A resumed or forked Codex session keeps its original tools and ignores any others it's given.
+    // Hash the exact wire catalog.
     const tools = [...dynamicTools(this.servers), inputTool];
     const catalog = createHash("sha256").update(JSON.stringify(tools)).digest("hex");
     const saved = this.hooks.sessionTools;
-    const refresh = !!this.thread.sessionId && !!saved && saved.given !== catalog && !saved.deferRefresh();
+    const refresh = !!(this.thread.sessionId || this.thread.forkedFrom) && !!saved && saved.given !== catalog && !saved.deferRefresh();
     const resume = this.thread.sessionId && !refresh;
-    const fork = this.thread.sessionId ? null : this.thread.forkedFrom;
+    const fork = this.thread.sessionId || refresh ? null : this.thread.forkedFrom;
     let result: Json;
     if (resume) {
       result = await conn.request<Json>("thread/resume", { threadId: this.thread.sessionId, ...common });
@@ -243,8 +244,8 @@ export class CodexRunner implements AgentRunner {
     const threadId = typeof thread.id === "string" ? thread.id : resume ? this.thread.sessionId : null;
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
     if (this.stopped || this.exited) throw new Error("Codex stopped during startup.");
-    // A verified fork inherits history, but the protocol does not confirm its tool catalog.
-    if (!resume && !fork) saved?.started(threadId, catalog, refresh);
+    // A fork has its source session's tools, which are these only if that session was given them.
+    if (!resume && (!fork || saved?.given === catalog)) saved?.started(threadId, catalog, refresh);
     this.threadId = threadId;
     this.terminals = new BackgroundTerminals(conn, threadId, event => this.emit({ type: "record", event }));
     // A resumed thread keeps the instructions it was started with, whatever thread/resume is given, so

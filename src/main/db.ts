@@ -1996,7 +1996,7 @@ export class Store {
     return row?.session_instructions ?? null;
   }
 
-  codexTools(id: string): { fingerprint: string; end?: number } | null {
+  codexTools(id: string): { sessionId: string; fingerprint: string; end?: number } | null {
     const row = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ? AND session_id = json_extract(codex_tools, '$.sessionId')").get(id);
     return typeof row?.codex_tools === "string" ? JSON.parse(row.codex_tools) : null;
   }
@@ -2392,9 +2392,9 @@ export class Store {
     return Number(row?.seq ?? seed);
   }
 
-  lastAssistantReset(threadId: string, since: number): number {
+  lastAssistantReset(threadId: string, since: number, end = Number.MAX_SAFE_INTEGER): number {
     const row = this.db.prepare(`SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?
-      AND seq >= ? AND json_extract(json,'$.kind') = 'new-session'`).get(threadId, since);
+      AND seq >= ? AND seq <= ? AND json_extract(json,'$.kind') = 'new-session'`).get(threadId, since, end);
     return Number(row?.seq ?? 0);
   }
 

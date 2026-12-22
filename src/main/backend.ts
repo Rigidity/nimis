@@ -5530,11 +5530,14 @@ export class Backend {
     }
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
     let runner = this.runners.get(threadId);
-    // A fork records its worktree instructions only after Codex accepts the first
-    // ordinary turn. Preserve that child across rejected starts, even after restart.
-    const pendingFork = currentThread.provider === "codex" && currentThread.forkedFrom && !this.store.sessionInstructions(threadId);
-    const preserveSession = recovered !== undefined || isCompactCommand(text) || !!pendingFork;
-    // Recovery owns its original transcript until all inputs and approvals finish.
+    // Without its source thread, a fork's earlier conversation is only in the session it's forked from.
+    // Keep that until Codex accepts the first ordinary turn, which records the worktree instructions.
+    const pendingFork = currentThread.provider === "codex" && currentThread.forkedFrom
+      && !this.store.getThread(currentThread.forkedFrom.threadId) && !this.store.sessionInstructions(threadId);
+    // Interrupted work owns its original transcript until all inputs and approvals finish. A message
+    // recovery sends again never reached the session, so it isn't interrupted work.
+    const interrupted = recovered !== undefined && !this.store.userMessage(threadId, uuid);
+    const preserveSession = interrupted || isCompactCommand(text) || !!pendingFork;
     // Refreshing closes the old session, including ambient dev servers.
     // Check here because approval cleanup can release the queue after turn-end.
     if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
@@ -5630,8 +5633,6 @@ export class Backend {
       const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId)
         ? deferredRunner(this.leftovers, () => this.createRunner(thread, hooks), hooks.onExit)
         : this.createRunner(thread, hooks));
-      // A fork must first use the selected turn, but Codex cannot confirm its inherited tools.
-      if (thread.provider === "codex" && thread.forkedFrom && !thread.sessionId) this.deferredCatalogs.add(created);
       this.runners.set(threadId, created);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
@@ -5698,18 +5699,25 @@ export class Backend {
     runner.send(input, uuid, steer ? "next" : undefined);
   }
 
-  private handoffHistory(id: string, end: number) {
-    const since = this.store.lastAssistantReset(id, 0);
-    const recent = recentMessages(this.store.recentEvents(id, end, since), since);
-    return { recent: recent.text, earlier: this.assignmentHistory(id, since, Math.min(recent.oldest, end + 1)) };
+  /** A thread's conversation through event `end`. A fork's starts with its source's, through the reply it was forked from. */
+  private handoffHistory(id: string, end: number): { recent: string; earlier: string } {
+    const since = this.store.lastAssistantReset(id, 0, end);
+    const { text: recent, oldest } = recentMessages(this.store.recentEvents(id, end, since), since);
+    const earlier = this.assignmentHistory(id, since, Math.min(oldest, end + 1));
+    const fork = since ? null : this.store.getThread(id)?.forkedFrom;
+    if (!fork) return { recent, earlier };
+    const source = this.handoffHistory(fork.threadId, fork.seq);
+    if (!recent && !earlier) return source;
+    return { recent, earlier: [source.earlier, source.recent, earlier].filter(Boolean).join("\n\n") };
   }
 
   private codexTools(thread: Thread, uuid: string, defer: (pending: boolean) => boolean): RunnerHooks["sessionTools"] {
-    const { id, sessionId } = thread;
+    const { id, sessionId, forkedFrom } = thread;
     const saved = this.store.codexTools(id);
+    const source = !sessionId && forkedFrom ? this.store.codexTools(forkedFrom.threadId) : null;
     let end = saved?.end;
     return {
-      given: saved?.fingerprint ?? null,
+      given: (saved ?? (source?.sessionId === forkedFrom?.sessionId ? source : null))?.fingerprint ?? null,
       // Interrupted work needs its original transcript. Never replace a pending handoff.
       deferRefresh: () => defer(end !== undefined),
       started: (next, fingerprint, refresh) => {
