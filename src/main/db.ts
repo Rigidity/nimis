@@ -2247,8 +2247,13 @@ export class Store {
 
   /** The start of the message that began the turn the event `seq` ended, or null if none did. */
   turnPrompt(threadId: string, seq: number): string | null {
-    const since = this.db.prepare("SELECT seq FROM events WHERE thread_id = ? AND seq < ? AND json ->> '$.kind' = 'turn-end' AND json ->> '$.agent' IS NULL ORDER BY seq DESC LIMIT 1").get(threadId, seq)?.seq ?? 0;
-    const text = this.db.prepare("SELECT json ->> '$.text' AS text FROM events WHERE thread_id = ? AND seq > ? AND seq < ? AND json ->> '$.kind' = 'user' ORDER BY seq LIMIT 1").get(threadId, since, seq)?.text;
+    const before = "FROM events WHERE thread_id = ? AND seq < ?";
+    // The message it answered, or gave up on, may have been sent during the turn before.
+    const uuid = this.db.prepare("SELECT coalesce(json ->> '$.answers[0]', json ->> '$.closes[0]') AS uuid FROM events WHERE thread_id = ? AND seq = ?").get(threadId, seq)?.uuid;
+    const answered = uuid && this.db.prepare(`SELECT json ->> '$.text' AS text ${before} AND json ->> '$.uuid' = ? ORDER BY seq DESC LIMIT 1`).get(threadId, seq, uuid)?.text;
+    // An error with `closes` ended a turn too.
+    const since = this.db.prepare(`SELECT seq ${before} AND json ->> '$.agent' IS NULL AND (json ->> '$.kind' = 'turn-end' OR json ->> '$.closes' IS NOT NULL) ORDER BY seq DESC LIMIT 1`).get(threadId, seq)?.seq ?? 0;
+    const text = answered || this.db.prepare("SELECT json ->> '$.text' AS text FROM events WHERE thread_id = ? AND seq > ? AND seq < ? AND json ->> '$.kind' = 'user' ORDER BY seq LIMIT 1").get(threadId, since, seq)?.text;
     return typeof text === "string" ? text.trim().split("\n", 1)[0].slice(0, 80) || null : null;
   }
 

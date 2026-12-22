@@ -45,6 +45,7 @@ import {
   USAGE_STOP_PERCENTS,
   MAX_BUILD_SLOTS,
   MAX_IMAGE_BYTES,
+  turnSource,
 } from "@shared/types";
 import {
   AlertDialog,
@@ -2035,22 +2036,20 @@ const ThreadView = memo(function ThreadView({
     agent: narrow ? "tab" : agentPlacement,
     tab,
   };
+  const turns = useTurnChanges(thread.id);
+  // What the changes panel shows (see ChangesPanel), until it's hidden.
+  const [pickedChanges, pickChanges] = useState("");
   const apply = (change: PanelChange) => {
     if (change.changesOpen !== undefined) setChangesOpen(change.changesOpen);
+    if (change.changesOpen === false) pickChanges("");
     if (change.browserOpen !== undefined) browser.setOpen(change.browserOpen);
     if (change.agentOpen === false) setOpenAgent(null);
     if (change.tab !== undefined) setTab(change.tab);
   };
-  const turns = useTurnChanges(thread.id);
-  // The turn whose changes the panel was opened for, until it's hidden.
-  const [shownTurn, setShownTurn] = useState<{ seq: number }>();
-  const showChanges = (open: boolean) => {
-    if (!open) setShownTurn(undefined);
-    apply(showPanel(panelState, "changes", open));
-  };
+  const showChanges = (open: boolean) => apply(showPanel(panelState, "changes", open));
   const openTurnNow = useRef((_seq: number) => {});
   openTurnNow.current = (seq) => {
-    setShownTurn({ seq });
+    pickChanges(turnSource(seq));
     showChanges(true);
   };
   const onOpenTurn = useCallback((seq: number) => openTurnNow.current(seq), []);
@@ -2237,7 +2236,10 @@ const ThreadView = memo(function ThreadView({
               <button
                 className="no-drag flex items-center gap-1.5 hover:text-foreground"
                 title={`${changeTotals.files} ${changeTotals.files === 1 ? "file" : "files"} changed since the branch started. Click to see the changes.`}
-                onClick={() => showChanges(true)}
+                onClick={() => {
+                  pickChanges("");
+                  showChanges(true);
+                }}
               >
                 <FileDiff />
                 <ChangeCounts totals={changeTotals} />
@@ -2379,7 +2381,7 @@ const ThreadView = memo(function ThreadView({
               setQuotes((current) => [...current, ...added]);
               setTab("chat");
               requestAnimationFrame(() => composer.current?.focus());
-            }} thread={thread} turns={turns} show={shownTurn} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
+            }} thread={thread} turns={turns} picked={pickedChanges} onPick={pickChanges} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
           ) : panel === "agent" ? (
             <SubagentPanel
               tab={panels.shown === "agent"}

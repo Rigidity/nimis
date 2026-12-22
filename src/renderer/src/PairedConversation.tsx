@@ -5,7 +5,7 @@ import { CodeBlock } from "@/components/ai-elements/code-block";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { changedAnything, LAST_TURN, turnOption, turnScope, turnTime } from "./turnChanges";
+import { pickedTurn, TurnOptions, turnScope, turnTime } from "./turnChanges";
 import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopState } from "@shared/desktop";
 import {
   checkCommand,
@@ -21,6 +21,7 @@ import {
   type FileChange,
   type ReviewList,
   type ThreadChanges,
+  turnSource,
   type TurnChanges,
 } from "@shared/types";
 import { changeScope } from "./changeRefresh";
@@ -99,26 +100,39 @@ export function RunOn({
 
 type Call = (request: DesktopRequest) => Promise<import("@shared/desktop").DesktopResponse>;
 
-function Changes({ id, call, local, turns, picked, pick }: {
-  id: string; call: Call; local: boolean;
+type ChangesProps = { id: string; call: Call; local: boolean };
+
+function Changes({ turns, picked, pick, ...props }: ChangesProps & {
   /** Undefined from a Mac on an older version, which has none to show. */
   turns: TurnChanges[] | undefined;
-  /** The turn on show, by seq, LAST_TURN, or "" for all changes. */
+  /** What's on show: "" for all changes, LAST_TURN, or a turn (see turnSource). */
   picked: string;
   pick: (value: string) => void;
 }) {
-  const turn = picked === LAST_TURN ? turns?.[0] : turns?.find((t) => String(t.seq) === picked);
+  const turn = pickedTurn(picked, turns);
+  return (
+    <section className="min-h-0 flex-1 overflow-auto p-4 text-sm">
+      {!!turns?.length && (
+        <select aria-label="Changes to show" className="mr-2 max-w-full truncate rounded-md border bg-background p-1.5" value={turn ? picked : ""} onChange={(e) => pick(e.target.value)}>
+          <option value="">All changes</option>
+          <TurnOptions turns={turns} picked={picked} />
+        </select>
+      )}
+      <ChangesList key={turn?.seq ?? ""} turn={turn} {...props} />
+    </section>
+  );
+}
+
+/** One turn's changes, or all of them; made anew for each. */
+function ChangesList({ id, call, local, turn }: ChangesProps & { turn: TurnChanges | undefined }) {
   const seq = turn?.seq;
   const [changes, set] = useState<ThreadChanges | null>();
-  const [turnFiles, list] = useState<ReviewList & { seq: number }>();
+  const [turnFiles, list] = useState<ReviewList>();
   const [file, choose] = useState<Extract<DesktopRequest, { kind: "diff" }>>();
   const [patch, show] = useState<string>();
   const [error, fail] = useState("");
   const [refresh, reload] = useState(0);
-  useEffect(() => choose(undefined), [seq]);
   useEffect(() => {
-    // The last turn's file, about to be cleared.
-    if (file && file.turn !== seq) return;
     let live = true;
     fail("");
     show(undefined);
@@ -130,7 +144,7 @@ function Changes({ id, call, local, turns, picked, pick }: {
       (r) => {
         if (!live) return;
         if (file) show(r.diff);
-        else if (seq) list(r.turn && { ...r.turn, seq });
+        else if (seq) list(r.turn);
         else set(r.changes);
       },
       (e) => {
@@ -162,14 +176,7 @@ function Changes({ id, call, local, turns, picked, pick }: {
     );
   };
   return (
-    <section className="min-h-0 flex-1 overflow-auto p-4 text-sm">
-      {!!turns?.length && (
-        <select aria-label="Changes to show" className="mr-2 max-w-full truncate rounded-md border bg-background p-1.5" value={turn ? picked : ""} onChange={(e) => pick(e.target.value)}>
-          <option value="">All changes</option>
-          <option value={LAST_TURN}>Last turn</option>
-          {turns.filter((t) => changedAnything(t) || String(t.seq) === picked).map((t) => <option key={t.seq} value={t.seq}>{turnOption(t)}</option>)}
-        </select>
-      )}
+    <>
       <Button
         variant="outline"
         size="sm"
@@ -185,11 +192,11 @@ function Changes({ id, call, local, turns, picked, pick }: {
       {turn ? (
         <>
           {!turn.problem && <p className="pt-2 text-muted-foreground">{turnScope(turn, local)}</p>}
-          {turnFiles?.seq !== seq ? !error && <p>Loading changes…</p> : (
+          {!turnFiles ? !error && <p>Loading changes…</p> : (
             <>
-              {turnFiles?.warning && <p className="pt-2 text-warning">{turnFiles.warning}</p>}
-              <h3 className="mt-3 font-semibold">{turnFiles?.files.length ? `Turn that ended ${turnTime(turn)} · ${turnFiles.files.length}` : "No files changed in this turn"}</h3>
-              {turnFiles?.files.map((f) => row("committed", f))}
+              {turnFiles.warning && <p className="pt-2 text-warning">{turnFiles.warning}</p>}
+              <h3 className="mt-3 font-semibold">{turnFiles.files.length ? `Turn that ended ${turnTime(turn)} · ${turnFiles.files.length}` : "No files changed in this turn"}</h3>
+              {turnFiles.files.map((f) => row("committed", f))}
             </>
           )}
         </>
@@ -211,7 +218,7 @@ function Changes({ id, call, local, turns, picked, pick }: {
         )
       )}
       {!!changes?.untrackedOmitted && <p>{changes.untrackedOmitted} untracked files omitted.</p>}
-    </section>
+    </>
   );
 }
 
@@ -329,7 +336,7 @@ export function PairedConversation({
   const [changes, toggle] = useState(false);
   const [turn, pickTurn] = useState("");
   const openTurn = useCallback((seq: number) => {
-    pickTurn(String(seq));
+    pickTurn(turnSource(seq));
     toggle(true);
   }, []);
   const [agent, showAgent] = useState<string | null>(null);

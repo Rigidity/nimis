@@ -2,7 +2,7 @@ import { PEER_PREFIX, withSenderNote } from "@shared/threadRefs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import type { Settings, Thread, ApprovalRequest, ThreadEvent } from "@shared/types";
+import type { Settings, Thread, ApprovalRequest, ThreadEvent, TurnChanges } from "@shared/types";
 import { pruneLimited, DesktopSettings, DesktopWork, FETCH_GIVE_UP_MS, FOLDED_REFRESH_MS, type LimitedView, LimitedRows, LimitedThread, MacStatus, PairedActions, currentLimited, limitedTargets, mergeLimited, peerRoute } from "./Desktops";
 import { needsLimitedView, remoteClient } from "./sidebarLayout";
 import { PendingApproval, Timeline } from "./Timeline";
@@ -330,19 +330,28 @@ it("uses two compact timeline selects with help for the current choices", async 
 });
 
 function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCalls: Settings["collapseToolCalls"] | undefined,
-  { control = false, running = false, intermediateText, approvals = [], partial = null, focus }: {
+  { control = false, running = false, intermediateText, approvals = [], partial = null, focus, turns }: {
     control?: boolean; running?: boolean; intermediateText?: Settings["intermediateText"]; approvals?: ApprovalRequest[];
-    partial?: string | null; focus?: { seq: number };
+    partial?: string | null; focus?: { seq: number }; turns?: TurnChanges[];
   } = {}) {
   const noop = () => {};
   return renderToStaticMarkup(createElement(Timeline, {
     threadId: "paired/trust/t", title: "Demo", agent: "Codex", loaded: true, running, settingUp: false, compacting: false,
-    readAloud: false, collapseToolCalls, intermediateText, focus, paired: { partial, tasks: new Set<string>() },
+    readAloud: false, collapseToolCalls, intermediateText, focus, turns, onOpenTurn: noop, paired: { partial, tasks: new Set<string>() },
     events: [event].flat().map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })),
     approvals, forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
     openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined,
   }));
 }
+
+it("links to what a turn changed under the event that ended it", () => {
+  const turn = (seq: number, files: number): TurnChanges => ({ seq, at: 1, files, added: 4, removed: 1, prompt: null, problem: null, since: null, reopened: false, skipped: 0 });
+  const done: ThreadEvent = { kind: "turn-end", ok: true, durationMs: 1000, turns: 1, sessionCostUsd: null };
+  const html = renderPairedTimeline([done, done, { kind: "error", text: "It crashed." }], "routine", { turns: [turn(3, 3), turn(2, 0), turn(1, 2)] });
+  expect(html.match(/\d files?(?= )/g)).toEqual(["2 files", "3 files"]);
+  expect(html.indexOf("It crashed.")).toBeLessThan(html.indexOf("3 files"));
+  expect(renderPairedTimeline(done, "routine")).not.toContain("Show what changed during this turn");
+});
 
 /** The text of each group summary row: what a collapsed or expanded group says about itself. */
 function groupRows(html: string): string[] {

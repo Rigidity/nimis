@@ -2,10 +2,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { turnOf, turnSource, type TurnChanges } from "@shared/types";
-import { TurnLink, turnOption, turnScope } from "./turnChanges";
+import { LAST_TURN, pickedTurn, TurnLink, turnOption, TurnOptions, turnScope } from "./turnChanges";
 
 const now = new Date(2026, 11, 22, 12).getTime();
-const turn: TurnChanges = { seq: 7, at: new Date(2026, 11, 22, 9, 48).getTime(), files: 2, added: 12, removed: 3, prompt: "Fix the parser", problem: null, since: null, skipped: 1 };
+const turn: TurnChanges = { seq: 7, at: new Date(2026, 11, 22, 9, 48).getTime(), files: 2, added: 12, removed: 3, prompt: "Fix the parser", problem: null, since: null, reopened: false, skipped: 1 };
 const link = (changes?: TurnChanges) => renderToStaticMarkup(createElement(TurnLink, { turn: changes, onOpen: () => {} }));
 
 it("names a turn by when it ended, how many files it changed and what it was asked", () => {
@@ -15,8 +15,22 @@ it("names a turn by when it ended, how many files it changed and what it was ask
 
 it("says whose edits it can't tell apart, and when it counts from before the turn", () => {
   expect(turnScope(turn, true)).toContain("project folder while this turn ran. Nimis can’t tell the agent’s edits from yours or another thread’s.");
-  expect(turnScope({ since: "last-turn" }, false)).toMatch(/worktree since the turn before ended/);
-  expect(turnScope({ since: "commit" }, true)).toMatch(/since the commit this turn started from/);
+  expect(turnScope({ ...turn, since: "last-turn" }, false)).toMatch(/worktree since the turn before: from its end if/);
+  expect(turnScope({ ...turn, since: "commit" }, true)).toMatch(/since the commit this turn started from/);
+  expect(turnScope({ ...turn, reopened: true }, true)).toContain("while this turn ran, up to when Nimis opened again.");
+});
+
+it("offers the turns worth looking at, and follows the last one", () => {
+  const quiet = { ...turn, seq: 9, files: 0, skipped: 0 };
+  const failed = { ...quiet, seq: 8, problem: "Too much." };
+  const options = (picked: string, turns?: TurnChanges[]) => renderToStaticMarkup(createElement(TurnOptions, { turns, picked }));
+  expect(options("", [quiet, failed, turn]).match(/value="[^"]*"/g)).toEqual([LAST_TURN, "turn:8", "turn:7"].map((v) => `value="${v}"`));
+  expect(options("", [quiet, failed, turn])).toContain("not recorded · Fix the parser");
+  expect(options("turn:9", [quiet])).toContain('value="turn:9"');
+  expect(options("", [])).toContain("none recorded yet");
+  expect(pickedTurn(LAST_TURN, [quiet, turn])).toBe(quiet);
+  expect(pickedTurn("turn:7", [quiet, turn])).toBe(turn);
+  for (const other of ["", "turn:1", "acme/app#7"]) expect(pickedTurn(other, [quiet, turn])).toBeUndefined();
 });
 
 it("links only to turns that changed something", () => {

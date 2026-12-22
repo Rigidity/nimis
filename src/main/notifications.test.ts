@@ -124,7 +124,8 @@ describe("notifications", () => {
     const t = await withNotifier();
     const created = await thread(t, "hello", "bypassPermissions");
     await waitFor(() => t.shown.length === 1, "the notification");
-    expect(t.shown[0]!.spec).toMatchObject({ title: t.thread(created.id)!.title, body: "You said: hello", actions: ["Open"] });
+    // Named "Hello" by the title model, perhaps only since.
+    expect(t.shown[0]!.spec).toMatchObject({ title: expect.stringMatching(/^hello$/i), body: "You said: hello", actions: ["Open"] });
     t.shown[0]!.action(0);
     t.shown[0]!.click();
     expect(t.opened).toEqual([created.id, created.id]);

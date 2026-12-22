@@ -6,9 +6,14 @@
 
 Nimis records the folder as a turn starts and as it ends, and shows the difference: committed, uncommitted and untracked files, but not ignored ones. **It can't tell who made a change.** Anything you, another thread or a merge changed in that folder while the turn ran is included. What you change between turns isn't.
 
-A turn is counted from the end of the one before when background work was still running, when that turn was cut off, or when the agent got to work before the start was recorded. The panel says so. In a thread's first turn the last case counts from the commit it started on.
+Sometimes a turn has to be counted from an earlier point. The panel says so.
 
-Files over 10 MB aren't recorded. The panel names those that changed. A turn isn't recorded at all with more than 200 MB (or 20,000 files) new or changed and neither committed nor ignored. Folders that aren't Git repositories, assistants, Private threads and turns from before this feature have nothing to show.
+- **From the end of the turn before**, when that one left background work running, or when the agent got to work before the start was recorded. In a thread's first turn, the second case counts from the commit it started on.
+- **From the start of the turn before**, when that one was cut off or couldn't be recorded.
+
+If Nimis closes during a turn that isn't resumed, the turn's changes run up to when Nimis opened again.
+
+Files over 10 MB aren't recorded. The panel names those that changed. A turn isn't recorded at all with more than 200 MB (or 20,000 files) new or changed and neither committed nor ignored, or when Git takes too long to read the folder. Its entry in the list says why. Folders that aren't Git repositories, assistants, Private threads and turns from before this feature have nothing to show.
 
 ## Where it's kept
 

@@ -1,19 +1,20 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { access, constants, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import type { BackendEvent, FileChange, TurnChanges } from "@shared/types";
-import { command } from "./commands";
 import type { Store } from "./db";
 import { diffFiles, fileDiff, gitBounded, headCommit, privateIndex, reviewEntries, sumChanges } from "./git";
 
 /** Files larger than this are left out of a snapshot, and named instead. */
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
-/** A snapshot that would have to read more than this (not counting files unchanged since they were staged) isn't taken. */
-const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
-const MAX_FILES = 20_000;
-/** How long one git command may take. After one runs past it, the checkout is left alone for a while. */
-const GIT_TIMEOUT_MS = 30_000;
+/** Tests lower these. */
+export const LIMITS = {
+  /** A snapshot that would have to read more than this (not counting files unchanged since they were staged) isn't taken. */
+  totalBytes: 200 * 1024 * 1024,
+  files: 20_000,
+  /** How long one git command may take. After one runs past it, the checkout is left alone for a while. */
+  gitMs: 30_000,
+};
 const SLOW_PAUSE_MS = 10 * 60_000;
 /** How many turns of a thread keep their snapshots, and for how long. */
 export const KEEP_TURNS = 50;
@@ -56,8 +57,13 @@ export interface TurnSnapshot {
   head: string | null;
   /** What the start is, when it isn't the turn's own (see TurnChanges.since). */
   since: TurnChanges["since"];
-  /** At seq 0, what the start left out; after that, what either end left out and whether it changed between them. */
-  skipped: (SkippedFile & { changed?: boolean })[];
+  /** See TurnChanges.reopened. */
+  reopened: boolean;
+  /**
+   * At seq 0, what the start left out; after that, what either end left out, whether it changed
+   * between them, and whether it was `gone` (or ignored) by the end.
+   */
+  skipped: (SkippedFile & { changed?: boolean; gone?: boolean })[];
   files: number;
   added: number;
   removed: number;
@@ -67,12 +73,14 @@ export interface TurnSnapshot {
   problem: string | null;
 }
 
+const GIT_FAILED = "Git couldn't record the folder.";
+
 /** Why a snapshot wasn't taken, in words for the user. */
 class NoSnapshot extends Error {}
 
-/** Runs one git command within the time limit; returns its output, or throws. */
-async function run(cwd: string, args: string[], env?: Record<string, string>): Promise<string> {
-  const out = await gitBounded(cwd, [...CONFIG, ...args], { timeoutMs: GIT_TIMEOUT_MS, maxChars: 64 * 1024 * 1024, env });
+/** Runs one git command within the time limit, with `input` on its standard input; returns its output, or throws. */
+async function run(cwd: string, args: string[], env?: Record<string, string>, input?: string): Promise<string> {
+  const out = await gitBounded(cwd, [...CONFIG, ...args], { timeoutMs: LIMITS.gitMs, maxChars: 64 * 1024 * 1024, env, input });
   if (out.timedOut) throw new SlowCheckout();
   if (out.code !== 0) throw new Error(out.stderr.trim() || `git ${args[0]} failed`);
   return out.stdout;
@@ -82,28 +90,6 @@ class SlowCheckout extends NoSnapshot {
   constructor() {
     super("Reading the folder took too long.");
   }
-}
-
-/** The same, with `input` on its standard input. */
-function feed(cwd: string, args: string[], input: string, env?: Record<string, string>): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command("git"), [...CONFIG, ...args], { cwd, env: { ...process.env, ...env }, stdio: ["pipe", "ignore", "pipe"] });
-    let errors = "";
-    let slow = false;
-    const timer = setTimeout(() => {
-      slow = true;
-      child.kill();
-    }, GIT_TIMEOUT_MS);
-    child.stderr.on("data", (d: Buffer) => (errors = (errors + d.toString()).slice(-2000)));
-    child.stdin.on("error", () => {}); // It exited early; its exit code says so.
-    child.on("error", reject);
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve();
-      else reject(slow ? new SlowCheckout() : new Error(errors.trim() || `git ${args[0]} failed`));
-    });
-    child.stdin.end(input);
-  });
 }
 
 /**
@@ -120,13 +106,15 @@ export async function writeTree(cwd: string, read?: () => void, index?: string):
     ])).map((out) => out.split("\0"));
     const gone: string[] = [];
     const present = new Set<string>();
+    const unmerged = new Set<string>();
     for (let i = 0; i + 1 < differs.length; i += 2) {
+      if (differs[i] === "U") unmerged.add(differs[i + 1]);
       if (differs[i] === "D") gone.push(differs[i + 1]);
       else present.add(differs[i + 1]);
     }
     // A nested repository is listed as a folder. Its files are its own.
     for (const path of untracked) if (path && !path.endsWith("/")) present.add(path);
-    if (present.size > MAX_FILES) throw new NoSnapshot(`${present.size.toLocaleString("en-US")} files are new or changed and not committed or ignored, too many to record.`);
+    if (present.size > LIMITS.files) throw new NoSnapshot(`${present.size.toLocaleString("en-US")} files are new or changed and not committed or ignored, too many to record.`);
     const skipped: SkippedFile[] = [];
     const paths = [...present];
     let bytes = 0;
@@ -141,14 +129,16 @@ export async function writeTree(cwd: string, read?: () => void, index?: string):
           else {
             skipped.push({ path, size: info.size, mtimeMs: info.mtimeMs });
             present.delete(path);
+            // Git writes no tree while a conflict is unresolved.
+            if (unmerged.has(path)) gone.push(path);
           }
         }),
       );
     }
-    if (bytes > MAX_TOTAL_BYTES) throw new NoSnapshot(`${Math.round(bytes / 1024 / 1024)} MB of files are new or changed and not committed or ignored, too much to record.`);
+    if (bytes > LIMITS.totalBytes) throw new NoSnapshot(`${Math.round(bytes / 1024 / 1024)} MB of files are new or changed and not committed or ignored, too much to record.`);
     // Removed first: a folder can have taken a file's place, or a link a folder's.
-    if (gone.length) await feed(cwd, ["update-index", "--force-remove", "-z", "--stdin"], gone.join("\0") + "\0", env);
-    if (present.size) await feed(cwd, ["update-index", "--add", "--remove", "-z", "--stdin"], [...present].join("\0") + "\0", env);
+    if (gone.length) await run(cwd, ["update-index", "--force-remove", "-z", "--stdin"], env, gone.join("\0") + "\0");
+    if (present.size) await run(cwd, ["update-index", "--add", "--remove", "-z", "--stdin"], env, [...present].join("\0") + "\0");
     read?.();
     return { tree: (await run(cwd, ["write-tree"], env)).trim(), skipped };
   }, index);
@@ -156,7 +146,7 @@ export async function writeTree(cwd: string, read?: () => void, index?: string):
 
 async function commitTree(repo: string, tree: string, parents: (string | null)[], message: string): Promise<string> {
   const args = parents.flatMap((p) => (p ? ["-p", p] : []));
-  return (await run(repo, ["commit-tree", "--no-gpg-sign", tree, ...args, "-m", message], IDENTITY)).trim();
+  return (await run(repo, ["commit-tree", tree, ...args, "-m", message], IDENTITY)).trim();
 }
 
 const refOf = (t: Pick<TurnSnapshot, "threadId" | "seq">) => `${REFS}/${t.threadId}/${t.seq || "start"}`;
@@ -178,6 +168,8 @@ export class TurnSnapshots {
   private starting = new Map<string, { opened: boolean; touched: boolean }>();
   /** Checkouts that were too slow to read, and until when they're left alone. */
   private slow = new Map<string, number>();
+  /** Threads that have started a turn since Nimis opened. */
+  private begun = new Set<string>();
   private stopped = false;
 
   constructor(
@@ -209,7 +201,7 @@ export class TurnSnapshots {
     if ((this.slow.get(folder) ?? 0) > this.now()) throw new SlowCheckout();
     try {
       const [where, head] = await Promise.all([
-        gitBounded(folder, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-path", "index"], { timeoutMs: GIT_TIMEOUT_MS, maxChars: 64 * 1024 }),
+        gitBounded(folder, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-path", "index"], { timeoutMs: LIMITS.gitMs, maxChars: 64 * 1024 }),
         headCommit(folder),
       ]);
       if (where.timedOut) throw new SlowCheckout();
@@ -230,13 +222,14 @@ export class TurnSnapshots {
   }
 
   private saveStart(threadId: string, start: Pick<TurnSnapshot, "repo" | "start" | "head" | "skipped" | "since"> & { problem?: string }): void {
-    this.store.saveTurnSnapshot({ threadId, seq: 0, at: this.now(), end: null, files: 0, added: 0, removed: 0, prompt: null, problem: null, ...start });
+    this.store.saveTurnSnapshot({ threadId, seq: 0, at: this.now(), end: null, files: 0, added: 0, removed: 0, prompt: null, problem: null, reopened: false, ...start });
   }
 
   /** A turn is starting. */
   begin(threadId: string): void {
     const turn = { opened: false, touched: false };
     this.starting.set(threadId, turn);
+    this.begun.add(threadId);
     this.enqueue(threadId, async () => {
       try {
         const open = this.store.turnSnapshot(threadId, 0);
@@ -250,16 +243,22 @@ export class TurnSnapshots {
         let now;
         try {
           now = await this.capture(threadId, () => (late = turn.touched));
-          if (!now) return;
+          if (!now) {
+            if (this.folder(threadId)) this.saveStart(threadId, { repo: "", start: null, head: null, skipped: [], since: null, problem: "The folder wasn’t a Git repository when this turn started." });
+            return;
+          }
           if (!late) return await this.open(threadId, now);
         } catch (err) {
-          if (!(err instanceof NoSnapshot)) throw err;
+          if (!(err instanceof NoSnapshot)) {
+            this.saveStart(threadId, { repo: "", start: null, head: null, skipped: [], since: null, problem: GIT_FAILED });
+            throw err;
+          }
           problem = err.message;
         }
         // Too slow: the agent may have changed files already. Where the last turn ended is the next
         // best, or the commit the thread's first turn started from.
         const last = this.store.turnSnapshots(threadId)[0];
-        if (last?.end && existsSync(last.repo)) await this.open(threadId, { ...last, tree: `${last.end}^{tree}` }, "last-turn");
+        if (last?.end && existsSync(last.repo)) await this.open(threadId, { ...last, skipped: last.skipped.filter((f) => !f.gone), tree: `${last.end}^{tree}` }, "last-turn");
         else if (now?.head) await this.open(threadId, { ...now, tree: `${now.head}^{tree}` }, "commit");
         else this.saveStart(threadId, { repo: "", start: null, head: null, skipped: [], since: null, problem: problem ?? "The agent was already working before Nimis could record how the folder started." });
       } finally {
@@ -279,36 +278,37 @@ export class TurnSnapshots {
    * changes from here on is counted with the next turn.
    */
   end(threadId: string, seq: number, working = false): void {
+    const reopened = !this.begun.has(threadId);
     this.enqueue(threadId, async () => {
       const open = this.store.turnSnapshot(threadId, 0);
+      if (!open) return; // No turn was running: a session can fail while it's idle.
       const turn: TurnSnapshot = {
-        threadId, seq, at: this.now(), repo: open?.repo ?? "", start: open?.start ?? null, end: null, head: null, since: open?.since ?? null,
-        skipped: [], files: 0, added: 0, removed: 0, prompt: this.store.turnPrompt(threadId, seq), problem: null,
+        ...open, seq, at: this.now(), reopened, skipped: [], prompt: this.store.turnPrompt(threadId, seq), problem: null,
       };
-      const save = () => {
-        this.store.saveTurnSnapshot(turn);
-        this.emit({ type: "turn-changes-updated", threadId });
-      };
+      const updated = () => this.emit({ type: "turn-changes-updated", threadId });
       let now;
       try {
-        now = await this.capture(threadId);
-        if (!now) return;
+        now = await this.capture(threadId, () => {
+          if (this.starting.get(threadId)?.touched) throw new NoSnapshot("The next turn was already changing files before Nimis could record how this one ended.");
+        });
+        if (!now) return await this.remove([open]);
         if (turn.repo !== now.repo) turn.start = null;
         turn.repo = now.repo;
         turn.head = now.head;
         turn.end = await commitTree(now.repo, now.tree, [now.head, turn.start], `Nimis snapshot: thread ${threadId}, end of turn ${seq}`);
-        if (turn.start) await this.compare(turn, open!.skipped, now);
-        else turn.problem = open?.problem ?? "Nimis wasn't recording this thread's turns when it started.";
+        if (turn.start) await this.compare(turn, open.skipped, now);
+        else turn.problem = open.problem ?? "The folder was in another repository when this turn started.";
         if (this.stopped || !this.store.hasThread(threadId)) return;
         // Saved before its ref is made, so no ref is ever left that nothing knows to delete.
         this.store.saveTurnSnapshot(turn);
         await run(now.repo, ["update-ref", refOf(turn), turn.end]);
-        save();
+        updated();
       } catch (err) {
         if (this.stopped || !this.store.hasThread(threadId)) return;
         // The start stays open, so the next turn covers this one's changes too.
-        Object.assign(turn, { end: null, skipped: [], problem: err instanceof NoSnapshot ? err.message : "Git couldn't record the folder." });
-        save();
+        Object.assign(turn, { end: null, skipped: [], problem: err instanceof NoSnapshot ? err.message : GIT_FAILED });
+        this.store.saveTurnSnapshot(turn);
+        updated();
         if (err instanceof NoSnapshot) return;
         throw err;
       }
@@ -317,7 +317,7 @@ export class TurnSnapshots {
         // The next turn starts from here: at once, or once the background work reports.
         await this.open(threadId, now);
         if (next) next.opened = true;
-      } else if (open) await this.remove([open]);
+      } else await this.remove([open]);
       await this.remove(this.store.staleTurnSnapshots(KEEP_TURNS, 0, threadId));
     });
   }
@@ -328,14 +328,15 @@ export class TurnSnapshots {
     const after = new Map(now.skipped.map((f) => [f.path, f]));
     for (const path of new Set([...before.keys(), ...after.keys()])) {
       const [a, b] = [before.get(path), after.get(path)];
-      turn.skipped.push({ ...(b ?? a)!, changed: a?.size !== b?.size || a?.mtimeMs !== b?.mtimeMs });
+      turn.skipped.push({ ...(b ?? a)!, changed: a?.size !== b?.size || a?.mtimeMs !== b?.mtimeMs, gone: !b });
     }
     // A file that became ignored is missing from the end, though nobody deleted it.
-    for (const { status, path } of await turnFiles(turn)) {
+    const files = await turnFiles(turn);
+    for (const { status, path } of files) {
       const info = status === "deleted" && (await lstat(join(now.cwd, path)).catch(() => null));
-      if (info && info.isFile()) turn.skipped.push({ path, size: info.size, mtimeMs: info.mtimeMs, changed: false });
+      if (info && info.isFile()) turn.skipped.push({ path, size: info.size, mtimeMs: info.mtimeMs, changed: false, gone: true });
     }
-    Object.assign(turn, sumChanges(await turnFiles(turn)));
+    Object.assign(turn, sumChanges(without(turn, files)));
   }
 
   /** Deletes snapshots and their refs; git clears out what they held in its own time. */
@@ -344,7 +345,7 @@ export class TurnSnapshots {
       const group = turns.filter((t) => t.repo === repo);
       try {
         // A repository that's gone took its refs with it.
-        if (repo && existsSync(repo)) await feed(repo, ["update-ref", "--stdin"], group.map((t) => `delete ${refOf(t)}\n`).join(""));
+        if (repo && existsSync(repo)) await run(repo, ["update-ref", "--stdin"], undefined, group.map((t) => `delete ${refOf(t)}\n`).join(""));
         this.store.deleteTurnSnapshots(group);
       } catch (err) {
         if (this.stopped) return;
@@ -366,8 +367,8 @@ export class TurnSnapshots {
 
   /** The thread's finished turns, newest first. */
   list(threadId: string): TurnChanges[] {
-    return this.store.turnSnapshots(threadId).map(({ seq, at, files, added, removed, prompt, problem, since, skipped }) => ({
-      seq, at, files, added, removed, prompt, problem, since, skipped: skipped.filter((f) => f.changed).length,
+    return this.store.turnSnapshots(threadId).map(({ seq, at, files, added, removed, prompt, problem, since, reopened, skipped }) => ({
+      seq, at, files, added, removed, prompt, problem, since, reopened, skipped: skipped.filter((f) => f.changed).length,
     }));
   }
 

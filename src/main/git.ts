@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { constants, existsSync, realpathSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -12,8 +12,13 @@ const execFileAsync = promisify(execFile);
 type GitOptions = { env?: NodeJS.ProcessEnv; maxBuffer?: number; signal?: AbortSignal; timeout?: number };
 
 /** Runs git by its absolute path (see `command`): spawning it by name blocks the main thread for far longer. */
-function run(args: string[], options: GitOptions & { cwd?: string } = {}) {
-  return execFileAsync(command("git"), args, options).catch((err: unknown) => {
+function run(args: string[], options: GitOptions & { cwd?: string } = {}, input?: string) {
+  const running = execFileAsync(command("git"), args, options);
+  if (input !== undefined) {
+    running.child.stdin?.on("error", () => {}); // It exited without reading it all; its exit code says why.
+    running.child.stdin?.end(input);
+  }
+  return running.catch((err: unknown) => {
     forgetCommand("git", err);
     throw err;
   });
@@ -176,9 +181,9 @@ export interface BoundedOutput {
  * at either, and resolves with whatever exit code it gave rather than rejecting. Rejects if `signal`
  * aborts it or git can't be started.
  */
-export async function gitBounded(cwd: string, args: string[], options: { timeoutMs: number; maxChars: number; env?: Record<string, string>; signal?: AbortSignal }): Promise<BoundedOutput> {
+export async function gitBounded(cwd: string, args: string[], options: { timeoutMs: number; maxChars: number; env?: Record<string, string>; signal?: AbortSignal; input?: string }): Promise<BoundedOutput> {
   try {
-    const { stdout, stderr } = await run(args, { cwd, env: options.env && { ...process.env, ...options.env }, maxBuffer: options.maxChars, signal: options.signal, timeout: options.timeoutMs });
+    const { stdout, stderr } = await run(args, { cwd, env: options.env && { ...process.env, ...options.env }, maxBuffer: options.maxChars, signal: options.signal, timeout: options.timeoutMs }, options.input);
     return { code: 0, stdout, stderr, cut: false, timedOut: false };
   } catch (err) {
     if (options.signal?.aborted) throw options.signal.reason;
@@ -205,9 +210,15 @@ export async function privateIndex<T>(cwd: string, use: (env: Record<string, str
     // git replaces the index by renaming a new one over it, so the copy is never half written. A
     // checkout with no index yet (nothing ever staged) has nothing to copy, and git takes a missing
     // index as an empty one. Any other failure mustn't pass for that.
-    await copyFile(index, copy).catch((err: NodeJS.ErrnoException) => {
-      if (err.code !== "ENOENT") throw err;
-    });
+    try {
+      // The copy keeps the index's time, which git compares files' with to know which it must read again:
+      // one rewritten at the same length just after it was staged looks unchanged otherwise.
+      const { mtimeMs } = await stat(index);
+      await copyFile(index, copy);
+      await utimes(copy, Math.floor(mtimeMs) / 1000, Math.floor(mtimeMs) / 1000);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
     return await use({ GIT_INDEX_FILE: copy });
   } finally {
     await rm(dir, { recursive: true, force: true });

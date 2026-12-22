@@ -53,10 +53,10 @@ export class ChangeTracker {
   private async checkout(threadId: string): Promise<Checkout | null> {
     const worktree = this.worktreeCheckout(threadId);
     if (worktree) return worktree;
-    const thread = this.store.getThread(threadId);
     // A worktree thread without its worktree (being set up, or removed) has nothing to show.
-    if (!thread || thread.workspace !== "local" || !this.store.getProject(thread.projectId) || !existsSync(thread.cwd)) return null;
-    return { cwd: await checkoutRoot(thread.cwd), repo: this.store.getProject(thread.projectId)!.path, worktree: false };
+    const folder = this.folder(threadId);
+    if (!folder) return null;
+    return { cwd: await checkoutRoot(folder), repo: this.store.getProject(this.store.getThread(threadId)!.projectId)!.path, worktree: false };
   }
 
   /** The folder the thread works in (its worktree, or its project's folder, which may not be a repository), or null if it's gone. */

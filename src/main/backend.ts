@@ -1368,7 +1368,7 @@ export class Backend {
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
-    this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());
+    this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant || this.isLocalOnly(id) ? null : this.changes.folder(id)), emit, () => this.now());
     for (const provider of PROVIDER_IDS) {
       const usage = store.getValue<PlanUsage>(usageKey(provider));
       if (usage) this.usage[provider] = usage;
@@ -1729,16 +1729,7 @@ export class Backend {
     this.dropTurnHeadline(threadId);
     const closes = (unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid).filter((uuid) => !keep.includes(uuid));
     const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}) });
-    if (stored) this.endTurnSnapshot(threadId, stored.seq);
-  }
-
-  // Private threads leave nothing behind in the repository.
-  private beginTurnSnapshot(threadId: string): void {
-    if (!this.isLocalOnly(threadId)) this.turns.begin(threadId);
-  }
-
-  private endTurnSnapshot(threadId: string, seq: number): void {
-    if (!this.isLocalOnly(threadId)) this.turns.end(threadId, seq, this.hasActiveTasks(threadId));
+    if (stored) this.turns.end(threadId, stored.seq, this.hasActiveTasks(threadId));
   }
 
   /** What a thread waiting to be resumed says it was cut off by, if it's not resumed after all. */
@@ -5828,7 +5819,7 @@ export class Backend {
       // A later report cannot be attributed to this input if older tasks may still report.
       const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
       this.deliveryLimits.set(threadId, { superseded, canReport, pairedInputs: this.desktops.followInputs() });
-      this.beginTurnSnapshot(threadId);
+      this.turns.begin(threadId);
     }
     const pending: PendingMessage = { uuid, userMessages, workNotice };
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
@@ -6086,7 +6077,11 @@ export class Backend {
     // Where the thread's code was as the turn ended, for a fork from it to start from.
     if (own && record.kind === "turn-end") this.finishConflict(threadId, record.ok);
     if (stored && record.kind === "turn-end" && record.ok) void this.recordTurnCommit(threadId, stored.seq);
-    if (stored && own && record.kind === "turn-end") this.endTurnSnapshot(threadId, stored.seq);
+    if (stored && own && record.kind === "turn-end") {
+      this.turns.end(threadId, stored.seq, this.hasActiveTasks(threadId));
+      // A message steered into the turn that it didn't answer gets one of its own, right away.
+      if (this.pending.has(threadId)) this.turns.begin(threadId);
+    }
     if (record.kind === "reply" && record.blocks.some((b) => b.type === "tool" && !READING_TOOLS.has(b.name))) this.turns.touched(threadId);
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((record.kind === "reply" || record.kind === "tool-results") && own) this.detectInToolCalls(threadId, record);
@@ -11259,7 +11254,7 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     if (thread && (thread.status === "idle" || thread.status === "error") && thread.settledAt === null) {
       this.ownTurns.add(threadId);
-      this.beginTurnSnapshot(threadId);
+      this.turns.begin(threadId);
       this.update(threadId, { status: "running", error: null, attentionAt: null });
     }
   }

@@ -1819,11 +1819,13 @@ export interface TurnChanges {
   /** Why the turn's changes weren't recorded, or null. */
   problem: string | null;
   /**
-   * Where the changes are counted from, when not from the turn's own start: the end of the turn before
-   * (which was cut off, or left work running in the background), or the commit the thread was on.
-   * Either also when the start couldn't be recorded before the agent got to work.
+   * Where the changes are counted from, when not from the turn's own start: the turn before (its end if
+   * it left work running in the background or this one's start was missed, its start if it was cut off or
+   * couldn't be recorded), or for a first turn whose start was missed, the commit the thread was on.
    */
   since: "last-turn" | "commit" | null;
+  /** Nimis closed during the turn, so its end is what the folder held when Nimis opened again. */
+  reopened: boolean;
   /** Changed files too large to show. */
   skipped: number;
 }

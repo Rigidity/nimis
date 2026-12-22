@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { changeScope, fileVersion, watchChanges } from "./changeRefresh";
 import { reviewAnchor } from "./reviewScroll";
 import { ChangeCounts } from "./ChangeCounts";
-import { changedAnything, LAST_TURN, turnOption, turnScope, turnTime } from "./turnChanges";
+import { LAST_TURN, pickedTurn, TurnOptions, turnScope, turnTime } from "./turnChanges";
 import { errorText, showError } from "./errors";
 import { timeOnDay } from "./time";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
@@ -74,7 +74,8 @@ type Snapshot = ReviewFile & { viewed: string | null; viewedMode?: string };
 export function ChangesPanel({
   thread,
   turns,
-  show,
+  picked,
+  onPick: choose,
   tab,
   onPlacement,
   onHide,
@@ -83,8 +84,9 @@ export function ChangesPanel({
   thread: Thread;
   /** The thread's recorded turns, newest first; undefined until loaded. */
   turns: TurnChanges[] | undefined;
-  /** A turn to show, from the link under its reply. A new object each time it's asked for. */
-  show?: { seq: number };
+  /** What the panel shows: "" for all changes, LAST_TURN, or a review source. */
+  picked: string;
+  onPick: (picked: string) => void;
   tab: boolean;
   onPlacement?: (tab: boolean) => void;
   onHide: () => void;
@@ -97,12 +99,8 @@ export function ChangesPanel({
   const [baselines, setBaselines] = useState(new Map<string, number>());
   const watcher = useRef<ReturnType<typeof watchChanges> | null>(null);
   const id = thread.id;
-  const [picked, choose] = useState(show ? turnSource(show.seq) : "");
-  useEffect(() => {
-    if (show) choose(turnSource(show.seq));
-  }, [show]);
-  const source = picked !== LAST_TURN ? picked : turns?.length ? turnSource(turns[0].seq) : "";
-  const turn = turns?.find((t) => turnSource(t.seq) === source);
+  const turn = pickedTurn(picked, turns);
+  const source = turn ? turnSource(turn.seq) : picked === LAST_TURN ? "" : picked;
   const [commits, history] = useState<{ sha: string; title: string }[]>([]);
   const [result, setRemote] = useState<ReviewList & { source: string; retry: number }>();
   const remote = result?.source === source ? result : undefined;
@@ -263,8 +261,6 @@ export function ChangesPanel({
           : turn
             ? "No files changed in this turn"
             : "No changes yet";
-  // The ones worth looking at, and the one on show.
-  const earlier = turns?.filter((t) => changedAnything(t) || turnSource(t.seq) === picked) ?? [];
   const counts = rows.map((s) => s.files.filter((f) => !only || !unchanged.has(reviewKey({ ...f, source: s.source }))).length);
   return (
     <SidePanel widthKey={WIDTH_KEY} label="Resize the changes" tab={tab}>
@@ -297,18 +293,7 @@ export function ChangesPanel({
             onChange={(e) => choose(e.target.value)}
           >
             <option value="">All changes</option>
-            <option value={LAST_TURN} disabled={!turns?.length}>
-              {turns && !turns.length ? "Last turn · none recorded yet" : "Last turn"}
-            </option>
-            {earlier.length > 0 && (
-              <optgroup label="Turns">
-                {earlier.map((t) => (
-                  <option key={t.seq} value={turnSource(t.seq)}>
-                    {turnOption(t)}
-                  </option>
-                ))}
-              </optgroup>
-            )}
+            <TurnOptions turns={turns} picked={picked} />
             {thread.links
               .filter((l) => l.kind === "github-pr")
               .map((l) => (

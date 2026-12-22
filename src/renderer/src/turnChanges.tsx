@@ -3,7 +3,7 @@
 
 import { FileDiff } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { TurnChanges } from "@shared/types";
+import { turnSource, type TurnChanges } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { ChangeCounts } from "./ChangeCounts";
 import { showError } from "./errors";
@@ -48,16 +48,42 @@ export const turnTime = (turn: TurnChanges, now = Date.now()) => (sameDay(turn.a
 
 /** A turn in the picker: when it ended, how much it changed and what it was asked. */
 export function turnOption(turn: TurnChanges, now = Date.now()): string {
-  return `${turnTime(turn, now)} · ${fileCount(turn)} · ${turn.prompt ?? "Continued on its own"}`;
+  return `${turnTime(turn, now)} · ${turn.problem ? "not recorded" : fileCount(turn)} · ${turn.prompt ?? "Continued on its own"}`;
+}
+
+/** The turn a picker's value stands for, if it's one that's kept. */
+export const pickedTurn = (picked: string, turns: TurnChanges[] | undefined) =>
+  picked === LAST_TURN ? turns?.[0] : turns?.find((t) => turnSource(t.seq) === picked);
+
+/** The turns to pick from: ones that changed something or couldn't be recorded, and the one on show. */
+export function TurnOptions({ turns, picked }: { turns: TurnChanges[] | undefined; picked: string }) {
+  const listed = turns?.filter((t) => changedAnything(t) || t.problem || turnSource(t.seq) === picked) ?? [];
+  return (
+    <>
+      <option value={LAST_TURN} disabled={!turns?.length}>
+        {turns && !turns.length ? "Last turn · none recorded yet" : "Last turn"}
+      </option>
+      {listed.length > 0 && (
+        <optgroup label="Turns">
+          {listed.map((t) => (
+            <option key={t.seq} value={turnSource(t.seq)}>
+              {turnOption(t)}
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </>
+  );
 }
 
 /** What a turn's changes take in, since Nimis compares the folder before and after. */
-export function turnScope(turn: Pick<TurnChanges, "since">, local: boolean): string {
-  const when = turn.since === "last-turn"
-    ? "since the turn before ended (background work was still running, that turn was cut off, or this one’s start was missed)"
+export function turnScope(turn: Pick<TurnChanges, "since" | "reopened">, local: boolean): string {
+  const from = turn.since === "last-turn"
+    ? "since the turn before: from its end if it left background work running or this turn’s start was missed, or from its start if it was cut off or not recorded"
     : turn.since === "commit"
       ? "since the commit this turn started from, uncommitted work from before it included (its start was missed)"
       : "while this turn ran";
+  const when = turn.reopened ? `${from}, up to when Nimis opened again` : from;
   return local
     ? `Everything that changed in the project folder ${when}. Nimis can’t tell the agent’s edits from yours or another thread’s.`
     : `Everything that changed in the worktree ${when}. Nimis can’t tell the agent’s edits from yours.`;
