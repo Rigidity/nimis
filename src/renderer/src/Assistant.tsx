@@ -8,7 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
 import { MAX_INSTRUCTIONS } from "@shared/assistantPreferences";
 import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
-import { CodingPresetUpdate, comparedVersion, keepCopy, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
+import { CodingPresetUpdate, comparedVersion, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
@@ -35,7 +35,6 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const presetVersion = comparedVersion(presetUpdated, edit);
   const asDraft = (value: string) => value === saved ? undefined : value;
   const editInstructions = (value: string) => setEdit({ ...edit, draft: asDraft(value) });
-  const applyPreset = (value: string) => setEdit(takePreset(edit, asDraft(value)));
   const instructions = draft ?? saved;
   useEffect(() => {
     if (!settings.assistantProfiles || !homeId) return;
@@ -61,7 +60,6 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     try {
       await window.nimis.keepAssistantInstructions(id, CODING_PRESET_VERSION);
       setPresetUpdated(false);
-      setEdit(keepCopy);
     } catch (error) {
       showError(error);
     }
@@ -70,12 +68,12 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     <SettingRow stacked title="Instructions" description={assistant ? "Start a new session below to apply changes. Blank keeps only shared Nimis guidance." : "Start blank or customize the coding preset. Nimis tool guidance is always included."}
       details={<p>The Coding preset improves with Nimis updates. Lines you add after it are kept, and each new session gets the latest preset. If you edit the preset itself, your copy stays as it is and updates are shown here to compare.</p>}>
       <div className="mb-2 flex gap-2">
-        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => editInstructions("")}>Blank</Button>
-        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => applyPreset(ASSISTANT_INSTRUCTIONS)}>Coding</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit({ draft: asDraft("") })}>Blank</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, asDraft(ASSISTANT_INSTRUCTIONS)))}>Coding</Button>
       </div>
       {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">Switching assistants discards unsaved instructions.</p>}
-      {presetUpdated && homeId && saved !== undefined && <CodingPresetUpdate {...{ saved, draft }} disabled={creating}
-        onUse={applyPreset} onKeep={() => void keepMine(homeId)} />}
+      {presetUpdated && homeId && saved !== undefined && draft !== "" &&
+        <CodingPresetUpdate {...{ saved, edit, setEdit }} disabled={creating} onKeep={() => void keepMine(homeId)} />}
       <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={MAX_INSTRUCTIONS} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
     </SettingRow>
   );

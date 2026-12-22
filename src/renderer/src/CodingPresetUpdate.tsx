@@ -8,38 +8,38 @@ export type InstructionsEdit = { draft?: string; replaced?: { draft?: string } }
 export const takePreset = (edit: InstructionsEdit, draft: string | undefined): InstructionsEdit =>
   ({ draft, replaced: edit.replaced ?? { draft: edit.draft } });
 
-/** Back to what was there before the preset, so it can't be saved over the copy the user keeps. */
-export const keepCopy = (edit: InstructionsEdit): InstructionsEdit => ({ draft: edit.replaced ? edit.replaced.draft : edit.draft });
-
 /** The preset version to save with. An update stays open through other edits until the user takes it or keeps theirs. */
 export const comparedVersion = (updated: boolean, edit: InstructionsEdit) => updated && !edit.replaced ? undefined : CODING_PRESET_VERSION;
 
-/** What the update shows: how the new preset changes the text in the editor or, once it's there, the saved copy. */
-export function presetComparison(saved: string, draft: string | undefined) {
-  const text = draft ?? saved;
-  const next = adoptCodingPreset(text);
-  return { before: next === text ? saved : text, after: next, used: next === text };
-}
-
-/** Settings → Assistant: an edited copy of the Coding preset, compared with the preset after an update. */
-export function CodingPresetUpdate({ saved, draft, disabled, onUse, onKeep }: {
+/**
+ * Settings → Assistant: an edited copy of the Coding preset, compared with the preset after an update.
+ * Once the new preset is in the editor, the user can only go back, which leaves the update open: keeping
+ * theirs then could mean either text.
+ */
+export function CodingPresetUpdate({ saved, edit, disabled, setEdit, onKeep }: {
   saved: string;
-  draft: string | undefined;
+  edit: InstructionsEdit;
   disabled: boolean;
-  onUse: (text: string) => void;
+  setEdit: (edit: InstructionsEdit) => void;
   onKeep: () => void;
 }) {
-  const { before, after, used } = presetComparison(saved, draft);
+  const { draft, replaced } = edit;
+  const text = draft ?? saved;
+  const next = adoptCodingPreset(text);
   return (
     <section aria-label="Coding preset update" className="mb-2 space-y-2 rounded-md border p-3 text-xs">
       <p className="font-medium">The Coding preset was updated</p>
-      <p className="text-muted-foreground">{used
-        ? "The new preset is in the editor below, not saved yet. This is how it differs from your saved copy."
+      <p className="text-muted-foreground">{replaced
+        ? "The new preset is in the editor below, not saved yet. This is how the editor differs from your saved copy."
         : "You edited your copy, so it wasn’t changed. Using the new preset would make these changes and keep what you added after it."}</p>
-      <AssistantSettingsDiff short {...{ before, after }} />
+      <AssistantSettingsDiff short before={replaced ? saved : text} after={replaced ? text : next} />
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" disabled={disabled || used} onClick={() => onUse(after)}>Use new preset</Button>
-        <Button size="sm" variant="outline" disabled={disabled} onClick={onKeep}>Keep mine</Button>
+        {replaced
+          ? <Button size="sm" variant="outline" disabled={disabled} onClick={() => setEdit(replaced)}>Go back to my copy</Button>
+          : <>
+            <Button size="sm" variant="outline" disabled={disabled} onClick={() => setEdit(takePreset(edit, next))}>Use new preset</Button>
+            <Button size="sm" variant="outline" disabled={disabled} onClick={onKeep}>Keep mine</Button>
+          </>}
       </div>
     </section>
   );

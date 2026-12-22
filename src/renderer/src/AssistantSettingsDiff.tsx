@@ -1,4 +1,5 @@
 import { diffLines } from "diff";
+import { cn } from "@/lib/utils";
 
 /** An unchanged part cut down to the lines next to a change. */
 function shorten(text: string, first: boolean, last: boolean) {
@@ -12,7 +13,7 @@ export function AssistantSettingsDiff({ before, after, short }: { before: string
   const changes = diffLines(before, after, { maxEditLength: 300 })
     ?? [{ removed: true, value: before }, { added: true, value: after }];
   return (
-    <pre aria-label="Changes" className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-md border p-2 text-xs">
+    <pre aria-label="Changes" className={cn("overflow-y-auto whitespace-pre-wrap break-words rounded-md border p-2 text-xs", short ? "max-h-96" : "max-h-52")}>
       {changes.map(({ value, added, removed }, i) => removed
         ? <del className="block bg-destructive/10" key={i}>− {value}</del>
         : added ? <ins className="block bg-emerald-500/15" key={i}>+ {value}</ins>

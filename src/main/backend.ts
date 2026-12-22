@@ -3908,7 +3908,7 @@ export class Backend {
   }
 
   private async beginNewSession(threadId: string, model?: string, instructions?: string, verify?: (thread: Thread) => void, presetVersion?: number): Promise<void> {
-    if (instructions !== undefined && (typeof instructions !== "string" || instructions.length > MAX_INSTRUCTIONS)) throw new Error("Invalid instructions.");
+    if (instructions !== undefined && (typeof instructions !== "string" || instructions.length > MAX_INSTRUCTIONS)) throw new Error(`Invalid instructions. They can have up to ${MAX_INSTRUCTIONS} characters.`);
     const thread = this.mustThread(threadId);
     if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
     if (this.handoffs.has(threadId)) throw new Error("A new session is already on its way.");

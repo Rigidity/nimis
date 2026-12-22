@@ -138,6 +138,12 @@ it("never puts back preset lines the user deleted, even when that leaves an olde
   await t.backend.startNewSession(id, undefined, FIRST, CODING_PRESET_VERSION);
   expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
   expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+  // Nor by undoing the other edits of a copy saved before versions were kept.
+  t.store.setSetting(`assistantInstructions:${home}`, EDITED);
+  await t.backend.startNewSession(id, undefined, FIRST);
+  expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
+  expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
+  await t.backend.startNewSession(id, undefined, FIRST, CODING_PRESET_VERSION);
   // Nor through a later edit that leaves the version out, or an update.
   t.store.compareCodingPreset(home, CODING_PRESET_VERSION - 1);
   expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);

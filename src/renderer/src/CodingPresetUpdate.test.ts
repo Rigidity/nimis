@@ -2,13 +2,14 @@ import { Children, createElement, isValidElement, type ReactElement, type ReactN
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
-import { CodingPresetUpdate, comparedVersion, keepCopy, presetComparison, takePreset } from "./CodingPresetUpdate";
+import { CodingPresetUpdate, comparedVersion, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
 
 const mine = "\n\nPrefer small changes.";
 const saved = ASSISTANT_INSTRUCTIONS.replace("Check queues, snoozes and pauses.", "Check queues only.") + mine;
 const next = ASSISTANT_INSTRUCTIONS + mine;
 
-const props = (draft?: string) => ({ saved, draft, disabled: false, onUse: vi.fn(), onKeep: vi.fn() });
+const props = (edit: InstructionsEdit = {}) => ({ saved, edit, disabled: false, setEdit: vi.fn(), onKeep: vi.fn() });
+const render = (edit?: InstructionsEdit) => renderToStaticMarkup(createElement(CodingPresetUpdate, props(edit)));
 /** The section's buttons, by their label. */
 function buttons(input: ReturnType<typeof props>) {
   const found: Record<string, ReactElement<{ onClick: () => void; disabled: boolean }>["props"]> = {};
@@ -23,7 +24,7 @@ function buttons(input: ReturnType<typeof props>) {
 
 it("shows what the new preset changes in the copy, and lets the user take it or keep theirs", () => {
   const input = props();
-  const html = renderToStaticMarkup(createElement(CodingPresetUpdate, input));
+  const html = render();
   expect(html).toContain("The Coding preset was updated");
   expect(html).toContain("− Check queues only.");
   expect(html).toContain("+ Check queues, snoozes and pauses.");
@@ -31,31 +32,33 @@ it("shows what the new preset changes in the copy, and lets the user take it or 
   expect(html).toMatch(/  …\n  For urgent stops [^\n]*<\/span><del/);
   expect(html).toMatch(/<\/ins><span[^>]*>  Keep private history and secrets local\.\n  …<\/span>/);
   buttons(input)["Use new preset"].onClick();
-  expect(input.onUse).toHaveBeenCalledWith(next);
+  expect(input.setEdit).toHaveBeenCalledWith({ draft: next, replaced: { draft: undefined } });
   buttons(input)["Keep mine"].onClick();
   expect(input.onKeep).toHaveBeenCalledOnce();
 });
 
-it("compares what's in the editor, then the saved copy once the new preset is there", () => {
-  const typed = saved + "\nUse short answers.";
-  expect(presetComparison(saved, undefined)).toEqual({ before: saved, after: next, used: false });
-  expect(presetComparison(saved, typed)).toEqual({ before: typed, after: next + "\nUse short answers.", used: false });
-  expect(presetComparison(saved, next)).toEqual({ before: saved, after: next, used: true });
-  expect(buttons(props(next))["Use new preset"].disabled).toBe(true);
-  expect(buttons(props(next))["Keep mine"].disabled).toBe(false);
-  expect(renderToStaticMarkup(createElement(CodingPresetUpdate, props(next)))).toContain("The new preset is in the editor below");
+it("keeps typed text out of the preset's way, and goes back to it from any later edit", () => {
+  for (const draft of [saved + "\nUse short answers.", saved.replace("## Review", "## Reviews")]) {
+    const input = props({ draft });
+    buttons(input)["Use new preset"].onClick();
+    const taken: InstructionsEdit = input.setEdit.mock.calls[0]![0];
+    expect(taken.draft).toBe(next + (draft.endsWith("answers.") ? "\nUse short answers." : ""));
+    // Editing the preset once it's there, or pressing Coding, never brings back a choice that could mean either text.
+    for (const edit of [taken, { ...taken, draft: next.replace("Check queues, snoozes", "Check queues") }, takePreset(taken, ASSISTANT_INSTRUCTIONS)]) {
+      const later = props(edit);
+      expect(Object.keys(buttons(later))).toEqual(["Go back to my copy"]);
+      buttons(later)["Go back to my copy"].onClick();
+      expect(later.setEdit).toHaveBeenCalledWith({ draft });
+      expect(later.onKeep).not.toHaveBeenCalled();
+    }
+  }
 });
 
-it("goes back to what the user had when they keep their copy after trying the preset", () => {
-  for (const draft of [undefined, saved + "\nUse short answers.", ""]) {
-    const taken = takePreset({ draft }, next);
-    expect(taken.draft).toBe(next);
-    // Typing after it, or pressing Coding too, still goes back to before either.
-    for (const edit of [taken, { ...taken, draft: next + "\nMore." }, takePreset(taken, ASSISTANT_INSTRUCTIONS)]) {
-      expect(keepCopy(edit)).toEqual({ draft });
-    }
-    expect(keepCopy({ draft })).toEqual({ draft });
-  }
+it("compares the editor with the saved copy once the new preset is there", () => {
+  const html = render(takePreset({}, next + "\nMore."));
+  expect(html).toContain("The new preset is in the editor below, not saved yet");
+  expect(html).toContain("− Check queues only.");
+  expect(html).toContain("More.</ins>");
 });
 
 it("leaves the update open through other edits until the user takes the preset", () => {
