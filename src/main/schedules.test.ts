@@ -477,8 +477,11 @@ describe("schedules", () => {
     if (paused) tools.pauseFor(id, task.id, task.updatedAt, true);
     // Reopen the same database as an installation where the owner lowered its limit.
     t.store["db"].prepare("UPDATE threads SET permission_mode='default' WHERE id=?").run(id);
-    rewindToPermissionUpgrade(t.store);
-    new Store(t.store.file)["db"].close();
+    // Only that change runs again: later ones already have.
+    const upgrade = MIGRATIONS.findIndex(m => m.includes("askNimisTools"));
+    t.store["db"].exec("PRAGMA user_version=" + upgrade);
+    new Store(t.store.file, MIGRATIONS.slice(0, upgrade + 1))["db"].close();
+    t.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.length);
     const [saved] = tools.listFor(id, t.project.id);
     expect(saved).toMatchObject({ paused: true, managed: false, user: true });
     await expect(tools.runFor(id, task.id, saved.updatedAt)).rejects.toThrow(/cannot manage/);
