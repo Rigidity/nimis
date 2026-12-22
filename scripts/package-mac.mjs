@@ -5,7 +5,7 @@ import { appName } from "./mac-app.mjs";
 import { buildInfo, electronVersion, ignore } from "./package-app.mjs";
 import { packager } from "@electron/packager";
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, copyFileSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 if (process.platform !== "darwin") throw Error("Requires macOS");
@@ -21,10 +21,9 @@ rmSync(out, { recursive: true, force: true });
 const icons = join(out, "nimis.iconset");
 mkdirSync(icons, { recursive: true });
 // macOS 26 puts a gray tile behind any 16 and 32 pixel images here. Without them it scales down a larger one.
-copyFileSync("assets/icon.png", join(icons, "icon_32x32@2x.png"));
-for (const [name, pixels] of [["128x128", 128], ["128x128@2x", 256], ["256x256", 256],
+for (const [name, pixels] of [["32x32@2x", 64], ["128x128", 128], ["128x128@2x", 256], ["256x256", 256],
   ["256x256@2x", 512], ["512x512", 512], ["512x512@2x", 1024]])
-  run("sips", "-Z", String(pixels), "assets/icon-512.png", "--out", join(icons, `icon_${name}.png`));
+  run("sips", "-Z", String(pixels), pixels === 64 ? "assets/icon.png" : "assets/icon-512.png", "--out", join(icons, `icon_${name}.png`));
 run("iconutil", "-c", "icns", icons);
 const [folder] = await packager({
   dir: process.cwd(), out, asar: false, name: "Nimis", executableName: "nimis", appBundleId: bundleId,
