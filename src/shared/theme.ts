@@ -18,7 +18,7 @@ export const REQUIRED_COLORS = ["background", "text", "accent"] as const;
 /** The ones worked out from those when left out. */
 export const OPTIONAL_COLORS = ["sidebar", "panel", "mutedText", "success", "warning", "error", "info", "merged"] as const;
 
-/** One appearance of a theme, in solid colors (#rrggbb). */
+/** One appearance of a theme, in solid lowercase colors (#rrggbb). */
 export type Palette = Record<(typeof REQUIRED_COLORS)[number], Hex> &
   Partial<Record<(typeof OPTIONAL_COLORS)[number], Hex>> & { code?: Partial<Record<CodeColor, Hex>> };
 
@@ -43,8 +43,6 @@ export interface DerivedPalette {
   /** The surface code is hardest to read on, for correcting the rest of the highlighting (see readable). */
   codeSurface: Hex;
   corrections: Correction[];
-  /** The lowest contrast of any text with any surface it's shown on. */
-  lowestTextContrast: number;
 }
 
 /** WCAG AA for text, and for what isn't text but has to be seen: field outlines, the focus outline, bars. */
@@ -63,9 +61,6 @@ export const TINTS = { notice: 0.15, hover: 0.25, row: 0.1, word: 0.15 } as cons
 
 type Rgb = readonly [number, number, number];
 type Lch = readonly [number, number, number];
-
-const HEX = /^#[0-9a-f]{6}$/i;
-export const isHex = (value: unknown): value is Hex => typeof value === "string" && HEX.test(value);
 
 const toRgb = (hex: Hex): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as unknown as Rgb;
 const toHex = (rgb: Rgb): Hex => `#${rgb.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("")}`;
@@ -151,24 +146,24 @@ function hardest(surfaces: Hex[], mode: PaletteMode): Hex {
 }
 
 /** Nimis's own status colors (styles.css), for a palette that doesn't set them. */
-const STATUS_DEFAULTS: Record<PaletteMode, Record<"success" | "warning" | "error" | "info" | "merged", Hex>> = {
-  light: { success: "#009966", warning: "#e17100", error: "#e7000b", info: "#155dfc", merged: "#7f22fe" },
-  dark: { success: "#00bc7d", warning: "#ffa84a", error: "#ff6467", info: "#51a2ff", merged: "#a684ff" },
+export const STATUS_DEFAULTS: Record<PaletteMode, Record<"success" | "warning" | "error" | "info" | "merged", Hex>> = {
+  light: { success: "#009966", warning: "#e17100", error: "#e7000b", info: "#155dfc", merged: "#7c3aed" },
+  dark: { success: "#00bc7d", warning: "#f9a93d", error: "#ff6467", info: "#51a2ff", merged: "#a684ff" },
 };
 /** Tailwind's sky, amber, violet, emerald, rose, pink, indigo, teal and zinc, as --chart-1 to --chart-9 have them. */
-const CHART_DEFAULTS: Hex[] = ["#00a6f4", "#fe9a00", "#8e51ff", "#00bc7d", "#ff2056", "#fb64b6", "#7c86ff", "#00d5be", "#9f9fa9"];
+export const CHART_DEFAULTS: Hex[] = ["#00a6f4", "#fe9a00", "#8e51ff", "#00bc7d", "#ff2056", "#fb64b6", "#7c86ff", "#00d5be", "#9f9fa9"];
 
 /** Every color of a palette, corrected wherever it couldn't be read. */
 export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalette {
   const dark = mode === "dark";
   const corrections: Correction[] = [];
   const report = (color: string, from: Hex | undefined, to: Hex, against?: Hex) => {
-    if (!from || from.toLowerCase() === to) return;
+    if (!from || from === to) return;
     corrections.push({ palette: mode, color, from, to, contrast: against ? { before: contrast(from, against), after: contrast(to, against) } : null });
   };
 
   // Surfaces first: text can only be fitted to surfaces that are clearly light or clearly dark.
-  const surface = (color: Hex) => shift(color.toLowerCase() as Hex, !dark, (c) => (dark ? luminance(c) <= LIGHTEST_DARK : luminance(c) >= DARKEST_LIGHT));
+  const surface = (color: Hex) => shift(color, !dark, (c) => (dark ? luminance(c) <= LIGHTEST_DARK : luminance(c) >= DARKEST_LIGHT));
   const background = surface(palette.background);
   const sidebar = surface(palette.sidebar ?? mix(dark ? "#ffffff" : "#000000", background, dark ? 0.02 : 0.015));
   const card = surface(palette.panel ?? (dark ? mix("#ffffff", background, 0.04) : background));
@@ -193,7 +188,7 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   const base = hardest(plain, mode);
   const given = { success: palette.success, warning: palette.warning, error: palette.error, info: palette.info, merged: palette.merged };
   const statuses = Object.keys(given) as (keyof typeof given)[];
-  const asked = (key: keyof typeof given) => (given[key]?.toLowerCase() as Hex | undefined) ?? STATUS_DEFAULTS[mode][key];
+  const asked = (key: keyof typeof given) => given[key] ?? STATUS_DEFAULTS[mode][key];
   const fill = Object.fromEntries(statuses.map((key) => {
     const enough = readable(asked(key), base, mode, GRAPHIC_CONTRAST);
     return [key, shift(enough, !dark, (c) => contrast(c, base) <= GRAPHIC_CONTRAST + 0.4)];
@@ -209,12 +204,12 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   // Plain text also has a search's marks behind it.
   const marked = hardest([worst, ...tints(fill.warning, TINTS.hover)], mode);
   // Tooltips and the stop button turn text's color into a fill, down to 85% of it under the pointer.
-  const text = shift(palette.text.toLowerCase() as Hex, dark, (c) =>
+  const text = shift(palette.text, dark, (c) =>
     readable(c, marked, mode) === c && contrast(mix(c, background, 0.85), background) >= TEXT_CONTRAST);
   report("text", palette.text, text, marked);
-  const mutedText = readable((palette.mutedText?.toLowerCase() as Hex | undefined) ?? mix(text, background, 0.62), worst, mode);
+  const mutedText = readable(palette.mutedText ?? mix(text, background, 0.62), worst, mode);
   report("mutedText", palette.mutedText, mutedText, worst);
-  const primary = readable(palette.accent.toLowerCase() as Hex, worst, mode);
+  const primary = readable(palette.accent, worst, mode);
   report("accent", palette.accent, primary, worst);
   /** How well a label reads on a fill, and on the fill under the pointer (90% of it over a surface). */
   const onFill = (label: Hex, color: Hex) => Math.min(...[color, ...solid.map((s) => mix(color, s, 0.9))].map((f) => contrast(label, f)));
@@ -233,7 +228,7 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   for (const key of CODE_COLORS) {
     const from = palette.code?.[key];
     if (!from) continue;
-    code[key] = readable(from.toLowerCase() as Hex, codeSurface, mode);
+    code[key] = readable(from, codeSurface, mode);
     report(`code.${key}`, from, code[key], codeSurface);
   }
   const chart = CHART_DEFAULTS.map((c) => readable(c, hardest(plain, mode), mode, GRAPHIC_CONTRAST));
@@ -259,10 +254,5 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
     "foreground-soft": soft, "foreground-bar": bar, "diff-word": `${TINTS.word * 100}%`,
     ...Object.fromEntries(chart.map((c, i) => [`chart-${i + 1}`, c])),
   };
-  const onSurfaces = [text, mutedText, soft, primary, ...Object.values(status)].map((c) => contrast(c, worst));
-  const onFills = [onFill(label(primary), primary), onFill(label(danger), danger), contrast(mix(text, background, 0.85), background)];
-  return {
-    mode, vars, code, codeSurface, corrections,
-    lowestTextContrast: Math.min(...onSurfaces, ...onFills, ...Object.values(code).map((c) => contrast(c, codeSurface))),
-  };
+  return { mode, vars, code, codeSurface, corrections };
 }

@@ -285,6 +285,13 @@ body[inert] * {
   :where(:root[data-theme]) :is(.bg-foreground\/50, .bg-foreground\/55) {
     background-color: var(--foreground-bar);
   }
+  /* Focus outlines too, which Tailwind keeps in a variable. */
+  :where(:root[data-theme]) :is(.focus-visible\:ring-ring\/50:focus-visible, .has-\[\[data-slot\=input-group-control\]\:focus-visible\]\:ring-ring\/50:has([data-slot="input-group-control"]:focus-visible)) {
+    --tw-ring-color: var(--ring);
+  }
+  :where(:root[data-theme]) .focus-visible\:ring-destructive\/20:focus-visible {
+    --tw-ring-color: var(--destructive-fill);
+  }
   :where(:root[data-theme]) :is(.opacity-60, .opacity-70, .opacity-75, .opacity-80, .hover\:opacity-80:hover) {
     opacity: 1;
   }

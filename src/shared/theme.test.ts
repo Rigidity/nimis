@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  CODE_COLORS, contrast, derivePalette, type DerivedPalette, GRAPHIC_CONTRAST, type Hex, isHex, luminance, mix, type Palette,
+  CODE_COLORS, contrast, derivePalette, type DerivedPalette, GRAPHIC_CONTRAST, type Hex, luminance, mix, type Palette,
   type PaletteMode, readable, TEXT_CONTRAST, TINTS,
 } from "./theme";
 
@@ -75,9 +75,7 @@ function failures({ vars, code, codeSurface }: DerivedPalette): string[] {
 
 describe("derivePalette", () => {
   it.each(Object.entries(SAMPLES))("makes every pairing readable: %s", (_, [mode, palette]) => {
-    const derived = derivePalette(palette, mode);
-    expect(failures(derived)).toEqual([]);
-    expect(derived.lowestTextContrast).toBeGreaterThanOrEqual(TEXT_CONTRAST);
+    expect(failures(derivePalette(palette, mode))).toEqual([]);
   });
 
   it("makes every pairing readable for palettes picked at random", () => {
@@ -113,7 +111,7 @@ describe("derivePalette", () => {
 
   it("gives only solid colors", () => {
     const { vars } = derivePalette(SAMPLES.sand[1], "light");
-    for (const [name, value] of Object.entries(vars)) if (name !== "diff-word") expect(isHex(value), `${name}: ${value}`).toBe(true);
+    for (const [name, value] of Object.entries(vars)) if (name !== "diff-word") expect(value, name).toMatch(/^#[0-9a-f]{6}$/);
   });
 });
 

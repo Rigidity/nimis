@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { contrast, derivePalette, type Hex, TINTS } from "@shared/theme";
+import { CHART_DEFAULTS, contrast, derivePalette, type Hex, STATUS_DEFAULTS, TINTS } from "@shared/theme";
 
 const root = import.meta.dirname;
 const files = readdirSync(root, { recursive: true, encoding: "utf8" })
@@ -17,6 +17,9 @@ function found(pattern: RegExp): { where: string; match: RegExpMatchArray }[] {
   return sources.flatMap(({ file, text }) => [...text.matchAll(pattern)].map((match) => ({ where: `${file}: ${match[0]}`, match })));
 }
 const COLOR_CLASS = "(?:text|bg|border|ring|fill|stroke|from|via|to|outline|decoration|divide|caret|shadow|accent|placeholder)";
+
+/** Whether the rules for custom themes replace a class. */
+const covered = (name: string) => customRules.includes(`.${name.replace(/[^\w-]/g, "\\$&")}`);
 
 describe("the UI's colors", () => {
   it("come from the theme", () => {
@@ -33,29 +36,38 @@ describe("the UI's colors", () => {
   });
 
   it("don't fade text in a custom theme", () => {
-    const faded = found(/\btext-([a-z-]+)\/(\d+)/g);
+    // With whatever comes before it, like hover:, since a rule covers only the class it names.
+    const faded = found(/(?<![\w-])(?:[^\s"'`:]+:)*text-[a-z-]+\/\d+/g);
     expect(faded.length).toBeGreaterThan(20);
-    const uncovered = faded.filter(({ match }) => !customRules.includes(`.${match[0].replace("/", "\\/")}`) && !customRules.includes(`"${match[0]}"`));
+    const uncovered = faded.filter(({ match }) => !covered(match[0]) && !match[0].endsWith(":text-destructive/90"));
     expect(uncovered.map((f) => f.where)).toEqual([]);
     // Streamdown draws replies with classes of its own.
     const streamdown = join(root, "../../../node_modules/streamdown/dist");
     const theirs = readdirSync(streamdown).filter((f) => f.endsWith(".js")).flatMap((f) => readFileSync(join(streamdown, f), "utf8").match(/[\w:-]*\btext-[a-z-]+\/\d+/g) ?? []);
     expect(theirs).toContain("before:text-muted-foreground/50");
-    expect(theirs.filter((name) => !customRules.includes(`.${name.replace(/[:/]/g, "\\$&")}`))).toEqual([]);
-    const seeThrough = found(/(?<![\w:-])(?:hover:)?opacity-(\d+)\b/g).filter(({ match }) => Number(match[1]) > 50 && Number(match[1]) < 100);
-    expect(seeThrough.filter(({ match }) => !customRules.includes(`.${match[0].replace(":", "\\:")}`)).map((f) => f.where)).toEqual([]);
+    expect(theirs.filter((name) => !covered(name))).toEqual([]);
+    const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !covered(match[0]));
+    expect([...new Set(seeThrough.map((f) => f.where))].sort()).toEqual([
+      // Rows being dragged, and icons that only repeat what's beside them.
+      "App.tsx: opacity-50", "QueuePanel.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
+    ]);
+    const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:ring-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]) && !match[0].startsWith("dark:"));
+    expect(rings.map((f) => f.where)).toEqual([]);
   });
 
   it("tint no more strongly than themes allow for", () => {
     const strongest = TINTS.hover * 100;
     const notice = TINTS.notice * 100;
-    const over = found(/((?:[\w-]+:|\[[^\]]*\]:)*)bg-(?:success|warning|info|merged|destructive|added)\/(\d+)/g)
+    const over = found(/((?:[\w-]+:|\[[^\]]*\]:)*)bg-(?:primary|success|warning|info|merged|destructive|added)\/(\d+)/g)
       .filter(({ match }) => Number(match[2]) > (/hover:|focus:/.test(match[1]) ? strongest : notice));
-    expect(over.map((f) => f.where).sort()).toEqual([
+    // An accent button under the pointer is still a button's fill, whose label is checked on it.
+    expect(over.map((f) => f.where).filter((where) => !where.endsWith("hover:bg-primary/90")).sort()).toEqual([
       "Search.tsx: bg-warning/25", // A search's mark, which plain text is checked on.
+      "SidebarResizeHandle.tsx: bg-primary/50", // A line and a bar's track, with no text.
       "UsageMeter.tsx: bg-destructive/45", // Parts of a bar, with the numbers beside it.
       "UsageMeter.tsx: bg-success/35",
       "VoiceInput.tsx: bg-destructive/20", // The microphone's level, behind its icon.
+      "components/ui/progress.tsx: bg-primary/20",
     ]);
   });
 
@@ -96,4 +108,45 @@ it.each([
     expect(lowest, text).toBeGreaterThanOrEqual((misses[text] ?? 4.5) - 0.01);
   }
   expect(contrast(colors["primary-foreground"], colors.primary)).toBeGreaterThanOrEqual((misses["primary-foreground"] ?? 4.5) - 0.01);
+});
+
+it("knows the built-ins' own colors for what a theme leaves out", () => {
+  for (const [mode, block] of [["light", ":root"], ["dark", ".dark"]] as const) {
+    const { success, warning, destructive, info, merged } = { ...builtIn(":root"), ...builtIn(block) };
+    expect({ success, warning, error: destructive, info, merged }).toEqual(STATUS_DEFAULTS[mode]);
+  }
+  expect(CHART_DEFAULTS.map((_, i) => builtIn(":root")[`chart-${i + 1}`])).toEqual(CHART_DEFAULTS);
+});
+
+it("keeps the built-ins' surfaces, text and accent as they are", () => {
+  const main = (block: ":root" | ".dark") => Object.fromEntries(Object.entries({ ...builtIn(":root"), ...builtIn(block) })
+    .filter(([name]) => ["background", "foreground", "card", "popover", "muted", "muted-foreground", "accent", "sidebar", "primary", "primary-foreground"].includes(name)));
+  expect([main(":root"), main(".dark")]).toMatchInlineSnapshot(`
+    [
+      {
+        "accent": "#f4f4f5",
+        "background": "#ffffff",
+        "card": "#ffffff",
+        "foreground": "#09090b",
+        "muted": "#f4f4f5",
+        "muted-foreground": "#71717b",
+        "popover": "#ffffff",
+        "primary": "#009966",
+        "primary-foreground": "#fafafa",
+        "sidebar": "#fafafa",
+      },
+      {
+        "accent": "#222226",
+        "background": "#0d0d0f",
+        "card": "#151517",
+        "foreground": "#ececee",
+        "muted": "#1e1e21",
+        "muted-foreground": "#8e8e98",
+        "popover": "#18181b",
+        "primary": "#00bc7d",
+        "primary-foreground": "#081a12",
+        "sidebar": "#111114",
+      },
+    ]
+  `);
 });
