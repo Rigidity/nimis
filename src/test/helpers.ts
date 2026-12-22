@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { vi } from "vitest";
 import { NO_PROJECT, type BackendEvent, type Thread } from "@shared/types";
 import { Backend, type BackendOptions } from "../main/backend";
@@ -35,6 +35,9 @@ export function tempDir(): string {
   created.push(dir);
   return dir;
 }
+
+/** Whether Nimis's folder guards tell names that differ only in case apart here: on Linux, with a case-sensitive temp folder. */
+export const guardsTellCaseApart = process.platform === "linux" && !existsSync(join(tmpdir(), basename(tempDir()).toUpperCase()));
 
 /** Deletes every folder `tempDir()` made; called after each test file (see setup.ts). */
 export function removeTempDirs(): void {

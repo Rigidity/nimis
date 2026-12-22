@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { tempDir } from "../test/helpers";
-import { externalLinkAllowed, localLinkSender, previewLocalFile, previewLocalImage, viewLocalLink } from "./localLink";
+import { guardsTellCaseApart, tempDir } from "../test/helpers";
+import { externalLinkAllowed, followedLink, localLinkSender, previewLocalFile, previewLocalImage, viewLocalLink } from "./localLink";
 import { PREVIEW_BYTES } from "@shared/textPreview";
 
 describe("Mac local links", () => {
@@ -162,6 +162,21 @@ describe("previewing linked local text files", () => {
     // Spelled with the Kelvin sign, a secret name slips past the name check; its real name doesn't.
     await writeFile(join(home, "Documents", "kubeconfig.yaml"), "token: x");
     if (caseInsensitive) await expect(preview(join(home, "Documents", "\u212Aubeconfig.yaml"))).rejects.toThrow("can't be previewed");
+  });
+
+  it("tells a symlink from another spelling: on Linux, even one that differs only in case", () => {
+    expect(followedLink("/home/u/Notes.md", "/home/u/notes.md", "linux")).toBe(true);
+    expect(followedLink("/home/u/Cafe\u0301.md", "/home/u/caf\u00e9.md", "linux")).toBe(true);
+    expect(followedLink("/home/u/notes.md", "/home/u/notes.md", "linux")).toBe(false);
+    expect(followedLink("/Users/u/Notes.md", "/Users/u/notes.md", "darwin")).toBe(false);
+    expect(followedLink("/Users/u/alias.md", "/Users/u/notes.md", "darwin")).toBe(true);
+  });
+
+  it.runIf(guardsTellCaseApart)("refuses a symlink that differs only in case from its target", async () => {
+    await writeFile(join(home, "Documents", "notes.md"), "notes");
+    await symlink(join(home, "Documents", "notes.md"), join(home, "Documents", "Notes.md"));
+    await expect(preview(join(home, "Documents", "Notes.md"))).rejects.toThrow("can't be previewed");
+    await expect(preview(join(home, "Documents", "notes.md"))).resolves.toMatchObject({ text: "notes" });
   });
 
   it("refuses folders, pipes, binary files and missing files", async () => {

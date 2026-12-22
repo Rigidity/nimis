@@ -2,6 +2,7 @@ import { eventSentAt, sentNote, wakeTimes } from "./agentTime";
 import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
+import { insideFolder } from "./insideFolder";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
 import { allowsAlert, completedAssistant, defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
@@ -746,13 +747,6 @@ function protectedPath(path: string, remaining = 40): string {
   return join(protectedPath(dirname(path), remaining - 1), basename(path));
 }
 
-function insideFolder(path: string, root: string): boolean {
-  // A differently cased or normalized path can name the same folder on macOS.
-  const child = path.normalize().toLowerCase();
-  const parent = root.normalize().toLowerCase();
-  return child === parent || child.startsWith(parent + sep);
-}
-
 /**
  * A folder's key in the storage cache: the same folder however its path is written, and a new one when
  * the folder is made again (a new thread's worktree where a removed one was), so it isn't given the old size.
@@ -782,10 +776,24 @@ interface UsedPath {
  */
 function usedByOthers(worktreePath: string, owner: Thread | null, used: UsedPath[]): boolean {
   const key = diskPathKey(worktreePath);
-  return used.some(u => {
-    const target = u.protected ? key.toLowerCase() : key;
-    return u.threadId !== owner?.id && (u.key === target || u.key.startsWith(target + sep));
-  });
+  const others = used.filter(u => u.threadId !== owner?.id);
+  if (others.some(u => usedInside(u, u.key, key))) return true;
+  const hidden = others.filter(u => u.protected);
+  if (process.platform !== "linux" || !hidden.length) return false;
+  // Git follows a worktree path that's a symlink, so on Linux a protected folder is looked for where it leads too.
+  try {
+    const target = protectedPath(worktreePath);
+    return hidden.some(u => usedInside(u, u.key, target));
+  } catch {
+    // It can't be followed, so it may lead to one.
+    return true;
+  }
+}
+
+/** Whether `path` is `root` or inside it. A protected folder counts however its path is cased, where that names the same folder. */
+function usedInside(used: UsedPath, path: string, root: string): boolean {
+  // On macOS this guard has only ever ignored case, not normalization.
+  return used.protected ? insideFolder(path, root, p => p.toLowerCase()) : path === root || path.startsWith(root + sep);
 }
 
 /** A worktree disk cleanup looks after: its project, what git lists for it, its thread, and whether its folder is gone. */
@@ -7802,7 +7810,7 @@ export class Backend {
     const pending = Object.entries(this.pendingWorktrees()).filter(([id]) => id !== except && this.isLocalOnly(id)).map(([, p]) => p.worktreePath);
     // Git lists the resolved checkout, even when the saved folder is a symlink.
     const keys = new Set([...this.store.protectedFolders(except), ...pending].flatMap(path => [diskPathKey(path), protectedPath(path)]));
-    return Array.from(keys, key => ({ key: key.toLowerCase(), protected: true, threadId: null }));
+    return Array.from(keys, key => ({ key, protected: true, threadId: null }));
   }
 
   /**
@@ -7884,7 +7892,7 @@ export class Backend {
     const inUse = this.usedPaths();
     const orphans = worktreeFolders(settings.worktreesDir).filter(p => {
       const key = diskPathKey(p);
-      return !usedByOthers(p, null, inUse) && !inUse.some(u => (u.protected ? key.toLowerCase() : key).startsWith(u.key + sep));
+      return !usedByOthers(p, null, inUse) && !inUse.some(u => usedInside(u, key, u.key));
     });
     const assistantHomes = [...new Set(projects.filter(p => p.assistant && existsSync(p.path)).map(p => realPath(p.path)))];
     const buckets: StorageBucket[] = [
