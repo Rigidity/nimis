@@ -320,6 +320,18 @@ it("holds a requested fallback after a stop with an empty queue", async () => {
   expect(t.dispatch).not.toHaveBeenCalled();
 });
 
+it.each(["steer", "idleOnly"])("names a paused queue when refusing %s", async delivery => {
+  const t = await steeringFixture();
+  feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
+  t.backend["queuePaused"].set(t.threadId, "Paused");
+  const refused = await t.send("next", delivery);
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toMatch(/The worker's queue is paused\. If the user asked/);
+  const queued = await t.tools.call("send_message", { threadId: t.threadId, text: "next", delivery, userRequested: true });
+  expect(JSON.parse(queued.content[0].text)).toMatchObject({ status: "Queued", reason: expect.stringContaining("The worker's queue is paused.") });
+  expect(t.dispatch).not.toHaveBeenCalled();
+});
+
 it("keeps steering out of a snoozed worker", async () => {
   const t = await steeringFixture();
   t.backend.snoozeThread(t.threadId, 60);

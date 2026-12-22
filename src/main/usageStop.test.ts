@@ -97,7 +97,7 @@ describe("stopping all work at a weekly usage threshold", () => {
         const call = (name: "create_thread" | "send_message", args: Record<string, unknown>) => path === "direct"
           ? mcp.call(name, args) : mcp.server().tools.find(tool => tool.name === name)!.run(args);
         const create = { project: t.project.id, provider: "claude", prompt: "one exception", workspace: "local", watch: [] };
-        expect((await call("create_thread", create)).isError).toBe(true);
+        expect((await call("create_thread", create)).content[0]).toMatchObject({ text: expect.stringMatching(/pass overrideUsageStop/) });
         const once = await call("create_thread", { ...create, overrideUsageStop: true });
         expect(once.content[0]).toMatchObject({ text: expect.stringContaining("overrides the usage stop") });
         const id = JSON.parse((once.content[0] as { text: string }).text).id;
@@ -106,15 +106,19 @@ describe("stopping all work at a weekly usage threshold", () => {
         expect((await call("send_message", { ...send, overrideUsageStop: false })).isError).toBe(true);
         expect((await call("send_message", { ...send, pr: "" })).isError).toBe(true);
         expect(t.results(id)).toHaveLength(1);
+        // A fork can't take the override, so its refusal doesn't offer it.
+        const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "fork", fork: { threadId: id, seq: 1 } }, lead.id).catch(String);
+        expect(fork).toMatch(STOPPED);
+        expect(fork).not.toMatch(/overrideUsageStop/);
         t.store.updateThread(id, { permissionMode: "bypassPermissions" });
         expect((await call("send_message", send)).isError).toBe(true);
         t.store.updateThread(id, { permissionMode: "auto" });
         expect((await call("send_message", send)).content[0]).toMatchObject({ text: expect.stringContaining("one-turn") });
         await waitFor(() => t.results(id).length === 2 && t.statusOf(id) === "idle", "second turn");
         t.store.enqueue({ threadId: id, text: "waiting", attachments: [], id: "pending", createdAt: Date.now() });
-        expect((await call("send_message", send)).content[0]).toMatchObject({ text: expect.stringMatching(/^Not sent: messages are queued\./) });
+        expect((await call("send_message", send)).content[0]).toMatchObject({ text: expect.stringMatching(/^Not sent\. The worker's queue has messages\./) });
         t.backend.snoozeThread(id, 60);
-        expect((await call("send_message", send)).content[0]).toMatchObject({ text: expect.stringMatching(/^Not sent: it's snoozed\./) });
+        expect((await call("send_message", send)).content[0]).toMatchObject({ text: expect.stringMatching(/^Not sent\. The worker is snoozed\./) });
         expect(t.backend.getQueue(id).items).toHaveLength(1);
         expect(() => t.backend.sendMessage(id, "another")).toThrow(STOPPED);
         expect(t.results(id)).toHaveLength(2);

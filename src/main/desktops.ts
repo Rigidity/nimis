@@ -129,7 +129,7 @@ const prWatchRequest = z.strictObject({ reopened: z.literal(true).optional(), ho
 type PrWatchRequest = z.infer<typeof prWatchRequest>;
 // The owning desktop alone adds the ref it accepted, even if a live check
 // retires the route before the matching withdrawal arrives.
-type RegisteredWatch = PrWatchRequest & { acceptedRef?: string };
+type RegisteredWatch = PrWatchRequest & { acceptedRef?: string; tookOver?: boolean };
 type PrWatchChange = { check: PrWatchRequest; follow?: z.infer<typeof followRequest>; recheck?: () => void; commit: (verbosePr?: string) => void };
 const prNewsRequest = z.strictObject({ op: z.literal("prNews"), device: z.string(), gen: z.number().int().positive(),
   ack: z.array(z.number().int().nonnegative()).max(PR_NEWS_MAX), watches: z.array(prWatchRequest).max(1000),
@@ -1590,6 +1590,10 @@ export class Desktops {
     this.schedule(p);
     return id;
   }
+  /** Whether `owner` leads this assignment and it's still open. */
+  leads(owner: string, id: string) {
+    return this.data.jobs.some(j => j.id === id && j.owner === owner && !j.closed);
+  }
   // Private feedback on a worker is human direction.
   supersedePending(owner: string) {
     let changed = false;
@@ -2536,6 +2540,7 @@ export class Desktops {
             if (follow && request.gen === applied) {
               requireThat(previous.some(old => old.followKey === w.followKey && old.watcher === w.watcher && old.thread === w.thread),
                 "The follow-up was not assigned. Check get_thread.");
+              tookOver = old?.tookOver;
             } else if (follow) {
               requireThat(w.followKey && w.events.includes("pr") === follow.events.includes("pr") && uuid.safeParse(w.watcher).success);
               const stale = follow.boot !== this.boot || follow.revision !== this.inputChanges.get(thread.id);
@@ -2545,7 +2550,7 @@ export class Desktops {
           const acceptedRef = !w.followKey ? undefined : checked && request.check?.follow && request.gen > applied
             ? this.backend.prFollowUp(w.thread)?.ref
             : previous.find(old => old.thread === w.thread && old.watcher === w.watcher && old.followKey === w.followKey)?.acceptedRef;
-          watches.push({ ...w, ...(acceptedRef && { acceptedRef }), ...(verbose !== undefined && { verbosePr: verbose }) });
+          watches.push({ ...w, ...(acceptedRef && { acceptedRef }), ...(checked && tookOver && { tookOver }), ...(verbose !== undefined && { verbosePr: verbose }) });
         } catch (e) {
           if (!checked) continue;
           error = message(e);

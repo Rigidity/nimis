@@ -766,7 +766,7 @@ const prompt = first?.kind === "user" && first.uuid ? {
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues. If the user asks to start one turn anyway, pass overrideUsageStop to create_thread or send_message.`);
+throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.${overridable ? " If the user asks to start one turn anyway, pass overrideUsageStop." : ""}`);
 ~~~~
 
 ### Another assistant settings proposal pending

@@ -2167,8 +2167,8 @@ for (const dispatch of ["direct", "server"])
         const tool = session.server().tools.find((s) => s.name === "manage_desktop_work")!;
         const result =
           dispatch === "direct" ? await session.call("manage_desktop_work", args) : await tool.run(args);
-        // Only a requested takeover says whose assignment it took.
-        if (!result.isError) expect(JSON.stringify(result.content).includes("you now control this active assignment")).toBe(action === "start" && options.userRequested === true);
+        // Only a requested takeover reports itself.
+        if (!result.isError) expect(JSON.stringify(result.content).includes("you now lead this active assignment")).toBe(action === "start" && options.userRequested === true);
         return result.isError ?? false;
       }
       const id = crypto.randomUUID();

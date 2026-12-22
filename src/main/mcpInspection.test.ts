@@ -244,7 +244,7 @@ it.each(["local", "worktree"] as const)("returns tracked changes and patches in 
     ...staged, patch: expect.stringContaining("+new private body"), hunks: [{ oldStart: 1, newStart: 1, added: 1, removed: 1 }], truncated: false,
   });
   // A withheld name reads the same whether or not the file exists or changed.
-  const withheld = /^Inspection unavailable\. The path is withheld because its name/, unchanged = /^Inspection unavailable\. No change at that path and section/;
+  const withheld = /^Inspection unavailable\. The path is withheld because its name/, unchanged = /^Inspection unavailable\. No text change at that path and section/;
   for (const [path, why] of [["../code.ts", withheld], [":(glob)*", withheld], [".", withheld], [".env", withheld], ["none/.env", withheld], [cwd, withheld],
     ["image.png", /^Inspection unavailable\. Binary change/], ["draft", unchanged], ["README.md", unchanged]] as const) {
     const result = await t.tools.call("get_diff", { threadId: t.id, section: "staged", path });
@@ -287,14 +287,22 @@ it("names why changes can't be read without telling private threads from missing
   const missing = await refusal("get_diff", { ...file, threadId: "missing" });
   expect(missing).toMatch(/No thread with that ID can be inspected/);
   for (const threadId of [assistant.id, hidden.id]) expect(await refusal("get_diff", { ...file, threadId })).toBe(missing);
-  expect(await refusal("get_diff", { section: "staged" })).toMatch(/Invalid or missing: path\./);
-  expect(await refusal("get_changes", { limit: 99 })).toMatch(/Invalid or missing: limit\./);
+  for (const name of ["get_events", "get_queue", "list_tasks", "get_changes"] as const)
+    for (const threadId of ["missing", assistant.id, hidden.id]) {
+      const direct = await t.tools.call(name, { threadId }), server = await t.tools.server().tools.find(d => d.name === name)!.run({ threadId });
+      for (const result of [direct, server]) expect(result).toEqual({ isError: true, content: [{ type: "text", text: missing }] });
+    }
+  for (const [name, args, field] of [["get_diff", { section: "staged" }, "path"], ["get_changes", { limit: 99 }, "limit"]] as const) {
+    const direct = await refusal(name, args);
+    expect(direct).toContain(`→ at ${field}`);
+    expect((await t.tools.server().tools.find(d => d.name === name)!.run({ threadId: t.id, ...args })).content).toEqual([{ type: "text", text: direct }]);
+  }
   writeFileSync(join(cwd, "code.ts"), "a line of ordinary text\n".repeat(60_000));
   sh(cwd, "add", ".");
   expect(await refusal("get_diff", file)).toMatch(/exceed the 1 MiB limit/);
   rmSync(cwd, { recursive: true });
   const gone = await refusal("get_changes");
-  expect(gone).toMatch(/folder or its Git data is missing/);
+  expect(gone).toMatch(/The thread's folder, its Git data or Git itself is missing/);
   expect(gone).not.toContain(cwd);
 });
 

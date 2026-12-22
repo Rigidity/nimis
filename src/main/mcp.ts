@@ -77,6 +77,8 @@ interface ToolDef<S extends z.ZodRawShape> {
   /** Reads only. Sets the MCP readOnlyHint; otherwise it may change things (destructive if `destructive`). */
   readOnly?: boolean;
   destructive?: boolean;
+  /** What a private thread's ID gets, where a missing one gets more than "Thread unavailable." */
+  unavailable?: string;
   /** Returns text, or anything else to send as JSON. Throws to report an error to the agent. */
   run(caller: Caller, args: z.infer<z.ZodObject<S>>): unknown;
 }
@@ -219,9 +221,12 @@ const TOOLS = {
       text: z.string().optional(),
       id: z.string().uuid().optional(),
     },
-    run: ({ backend, self }, args) => ({ assignment: backend.desktops.submit(self, args),
-      // A requested start never starts a worker (see Desktops.submit).
-      ...(args.userRequested && args.action === "start" && { note: "On the user's request you now control this active assignment, whichever thread led it. No second worker started." }) }),
+    run: ({ backend, self }, args) => {
+      const assignment = backend.desktops.submit(self, args);
+      // A requested start never starts a worker (see Desktops.submit). A repeated request can come after another takeover.
+      const leads = args.userRequested && args.action === "start" && backend.desktops.leads(self, assignment);
+      return { assignment, ...(leads && { note: "On the user's request, you now lead this active assignment in place of any earlier lead. No second worker started." }) };
+    },
   }),
   ...beads,
   ...schedules,
@@ -929,9 +934,8 @@ async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<s
     // Covers provider dispatch and cached calls, including tools that read events
     // or mutate state directly without first resolving a Thread.
     const { backend, self } = caller;
-    if (backend.isLocalOnly(self) || (typeof args.threadId === "string" && backend.isLocalOnly(args.threadId))) {
-      throw new Error("Thread unavailable.");
-    }
+    if (backend.isLocalOnly(self)) throw new Error("Thread unavailable.");
+    if (typeof args.threadId === "string" && backend.isLocalOnly(args.threadId)) throw new Error(d.unavailable ?? "Thread unavailable.");
     const schedule = scheduleDefinitions.get(d);
     const out = await (schedule ? scheduleCall(schedule, d, caller, args) : d.run(caller, args));
     return { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out) }] };
@@ -1056,7 +1060,7 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
 
 /** What watch_thread adds for a followed PR. */
 function following(pr: string, tookOver?: boolean) {
-  return ` Following ${pr} until cancelled or exhausted.${tookOver ? " Took over from another thread on the user's request." : ""}`;
+  return ` Following ${pr} until cancelled or exhausted.${tookOver ? " On the user's request, you now own this worker's PR follow-up ahead of any other thread." : ""}`;
 }
 
 /** settle_thread for another thread on this Mac, from `from` here or on a paired desktop. */

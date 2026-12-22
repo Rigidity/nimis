@@ -54,8 +54,8 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
 
   const base = (await changesBase(project.path, cwd))?.commit ?? null;
   const files: (Selection & { added: number; removed: number })[] = [];
-  let missing = "No change at that path and section";
-  if (selection?.section === "committed" && !base) missing = "No merge base with the default branch to compare commits with";
+  let missing = "No text change at that path and section. Refresh get_changes";
+  if (selection?.section === "committed" && !base) missing = "No merge base with the default branch was found to compare commits with";
   for (const section of ["committed", "staged"] as const) {
     if (selection && selection.section !== section) continue;
     if (section === "committed" && !base) continue;
@@ -87,7 +87,7 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
       }
     }
   }
-  if (selection) throw new InspectionError(`Inspection unavailable. ${missing}. Refresh get_changes.`);
+  if (selection) throw new InspectionError(`Inspection unavailable. ${missing}.`);
   return { files, base };
 }
 
@@ -104,7 +104,7 @@ export async function changeResult(backend: Backend, id: string, args: ChangeQue
     const { code, killed } = error as { code?: unknown; killed?: boolean };
     const why = code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "The changes exceed the 1 MiB limit"
       : killed ? "Git took too long"
-      : code === "ENOENT" ? "The thread's folder or its Git data is missing"
+      : code === "ENOENT" ? "The thread's folder, its Git data or Git itself is missing"
       : "Git could not read the thread's checkout";
     throw new InspectionError(`Inspection unavailable. ${why}.`);
   }

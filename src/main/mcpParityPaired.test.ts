@@ -1084,8 +1084,8 @@ for (const path of ["server", "direct"] as const)
       };
       expect((await watch(id, { events: ["pr"] })).error).toBe(true);
       expect((await watch(idle)).error).toBe(true);
-      expect(await watch(idle, { userRequested: true })).toMatchObject({ error: false, text: expect.stringMatching(/Took over from another thread/) });
-      expect((await watch(idle, { userRequested: true })).text).not.toMatch(/Took over/);
+      expect(await watch(idle, { userRequested: true })).toMatchObject({ error: false, text: expect.stringMatching(/you now own this worker's PR follow-up/) });
+      expect((await watch(idle, { userRequested: true })).text).not.toMatch(/you now own/);
       expect((await call("watch_thread", { threadId: idle, events: ["finished"] })).error).toBe(false);
       expect(backend.getThread(idle)?.links[0].conflictResolution?.paused).toBe(true);
       store.pauseConflict(ref, false);

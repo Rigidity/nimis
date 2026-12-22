@@ -1485,15 +1485,15 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   expect(events).not.toContain("secret");
   const [hiddenReply] = b.backend.getEvents(hidden.id).filter((e) => e.event.kind === "reply");
   await expect(inspect(worker.id, "read_message", { threadId: hidden.id, ...replyCursor(hidden.id, hiddenReply.seq, 0) })).rejects.toThrow("Inspection unavailable for this thread or selection.");
-  for (const [args, field] of [[{ limit: 0 }, "limit"], [{ limit: 1, after: 2 }, "after"]] as const)
-    await expect(inspect(worker.id, "get_events", args)).rejects.toThrow(`Invalid or missing: ${field}.`);
+  for (const [args, field] of [[{ limit: 0 }, "→ at limit"], [{ limit: 1, after: 2 }, 'Unrecognized key: "after"']] as const)
+    await expect(inspect(worker.id, "get_events", args)).rejects.toThrow(field);
   await expect(inspect(worker.id, "read_code", {})).rejects.toThrow();
   await expect(inspect(worker.id, "get_events", {}, { extra: 1 })).rejects.toThrow();
   // get_changes and get_diff have their own request, run as for a local caller too.
   const changes = (id: string, query: Record<string, unknown>) => handleAgentRequest(b.backend, { kind: "changes", id, sender, ...query });
   await expect(changes(worker.id, {})).resolves.toMatchObject({ result: { items: [] } });
-  for (const [query, field] of [[{ path: "README.md" }, "section"], [{ section: "staged" }, "path"], [{ section: "staged", path: "README.md", limit: 1 }, "limit"]] as const)
-    await expect(changes(worker.id, query)).rejects.toThrow(`Invalid or missing: ${field}.`);
+  for (const [query, field] of [[{ path: "README.md" }, "→ at section"], [{ section: "staged" }, "→ at path"], [{ section: "staged", path: "README.md", limit: 1 }, 'Unrecognized key: "limit"']] as const)
+    await expect(changes(worker.id, query)).rejects.toThrow(field);
   await expect(changes(hidden.id, {})).rejects.toThrow(unavailable);
   await expect(inspect(worker.id, "get_changes", {})).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "inspect", id: worker.id, sender: { ...sender, thread: hidden.id }, tool: "get_events", args: {} }))
@@ -1764,6 +1764,7 @@ it.each([true, false])("transfers an active assignment and stops the same remote
   const takeover = { ...start, request: randomUUID(), userRequested: true };
   expect(() => x.submit(other.id, { ...takeover, id: randomUUID() })).toThrow(/No matching active/);
   expect(x.submit(other.id, { ...takeover, id })).toBe(id);
+  expect([other.id, lead.id].map(owner => x.leads(owner, id))).toEqual([true, false]);
   expect(x.inspect(lead.id).jobs).toHaveLength(0);
   if (human) await x.ui({ op: "cancel", id });
   else x.submit(other.id, { action: "stop", device: start.device, request: randomUUID(), id });
@@ -1771,6 +1772,9 @@ it.each([true, false])("transfers an active assignment and stops the same remote
   await waitFor(() => b.statusOf(worker.id) === "idle", "stopped");
   expect(b.backend.listThreads()).toHaveLength(1);
   x["data"].jobs.find(j => j.id === id)!.closed = true;
+  // The same request again returns the assignment, which it no longer leads.
+  expect(x.submit(other.id, { ...takeover, id })).toBe(id);
+  expect(x.leads(other.id, id)).toBe(false);
   expect(() => x.submit(lead.id, { ...takeover, request: randomUUID() })).toThrow(/No matching active/);
   expect(x.state().jobs).toHaveLength(1);
 });
@@ -3012,7 +3016,12 @@ it.each([["stop", true], ["Pause conflict resolution on acme/app#1", true], ["Ch
   expect((await call("watch_thread", { threadId: id, events: ["finished"] })).error).toBe(false);
   expect(b.backend.prFollowUp(id)?.parent).toBe(next.id);
   expect(b.backend.getThread(id)?.links[0].conflictResolution?.paused).not.toBe(true);
+  const registered = vi.spyOn(y as unknown as { prNewsFor(...args: unknown[]): { tookOver?: boolean } }, "prNewsFor");
   expect((await watch()).error).toBe(false);
+  // The owner repeats what the takeover passed if its first reply was lost.
+  const [takeover] = registered.mock.calls.filter(([, request]) => !!(request as { check?: { follow?: unknown } }).check?.follow);
+  expect((y as unknown as { prNewsFor(...args: unknown[]): unknown }).prNewsFor(...takeover)).toMatchObject({ tookOver: true });
+  registered.mockRestore();
   const checks = vi.spyOn(y, "checkFollow");
   const transport = y.transport;
   y.transport = async () => { throw new Error("offline"); };

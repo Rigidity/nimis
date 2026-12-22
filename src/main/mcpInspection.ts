@@ -128,10 +128,8 @@ export async function inspect(backend: Backend, name: InspectionName, input: unk
     return await run(backend, args);
   } catch (error) {
     if (error instanceof InspectionError) throw error;
-    if (error instanceof z.ZodError) {
-      const fields = error.issues.flatMap(issue => issue.code === "unrecognized_keys" ? issue.keys : [issue.path.join(".")]);
-      throw new Error(`Inspection unavailable. Invalid or missing: ${[...new Set(fields)].join(", ")}.`);
-    }
+    // As NimisMcp.call reports them, before a call gets here.
+    if (error instanceof z.ZodError) throw new Error(z.prettifyError(error));
     throw new Error(INSPECTION_UNAVAILABLE);
   }
 }
@@ -139,7 +137,7 @@ export async function inspect(backend: Backend, name: InspectionName, input: unk
 export function inspectionTools(def: DefineTool) {
   // Keep validation and errors identical across provider and direct calls.
   const tool = <N extends InspectionName>(name: N) => def<(typeof INSPECTIONS)[N]["shape"]>({
-    description: INSPECTIONS[name].description, shape: INSPECTIONS[name].shape, readOnly: true,
+    description: INSPECTIONS[name].description, shape: INSPECTIONS[name].shape, readOnly: true, unavailable: THREAD_UNAVAILABLE,
     run: async ({ backend, self }, input) => {
       const args = input as Record<string, unknown> & { threadId: string };
       const paired = backend.desktops.pairedTarget(args.threadId);

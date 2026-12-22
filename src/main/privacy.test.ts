@@ -8,6 +8,7 @@ import { makeBackend, makeProject, sh, tempDir, waitFor, legacyPrivateAssistant 
 import { MIGRATIONS, Store } from "./db";
 import { memoryContext } from "./memory";
 import { nimisMcp } from "./mcp";
+import { THREAD_UNAVAILABLE } from "./mcpInspection";
 import { PairedThreads } from "./pairedThreads";
 
 const secret = "sentinelBlueHeron490";
@@ -348,7 +349,9 @@ describe("local-only conversations", () => {
     expect(backend.getQueue(t.id).items.map(m => m.text)).toEqual([secret]);
     for (const name of ["get_queue", "remove_queued"] as const) {
       const result = await nimisMcp(backend, ordinary.id).call(name, { threadId: t.id, messageId: "draft", revision: "x" });
-      expect(result).toMatchObject({ isError: true, content: [{ text: "Thread unavailable." }] });
+      expect(result).toMatchObject({ isError: true, content: [{ text: name === "get_queue" ? THREAD_UNAVAILABLE : "Thread unavailable." }] });
+      // The reason reads the same as for no thread at all.
+      if (name === "get_queue") expect(await nimisMcp(backend, ordinary.id).call(name, { threadId: "missing" })).toEqual(result);
     }
     expect(store.getQueued("draft")?.text).toBe(secret);
     backend.removeQueuedMessage("draft");

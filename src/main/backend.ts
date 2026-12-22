@@ -2238,14 +2238,14 @@ export class Backend {
 
   /**
    * Throws while a provider's work is stopped. `fromThread` is the thread whose agent asked, through
-   * nimis's tools, if one did.
+   * nimis's tools, if one did, and `overridable` whether its tool takes overrideUsageStop.
    */
-  private checkUsageStop(provider: ProviderId, fromThread?: string): void {
+  private checkUsageStop(provider: ProviderId, fromThread?: string, overridable = false): void {
     const stop = this.stopped(provider);
     if (!stop) return;
     const why = describeUsageStop(stop);
     // @prompt Usage stop
-    throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues. If the user asks to start one turn anyway, pass overrideUsageStop to create_thread or send_message.`);
+    throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.${overridable ? " If the user asks to start one turn anyway, pass overrideUsageStop." : ""}`);
     // @endprompt
   }
 
@@ -3477,6 +3477,8 @@ export class Backend {
     const overrideUsageStop = request?.overrideUsageStop === true;
     // Who delegated it, here or on a paired desktop.
     const lead = fromThread ?? request?.pairedLead;
+    // Only create_thread takes the override: not a fork (manage_thread) or a schedule's run.
+    const overridable = !input.fork && !recheckSchedule && !request?.refreshSchedule;
     if (input.permissionMode !== undefined) input = { ...input, permissionMode: parsePermissionMode(input.permissionMode) };
     // Only the user starts a private thread, and nothing links it to other work (see CreateThreadInput.privacy).
     const local = input.privacy === "private" && input.fromUser === true && fromThread === undefined && !input.fork &&
@@ -3494,7 +3496,7 @@ export class Backend {
     const { provider, model } = threadModel(input, defaults, forked, settings.defaultModel);
     // A fork carries on its parent's session, whichever provider it is; a new thread needs one that's on.
     if (!input.fork && !settings.providers.includes(provider)) throw new Error(`${providerLabel(provider)} is turned off. Turn it on in Settings to start ${agentName(provider)} threads.`);
-    if (!overrideUsageStop) this.checkUsageStop(provider, lead);
+    if (!overrideUsageStop) this.checkUsageStop(provider, lead, overridable);
     const general = input.projectId === NO_PROJECT;
     if (general && (input.fork || input.links?.length)) throw new Error("Forks and links require a project.");
     const fork = input.fork ? await this.prepareFork(input.fork.threadId, input.fork.seq) : null;
@@ -3528,7 +3530,7 @@ export class Backend {
       || this.changingPermissions.has(fromThread))) throw new Error("The parent's permissions changed during setup.");
     if (fromThread !== undefined) this.checkDelegatorRunning(fromThread, !!recheckSchedule);
     // Work may have stopped while waiting.
-    if (!overrideUsageStop) this.checkUsageStop(provider, lead);
+    if (!overrideUsageStop) this.checkUsageStop(provider, lead, overridable);
 
     const now = Date.now();
     const id = reservedId ?? randomUUID();
@@ -4750,7 +4752,8 @@ export class Backend {
     const trimmed = text.trim();
     if (!trimmed && !uploads?.length) return null;
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
-    this.checkUsageStop(thread.provider, fromThread);
+    // send_message takes the override; the paired lead's steering doesn't (see steerDesktopWorker).
+    this.checkUsageStop(thread.provider, fromThread, how.delegated && fromThread !== "peer");
     const attachments = saveAttachments(this.images, threadId, uploads);
     // A note from Nimis itself isn't new input on the thread's PR work.
     if (!how.watch && !how.direct && !how.note) this.prInput(threadId, trimmed, { direct: how.fromUser });
@@ -4872,10 +4875,10 @@ export class Backend {
   sendDespiteStop(threadId: string, text: string, self: string, paired?: PermissionMode) {
     if (paired === undefined) this.activeCaller(self, true);
     const target = this.controlTarget(self, threadId, false, {}, paired);
-    const blocked = target.snoozedUntil !== null ? "it's snoozed" : this.resumes.has(threadId) ? "it's resuming after a restart"
-      : target.status !== "idle" ? `its status is ${target.status}` : this.inTurn(threadId) ? "it's in a turn"
-      : this.store.listQueue(threadId).length ? "messages are queued" : null;
-    if (blocked) throw new Error(`Not sent: ${blocked}. A one-turn usage override needs an idle, awake thread with an empty queue.`);
+    const blocked = target.snoozedUntil !== null ? "The worker is snoozed." : this.resumes.has(threadId) ? "The worker is resuming after a restart."
+      : target.status !== "idle" ? `The worker's status is ${target.status}.` : this.inTurn(threadId) ? "The worker is in a turn."
+      : this.store.listQueue(threadId).length ? "The worker's queue has messages." : null;
+    if (blocked) throw new Error(`Not sent. ${blocked} A one-turn usage override needs an idle, awake thread with an empty queue.`);
     this.checkCanSend(target);
     this.prInput(threadId, text, {});
     this.cancelSettleAfterTurn(threadId);
@@ -4950,19 +4953,17 @@ export class Backend {
     if (!this.activeWatcher(target)) throw new Error("Not sent. The worker is about to settle.");
     const held = target.snoozedUntil !== null ? "The worker is snoozed." : this.interrupted.has(threadId) ? "The worker is stopping."
       : this.forcing.has(threadId) ? "The worker is switching to a queued message." : this.resumes.has(threadId) ? "The worker is resuming after a restart."
-      : target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)) ? "The worker's last turn was stopped." : null;
+      : target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)) ? "The worker's last turn was stopped."
+      // A steer into running work waits behind a paused queue without being asked to.
+      : this.queuePaused.has(threadId) && (userRequested || delivery === "idleOnly" || !isBusy(target.status)) ? "The worker's queue is paused." : null;
     if (held) {
       if (userRequested) return held;
       throw new Error(`Not sent. ${held} If the user asked you to send it, pass userRequested to queue it.`);
     }
-    if (userRequested && this.queuePaused.has(threadId)) return "The worker's queue is paused.";
     const queue = this.getQueue(threadId);
-    if (delivery === "steer" && !isBusy(target.status)) {
-      if (queue.paused) throw new Error("Not sent. The worker's queue is paused. If the user asked you to send it, pass userRequested to queue it.");
-      if (target.status !== "idle") throw new Error(`Not sent. The worker's status is ${target.status}. Check get_thread.`);
-    }
+    if (delivery === "steer" && !isBusy(target.status) && target.status !== "idle") throw new Error(`Not sent. The worker's status is ${target.status}. Check get_thread.`);
     if (delivery === "idleOnly") {
-      if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
+      if (target.status !== "idle" || this.inTurn(threadId) || queue.items.length || this.hasActiveTasks(threadId)) {
         // @prompt Idle delivery unavailable
         throw new Error("Not sent. The worker must be idle with an empty queue.");
         // @endprompt
@@ -10526,7 +10527,7 @@ export class Backend {
       this.pauseConflict(previous.ref);
       this.removePrRoute(watchedId);
     }
-    // The user's request reached past the thread that delegated the worker, or the one they'd handed its follow-up to.
+    // The user's request made this the owner of a worker it didn't delegate, or of a follow-up they'd handed to another thread.
     const tookOver = !!follow && !!options.userRequested && !same && (requested || !!previous?.requested);
     if (paired) return { tookOver };
     this.refreshAssistantWatches(watcherId);
