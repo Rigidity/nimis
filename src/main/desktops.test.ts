@@ -2959,6 +2959,39 @@ it("cancels a local answer during a paired cycle check and skips that check for 
   x.transport = transport;
 });
 
+it("shows the user an assistant's watches on a paired Mac, and announces each change to them", async () => {
+  const { a, b, x, sessions } = await setup();
+  const { lead, call } = await pairedLead(a, sessions, true);
+  const other = await pairedLead(a, sessions);
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "worker" });
+  await x.poll();
+  const device = x.pairedTarget(worker.id)!.device;
+  const changes = () => a.events.filter(e => e.type === "assistant-tracking-changed");
+  const watched = () => a.backend.getAssistantTracking(lead.id).paired;
+  // An ordinary thread's watch isn't an assistant's.
+  expect((await other.call("watch_thread", { threadId: worker.id, events: ["finished"] })).error).toBe(false);
+  expect([changes(), watched()]).toEqual([[], []]);
+  expect((await call("watch_thread", { threadId: worker.id, events: ["finished"] })).error).toBe(false);
+  expect(watched()).toEqual([{ threadId: worker.id, device }]);
+  expect(changes()).toEqual([{ type: "assistant-tracking-changed", threadId: lead.id }]);
+  expect((await call("unwatch_thread", { threadId: worker.id })).error).toBe(false);
+  expect(watched()).toEqual([]);
+  expect(changes()).toHaveLength(2);
+  // Deleting the thread there ends the watch, as does unpairing.
+  const gone = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "gone" });
+  await waitFor(() => b.statusOf(gone.id) === "idle" && b.statusOf(worker.id) === "idle", "workers done");
+  await x.poll();
+  for (const threadId of [gone.id, worker.id]) expect((await call("watch_thread", { threadId, events: ["finished"] })).error).toBe(false);
+  expect(changes()).toHaveLength(4);
+  await b.backend.deleteThread(gone.id, false);
+  await x.poll();
+  await waitFor(() => changes().length === 5, "deleted thread's watch ended");
+  expect(watched()).toEqual([{ threadId: worker.id, device }]);
+  x["detach"](x.pairedTarget(worker.id)!.p);
+  expect(watched()).toEqual([]);
+  expect(changes()).toHaveLength(6);
+});
+
 it("cannot restore a detached peer's watch after checking downstream paths", async () => {
   const { a, b, x, sessions } = await setup();
   const { lead, call } = await pairedLead(a, sessions);

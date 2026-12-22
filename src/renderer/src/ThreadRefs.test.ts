@@ -2,7 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Thread } from "@shared/types";
-import { findThread, ThreadChip, ThreadNavContext } from "./ThreadRefs";
+import type { DesktopState } from "@shared/desktop";
+import { findThread, linkedThreads, ThreadChip, ThreadNavContext } from "./ThreadRefs";
 
 const thread = (id: string, title: string) => ({ id, title, status: "idle" }) as Thread;
 
@@ -33,7 +34,7 @@ describe("ThreadChip", () => {
 
   it("opens a linked Mac's thread there, and prefers this Mac's thread with the same id", () => {
     const here = vi.fn(), there = vi.fn();
-    const nav = { threads: [thread("both", "Local")], open: here, elsewhere: [{ threads: [thread("both", "Remote"), thread("there", "Paired")], where: "Studio", open: there }] };
+    const nav = { threads: [thread("both", "Local")], tasks: {}, open: here, elsewhere: [{ threads: [thread("both", "Remote"), thread("there", "Paired")], where: "Studio", open: there }] };
     const found = findThread(nav, "there")!;
     if (!("open" in found)) throw new Error("not openable");
     found.open("there");
@@ -47,4 +48,30 @@ describe("ThreadChip", () => {
     expect(findThread({ ...nav, elsewhere: [...nav.elsewhere, known] }, "away")).toEqual({ known: { id: "away", title: "Away" }, where: "Laptop" });
     expect(findThread(nav, "gone")).toBeUndefined();
   });
+});
+
+it("takes a linked Mac's threads from its full list, a phone's basic one while current, or the titles it last listed", () => {
+  const open = vi.fn();
+  const peer = (extra: object) => ({ device: "d", trustId: "t", name: "Studio", online: true, ...extra }) as unknown as DesktopState;
+  const at = (id: string, extra: Partial<Thread> = {}) => ({ ...thread(id, "Work"), settledAt: null, snoozedUntil: null, ...extra }) as Thread;
+  const basic = (threads: Thread[], stale = false) => ({ t: { view: { projects: [], threads, approvals: [], work: [] }, stale, at: 1 } });
+  const full = (threads: Thread[], tasks = {}) => peer({ directory: { threads, tasks }, known: [{ id: "a", title: "Old" }] });
+  const [there] = linkedThreads([full([at("a")], { a: { subagents: 1, otherTasks: 0 } })], {}, open).elsewhere;
+  expect(there).toMatchObject({ threads: [{ id: "a" }], tasks: { a: { subagents: 1 } } });
+  // A phone is sent neither the directory nor old titles (see remote.ts).
+  const [phone] = linkedThreads([peer({})], basic([at("a")]), open).elsewhere;
+  if (!("open" in phone)) throw new Error("not openable");
+  phone.open("a");
+  expect(open).toHaveBeenCalledWith("a", "t");
+  // One that couldn't be refreshed keeps its titles, until the Mac goes offline.
+  expect(linkedThreads([peer({})], basic([at("a")], true), open).elsewhere).toEqual([{ where: "Studio · d", trustId: "t", known: [{ id: "a", title: "Work" }] }]);
+  expect(linkedThreads([peer({ online: false })], basic([at("a")], true), open).elsewhere).toEqual([]);
+  expect(linkedThreads([peer({ online: false, known: [{ id: "a", title: "Old" }] })], basic([at("a")]), open).elsewhere).toMatchObject([{ known: [{ title: "Old" }] }]);
+  // Anything shown changes the key; a poll that brings the same doesn't.
+  const key = (threads: Thread[], tasks = {}) => linkedThreads([full(threads, tasks)], {}, open).key;
+  expect(key([at("a", { updatedAt: 5 })])).toBe(key([at("a")]));
+  const keys = [key([at("a")]), key([at("a", { status: "running" })]), key([at("a", { settledAt: 1 })]), key([at("a", { snoozedUntil: 1 })]), key([at("a")], { a: { subagents: 1, otherTasks: 0 } }),
+    key([at("a", { title: "Renamed" })]), key([at("b")]), linkedThreads([{ ...full([at("a")]), name: "Mini" }], {}, open).key,
+    ...["Old", "Older"].map((title) => linkedThreads([peer({ online: false, known: [{ id: "a", title }] })], {}, open).key)];
+  expect(new Set(keys).size).toBe(keys.length);
 });

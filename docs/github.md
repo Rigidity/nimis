@@ -61,7 +61,7 @@ Work already running, direct messages, independent schedules, safety withdrawals
 
 ### Suspended watches
 
-Settling either thread pauses the watch. The assistant’s **Watching** count, session handoffs and thread tool results include active watches only. The original subscriptions, event choices and PR filters stay saved across restarts. An active parent can still receive a worker’s final result, stop, failure, merge or closure.
+Settling either thread pauses the watch. The assistant’s **Watching** count, session handoffs and thread tool results include active watches only. A watch of a thread on a linked desktop stays active when that thread settles. The original subscriptions, event choices and PR filters stay saved across restarts. An active parent can still receive a worker’s final result, stop, failure, merge or closure.
 
 Reopening a thread, including by sending it a message, restores watches for future events. The first successful refresh of each linked PR establishes its new baseline. Changes while settled stay in the PR status without waking a thread. Use `unwatch_thread` to remove a subscription permanently, even while paused. Reopening never restores a paid PR assignment.
 

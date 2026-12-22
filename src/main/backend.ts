@@ -11,7 +11,7 @@ import { isOrdinary } from "@shared/privacy";
 import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
-import type { ChecklistItem } from "@shared/checklist";
+import type { AssistantTracking, ChecklistItem } from "@shared/checklist";
 import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
@@ -10376,7 +10376,22 @@ export class Backend {
     const thread = this.activeCaller(self, true);
     const owner = this.checklistOwner(thread);
     this.store.editChecklist(owner, add, remove, this.now());
+    this.trackingChanged(self);
     return this.store.listChecklist(owner);
+  }
+
+  /** For the user's view of an assistant, whatever state its thread is in. Agents read their own with listChecklist. */
+  getAssistantTracking(threadId: string): AssistantTracking {
+    const thread = this.mustThread(threadId);
+    if (!thread.assistant) throw new Error("Assistant unavailable.");
+    return {
+      checklist: this.store.listChecklist(this.checklistOwner(thread)),
+      paired: this.desktops.pairedWatching(threadId).map(({ threadId, device }) => ({ threadId, device })),
+    };
+  }
+
+  trackingChanged(threadId: string): void {
+    if (this.store.getThread(threadId)?.assistant) this.emit({ type: "assistant-tracking-changed", threadId });
   }
 
   activeCaller(id: string, write = false) {

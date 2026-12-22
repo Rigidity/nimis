@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
+import type { AssistantTracking } from "@shared/checklist";
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
@@ -316,6 +317,8 @@ export function useBackendState() {
           break; // Handled by useSchedules (Schedules.tsx).
         case "assistant-settings-changed":
           break; // Open assistant settings cards refresh their own home.
+        case "assistant-tracking-changed":
+          break; // Per-thread; handled by useAssistantTracking.
         case "remote-access-updated":
           break; // Handled by the settings page's remote access section (RemoteAccess.tsx).
         default: {
@@ -428,6 +431,22 @@ export function useThreadQueue(threadId: string): ThreadQueue | null {
     return () => { sync.cancel(); off(); };
   }, [threadId]);
   return queue;
+}
+
+/** An assistant's checklist and its watches on linked Macs, read again as they change. */
+export function useAssistantTracking(threadId: string): AssistantTracking | null {
+  const [tracking, setTracking] = useState<AssistantTracking | null>(null);
+  useEffect(() => {
+    setTracking(null);
+    const sync = snapshot<AssistantTracking | null>(null, setTracking);
+    const load = () => void sync.load(window.nimis.getAssistantTracking(threadId)).catch(showError);
+    const off = window.nimis.onEvent((e) => {
+      if (e.type === "resync" || (e.type === "assistant-tracking-changed" && e.threadId === threadId)) load();
+    });
+    load();
+    return () => { sync.cancel(); off(); };
+  }, [threadId]);
+  return tracking;
 }
 
 /** The ids of the sub-agent tasks running right now in a thread's session. */

@@ -1816,6 +1816,8 @@ export type BackendEvent =
   | { type: "thread-compacting"; threadId: string; compacting: boolean }
   | { type: "approval-requested"; request: ApprovalRequest }
   | { type: "assistant-settings-changed"; threadId: string }
+  /** An assistant's checklist or its watches on linked Macs changed (see getAssistantTracking). */
+  | { type: "assistant-tracking-changed"; threadId: string }
   | { type: "approval-resolved"; id: string; threadId: string }
   /** The thread's session's tasks that are running now (not persisted). */
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
@@ -2037,6 +2039,8 @@ export interface NimisApi {
   disconnectAssistantCalendar(home: string, primary: string, revision: number, choiceId: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantIntegrationAccess(home: string, primary: string): Promise<import("./assistantIntegrations").AssistantIntegrationAccess>;
   getAssistantInstructions(assistantId: string): Promise<string | null>;
+  /** The checklist and linked Macs' watches of the assistant whose thread this is. Read-only. */
+  getAssistantTracking(threadId: string): Promise<import("./checklist").AssistantTracking>;
   getAssistantMemory(assistantId?: string, view?: "expanded"): Promise<import("./memory").Memory>;
   changeAssistantMemory(version: string, change: import("./memory").MemoryChange, assistantId?: string): Promise<import("./memory").Memory>;
   getAssistantPreferences(assistantId?: string): Promise<import("./assistantPreferences").AssistantPreferences>;

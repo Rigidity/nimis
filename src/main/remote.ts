@@ -115,6 +115,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   createAssistant: true,
   inspectReplyMemory: false,
   getAssistantInstructions: "id",
+  getAssistantTracking: "id",
   getAssistantMemory: true,
   changeAssistantMemory: true,
   getAssistantBrowserProfile: "home",

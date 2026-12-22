@@ -72,17 +72,17 @@ export function tasksText(tasks: TaskCounts | undefined, subagent = "sub-agent")
   return parts.join(" and ");
 }
 
-/** Each watched thread appears once, even when a pending approval overlaps background work. */
-export function watchedWork(ids: string[], threads: readonly Thread[], tasks: Readonly<Record<string, TaskCounts>>) {
-  const byId = new Map(threads.map((thread) => [thread.id, thread]));
-  const groups: Record<string, Thread[]> = { "Waiting for input": [], Failed: [], Running: [], Finished: [] };
-  for (const id of ids) {
-    const thread = byId.get(id);
-    if (!thread || thread.snoozedUntil != null || thread.settledAt !== null) continue;
-    if (thread.status === "awaiting-approval") groups["Waiting for input"].push(thread);
-    else if (thread.status === "error") groups.Failed.push(thread);
-    else if (thread.status === "idle" && !taskCount(tasks[id])) groups.Finished.push(thread);
-    else groups.Running.push(thread);
+/** Watched threads by live state, each once, even when a pending approval overlaps background work. An idle one whose background work isn't known may not be finished. */
+export function watchedWork<T extends { thread: Thread; tasks?: TaskCounts; tasksUnknown?: boolean }>(watched: readonly T[]): [string, T[]][] {
+  const groups: Record<string, T[]> = { "Waiting for input": [], Failed: [], Running: [], Finished: [], Idle: [], Snoozed: [], Settled: [] };
+  for (const row of watched) {
+    const { thread, tasks, tasksUnknown } = row;
+    if (thread.settledAt !== null) groups.Settled.push(row);
+    else if (thread.snoozedUntil != null) groups.Snoozed.push(row);
+    else if (thread.status === "awaiting-approval") groups["Waiting for input"].push(row);
+    else if (thread.status === "error") groups.Failed.push(row);
+    else if (thread.status === "idle" && !taskCount(tasks)) groups[tasksUnknown ? "Idle" : "Finished"].push(row);
+    else groups.Running.push(row);
   }
   return Object.entries(groups).filter(([, rows]) => rows.length);
 }
