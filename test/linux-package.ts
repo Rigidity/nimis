@@ -110,7 +110,15 @@ assert.equal(refused.status, 1);
 assert.equal(readFileSync(join(dialogs, "shown"), "utf8"), refused.stderr);
 // A relaunch from a checkout, which may have its sandbox set up already, says the same before anything quits.
 await assert.rejects(async () => launchWhenExited(runRoot, process.cwd(), null, { commit: built, macSeal: readFileSync("dist/linux/app/seal", "utf8") }), /apparmor_parser/);
-assert.equal(serving().length, 0);
+// launch.sh asks the AppImage itself which AppArmor profile it gets. The process serving its files closes
+// just after it answers, up to 60 ms later on a busy runner. Nothing else may have opened.
+await until("the AppImage the AppArmor check ran to close", () => {
+  const left: string[] = [];
+  processes((exe, command) => exe === image && left.push(command) > 0);
+  // One that's exiting may have no command line any more.
+  assert.deepEqual(left.filter((command) => command && !command.includes("/proc/self/attr/current")), []);
+  return left.length === 0;
+}, 10);
 const fusermount = realpathSync("/usr/bin/fusermount3");
 execFileSync("sudo", ["chmod", "u-s", fusermount]);
 assert.match(spawnSync(launcher, { encoding: "utf8", env: menu, timeout: 30_000 }).stderr, /sudo apt install fuse3/);
