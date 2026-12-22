@@ -126,9 +126,17 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
     expect(there.error, name).toBe(true);
     expect(named(there.text, secret), name).toBe(named(nowhere.text, missing));
   }
-  const schedule = (threadId: string) => tool("create_schedule", { device, requestId: threadId, userRequested: true, input: { ...scheduleFor(b.project.id), threadId } });
-  expect(await schedule(secret)).toEqual({ error: true, text: expect.stringContaining("Choose an active non-assistant thread") });
-  expect((await schedule(missing)).text).toBe((await schedule(secret)).text);
+  // Each way of naming a thread, refused in the same words as for one that isn't there.
+  const { projectId, prompt, name: label } = scheduleFor(b.project.id);
+  for (const input of [(threadId: string) => ({ ...scheduleFor(projectId), threadId }), (primaryId: string) => ({ projectId, prompt, name: label, threadId: null, primaryId, workspace: "local", delivery: "assistant", condition: "ready", when: { kind: "cron", cron: "@daily" } })])
+    for (const userRequested of [true, undefined]) {
+      const schedule = (id: string) => tool("create_schedule", { device, requestId: randomUUID(), userRequested, input: input(id) });
+      const [there, nowhere] = [await schedule(secret), await schedule(missing)];
+      expect(there.error).toBe(true);
+      expect(there.text).toMatch(/^(Choose an active|Follow-up destination unavailable)/);
+      expect(there.text).not.toContain(secret);
+      expect(there.text).toBe(nowhere.text);
+    }
   const own = b.backend.listSchedules().find(s => s.threadId === secret)!;
   for (const target of [own, planned]) for (const [name, args] of [["update_schedule", { input: scheduleFor(b.project.id) }], ["set_schedule_paused", { paused: true }], ["run_schedule_now", {}], ["delete_schedule", {}]] as const)
     expect(await tool(name, { device, id: target.id, expectedUpdatedAt: target.updatedAt, userRequested: true, ...args }), name).toEqual({ error: true, text: expect.stringContaining("No schedule with that id") });

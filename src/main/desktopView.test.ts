@@ -1,7 +1,7 @@
 // What a linked desktop is given instead of what Nimis wrote about a hidden thread, one case per kind.
 import { expect, it, onTestFinished } from "vitest";
 import type { ThreadEvent } from "@shared/types";
-import { withSenderNote } from "@shared/threadRefs";
+import { WATCHER_ANSWER, withSenderNote } from "@shared/threadRefs";
 import { frameWatchNote } from "@shared/watchNote";
 import { makeProject, waitFor } from "../test/helpers";
 import { briefingContext } from "./briefing";
@@ -53,7 +53,10 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   expect(seen({ kind: "user", text: withSenderNote(follow, open.id) })).toMatchObject({ text: withSenderNote(shown, open.id) });
   const briefing = `Brief me.\n\n${briefingContext({ projectName: project.name, since: null, now: Date.now(), github: { unavailable: false, checkedAt: null }, threads: [secret, open].map(t => ({ ...t, headline: { seq: 1, text: `About ${t.title}`, source: "rule" as const } })) })}`;
   expect(briefing).toContain(TITLE);
-  expect(seen({ kind: "user", text: briefing })).toMatchObject({ text: expect.stringMatching(/^Brief me\.[\s\S]*Open work/) });
+  expect(seen({ kind: "user", text: briefing })).toEqual({ kind: "user", text: expect.stringMatching(/^Brief me\.\n\nFrom Nimis: .* isn't shown here\.$/) });
+  // One about visible threads only is left as it is.
+  const clear = `Brief me.\n\n${briefingContext({ projectName: project.name, since: null, now: Date.now(), github: { unavailable: false, checkedAt: null }, threads: [open] })}`;
+  expect(seen({ kind: "user", text: clear })).toEqual({ kind: "user", text: clear });
   // What the user typed is theirs to share.
   const typed: ThreadEvent = { kind: "user", fromUser: true, text: `Look at ${secret.id}` };
   expect(view.event({ threadId: open.id, seq: 1, event: typed }).event).toBe(typed);
@@ -78,6 +81,7 @@ it("takes a hidden thread out of tool calls, answers, errors and references", as
   expect(result("d", JSON.stringify(backend.scheduleTools.listFor(open.id, secret.projectId)))).toBe(HIDDEN_NOTE);
   call("c", "Bash", { command: "ls" });
   expect(result("c", `Denied by the thread watching this one (${secret.id}): no`)).toBe("Denied by the thread watching this one (hidden): no");
+  expect(result("c", `${WATCHER_ANSWER}${secret.id}: Blue`)).toBe(`${WATCHER_ANSWER}hidden: Blue`);
   expect(seen({ kind: "auto-answered", toolUseId: "c", allowed: true, byThread: secret.id })).toMatchObject({ byThread: "hidden" });
   expect(seen({ kind: "error", text: `Couldn't reach ${secret.id}.` })).toMatchObject({ text: HIDDEN_NOTE });
   const request = { id: "r", threadId: open.id, toolName: "mcp__nimis__send_message", input: { threadId: secret.id } };
@@ -88,8 +92,8 @@ it("takes a hidden thread out of tool calls, answers, errors and references", as
   const { id } = await backend.createThread({ projectId: secret.projectId, prompt: "carry on", title: "Fork", fork: { threadId: secret.id, seq } }, open.id);
   expect(store.getThread(id)!.hideFromComputers).toBe(true);
   backend.setHideFromComputers(id, false);
-  const fork = view.thread({ ...store.getThread(id)!, watchedThreadIds: [secret.id, open.id] });
-  expect(fork).toMatchObject({ forkedFrom: null, parentId: open.id, hideFromComputers: null, watchedThreadIds: [open.id] });
+  const fork = view.thread({ ...store.getThread(id)!, error: `Couldn't reach ${secret.id}.`, watchedThreadIds: [secret.id, open.id] });
+  expect(fork).toMatchObject({ error: HIDDEN_NOTE, forkedFrom: null, parentId: open.id, hideFromComputers: null, watchedThreadIds: [open.id] });
   const notes = JSON.stringify(view.events(backend.getEvents(id)));
   expect(JSON.stringify(backend.getEvents(id))).toContain(TITLE);
   expect(notes).toContain("Forked from a thread hidden from this computer.");

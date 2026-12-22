@@ -172,16 +172,16 @@ export function receiveSchedule(backend: Backend, self: string, name: string, ar
   if (parsed.device !== undefined) throw new Error("Unexpected destination.");
   const input = (parsed.input ?? parsed) as Record<string, unknown>;
   if (typeof input.projectId === "string") input.projectId = pairedDestination(backend, input.projectId).id;
-  for (const id of [input.threadId, input.primaryId])
-    if (typeof id === "string" && backend.desktopView.hidden(id)) throw new Error("Choose an active non-assistant thread in this project.");
-  // A schedule tied to a thread hidden from that computer looks like none at all.
-  const hidden = new Set(backend.listSchedules().filter(s => backend.desktopView.hidesSchedule(s)).map(s => s.id));
-  if (typeof parsed.id === "string" && hidden.has(parsed.id)) throw new Error("No schedule with that id. Refresh list_schedules.");
+  const view = backend.desktopView;
+  // A thread hidden from that computer is refused as one that doesn't exist, in whatever words that takes.
+  for (const key of ["threadId", "primaryId"]) if (view.hidden(input[key])) input[key] = randomUUID();
+  // A schedule tied to one looks like none at all.
+  if (backend.listSchedules().some(s => s.id === parsed.id && view.hidesSchedule(s))) throw new Error("No schedule with that id. Refresh list_schedules.");
   const result = d.run({ backend, self, call: {} }, parsed);
   if (name !== "list_schedules") return result;
-  const listed = result as { schedules: { id: string; lastThreadId: string | null }[] };
-  return { ...listed, schedules: listed.schedules.filter(s => !hidden.has(s.id))
-    .map(s => backend.desktopView.hidden(s.lastThreadId) ? { ...s, lastThreadId: null } : s) };
+  const listed = result as { schedules: ReturnType<Backend["scheduleTools"]["listFor"]> };
+  return { ...listed, schedules: listed.schedules.filter(s => !view.hidesSchedule(s))
+    .map(s => view.hidden(s.lastThreadId) ? { ...s, lastThreadId: null } : s) };
 }
 
 function scheduleCall(name: string, d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>) {

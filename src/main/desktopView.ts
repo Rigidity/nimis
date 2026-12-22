@@ -21,6 +21,7 @@ const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** Stands for a hidden thread wherever something must be said. */
 export const HIDDEN_NOTE = "About a thread hidden from this computer.";
 const HIDDEN_UPDATE = `From Nimis: ${HIDDEN_NOTE}`;
+const HIDDEN_BRIEFING = "From Nimis: its record of this project for the briefing includes a thread hidden from this computer, so it isn't shown here.";
 const NIMIS_TOOL = "mcp__nimis__";
 const literal = (s: string) => s.replace(/[(]/g, "\\$&");
 const FOLLOW_UP = new RegExp(`(\\n\\n${FOLLOW_UP_FOR})thread ([0-9a-f-]{36})(?=\\.)`, "g");
@@ -97,21 +98,12 @@ export class DesktopView {
       this.hidden(id) ? `${lead}a thread hidden from this computer` : all);
     const note = parseSenderNote(text);
     if (note && this.hidden(note.senderId)) return this.messageText(note.text);
-    if (text.includes(BRIEFING_CONTEXT_START)) return this.briefing(text);
+    // A briefing's record of the project's threads quotes titles and errors, line breaks and all, so it goes as a whole.
+    const briefing = text.indexOf(BRIEFING_CONTEXT_START);
+    if (briefing >= 0) return text.slice(0, briefing) + HIDDEN_BRIEFING;
     if (!isNimisNote(text)) return text;
     const lines = watchNoteLines(text)?.filter((line) => !this.mentions(line)).map((line) => line.slice(2));
     return lines?.length ? frameWatchNote(lines) : HIDDEN_UPDATE;
-  }
-
-  /** A briefing's prompt without its entries on hidden threads: a "- " line and the indented ones under it. */
-  private briefing(text: string): string {
-    const start = text.indexOf(BRIEFING_CONTEXT_START);
-    let dropping = false;
-    const kept = text.slice(start).split("\n").filter((line) => {
-      if (!line.startsWith("  ")) dropping = line.startsWith("- ") && this.mentions(line);
-      return !dropping;
-    });
-    return text.slice(0, start) + kept.join("\n");
   }
 
   private content({ threadId, seq, event }: EventContent): ThreadEvent {

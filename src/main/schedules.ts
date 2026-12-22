@@ -66,8 +66,6 @@ export interface ScheduleHost {
   inbound?(id: string): boolean;
   scheduleCreator?(trust: string, thread: string, action?: "write" | "run"): Promise<CreatorStatus | undefined>;
   scheduleLinked?(trust: string): boolean;
-  /** Whether a schedule is about a thread hidden from other computers, where its creator may be. */
-  hiddenElsewhere?(s: Schedule): boolean;
   checkParticipants(creator: Thread | undefined, assistant?: Thread, target?: Thread | null): void;
   workerRoles(owner: string, project: string): PromptTemplate[];
   assistantRevision(home: string, primary: string): string;
@@ -723,7 +721,7 @@ export class Scheduler {
           current.paused || current.nextRunAt !== s.nextRunAt) return;
       const now = this.host.now();
       // Its creator is on a computer the thread is now hidden from. Later runs go ahead if it's shown again.
-      if (this.host.hiddenElsewhere?.(s)) {
+      if (s.threadId && this.store.isHiddenFromComputers(s.threadId)) {
         this.record(s.id, { skippedAt: undefined, lastRunAt: now, nextRunAt: safeNextRun(s, now), lastError: "Skipped: its thread is hidden from the computer that scheduled this." });
         return;
       }

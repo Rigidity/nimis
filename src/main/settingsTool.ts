@@ -24,7 +24,7 @@ export const settingsChangeShape = {
   beads: z.enum(["off", "read", "write"]).optional().describe("The project's Beads access for agents."),
   threadId: z.string().optional().describe("The thread for autoSettle, hideFromComputers or pr."),
   autoSettle: onOff("This thread's auto-settle, overriding the default."),
-  hideFromComputers: onOff("Hide this thread from the user's other computers (true) or show it there (false), overriding the default. Threads it starts later begin hidden too."),
+  hideFromComputers: onOff("Hide this thread from the user's other computers (true) or show it there (false), overriding the default. Threads a hidden thread starts begin hidden too."),
   pr: z.string().optional().describe("A PR the thread implements, as owner/repo#number, for prConflicts."),
   prConflicts: onOff("Pause (false) or resume (true) resolving this PR's merge conflicts; resuming also clears a block. Only applies while resolveConflicts is on."),
 };

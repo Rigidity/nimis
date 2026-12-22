@@ -1566,7 +1566,6 @@ export class Backend {
         inbound: id => this.desktops.inbound(id),
         scheduleCreator: (trust, thread, action) => this.desktops.scheduleCreator(trust, thread, action),
         scheduleLinked: trust => this.desktops.scheduleLinked(trust),
-        hiddenElsewhere: s => this.desktopView.hidesSchedule(s),
         createThread: (input, scheduled, owner, recheck, creator, action) => {
           const pairedLead = owner?.startsWith("paired:") ? owner.split(":")[2] : undefined;
           const refreshSchedule = creator?.startsWith("paired:") && recheck
