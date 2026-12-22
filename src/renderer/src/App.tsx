@@ -2345,8 +2345,9 @@ const ThreadView = memo(function ThreadView({
         </LinksContext.Provider>
 
         {/* Leaves the chat 8rem, unless the text box needs it. When space is short the queue shrinks first.
-            The top padding is room for the text box's focus ring, which this would clip. */}
-        <div className="flex min-h-0 flex-col overflow-y-auto px-6 pt-1 pb-5 max-md:px-3 max-md:pb-3">
+            The top padding is room for the text box's focus ring, which this would clip. The bottom's is on the
+            text box itself, so it's kept when there's more here than fits. */}
+        <div className="flex min-h-0 flex-col overflow-y-auto px-6 pt-1 max-md:px-3">
           <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-col">
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}
             {thread.settledAt === null && thread.snoozedUntil !== null && <SnoozedBanner thread={thread} />}
@@ -2357,6 +2358,7 @@ const ThreadView = memo(function ThreadView({
               <CompactNotice threadId={thread.id} events={events} show={capabilities(thread.provider).compact && !busy && !compacting && canSend && thread.settledAt === null} />
             )}
             <ReadAloudBar threadId={thread.id} onOpenThread={onOpenThread} />
+            <div className="shrink-0 pb-5 max-md:pb-3">
             <Profiler id="composer" onRender={onProfilerRender}>
             <Composer
               activeSettings={thread.activeSettings} permissionChange={thread.permissionChange}
@@ -2379,6 +2381,7 @@ const ThreadView = memo(function ThreadView({
               removeQuotes={removeQuotes}
             />
             </Profiler>
+            </div>
           </div>
         </div>
       </div>

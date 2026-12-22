@@ -53,7 +53,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
     setEditing(null);
   }, [closed, takenOver]);
 
-  // The list scrolls, so a message that was just moved or edited is kept in view.
+  // The list scrolls, so a message is brought into view when it's moved, and when its editor opens or closes.
   const list = useRef<HTMLOListElement>(null);
   const moved = useRef<string | null>(null);
   const reveal = (id: string) => list.current?.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
@@ -63,7 +63,9 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   }, [queue]);
   const editingId = editing?.id;
   useEffect(() => {
-    if (editingId) return () => reveal(editingId);
+    if (!editingId) return;
+    reveal(editingId);
+    return () => reveal(editingId);
   }, [editingId]);
 
   if (!queue || !items.length) return null;
@@ -123,8 +125,10 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
 
   const anySending = items.some((m) => m.sending);
   const hint = queueHint(queue, busy, canSend);
+  // Shrinks when space is short, but not with an editor open or a long hint, which would leave the list no room.
+  const shrinks = !editing && !queue.paused && !items[0]?.editor;
   return (
-    <div className={cn("mb-2 flex flex-col rounded-xl border bg-muted/40 p-1.5 shadow-sm", editing ? "shrink-0" : "min-h-20")} aria-label="Queued messages">
+    <div className={cn("mb-2 flex flex-col rounded-xl border bg-muted/40 p-1.5 shadow-sm", shrinks ? "min-h-20" : "shrink-0")} aria-label="Queued messages">
       <div className="flex shrink-0 items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
         <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground">
           <ListOrdered className="size-3.5" />
