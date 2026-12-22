@@ -3571,6 +3571,18 @@ export class Backend {
     return file;
   }
 
+  /** Where the newest image attached to a message in the thread is, whether it was sent as an image or, being too big for that, as a file. */
+  attachedImage(threadId: string): string | null {
+    for (const { event } of this.store.listEvents(threadId).toReversed()) {
+      if (event.kind !== "user") continue;
+      for (const a of (event.attachments ?? []).toReversed()) {
+        const path = a.kind === "image" ? this.images?.path(threadId, a.file) : /\.(?:png|jpe?g|webp)$/i.test(a.name) ? this.images?.attachedFile(threadId, a.path) : null;
+        if (path) return path;
+      }
+    }
+    return null;
+  }
+
   /**
    * `fromThread` is the thread whose agent started this one through nimis's tools, which watches it
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of

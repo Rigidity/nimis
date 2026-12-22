@@ -1367,6 +1367,19 @@ Show Nimis settings, or change them when the user asked (userRequested): attenti
 - `prConflicts` — Pause (false) or resume (true) resolving this PR's merge conflicts; resuming also clears a block. Only applies while resolveConflicts is on.
 - `userRequested` — When the user asked for this. Required to change anything.
 
+### change_theme
+
+Make, change, show or delete a theme for Nimis when the user asks (userRequested). It applies at once and stays in Settings → Appearance. Choose colors that suit the request, then tell the user what adjusted says changed: Nimis moves colors that would be hard to read. Create a new theme unless the user means one they have.
+
+- `action` — create and update also show the theme at once.
+- `theme` — A saved theme's id from get_themes, for update, apply and delete. apply also takes "system", "light" or "dark".
+- `name` — Required to create. A name in use gets a number.
+- `light` — Colors when the device is light, as solid #rrggbb. Give both palettes unless the user wants one appearance. In update, a palette replaces the old one and null removes it.
+- `dark` — Colors when the device is dark.
+- `image` — Background image: "attached" for the newest image the user attached in this thread, or the absolute path of one in a project or the home folder. Still PNG, JPEG or WebP, up to 2560 px and 1.5 MB. null removes it.
+- `device` — Show it only on this paired device (id or name from get_themes). Omit to show it on the computer and every paired device.
+- `userRequested` — When the user asked for this. Required.
+
 ### clear_console
 
 Discard all buffered page logs, including unread messages. Returns no logs.
@@ -1495,6 +1508,10 @@ Read user and main reply excerpts, on this or a paired desktop. Use read_message
 ### get_queue
 
 Inspect pause state, current revision and queued IDs in delivery order, without drafts, on this or a paired desktop. Continue with nextOffset.
+
+### get_themes
+
+The user's saved themes and colors, the built-in ones, and what the computer and each paired device show.
 
 ### get_thread
 

@@ -186,6 +186,7 @@ describe("nimis MCP server", () => {
       "list_checklist", "edit_checklist",
       "notify_user", "quiet_updates",
       "change_settings",
+      "get_themes", "change_theme",
       "answer_question",
       "interrupt_thread",
       "complete_worker", "search_code", "read_code", "git_log",

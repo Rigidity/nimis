@@ -16,6 +16,18 @@ In bypass mode, **Safety and sandbox checks** defaults to **Ask**. You or a watc
 
 `change_settings` shows the settings below. When you ask a thread to change them, it passes `userRequested`. It covers attention mode, phone quiet hours, wake alarms, auto-settle (the default and a thread's), conflict resolution (the default and a PR's), a project's Beads access and which providers are on. At least one provider stays on. A PR's conflict resolution only pauses or resumes the default, so it needs the default on. Changes are made during the thread's turn, and a call that names a setting `change_settings` doesn't list is refused whole. A thread in plan mode can only read them. The usage stop and the automatic relaunch policy stay in **Settings**.
 
+## Themes through Nimis MCP
+
+`get_themes` lists the saved themes with their colors, and what the computer and each paired device show. `change_theme` makes, changes, shows or deletes one when you ask, passing `userRequested`. It works in every permission mode except plan. There's no preview step: a theme shows at once, and you can pick another in **Settings → Appearance**.
+
+- `create` and `update` take a `name`, a `light` and a `dark` palette of solid `#rrggbb` colors, and an `image`. A palette needs `background`, `text` and `accent`; Nimis works out the rest. Anything else, such as CSS or a web address, is refused.
+- `image` is `"attached"` for the newest image you attached in the thread, or the absolute path of one where file previews may read: in a project or your home folder, never hidden, linked or in `~/Library`. Images are checked by their contents.
+- `create` never replaces a saved theme. A name already in use gets a number.
+- A theme applies to the computer and every paired device, ending any choice a device had of its own. `device` shows it on that one only.
+- The reply lists the colors Nimis moved to keep text readable, for the agent to pass on, and the lowest text contrast in each palette.
+
+Linked Macs keep their own themes, so these tools change only the Mac the thread runs on.
+
 ## Native schedules through Nimis MCP
 
 Use `list_schedules({projectId})` for timing and status in the calling thread's repository. Outside its repository, a thread sees only its own schedules. Your request or the thread's assignment is the decision, so Nimis creates or replaces a schedule in any repository or `@no-project` without a second prompt. Your provider's permission mode may still ask before the tool runs. Only you can allow that prompt, not a watching thread, because schedules commit future usage. Before calling, check the project, destination and timing, and for a replacement the schedule's name and ID from `list_schedules`. A thread can't change schedules while a turn you stopped is ending. Only the creating thread can change a `managed` entry on its own, and UI-created schedules and definitions subsequently edited in the UI stay under UI control, but when you ask a thread to change any schedule, yours or another agent's, it passes `userRequested`. An edit then puts it under your control, like an edit in Schedules: it still runs within its creating thread's limits, and is skipped once that thread is settled or deleted. Resuming another agent's schedule still can't bring back runs above the thread's own mode. If an assistant follow-up failed because its assistant's provider or permission mode changed, an edit with `userRequested` rebinds it to the current ones. It still can't run above the editing thread's mode. A changed browser profile or folder still needs a new schedule. The list omits prompt bodies and error text.

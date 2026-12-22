@@ -15,7 +15,8 @@ export const MAX_THEMES = 50;
 const MAX_NAME = 40;
 const NO_PALETTE = "A theme needs a light palette, a dark one or both.";
 
-const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Use a solid color as #rrggbb.").transform((v) => v.toLowerCase() as Hex);
+// Agents see this as a plain string with a pattern, so nothing here may be a transform JSON Schema can't say.
+const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Use a solid color as #rrggbb.").toLowerCase() as unknown as z.ZodType<Hex, string>;
 const colors = <K extends string>(keys: readonly K[]) => z.strictObject(Object.fromEntries(keys.map((k) => [k, hex])) as Record<K, typeof hex>);
 /** One appearance of a theme, as an agent gives it. Anything but its colors is refused. */
 export const paletteShape = z.strictObject({

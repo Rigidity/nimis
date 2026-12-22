@@ -4,6 +4,7 @@ import { relative, sep } from "node:path";
 import { sniffImageType } from "./attachments";
 import { foldPath } from "./insideFolder";
 import { canPreviewLocalImage, localLinkPath, localImageSource } from "@shared/localLink";
+import { MAX_THEME_IMAGE_BYTES } from "@shared/theme";
 import { canPreviewLocalText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
 
 /** Only the primary renderer on the `required` platform has its local link capability,
@@ -120,6 +121,23 @@ export async function previewLocalFile(url: unknown, places: Places): Promise<Te
   if (!path) throw new Error("Invalid local link.");
   const { real, check } = await checkedPreview(path, places, canPreviewLocalText);
   return readTextPreview(real, check);
+}
+
+/** An image for a theme's background, from where previews may read. Its contents are checked by who asked (themeImages.ts). */
+export async function readThemeImage(path: string, places: Places): Promise<Buffer> {
+  const full = path.startsWith("~/") ? places.home + path.slice(1) : path;
+  if (!full.startsWith("/")) throw new Error("Give the image's absolute path.");
+  if (!/\.(?:png|jpe?g|webp|gif|svg)$/i.test(full)) throw new Error("Give a PNG, JPEG or WebP file.");
+  try {
+    const { real, check } = await checkedPreview(full, places, () => true);
+    return await readPreview(real, ({ size }) => {
+      if (size > MAX_PREVIEW_IMAGE) throw new Error(`The image is ${(size / 1e6).toFixed(1)} MB. Scale it down to ${MAX_THEME_IMAGE_BYTES / 1e6} MB or less.`);
+      return size;
+    }, check);
+  } catch (err) {
+    if (err instanceof Error && err.message === BLOCKED) throw new Error("Nimis can't use that file. Put a copy of the image in a project folder, not hidden, linked or executable.");
+    throw err;
+  }
 }
 
 const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;

@@ -1141,9 +1141,9 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it("refuses change_settings with a setting it doesn't list, rather than dropping it", async () => {
+  it.each(["change_settings", "change_theme"])("refuses %s with a field it doesn't list, rather than dropping it", async (name) => {
     const { runner, server, tools } = setup({ thread: { permissionMode: "bypassPermissions" } });
-    const settings = tool("change_settings", { shape: { wakeAlarms: z.boolean().optional(), userRequested: z.boolean().optional() } });
+    const settings = tool(name, { shape: { wakeAlarms: z.boolean().optional(), userRequested: z.boolean().optional() } });
     tools.push(settings);
     await tick();
     const call = { threadId: "codex-thread", namespace: "nimis", tool: settings.name };

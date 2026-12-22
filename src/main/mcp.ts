@@ -25,6 +25,7 @@ import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
 import { slotTools } from "./mcpSlots";
 import { settingsChangeShape } from "./settingsTool";
+import { themeTools } from "./themeTool";
 import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINES } from "./codeLookup";
 import type { Backend } from "./backend";
 import type { RelaunchTarget } from "./relaunch";
@@ -613,6 +614,7 @@ const TOOLS = {
     run: ({ backend, self, call }, { userRequested, projectId, ...change }) =>
       backend.changeSettingsFor(self, { ...change, ...(projectId !== undefined && { projectId: mustProject(backend, projectId).id }) }, userRequested, call.signal),
   }),
+  ...themeTools(def, userAsked),
   answer_question: def({
     description:
       'Answer all questions from a needs-input watch, on this or a paired desktop, using the user’s instructions. Check get_thread waitingFor, canAllow and whyNot. Use option labels (comma-separated for multiple selections) or free text. For Codex MCP forms map field names to string values, omitting unused optional fields. Never supply secrets.',
@@ -865,7 +867,7 @@ const TOOLS = {
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 // Check these before provider adapters can strip an unsupported constraint.
-const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "watch_thread"] as const satisfies readonly NimisToolName[];
+const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "watch_thread", "change_theme"] as const satisfies readonly NimisToolName[];
 export const strictAction = (name: string) => strictActions.some(action => action === name);
 
 export function unsupportedActionField(name: string, input: unknown) {

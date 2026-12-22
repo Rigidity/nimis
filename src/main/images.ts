@@ -72,6 +72,12 @@ export class ImageFiles {
     }
   }
 
+  /** Where a saved image is, or null if there's no such image. */
+  path(threadId: string, name: string): string | null {
+    const file = THREAD_ID.test(threadId) && NAME.test(name) ? join(this.dir, threadId, name) : null;
+    return file && existsSync(file) ? file : null;
+  }
+
   /** How long a saved image is as base64, or 0 if there's no such image. */
   base64Length(threadId: string, name: string): number {
     if (!THREAD_ID.test(threadId) || !NAME.test(name)) return 0;
