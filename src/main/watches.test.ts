@@ -2463,8 +2463,10 @@ describe("thread watches", () => {
     const [a, b] = [await t.start("one"), await t.start("two")];
     await t.call("watch_thread", { threadId: a, events: ALL });
     await t.call("watch_thread", { threadId: b, events: ALL });
-    t.backend.sendMessage(t.self, "slow work");
-    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's slow turn");
+    // Held, since a busy machine can outlast a "slow" turn before the notes arrive.
+    holdNextTurn(t.runners[0]);
+    t.backend.sendMessage(t.self, "work");
+    await waitFor(() => t.statusOf(t.self) === "running", "the watcher's turn");
     t.backend.sendMessage(a, "more");
     await waitFor(() => t.queued(t.self).length === 1, "a's note");
     const note = t.backend.getQueue(t.self).items[0];
