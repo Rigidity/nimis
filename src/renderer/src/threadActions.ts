@@ -3,7 +3,7 @@
 
 import { type OpenApps, openedNote, type OpenTarget } from "@shared/openIn";
 import { otherProvider, type ProviderId } from "@shared/providers";
-import { autoSettles, COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings, type Thread } from "@shared/types";
+import { autoSettles, hiddenFromComputers, COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings, type Thread } from "@shared/types";
 import { toast } from "sonner";
 import { showError } from "./errors";
 import { viaHttp } from "./httpBridge";
@@ -49,6 +49,12 @@ export function autoSettleDefault(settings: Settings | null): boolean {
 export const threadAutoSettles = (thread: Pick<Thread, "autoSettle" | "assistant">, fallback: boolean) => autoSettles(thread, { autoSettleMerged: fallback });
 
 export const setAutoSettle = (threadId: string, on: boolean) => window.nimis.setAutoSettle(threadId, on).catch(showError);
+
+/** Whether the thread is hidden from the user's other computers, going by Settings once they've loaded. */
+export const threadHidden = (thread: Pick<Thread, "hideFromComputers" | "assistant">, settings: Settings | null) =>
+  hiddenFromComputers(thread, { hideFromComputers: settings?.hideFromComputers ?? false });
+
+export const setHideFromComputers = (threadId: string, hide: boolean) => window.nimis.setHideFromComputers(threadId, hide).catch(showError);
 
 /** Starts the assistant on a new session with the model it has; Settings → Assistant can switch it too. */
 export const startNewSession = (threadId: string) =>

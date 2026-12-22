@@ -1313,6 +1313,13 @@ for (const path of ["server", "direct"] as const) {
       .toMatchObject({ wakeAlarms: !shown.wakeAlarms, attentionMode: "focus" });
     expect(JSON.parse(await invoke("change_settings", { threadId, autoSettle: false, projectId: project, beads: "read", userRequested: true })))
       .toMatchObject({ beads: "read", thread: { threadId, autoSettle: false } });
+    await invoke("change_settings", { threadId, hideThread: true }, /userRequested/);
+    await invoke("change_settings", { hideFromComputers: true }, /userRequested/);
+    expect(t.store.isHiddenFromComputers(threadId)).toBe(false);
+    expect(JSON.parse(await invoke("change_settings", { threadId, hideThread: true, hideFromComputers: true, userRequested: true })))
+      .toMatchObject({ hideFromComputers: true, thread: { threadId, hideThread: true } });
+    await invoke("change_settings", { hideFromComputers: false, userRequested: true });
+    expect(JSON.parse(await invoke("change_settings", { threadId, hideThread: false, userRequested: true })).thread).toMatchObject({ hideThread: false });
     await invoke("change_settings", { wakeAlarms: shown.wakeAlarms, attentionMode: "normal", threadId, autoSettle: true, projectId: project, beads: "off", userRequested: true });
     // Themes: read by either role, changed only on the user's request, and never with anything but colors.
     const palette = { background: "#101418", text: "#e8eef4", accent: "#4cc2ff" };
@@ -1464,6 +1471,10 @@ for (const path of ["server", "direct"] as const) {
     const child = JSON.parse(await invoke("create_thread", { ...create, permissionMode: "auto" }));
     expect(t.thread(child.id)?.permissionMode).toBe("auto");
     await checkPrompt(child.id, create.prompt);
+    const hiding = { ...create, permissionMode: "auto", hideFromComputers: true };
+    await invoke("create_thread", { ...hiding, device: "Other" }, /can't be hidden/);
+    const quiet = JSON.parse(await invoke("create_thread", hiding));
+    expect([child.id, quiet.id].map(id => t.store.isHiddenFromComputers(id))).toEqual([false, true]);
 
     const preset = backend.createTemplate({ kind: "role", projectId: project, name: "Research", text: "Cite sources like https://github.com/example/docs/pull/1",
       workspace: "local", permissionMode: "bypassPermissions", model: "claude-haiku-5-5", effort: "high" });

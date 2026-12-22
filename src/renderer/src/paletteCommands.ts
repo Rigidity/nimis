@@ -22,6 +22,8 @@ import {
   Globe,
   HardDrive,
   type LucideIcon,
+  Monitor,
+  MonitorOff,
   Pencil,
   RotateCcw,
   Settings as SettingsIcon,
@@ -60,6 +62,7 @@ import {
   regenerateTitle,
   setAutoSettle,
   setEffort,
+  setHideFromComputers,
   setModel,
   setPermissionMode,
   settleThread,
@@ -68,6 +71,7 @@ import {
   startNewSession,
   switchChoice,
   threadAutoSettles,
+  threadHidden,
   unsettleThread,
   unsnoozeThread,
 } from "./threadActions";
@@ -253,6 +257,14 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
   } else {
     items.push({ id: "unsettle", label: "Unsettle thread", icon: Undo2, run: () => void unsettleThread(t.id) });
   }
+  const hide = threadHidden(t, settings);
+  if (!t.assistant) items.push({
+    id: "hide-from-computers",
+    label: hide ? "Show on other computers" : "Hide from other computers",
+    keywords: ["linked", "desktop", "visibility"],
+    icon: hide ? Monitor : MonitorOff,
+    run: () => void setHideFromComputers(t.id, !hide),
+  });
   items.push(
     { id: "mode", label: "Change permission mode…", icon: Shield, hint: permissionModeLabel(t.permissionMode, t.provider), page: "mode" },
     { id: "effort", label: "Change reasoning effort…", icon: Brain, hint: effortLabel(t.effort), page: "effort" },

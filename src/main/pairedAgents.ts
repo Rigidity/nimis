@@ -3,7 +3,7 @@
 // unsettle_thread, snooze_thread, unsnooze_thread, rename_thread, the queue tools in mcpQueue.ts and
 // the inspection tools in mcpInspection.ts). Linked desktops act as one device for permissions:
 // the sender's Mac checks its own thread (see Backend.checkPairedSender), and this Mac checks the
-// target exactly as for a local sender. Private and Incognito threads stay unreachable.
+// target exactly as for a local sender. A thread hidden from other computers is unreachable (see desktopView.ts).
 
 import { z } from "zod";
 import { isOrdinary } from "@shared/privacy";
@@ -199,7 +199,7 @@ export function requestIds(approvals: { id: string; threadId: string }[], forms:
 /** The thread an agent on a paired desktop may reach here, if any. */
 function reachable(b: Backend, threadId: string) {
   const thread = b.getThread(threadId);
-  return thread && isOrdinary(thread) && !b.isLocalOnly(thread.id) ? thread : undefined;
+  return thread && isOrdinary(thread) && !b.desktopView.hidden(thread.id) ? thread : undefined;
 }
 
 export async function handleAgentRequest(b: Backend, input: unknown, trust?: string, device?: string): Promise<AgentReply> {

@@ -396,6 +396,16 @@ describe("steering threads", () => {
     expect(await t.fails("create_thread", { watch: [], prompt: "  " })).toMatch(/empty/);
   });
 
+  it("starts a thread hidden from other computers, and a hidden thread's workers with it", async () => {
+    const t = await setUp();
+    const input = { watch: [], prompt: "Quiet work", workspace: "local" };
+    const plain = await t.json("create_thread", input);
+    expect(t.store.isHiddenFromComputers(plain.id)).toBe(false);
+    const { id } = await t.json("create_thread", { ...input, hideFromComputers: true });
+    expect(t.store.isHiddenFromComputers(id)).toBe(true);
+    expect(await t.fails("create_thread", { ...input, hideFromComputers: true, device: "Other" })).toMatch(/can't be hidden/);
+  });
+
   it("links what create_thread is given, and only the first URL of a prompt without it", async () => {
     const t = await setUp();
     const prompt = "Implement https://github.com/acme/app/issues/3. Related: other/lib#9 and https://github.com/other/lib/pull/4.";

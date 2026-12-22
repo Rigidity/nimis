@@ -970,6 +970,15 @@ export const MIGRATIONS = [
    );`,
   // What a thread goes back to if the provider it just switched to can't start (see Store.switchProvider).
   `ALTER TABLE threads ADD COLUMN switched_from TEXT;`,
+  // NULL follows the hideFromComputers setting. A deleted thread that was hidden leaves its id behind, since
+  // other threads' notes about it outlive it and must stay hidden from other computers too.
+  `ALTER TABLE threads ADD COLUMN hide_from_computers INTEGER CHECK (hide_from_computers IN (0, 1));
+   CREATE TABLE hidden_deleted_threads (id TEXT PRIMARY KEY);
+   CREATE TRIGGER keep_hidden_thread AFTER DELETE ON threads
+   WHEN OLD.assistant = 0 AND coalesce(OLD.hide_from_computers, (SELECT value = 'true' FROM settings WHERE key = 'hideFromComputers'), 0) = 1
+   BEGIN
+     INSERT OR IGNORE INTO hidden_deleted_threads (id) VALUES (OLD.id);
+   END;`,
 ];
 
 /**
@@ -1350,6 +1359,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     forkedFrom: parseForkOrigin(r.forked_from),
     parentId: (r.parent_id as string | null) ?? null,
     autoSettle: r.auto_settle === 1 ? true : r.auto_settle === 0 ? false : null,
+    hideFromComputers: r.hide_from_computers === 1 ? true : r.hide_from_computers === 0 ? false : null,
     assistant: r.assistant === 1,
     headline: parseHeadline(r.headline),
   };
@@ -1413,6 +1423,7 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" |
   attentionAt: "attention_at",
   activityAt: "activity_at",
   autoSettle: "auto_settle",
+  hideFromComputers: "hide_from_computers",
 };
 
 function toSchedule(r: Row): Schedule {
@@ -1476,6 +1487,34 @@ export class Store {
     return this.localIds.has(id);
   }
 
+  /** Threads hidden from other computers, deleted ones included. Cleared when a change may alter it, then read again. */
+  private hiddenIds: Set<string> | undefined;
+  private readonly canHide: boolean;
+
+  /** Whether linked desktops must not learn of this thread (see hiddenFromComputers in types.ts). */
+  isHiddenFromComputers(id: string): boolean {
+    return this.localIds.has(id) || this.hiddenThreads().has(id);
+  }
+
+  hasHiddenThreads(): boolean {
+    return this.localIds.size > 0 || this.hiddenThreads().size > 0;
+  }
+
+  private hiddenThreads(): ReadonlySet<string> {
+    if (!this.canHide) return new Set();
+    return this.hiddenIds ??= new Set(this.db.prepare(`SELECT id FROM threads WHERE assistant = 0 AND coalesce(hide_from_computers, ?) = 1
+      UNION SELECT id FROM hidden_deleted_threads`).all(this.readSetting("hideFromComputers") === true ? 1 : 0).map(row => String(row.id)));
+  }
+
+  /** The tool call a result at `before` answers. */
+  toolCallInput(threadId: string, toolId: string, before: number): { name: string; input: unknown } | undefined {
+    const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq < ? AND json LIKE '{"kind":"reply"%' AND instr(json, ?) > 0
+      ORDER BY seq DESC LIMIT 1`).get(threadId, before, JSON.stringify(toolId));
+    if (!row) return undefined;
+    const event = JSON.parse(String(row.json)) as ThreadEvent;
+    return event.kind === "reply" ? event.blocks.find(b => b.type === "tool" && b.id === toolId) as { name: string; input: unknown } | undefined : undefined;
+  }
+
   /** Whether this process has seen a private thread, including one deleted since. */
   hasLocalThreads(): boolean {
     return this.localIds.size > 0;
@@ -1498,6 +1537,7 @@ export class Store {
 
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
   constructor(readonly file: string, migrations: readonly string[] = MIGRATIONS) {
+    this.canHide = migrations.some(m => m.includes("ADD COLUMN hide_from_computers"));
     this.conflictJoin = migrations.some(m => m.includes("CREATE TABLE conflict_resolution")) ? "LEFT JOIN conflict_resolution ON pr = pr_key(ref)" : "";
     this.db = new DatabaseSync(file);
     this.db.function("holds_pr_work", { deterministic: true }, text => Number(typeof text === "string" && holdsPrWork(text)));
@@ -1693,6 +1733,7 @@ export class Store {
     this.assertRemovable(id);
     if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+    this.hiddenIds = undefined;
   }
 
   // Threads
@@ -1923,7 +1964,8 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "assistant" | "headline"> & {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "hideFromComputers" | "assistant" | "headline"> & {
+    hideFromComputers?: boolean | null;
     forkedFrom?: ForkOrigin | null;
     parentId?: string | null;
     assistant?: boolean;
@@ -1950,11 +1992,13 @@ export class Store {
     const parent = t.parentId ? { column: ", parent_id", value: ", ?", params: [t.parentId] } : { column: "", value: "", params: [] };
     const provider = t.provider !== DEFAULT_PROVIDER ? { column: ", provider", value: ", ?", params: [t.provider] } : { column: "", value: "", params: [] };
     const assistant = t.assistant ? { column: ", assistant", value: ", 1", params: [] } : { column: "", value: "", params: [] };
+    const hide = typeof t.hideFromComputers === "boolean" && !t.assistant
+      ? { column: ", hide_from_computers", value: t.hideFromComputers ? ", 1" : ", 0" } : { column: "", value: "" };
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${local ? ", privacy" : ""}, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${local ? ", 'private'" : ""},
+           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${hide.column}${local ? ", privacy" : ""}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${hide.value}${local ? ", 'private'" : ""},
            (SELECT COALESCE(MIN(position), 1) - ${above} FROM threads WHERE project_id = ?${scope}), ?, ?)`,
       )
       .run(
@@ -1962,6 +2006,7 @@ export class Store {
         t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, ...provider.params, t.projectId, t.createdAt, t.updatedAt,
       );
     this.belowTop(t.id);
+    this.hiddenIds = undefined;
     if (local) {
       this.localIds.add(t.id);
       if (t.assistant) this.privateHomes.add(t.projectId);
@@ -2172,6 +2217,7 @@ export class Store {
       }
     }
     this.db.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+    if ("hideFromComputers" in patch) this.hiddenIds = undefined;
     return this.getThread(id);
   }
 
@@ -2277,6 +2323,7 @@ export class Store {
     this.invalidateProposals(id);
     if (!this.isLocalOnly(id)) {
       this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+      this.hiddenIds = undefined;
       this.db.prepare("DELETE FROM settings WHERE key = ?").run("pairedLead:" + id);
       return;
     }
@@ -3231,5 +3278,6 @@ export class Store {
     this.db
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(key, JSON.stringify(value));
+    if (key === "hideFromComputers") this.hiddenIds = undefined;
   }
 }

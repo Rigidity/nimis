@@ -41,6 +41,20 @@ Use `desktop_work` to check ownership, routing and your assignments. Use `manage
 
 When you ask for it, an agent can also add a project with `add_project`, on its own Mac or a linked one: a folder that's already there, or a GitHub repository to clone. The Mac that clones uses its own Git or `gh` sign-in and its own **Settings → General → Clones folder** (`~/Projects` unless you change it), in a folder named after the repository. If something else is already there, it says so and changes nothing. You or the agent can then name another folder, or give a full path (`cloneTo`). It never overwrites existing files, and returns the project it already has for that repository instead of cloning again. Cloning runs no hooks, submodules or setup scripts.
 
+## Hide threads from other computers
+
+Right-click a thread and check **Hide from other computers**, or use the command palette. **Settings → Threads → Hide threads from other computers** sets the default for every thread without its own choice, including existing ones. It starts off.
+
+- **Linked desktops** don't list, open, search or change a hidden thread, and their agents can't reach it. That includes a phone or agent looking at your threads through another desktop. The owning Mac enforces this for every request.
+- **Your phone**, connected to the Mac that has the thread, sees it as usual, with its notifications, and can hide or show it. Nimis goes by how a device was paired: anything paired as a phone counts as one, including a browser on another computer.
+- **On the owning Mac** nothing changes. Its agents, assistant and search use the thread as before. It isn't a private thread.
+
+A thread that a hidden thread starts, or a fork of one, starts hidden. You can show it separately. Showing the first thread later doesn't show the others. A thread someone starts from another desktop is visible there even when the default is on. Assistants can't be hidden: their conversations are already closed to agents on other Macs.
+
+Hiding takes effect at the next sync, within seconds. An offline desktop can keep showing the last title it saw until it reconnects. Watches from other desktops end with a note that the thread is no longer reachable. Assignments from there become unavailable, and scheduled runs that were set up there are skipped until you show the thread again. A hidden thread's agent can still message threads on other desktops, which shows its ID there.
+
+Nimis removes a hidden thread from what it writes itself in visible threads: parent and fork links, watch updates, sender notes, briefings and the results of its own tools. It doesn't edit what you or an agent wrote, so a reply, title, branch, commit or PR can still mention the thread. A Nimis version from before this setting ignores it, so going back to one shows hidden threads on linked desktops again.
+
 ## Sidebar on linked Macs
 
 Each online Mac has its own assistant, Grouped projects or Recent list, and Snoozed and Settled folds. Drag Macs in either view. In Grouped, drag project headings and active top-level rows to arrange them. Pin a project, including **No project**, to keep it above **More projects** when inactive. Your browser remembers the layout. Dragging never transfers work. An offline Mac keeps its section with a status line, and its threads return on reconnect. Search checks local messages and linked thread titles and lists project destinations by Mac.

@@ -39,6 +39,7 @@ import {
   type TaskCounts,
   type Thread,
   type Workspace,
+  hiddenFromComputers,
   isBusy,
   isSettingUp,
   SETUP_ENV,
@@ -168,6 +169,7 @@ import { forkPoints } from "@shared/forks";
 import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./forkView";
 import {
   autoSettleDefault,
+  setHideFromComputers,
   setModel,
   switchChoice,
   interruptThread,
@@ -636,6 +638,15 @@ function AutoSettleMenuItem({ actions, thread, fallback }: { actions: RowActions
   );
 }
 
+/** A sidebar row's toggle for hiding the thread from linked desktops. Only offered where the thread lives (its own computer, or a phone connected to it). */
+function HideMenuItem({ thread, fallback }: { thread: Thread; fallback: boolean }) {
+  return (
+    <ContextMenuCheckboxItem checked={hiddenFromComputers(thread, { hideFromComputers: fallback })} onCheckedChange={(v) => void setHideFromComputers(thread.id, v === true)}>
+      Hide from other computers
+    </ContextMenuCheckboxItem>
+  );
+}
+
 /** What the sidebar's thread rows do, as one object that keeps its identity so the rows can be memoized. */
 interface RowActions {
   host?: DesktopState;
@@ -671,6 +682,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   dropPlace,
   snoozeChoices: choices,
   autoSettle,
+  hideDefault,
   openApps,
   actions,
   depth,
@@ -698,6 +710,8 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   snoozeChoices: readonly number[];
   /** Whether threads settle on their own once their PRs are done, unless one says otherwise (Settings.autoSettleMerged). */
   autoSettle: boolean;
+  /** Whether threads are hidden from other computers unless one says otherwise (Settings.hideFromComputers). */
+  hideDefault: boolean;
   /** The editor and terminal its menu opens the folder in. */
   openApps: OpenApps | null;
   actions: RowActions;
@@ -737,6 +751,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
                 <CircleCheck /> Settle
               </ContextMenuItem>
               <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
+              {!actions.host && <HideMenuItem thread={t} fallback={hideDefault} />}
             </>
           )}
           {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
@@ -771,6 +786,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   wakeLong,
   snoozeChoices: choices,
   autoSettle,
+  hideDefault,
   openApps,
   actions,
 }: {
@@ -785,6 +801,8 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   wakeLong: string;
   snoozeChoices: readonly number[];
   autoSettle: boolean;
+  /** Whether threads are hidden from other computers unless one says otherwise (Settings.hideFromComputers). */
+  hideDefault: boolean;
   openApps: OpenApps | null;
   actions: RowActions;
 }) {
@@ -815,6 +833,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
               <CircleCheck /> Settle
             </ContextMenuItem>
             <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
+            {!actions.host && <HideMenuItem thread={t} fallback={hideDefault} />}
           </>}
           {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
@@ -835,6 +854,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   blocked,
   cleanup,
   cleanupLong,
+  hideDefault,
   openApps,
   actions,
 }: {
@@ -849,6 +869,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
   /** When it will be cleaned up, briefly and in full; null if it won't be. */
   cleanup: string | null;
   cleanupLong: string | null;
+  hideDefault: boolean;
   openApps: OpenApps | null;
   actions: RowActions;
 }) {
@@ -873,6 +894,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
             <Pencil /> Rename
           </ContextMenuItem>
+          {!actions.host && !t.assistant && <HideMenuItem thread={t} fallback={hideDefault} />}
           {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
@@ -941,6 +963,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const [settling, ask] = useState<{ host: DesktopState; thread: Thread; children: Thread[] } | null>(null);
   const owner = host?.directory?.sidebar;
   const cleanupSettings = host ? owner?.settings ?? null : settings;
+  const hideDefault = settings?.hideFromComputers ?? false;
   const autoSettle = host ? owner?.settings.autoSettleMerged ?? false : autoSettleDefault(settings);
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -1075,6 +1098,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
               dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
               snoozeChoices={snoozeChoices(settings)}
               autoSettle={autoSettle}
+              hideDefault={hideDefault}
               openApps={openApps}
               actions={rowActions}
               depth={depth}
@@ -1146,6 +1170,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
                   wakeLong={wakeText(t, true)}
                   snoozeChoices={snoozeChoices(settings)}
                   autoSettle={autoSettle}
+                  hideDefault={hideDefault}
                   openApps={openApps}
                   actions={rowActions}
                 />
@@ -1167,6 +1192,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
                   blocked={cleanupBlocked(t, cleanupSettings)}
                   cleanup={cleanupText(t, cleanupSettings)}
                   cleanupLong={cleanupText(t, cleanupSettings, true)}
+                  hideDefault={hideDefault}
                   openApps={openApps}
                   actions={rowActions}
                 />
@@ -1182,13 +1208,13 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
       {assistant.snoozedUntil !== null ? (
         <SnoozedThreadRow thread={assistant} repo={null} titling={false} active={openThreadId === assistant.id}
           renaming={editingId === assistant.id} wake={wakeText(assistant)} wakeLong={wakeText(assistant, true)}
-          snoozeChoices={snoozeChoices(settings)} autoSettle={false} openApps={openApps} actions={rowActions} />
+          snoozeChoices={snoozeChoices(settings)} autoSettle={false} hideDefault={false} openApps={openApps} actions={rowActions} />
       ) : (
         <ActiveThreadRow recentFirst={recentFirst} thread={assistant} repo={null} titling={false}
           active={openThreadId === assistant.id} renaming={editingId === assistant.id} trailing={timeAgo(assistant.updatedAt)}
           attention={waitingOnUser(assistant, isSeen, tasks[assistant.id])} tasks={tasks[assistant.id]}
           dragging={false} anyDragging={dragging !== null} acceptsDrop={false} dropPlace={null}
-          snoozeChoices={snoozeChoices(settings)} autoSettle={false} openApps={openApps} actions={rowActions} depth={0} />
+          snoozeChoices={snoozeChoices(settings)} autoSettle={false} hideDefault={false} openApps={openApps} actions={rowActions} depth={0} />
       )}
     </div>)}
 
@@ -3544,6 +3570,15 @@ function SettingsView({
               compact
             >
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
+            </SettingRow>
+            <SettingRow
+              id="hide-from-computers"
+              title="Hide threads from other computers"
+              description="Linked desktops can't see or reach threads on this one. Your phone still can."
+              details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts are hidden too. Assistants are never hidden. A computer that's offline may show old titles until it reconnects. A browser paired through remote access counts as a phone, even on another computer."
+              compact
+            >
+              <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
             </SettingRow>
             <SettingRow
               id="commit-instructions"

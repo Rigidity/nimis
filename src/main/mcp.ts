@@ -173,8 +173,16 @@ export function receiveSchedule(backend: Backend, self: string, name: string, ar
   const input = (parsed.input ?? parsed) as Record<string, unknown>;
   if (typeof input.projectId === "string") input.projectId = pairedDestination(backend, input.projectId).id;
   for (const id of [input.threadId, input.primaryId])
-    if (typeof id === "string" && backend.isLocalOnly(id)) throw new Error("Thread unavailable.");
-  return d.run({ backend, self, call: {} }, parsed);
+    if (typeof id === "string" && backend.desktopView.hidden(id)) throw new Error("Thread unavailable.");
+  // A schedule tied to a thread hidden from that computer looks like none at all.
+  const known = new Map(backend.listSchedules().map(s => [s.id, s]));
+  const target = typeof parsed.id === "string" ? known.get(parsed.id) : undefined;
+  if (target && backend.desktopView.hidesSchedule(target)) throw new Error("No schedule with that id. Refresh list_schedules.");
+  const result = d.run({ backend, self, call: {} }, parsed);
+  if (name !== "list_schedules") return result;
+  const listed = result as { schedules: { id: string; lastThreadId: string | null }[] };
+  return { ...listed, schedules: listed.schedules.filter(s => known.has(s.id) && !backend.desktopView.hidesSchedule(known.get(s.id)!))
+    .map(s => backend.desktopView.hidden(s.lastThreadId) ? { ...s, lastThreadId: null } : s) };
 }
 
 function scheduleCall(name: string, d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<string, unknown>) {
@@ -409,6 +417,7 @@ const TOOLS = {
       ),
       project: z.string().optional().describe("Project ID or name, inherited by default. Use @no-project for isolated general work. With device, one of that desktop's projects, by default the one named as yours, which must be for the same GitHub repository when both have one. A name or ID there is used as given."),
       device: z.string().optional().describe("Start it on a paired desktop instead: its name or ID, as list_threads shows it."),
+      hideFromComputers: z.literal(true).optional().describe("Start it hidden from the user's other computers (paired desktops), though not from their phone. A hidden thread's workers always start hidden. Not with device."),
       ...laterWorkerArgs,
     },
     run: async ({ backend, self, call }, args) => {
@@ -416,8 +425,9 @@ const TOOLS = {
       if (args.privacy !== undefined && args.privacy !== "ordinary") throw new Error("Thread unavailable.");
       const recheck = args.overrideUsageStop === true ? backend.turnGuard(self, call.signal) : undefined;
       const parent = mustThread(backend, self);
-      const { device, watch, project: requested = parent.projectId, privacy: _, ...worker } = args;
+      const { device, watch, project: requested = parent.projectId, privacy: _, hideFromComputers, ...worker } = args;
       if (device !== undefined) {
+        if (hideFromComputers) throw new Error("A thread on a paired desktop can't be hidden from this one. Omit device or hideFromComputers.");
         // This Mac checks its own thread; the paired desktop checks the rest, as for a local thread.
         backend.checkPairedCreator(self);
         const desktop = backend.desktops.pairedDesktop(device, "create");
@@ -442,7 +452,7 @@ const TOOLS = {
         }
       }
       const project = requested === NO_PROJECT ? generalTasks : mustProject(backend, requested);
-      return startWorker(backend, { thread: self, permissionMode: parent.permissionMode }, project, backend.workerRoles(self, project.id), worker, watch, recheck);
+      return startWorker(backend, { thread: self, permissionMode: parent.permissionMode }, project, backend.workerRoles(self, project.id), worker, watch, recheck, hideFromComputers);
     },
   }),
 
@@ -612,7 +622,7 @@ const TOOLS = {
   }),
   change_settings: def({
     description:
-      "Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle (the default or a thread's), conflict resolution (the default or a PR's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
+      "Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.",
     shape: {
       ...settingsChangeShape,
       userRequested: userAsked("Required to change anything."),
@@ -1069,17 +1079,20 @@ function queueSummary(backend: Backend, thread: Thread) {
  * Nothing that depends on a calling thread here: the caller is on the other Mac.
  */
 export function pairedThreadDetails(backend: Backend, t: Thread, compact = false, sender?: { thread: string; permissionMode: PermissionMode }, cursors = false) {
-  const events = t.assistant ? [] : backend.recentMessageEvents(t.id, compact ? 2 : RECENT_MESSAGES);
+  const view = backend.desktopView;
+  t = view.thread(t);
+  const events = t.assistant ? [] : view.events(backend.recentMessageEvents(t.id, compact ? 2 : RECENT_MESSAGES));
+  const followUp = backend.prFollowUp(t.id);
   // With a sender, the caller's Mac adds its own side and settles canAllow (see Desktops.pairedWaitingFor).
   // Older callers can't answer here.
   const waiting = t.assistant ? [] : [
-    ...backend.pendingApprovals().filter((a) => a.threadId === t.id).map((a) => ({ ...approvalSummary(a),
+    ...view.approvals(backend.pendingApprovals()).filter((a) => a.threadId === t.id).map((a) => ({ ...approvalSummary(a),
       ...(sender ? backend.answerReasons(a.id, sender.thread, sender.permissionMode) : { canAllow: false, whyNot: "Answer on the owning desktop." }) })),
     ...sender ? backend.pairedForms(sender.thread, t.id) : [],
   ];
   return {
     ...threadSummary(t, "", projectNames(backend)),
-    prFollowUp: backend.prFollowUp(t.id),
+    prFollowUp: followUp && view.hidden(followUp.parent) ? undefined : followUp,
     ...(t.error ? { error: t.error } : {}),
     provider: providerLabel(t.provider),
     model: t.model,
@@ -1247,7 +1260,7 @@ function workerModelRules(backend: Backend) {
  * a thread here, or one on a paired desktop (`paired`) with the permission mode its Mac checked it with.
  */
 export async function startWorker(backend: Backend, lead: { thread: string; permissionMode: PermissionMode; paired?: boolean; device?: string }, project: { id: string; name: string },
-  roles: PromptTemplate[], args: WorkerArgs, watch: WatchEvent[], recheck?: () => void) {
+  roles: PromptTemplate[], args: WorkerArgs, watch: WatchEvent[], recheck?: () => void, hideFromComputers?: true) {
   const workerRole = args.roleId === undefined ? undefined : roles.find(t => t.id === args.roleId);
   if (args.roleId !== undefined && !workerRole) throw new Error("Worker role unavailable for this project.");
   if (workerRole) {
@@ -1278,6 +1291,7 @@ export async function startWorker(backend: Backend, lead: { thread: string; perm
       effort: worker.effort,
       permissionMode,
       links: args.links,
+      hideFromComputers,
     },
     lead.paired ? undefined : lead.thread,
     watch, undefined, undefined, { recheck, overrideUsageStop: args.overrideUsageStop === true, ...(lead.paired && { pairedLead: lead.thread, pairedDevice: lead.device }) },

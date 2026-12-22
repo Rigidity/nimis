@@ -82,6 +82,7 @@ const thread: Thread = {
   forkedFrom: null,
   parentId: null,
   autoSettle: null,
+  hideFromComputers: null,
   assistant: false,
   headline: null,
 };

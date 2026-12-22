@@ -243,6 +243,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     settleThread: (threadId: string) => backend.settleThread(threadId),
     unsettleThread: (threadId: string) => backend.unsettleThread(threadId),
     setAutoSettle: (threadId: string, on: boolean) => backend.setAutoSettle(threadId, on),
+    setHideFromComputers: (threadId: string, hide: boolean) => backend.setHideFromComputers(threadId, hide),
     snoozeThread: (threadId: string, minutes: number) => backend.snoozeThread(threadId, minutes),
     unsnoozeThread: (threadId: string) => backend.unsnoozeThread(threadId),
     deleteThread: (threadId: string, removeWorktree: boolean) => backend.deleteThread(threadId, removeWorktree),

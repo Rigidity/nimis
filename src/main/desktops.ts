@@ -1174,7 +1174,7 @@ export class Desktops {
         return this.update(body, p);
       case "human":
         if (body.op === "dismiss" && this.data.group) {
-          this.dismiss(uuid.parse(body.id), z.string().parse(body.stamp), true);
+          if (!this.backend.desktopView.hidden(body.id)) this.dismiss(uuid.parse(body.id), z.string().parse(body.stamp), true);
           return {};
         }
         if (body.op === "stopAssignment") {
@@ -1274,32 +1274,35 @@ export class Desktops {
   }
   private human(a: DesktopAction): DesktopResponse {
     const b = this.backend;
+    const view = b.desktopView;
     if (a.op === "view")
       return {
-        view: { projects: b.listProjects(), threads: b.listThreads(), approvals: b.pendingApprovals(), work: b.listPrAssignments() },
+        view: { projects: b.listProjects(), threads: view.threads(b.listThreads()), approvals: view.approvals(b.pendingApprovals()), work: view.assignments(b.listPrAssignments()) },
       };
     requireThat(a.op === "human" && a.device === this.data.id);
     const [id, value, reason] = a.args;
     switch (a.method) {
       case "getEvents": {
-        // A linked Mac never reads a private thread.
         const threadId = z.string().parse(id);
-        requireThat(!b.isLocalOnly(threadId), "Thread unavailable.");
+        requireThat(!view.hidden(threadId), "Thread unavailable.");
         return {
-          events: this.store.listMessageEvents(
+          events: view.events(this.store.listMessageEvents(
             threadId,
             value == null ? 20 : 1,
             value == null ? undefined : z.number().int().positive().parse(value) + 1,
-          ),
+          )),
         };
       }
-      case "respondDecision":
-        b.respondDecision(id as Parameters<Backend["respondDecision"]>[0]);
+      case "respondDecision": {
+        const response = id as Parameters<Backend["respondDecision"]>[0];
+        requireThat(!view.hidden(response?.target?.worker) && view.assignments(b.listPrAssignments()).some(w => w.id === response?.target?.id), "Thread unavailable.");
+        b.respondDecision(response);
         break;
+      }
       case "resolveApproval":
       case "answerQuestion":
         requireThat(
-          b.pendingApprovals().some((r) => r.id === id),
+          view.approvals(b.pendingApprovals()).some((r) => r.id === id),
           "Approval expired. Reopen the paired thread.",
         );
         if (a.method === "resolveApproval")
@@ -1456,7 +1459,7 @@ export class Desktops {
     return false;
   }
   private catalog(): DesktopState["projects"] {
-    const live = this.backend.listThreads().filter((t) => !t.assistant && t.settledAt === null);
+    const live = this.backend.desktopView.threads(this.backend.listThreads()).filter((t) => !t.assistant && t.settledAt === null);
     return this.backend
       .listProjects()
       .filter((t) => !t.assistant)
@@ -1649,6 +1652,7 @@ export class Desktops {
     if (previous) return { error: previous === "ok" ? undefined : previous };
     if (r.stopped || r.closed) return { error: "Assignment ended." };
     const b = this.backend;
+    if (b.desktopView.hidden(r.thread)) return { error: "Assignment unavailable." };
     const thread = b.getThread(r.thread);
     this.active.add(k);
     try {
@@ -1676,6 +1680,7 @@ export class Desktops {
               // @endprompt
             workspace: "worktree",
             permissionMode: mode,
+            hideFromComputers: false,
           },
           undefined,
           [],
@@ -1735,6 +1740,7 @@ export class Desktops {
   private snapshot(p: Pair, id: string) {
     const r = this.data.receipts[p.device + "/" + id];
     if (!r) return { id, status: "unknown" };
+    if (this.backend.desktopView.hidden(r.thread)) return { id, status: "unavailable" };
     const t = this.backend.getThread(r.thread);
     if (t?.snoozedUntil != null && !r.stopped) return { id, thread: r.thread, status: "snoozed" };
     if (r.terminal) return r.terminal;
@@ -2549,7 +2555,7 @@ export class Desktops {
         const checked = request.check?.watcher === w.watcher && request.check.thread === w.thread;
         try {
           const thread = this.backend.getThread(w.thread);
-          requireThat(thread && isOrdinary(thread) && !this.backend.isLocalOnly(thread.id), `No thread has the id "${w.thread}" on that desktop.`);
+          requireThat(thread && isOrdinary(thread) && !this.backend.desktopView.hidden(thread.id), `No thread has the id "${w.thread}" on that desktop.`);
           requireThat(!thread.assistant, "The assistant conversation is private.");
           // Never as one of this Mac's threads.
           requireThat(!this.backend.getLocalThread(w.watcher), "Sender unavailable.");
@@ -2619,7 +2625,7 @@ export class Desktops {
     if (!this.data.prWatches) return;
     const event = newsEvent(news) as PrEvent;
     const thread = this.backend.getThread(threadId);
-    if (!thread || thread.assistant || thread.settledAt !== null || this.backend.isLocalOnly(threadId)) return;
+    if (!thread || thread.assistant || thread.settledAt !== null || this.backend.desktopView.hidden(threadId)) return;
     const ref = news.ref.toLowerCase();
     let changed = false;
     for (const [device, watches] of Object.entries(this.data.prWatches)) {

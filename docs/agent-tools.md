@@ -14,7 +14,7 @@ In bypass mode, **Safety and sandbox checks** defaults to **Ask**. You or a watc
 
 ## Settings through Nimis MCP
 
-`change_settings` shows the settings below. When you ask a thread to change them, it passes `userRequested`. It covers attention mode, phone quiet hours, wake alarms, auto-settle (the default and a thread's), conflict resolution (the default and a PR's), a project's Beads access and which providers are on. At least one provider stays on. A PR's conflict resolution only pauses or resumes the default, so it needs the default on. Changes are made during the thread's turn, and a call that names a setting `change_settings` doesn't list is refused whole. A thread in plan mode can only read them. The usage stop and the automatic relaunch policy stay in **Settings**.
+`change_settings` shows the settings below. When you ask a thread to change them, it passes `userRequested`. It covers attention mode, phone quiet hours, wake alarms, auto-settle and [hiding from other computers](linked-devices.md#hide-threads-from-other-computers) (the default and a thread's), conflict resolution (the default and a PR's), a project's Beads access and which providers are on. At least one provider stays on. A PR's conflict resolution only pauses or resumes the default, so it needs the default on. Changes are made during the thread's turn, and a call that names a setting `change_settings` doesn't list is refused whole. A thread in plan mode can only read them. The usage stop and the automatic relaunch policy stay in **Settings**.
 
 ## Themes through Nimis MCP
 

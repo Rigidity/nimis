@@ -69,6 +69,7 @@ import {
   type ThreadLink,
   type ThreadQueue,
   autoSettles,
+  hiddenFromComputers,
   DEFAULT_SETTLE_MERGED,
   cleanupDueAt,
   BYPASS_ASKS,
@@ -197,6 +198,7 @@ import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecis
 import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
+import { DesktopView } from "./desktopView";
 import { Desktops } from "./desktops";
 import type { WatchInputs } from "./pairedAgents";
 import type { RelaunchTarget, Relauncher } from "./relaunch";
@@ -306,6 +308,8 @@ function fallbackBranchName(thread: Pick<Thread, "title" | "titleSource">, promp
 
 /** How long creating a thread waits to learn the project's GitHub repository before going ahead without it. */
 const REPO_LOOKUP_WAIT_MS = 2000;
+
+const ASSISTANT_NOT_HIDDEN = "An assistant can't be hidden from other computers. Its conversation is already closed to agents there.";
 
 /** How many titles regenerateOpenTitles generates at once, so renaming every thread doesn't start dozens of calls. */
 const BULK_TITLE_CONCURRENCY = 3;
@@ -622,6 +626,7 @@ export const DEFAULT_SETTINGS: Settings = {
   assistantUpdatesQuietUntil: null,
   autoLink: true,
   autoSettleMerged: DEFAULT_SETTLE_MERGED,
+  hideFromComputers: false,
   notifyPrActivity: false,
   resolveConflicts: true,
   postReReviews: false,
@@ -879,6 +884,8 @@ function linkedPr(thread: Thread, ref: string) {
 
 export class Backend {
   readonly integrations: AssistantIntegrations;
+  /** What linked desktops may see of this one's threads. */
+  readonly desktopView: DesktopView;
   readonly desktops: Desktops;
   desktopCaller(id: string, retry = false) {
     const t = this.activeCaller(id, true);
@@ -1345,6 +1352,7 @@ export class Backend {
     private options: BackendOptions = {},
   ) {
     this.emit = event => emit(event.type === "thread-updated" ? { ...event, thread: this.withActiveSettings(event.thread) } : event);
+    this.desktopView = new DesktopView(store);
     this.desktops = new Desktops(this, store, options.desktopUpdates, options.desktopLoopback, this.emit);
     this.integrations = new AssistantIntegrations(store, this, id =>
       this.changingPermissions.has(id) || this.deleting.has(id) || this.managingAssistant === id);
@@ -1558,6 +1566,7 @@ export class Backend {
         inbound: id => this.desktops.inbound(id),
         scheduleCreator: (trust, thread, action) => this.desktops.scheduleCreator(trust, thread, action),
         scheduleLinked: trust => this.desktops.scheduleLinked(trust),
+        hiddenElsewhere: s => this.desktopView.hidesSchedule(s),
         createThread: (input, scheduled, owner, recheck, creator, action) => {
           const pairedLead = owner?.startsWith("paired:") ? owner.split(":")[2] : undefined;
           const refreshSchedule = creator?.startsWith("paired:") && recheck
@@ -2444,7 +2453,7 @@ export class Backend {
     if (rotation !== undefined && rotation !== null && !(Number.isInteger(rotation) && rotation >= 1 && rotation <= MAX_HANDOFF_PERCENT)) {
       throw new Error(`Automatic handoff must be a whole percentage from 1 to ${MAX_HANDOFF_PERCENT}, or off.`);
     }
-    for (const key of ["resolveConflicts", "postReReviews"] as const) {
+    for (const key of ["resolveConflicts", "postReReviews", "hideFromComputers"] as const) {
       if (patch[key] !== undefined && typeof patch[key] !== "boolean") throw new Error("Choose on or off.");
     }
     if (patch.commitInstructions !== undefined && !(typeof patch.commitInstructions === "string" && patch.commitInstructions.length <= MAX_COMMIT_INSTRUCTIONS)) {
@@ -3710,6 +3719,7 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       parentId: fromThread ?? null,
+      hideFromComputers: this.startsHidden(input, fromThread ?? fork?.origin.threadId, !!(request?.pairedLead || request?.pairedDevice)),
       ...(local && { privacy: "private" as const }),
     });
     // Watched from the start, so no news is missed.
@@ -3755,6 +3765,16 @@ export class Backend {
       void this.autoRetitle(id);
     }
     return thread;
+  }
+
+  /**
+   * A new thread's own choice about the user's other computers. One started by or forked from a hidden
+   * thread starts hidden. One asked for from another computer starts visible whatever the setting, or
+   * whoever asked couldn't reach it.
+   */
+  private startsHidden(input: Pick<CreateThreadInput, "hideFromComputers">, from: string | undefined, askedElsewhere: boolean): boolean | null {
+    if (input.hideFromComputers === true || (from && this.store.isHiddenFromComputers(from))) return true;
+    return (askedElsewhere || input.hideFromComputers === false) && this.getSettings().hideFromComputers ? false : null;
   }
 
   async wakeUser(threadId: string, requestId: string, message: string, workers: string[], spokenReason?: WakeRequest["spokenReason"]) {
@@ -7479,6 +7499,9 @@ export class Backend {
 
     const cleared: string[] = [];
     const left: string[] = [];
+    // Asked from another computer: what's reported mustn't name threads hidden from it.
+    const elsewhere = !this.getLocalThread(fromThread);
+    const named = (other: string) => elsewhere && this.desktopView.hidden(other) ? "Another thread" : this.store.getThread(other)?.title || other;
     const count = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
     // What suspendWatches drops: held and batched updates, and update rows in its queued watch notes.
     let dropped = this.heldNews.filter(row => row.watcher === id).length
@@ -7495,7 +7518,7 @@ export class Backend {
     }
     for (const [worker, route] of this.prRoutes) {
       if (worker === id) cleared.push(`Its follow-up on PR ${route.ref} was cancelled.`);
-      else if (route.parent === id) cleared.push(`${this.store.getThread(worker)?.title || worker}'s follow-up on PR ${route.ref} for it was cancelled.`);
+      else if (route.parent === id) cleared.push(`${named(worker)}'s follow-up on PR ${route.ref} for it was cancelled.`);
     }
     for (const link of thread.links) {
       if (DONE_STATES.has(link.state)) continue;
@@ -7504,10 +7527,10 @@ export class Backend {
     }
     for (const { threadId: child } of this.store.watching(id, true)) {
       const t = this.store.getThread(child);
-      if (t?.parentId === id && (this.activeWork(t) || this.attentionChecks.has(child))) left.push(`Its worker ${t.title || t.id} keeps working.`);
+      if (t?.parentId === id && (this.activeWork(t) || this.attentionChecks.has(child))) left.push(elsewhere && this.desktopView.hidden(t.id) ? "A worker of its keeps working." : `Its worker ${t.title || t.id} keeps working.`);
     }
     for (const s of schedules) {
-      if (s.nextRunAt === null && !s.paused) continue;
+      if ((s.nextRunAt === null && !s.paused) || (elsewhere && this.desktopView.hidesSchedule(s))) continue;
       // Readiness checks pause these when their target or owner is settled; timed runs are skipped or, undelegated, reopen it.
       const effect = s.paused ? "It's paused."
         : s.route || s.when.kind === "idle" ? "It pauses at its next check until resumed."
@@ -7549,24 +7572,25 @@ export class Backend {
 
   /**
    * The settings change_settings shows and, on the user's request, changes for `self`: attention mode,
-   * phone quiet hours, wake alarms, auto-settle (the default and a thread's), conflict resolution (the
+   * phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default and a thread's), conflict resolution (the
    * default and a PR's), a project's Beads access and which providers are on. Never the usage stop or
    * the relaunch policy.
    */
   async changeSettingsFor(self: string, change: SettingsToolChange, userRequested = false, signal?: AbortSignal) {
-    const { attentionMode, quietHours, wakeAlarms, autoSettleMerged, resolveConflicts, providers, projectId, beads, threadId, autoSettle, pr, prConflicts } = change;
+    const { attentionMode, quietHours, wakeAlarms, autoSettleMerged, hideFromComputers, resolveConflicts, providers, projectId, beads, threadId, autoSettle, hideThread, pr, prConflicts } = change;
     // projectId, threadId and pr only choose what to show or change.
-    const changing = [attentionMode, quietHours, wakeAlarms, autoSettleMerged, resolveConflicts, providers, beads, autoSettle, prConflicts].some(v => v !== undefined);
+    const changing = [attentionMode, quietHours, wakeAlarms, autoSettleMerged, hideFromComputers, resolveConflicts, providers, beads, autoSettle, hideThread, prConflicts].some(v => v !== undefined);
     this.activeCaller(self, changing);
     if (changing && !userRequested) throw new Error("Change settings only when the user asked you to, with userRequested.");
     // In a turn and not cancelled, as for other shared changes; the user's request is the decision.
     if (changing) await this.confirmSharedChange(self, "change_settings", change, signal, undefined, true);
     if (beads !== undefined && projectId === undefined) throw new Error("Give projectId for beads.");
-    if (threadId === undefined && (autoSettle !== undefined || pr !== undefined)) throw new Error("Give threadId for a thread's auto-settle or a PR's conflict resolution.");
+    if (threadId === undefined && (autoSettle !== undefined || hideThread !== undefined || pr !== undefined)) throw new Error("Give threadId for a thread's auto-settle or hiding, or a PR's conflict resolution.");
     if (prConflicts !== undefined && pr === undefined) throw new Error("Give pr for prConflicts.");
     const target = threadId === undefined ? undefined
-      : autoSettle !== undefined || prConflicts !== undefined ? this.controlTarget(self, threadId, true, { anyPermission: true, settledTarget: true }) : this.mustThread(threadId);
+      : autoSettle !== undefined || hideThread !== undefined || prConflicts !== undefined ? this.controlTarget(self, threadId, true, { anyPermission: true, settledTarget: true }) : this.mustThread(threadId);
     // Only PRs it implements have conflict resolution: checked here so nothing is saved before a refusal.
+    if (hideThread !== undefined && target?.assistant) throw new Error(ASSISTANT_NOT_HIDDEN);
     const link = pr === undefined ? undefined : target?.links.find(l => l.kind === "github-pr" && l.role === "implementing" && l.ref.toLowerCase() === pr.toLowerCase());
     if (pr !== undefined && !link) throw new Error("Choose a PR that thread implements, by owner/repo#number.");
     const current = this.getSettings();
@@ -7576,20 +7600,22 @@ export class Backend {
       ...(quietHours !== undefined && { phoneQuietHours: { ...current.phoneQuietHours, ...quietHours } }),
       ...(wakeAlarms !== undefined && { wakeAlarms }),
       ...(autoSettleMerged !== undefined && { autoSettleMerged }),
+      ...(hideFromComputers !== undefined && { hideFromComputers }),
       ...(resolveConflicts !== undefined && { resolveConflicts }),
       ...(providers !== undefined && { providers: PROVIDER_IDS.filter(id => providers[id] ?? current.providers.includes(id)) }),
     };
     if (Object.keys(patch).length) await this.updateSettings(patch);
     if (projectId !== undefined && beads !== undefined) this.updateProject(projectId, { beads });
     if (target && autoSettle !== undefined) this.setAutoSettle(target.id, autoSettle);
+    if (target && hideThread !== undefined) this.setHideFromComputers(target.id, hideThread);
     if (target && link && prConflicts !== undefined) await this.setConflictResolution(target.id, link.id, prConflicts);
     const settings = this.getSettings();
     const thread = target && this.mustThread(target.id);
     return {
       attentionMode: settings.attentionMode, quietHours: settings.phoneQuietHours, wakeAlarms: settings.wakeAlarms,
-      autoSettleMerged: settings.autoSettleMerged, resolveConflicts: settings.resolveConflicts, providers: settings.providers,
+      autoSettleMerged: settings.autoSettleMerged, hideFromComputers: settings.hideFromComputers, resolveConflicts: settings.resolveConflicts, providers: settings.providers,
       ...(projectId !== undefined && { beads: this.store.getProject(projectId)?.beads ?? "off" }),
-      ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings),
+      ...(thread && { thread: { threadId: thread.id, autoSettle: autoSettles(thread, settings), hideThread: hiddenFromComputers(thread, settings),
         ...(link && prConflictState(settings.resolveConflicts, link.ref, thread.links.find(l => l.id === link.id)?.conflictResolution)) } }),
     };
   }
@@ -7604,6 +7630,19 @@ export class Backend {
     if (typeof on !== "boolean") throw new Error("Auto-settle must be on or off.");
     const autoSettle = on === this.getSettings().autoSettleMerged ? null : on;
     if (thread.autoSettle !== autoSettle) this.update(threadId, { autoSettle, updatedAt: thread.updatedAt });
+  }
+
+  /**
+   * Hides the thread from the user's other computers or shows it there (see DesktopView). Hiding is
+   * always stored as its own choice, unlike setAutoSettle's: turning the setting off later must not show
+   * a thread the user hid. Another computer sees the change the next time it asks, within seconds.
+   */
+  setHideFromComputers(threadId: string, hide: boolean): void {
+    const thread = this.mustThread(threadId);
+    if (typeof hide !== "boolean") throw new Error("Hiding from other computers must be on or off.");
+    if (thread.assistant) throw new Error(ASSISTANT_NOT_HIDDEN);
+    const own = hide ? true : this.getSettings().hideFromComputers ? false : null;
+    if (thread.hideFromComputers !== own) this.update(threadId, { hideFromComputers: own, updatedAt: thread.updatedAt });
   }
 
   /** Takes a thread back from the settled threads, to the top of its project. */
