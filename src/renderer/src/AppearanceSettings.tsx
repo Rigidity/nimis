@@ -19,7 +19,7 @@ const BUILT_INS: { choice: ThemeChoice; name: string; description: string; modes
 function Swatch({ palette, mode }: { palette: Palette; mode: PaletteMode }) {
   const { vars } = derivePalette(palette, mode);
   return (
-    <span className="flex h-9 min-w-0 flex-1 items-center gap-1 px-1.5" style={{ background: vars.background }}>
+    <span className="flex h-9 min-w-0 flex-1 items-center gap-1 px-1.5 max-md:px-1" style={{ background: vars.background }}>
       <span className="flex h-5 flex-1 items-center rounded-sm px-1 text-[10px] leading-none font-semibold" style={{ background: vars.card, color: vars.foreground }}>Aa</span>
       <span className="size-2.5 shrink-0 rounded-full" style={{ background: vars.primary }} />
     </span>
@@ -61,7 +61,7 @@ export function AppearanceSettings() {
             <div key={value} className="flex items-center gap-3 px-4.5 py-3 not-first:border-t">
               <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
                 <RadioGroupItem value={value} aria-describedby={`theme-${value}`} />
-                <span aria-hidden className="flex w-28 shrink-0 overflow-hidden rounded-md border max-md:w-20">
+                <span aria-hidden className="flex w-28 shrink-0 overflow-hidden rounded-md border max-md:w-24">
                   {palettes.map(([mode, palette]) => <Swatch key={mode} palette={palette} mode={mode} />)}
                 </span>
                 <span className="min-w-0">
