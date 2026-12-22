@@ -21,7 +21,8 @@ export const pillTrigger = "h-7! min-w-0 rounded-full px-2.5 text-xs gap-1.5 sha
 export function OptionSelect<T extends string>(props: {
   label: string;
   icon?: ReactNode;
-  options: { value: T; label: string }[];
+  /** A `description` is the option's tooltip, which screen readers also read. */
+  options: { value: T; label: string; description?: string }[];
   value: T;
   onChange: (value: T) => void;
   onOpenChange?: (open: boolean) => void;
@@ -43,7 +44,7 @@ export function OptionSelect<T extends string>(props: {
       <SelectContent>
         {props.pending && <p className="hidden max-w-64 p-2 text-xs text-warning pointer-coarse:block">{props.pending.hint}</p>}
         {props.options.map((m) => (
-          <SelectItem key={m.value} value={m.value}>
+          <SelectItem key={m.value} value={m.value} title={m.description}>
             {m.label}
           </SelectItem>
         ))}

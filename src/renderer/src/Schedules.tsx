@@ -352,7 +352,7 @@ function ScheduleEditor({
       </SettingRow>
       {(route || (!scheduleId && assistants.length > 0)) && (
         <SettingRow id="schedule-owner" title="Owner" description={owner
-          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode, owner.provider)}. Linked accounts are available at run time. Provider, permission or browser profile changes pause delivery. Both conversations must be idle and awake with empty queues. Nimis checks every minute after the trigger.`
+          ? `Uses ${providerLabel(owner.provider)} with ${permissionModeLabel(owner.permissionMode)}. Linked accounts are available at run time. Provider, permission or browser profile changes pause delivery. Both conversations must be idle and awake with empty queues. Nimis checks every minute after the trigger.`
           : fixedOwner ? "The original assistant is unavailable. Restore it or create a new schedule." : "Choose an assistant to own this follow-up."}>
           <OptionSelect id="schedule-owner" label="Owner" disabled={fixedOwner} value={route?.primaryId ?? "none"}
             options={[...(!scheduleId ? [{ value: "none", label: "No assistant" }] : []),
@@ -407,7 +407,7 @@ function ScheduleEditor({
         </SettingRow>
         <SettingRow title="Delivery" description={<>
           {worker && "Start a fresh worker each time. "}
-          {target && !draft.briefing && `Watched thread uses ${permissionModeLabel(target.permissionMode, target.provider)}. Changing its permissions pauses delivery. `}
+          {target && !draft.briefing && `Watched thread uses ${permissionModeLabel(target.permissionMode)}. Changing its permissions pauses delivery. `}
           No phone delivery.
         </>}>
           <OptionSelect label="Delivery" value={route.delivery} options={[{ value: "assistant", label: "Assistant conversation" }, { value: "thread", label: "Watched thread" }, { value: "worker", label: "New worker" }]} onChange={delivery => set("route", { ...route, delivery, roleId: undefined })} />
@@ -462,7 +462,7 @@ function ScheduleEditor({
           )}
           <p className={routeError || "error" in next ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
             {routeError || ("error" in next ? next.error : route ? `Next check ${clockTime(next.at)}` : idle ? (
-              target ? `Checks every minute. Sends once when idle, awake and the queue is empty. Uses up to ${permissionModeLabel(target.permissionMode, target.provider)}. Increased permissions pause delivery.` : "Choose an active thread."
+              target ? `Checks every minute. Sends once when idle, awake and the queue is empty. Uses up to ${permissionModeLabel(target.permissionMode)}. Increased permissions pause delivery.` : "Choose an active thread."
             ) : `Next run ${clockTime(next.at)} (in ${timeUntil(next.at)})`)}
           </p>
         </div>
