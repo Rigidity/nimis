@@ -2,7 +2,9 @@ import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { MAX_THEME_IMAGE_BYTES } from "@shared/theme";
+import { NO_PROJECT } from "@shared/types";
 import { makeProject, tempDir, waitFor } from "../test/helpers";
+import { readThemeImage } from "./localLink";
 import { nimisMcp } from "./mcp";
 
 // A real 1×1 PNG, and the same one claiming a size too big to show.
@@ -120,6 +122,10 @@ it("takes an image from the project, by path, and only a safe one", async () => 
   expect(image).toMatchObject({ width: 1, height: 1 });
   expect(t.backend.themes.image(image!.file)).toBe(`data:image/png;base64,${PIXEL.toString("base64")}`);
   expect((await t.use("get_themes")).themes[0].image).toBe("1×1");
+  // With an image behind them, colors are checked against what shows through too.
+  const muted = { ...dark, mutedText: "#94816f" };
+  const [plain, over] = [await t.change({ action: "create", name: "Plain", dark: muted }), await t.change({ action: "create", name: "Over", dark: muted, image: join(repo, "bg.png") })];
+  expect(over.adjusted).not.toEqual(plain.adjusted);
   const outside = join(realpathSync(tempDir()), "outside.png");
   writeFileSync(outside, PIXEL);
   symlinkSync(join(repo, "bg.png"), join(repo, "link.png"));
@@ -131,6 +137,40 @@ it("takes an image from the project, by path, and only a safe one", async () => 
   expect(t.backend.themes.must(made.showing.id).image).toEqual(image);
   await t.change({ action: "update", theme: made.showing.id, image: null });
   expect(t.backend.themes.must(made.showing.id)).not.toHaveProperty("image");
+});
+
+it("takes one from the home folder, or from the hidden folder Nimis gave the assistant or a thread without a project", async () => {
+  const home = realpathSync(tempDir());
+  vi.stubEnv("HOME", home);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  const t = await setUp();
+  writeFileSync(join(home, "bg.png"), PIXEL);
+  const { id } = (await t.change({ action: "create", name: "Pic", dark, image: "~/bg.png" })).showing;
+  t.inTurn.mockRestore();
+  const assistant = await t.backend.createAssistant({ folder: join(home, ".nimis/assistant"), permissionMode: "auto" });
+  const general = await t.backend.createThread({ projectId: NO_PROJECT, prompt: "hello", workspace: "local", permissionMode: "auto" });
+  vi.spyOn(t.backend as unknown as { inTurn(id: string): boolean }, "inTurn").mockReturnValue(true);
+  for (const thread of [assistant, general]) {
+    writeFileSync(join(thread.cwd, "small.png"), PIXEL);
+    const input = { action: "update", theme: id, image: join(realpathSync(thread.cwd), "small.png"), userRequested: true };
+    expect((await nimisMcp(t.backend, thread.id).call("change_theme", input)).isError, thread.cwd).toBeFalsy();
+  }
+  // Another thread's isn't its own.
+  await expect(t.change({ action: "update", theme: id, image: join(home, ".nimis/assistant/small.png") })).rejects.toThrow("Put a copy");
+});
+
+it("opens a thread's own hidden folder for an image, and nothing around or hidden in it", async () => {
+  const home = realpathSync(tempDir());
+  const own = join(home, ".nimis/assistant");
+  const places = { home, worktrees: join(home, ".nimis/worktrees"), roots: () => [] };
+  for (const path of [join(own, "a.png"), join(own, ".git/a.png"), join(home, ".nimis/a.png"), join(home, "Library/a.png")]) {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, PIXEL);
+  }
+  expect(await readThemeImage(join(own, "a.png"), { ...places, own })).toEqual(PIXEL);
+  for (const [path, folder] of [[join(own, ".git/a.png"), own], [join(home, ".nimis/a.png"), own], [join(home, "Library/a.png"), home]]) {
+    await expect(readThemeImage(path, { ...places, own: folder }), path).rejects.toThrow("Put a copy");
+  }
 });
 
 it("takes the newest image the user attached, and names its file when it must be scaled down", async () => {
@@ -149,6 +189,13 @@ it("takes the newest image the user attached, and names its file when it must be
   await attach(PIXEL);
   const made = await t.change({ action: "create", name: "Pic", dark, image: "attached" });
   expect(t.backend.themes.must(made.showing.id).image).toMatchObject({ width: 1, height: 1 });
+  // A fork's conversation has it too.
+  const reply = t.backend.getEvents(t.self).findLast((e) => e.event.kind === "reply")!;
+  const end = t.backend.getEvents(t.self).findLast((e) => e.event.kind === "turn-end")!;
+  await waitFor(() => !!t.store.turnCommit(t.self, end.seq), "the reply's commit");
+  t.inTurn.mockRestore();
+  const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "carry on", workspace: "local", fork: { threadId: t.self, seq: reply.seq } });
+  expect(t.backend.attachedImage(fork.id)).toBe(t.backend.attachedImage(t.self));
   await attach(HUGE);
   await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow(/5000×1.*The file is \/.*\.png\. Save a changed copy/);
   await attach(Buffer.concat([PIXEL, Buffer.alloc(MAX_THEME_IMAGE_BYTES)]));

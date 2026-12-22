@@ -1376,7 +1376,7 @@ Make, change, show or delete a theme for Nimis when the user asks (userRequested
 - `name` — Required to create. A name in use gets a number.
 - `light` — Colors when the device is light, as solid #rrggbb. Give both palettes unless the user wants one appearance. In update, a palette replaces the old one and null removes it.
 - `dark` — Colors when the device is dark.
-- `image` — Background image: "attached" for the newest image the user attached in this thread, or the absolute path of one in a project or the home folder. Still PNG, JPEG or WebP, up to 2560 px and 1.5 MB. null removes it.
+- `image` — Background image: "attached" for the newest image the user attached in this thread, or the absolute path of one in your working folder, a project or the home folder. Still PNG, JPEG or WebP, up to 2560 px and 1.5 MB. null removes it.
 - `device` — Show it only on this paired device (id or name from get_themes). If others show the theme too, update leaves it alone and saves a changed copy for this one. Omit to show it on the computer and every paired device.
 - `userRequested` — When the user asked for this. Required.
 

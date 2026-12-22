@@ -3571,14 +3571,23 @@ export class Backend {
     return file;
   }
 
-  /** Where the newest image attached to a message in the thread is, whether it was sent as an image or, being too big or of another format, as a file. */
+  /**
+   * Where the newest image attached to a message in the thread is, whether it was sent as an image or, being too
+   * big or of another format, as a file. A fork's conversation starts with its source's, so that's looked in too.
+   */
   attachedImage(threadId: string): string | null {
-    for (const { event } of this.store.listEvents(threadId).toReversed()) {
-      if (event.kind !== "user") continue;
-      for (const a of (event.attachments ?? []).toReversed()) {
-        const path = a.kind === "image" ? this.images?.path(threadId, a.file) : /\.(?:png|jpe?g|webp|gif|heic|heif|avif|bmp|tiff?|svg)$/i.test(a.name) ? this.images?.attachedFile(threadId, a.path) : null;
-        if (path) return path;
+    let last = Infinity;
+    for (let thread = this.store.getThread(threadId); thread; ) {
+      const { id, forkedFrom } = thread;
+      for (const { seq, event } of this.store.listEvents(id).toReversed()) {
+        if (event.kind !== "user" || seq > last) continue;
+        for (const a of (event.attachments ?? []).toReversed()) {
+          const path = a.kind === "image" ? this.images?.path(id, a.file) : /\.(?:png|jpe?g|webp|gif|heic|heif|avif|bmp|tiff?|svg)$/i.test(a.name) ? this.images?.attachedFile(id, a.path) : null;
+          if (path) return path;
+        }
       }
+      last = forkedFrom?.seq ?? 0;
+      thread = forkedFrom ? this.store.getThread(forkedFrom.threadId) : undefined;
     }
     return null;
   }

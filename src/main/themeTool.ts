@@ -5,6 +5,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { z } from "zod";
 import { BUILT_IN_CHOICES, derivedPalettes, isBuiltInChoice, MAX_THEME_IMAGE_BYTES, MAX_THEME_IMAGE_SIDE, type Theme, type ThemeChoice } from "@shared/theme";
+import { NO_PROJECT } from "@shared/types";
 import type { Backend } from "./backend";
 import { readThemeImage } from "./localLink";
 import type { DefineTool } from "./mcp";
@@ -19,7 +20,7 @@ export const themeChangeShape = {
   name: themeName.optional().describe("Required to create. A name in use gets a number."),
   light: palette("Colors when the device is light, as solid #rrggbb. Give both palettes unless the user wants one appearance. In update, a palette replaces the old one and null removes it."),
   dark: palette("Colors when the device is dark."),
-  image: z.string().nullish().describe(`Background image: "attached" for the newest image the user attached in this thread, or the absolute path of one in a project or the home folder. Still PNG, JPEG or WebP, up to ${MAX_THEME_IMAGE_SIDE} px and ${MAX_THEME_IMAGE_BYTES / 1e6} MB. null removes it.`),
+  image: z.string().nullish().describe(`Background image: "attached" for the newest image the user attached in this thread, or the absolute path of one in your working folder, a project or the home folder. Still PNG, JPEG or WebP, up to ${MAX_THEME_IMAGE_SIDE} px and ${MAX_THEME_IMAGE_BYTES / 1e6} MB. null removes it.`),
   device: z.string().optional().describe("Show it only on this paired device (id or name from get_themes). If others show the theme too, update leaves it alone and saves a changed copy for this one. Omit to show it on the computer and every paired device."),
 };
 type ThemeChange = z.infer<z.ZodObject<typeof themeChangeShape>>;
@@ -46,8 +47,11 @@ function pairedDevice(backend: Backend, given: string) {
 }
 
 async function imageFor(backend: Backend, self: string, image: string): Promise<Buffer> {
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(image)) throw new Error("Give an image file on this computer, not an address. Save it in the project first.");
-  if (image !== "attached") return readThemeImage(image, { home: homedir(), ...backend.localFileRoots() });
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(image)) throw new Error("Give an image file on this computer, not an address. Save it in your working folder first.");
+  if (image !== "attached") {
+    const { projectId, assistant, cwd } = backend.activeCaller(self);
+    return readThemeImage(image, { home: homedir(), ...backend.localFileRoots(), ...((assistant || projectId === NO_PROJECT) && { own: cwd }) });
+  }
   const path = backend.attachedImage(self);
   if (!path) throw new Error("The user hasn't attached an image in this thread.");
   try {
@@ -57,7 +61,7 @@ async function imageFor(backend: Backend, self: string, image: string): Promise<
     return data;
   } catch (err) {
     // The agent saw this image but was never told its path, which it needs to scale it down.
-    throw new Error(`${(err as Error).message} The file is ${path}. Save a changed copy in the project and give its path.`);
+    throw new Error(`${(err as Error).message} The file is ${path}. Save a changed copy in your working folder and give its path.`);
   }
 }
 
