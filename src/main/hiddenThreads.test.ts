@@ -149,6 +149,11 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
       expect(there, name).toEqual(await attempt(missing));
     }
   expect(b.backend.listSchedules()).toHaveLength(3);
+  // Nor can an agent there hide one it sees, or learn that another is hidden.
+  const hide = (threadId: string) => tool("change_settings", { threadId, hideFromComputers: false, userRequested: true });
+  expect(await hide(visible)).toEqual({ error: true, text: expect.stringMatching(/^That thread is on .*only with threads on this desktop/) });
+  expect(await hide(secret)).toEqual(await hide(missing));
+  expect([visible, secret].map((id) => b.thread(id)!.hideFromComputers)).toEqual([null, true]);
   // Its alert stays for this computer and the phone.
   const cleared = b.events.length;
   const dismiss = (id: string) => y["dispatch"](y["peers"].get(x.state().id)!, "human", { op: "dismiss", id, stamp: y.alertStamp(id, "approval:" + b.backend.pendingApprovals()[0].id) });

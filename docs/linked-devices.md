@@ -45,7 +45,7 @@ When you ask for it, an agent can also add a project with `add_project`, on its 
 
 Right-click a thread and check **Hide from other computers**, or use the command palette. **Settings → Threads → Hide threads from other computers** sets the default for every thread without its own choice, including existing ones. It starts off. You can also ask an agent to hide or show a thread, change the default or start a thread hidden.
 
-- **Linked desktops** don't list, open, search or change a hidden thread, and their agents can't reach it. That includes a phone or agent looking at your threads through another desktop. The owning Mac enforces this for every request.
+- **Linked desktops** don't list, open, search or change a hidden thread, and their agents can't reach it. That includes a phone or agent looking at your threads through another desktop. The owning Mac enforces this for every request. Only that Mac, its agents and your phone connected to it can hide or show its threads.
 - **Your phone**, connected to the Mac that has the thread, sees it as usual, with its notifications, and can hide or show it. Nimis goes by how a device was paired: anything paired as a phone counts as one, including a browser on another computer.
 - **On the owning Mac** nothing changes. Its agents, assistant and search use the thread as before. It isn't a private thread.
 
