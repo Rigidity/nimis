@@ -14,17 +14,17 @@ export const MAX_THEMES = 50;
 const MAX_NAME = 40;
 
 const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Use a solid color as #rrggbb.").transform((v) => v.toLowerCase() as Hex);
-const colors = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.map((k) => [k, hex])) as Record<K, typeof hex>;
+const colors = <K extends string>(keys: readonly K[]) => z.strictObject(Object.fromEntries(keys.map((k) => [k, hex])) as Record<K, typeof hex>);
 /** One appearance of a theme, as an agent or a saved theme gives it. Anything but its colors is refused. */
 export const paletteShape = z.strictObject({
-  ...colors(REQUIRED_COLORS),
-  ...(Object.fromEntries(OPTIONAL_COLORS.map((k) => [k, hex.optional()])) as Record<(typeof OPTIONAL_COLORS)[number], z.ZodOptional<typeof hex>>),
-  code: z.strictObject(Object.fromEntries(CODE_COLORS.map((k) => [k, hex.optional()])) as Record<(typeof CODE_COLORS)[number], z.ZodOptional<typeof hex>>).optional(),
+  ...colors(REQUIRED_COLORS).shape,
+  ...colors(OPTIONAL_COLORS).partial().shape,
+  code: colors(CODE_COLORS).partial().optional(),
 });
 export const themeName = z.string().trim().min(1, "Give the theme a name.").max(MAX_NAME, `Keep the name to ${MAX_NAME} characters.`);
 
 /** What makes or changes a theme. A palette given replaces that palette; null takes it out. */
-export const themeEdit = z.strictObject({ name: themeName.optional(), light: paletteShape.nullish(), dark: paletteShape.nullish() });
+const themeEdit = z.strictObject({ name: themeName.optional(), light: paletteShape.nullish(), dark: paletteShape.nullish() });
 export type ThemeEdit = z.input<typeof themeEdit>;
 
 /** The part of Store themes are kept in. */

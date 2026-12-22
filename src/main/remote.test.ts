@@ -571,10 +571,12 @@ describe("RemoteAccess", () => {
     second.res.destroy();
     env.remote.broadcast({ type: "remote-access-updated", state: env.remote.state() });
     env.remote.broadcast({ type: "open-thread", threadId: "t1" });
+    env.remote.broadcast({ type: "themes-changed" });
     const event: BackendEvent = { type: "thread-deleted", threadId: "t1" };
     env.remote.broadcast(event);
     await waitFor(() => stream.text().includes("thread-deleted"), "the event");
     expect(stream.text()).toContain("remote-access-updated");
+    expect(stream.text()).toContain("themes-changed");
     expect(stream.text()).not.toContain("thisDevice");
     expect(stream.text()).not.toContain("open-thread");
     // A phone going away leaves nothing behind.

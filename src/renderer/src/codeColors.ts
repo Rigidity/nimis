@@ -4,7 +4,7 @@
 import { type CodeColor, type DerivedPalette, type Hex, type PaletteMode, readable } from "@shared/theme";
 import type { Appearance } from "./appearance";
 
-export const CODE_THEMES = { light: "one-light", dark: "one-dark-pro" } as const satisfies Record<PaletteMode, string>;
+const CODE_THEMES = { light: "one-light", dark: "one-dark-pro" } as const satisfies Record<PaletteMode, string>;
 
 /** Every color each Shiki theme gives text, by what it's mostly for; `other` holds the rest, `text` the plain one. */
 export const SHIKI_COLORS: Record<PaletteMode, Record<CodeColor | "text" | "other", Hex[]>> = {

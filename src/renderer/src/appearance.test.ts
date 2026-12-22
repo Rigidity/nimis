@@ -120,7 +120,7 @@ describe("a window", () => {
     p.tell("themes-changed");
     await p.reply(1, state("t", [theme({ light })]));
     expect(p.vars.get("--background")).toBe("#f6efe2");
-    expect(JSON.parse(p.storage.get("nimis.themeState")!)).toMatchObject({ shared: "t" });
+    expect(JSON.parse(p.storage.get("nimis.themeState")!)).toEqual(state("t", [theme({ light })]));
     p.tell("thread-updated");
     p.tell("resync");
     p.tell("events-connected");
