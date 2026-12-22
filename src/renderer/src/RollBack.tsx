@@ -55,7 +55,7 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
   );
 }
 
-const VERBS: Record<FileChange["status"], string> = { added: "Brought back", deleted: "Deleted", modified: "Changed back", renamed: "Renamed back" };
+const VERBS: Record<FileChange["status"], string> = { added: "Bring back", deleted: "Delete", modified: "Change back", renamed: "Rename back" };
 const total = (files: FileChange[], key: "added" | "removed") => files.reduce((sum, f) => sum + (f[key] ?? 0), 0);
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 

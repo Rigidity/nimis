@@ -22,7 +22,7 @@ const button = (html: string, label: string) => new RegExp(`<button[^>]*>${label
 describe("the rollback confirmation", () => {
   it("says what would change, and only what applies", () => {
     const html = view();
-    expect(text(html)).toMatch(/1 file changes.*Changed back a\.txt/);
+    expect(text(html)).toMatch(/1 file changes.*Change back a\.txt/);
     expect(text(html)).toContain("Ignored files aren’t recorded, so they’re never changed");
     expect(text(html)).not.toMatch(/commit|staged|goes back to|queued|Stops|Edited outside|can’t be put back/);
     expect(button(html, "Roll back")).not.toContain('disabled=""');
@@ -33,7 +33,7 @@ describe("the rollback confirmation", () => {
       local: true, ports: [3000], queued: 2,
       preview: { ...plain, files: [file("a.txt", "modified"), file("b.txt", "deleted")], between: ["a.txt"], left: ["big.bin"], commits: ["Add b"], commitCount: 7, staged: true, returnsTo: { provider: "codex", model: null } },
     }));
-    for (const part of ["the project folder", "2 files change", "a.txt Edited outside a turn", "Deleted b.txt", "1 file also changed outside this thread’s turns, probably by you. That edit is undone too.",
+    for (const part of ["the project folder", "2 files change", "a.txt Edited outside a turn", "Delete b.txt", "1 file also changed outside this thread’s turns, probably by you. That edit is undone too.",
       "1 file can’t be put back and stays as it is", "big.bin", "7 commits made since stay on the branch", "Add b and 6 more", "What’s staged is unstaged", "goes back to Codex", "2 queued messages wait", "port 3000"]) {
       expect(said).toContain(part);
     }

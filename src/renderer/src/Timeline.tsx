@@ -343,6 +343,16 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
   return null;
 }
 
+/** Shows the end once the thread has just been rolled back, where that says so and can be undone. */
+function ShowRollback({ last }: { last: StoredEvent | undefined }) {
+  const { moveTo } = useConversation();
+  const seq = last?.event.kind === "rolled-back" && Date.now() - last.at < 5000 ? last.seq : null;
+  useEffect(() => {
+    if (seq !== null) moveTo("bottom");
+  }, [seq, moveTo]);
+  return null;
+}
+
 /**
  * Mounts the rows above the ones shown once the reader scrolls within a screen or so of them, and
  * keeps what's on screen where it was while they push the content down.
@@ -630,6 +640,7 @@ export const Timeline = memo(function Timeline({
           </ConversationContent>
           <ScrollMemory threadId={threadId} from={from} />
           <ScrollToMessage focus={focus} />
+          <ShowRollback last={events.at(-1)} />
           <ConversationScrollButton />
         </Conversation>
       )}
