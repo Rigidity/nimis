@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute } from "node:path";
 import { promisify } from "node:util";
 import { type OpenAppPreset, openPresets } from "@shared/openIn";
@@ -7,40 +8,71 @@ import type { OpenCommand } from "./openIn";
 
 const run = promisify(execFile);
 
-const installed = (command: string) => (isAbsolute(command) ? findOnPath(basename(command), dirname(command)) : findOnPath(command));
-
-/** The desktop's default terminal: the one picked in Cinnamon's Preferred Applications, else Debian's and Ubuntu's x-terminal-emulator. */
-async function defaultTerminal(): Promise<string | null> {
-  let chosen: string | undefined;
-  if (/cinnamon/i.test(process.env.XDG_CURRENT_DESKTOP ?? "")) {
-    const get = run("gsettings", ["get", "org.cinnamon.desktop.default-applications.terminal", "exec"], { timeout: 2000 });
-    // A quoted string, like 'gnome-terminal'. One with arguments isn't a command to look up.
-    chosen = /^'([^'\s]+)'$/.exec((await get.catch(() => ({ stdout: "" }))).stdout.trim())?.[1];
-  }
-  return (chosen && installed(chosen)) || installed("x-terminal-emulator");
+/** An installed terminal: its file, and the arguments the desktop starts it with. */
+interface Terminal {
+  file: string;
+  args: string[];
 }
 
-const terminalFile = (preset: OpenAppPreset) => (preset.linux ? installed(preset.linux.command) : preset.id === "terminal" ? defaultTerminal() : null);
+function find(command: string, args: string[] = []): Terminal | null {
+  const file = isAbsolute(command) ? findOnPath(basename(command), dirname(command)) : findOnPath(command);
+  return file ? { file, args } : null;
+}
 
-/** The terminals installed on this Linux machine, for Settings. */
-export async function installedTerminals(): Promise<OpenAppPreset[]> {
-  const files = await Promise.all(openPresets("terminal").map(async (preset) => ({ preset, file: await terminalFile(preset) })));
-  return files.filter(({ file }) => file).map(({ preset }) => preset);
+/** A desktop entry's Exec line as words, without a shell: quotes keep a word together, and field codes such as %U are dropped. */
+function execWords(exec: string): string[] {
+  const words = exec.match(/(?:"(?:\\.|[^"\\])*"|[^\s"])+/g) ?? [];
+  return words.filter((word) => !/^%[a-z]$/i.test(word)).map((word) => word.replace(/"((?:\\.|[^"\\])*)"/g, (_, quoted: string) => quoted.replace(/\\(.)/g, "$1")));
+}
+
+/** The terminal picked in Cinnamon's Preferred Applications, which saves its desktop entry's Exec line. */
+async function cinnamonTerminal(): Promise<Terminal | null> {
+  if (!/cinnamon/i.test(process.env.XDG_CURRENT_DESKTOP ?? "")) return null;
+  const get = run("gsettings", ["get", "org.cinnamon.desktop.default-applications.terminal", "exec"], { timeout: 5000 });
+  const { stdout } = await get.catch(() => ({ stdout: "" }));
+  // Printed as a quoted string, like 'gnome-terminal'.
+  const exec = /^(['"])(.*)\1$/.exec(stdout.trim())?.[2]?.replace(/\\(.)/g, "$1") ?? "";
+  const [command, ...args] = execWords(exec);
+  return command ? find(command, args) : null;
+}
+
+/** The desktop's default terminal: Cinnamon's, else Debian's and Ubuntu's x-terminal-emulator. */
+const defaultTerminal = async () => (await cinnamonTerminal()) ?? find("x-terminal-emulator");
+
+async function installed({ linux }: OpenAppPreset): Promise<Terminal | null> {
+  if (!linux) return null;
+  return linux === "default" ? defaultTerminal() : find(linux.command);
+}
+
+/** The ids of the terminals installed on this Linux machine, for Settings. */
+export async function installedTerminals(): Promise<string[]> {
+  const presets = openPresets("terminal", "linux");
+  const found = await Promise.all(presets.map(installed));
+  return presets.filter((_, i) => found[i]).map((p) => p.id);
+}
+
+/** The arguments that start `file` in `folder`, if it's a terminal nimis knows, also behind x-terminal-emulator's link. */
+function folderArgs(file: string, folder: string): string[] | undefined {
+  const names = [basename(file), basename(realpathSync(file))];
+  for (const { linux } of openPresets("terminal")) {
+    if (typeof linux === "object" && names.includes(linux.command)) return linux.folderArgs(folder);
+  }
 }
 
 /**
- * How to open `folder` in the terminal chosen in Settings on Linux. No shell is involved: the folder is
- * where the terminal starts, and an argument too for a terminal whose option is known, since a running
- * one may be asked for the window.
+ * How to open `folder` in the terminal chosen in Settings on Linux. No shell is involved. Every terminal
+ * starts in the folder. One nimis knows gets it as an argument too, instead of the desktop's arguments:
+ * an already running terminal may open the window, and Ghostty otherwise starts in the home folder.
  */
 export async function linuxTerminalCommand(choice: string, folder: string): Promise<OpenCommand> {
   const presets = openPresets("terminal");
   const preset = presets.find((p) => p.id === choice) ?? presets[0]!;
-  const file = await terminalFile(preset);
-  if (!file) {
-    const missing = preset.linux ? `${preset.label} isn't installed.` : preset.id === "terminal" ? "Nimis couldn't find the default terminal." : `${preset.label} is only on macOS.`;
+  const terminal = await installed(preset);
+  if (!terminal) {
+    let missing = `${preset.label} isn't installed.`;
+    if (!preset.linux) missing = `${preset.label} is only on macOS.`;
+    if (preset.linux === "default") missing = "Nimis couldn't find the default terminal.";
     throw new Error(`${missing} Choose another terminal, or a custom terminal command, in Settings.`);
   }
-  const known = presets.find((p) => p.linux?.command === basename(file));
-  return { file, args: known?.linux?.folderArgs(folder) ?? [], cwd: folder, label: preset.label };
+  return { file: terminal.file, args: folderArgs(terminal.file, folder) ?? terminal.args, cwd: folder, label: preset.label };
 }

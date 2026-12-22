@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkS
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { openedNote, openLabel } from "@shared/openIn";
+import { openAppOptions, openedNote, openLabel } from "@shared/openIn";
 import { base64Bytes, MAX_REMOTE_DOWNLOAD_BYTES } from "@shared/types";
 import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
 import { createHandlers, type HostServices } from "./api";
@@ -15,18 +15,18 @@ const settings = (patch: Partial<typeof DEFAULT_SETTINGS>) => ({ ...DEFAULT_SETT
 const shell = process.env.SHELL || "/bin/sh";
 
 describe("openCommand", () => {
-  it("opens a preset with open -a on macOS", () => {
-    expect(openCommand("editor", settings({ editor: "cursor" }), "/w/a b", "darwin")).toEqual({
+  it("opens a preset with open -a on macOS", async () => {
+    expect(await openCommand("editor", settings({ editor: "cursor" }), "/w/a b", "darwin")).toEqual({
       file: "open",
       args: ["-a", "Cursor", "/w/a b"],
       cwd: "/w/a b",
       label: "Cursor",
     });
-    expect(openCommand("terminal", settings({ terminal: "ghostty" }), "/w", "darwin").args).toEqual(["-a", "Ghostty", "/w"]);
+    expect((await openCommand("terminal", settings({ terminal: "ghostty" }), "/w", "darwin")).args).toEqual(["-a", "Ghostty", "/w"]);
   });
 
-  it("runs an editor's command in the login shell elsewhere, with the folder in the environment rather than in the script", () => {
-    const command = openCommand("editor", settings({ editor: "vscode" }), "/w/$(rm -rf x)", "linux");
+  it("runs an editor's command in the login shell elsewhere, with the folder in the environment rather than in the script", async () => {
+    const command = await openCommand("editor", settings({ editor: "vscode" }), "/w/$(rm -rf x)", "linux");
     expect(command).toEqual({
       file: shell,
       args: ["-lc", 'code "$NIMIS_FOLDER"'],
@@ -36,21 +36,46 @@ describe("openCommand", () => {
     });
   });
 
-  it("says to choose a custom command for a macOS-only terminal elsewhere", () => {
-    expect(() => openCommand("terminal", settings({ terminal: "iterm" }), "/w", "linux")).toThrow(/only on macOS.*custom terminal command/);
+  it("says to choose a custom command for a macOS-only terminal elsewhere", async () => {
+    await expect(openCommand("terminal", settings({ terminal: "iterm" }), "/w", "linux")).rejects.toThrow(/only on macOS.*custom terminal command/);
   });
 
-  it("runs a custom command in the login shell on any platform, and asks for one when it's empty", () => {
-    expect(openCommand("terminal", settings({ terminal: "custom", terminalCommand: " wezterm start --cwd " }), "/w", "darwin").args).toEqual([
+  it("runs a custom command in the login shell on any platform, and asks for one when it's empty", async () => {
+    expect((await openCommand("terminal", settings({ terminal: "custom", terminalCommand: " wezterm start --cwd " }), "/w", "darwin")).args).toEqual([
       "-lc",
       'wezterm start --cwd "$NIMIS_FOLDER"',
     ]);
-    expect(() => openCommand("editor", settings({ editor: "custom", editorCommand: "  " }), "/w", "darwin")).toThrow(/Set the editor command/);
+    await expect(openCommand("editor", settings({ editor: "custom", editorCommand: "  " }), "/w", "darwin")).rejects.toThrow(/Set the editor command/);
   });
 
-  it("falls back to the first preset for a choice it doesn't know", () => {
-    expect(openCommand("editor", settings({ editor: "emacs" }), "/w", "darwin").label).toBe("VS Code");
-    expect(openCommand("terminal", settings({ terminal: "konsole" }), "/w", "darwin").args).toEqual(["-a", "Terminal", "/w"]);
+  it("falls back to the first preset for a choice it doesn't know", async () => {
+    expect((await openCommand("editor", settings({ editor: "emacs" }), "/w", "darwin")).label).toBe("VS Code");
+    expect((await openCommand("terminal", settings({ terminal: "konsole" }), "/w", "darwin")).args).toEqual(["-a", "Terminal", "/w"]);
+  });
+});
+
+describe("openAppOptions", () => {
+  const labels = (...args: Parameters<typeof openAppOptions>) => openAppOptions(...args).map((o) => o.label);
+
+  it("lists macOS's terminals until the host's load, then only the installed ones", () => {
+    expect(openAppOptions("terminal", "terminal", null)).toEqual([
+      { value: "terminal", label: "Terminal" },
+      { value: "iterm", label: "iTerm" },
+      { value: "ghostty", label: "Ghostty" },
+      { value: "custom", label: "Custom command" },
+    ]);
+    expect(labels("terminal", "ghostty", ["terminal", "iterm", "ghostty"])).toEqual(["Terminal", "iTerm", "Ghostty", "Custom command"]);
+    expect(labels("terminal", "terminal", ["terminal", "gnome-terminal"])).toEqual(["Terminal", "GNOME Terminal", "Custom command"]);
+  });
+
+  it("keeps the current choice, and says when it isn't installed", () => {
+    expect(labels("terminal", "konsole", null)).toContain("Konsole");
+    expect(labels("terminal", "konsole", ["terminal"])).toEqual(["Terminal", "Konsole (not installed)", "Custom command"]);
+    expect(labels("terminal", "custom", [])).toEqual(["Custom command"]);
+  });
+
+  it("offers every editor, as before", () => {
+    expect(labels("editor", "zed", null)).toEqual(["VS Code", "Cursor", "Zed", "Custom command"]);
   });
 });
 
@@ -79,7 +104,7 @@ describe("launch", () => {
     mkdirSync(folder);
     const out = join(folder, "..", "out.txt");
     // The login shell, as for real; the folder is added after the redirect, as printf's second argument.
-    const command = openCommand("editor", settings({ editor: "custom", editorCommand: `printf '%s\\n%s' "$(pwd -P)" > '${out}'` }), folder);
+    const command = await openCommand("editor", settings({ editor: "custom", editorCommand: `printf '%s\\n%s' "$(pwd -P)" > '${out}'` }), folder);
     await launch(command);
     const [cwd, arg] = readFileSync(out, "utf8").split("\n");
     expect(cwd?.endsWith(name)).toBe(true);
@@ -134,13 +159,11 @@ describe("openThreadIn", () => {
     expect(t.host.openPath).toHaveBeenCalledWith(cwd);
   });
 
-  it.runIf(process.platform === "darwin")("offers the same terminals as ever on macOS, and refuses Linux's", async () => {
+  it.runIf(process.platform === "darwin")("offers and opens the same terminals as ever on macOS, and refuses Linux's", async () => {
     const t = await setup();
-    expect(await t.handlers.listTerminals()).toEqual([
-      { id: "terminal", label: "Terminal" },
-      { id: "iterm", label: "iTerm" },
-      { id: "ghostty", label: "Ghostty" },
-    ]);
+    expect(await t.handlers.listTerminals()).toEqual(["terminal", "iterm", "ghostty"]);
+    await t.handlers.openThreadIn(t.thread.id, "terminal");
+    expect(t.host.launch).toHaveBeenCalledWith({ file: "open", args: ["-a", "Terminal", t.thread.cwd], cwd: t.thread.cwd, label: "Terminal" });
     await expect(t.backend.updateSettings({ terminal: "konsole" })).rejects.toThrow(/isn't one of the terminals/);
   });
 
@@ -150,8 +173,9 @@ describe("openThreadIn", () => {
     writeFileSync(join(bin, "konsole"), "#!/bin/sh\n", { mode: 0o755 });
     vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
     try {
-      expect(await t.handlers.listTerminals()).toContainEqual({ id: "konsole", label: "Konsole" });
-      expect(await t.handlers.listTerminals()).not.toContainEqual({ id: "iterm", label: "iTerm" });
+      expect(await t.handlers.listTerminals()).toContain("konsole");
+      expect(await t.handlers.listTerminals()).not.toContain("iterm");
+      await expect(t.backend.updateSettings({ terminal: "iterm" })).rejects.toThrow(/isn't one of the terminals/);
       await t.backend.updateSettings({ terminal: "konsole" });
       await t.handlers.openThreadIn(t.thread.id, "terminal");
       expect(t.host.launch).toHaveBeenCalledWith({ file: join(bin, "konsole"), args: ["--workdir", t.thread.cwd], cwd: t.thread.cwd, label: "Konsole" });

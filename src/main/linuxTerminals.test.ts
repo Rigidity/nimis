@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
@@ -16,9 +16,11 @@ describe("terminals on Linux", () => {
   };
   const cinnamon = (exec: string) => {
     vi.stubEnv("XDG_CURRENT_DESKTOP", "X-Cinnamon");
-    install("gsettings", `[ "$*" = "get org.cinnamon.desktop.default-applications.terminal exec" ] && echo "${exec}"`);
+    install("gsettings", `[ "$*" = "get org.cinnamon.desktop.default-applications.terminal exec" ] && cat <<'EOF'\n${exec}\nEOF`);
+    // The only command here from outside, so PATH can stay bare.
+    if (!existsSync(join(bin, "cat"))) symlinkSync("/bin/cat", join(bin, "cat"));
   };
-  const ids = async () => (await installedTerminals()).map((p) => p.id);
+  const ids = installedTerminals;
 
   beforeEach(() => {
     bin = realpathSync(tempDir());
@@ -59,15 +61,37 @@ describe("terminals on Linux", () => {
     expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: konsole, args: ["--workdir", "/w"] });
     cinnamon(`'${other}'`);
     expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: other, args: [] });
-    // Not installed, with arguments, or no answer.
-    for (const exec of ["'gone'", "'konsole --new-tab'", "", "No such schema"]) {
+    cinnamon(`'${konsole}'`);
+    expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: konsole, args: ["--workdir", "/w"] });
+    // Not installed, or no answer.
+    for (const exec of ["'gone'", "''", "", "No such schema"]) {
       cinnamon(exec);
       expect((await linuxTerminalCommand("terminal", "/w")).file).toBe(fallback);
     }
+    install("gsettings", "exit 1");
+    expect((await linuxTerminalCommand("terminal", "/w")).file).toBe(fallback);
+    rmSync(join(bin, "gsettings"));
+    expect((await linuxTerminalCommand("terminal", "/w")).file).toBe(fallback);
     // Another desktop doesn't use Cinnamon's setting.
     cinnamon("'konsole'");
     vi.stubEnv("XDG_CURRENT_DESKTOP", "KDE");
     expect((await linuxTerminalCommand("terminal", "/w")).file).toBe(fallback);
+  });
+
+  it("takes the arguments Cinnamon's default is saved with, but opens a terminal it knows its own way", async () => {
+    const [ghostty, wezterm] = [install("ghostty"), install("wezterm")];
+    cinnamon(`'${ghostty} --gtk-single-instance=true'`);
+    expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: ghostty, args: ["--working-directory=/w"] });
+    cinnamon("'wezterm start --cwd . %U'");
+    expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: wezterm, args: ["start", "--cwd", "."], cwd: "/w" });
+    cinnamon(`"wezterm --title \\"it's \\$(touch pwned)\\" start"`);
+    expect((await linuxTerminalCommand("terminal", "/w")).args).toEqual(["--title", "it's $(touch pwned)", "start"]);
+  });
+
+  it("gives the terminal behind x-terminal-emulator its option", async () => {
+    install("ghostty");
+    symlinkSync(join(bin, "ghostty"), join(bin, "x-terminal-emulator"));
+    expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: join(bin, "x-terminal-emulator"), args: ["--working-directory=/w"] });
   });
 
   it("says what to do when the choice isn't there", async () => {
@@ -80,7 +104,7 @@ describe("terminals on Linux", () => {
     const folder = join(realpathSync(tempDir()), `it's a "folder" $HOME $(touch pwned)`);
     mkdirSync(folder);
     const file = install("konsole");
-    await launch(await linuxTerminalCommand("konsole", folder));
+    await launch(await linuxTerminalCommand("konsole", folder), 15_000);
     expect(readFileSync(`${file}.out`, "utf8")).toBe(`${folder}\n--workdir\n${folder}\n`);
     expect(existsSync(join(folder, "pwned"))).toBe(false);
   });

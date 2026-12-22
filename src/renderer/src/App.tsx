@@ -111,7 +111,7 @@ import { Badge } from "@/components/ui/badge";
 import { AttentionBadge, STATUS, TONE } from "./status";
 import { INDICATOR_TEXT, indicatorLabel, ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
 import { type DropPlace, moveId } from "./reorder";
-import { CUSTOM_APP, type OpenApps, openPresets } from "@shared/openIn";
+import { CUSTOM_APP, openAppOptions, type OpenApps } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { CommitPrDialog } from "./CommitPr";
 import { QueuePanel } from "./QueuePanel";
@@ -4033,14 +4033,11 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
 function OpenAppSetting({ target, draft, set }: { target: "editor" | "terminal"; draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
   const { title, commandKey, example } = OPEN_APP_SETTINGS[target];
   const custom = draft[target] === CUSTOM_APP;
-  const [offered, setOffered] = useState<readonly { id: string; label: string }[] | null>(target === "editor" ? openPresets(target) : null);
+  const [installed, setInstalled] = useState<string[] | null>(null);
   useEffect(() => {
-    if (target === "terminal") window.nimis.listTerminals().then(setOffered, showError);
+    if (target === "terminal") window.nimis.listTerminals().then(setInstalled, showError);
   }, [target]);
-  const chosen = openPresets(target).find((p) => p.id === draft[target]);
-  const options = [...(offered ?? []).map((p) => ({ value: p.id, label: p.label })), { value: CUSTOM_APP, label: "Custom command" }];
-  // The choice stays listed until the terminals load, and when it isn't one of them.
-  if (chosen && !offered?.some((p) => p.id === chosen.id)) options.unshift({ value: chosen.id, label: offered ? `${chosen.label} (not installed)` : chosen.label });
+  const options = openAppOptions(target, draft[target], installed);
   return (
     <SettingRow
       id={`${target}-command`}

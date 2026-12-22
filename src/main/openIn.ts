@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CUSTOM_APP, openPresets } from "@shared/openIn";
 import type { Settings } from "@shared/types";
+import { linuxTerminalCommand } from "./linuxTerminals";
 import { cleanEnv } from "./relaunch";
 
 /** A process that opens a folder in an editor or terminal. */
@@ -22,13 +23,13 @@ export interface OpenCommand {
  * How to open `folder` in the editor or terminal chosen in `settings`. A preset opens with `open -a`
  * on macOS, so it works for an app started from the Dock, whose PATH lacks `code` and the like;
  * elsewhere through its command in the login shell. A custom command runs in the login shell with the
- * folder as its last argument. Throws, with what to do, when there's nothing to run. Terminal presets on
- * Linux open through linuxTerminalCommand instead.
+ * folder as its last argument. A terminal preset on Linux starts without a shell (see
+ * linuxTerminalCommand). Throws, with what to do, when there's nothing to run.
  *
  * The folder reaches the shell as `$NIMIS_FOLDER`, so its path is never parsed as shell code, and the
  * script reads the same in sh, bash, zsh and fish (which has no `$1`).
  */
-export function openCommand(target: "editor" | "terminal", settings: Settings, folder: string, platform: NodeJS.Platform = process.platform): OpenCommand {
+export async function openCommand(target: "editor" | "terminal", settings: Settings, folder: string, platform: NodeJS.Platform = process.platform): Promise<OpenCommand> {
   const choice = target === "editor" ? settings.editor : settings.terminal;
   const shell = process.env.SHELL || "/bin/sh";
   const inShell = (command: string, label: string): OpenCommand => ({
@@ -43,6 +44,7 @@ export function openCommand(target: "editor" | "terminal", settings: Settings, f
     if (!command) throw new Error(`Set the ${target} command in Settings first.`);
     return inShell(command, `the ${target} command`);
   }
+  if (target === "terminal" && platform === "linux") return linuxTerminalCommand(choice, folder);
   const presets = openPresets(target, platform);
   const preset = presets.find((p) => p.id === choice) ?? presets[0]!;
   if (platform === "darwin" && preset.macApp) return { file: "open", args: ["-a", preset.macApp, folder], cwd: folder, label: preset.label };
