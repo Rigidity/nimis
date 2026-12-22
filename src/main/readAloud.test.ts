@@ -97,7 +97,9 @@ describe("KokoroReadAloud", () => {
   it("downloads and unpacks the model the first time, then speaks a WAV file at the model's rate", async () => {
     requests = [];
     const { engine, states, modelsDir, spoken } = makeEngine();
+    expect(engine.installed()).toBe(false);
     const wav = await engine.speak("Hello.", "bm_george", "r1");
+    expect(engine.installed()).toBe(true);
     expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
     expect(wav.readUInt32LE(24)).toBe(24_000);
     expect(wav.readUInt32LE(40)).toBe("Hello.".length * 2);

@@ -104,6 +104,11 @@ export class KokoroReadAloud implements ReadAloudEngine {
     return this.current;
   }
 
+  /** Whether the model is on disk, so speaking downloads nothing. */
+  installed(): boolean {
+    return existsSync(join(this.options.modelsDir, MODEL_NAME));
+  }
+
   prepare(): void {
     if (this.closed) return;
     void this.load().ready.catch(() => {}); // Reported through the state; speak() rejects with it.
@@ -194,7 +199,7 @@ export class KokoroReadAloud implements ReadAloudEngine {
     const { modelsDir } = this.options;
     const dir = join(modelsDir, MODEL_NAME);
     this.setState({ status: "loading" });
-    if (!existsSync(dir)) {
+    if (!this.installed()) {
       mkdirSync(modelsDir, { recursive: true });
       removePartialDownloads(modelsDir);
       const archive = join(modelsDir, `${MODEL_NAME}.tar.bz2`);

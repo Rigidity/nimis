@@ -6,7 +6,7 @@ import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { PROVIDERS } from "@shared/providers";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NO_PROJECT, type BackendEvent, type Project, type RemoteAccessState, type Thread } from "@shared/types";
+import { DEFAULT_READ_ALOUD_VOICE, NO_PROJECT, type BackendEvent, type Project, type RemoteAccessState, type Thread } from "@shared/types";
 import { call, events as pairedEvents, freePort, pair } from "../test/pairedClient";
 import { prepareIncognitoStorage } from "./incognito";
 import type { Store } from "./db";
@@ -18,6 +18,7 @@ import { FakeBrowserHost } from "../sandbox/fakeBrowser";
 import { Backend } from "./backend";
 import { type BackendService, type MainHost, startBackend } from "./backendService";
 import type { NotificationSpec } from "./notifications";
+import { KokoroReadAloud } from "./readAloud";
 
 /** The backend service as the backend process runs it, with a main process that records what it's asked. */
 function start(wrap: (backend: Backend) => void = () => {}, rendererUrl: string | null = null, dir = tempDir(), guard = new PrivateTraceGuard()) {
@@ -85,6 +86,25 @@ async function finishedThread(t: ReturnType<typeof start>) {
 }
 
 describe("the backend service", () => {
+  it("speaks the alarm in Read aloud's voice, only while that's on and downloaded", async () => {
+    const t = start();
+    const fetched = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network"));
+    const installed = vi.spyOn(KokoroReadAloud.prototype, "installed");
+    const speak = vi.spyOn(KokoroReadAloud.prototype, "speak").mockResolvedValue(Buffer.from("RIFF"));
+    try {
+      await t.service.handlers.updateSettings({ readAloud: true });
+      await expect(t.service.speakAlarm("The build passed.")).rejects.toThrow("isn't downloaded");
+      installed.mockReturnValue(true);
+      expect(Buffer.from(await t.service.speakAlarm("The build passed.")).toString()).toBe("RIFF");
+      expect(speak).toHaveBeenCalledExactlyOnceWith("The build passed.", DEFAULT_READ_ALOUD_VOICE, "alarm");
+      await t.service.handlers.updateSettings({ readAloud: false });
+      await expect(t.service.speakAlarm("The build passed.")).rejects.toThrow("is off");
+      expect(fetched).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of [fetched, installed, speak]) spy.mockRestore();
+    }
+  });
+
   it("sends a window every event until it goes", async () => {
     const t = start();
     await t.service.handlers.addProject(makeRepo(join(t.dir, "repo")));
