@@ -134,13 +134,13 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B23** Reuse a compatible worker with send_message or use create_thread in the target project, which uses the project's default workspace.
 
-**B24** Before giving an idle worker you started a new assignment, check get_usage.
+**B24** Before giving an idle worker you started a new assignment, check get_usage for worker model rules.
 
-**B25** If it shows worker model rules, use manage_thread to set the worker's effort, then its model, to the current choice for the task's complexity where they differ.
+**B25** If they are on, use manage_thread to set its model and effort together to the current choice for the task's complexity.
 
-**B26** If that choice is on another provider, use the first listed choice on the worker's provider that can run, or start a new thread.
+**B26** If that is another provider's, use the first choice with room on the worker's provider, or start a new thread.
 
-**B27** Keep both for corrections, answers and CI or review follow-ups, and when the user picked them.
+**B27** Change neither for corrections, answers or CI and review follow-ups, or when the user picked them.
 
 **B28** Watch finished, failed, stopped and needs-input, adding pr for PR work.
 
@@ -1571,7 +1571,7 @@ Only on explicit request from a local session. Inbound assignments cannot admini
 
 ### manage_thread
 
-Only on explicit request (userRequested), except to set the model or effort of an idle worker you started within the user's worker model rules, before a new assignment. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.
+Only on explicit request (userRequested), except the model or effort of an idle worker you started, within the user's worker model rules. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.
 
 - `userRequested` — When the user asked for this change. Required for all but a model or effort the worker model rules allow.
 

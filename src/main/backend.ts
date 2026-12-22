@@ -6502,22 +6502,18 @@ export class Backend {
 
   /**
    * Checks a model or effort an agent sets without the user's request, before giving a worker new
-   * work. Only while the worker model rules are on and allow it, and only on an idle worker the
-   * caller started: nothing records who picked a thread's model, and one the user started may run on
-   * their own choice. The model changes last, onto an effort within the rules, so the pair fits them.
+   * work. Only while the worker model rules are on and allow the model and effort it ends up with,
+   * and only on an idle worker the caller started: nothing records who picked a thread's model, and
+   * one the user started may run on their own choice.
    */
   checkWorkerModelChange(self: string, threadId: string, change: { model?: string; effort?: EffortLevel }, remote?: { device?: string; permissionMode: PermissionMode }): void {
     const rules = this.getSettings().workerModels;
     if (!rules.enabled) throw new Error("The worker model rules are off, so a model or effort changes only on the user's explicit request (userRequested).");
     const target = this.controlTarget(self, threadId, false, { settledTarget: true }, remote?.permissionMode);
     if (!this.childOf(target, self, remote?.device)) throw new Error("You didn't start this thread, so its model and effort may be the user's choice. Keep them or start a new thread.");
-    if (target.status !== "idle" || this.inTurn(threadId) || this.resumes.has(threadId) || this.hasActiveTasks(threadId) || this.store.listQueue(threadId).length) {
-      throw new Error("The worker must be idle with an empty queue to change its model or effort.");
-    }
-    const outside = outsideWorkerRules(rules, change);
-    if (outside) throw new Error(`${outside} Anything else needs the user's explicit request (userRequested).`);
-    const first = change.model !== undefined && outsideWorkerRules(rules, { effort: target.effort });
-    if (first) throw new Error(`Set the worker's effort first. ${first}`);
+    if (target.status !== "idle" || this.inTurn(threadId) || this.activeWork(target)) throw new Error("The worker must be idle with an empty queue to change its model or effort.");
+    const outside = outsideWorkerRules(rules, { model: change.model ?? target.model ?? PROVIDERS[target.provider].defaultModel, effort: change.effort ?? target.effort });
+    if (outside) throw new Error(`${outside} Set a model and effort within the rules together. Anything else needs the user's explicit request (userRequested).`);
   }
 
   private changingSettings = { model: new WeakSet<AgentRunner>(), effort: new WeakSet<AgentRunner>() };

@@ -610,32 +610,30 @@ for (const path of ["server", "direct"] as const)
         }
         log.push([fields, result]);
       };
-      const model = (name: string) => ({ action: "model", model: name });
+      const model = (name: string, level?: string) => ({ action: "model", model: name, ...(level && { effort: level }) });
       const effort = (level: string) => ({ action: "effort", effort: level });
 
-      await change(model("claude-opus-5-6"), /rules are off.*userRequested/);
-      await change(effort("high"), /rules are off/);
+      await change(model("claude-opus-5-6", "high"), /rules are off.*userRequested/);
       await backend.updateSettings({ workerModels: rules });
-      // A worker from before the rules. Its effort comes first, so no pair outside the rules is ever set.
+      // A worker from before the rules. Whatever changes, the pair it ends up with must fit them.
       store.updateThread(worker, { model: "claude-opus-5-5", effort: "max" });
-      await change(model("claude-opus-5-6"), /Set the worker's effort first.*not max/);
-      await change(effort("xhigh"), /low to high effort, not extra high.*userRequested/);
-      await change(effort("high"));
-      await change(model("claude-haiku-5-5"), /Haiku 5.5 isn't one of the models workers may use.*userRequested/);
-      await change(model("gpt-6-luna"), /keeps the provider it started with/);
-      await change(model("claude-opus-5-6"));
+      await change(model("claude-opus-5-6"), /low to high effort, not max.*userRequested/);
+      await change(effort("high"), /Opus 5.5 isn't one of the models workers may use.*userRequested/);
+      await change(model("claude-opus-5-6", "xhigh"), /not extra high/);
+      await change(model("claude-haiku-5-5", "high"), /Haiku 5.5 isn't one of the models/);
+      await change(model("gpt-6-luna", "high"), /keeps the provider it started with/);
+      await change(model("claude-opus-5-6", "high"));
       expect(backend.getThread(worker)).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
-      // Only an idle worker the lead started.
+      // Only an idle worker the lead started, with nothing waiting.
       await change(effort("low"), /must be idle/, busy);
-      await change(model("claude-sonnet-5-6"), /must be idle/, busy);
       await change(effort("low"), /didn't start this thread/, idle);
-      await change(model("claude-sonnet-5-6"), /didn't start this thread/, idle);
-      // Everything else still takes the user's request, and false isn't one.
-      for (const asked of [undefined, false])
-        for (const fields of [{ action: "delete", removeWorktree: false }, { action: "permission", permissionMode: "plan" }, { action: "compact" },
-          { action: "fork", seq: 1, prompt: "continue" }, { action: "autoReview", pr: "acme/app#3", enabled: true }])
-          await change(fields, /Only on the user's explicit request/, worker, asked);
-      expect(backend.getThread(worker)).toBeDefined();
+      store.enqueue({ id: "waiting", threadId: worker, text: "Earlier work", attachments: [], createdAt: Date.now() });
+      await change(effort("low"), /empty queue/);
+      store.dequeue("waiting");
+      // Everything else still takes the user's request, checked on the Mac holding the thread.
+      for (const fields of [{ action: "delete", removeWorktree: false }, { action: "permission", permissionMode: "plan" }, { action: "compact" },
+        { action: "fork", seq: 1, prompt: "continue" }, { action: "autoReview", pr: "acme/app#3", enabled: true }])
+        await change(fields, /Only on the user's explicit request/);
       // One settled after its last assignment can be set up for the next.
       await backend.settleThread(worker);
       await sync();
@@ -652,14 +650,15 @@ for (const path of ["server", "direct"] as const)
         peer.features = features.filter((f) => f !== "agent-worker-model/1");
         const old = await call("manage_thread", { threadId: worker, change: effort("high") });
         expect(old).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*without the user's request/) });
+        expect(await call("manage_thread", { threadId: worker, change: model("claude-opus-5-6", "high"), userRequested: true })).toMatchObject({ error: true, text: expect.stringMatching(/older Nimis/) });
         expect(managed()).toHaveLength(count);
         expect(await call("manage_thread", { threadId: worker, change: effort("high"), userRequested: true })).toMatchObject({ error: false });
         expect(managed().at(-1)!.userRequested).toBe(true);
         peer.features = features;
       }
       // The user's request goes past the rules, as before.
-      await change(effort("max"), undefined, worker, true);
-      await change(model("claude-opus-5-5"), undefined, worker, true);
+      await change(model("claude-opus-5-5", "max"), undefined, worker, true);
+      expect(backend.getThread(worker)).toMatchObject({ model: "claude-opus-5-5", effort: "max" });
       await change(model("claude-opus-5-5"), undefined, idle, true);
       transcripts.push(normalize(log, ids));
     }

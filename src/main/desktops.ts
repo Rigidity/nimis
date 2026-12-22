@@ -2038,7 +2038,8 @@ export class Desktops {
   }
   /** manage_thread for a paired thread. The desktop holding it applies its own worker model rules. */
   async managePaired(self: string, target: PairedTarget, change: Extract<AgentCall, { kind: "manage" }>["change"], userRequested: boolean) {
-    requireThat(userRequested || target.p.features.includes(WORKER_MODEL_FEATURE), this.olderOwner(target, "change a worker's model or effort without the user's request"));
+    requireThat(target.p.features.includes(WORKER_MODEL_FEATURE) || (userRequested && !(change.action === "model" && change.effort)),
+      this.olderOwner(target, "change a thread without the user's request, or its model and effort together,"));
     return (await this.agent(self, target, { kind: "manage", change, userRequested })).result;
   }
   /** The queue tools for a paired thread, once this Mac has checked the caller (see Backend.checkControlCaller). */
