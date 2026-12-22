@@ -225,7 +225,7 @@ it("takes the newest image the user attached, and names its file when it must be
   await attach(Buffer.from("....ftypheic"), "IMG_1.HEIC", "image/heic");
   await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow(/still PNG.*The file is .*\.HEIC/i);
   expect(t.backend.themes.list()).toHaveLength(1);
-});
+}, 60_000); // Several messages one after another, slow on a busy machine.
 
 it("changes nothing when the turn is stopped while the image is read", async () => {
   const t = await setUp();

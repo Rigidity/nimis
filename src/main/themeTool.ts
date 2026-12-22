@@ -78,8 +78,8 @@ async function changeTheme(backend: Backend, self: string, change: ThemeChange, 
   const extra = Object.entries(change).filter(([key, value]) => value !== undefined && key !== "action" && !TAKES[action].includes(key as keyof ThemeChange)).map(([key]) => key);
   if (extra.length) throw new Error(`${action} doesn't take ${extra.join(" or ")}.`);
   if (action !== "create" && !id) throw new Error("Give theme.");
-  if (action === "update" && [name, light, dark, image].every((v) => v === undefined)) throw new Error("Give what to change, or use apply to show it.");
   const renames = action === "update" && [light, dark, image].every((v) => v === undefined);
+  if (renames && name === undefined) throw new Error("Give what to change, or use apply to show it.");
   if (renames && change.device !== undefined) throw new Error("A theme has the same name on every device. Leave device out, or use apply to show it there.");
   const { themes } = backend;
   const device = change.device === undefined ? undefined : pairedDevice(backend, change.device);

@@ -124,7 +124,7 @@ export async function previewLocalFile(url: unknown, places: Places): Promise<Te
   return readTextPreview(real, check);
 }
 
-/** An image for a theme's background, from where previews may read. Its contents are checked by who asked (themeImages.ts). */
+/** An image for a theme's background, from where previews may read or the asking thread's own folder. Only its name, place and size are checked here; what it holds is by themeImages.ts. */
 export async function readThemeImage(path: string, places: Places): Promise<Buffer> {
   const full = path.startsWith("~/") ? places.home + path.slice(1) : path;
   if (!full.startsWith("/")) throw new Error("Give the image's absolute path.");
