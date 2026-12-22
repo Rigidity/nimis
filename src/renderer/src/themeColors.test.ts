@@ -68,6 +68,7 @@ describe("the UI's colors", () => {
     expect(color(String.raw`ring-destructive\\/`)).toEqual(["--tw-ring-color: var(--destructive-fill);"]);
     expect(color(String.raw`\.opacity-`)).toEqual(["opacity: 1;"]);
     expect(rules).toHaveLength(9);
+    for (const [, selector] of rules) expect(selector.trim()).toMatch(/^:where\(:root\[data-theme\]\) /);
   });
 
   it("tint no more strongly than themes allow for", () => {
@@ -140,7 +141,8 @@ it("knows the built-ins' own colors for what a theme leaves out", () => {
 
 // Light and Dark are to look as they did before there were themes. Changing one on purpose changes this too.
 it("keeps every color of the built-ins", () => {
-  const declared = [":root", ".dark"].flatMap((block) => css.slice(css.indexOf(`\n${block} {`), css.indexOf("\n}", css.indexOf(`\n${block} {`))).match(/--[\w-]+: [^;]+;/g) ?? []);
+  // Tailwind's names for them too, which say what bg-success and the like draw.
+  const declared = [":root", ".dark", "@theme inline"].flatMap((block) => css.slice(css.indexOf(`\n${block} {`), css.indexOf("\n}", css.indexOf(`\n${block} {`))).match(/--[\w-]+: [^;]+;/g) ?? []);
   expect(declared.length).toBeGreaterThan(80);
-  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("3148f0028ae6aa59");
+  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("bf1f5f2ca5c89137");
 });

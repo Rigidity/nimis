@@ -192,7 +192,9 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   const asked = (key: Status) => palette[key] ?? STATUS_DEFAULTS[mode][key];
   const fill = Object.fromEntries(STATUSES.map((key) => {
     const enough = readable(asked(key), base, mode, GRAPHIC_CONTRAST);
-    return [key, shift(enough, !dark, (c) => contrast(c, base) <= GRAPHIC_CONTRAST + 0.4)];
+    const color = shift(enough, !dark, (c) => contrast(c, base) <= GRAPHIC_CONTRAST + 0.4);
+    report(`${key} as a fill`, palette[key], color, base);
+    return [key, color];
   })) as Record<Status, Hex>;
   const worst = hardest([...surfaces, ...STATUSES.flatMap((key) => tints(fill[key], TINTS.notice))], mode);
   const status = Object.fromEntries(STATUSES.map((key) => {
@@ -217,6 +219,7 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   const label = (color: Hex): Hex => (onFill("#ffffff", color) >= onFill("#000000", color) ? "#ffffff" : "#000000");
   // Some mid tones suit neither a white label nor a black one, so a button's red may move once more.
   const danger = shift(fill.error, dark, (c) => onFill(label(c), c) >= TEXT_CONTRAST);
+  if (danger !== fill.error) report("error as a button", palette.error, danger, base);
 
   const soft = readable(mix(text, background, 0.8), worst, mode);
   const bar = readable(mix(text, background, 0.5), layered, mode, GRAPHIC_CONTRAST);

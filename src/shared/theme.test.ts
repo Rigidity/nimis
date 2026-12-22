@@ -101,6 +101,29 @@ describe("derivePalette", () => {
     expect(corrections.map((c) => c.color)).not.toContain("background");
   });
 
+  it("says every color it moved, and moves text no further than it needs", () => {
+    const drawn: Record<string, string[]> = {
+      background: ["background"], sidebar: ["sidebar"], panel: ["card"], text: ["foreground"], mutedText: ["muted-foreground"], accent: ["primary", "ring"],
+      success: ["success", "success-fill"], warning: ["warning", "warning-fill"], error: ["destructive", "destructive-fill", "destructive-button"], info: ["info", "info-fill"], merged: ["merged", "merged-fill"],
+    };
+    let moved = 0;
+    for (const [mode, palette] of randomPalettes(60)) {
+      const { vars, corrections, code } = derivePalette(palette, mode);
+      for (const [color, names] of Object.entries(drawn)) for (const name of names) {
+        const from = palette[color as "text"];
+        if (!from || vars[name] === from) continue;
+        moved++;
+        expect(corrections, `${color} as ${name} in ${JSON.stringify({ mode, palette })}`).toContainEqual(expect.objectContaining({ palette: mode, from, to: vars[name] }));
+      }
+      for (const [key, to] of Object.entries(code)) if (to !== palette.code![key as "comment"]) expect(corrections).toContainEqual(expect.objectContaining({ color: `code.${key}`, to }));
+      for (const { color, contrast } of corrections) if (/^(?:mutedText|success|warning|error|info|merged|accent as text)$|^code/.test(color)) {
+        expect(contrast!.after, color).toBeGreaterThanOrEqual(TEXT_CONTRAST);
+        expect(contrast!.after, color).toBeLessThan(TEXT_CONTRAST + 0.2);
+      }
+    }
+    expect(moved).toBeGreaterThan(100);
+  });
+
   it("moves a surface that's neither light nor dark, and never one of the wrong mode past its limit", () => {
     const { vars, corrections } = derivePalette(SAMPLES.inverted[1], "light");
     expect(corrections.find((c) => c.color === "background")).toMatchObject({ from: "#101010", contrast: null });
