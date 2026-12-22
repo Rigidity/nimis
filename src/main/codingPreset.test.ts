@@ -265,27 +265,34 @@ it("refuses to keep a copy that a session switch is about to replace", async () 
   t.backend.sendMessage(id, "hello");
   await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "first message");
   // The notes turn runs first, and the new instructions are saved after it.
-  const changed = { type: "assistant-settings-changed", threadId: id };
-  let events = t.events.length;
+  const events = t.events.length;
   await t.backend.startNewSession(id, undefined, adoptCodingPreset(EDITED), CODING_PRESET_VERSION);
   expect(t.saved(home)).toBe(EDITED);
   expect(() => t.backend.keepAssistantInstructions(home, CODING_PRESET_VERSION)).toThrow(/on its way/);
-  // Any page learns that it's coming, and when it's called off.
+  // Any page learns that it's coming, even one opened now.
   expect(t.backend.getAssistantPresetUpdate(home)).toBe("saving");
-  expect(t.events.slice(events)).toContainEqual(changed);
-  events = t.events.length;
-  await t.backend.interruptThread(id);
-  await waitFor(() => t.backend.getAssistantPresetUpdate(home) === "open", "switch called off");
-  expect(t.events.slice(events)).toContainEqual(changed);
-  await waitFor(() => t.statusOf(id) === "idle", "stopped");
-  // A switch that keeps the instructions has nothing to save.
-  await t.backend.startNewSession(id);
-  expect(t.backend.getAssistantPresetUpdate(home)).toBe("open");
-  await waitFor(() => t.eventKinds(id).includes("new-session") && t.statusOf(id) === "idle", "same instructions");
-  await t.backend.startNewSession(id, undefined, adoptCodingPreset(EDITED), CODING_PRESET_VERSION);
-  await waitFor(() => t.saved(home) !== EDITED, "new session");
+  expect(t.events.slice(events)).toContainEqual({ type: "assistant-settings-changed", threadId: id });
+  await waitFor(() => t.eventKinds(id).includes("new-session"), "new session");
   expect(t.saved(home)).toBe(adoptCodingPreset(EDITED));
   expect(t.backend.getAssistantPresetUpdate(home)).toBeNull();
+  await t.backend.shutdown();
+});
+
+it("leaves the update open when a switch is called off, or keeps the instructions", async () => {
+  const t = await setUp();
+  for (const instructions of [adoptCodingPreset(EDITED), undefined]) {
+    const { id, projectId: home } = await t.legacy(EDITED);
+    t.backend.sendMessage(id, "hello");
+    await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "first message");
+    await t.backend.startNewSession(id, undefined, instructions, CODING_PRESET_VERSION);
+    expect(t.backend.getAssistantPresetUpdate(home)).toBe(instructions === undefined ? "open" : "saving");
+    const events = t.events.length;
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.eventKinds(id).includes("error"), "switch called off");
+    expect(t.backend.getAssistantPresetUpdate(home)).toBe("open");
+    expect(t.events.slice(events)).toContainEqual({ type: "assistant-settings-changed", threadId: id });
+    expect(t.saved(home)).toBe(EDITED);
+  }
   await t.backend.shutdown();
 });
 
