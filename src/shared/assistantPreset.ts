@@ -64,8 +64,7 @@ Nimis sends updates asynchronously. On each update check desktop_work for status
 /**
  * Every Coding preset nimis has shipped since assistants began saving copies, oldest first and ending
  * with the one above. Saved copies are recognized by these (see codingPreset.ts), so when the wording
- * changes, append the new preset and keep the rest. Add new lines before the last one, which marks
- * where the user's own begin. A version is its place in the list, from 1.
+ * changes, append the new preset and keep the rest. A version is its place in the list, from 1.
  */
 export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 4841, sha256: "966bf7df5d2a821c448deb3491def480597f2ca271feb03c827eb2f5d42fa7f4" },
@@ -75,9 +74,15 @@ export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
 ];
 export const CODING_PRESET_VERSION = CODING_PRESETS.length;
 
-/** The current preset for an edited copy to move to, with whatever the copy has after the preset's last line. */
-export function adoptCodingPreset(saved: string): string {
-  const lastLine = ASSISTANT_INSTRUCTIONS.slice(ASSISTANT_INSTRUCTIONS.lastIndexOf("\n"));
-  const end = saved.lastIndexOf(lastLine + "\n");
-  return ASSISTANT_INSTRUCTIONS + (end < 0 ? "" : saved.slice(end + lastLine.length));
+/**
+ * The current preset for an edited copy to move to, with whatever the copy has after the preset: what
+ * follows its last line, or the nearest line before that if the user changed the last ones.
+ */
+export function adoptCodingPreset(copy: string): string {
+  const text = "\n" + copy + "\n";
+  for (const line of ASSISTANT_INSTRUCTIONS.split("\n").reverse()) {
+    const at = line.trim() ? text.lastIndexOf("\n" + line + "\n") : -1;
+    if (at >= 0) return ASSISTANT_INSTRUCTIONS + copy.slice(at + line.length);
+  }
+  return ASSISTANT_INSTRUCTIONS;
 }

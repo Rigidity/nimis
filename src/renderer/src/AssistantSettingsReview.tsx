@@ -1,6 +1,6 @@
 import { accessDescription } from "./accessDescription";
 import { FollowUpEditor, type FollowUpDraft } from "./FollowUpEditor";
-import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
+import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { OptionSelect } from "./OptionSelect";
 import { providerLabel, providerOfModel } from "@shared/providers";
 import { effortLabel, permissionModeLabel, permissionWithin, type PermissionMode } from "@shared/types";
@@ -26,7 +26,7 @@ export function AssistantSettingsReview({ id }: { id: string }) {
   const save = async (text: string, creationName?: string) => {
     setBusy(true);
     try {
-      await window.nimis.approveAssistantSettings(id, text, creationName);
+      await window.nimis.approveAssistantSettings(id, text, creationName, CODING_PRESET_VERSION);
     } catch (err) {
       if (preview?.action === "profile" && preview.field === "permissionMode") {
         // The provider can apply a stricter mode before rejecting the request.

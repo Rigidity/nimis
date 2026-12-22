@@ -683,7 +683,7 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 interface AssistantProposal {
   release: () => void;
   review: () => AssistantSettingsPreview;
-  apply: (text: string, creationName?: string) => void | Promise<void> | { cleanup: Promise<void> };
+  apply: (text: string, creationName?: string, presetVersion?: number) => void | Promise<void> | { cleanup: Promise<void> };
   applying?: boolean;
   profile?: boolean;
   /** A browser profile switch, which paired devices can cancel but not review or apply. */
@@ -1192,7 +1192,7 @@ export class Backend {
   private rotationDue = new Map<string, { sessionId: string; tokens: number; capacity: number; since: number; deferred?: string; timer?: NodeJS.Timeout }>();
   private rotationPoke = false;
   /** Holds queued input while the assistant changes sessions. */
-  private handoffs = new Map<string, { provider: ProviderId; model: string; instructions?: string; noteUuid: string | null; verify?: (thread: Thread) => void }>();
+  private handoffs = new Map<string, { provider: ProviderId; model: string; instructions?: string; presetVersion?: number; noteUuid: string | null; verify?: (thread: Thread) => void }>();
   /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
   private eventFollowers = new Set<(threadId: string, event: ThreadEvent) => void>();
   /** Pending news in first-seen thread order for each watcher. */
@@ -2741,7 +2741,7 @@ export class Backend {
         const draft = preview.action === "followUp"
           ? JSON.stringify({ name: preview.input.name, prompt: preview.input.prompt, when: preview.input.when })
           : preview.draft;
-        const saving = proposal.apply(draft, preview.action === "create" ? preview.name : undefined);
+        const saving = proposal.apply(draft, preview.action === "create" ? preview.name : undefined, CODING_PRESET_VERSION);
         await (saving && "cleanup" in saving ? saving.cleanup : saving);
         if (preview.action === "profile" && preview.field === "model" && this.handoffs.has(preview.primaryId)) {
           return "Provider switch requested. The assistant must finish updating its notes before the switch can complete.";
@@ -2918,13 +2918,13 @@ export class Backend {
       return { action: "create", name: change.name, preset: change.preset, draft, home, primaryId,
         folder, first, provider, model, effort };
     };
-    const apply = (instructions: string, name?: string) => {
+    const apply = (instructions: string, name?: string, presetVersion?: number) => {
       review();
       if (!name || typeof name !== "string" || /[\r\n]/.test(name)) throw new Error("Invalid name.");
       this.checkAssistantProfile({ name, instructions });
       return destination.prepare(review, () =>
         this.saveAssistant({ id: primaryId, projectId: home, title: name.trim(), cwd: folder, provider, model,
-          effort, permissionMode: "plan" }, { defaultAssistant: first }, instructions)).then(thread => { this.announceAssistant(thread, true); });
+          effort, permissionMode: "plan" }, { defaultAssistant: first }, instructions, presetVersion)).then(thread => { this.announceAssistant(thread, true); });
     };
     return { review, apply, release, reviewed: false };
   }
@@ -3080,7 +3080,8 @@ export class Backend {
       review();
       if (change.action === "instructions") {
         if (typeof text !== "string" || text.length > MAX_INSTRUCTIONS) throw new Error("Invalid instructions.");
-        this.store.setAssistantInstructions(home, text);
+        // The dialog doesn't show a waiting preset update, so it stays open.
+        this.store.setAssistantInstructions(home, text, this.store.codingPresetUpdated(home) ? undefined : CODING_PRESET_VERSION);
       } else {
         this.changeAssistantPreference(revision, change.action === "delete" ? change : { ...change, text }, home);
       }
@@ -3104,10 +3105,10 @@ export class Backend {
     this.settleApproval(id, false, undefined, true);
   }
 
-  approveAssistantSettings(id: string, text: string, creationName?: string) {
+  approveAssistantSettings(id: string, text: string, creationName?: string, presetVersion?: number) {
     const proposal = this.approvals.get(id)?.assistantProposal;
     if (!proposal?.reviewed || proposal.applying) throw new Error("No reviewed proposal pending.");
-    const saving = proposal.apply(text, creationName);
+    const saving = proposal.apply(text, creationName, presetVersion);
     if (saving && !("cleanup" in saving)) {
       proposal.applying = true;
       return saving.then(() => this.settleApproval(id, true, undefined, true)).finally(() => { proposal.applying = false; });
@@ -3893,8 +3894,8 @@ export class Backend {
    * ending. Messages that arrive meanwhile wait in the queue, for the new session. With no session
    * yet, it just switches: the user's next message starts the new one.
    */
-  startNewSession(threadId: string, model?: string, instructions?: string): Promise<void> {
-    return this.beginNewSession(threadId, model, instructions);
+  startNewSession(threadId: string, model?: string, instructions?: string, presetVersion?: number): Promise<void> {
+    return this.beginNewSession(threadId, model, instructions, undefined, presetVersion);
   }
 
   private hasAssistantSession(thread: Thread) {
@@ -3906,7 +3907,7 @@ export class Backend {
       || this.hasActiveTasks(thread.id) || this.store.listQueue(thread.id).length > 0;
   }
 
-  private async beginNewSession(threadId: string, model?: string, instructions?: string, verify?: (thread: Thread) => void): Promise<void> {
+  private async beginNewSession(threadId: string, model?: string, instructions?: string, verify?: (thread: Thread) => void, presetVersion?: number): Promise<void> {
     if (instructions !== undefined && (typeof instructions !== "string" || instructions.length > MAX_INSTRUCTIONS)) throw new Error("Invalid instructions.");
     const thread = this.mustThread(threadId);
     if (!thread.assistant) throw new Error("Only the assistant starts new sessions.");
@@ -3922,12 +3923,12 @@ export class Backend {
     this.checkCanSend(thread);
     const hasSession = this.hasAssistantSession(thread);
     if (!hasSession || !automaticNoteUpdates(this.store, thread)) {
-      this.handoffs.set(threadId, { ...target, instructions, noteUuid: null });
+      this.handoffs.set(threadId, { ...target, instructions, presetVersion, noteUuid: null });
       return this.handOver(threadId, hasSession);
     }
     this.checkUsageStop(thread.provider);
     const noteUuid = this.sendNow(threadId, handoffOutNote(target.provider !== thread.provider ? agentName(target.provider) : null), []);
-    this.handoffs.set(threadId, { ...target, instructions, noteUuid, verify });
+    this.handoffs.set(threadId, { ...target, instructions, presetVersion, noteUuid, verify });
   }
 
   /** Calls off the assistant's new session, saying why, and lets the messages held for it go to the current one. */
@@ -3970,7 +3971,7 @@ export class Backend {
     this.nextRotation = 0;
     let divider: StoredEvent;
     try {
-      divider = this.store.resetAssistant(threadId, target.provider, target.model, target.instructions);
+      divider = this.store.resetAssistant(threadId, target.provider, target.model, target.instructions, target.presetVersion);
     } catch (error) {
       this.callOffHandoff(threadId, errorMessage(error));
       if (awaitingReset) throw error;
@@ -4287,7 +4288,7 @@ export class Backend {
   keepAssistantInstructions(assistantId: string, version: number) {
     if (!assistantId || !this.store.getAssistantHome(assistantId)) throw new Error("Assistant unavailable.");
     if (version !== CODING_PRESET_VERSION) throw new Error("The Coding preset changed again. Reload to compare it.");
-    this.store.reviewCodingPreset(assistantId);
+    this.store.compareCodingPreset(assistantId, version);
     const thread = this.store.getAssistantThread(assistantId);
     if (thread) this.emit({ type: "assistant-settings-changed", threadId: thread.id });
   }
@@ -4326,8 +4327,12 @@ export class Backend {
 
   /** Legacy setup targets only the default. New profiles never adopt an existing home by position. */
   async createAssistant(input: CreateAssistantInput): Promise<Thread> {
-    const { profile } = input;
+    let { profile } = input;
     if (!isOrdinary(input) || (profile && typeof profile === "object" && !isOrdinary(profile))) throw new Error("Assistant unavailable.");
+    // Restoring a home with the text it already has keeps what's saved, even if a longer preset took it past the limit.
+    const unchanged = !!profile?.assistantId && !!this.store.getAssistantHome(profile.assistantId)
+      && profile.instructions === this.store.assistantInstructions(profile.assistantId);
+    if (unchanged) profile = { ...profile!, instructions: "" };
     this.checkAssistantProfile(profile);
     const title = profile?.name.trim() ?? ASSISTANT_TITLE;
     const existing = profile ? profile.assistantId !== undefined : true;
@@ -4350,13 +4355,13 @@ export class Backend {
     }
     const thread = this.saveAssistant({ id: randomUUID(), projectId: project?.id ?? randomUUID(), title, cwd: folder,
       provider, model, permissionMode: input.permissionMode === undefined ? settings.defaultPermissionMode : parsePermissionMode(input.permissionMode), effort: settings.defaultEffort },
-      project ? undefined : { defaultAssistant: !additional }, profile?.instructions);
+      project ? undefined : { defaultAssistant: !additional }, unchanged ? undefined : profile?.instructions, profile?.presetVersion);
     this.announceAssistant(thread, !project);
     return thread;
   }
 
   private saveAssistant(fields: Pick<Thread, "id" | "projectId" | "title" | "cwd" | "provider" | "model" | "permissionMode" | "effort">,
-    newHome?: { defaultAssistant: boolean }, instructions?: string) {
+    newHome?: { defaultAssistant: boolean }, instructions?: string, presetVersion?: number) {
     const now = Date.now();
     return this.store.setupAssistant({
       ...fields,
@@ -4373,7 +4378,7 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       assistant: true,
-    }, newHome, instructions);
+    }, newHome, instructions, presetVersion);
   }
 
   private announceAssistant(thread: Thread, newHome: boolean) {

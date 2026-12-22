@@ -373,7 +373,7 @@ export interface ReplyHeadline {
 /** What the user picks when setting up the assistant (see NimisApi.createAssistant). */
 export interface CreateAssistantInput {
   /** Omitted for legacy setup. An explicit home always means restore that home only. */
-  profile?: { name: string; instructions: string; assistantId?: string };
+  profile?: { name: string; instructions: string; assistantId?: string; presetVersion?: number };
   /** The agent it runs with: the model's provider when not given. Switched later only by a new session (not yet). */
   provider?: ProviderId;
   model?: string | null;
@@ -2053,8 +2053,10 @@ export interface NimisApi {
   /**
    * Starts the assistant on a new session, with `model` (another provider's, to switch to it) or the
    * one it has. With automatic saving on, the current session is asked to update its notes first.
+   * `presetVersion` is the Coding preset the page has (CODING_PRESET_VERSION), left out while its
+   * update still waits to be compared with new instructions.
    */
-  startNewSession(threadId: string, model?: string, instructions?: string): Promise<void>;
+  startNewSession(threadId: string, model?: string, instructions?: string, presetVersion?: number): Promise<void>;
   /** Sends a test notification to the ntfy topic in Settings (saved or not), to check it reaches the phone. */
   testNotification(topic: string, token: string): Promise<void>;
   /**
@@ -2274,7 +2276,7 @@ export interface NimisApi {
   listTemplates(): Promise<PromptTemplate[]>;
   reviewAssistantSettings(id: string): Promise<import("./assistantPreferences").AssistantSettingsPreview>;
   cancelAssistantSettings(id: string): Promise<void>;
-  approveAssistantSettings(id: string, text: string, creationName?: string): Promise<void>;
+  approveAssistantSettings(id: string, text: string, creationName?: string, presetVersion?: number): Promise<void>;
   approveWorkerRole(approvalId: string, draft: TemplateInput): Promise<void>;
   createTemplate(input: TemplateInput): Promise<PromptTemplate>;
   updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;

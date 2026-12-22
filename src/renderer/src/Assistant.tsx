@@ -7,8 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
 import { MAX_INSTRUCTIONS } from "@shared/assistantPreferences";
-import { adoptCodingPreset, ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
-import { AssistantSettingsDiff } from "./AssistantSettingsDiff";
+import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
+import { CodingPresetUpdate, draftAfterKeeping } from "./CodingPresetUpdate";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
@@ -30,6 +30,9 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const [creating, setCreating] = useState(false);
   const [saved, setSaved] = useState<string | undefined>(homeId ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
   const [presetUpdated, setPresetUpdated] = useState(false);
+  // An update stays open through other edits until the user takes it or keeps theirs.
+  const [compared, setCompared] = useState(false);
+  const presetVersion = presetUpdated && !compared ? undefined : CODING_PRESET_VERSION;
   const [draft, setDraft] = useState<string>();
   const editInstructions = (value: string) => setDraft(value === saved ? undefined : value);
   const instructions = draft ?? saved;
@@ -53,12 +56,11 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     });
     return () => { request++; off(); };
   }, [homeId, assistant?.id, settings.assistantProfiles]);
-  const keepMine = async (id: string) => {
+  const keepMine = async (id: string, saved: string) => {
     try {
       await window.nimis.keepAssistantInstructions(id, CODING_PRESET_VERSION);
       setPresetUpdated(false);
-      // Back to the saved copy from the new preset, but never over anything they typed.
-      setDraft(draft => saved !== undefined && draft === adoptCodingPreset(saved) ? undefined : draft);
+      setDraft(draft => draftAfterKeeping(saved, draft));
     } catch (error) {
       showError(error);
     }
@@ -68,20 +70,11 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
       details={<p>The Coding preset improves with Nimis updates. Lines you add after it are kept, and each new session gets the latest preset. If you edit the preset itself, your copy stays as it is and updates are shown here to compare.</p>}>
       <div className="mb-2 flex gap-2">
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => editInstructions("")}>Blank</Button>
-        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => editInstructions(ASSISTANT_INSTRUCTIONS)}>Coding</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => { setCompared(true); editInstructions(ASSISTANT_INSTRUCTIONS); }}>Coding</Button>
       </div>
       {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">Switching assistants discards unsaved instructions.</p>}
-      {presetUpdated && homeId && saved !== undefined && (
-        <section aria-label="Coding preset update" className="mb-2 space-y-2 rounded-md border p-3 text-xs">
-          <p className="font-medium">The Coding preset was updated</p>
-          <p className="text-muted-foreground">Your edited copy may not have the latest changes. This compares your copy with {draft === undefined ? "the new preset" : "the draft below"}.</p>
-          <AssistantSettingsDiff before={saved} after={draft ?? adoptCodingPreset(saved)} />
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" disabled={creating} onClick={() => editInstructions(adoptCodingPreset(draft ?? saved))}>Use new preset</Button>
-            <Button size="sm" variant="outline" disabled={creating} onClick={() => void keepMine(homeId)}>Keep mine</Button>
-          </div>
-        </section>
-      )}
+      {presetUpdated && homeId && saved !== undefined && <CodingPresetUpdate {...{ saved, draft }} disabled={creating}
+        onUse={text => { setCompared(true); editInstructions(text); }} onKeep={() => void keepMine(homeId, saved)} />}
       <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={MAX_INSTRUCTIONS} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
     </SettingRow>
   );
@@ -117,7 +110,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     const startNew = async () => {
       setCreating(true);
       try {
-        await window.nimis.startNewSession(assistant.id, sessionModel, ...(draft === undefined ? [] : [draft]));
+        await (draft === undefined ? window.nimis.startNewSession(assistant.id, sessionModel)
+          : window.nimis.startNewSession(assistant.id, sessionModel, draft, presetVersion));
         toast.success("New session requested. Changes apply when the new session starts.");
       } catch (err) {
         showError(err);
@@ -196,7 +190,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const create = async () => {
     setCreating(true);
     try {
-      const thread = await window.nimis.createAssistant({ profile: settings.assistantProfiles ? { name, instructions: instructions ?? "", assistantId: homeId } : undefined, model, permissionMode: mode, folder: home ? undefined : folder.trim() || undefined });
+      const thread = await window.nimis.createAssistant({ profile: settings.assistantProfiles ? { name, instructions: instructions ?? "", assistantId: homeId, presetVersion } : undefined, model, permissionMode: mode, folder: home ? undefined : folder.trim() || undefined });
       onOpenThread(thread.id);
     } catch (err) {
       showError(err);

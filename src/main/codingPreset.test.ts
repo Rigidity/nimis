@@ -15,7 +15,8 @@ const EDITED = FIRST.replace("Check queues, snoozes and pauses.", "Check queues 
 
 async function setUp() {
   const t = await makeProject();
-  const create = (instructions: string) => t.backend.createAssistant({ profile: { name: "Builder", instructions } });
+  const create = (instructions: string, presetVersion: number | undefined = CODING_PRESET_VERSION) =>
+    t.backend.createAssistant({ profile: { name: "Builder", instructions, presetVersion } });
   /** As an older nimis left it: the text alone, saved before versions were kept. */
   const legacy = async (instructions: string) => {
     const thread = await create("");
@@ -29,29 +30,40 @@ async function setUp() {
 it("lists every preset, ending with the current one", () => {
   const current = { length: ASSISTANT_INSTRUCTIONS.length, sha256: hash(ASSISTANT_INSTRUCTIONS) };
   expect(CODING_PRESETS.at(-1), "The preset changed. Append its length and hash to CODING_PRESETS, keeping the ones there.").toEqual(current);
-  expect(CODING_PRESETS.slice(0, 4).map(p => p.sha256.slice(0, 8))).toEqual(["966bf7df", "7da8b250", "bcf9bc8c", "dbb33a20"]);
+  // Never replace an entry: assistants still have copies of it. Add each new one here too.
+  expect(CODING_PRESETS.slice(0, 4)).toEqual([
+    { length: 4841, sha256: "966bf7df5d2a821c448deb3491def480597f2ca271feb03c827eb2f5d42fa7f4" },
+    { length: 4879, sha256: "7da8b2504b5595446e9b13b16cc301f26e80c94f00a2bb9305357fd2bdb06dec" },
+    { length: 4859, sha256: "bcf9bc8c5b99af6ab7888e498b57e17832ad53d1bde2691b0bc7f0f77ffaf66d" },
+    { length: 5012, sha256: "dbb33a20236191cf9a51d60bd22676f126801b95f223d4f1aecc9ee90d9d0f3f" },
+  ]);
   expect(CODING_PRESETS[0]).toEqual({ length: FIRST.length, sha256: hash(FIRST) });
-  // Otherwise deleting the new last lines would look like a copy of the old preset, and undo itself.
-  for (const { length, sha256 } of CODING_PRESETS.slice(0, -1)) {
-    expect(ASSISTANT_INSTRUCTIONS[length] === "\n" && hash(ASSISTANT_INSTRUCTIONS.slice(0, length)) === sha256,
-      "Add new lines before the preset's last line, not after it.").toBe(false);
-  }
 });
 
 it("follows the preset only when it's untouched and anything added starts on a new line", () => {
   for (const preset of [FIRST, ASSISTANT_INSTRUCTIONS]) {
     for (const added of ["", "\n", "\nPrefer small changes.", "\n\n## Mine\n- Ünïcode 🦊\n"]) {
-      expect(followCodingPreset(preset + added)).toBe(ASSISTANT_INSTRUCTIONS + added);
+      expect(followCodingPreset(preset + added, null)).toBe(ASSISTANT_INSTRUCTIONS + added);
+      expect(followCodingPreset(preset + added, preset === FIRST ? 1 : CODING_PRESET_VERSION)).toBe(ASSISTANT_INSTRUCTIONS + added);
     }
     for (const text of [preset + " Unless I ask.", "Mine first.\n" + preset, preset.slice(0, -1), preset.replace("## Review", "## Reviews"), preset.replaceAll("\n", "\r\n")]) {
-      expect(followCodingPreset(text)).toBeUndefined();
+      expect(followCodingPreset(text, null)).toBeUndefined();
     }
   }
   for (const text of ["", "Summarize books."]) {
-    expect(followCodingPreset(text)).toBeUndefined();
+    expect(followCodingPreset(text, null)).toBeUndefined();
     expect(fromCodingPreset(text)).toBe(false);
   }
+  // Text that matches an old preset but was written with a newer one is an edit of the newer one.
+  expect(followCodingPreset(FIRST, CODING_PRESET_VERSION)).toBeUndefined();
   expect(fromCodingPreset(EDITED)).toBe(true);
+});
+
+it("tells a trimmed copy from custom text that borrows a few lines", () => {
+  const lines = ASSISTANT_INSTRUCTIONS.split("\n").filter(line => line.trim());
+  const quarter = Math.ceil(lines.length / 4);
+  expect(fromCodingPreset(["Mine.", ...lines.slice(0, quarter)].join("\n"))).toBe(true);
+  expect(fromCodingPreset(["Mine.", ...lines.slice(0, quarter - 1)].join("\n"))).toBe(false);
 });
 
 it("keeps what follows the preset when an edited copy moves to the new one", () => {
@@ -59,6 +71,12 @@ it("keeps what follows the preset when an edited copy moves to the new one", () 
   expect(adoptCodingPreset(adoptCodingPreset(EDITED))).toBe(adoptCodingPreset(EDITED));
   expect(adoptCodingPreset(FIRST.replace("Check queues", "Check all queues"))).toBe(ASSISTANT_INSTRUCTIONS);
   expect(adoptCodingPreset("Summarize books.")).toBe(ASSISTANT_INSTRUCTIONS);
+  // Changing the preset's last line never costs the lines after it.
+  for (const last of [" Unless I ask.", "\nPrefer small changes."]) {
+    const lastLine = FIRST.slice(FIRST.lastIndexOf("\n") + 1);
+    expect(adoptCodingPreset(FIRST.replace(lastLine, "Report once." + last) + "\n\n## Mine\nUse short answers."))
+      .toBe(ASSISTANT_INSTRUCTIONS + "\nReport once." + last + "\n\n## Mine\nUse short answers.");
+  }
 });
 
 it("gives a copy of an old preset the current one at its next session, and leaves the saved text alone", async () => {
@@ -86,11 +104,7 @@ it("never rewrites an edited copy, and offers the update until the user keeps th
   const updated = () => t.backend.getAssistantPresetUpdated(home);
   expect(t.backend.getAssistantInstructions(home)).toBe(EDITED);
   expect(updated()).toBe(true);
-  // Other edits leave it open, even one that puts back a line both presets have.
-  const restored = EDITED.replace("Check queues only.", "Check queues, snoozes and pauses.").replace("## Review", "## Reviews");
-  await t.backend.startNewSession(id, undefined, restored);
-  expect(t.backend.getAssistantInstructions(home)).toBe(restored);
-  expect(updated()).toBe(true);
+  // Edits made without comparing it leave it open.
   await t.backend.startNewSession(id, undefined, EDITED + "\nUse short answers.");
   expect(t.backend.getAssistantInstructions(home)).toBe(EDITED + "\nUse short answers.");
   expect(updated()).toBe(true);
@@ -104,21 +118,55 @@ it("never rewrites an edited copy, and offers the update until the user keeps th
   expect(t.saved(home)).toBe(EDITED + "\nUse short answers.");
 
   // The next version of the preset asks again.
-  t.store.setSetting(`assistantPresetReviewed:${home}`, CODING_PRESET_VERSION - 1);
+  t.store.compareCodingPreset(home, CODING_PRESET_VERSION - 1);
   expect(updated()).toBe(true);
-  await t.backend.startNewSession(id, undefined, adoptCodingPreset(EDITED));
+  await t.backend.startNewSession(id, undefined, adoptCodingPreset(EDITED), CODING_PRESET_VERSION);
   expect(updated()).toBe(false);
   expect(t.backend.getAssistantInstructions(home)).toBe(ASSISTANT_INSTRUCTIONS + "\n\nPrefer small changes.");
+  // Taking it and changing it in one go is done with it too.
+  const tweaked = ASSISTANT_INSTRUCTIONS.replace("## Review", "## Reviews");
+  await t.backend.startNewSession(id, undefined, tweaked, CODING_PRESET_VERSION);
+  expect(t.backend.getAssistantInstructions(home)).toBe(tweaked);
+  expect(updated()).toBe(false);
   await t.backend.shutdown();
 });
 
-it("asks again after an older nimis saves an edited copy, and never about custom text it saves", async () => {
+it("never puts back preset lines the user deleted, even when that leaves an older preset", async () => {
+  const t = await setUp();
+  const { id, projectId: home } = await t.create(ASSISTANT_INSTRUCTIONS);
+  await t.backend.startNewSession(id, undefined, FIRST, CODING_PRESET_VERSION);
+  expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
+  expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+  // Nor through a later edit that leaves the version out, or an update.
+  t.store.compareCodingPreset(home, CODING_PRESET_VERSION - 1);
+  expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
+  expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
+  await t.backend.startNewSession(id, undefined, FIRST + "\nMine.");
+  expect(t.backend.getAssistantInstructions(home)).toBe(FIRST + "\nMine.");
+  await t.backend.shutdown();
+});
+
+it("shows the update for edits from a page opened before it, and follows a copy from one", async () => {
+  const t = await setUp();
+  for (const version of [1, undefined, 0, 1.5, CODING_PRESET_VERSION + 1]) {
+    const { projectId: edited } = await t.backend.createAssistant({ profile: { name: "Edited", instructions: EDITED, presetVersion: version } });
+    expect(t.backend.getAssistantInstructions(edited)).toBe(EDITED);
+    expect(t.backend.getAssistantPresetUpdated(edited)).toBe(true);
+    const { projectId: copy } = await t.backend.createAssistant({ profile: { name: "Copy", instructions: FIRST, presetVersion: version } });
+    expect(t.backend.getAssistantInstructions(copy)).toBe(ASSISTANT_INSTRUCTIONS);
+  }
+  await t.backend.shutdown();
+});
+
+it("forgets the version when an older nimis saves other text", async () => {
   const t = await setUp();
   const { projectId: home } = await t.create("Summarize books.");
   t.store.setSetting(`assistantInstructions:${home}`, EDITED);
   expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
-  t.store.setSetting(`assistantPresetReviewed:${home}`, CODING_PRESET_VERSION - 1);
-  t.store.setSetting(`assistantInstructions:${home}`, "Summarize books.");
+  t.store.setSetting(`assistantInstructions:${home}`, FIRST);
+  expect(t.backend.getAssistantInstructions(home)).toBe(ASSISTANT_INSTRUCTIONS);
+  t.store.setSetting(`assistantInstructions:${home}`, "Read books.");
+  expect(t.backend.getAssistantInstructions(home)).toBe("Read books.");
   expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
   await t.backend.shutdown();
 });
@@ -149,11 +197,17 @@ it("has no update for edits of the current preset, or for blank and custom instr
   await t.backend.shutdown();
 });
 
-it("keeps every added line when a longer preset takes the text past the limit", async () => {
+it("keeps every added line when a longer preset takes the text past the limit, and restores it", async () => {
   const t = await setUp();
   const added = "\n" + "x".repeat(MAX_INSTRUCTIONS - FIRST.length - 1);
-  const { projectId: home } = await t.legacy(FIRST + added);
-  expect(t.backend.getAssistantInstructions(home)).toBe(ASSISTANT_INSTRUCTIONS + added);
+  const { id, projectId: home } = await t.legacy(FIRST + added);
+  const instructions = ASSISTANT_INSTRUCTIONS + added;
+  expect(instructions.length).toBeGreaterThan(MAX_INSTRUCTIONS);
+  expect(t.backend.getAssistantInstructions(home)).toBe(instructions);
+  await t.backend.manageAssistant(id, "delete");
+  await expect(t.backend.createAssistant({ profile: { name: "Builder", instructions: instructions + "x", assistantId: home } })).rejects.toThrow(/valid instructions/);
+  await t.backend.createAssistant({ profile: { name: "Builder", instructions, assistantId: home, presetVersion: CODING_PRESET_VERSION } });
+  expect(t.backend.getAssistantInstructions(home)).toBe(instructions);
   expect(t.saved(home)).toBe(FIRST + added);
   await t.backend.shutdown();
 });
@@ -166,5 +220,15 @@ it("restores a deleted assistant with the current preset and the user's lines", 
   expect(instructions).toBe(ASSISTANT_INSTRUCTIONS + "\nPrefer small changes.");
   await t.backend.createAssistant({ profile: { name: "Builder", instructions, assistantId: home } });
   expect(t.backend.getAssistantInstructions(home)).toBe(instructions);
+  await t.backend.shutdown();
+});
+
+it("keeps an edited copy and its waiting update when a deleted assistant is restored", async () => {
+  const t = await setUp();
+  const { id, projectId: home } = await t.legacy(EDITED);
+  await t.backend.manageAssistant(id, "delete");
+  await t.backend.createAssistant({ profile: { name: "Builder", instructions: EDITED, assistantId: home, presetVersion: CODING_PRESET_VERSION } });
+  expect(t.saved(home)).toBe(EDITED);
+  expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
   await t.backend.shutdown();
 });

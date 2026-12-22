@@ -1,26 +1,33 @@
 import { createHash } from "node:crypto";
-import { ASSISTANT_INSTRUCTIONS, CODING_PRESETS } from "@shared/assistantPreset";
+import { ASSISTANT_INSTRUCTIONS, CODING_PRESETS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
 
 // Assistants save the full text of their instructions. A copy of the Coding preset, with nothing but
 // lines added after it, follows the preset: it's read with the current preset in place of the one it
 // was saved with. What's saved is never rewritten, so any version of nimis can read it.
 
-const longestFirst = [...CODING_PRESETS].sort((a, b) => b.length - a.length);
+const longestFirst = CODING_PRESETS.map((preset, i) => ({ ...preset, version: i + 1 })).sort((a, b) => b.length - a.length);
 const presetLines = new Set(ASSISTANT_INSTRUCTIONS.split("\n").filter(line => line.trim()));
 
-/** Saved instructions brought up to the current preset, or undefined if they don't start with one untouched. */
-export function followCodingPreset(saved: string): string | undefined {
-  for (const { length, sha256 } of longestFirst) {
-    const added = saved.slice(length);
+export const textHash = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/**
+ * Saved instructions brought up to the current preset, or undefined if they don't start with one
+ * untouched. `version` is the preset they were saved with, when known. Text that matches an older one
+ * is then an edit: deleting the lines an update added leaves exactly the preset before it.
+ */
+export function followCodingPreset(saved: string, version: number | null): string | undefined {
+  for (const preset of longestFirst) {
+    if (version !== null && preset.version !== version && preset.version !== CODING_PRESET_VERSION) continue;
+    const added = saved.slice(preset.length);
     // Text added to the last line could change what that line says, so it counts as an edit.
-    if (saved.length < length || (added && !added.startsWith("\n"))) continue;
-    if (createHash("sha256").update(saved.slice(0, length)).digest("hex") === sha256) return ASSISTANT_INSTRUCTIONS + added;
+    if (saved.length < preset.length || (added && !added.startsWith("\n"))) continue;
+    if (textHash(saved.slice(0, preset.length)) === preset.sha256) return ASSISTANT_INSTRUCTIONS + added;
   }
   return undefined;
 }
 
-/** Whether the text still has at least half of the preset's lines, rather than being the user's own. */
+/** Whether the text still has at least a quarter of the preset's lines, rather than being the user's own. */
 export function fromCodingPreset(text: string): boolean {
   const lines = new Set(text.split("\n"));
-  return [...presetLines].filter(line => lines.has(line)).length * 2 >= presetLines.size;
+  return [...presetLines].filter(line => lines.has(line)).length * 4 >= presetLines.size;
 }
