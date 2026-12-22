@@ -13,7 +13,7 @@ import { paletteShape, themeName, type ThemeEdit } from "./themes";
 
 const palette = (what: string) => paletteShape.nullish().describe(what);
 
-export const themeChangeShape = {
+const themeChangeShape = {
   action: z.enum(["create", "update", "apply", "delete"]).describe("create and update also show the theme at once, unless only its name changes."),
   theme: z.string().optional().describe('A saved theme\'s id from get_themes, for update, apply and delete. apply also takes "system", "light" or "dark".'),
   name: themeName.optional().describe("Required to create. A name in use gets a number."),
@@ -71,7 +71,7 @@ function adjusted(theme: Theme) {
   }));
 }
 
-export async function changeTheme(backend: Backend, self: string, change: ThemeChange, userRequested = false, signal?: AbortSignal) {
+async function changeTheme(backend: Backend, self: string, change: ThemeChange, userRequested = false, signal?: AbortSignal) {
   backend.activeCaller(self, true);
   if (!userRequested) throw new Error("Change themes only when the user asked you to, with userRequested.");
   const { action, theme: id, name, light, dark, image } = change;
@@ -79,6 +79,8 @@ export async function changeTheme(backend: Backend, self: string, change: ThemeC
   if (extra.length) throw new Error(`${action} doesn't take ${extra.join(" or ")}.`);
   if (action !== "create" && !id) throw new Error("Give theme.");
   if (action === "update" && [name, light, dark, image].every((v) => v === undefined)) throw new Error("Give what to change, or use apply to show it.");
+  const renames = action === "update" && [light, dark, image].every((v) => v === undefined);
+  if (renames && change.device !== undefined) throw new Error("A theme has the same name on every device. Leave device out, or use apply to show it there.");
   const { themes } = backend;
   const device = change.device === undefined ? undefined : pairedDevice(backend, change.device);
   const data = image == null ? image : await imageFor(backend, self, image);
@@ -97,9 +99,7 @@ export async function changeTheme(backend: Backend, self: string, change: ThemeC
     choice = saved.id;
   }
   // A new name alone is no wish to see it, or to end a device's own choice.
-  if (action === "update" && !device && [light, dark, image].every((v) => v === undefined)) {
-    return { renamed: describeChoice(backend, choice), showing: describeChoice(backend, themes.state().shared) };
-  }
+  if (renames) return { renamed: describeChoice(backend, choice), showing: describeChoice(backend, themes.state().shared) };
   themes.choose(choice, device ? { device: device.id } : { everywhere: true });
   return {
     showing: describeChoice(backend, choice),

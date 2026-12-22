@@ -88,7 +88,9 @@ it("changes a theme for one device by saving a copy when others show it too", as
   expect(t.backend.themes.must(id)).toMatchObject({ name: "Ember", dark });
   expect(t.backend.themes.state("d1")).toMatchObject({ shared: id, own: mine.showing.id });
   // Now only the phone shows the copy, so it's changed in place.
-  expect((await t.change({ action: "update", theme: mine.showing.id, name: "Mine", device: "Phone" })).showing).toEqual({ id: mine.showing.id, name: "Mine" });
+  expect((await t.change({ action: "update", theme: mine.showing.id, name: "Mine", dark, device: "Phone" })).showing).toEqual({ id: mine.showing.id, name: "Mine" });
+  // A new name is every device's, so it makes no copy.
+  await expect(t.change({ action: "update", theme: id, name: "Glow", device: "Phone" })).rejects.toThrow("same name on every device");
   expect(t.backend.themes.list()).toHaveLength(2);
 });
 
