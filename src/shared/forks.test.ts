@@ -49,6 +49,15 @@ describe("forkPoints", () => {
     ]);
   });
 
+  it("is only the current provider's replies, and the old one's again if the thread went back to it", () => {
+    const turn = (id: string) => [user(id), assistant(id, [text("Done.")]), result()];
+    const moved = (resumed?: true): ThreadEvent => ({ kind: "provider-switched", from: { provider: "claude", model: null }, provider: "claude", model: null, ...(resumed && { resumed }) });
+    const ids = (...list: ThreadEvent[]) => forkPoints(events(...list)).map((p) => p.uuid);
+    expect(ids(...turn("a"), moved())).toEqual([]);
+    expect(ids(...turn("a"), moved(), ...turn("b"))).toEqual(["b"]);
+    expect(ids(...turn("a"), moved(), user("b"), moved(true), ...turn("c"))).toEqual(["a", "c"]);
+  });
+
   it("leaves out turns that failed, were stopped or cut off, or ended on a tool call", () => {
     expect(forkPoints(events(user("a"), assistant("x", [text("hi")]), result(false)))).toEqual([]);
     expect(forkPoints(events(user("a"), assistant("x", [text("hi")]), { kind: "interrupted" }, result(false)))).toEqual([]);

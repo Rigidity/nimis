@@ -31,7 +31,8 @@ export function OptionSelect<T extends string>(props: {
   disabled?: boolean;
 }) {
   return (
-    <Select onOpenChange={props.onOpenChange} value={props.value} onValueChange={(v) => props.onChange(v as T)} disabled={props.disabled}>
+    // Belongs to no form: sending from the composer resets its form, which would put this back to what it was when it mounted.
+    <Select form="none" onOpenChange={props.onOpenChange} value={props.value} onValueChange={(v) => props.onChange(v as T)} disabled={props.disabled}>
       <PendingTooltip option={props.pending}>
         <SelectTrigger id={props.id} size="sm" className={props.pending ? pillTrigger + " text-warning" : props.pill ? pillTrigger : "w-full"}
           aria-label={props.pending ? `${props.label}. ${props.pending.hint}` : props.label}>

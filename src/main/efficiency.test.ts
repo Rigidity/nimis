@@ -108,3 +108,22 @@ test("ambiguous weekly windows count the turn once and leave the meter unknown",
   event("w", 10, { ...result, turnCostUsd: 1 });
   expect(efficiency(db).codex).toMatchObject({ workers: { results: 1, directListUsd: 1 }, missingWeekly: 1, spans: [] });
 });
+
+test("counts a thread that moved between providers for whichever did each turn, and its merge for neither", () => {
+  const moved = (provider: string, from: string, resumed?: true) => ({ kind: "provider-switched", from: { provider: from }, provider, ...(resumed && { resumed }) });
+  // On Claude, then Codex, where it is now.
+  event("w", 10, { ...result, turnCostUsd: 1 });
+  event("w", 11, moved("codex", "claude"));
+  event("w", 20, { ...result, turnCostUsd: 2 });
+  event("w", 21, { kind: "auto-settled", links: [pr] });
+  // To Codex, which couldn't start, and back.
+  event("c", 30, { ...result, turnCostUsd: 4 });
+  event("c", 31, moved("codex", "claude"));
+  event("c", 32, moved("claude", "codex", true));
+  event("c", 40, { ...result, turnCostUsd: 8 });
+  event("c", 41, { kind: "auto-settled", links: [{ ...pr, ref: "org/repo#9" }] });
+  const report = efficiency(db);
+  expect(report.claude.workers).toMatchObject({ results: 3, directListUsd: 13 });
+  expect(report.codex.workers).toMatchObject({ results: 1, directListUsd: 2 });
+  expect([report.claude.retainedMergedPRs, report.codex.retainedMergedPRs, report.unknown.retainedMergedPRs]).toEqual([1, 0, 1]);
+});

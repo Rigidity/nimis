@@ -24,10 +24,19 @@ interface Turn {
   concurrent?: boolean;
 }
 
+// A thread can move between providers. Each switch names the one that did the work since the switch before.
+// One that never got to work and went back (resumed) did none.
+const switches = `switches AS MATERIALIZED (
+    SELECT thread_id, seq, json_extract(json,'$.from.provider') provider, json_extract(json,'$.resumed') resumed
+    FROM events WHERE json_extract(json,'$.kind')='provider-switched'
+  )`;
+const providerThen = `coalesce((SELECT s.provider FROM switches s WHERE s.thread_id=e.thread_id AND s.seq>e.seq ORDER BY s.seq LIMIT 1), t.provider)`;
+
 // Project only accounting fields. A stopped result can have an interruption marker
 // between the usage snapshot and the result. Never pair across another event.
 const history = `
-  SELECT e.thread_id thread, e.seq, t.assistant, t.provider, e.at, json_extract(e.json,'$.ok') ok, json_extract(e.json,'$.kind') kind,
+  WITH ${switches}
+  SELECT e.thread_id thread, e.seq, t.assistant, ${providerThen} provider, e.at, json_extract(e.json,'$.ok') ok, json_extract(e.json,'$.kind') kind,
     json_extract(e.json,'$.provider') target, json_extract(e.json,'$.model') model,
     json_extract(e.json,'$.durationMs') duration, json_extract(e.json,'$.turns') requests,
     json_extract(e.json,'$.turnCostUsd') usd, u.seq IS NOT NULL plan,
@@ -48,10 +57,13 @@ const history = `
   ORDER BY e.thread_id,e.seq`;
 
 // A PR can appear on several threads. Keep its first observation only, excluding
-// cross-provider duplicates from both providers' numerators.
+// cross-provider duplicates from both providers' numerators. One from a thread
+// that worked on both providers counts as such a duplicate.
 const completions = `
-  WITH observations AS (
-    SELECT e.at, e.thread_id thread, e.seq, t.provider, lower(json_extract(l.value,'$.ref')) ref
+  WITH ${switches}, observations AS (
+    SELECT e.at, e.thread_id thread, e.seq, lower(json_extract(l.value,'$.ref')) ref,
+      CASE WHEN EXISTS (SELECT 1 FROM switches s WHERE s.thread_id=e.thread_id AND s.seq<e.seq
+        AND s.resumed IS NULL AND s.provider<>${providerThen}) THEN 'both' ELSE ${providerThen} END provider
     FROM events e JOIN threads t ON t.id=e.thread_id, json_each(e.json,'$.links') l
     WHERE json_extract(e.json,'$.kind')='auto-settled' AND t.assistant=0
       AND json_extract(l.value,'$.kind')='github-pr' AND json_extract(l.value,'$.role')='implementing'

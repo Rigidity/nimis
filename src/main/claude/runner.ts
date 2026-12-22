@@ -260,7 +260,7 @@ export class ClaudeRunner implements AgentRunner {
   constructor(thread: Thread, hooks: RunnerHooks) {
     // A fork's first session continues its parent's, cut off after the reply it was forked from, as a
     // session of its own (whose transcript is kept under the fork's folder); later ones resume that.
-    const fork = !thread.sessionId ? thread.forkedFrom : null;
+    const fork = !thread.sessionId && !hooks.freshSession ? thread.forkedFrom : null;
     const prompt = sessionPrompt(thread);
     const q = query({
       prompt: this.queue,

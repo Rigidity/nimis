@@ -4,9 +4,11 @@
 // checklist, and recent messages quoted as history.
 
 import { agentTime, eventSentAt } from "./agentTime";
-import { isCompactCommand, replyText, type StoredEvent } from "@shared/types";
+import { isCompactCommand, replyText, shortCommit, type StoredEvent, type Thread, type ThreadChanges } from "@shared/types";
+import { providerLabel, type ProviderId } from "@shared/providers";
 import { HANDOFF_NOTES } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
+import { truncate } from "./titler";
 
 /**
  * The most context Claude Code lets a session use before it compacts on its own, whatever the model's
@@ -139,7 +141,7 @@ export function omittedAssignments(entries: StoredEvent[]): string {
 
 /** What the fresh session hears ahead of its first message (see Backend.maybeRotate and startTurn). */
 export function handoffSeed(percent: number, recent: string, earlier = ""): string {
-  return freshSessionSeed(`your last session's context passed ${percent}% of its window, so Nimis moved you to a fresh session between turns`, recent, earlier);
+  return freshSessionSeed(`Automatic handoff: your last session's context passed ${percent}% of its window, so Nimis moved you to a fresh session between turns.`, recent, earlier);
 }
 
 /**
@@ -148,7 +150,32 @@ export function handoffSeed(percent: number, recent: string, earlier = ""): stri
  * it to a fresh one (see Backend.freshCodexAssistant).
  */
 export function upgradeSeed(recent: string, earlier = ""): string {
-  return freshSessionSeed("Nimis replaced tracked work with watches, PR links and list_checklist for unassigned items. Prior goal and tracked-item permissions expired", recent, earlier);
+  return freshSessionSeed("Automatic handoff: Nimis replaced tracked work with watches, PR links and list_checklist for unassigned items. Prior goal and tracked-item permissions expired.", recent, earlier);
+}
+
+/**
+ * What a thread's first session on another provider hears ahead of the next message (see
+ * Backend.switchProvider): the conversation as a handoff quotes it, and where the work stands. It's
+ * built without a model, so it works while the provider it leaves is out of usage.
+ */
+export function providerSeed(from: ProviderId, to: ProviderId, state: string, recent: string, earlier = ""): string {
+  return freshSessionSeed(`Provider switch: this thread moved from ${providerLabel(from)} to ${providerLabel(to)}, in the same folder and branch. ` +
+    "Tool results, attachments and approvals are omitted. Its last turn may have been cut off, so check for half-done work.", recent, earlier) + "\n" + state;
+}
+
+const STATE_ITEMS = 20;
+
+function some(items: string[]): string {
+  return items.slice(0, STATE_ITEMS).map((item) => `\n> ${truncate(item.replace(/\s+/g, " "), 200)}`).join("") + (items.length > STATE_ITEMS ? `\n(${items.length - STATE_ITEMS} more)` : "");
+}
+
+/** Where a thread's work stands, for providerSeed. `changes` is null outside a repository, or when git couldn't be read. */
+export function workState(thread: Pick<Thread, "cwd" | "branch">, changes: ThreadChanges | null, commits: string[]): string {
+  const lines = [`Folder: ${thread.cwd}`];
+  if (thread.branch) lines.push(`Branch: ${thread.branch}${changes?.head ? ` at ${shortCommit(changes.head)}` : ""}`);
+  if (commits.length) lines.push(`Commits since ${changes?.base?.ref ?? "the base"}, newest first:${some(commits)}`);
+  if (changes) lines.push(changes.uncommitted.length ? `Uncommitted files:${some(changes.uncommitted.map((f) => `${f.status} ${f.path}`))}` : "No uncommitted files.");
+  return `State at the switch:\n${lines.join("\n")}`;
 }
 
 export const HISTORY_RULE = "These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.";
@@ -168,7 +195,7 @@ export function compactionSeed(history: string): string {
 }
 
 function freshSessionSeed(why: string, recent: string, earlier = ""): string {
-  return `${NIMIS_NOTE} Automatic handoff: ${why}. The same conversation continues with fresh context. Check list_checklist and live threads as needed.
+  return `${NIMIS_NOTE} ${why} The same conversation continues with fresh context. Check list_checklist and live threads as needed.
 ${HISTORY_RULE} ${HISTORY_SOURCES}
 ${earlier ? `Earlier assignments, instructions and restrictions:\n${earlier}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No recent messages."}`;
 }

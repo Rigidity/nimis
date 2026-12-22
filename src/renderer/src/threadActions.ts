@@ -2,6 +2,7 @@
 // each reporting a failure as a toast.
 
 import { type OpenApps, openedNote, type OpenTarget } from "@shared/openIn";
+import { otherProvider, type ProviderId } from "@shared/providers";
 import { autoSettles, COMPACT_COMMAND, DEFAULT_SETTLE_MERGED, DEFAULT_SNOOZE_MINUTES, type EffortLevel, type PermissionMode, type Settings, type Thread } from "@shared/types";
 import { toast } from "sonner";
 import { showError } from "./errors";
@@ -58,6 +59,12 @@ export const interruptThread = (threadId: string) => window.nimis.interruptThrea
 
 /** Has Claude Code summarize the thread's conversation so far, as /compact does, to shrink its context. */
 export const compactThread = (threadId: string) => window.nimis.sendMessage(threadId, COMPACT_COMMAND).catch(showError);
+
+/** The provider the user could continue the thread on, or null where that isn't offered. */
+export function switchChoice(thread: Pick<Thread, "assistant" | "settledAt" | "provider">, settings: Pick<Settings, "providers"> | null): ProviderId | null {
+  const to = otherProvider(thread.provider);
+  return !thread.assistant && thread.settledAt === null && settings?.providers.includes(to) ? to : null;
+}
 
 export const setPermissionMode = (threadId: string, mode: PermissionMode) => window.nimis.setPermissionMode(threadId, mode).catch(showError);
 export const setEffort = (threadId: string, effort: EffortLevel) => window.nimis.setEffort(threadId, effort).catch(showError);

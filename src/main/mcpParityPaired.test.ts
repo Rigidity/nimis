@@ -671,7 +671,7 @@ for (const path of ["server", "direct"] as const)
       await change(effort("high"), /claude-opus-5-5 isn't one of the models workers may use.*userRequested/);
       await change(model("claude-opus-5-6", "xhigh"), /not extra high/);
       await change(model("claude-haiku-5-5", "high"), /Haiku 5.5 isn't one of the models/);
-      await change(model("gpt-6-luna", "high"), /keeps the provider it started with/);
+      await change(model("gpt-6-luna", "high"), /isn't one of Claude Code's models/);
       // Both or neither: a session that refuses the effort gets its model back.
       const refusing = vi.spyOn(backend, "setEffort").mockRejectedValueOnce(new Error("Effort refused."));
       await change(model("claude-opus-5-6", "high"), /Effort refused\. The thread is on claude-opus-5-5 at max effort\./);
@@ -689,7 +689,7 @@ for (const path of ["server", "direct"] as const)
       tasks.mockRestore();
       // Everything else still takes the user's request, checked on the Mac holding the thread.
       for (const fields of [{ action: "delete", removeWorktree: false }, { action: "permission", permissionMode: "plan" }, { action: "compact" },
-        { action: "fork", seq: 1, prompt: "continue" }, { action: "autoReview", pr: "acme/app#3", enabled: true }])
+        { action: "fork", seq: 1, prompt: "continue" }, { action: "provider", provider: "codex" }, { action: "autoReview", pr: "acme/app#3", enabled: true }])
         await change(fields, /Only on the user's explicit request/);
       // One settled after its last assignment can be set up for the next.
       await backend.settleThread(worker);
@@ -711,12 +711,22 @@ for (const path of ["server", "direct"] as const)
         expect(managed()).toHaveLength(count);
         expect(await call("manage_thread", { threadId: worker, change: effort("high"), userRequested: true })).toMatchObject({ error: false });
         expect(managed().at(-1)!.userRequested).toBe(true);
+        peer.features = features.filter((f) => f !== "agent-provider/1");
+        expect(await call("manage_thread", { threadId: worker, change: { action: "provider", provider: "codex" }, userRequested: true }))
+          .toMatchObject({ error: true, text: expect.stringMatching(/older Nimis.*switch a thread's provider/) });
         peer.features = features;
       }
       // The user's request goes past the rules, as before.
       await change(model("claude-opus-5-5", "max"), undefined, worker, true);
       expect(backend.getThread(worker)).toMatchObject({ model: "claude-opus-5-5", effort: "max" });
       await change(model("claude-opus-5-5"), undefined, idle, true);
+      await backend.updateSettings({ providers: ["claude", "codex"] });
+      vi.spyOn(backend, "providerStatus").mockReturnValue([{ provider: "claude", installed: true, path: null }, { provider: "codex", installed: true, path: null }]);
+      await change({ action: "provider", provider: "codex" }, /Unsettle this thread first/, worker, true);
+      backend.unsettleThread(worker);
+      await sync();
+      await change({ action: "provider", provider: "codex", model: "gpt-6-luna", effort: "low" }, undefined, worker, true);
+      expect(backend.getThread(worker)).toMatchObject({ provider: "codex", model: "gpt-6-luna", effort: "low", permissionMode: "auto" });
       transcripts.push(normalize(log, ids));
     }
     expect(transcripts[1]).toEqual(transcripts[0]);

@@ -298,6 +298,11 @@ describe("ClaudeRunner", () => {
     expect(prompt.append).toContain("only what was committed at abcdef0");
     await first.stop();
 
+    // One that moved here from another provider has no session to fork.
+    const moved = new ClaudeRunner(fork, { ...hooks, freshSession: true });
+    for (const option of ["resume", "forkSession", "resumeSessionAt"]) expect(session.options?.[option as "resume"]).toBeUndefined();
+    await moved.stop();
+
     const later = new ClaudeRunner({ ...fork, sessionId: "own-session" }, hooks);
     expect(session.options?.resume).toBe("own-session");
     expect(session.options).not.toHaveProperty("forkSession");

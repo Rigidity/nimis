@@ -59,6 +59,8 @@ const methods = {
   setPermissionMode: true,
   setEffort: true,
   setModel: true,
+  previewProviderSwitch: true,
+  switchProvider: true,
   renameThread: true,
   regenerateTitle: true,
   regenerateOpenTitles: true,

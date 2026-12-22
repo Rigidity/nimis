@@ -760,6 +760,21 @@ describe("day separators", () => {
   });
 });
 
+it("divides the timeline where the thread moved to another provider or back, and settles nothing across it", () => {
+  const items = buildItems(stored(
+    { kind: "user", text: "left unanswered", uuid: "u" },
+    { kind: "provider-switched", from: { provider: "claude", model: null }, provider: "codex", model: "gpt-6-luna" },
+    { kind: "provider-switched", from: { provider: "codex", model: "gpt-6-luna" }, provider: "claude", model: null, resumed: true },
+    { kind: "reply", blocks: [{ type: "text", text: "Hi" }] },
+  ));
+  expect(items.map(({ at: _, key: __, ...item }) => item)).toEqual([
+    { kind: "user", text: "left unanswered" },
+    { kind: "provider-switched", provider: "codex", model: "gpt-6-luna", back: false },
+    { kind: "provider-switched", provider: "claude", model: null, back: true },
+    { kind: "assistant-text", text: "Hi" },
+  ]);
+});
+
 it("times derived and divider rows from the event each comes from", () => {
   const events: StoredEvent[] = [
     { seq: 1, threadId: "t", at: 1_000, event: { kind: "resumed", uuid: "n", covers: [] } },

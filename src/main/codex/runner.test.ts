@@ -67,6 +67,7 @@ function setup(
     gitDirs?: (cwd: string) => Promise<string[]>;
     instructions?: RunnerHooks["sessionInstructions"];
     elicit?: RunnerHooks["elicit"];
+    freshSession?: boolean;
   } = {},
 ) {
   const server = new FakeCodexServer();
@@ -77,6 +78,7 @@ function setup(
   const approvals: { name: string; input: Record<string, unknown>; toolUseId: string; signal: AbortSignal; agentId?: string; userOnly?: import("../runner").UserOnly; safety?: import("../runner").SafetyCheck | null }[] = [];
   const hooks: RunnerHooks = {
     elicit: options.elicit,
+    freshSession: options.freshSession,
     onEvent: (e) => events.push(e),
     onExit: (e) => exits.push(e),
     requestApproval: (name, input, toolUseId, _reason, signal, _agentId, _safetyCheck, userOnly) => {
@@ -416,6 +418,16 @@ describe("Codex forks", () => {
     expect(input.includes("was deleted")).toBe(source === "deleted");
     expect(await t.turn(id, "next")).not.toContain("source request");
     t.backend.shutdown();
+  });
+
+  it("starts a new session for a fork that moved here from another provider", async () => {
+    const t = setup({ thread: { forkedFrom: { ...forkedFrom, codexTurnId: undefined } }, freshSession: true });
+    t.runner.send({ text: "continue", images: [] }, "u");
+    await tick();
+    expect(t.server.last("thread/start")).toBeDefined();
+    expect([t.server.last("thread/fork"), t.server.last("thread/resume")]).toEqual([undefined, undefined]);
+    expect(t.server.last("turn/start")?.input).toMatchObject(expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining("continue") })]));
+    await t.runner.stop();
   });
 
   it("repeats the worktree instructions if Codex rejected the first turn", async () => {

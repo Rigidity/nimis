@@ -779,8 +779,27 @@ export type ThreadEvent =
    * of its window (see Backend.tryRotation). The next message carries the handoff to the new session.
    */
   | { kind: "handoff"; percent: number }
+  /**
+   * The thread continues on `provider` from here, in the same folder and branch. `from` did the work
+   * before it. The next message starts a new session with a handoff, except with `resumed`: then the
+   * thread went back to the session it had, since the other provider's never got to work.
+   */
+  | { kind: "provider-switched"; from: { provider: ProviderId; model: string | null }; provider: ProviderId; model: string | null; resumed?: true }
   /** Direct answers on the assistant. Only the answer is the user's. Never a resumable message. */
   | { kind: "user-answer"; uuid: string; choices: { question: string; answer: string }[] };
+
+/** Moving a thread to another provider (see NimisApi.switchProvider). Without a model it gets the preview's, and without an effort it keeps its own. */
+export interface ProviderSwitch {
+  provider: ProviderId;
+  model?: string;
+  effort?: EffortLevel;
+}
+
+/** The model a thread would get on another provider, keeping its effort and permission mode, and why it can't switch now, or null. */
+export interface ProviderSwitchPreview {
+  model: string;
+  blocked: string | null;
+}
 
 /** The schedule that sent a message, as it was when it fired. */
 export interface ScheduledInput {
@@ -2135,8 +2154,15 @@ export interface NimisApi {
   setPermissionMode(threadId: string, mode: PermissionMode): Promise<void>;
   /** Takes effect from the session's next request, including mid-turn. */
   setEffort(threadId: string, effort: EffortLevel): Promise<void>;
-  /** Switches the thread to another model; a live session uses it from its next request. */
+  /** Switches the thread to another of its provider's models; a live session uses it from its next request. */
   setModel(threadId: string, model: string): Promise<void>;
+  /** What the thread would run with on `provider`, to show before switchProvider. */
+  previewProviderSwitch(threadId: string, provider: ProviderId): Promise<ProviderSwitchPreview>;
+  /**
+   * Continues an idle thread on another provider, in the same folder, branch and timeline. The next
+   * message starts its session with a handoff, or takes the thread back if that can't start.
+   */
+  switchProvider(threadId: string, to: ProviderSwitch): Promise<void>;
   /** An empty title hands naming back to nimis, which generates a new one. */
   renameThread(threadId: string, title: string): Promise<void>;
   /** Generates a new title now, even for a thread you named, and lets nimis keep it current. */
