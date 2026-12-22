@@ -64,6 +64,13 @@ it("sends nothing for unsafe destinations, missing local authority or stale appr
     return true;
   });
   await expect(t.connect()).rejects.toThrow();
+  t.approved.mockImplementationOnce(async () => {
+    const { permissionMode } = t.store.getThread(t.id)!;
+    await t.backend.setPermissionMode(t.id, permissionMode === "plan" ? "auto" : "plan");
+    await t.backend.setPermissionMode(t.id, permissionMode);
+    return true;
+  });
+  await expect(t.connect()).rejects.toThrow();
   expect(t.http).not.toHaveBeenCalled();
   t.backend.shutdown();
 });
