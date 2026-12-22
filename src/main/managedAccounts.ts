@@ -4,7 +4,7 @@ import { isOrdinary } from "@shared/privacy";
 import type { Thread } from "@shared/types";
 import type { LinkedAccount } from "@shared/assistantIntegrations";
 import type { ToolServer } from "./runner";
-import { linkedRequest, type LinkedRequest } from "./managedMcp";
+import { linkedRequest, toolsAfter, type LinkedRequest } from "./managedMcp";
 
 export function eligiblePrimary(thread: Thread | undefined, home: string): thread is Thread {
   return !!home && thread?.assistant === true && thread.assistantId === home && thread.projectId === home && isOrdinary(thread);
@@ -82,7 +82,15 @@ export class ManagedAccounts {
         {
           name: "list_tools", description: "List the selected account’s tools and input schemas. Pass nextCursor as cursor for another page.",
           shape: { connection, cursor: z.string().optional().describe("nextCursor from the previous page") }, readOnly: true, openWorld: true,
-          run: async (args, call) => request(connection.parse(args.connection), { cursor: z.string().optional().parse(args.cursor) }, call?.signal),
+          run: async (args, call) => {
+            let after;
+            try {
+              after = toolsAfter(z.string().optional().parse(args.cursor));
+            } catch {
+              return { isError: true, content: [{ type: "text", text: "Unknown cursor. List again without one." }] };
+            }
+            return request(connection.parse(args.connection), { after }, call?.signal);
+          },
         },
         {
           name: "call_tool", description: "Call a tool on that connection. Supply the arguments the task needs as a JSON object encoded as text.",

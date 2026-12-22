@@ -1,10 +1,11 @@
 import type { LinkedAccount } from "@shared/assistantIntegrations";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolResultSchema, ListToolsResultSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { AgentToolResult } from "./runner";
 
-export type LinkedRequest = { cursor?: string } | { tool: string; args: Record<string, unknown> };
+/** `after` is the last tool name of the page before, or undefined for the first page. */
+export type LinkedRequest = { after?: string } | { tool: string; args: Record<string, unknown> };
 
 async function session<T>(
   endpoint: string, token: string, allowed: () => boolean, signal: AbortSignal,
@@ -56,6 +57,39 @@ async function session<T>(
   return output;
 }
 
+const PAGE_TOOLS = 50;
+const MAX_SERVER_PAGES = 100;
+const NEXT_PAGE = "after:";
+
+/** The tool name a list_tools cursor continues after. Throws for any other cursor, such as a server's own. */
+export function toolsAfter(cursor: string | undefined): string | undefined {
+  if (cursor === undefined) return undefined;
+  if (!cursor.startsWith(NEXT_PAGE)) throw new Error("Unknown cursor.");
+  return cursor.slice(NEXT_PAGE.length);
+}
+
+/**
+ * One page of the server's tools. A server's cursors can end with its session, and each request here
+ * has a session of its own. So read every server page in this one, and page the result by tool name,
+ * which stays valid across sessions. A list that can't be read to its end fails instead of looking complete.
+ */
+async function toolsPage(client: Client, after: string | undefined, signal: AbortSignal) {
+  const tools = new Map<string, Tool>();
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await client.request({ method: "tools/list", params: { cursor } }, ListToolsResultSchema, { signal });
+    for (const tool of page.tools) tools.set(tool.name, tool);
+    cursor = page.nextCursor;
+    if (cursor === undefined) break;
+    if (seen.has(cursor) || seen.size + 1 >= MAX_SERVER_PAGES) throw new Error("Endless tool list.");
+    seen.add(cursor);
+  } while (true);
+  const names = [...tools.keys()].filter(name => after === undefined || name > after).sort();
+  const page = names.slice(0, PAGE_TOOLS);
+  return { tools: page.map(name => tools.get(name)), nextCursor: names.length > page.length ? NEXT_PAGE + page.at(-1) : undefined };
+}
+
 /** Linked servers own their tool schemas, authorization and discovery. Never
  * compile a remote schema or put an account credential in a provider catalog. */
 export async function linkedRequest(
@@ -75,13 +109,14 @@ export async function linkedRequest(
       await client.request({ method: "tools/list", params: {} }, ListToolsResultSchema, { signal: deadline });
     }
     if (!request) return { content: [] };
-    const result = "tool" in request
-      ? await client.request({ method: "tools/call", params: { name: request.tool, arguments: request.args } }, CallToolResultSchema, { signal: deadline })
-      : await client.request({ method: "tools/list", params: request }, ListToolsResultSchema, { signal: deadline });
+    if (!("tool" in request)) {
+      const text = JSON.stringify(await toolsPage(client, request.after, deadline));
+      if (text.includes(token)) throw new Error("Unsafe response.");
+      return { content: [{ type: "text", text }] };
+    }
+    const result = await client.request({ method: "tools/call", params: { name: request.tool, arguments: request.args } }, CallToolResultSchema, { signal: deadline });
     if (result.isError) throw new Error("Server rejected request.");
-    const text = JSON.stringify("tool" in request
-      ? { content: result.content, structuredContent: result.structuredContent }
-      : { tools: result.tools, nextCursor: result.nextCursor });
+    const text = JSON.stringify({ content: result.content, structuredContent: result.structuredContent });
     const joined = Array.isArray(result.content) && result.content.map(block => block.type === "text" ? block.text : "").join("");
     if (text.includes(token) || (joined && joined.includes(token))) throw new Error("Unsafe response.");
     return { content: [{ type: "text", text }] };
