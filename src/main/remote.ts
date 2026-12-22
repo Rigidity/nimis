@@ -207,6 +207,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   themeState: true,
   chooseTheme: true,
   deleteTheme: true,
+  themeImage: true,
+  setThemeImage: true,
   listSchedules: true,
   createSchedule: true,
   updateSchedule: true,

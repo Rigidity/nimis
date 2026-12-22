@@ -1,5 +1,6 @@
 import { bindApiCalls } from "@shared/apiCalls";
 import type { BackendEvent, NimisApi } from "@shared/types";
+import { forgetThemeImages } from "./themeImage";
 
 /**
  * `window.nimis` for the browser sandbox (src/sandbox/server.ts) and for remote access from a paired
@@ -93,6 +94,12 @@ function post(name: string, args: unknown[]): Promise<Response> {
   return fetch(`/api/call/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
 }
 
+/** This device isn't paired any more: it keeps none of the user's images, and asks to pair again. */
+function pairAgain(): void {
+  forgetThemeImages();
+  window.location.assign("/pair");
+}
+
 export function installHttpBridge(): void {
   installed = true;
   // The response type is whatever the named handler returns; NimisApi types the callers.
@@ -100,7 +107,7 @@ export function installHttpBridge(): void {
     const res = await post(name, args);
     const body = await res.json();
     // Remote access, from a device that was revoked (or never paired): pair it again.
-    if (res.status === 401 && body?.unpaired) window.location.assign("/pair");
+    if (res.status === 401 && body?.unpaired) pairAgain();
     if (!res.ok) throw new Error(body?.error ?? `${name} failed (${res.status})`);
     return body as T;
   }
@@ -121,7 +128,7 @@ export function installHttpBridge(): void {
         return "down";
       }
     },
-    pair: () => window.location.assign("/pair"),
+    pair: pairAgain,
     reload: () => window.location.reload(),
     later: (fn, ms) => setTimeout(fn, ms),
   });

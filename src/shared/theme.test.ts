@@ -30,14 +30,18 @@ function randomPalettes(count: number): [PaletteMode, Palette][] {
   return Array.from({ length: count }, (_, i) => [i % 2 ? "light" : "dark", { background: hex(), text: hex(), accent: hex(), ...some(OPTIONAL_COLORS), code: some(CODE_COLORS) }]);
 }
 
-const SURFACES = ["background", "card", "popover", "muted", "accent", "secondary", "input", "sidebar", "sidebar-accent"];
-const PLAIN = ["background", "card", "popover", "muted", "sidebar"];
+const SOLID = ["background", "card", "popover", "muted", "accent", "secondary", "input", "sidebar", "sidebar-accent"];
+const BASES = ["background", "card", "popover", "muted", "sidebar"];
 const TEXTS = ["foreground", "card-foreground", "popover-foreground", "secondary-foreground", "accent-foreground", "sidebar-foreground", "sidebar-accent-foreground", "foreground-soft", "muted-foreground", "primary", "success", "warning", "warning-strong", "destructive", "destructive-strong", "info", "merged"];
 const FILLS = ["success", "warning", "destructive", "info", "merged"];
 
 /** Every pair of a derived palette that falls short, each checked on its own rather than by the derivation's shortcuts. */
-function failures({ vars, code, codeSurface }: DerivedPalette): string[] {
-  const v = (name: string) => vars[name] as Hex;
+function failures({ vars, code, codeSurface }: DerivedPalette, pixels: Hex[] = []): string[] {
+  // The page and the sidebar over each pixel of an image are surfaces like the others.
+  const over = Object.fromEntries(pixels.flatMap((pixel) => [["background", "page-panel"], ["sidebar", "sidebar-panel"]].map(([panel, strength]) =>
+    [`${panel} over ${pixel}`, mix(vars[panel] as Hex, pixel, parseFloat(vars[strength]) / 100)])));
+  const SURFACES = [...SOLID, ...Object.keys(over)], PLAIN = [...BASES, ...Object.keys(over)];
+  const v = (name: string) => over[name] ?? (vars[name] as Hex);
   const out: string[] = [];
   const check = (what: string, color: Hex, under: Hex, target: number) => {
     const got = contrast(color, under);
@@ -61,13 +65,13 @@ function failures({ vars, code, codeSurface }: DerivedPalette): string[] {
   }
   for (const surface of SURFACES) check(`text added on ${surface}`, v("foreground"), mix(v("added"), v(surface), TINTS.notice), TEXT_CONTRAST);
   for (const surface of SURFACES) check(`a search's mark on ${surface}`, v("foreground"), mix(v("warning-fill"), v(surface), TINTS.hover), TEXT_CONTRAST);
-  for (const [label, fill] of [["primary-foreground", "primary"], ["sidebar-primary-foreground", "sidebar-primary"], ["destructive-foreground", "destructive-button"]]) {
+  for (const [label, fill] of [["primary-foreground", "primary-fill"], ["sidebar-primary-foreground", "sidebar-primary"], ["destructive-foreground", "destructive-button"]]) {
     check(label, v(label), v(fill), TEXT_CONTRAST);
     for (const surface of SURFACES) check(`${label} under the pointer`, v(label), mix(v(fill), v(surface), 0.9), TEXT_CONTRAST);
   }
   // Tooltips and the stop button are the page's colors the other way around.
   for (const strength of [1, 0.85]) check("inverted", v("background"), mix(v("foreground"), v("background"), strength), TEXT_CONTRAST);
-  for (const surface of SURFACES) for (const graphic of ["ring", "sidebar-ring", "input-border", "foreground-bar"]) check(`${graphic} on ${surface}`, v(graphic), v(surface), GRAPHIC_CONTRAST);
+  for (const surface of SURFACES) for (const graphic of ["ring", "sidebar-ring", "input-border", "foreground-bar", "primary-fill"]) check(`${graphic} on ${surface}`, v(graphic), v(surface), GRAPHIC_CONTRAST);
   for (const surface of PLAIN) for (let i = 1; i <= 9; i++) check(`chart-${i} on ${surface}`, v(`chart-${i}`), v(surface), GRAPHIC_CONTRAST);
   for (const [name, color] of [...Object.entries(code), ["any other", readable("#7f7f7f", codeSurface, vars.background && luminance(v("background")) < 0.2 ? "dark" : "light")]] as [string, Hex][]) {
     check(`code ${name}`, color, v("background"), TEXT_CONTRAST);
@@ -92,11 +96,24 @@ describe("derivePalette", () => {
     }
   });
 
+  it("makes every pairing readable over any pixel of an image", () => {
+    const pixels: Hex[] = ["#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff", "#808080"];
+    for (const [mode, palette] of [...Object.values(SAMPLES), ...randomPalettes(40)]) {
+      const derived = derivePalette(palette, mode, true);
+      expect(failures(derived, pixels), JSON.stringify({ mode, palette })).toEqual([]);
+      for (const panel of ["page-panel", "sidebar-panel"]) {
+        expect(parseFloat(derived.vars[panel])).toBeGreaterThanOrEqual(70);
+        expect(parseFloat(derived.vars[panel])).toBeLessThanOrEqual(88);
+      }
+    }
+    expect(derivePalette(SAMPLES.ember[1], "dark").vars).not.toHaveProperty("page-panel");
+  });
+
   it("leaves readable colors alone and reports nothing", () => {
     const [mode, palette] = SAMPLES.ember;
     const { vars, corrections } = derivePalette(palette, mode);
     expect(corrections).toEqual([]);
-    expect(vars).toMatchObject({ background: "#1f1410", foreground: "#f5e6d8", primary: "#ff7a3d" });
+    expect(vars).toMatchObject({ background: "#1f1410", foreground: "#f5e6d8", "primary-fill": "#ff7a3d", primary: "#ff7a3d" });
   });
 
   it("moves a color only as far as it needs and says what changed", () => {

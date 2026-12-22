@@ -1,13 +1,16 @@
-import { Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
-import { BUILT_IN_PALETTES, type DerivedPalette, derivedPalettes, derivePalette, type PaletteMode, type Theme, type ThemeChoice } from "@shared/theme";
+import { ImagePlus, Trash2 } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { BUILT_IN_PALETTES, type DerivedPalette, derivedPalettes, derivePalette, type PaletteMode, type Theme, THEME_IMAGE_TYPES, type ThemeChoice } from "@shared/theme";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { pickTheme, setOwnTheme, useThemeState } from "./appearance";
+import { pickTheme, setOwnTheme, useAppearance, useThemeState } from "./appearance";
+import { blobBase64 } from "./attachmentFiles";
 import { showError } from "./errors";
 import { IconButton, SettingRow } from "./FormParts";
+import { fitThemeImage } from "./themeImage";
 
 const BUILT_INS: { choice: ThemeChoice; name: string; description: string; modes: PaletteMode[] }[] = [
   { choice: "system", name: "System", description: "Light or Dark, as the device is set.", modes: ["light", "dark"] },
@@ -30,6 +33,54 @@ function describe(theme: Theme, palettes: DerivedPalette[]): string {
   // A color can move more than once (as text, as a fill, as a button), but it's still one color.
   const moved = palettes.reduce((n, { corrections }) => n + new Set(corrections.map((c) => c.color.replace(/ as .*/, ""))).size, 0);
   return moved ? `${modes} ${moved} ${moved === 1 ? "color was" : "colors were"} adjusted to stay readable.` : modes;
+}
+
+/** Puts an image behind the theme shown, or takes it away. */
+function BackgroundImage({ theme, choice, pick }: { theme: Theme | undefined; choice: ThemeChoice; pick: (choice: ThemeChoice) => Promise<void> }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const { mode, derived } = useAppearance();
+  const set = async (file: File | null) => {
+    setBusy(true);
+    try {
+      const data = file && await blobBase64(await fitThemeImage(file, derived?.vars.background ?? BUILT_IN_PALETTES[mode].background), file.name);
+      const id = await window.nimis.setThemeImage(choice, data);
+      if (id !== choice) await pick(id);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card className="gap-0 py-0">
+      <SettingRow
+        title="Background image"
+        description={theme ? `Shown behind the whole app in “${theme.name}”.` : "Makes a new theme with these colors and your image behind them."}
+        details="Panels over the image keep text readable. Code, changes, menus and dialogs stay solid. Large images are scaled down."
+      >
+        <div className="flex justify-end gap-2 max-md:justify-start">
+          {theme?.image && <Button size="sm" variant="outline" disabled={busy} onClick={() => void set(null)}>Remove</Button>}
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => input.current?.click()}>
+            <ImagePlus /> {busy ? "Saving…" : theme?.image ? "Change image" : "Choose image"}
+          </Button>
+          <input
+            ref={input}
+            type="file"
+            hidden
+            aria-label="Background image"
+            accept={THEME_IMAGE_TYPES.join(",")}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              // So picking the same file again counts as a change.
+              e.target.value = "";
+              if (file) void set(file);
+            }}
+          />
+        </div>
+      </SettingRow>
+    </Card>
+  );
 }
 
 /** Settings → Appearance: the built-ins, then the saved themes. A paired device can have a choice of its own. */
@@ -75,6 +126,7 @@ export function AppearanceSettings() {
           ))}
         </RadioGroup>
       </Card>
+      <BackgroundImage theme={state.themes.find((t) => t.id === choice)} choice={choice} pick={pickTheme} />
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>

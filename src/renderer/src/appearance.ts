@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { type DerivedPalette, derivePalette, type PaletteMode, type ResolvedTheme, resolveTheme, type ThemeChoice, type ThemeState } from "@shared/theme";
 import { showError } from "./errors";
+import { loadThemeImage } from "./themeImage";
 
 /** The last state this device saw, so a page opens in its theme before nimis has answered. */
 const CACHE_KEY = "nimis.themeState";
@@ -15,6 +16,8 @@ export interface Appearance {
   mode: PaletteMode;
   /** A custom theme's colors, or null for a built-in. */
   derived: DerivedPalette | null;
+  /** Its background image's file. */
+  image: string | null;
 }
 
 /** The part of <html> an appearance is put on. */
@@ -34,7 +37,8 @@ export function applyAppearance(root: ThemeRoot, before: Appearance, next: Appea
 }
 
 export function appearanceOf(resolved: ResolvedTheme): Appearance {
-  return { mode: resolved.mode, derived: resolved.palette && derivePalette(resolved.palette, resolved.mode) };
+  const image = resolved.palette && resolved.theme?.image?.file;
+  return { mode: resolved.mode, derived: resolved.palette && derivePalette(resolved.palette, resolved.mode, !!image), image: image || null };
 }
 
 /** The state a device saved, or the built-ins if it's missing or not one this build can draw. */
@@ -50,7 +54,7 @@ export function readCache(storage: Pick<Storage, "getItem">): ThemeState {
 }
 
 let state = BUILT_IN;
-let appearance: Appearance = { mode: "light", derived: null };
+let appearance: Appearance = { mode: "light", derived: null, image: null };
 let shown = "";
 const listeners = new Set<() => void>();
 const system = () => window.matchMedia("(prefers-color-scheme: dark)");
@@ -59,14 +63,44 @@ function show(next: ThemeState): void {
   state = next;
   const resolved = resolveTheme(next, system().matches);
   // The same colors again (another device's choice, a rename) aren't worth highlighting all code over.
-  const key = JSON.stringify([resolved.mode, resolved.palette]);
+  const key = JSON.stringify([resolved.mode, resolved.palette, resolved.theme?.image?.file]);
   if (key !== shown) {
     const before = appearance;
     appearance = appearanceOf(resolved);
     applyAppearance(document.documentElement, before, appearance);
     shown = key;
   }
+  void showImage(appearance.image).catch(() => {}); // Without it, the theme's plain colors stay; the next answer tries again.
   for (const listener of listeners) listener();
+}
+
+let drawn: { file: string; url: string } | null = null;
+/** The image being fetched, so each answer from nimis doesn't fetch it again. */
+let fetching: string | null = null;
+
+/** Draws the theme's image once it's here, behind the colors already on the page, or takes the last one off. */
+async function showImage(file: string | null): Promise<void> {
+  if (drawn?.file === file || (file && fetching === file)) return;
+  const root = document.documentElement;
+  const clear = () => {
+    delete root.dataset.themeImage;
+    root.style.removeProperty("--theme-image");
+    if (drawn) URL.revokeObjectURL(drawn.url);
+    drawn = null;
+  };
+  fetching = file;
+  if (!file) return clear();
+  try {
+    const url = await loadThemeImage(file);
+    if (fetching !== file) return void (url && URL.revokeObjectURL(url));
+    clear();
+    if (!url) return;
+    drawn = { file, url };
+    root.style.setProperty("--theme-image", `url("${url}")`);
+    root.dataset.themeImage = "";
+  } finally {
+    if (fetching === file) fetching = null;
+  }
 }
 
 /** Takes the state nimis answered with, and keeps it for the next time this page opens. */

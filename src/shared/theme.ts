@@ -25,7 +25,7 @@ export type Palette = Record<(typeof REQUIRED_COLORS)[number], Hex> &
 /** A color that was moved so it can be read (or so text can be read on it). */
 export interface Correction {
   palette: PaletteMode;
-  /** The palette's name for it, like "mutedText" or "code.comment". */
+  /** The palette's name for it, like "mutedText" or "code.comment", or "accent as text" where the accent colors text rather than a button. */
   color: string;
   from: Hex;
   to: Hex;
@@ -59,12 +59,19 @@ const LIGHTEST_DARK = 0.06;
 /** How strongly a status color tints what's behind it: a notice or badge, one under the pointer, and a diff's row and changed words. */
 export const TINTS = { notice: 0.15, hover: 0.25, row: 0.1, word: 0.15 } as const;
 
+/**
+ * How much of a background image shows through the page and the sidebar. At least a trace, so surfaces are
+ * moved to make room for one, and never so much that the panels stop looking like panels.
+ */
+const IMAGE_SHOWS = { least: 0.12, most: 0.3 } as const;
+
 type Rgb = readonly [number, number, number];
 type Lch = readonly [number, number, number];
 
 const toRgb = (hex: Hex): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as unknown as Rgb;
 const toHex = (rgb: Rgb): Hex => `#${rgb.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("")}`;
 const linear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const percent = (share: number) => `${Math.round(share * 100)}%`;
 const gamma = (v: number) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
 
 /** WCAG relative luminance, 0 to 1. */
@@ -155,8 +162,12 @@ export const STATUS_DEFAULTS: Record<PaletteMode, Record<Status, Hex>> = {
 /** Tailwind's sky, amber, violet, emerald, rose, pink, indigo, teal and zinc, as --chart-1 to --chart-9 have them. */
 export const CHART_DEFAULTS: Hex[] = ["#00a6f4", "#fe9a00", "#8e51ff", "#00bc7d", "#ff2056", "#fb64b6", "#7c86ff", "#00d5be", "#9f9fa9"];
 
-/** Every color of a palette, corrected wherever it couldn't be read. */
-export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalette {
+/**
+ * Every color of a palette, corrected wherever it couldn't be read. With `image`, the page and the sidebar
+ * let a background image through, only so far that text reads over any pixel, black and white included:
+ * every other color gives a luminance between those two. So the image itself needn't be looked at.
+ */
+export function derivePalette(palette: Palette, mode: PaletteMode, image = false): DerivedPalette {
   const dark = mode === "dark";
   const corrections: Correction[] = [];
   const report = (color: string, from: Hex | undefined, to: Hex, against?: Hex) => {
@@ -165,9 +176,13 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   };
 
   // Surfaces first: text can only be fitted to surfaces that are clearly light or clearly dark.
-  const surface = (color: Hex) => shift(color, !dark, (c) => (dark ? luminance(c) <= LIGHTEST_DARK : luminance(c) >= DARKEST_LIGHT));
-  const background = surface(palette.background);
-  const sidebar = surface(palette.sidebar ?? mix(dark ? "#ffffff" : "#000000", background, dark ? 0.02 : 0.015));
+  const allowed = (c: Hex) => (dark ? luminance(c) <= LIGHTEST_DARK : luminance(c) >= DARKEST_LIGHT);
+  const surface = (color: Hex, ok = allowed) => shift(color, !dark, ok);
+  /** `panel` over the image's worst pixel, with `shows` of the image coming through. */
+  const over = (panel: Hex, shows: number, pixel: Hex = dark ? "#ffffff" : "#000000") => mix(panel, pixel, 1 - shows);
+  const page = (c: Hex) => (image ? allowed(c) && allowed(over(c, IMAGE_SHOWS.least)) : allowed(c));
+  const background = surface(palette.background, page);
+  const sidebar = surface(palette.sidebar ?? mix(dark ? "#ffffff" : "#000000", background, dark ? 0.02 : 0.015), page);
   const card = surface(palette.panel ?? (dark ? mix("#ffffff", background, 0.04) : background));
   report("background", palette.background, background);
   report("sidebar", palette.sidebar, sidebar);
@@ -179,7 +194,14 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   const accent = raised(palette.panel ? card : background, dark ? 0.08 : 0.045);
   const sidebarAccent = raised(sidebar, dark ? 0.075 : 0.06);
   const input = raised(background, dark ? 0.1 : 0.06);
-  const plain = [background, sidebar, card, popover, muted];
+  const shows = (panel: Hex) => {
+    let through: number = IMAGE_SHOWS.most;
+    while (through > IMAGE_SHOWS.least && !allowed(over(panel, through))) through -= 0.01;
+    return Math.max(through, IMAGE_SHOWS.least);
+  };
+  const imageShows = { page: shows(background), sidebar: shows(sidebar) };
+  const overImage = image ? (["#ffffff", "#000000"] as const).flatMap((pixel) => [over(background, imageShows.page, pixel), over(sidebar, imageShows.sidebar, pixel)]) : [];
+  const plain = [background, sidebar, card, popover, muted, ...overImage];
   const solid = [...plain, accent, sidebarAccent, input];
   const surfaces = [...solid, ...solid.flatMap((top) => plain.map((under) => mix(top, under, 0.5)))];
   const tints = (color: Hex, strength: number) => solid.map((under) => mix(color, under, strength));
@@ -212,14 +234,18 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   report("text", palette.text, text, marked);
   const mutedText = readable(palette.mutedText ?? mix(text, background, 0.62), worst, mode);
   report("mutedText", palette.mutedText, mutedText, worst);
-  const primary = readable(palette.accent, worst, mode);
-  report("accent", palette.accent, primary, worst);
   /** How well a label reads on a fill, and on the fill under the pointer (90% of it over a surface). */
   const onFill = (label: Hex, color: Hex) => Math.min(...[color, ...solid.map((s) => mix(color, s, 0.9))].map((f) => contrast(label, f)));
   const label = (color: Hex): Hex => (onFill("#ffffff", color) >= onFill("#000000", color) ? "#ffffff" : "#000000");
   // Some mid tones suit neither a white label nor a black one, so a button's red may move once more.
   const danger = shift(fill.error, dark, (c) => onFill(label(c), c) >= TEXT_CONTRAST);
   if (danger !== fill.error) report("error as a button", palette.error, danger, base);
+  // The accent is mostly buttons, which need less contrast than text in it does.
+  const button = shift(palette.accent, dark, (c) =>
+    readable(c, layered, mode, GRAPHIC_CONTRAST) === c && onFill(label(c), c) >= TEXT_CONTRAST);
+  report("accent", palette.accent, button, layered);
+  const primary = readable(button, worst, mode);
+  report("accent as text", palette.accent, primary, worst);
 
   const soft = readable(mix(text, background, 0.8), worst, mode);
   const bar = readable(mix(text, background, 0.5), layered, mode, GRAPHIC_CONTRAST);
@@ -245,19 +271,20 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
     background, foreground: text,
     card, "card-foreground": text,
     popover, "popover-foreground": text,
-    primary, "primary-foreground": label(primary),
+    primary, "primary-fill": button, "primary-foreground": label(button),
     secondary: accent, "secondary-foreground": text,
     muted, "muted-foreground": mutedText,
     accent, "accent-foreground": text,
     destructive: status.error, "destructive-fill": fill.error, "destructive-button": danger, "destructive-foreground": label(danger), "destructive-strong": status.error,
-    border: divider, input, "input-border": outline, ring: primary,
+    border: divider, input, "input-border": outline, ring: button,
     sidebar, "sidebar-foreground": text,
-    "sidebar-primary": primary, "sidebar-primary-foreground": label(primary),
+    "sidebar-primary": button, "sidebar-primary-foreground": label(button),
     "sidebar-accent": sidebarAccent, "sidebar-accent-foreground": text,
-    "sidebar-border": divider, "sidebar-ring": primary,
+    "sidebar-border": divider, "sidebar-ring": button,
     success: status.success, warning: status.warning, "warning-strong": status.warning, info: status.info, merged: status.merged,
     "success-fill": fill.success, added: fill.success, "warning-fill": fill.warning, "info-fill": fill.info, "merged-fill": fill.merged,
-    "foreground-soft": soft, "foreground-bar": bar, "diff-word": `${TINTS.word * 100}%`,
+    "foreground-soft": soft, "foreground-bar": bar, "diff-word": percent(TINTS.word),
+    ...(image && { "page-panel": percent(1 - imageShows.page), "sidebar-panel": percent(1 - imageShows.sidebar) }),
     ...Object.fromEntries(chart.map((c, i) => [`chart-${i + 1}`, c])),
   };
   return { mode, vars, code, codeSurface, corrections };
@@ -269,12 +296,25 @@ export const BUILT_IN_PALETTES: Record<PaletteMode, Palette> = {
   dark: { background: "#0d0d0f", sidebar: "#111114", panel: "#151517", text: "#ececee", mutedText: "#8e8e98", accent: "#00bc7d" },
 };
 
+/** A background image, as a file nimis keeps (named after its contents). */
+export interface ThemeImage {
+  file: string;
+  width: number;
+  height: number;
+}
+/** The most a background image may be: enough for a big screen, little enough for a phone's connection. */
+export const MAX_THEME_IMAGE_BYTES = 1_500_000;
+export const MAX_THEME_IMAGE_SIDE = 2560;
+export const THEME_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+
 /** A saved theme. One with a single palette keeps that appearance whatever the system's is. */
 export interface Theme {
   id: string;
   name: string;
   light?: Palette;
   dark?: Palette;
+  /** Shown behind the whole app. */
+  image?: ThemeImage;
 }
 
 export const BUILT_IN_CHOICES = ["system", "light", "dark"] as const;
@@ -309,6 +349,6 @@ export function resolveTheme(state: ThemeState, systemDark: boolean): ResolvedTh
 }
 
 /** Every palette a theme has, as it's drawn. */
-export function derivedPalettes(theme: Pick<Theme, PaletteMode>): DerivedPalette[] {
-  return (["light", "dark"] as const).flatMap((mode) => (theme[mode] ? [derivePalette(theme[mode], mode)] : []));
+export function derivedPalettes(theme: Pick<Theme, PaletteMode | "image">): DerivedPalette[] {
+  return (["light", "dark"] as const).flatMap((mode) => (theme[mode] ? [derivePalette(theme[mode], mode, !!theme.image)] : []));
 }

@@ -4,14 +4,16 @@
 
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { BUILT_IN_CHOICES, CODE_COLORS, type Hex, isBuiltInChoice, OPTIONAL_COLORS, REQUIRED_COLORS, type Theme, type ThemeChoice, type ThemeState } from "@shared/theme";
+import { BUILT_IN_CHOICES, BUILT_IN_PALETTES, CODE_COLORS, type Hex, isBuiltInChoice, OPTIONAL_COLORS, REQUIRED_COLORS, type Theme, type ThemeChoice, type ThemeState } from "@shared/theme";
 import { DEVICES_KEY } from "./remoteDevices";
+import type { ThemeImages } from "./themeImages";
 
 const THEMES_KEY = "themes";
 const CHOICE_KEY = "themeChoice";
 const OVERRIDES_KEY = "themeOverrides";
 export const MAX_THEMES = 50;
 const MAX_NAME = 40;
+const NO_PALETTE = "A theme needs a light palette, a dark one or both.";
 
 const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Use a solid color as #rrggbb.").transform((v) => v.toLowerCase() as Hex);
 const colors = <K extends string>(keys: readonly K[]) => z.strictObject(Object.fromEntries(keys.map((k) => [k, hex])) as Record<K, typeof hex>);
@@ -34,7 +36,10 @@ export interface ThemeStore {
 }
 
 export class Themes {
-  constructor(private store: ThemeStore, private changed: () => void) {}
+  constructor(private store: ThemeStore, private changed: () => void, private images: ThemeImages | null = null) {
+    // Left by a crash between keeping an image and saving its theme.
+    this.keepImages();
+  }
 
   /** What a window shows: the Mac's own, or the paired device `device`'s. */
   state(device?: string): ThemeState {
@@ -74,19 +79,36 @@ export class Themes {
     this.changed();
   }
 
+  /** A theme's background image as a data: URL, or null if nimis has none by that name. */
+  image(file: unknown): string | null {
+    return this.images?.read(file) ?? null;
+  }
+
+  /**
+   * Puts an image behind a saved theme, or takes it away with null. A built-in can't change, so an image
+   * for one makes a new theme with its colors. Returns the theme.
+   */
+  setImage(choice: ThemeChoice, data: Buffer | null): Theme {
+    if (!isBuiltInChoice(choice)) return this.update(choice, {}, data);
+    if (!data) throw new Error("The built-in themes have no image.");
+    const { light, dark } = BUILT_IN_PALETTES;
+    return this.create({ name: "My background", ...(choice !== "dark" && { light }), ...(choice !== "light" && { dark }) }, data);
+  }
+
   /** Saves a new theme. A name that's taken gets a number, so no saved theme is replaced. */
-  create(input: ThemeEdit): Theme {
+  create(input: ThemeEdit, image?: Buffer | null): Theme {
     const { name, light, dark } = themeEdit.parse(input);
     if (name === undefined) throw new Error("Give the theme a name.");
     const themes = this.list();
     if (themes.length >= MAX_THEMES) throw new Error(`Nimis keeps up to ${MAX_THEMES} themes. Delete one first.`);
-    const theme = whole({ id: randomUUID(), name: this.freeName(name), ...(light && { light }), ...(dark && { dark }) });
+    if (!light && !dark) throw new Error(NO_PALETTE);
+    const theme: Theme = { id: randomUUID(), name: this.freeName(name), ...(light && { light }), ...(dark && { dark }), ...(image && { image: this.keep(image) }) };
     this.save([...themes, theme]);
     return theme;
   }
 
   /** Changes a saved theme, keeping what `input` leaves out. */
-  update(id: string, input: ThemeEdit): Theme {
+  update(id: string, input: ThemeEdit, image?: Buffer | null): Theme {
     const { name, light, dark } = themeEdit.parse(input);
     const before = this.must(id);
     const next: Theme = { ...before };
@@ -95,7 +117,9 @@ export class Themes {
       if (palette === null) delete next[mode];
       else if (palette) next[mode] = palette;
     }
-    whole(next);
+    if (!next.light && !next.dark) throw new Error(NO_PALETTE);
+    if (image) next.image = this.keep(image);
+    else if (image === null) delete next.image;
     this.save(this.list().map((t) => (t.id === id ? next : t)));
     return next;
   }
@@ -114,7 +138,18 @@ export class Themes {
 
   private save(themes: Theme[]): void {
     this.store.setSetting(THEMES_KEY, themes);
+    this.keepImages();
     this.changed();
+  }
+
+  private keep(image: Buffer) {
+    if (!this.images) throw new Error("Images can't be saved here.");
+    return this.images.save(image);
+  }
+
+  /** Deletes the images no saved theme uses. */
+  private keepImages(): void {
+    this.images?.keepOnly(this.list().flatMap((t) => (t.image ? [t.image.file] : [])));
   }
 
   private paired(): { id: string; name: string }[] {
@@ -134,9 +169,4 @@ export class Themes {
     for (let n = 2; taken.has(free.toLowerCase()); n++) free = `${name.slice(0, MAX_NAME - String(n).length - 1)} ${n}`;
     return free;
   }
-}
-
-function whole(theme: Theme): Theme {
-  if (!theme.light && !theme.dark) throw new Error("A theme needs a light palette, a dark one or both.");
-  return theme;
 }

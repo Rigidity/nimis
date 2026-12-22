@@ -185,6 +185,7 @@ import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./ass
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { Themes } from "./themes";
+import { THEME_IMAGES_DIR, ThemeImages } from "./themeImages";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
@@ -1367,7 +1368,8 @@ export class Backend {
       return { stopped: new Set<string>(), uncleared: new Set<string>() };
     });
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
-    this.themes = new Themes(store, () => emit({ type: "themes-changed" }));
+    this.themes = new Themes(store, () => emit({ type: "themes-changed" }),
+      options.imagesDir ? new ThemeImages(join(dirname(options.imagesDir), THEME_IMAGES_DIR)) : null);
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     for (const provider of PROVIDER_IDS) {

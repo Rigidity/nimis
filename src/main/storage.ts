@@ -8,6 +8,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { StorageBucket, StorageBucketId, StorageSize, WorktreeSize } from "@shared/types";
 import { du, duSizes } from "./disk";
+import { THEME_IMAGES_DIR } from "./themeImages";
 
 /** How long a measurement is good for before asking for it measures it again. */
 const STORAGE_MAX_AGE_MS = 10 * 60_000;
@@ -174,7 +175,7 @@ export function storageSize<T>(cached: Cached<T>, bytes: (value: T) => WorktreeS
 /** What Nimis's data folder holds, in bytes (see measureDataDir). */
 export interface DataDirSize {
   database: number;
-  /** All threads' images and attachments. */
+  /** All threads' images and attachments, and themes' background images. */
   images: number;
   /** Each thread's, by thread id. */
   imagesByThread: Record<string, number>;
@@ -215,7 +216,7 @@ export function splitDataDir(sizes: Map<string, number>, dir: string, skip: stri
   const total = sizes.get("") ?? 0;
   const models = sizes.get("models") ?? 0;
   const readAloud = sizes.get(join("models", "read-aloud")) ?? 0;
-  const images = sizes.get("images") ?? 0;
+  const images = (sizes.get("images") ?? 0) + (sizes.get(THEME_IMAGES_DIR) ?? 0);
   const imagesByThread: Record<string, number> = {};
   for (const [rel, bytes] of sizes) {
     const parts = rel.split(sep);
@@ -266,7 +267,7 @@ function safeDirs(dir: string): string[] {
 const BUCKETS: Record<StorageBucketId, { label: string; description: string }> = {
   worktrees: { label: "Thread worktrees", description: "Each worktree thread's checkout, with its installed dependencies and build output." },
   orphans: { label: "Other worktree folders", description: "Folders in the worktrees folder that no thread uses: worktrees left behind by deleted threads, say." },
-  images: { label: "Images and attachments", description: "Screenshots and images from tool calls, and files attached to messages. Deleted with their thread." },
+  images: { label: "Images and attachments", description: "Screenshots and images from tool calls, files attached to messages, and themes' backgrounds. Deleted with their thread or theme." },
   database: { label: "Database", description: "Threads, their messages and tool calls, settings and schedules." },
   voice: { label: "Voice input models", description: "The whisper models voice input transcribes with, downloaded the first time it's used." },
   "read-aloud": { label: "Read aloud model", description: "The Kokoro voice model replies are read with, downloaded the first time it's used." },

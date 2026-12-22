@@ -17,3 +17,11 @@ Themes hold solid colors only. Nimis works out the rest of the interface from th
 A color that falls short isn't refused. Nimis moves it just far enough to be readable and shows how many colors it adjusted under the theme's name. Dividers and disabled controls aren't held to a contrast.
 
 The built-in Light and Dark aren't adjusted.
+
+## Background images
+
+Choose one under **Background image** on the same page. It's shown behind the whole app as part of the theme you're using. For a built-in, Nimis makes a new theme with its colors and your image.
+
+Panels over the image let only as much of it through as keeps text readable, whatever the picture. Code, changes, cards, menus and dialogs stay solid, and the page with no thread open shows the image in full.
+
+An image picked in Settings is scaled down to at most 2560 pixels and 1.5 MB. PNG, JPEG and still WebP work. SVG, GIF and animated images don't. Images are kept in Nimis's data folder and deleted once no theme uses them. A phone keeps the one it shows until you change it or unpair the phone.

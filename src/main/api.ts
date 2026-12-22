@@ -350,6 +350,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       return backend.themes.state(device);
     },
     deleteTheme: (id: string) => backend.themes.delete(id),
+    themeImage: (file: string) => backend.themes.image(file),
+    setThemeImage: (choice: ThemeChoice, data: string | null) => backend.themes.setImage(choice, data === null ? null : Buffer.from(data, "base64")).id,
 
     listTemplates: () => backend.listTemplates(),
     reviewAssistantSettings: (id: string) => backend.reviewAssistantSettings(id),

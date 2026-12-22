@@ -43,7 +43,7 @@ function root() {
 it("puts a theme on the page and leaves nothing of it behind for a built-in", () => {
   const { el, vars, classes } = root();
   const custom = appearanceOf({ mode: "dark", theme: null, palette: dark });
-  const builtIn: Appearance = { mode: "light", derived: null };
+  const builtIn: Appearance = { mode: "light", derived: null, image: null };
   applyAppearance(el, builtIn, custom);
   expect([vars.get("--background"), el.dataset.theme, classes.has("dark")]).toEqual(["#1f1410", "custom", true]);
   applyAppearance(el, custom, builtIn);
@@ -59,8 +59,8 @@ it("opens in the theme this device last had, or the built-ins when that can't be
 
 describe("codeColors", () => {
   it("leaves the built-ins' highlighting alone", () => {
-    expect(codeColors({ mode: "light", derived: null })).toEqual({ theme: "one-light" });
-    expect(codeColors({ mode: "dark", derived: null })).toEqual({ theme: "one-dark-pro" });
+    expect(codeColors({ mode: "light", derived: null, image: null })).toEqual({ theme: "one-light" });
+    expect(codeColors({ mode: "dark", derived: null, image: null })).toEqual({ theme: "one-dark-pro" });
   });
 
   it("replaces every color Shiki can use with one that reads", async () => {
