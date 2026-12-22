@@ -32,7 +32,7 @@ function randomPalettes(count: number): [PaletteMode, Palette][] {
 
 const SURFACES = ["background", "card", "popover", "muted", "accent", "secondary", "input", "sidebar", "sidebar-accent"];
 const PLAIN = ["background", "card", "popover", "muted", "sidebar"];
-const TEXTS = ["foreground", "foreground-soft", "muted-foreground", "primary", "success", "warning", "warning-strong", "destructive", "destructive-strong", "info", "merged"];
+const TEXTS = ["foreground", "card-foreground", "popover-foreground", "secondary-foreground", "accent-foreground", "sidebar-foreground", "sidebar-accent-foreground", "foreground-soft", "muted-foreground", "primary", "success", "warning", "warning-strong", "destructive", "destructive-strong", "info", "merged"];
 const FILLS = ["success", "warning", "destructive", "info", "merged"];
 
 /** Every pair of a derived palette that falls short, each checked on its own rather than by the derivation's shortcuts. */
@@ -59,6 +59,7 @@ function failures({ vars, code, codeSurface }: DerivedPalette): string[] {
   for (const fill of FILLS) for (const top of SURFACES) for (const under of PLAIN) {
     check(`${fill} badge on ${top}/50 over ${under}`, v(fill), mix(v(`${fill}-fill`), mix(v(top), v(under), 0.5), TINTS.notice), TEXT_CONTRAST);
   }
+  for (const surface of SURFACES) check(`text added on ${surface}`, v("foreground"), mix(v("added"), v(surface), TINTS.notice), TEXT_CONTRAST);
   for (const surface of SURFACES) check(`a search's mark on ${surface}`, v("foreground"), mix(v("warning-fill"), v(surface), TINTS.hover), TEXT_CONTRAST);
   for (const [label, fill] of [["primary-foreground", "primary"], ["sidebar-primary-foreground", "sidebar-primary"], ["destructive-foreground", "destructive-button"]]) {
     check(label, v(label), v(fill), TEXT_CONTRAST);
