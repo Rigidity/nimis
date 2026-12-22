@@ -226,8 +226,11 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   const outline = readable(mix(text, background, 0.3), layered, mode, GRAPHIC_CONTRAST);
 
   // Code sits on the page's background, and in a diff on a tinted row with its changed words tinted again.
-  const rows = [fill.success, fill.error].map((c) => mix(c, mix(c, background, TINTS.row), TINTS.word));
-  const codeSurface = hardest([background, ...[fill.success, fill.error].map((c) => mix(c, background, TINTS.row)), ...rows], mode);
+  const diff = [fill.success, fill.error].flatMap((c) => {
+    const row = mix(c, background, TINTS.row);
+    return [row, mix(c, row, TINTS.word)];
+  });
+  const codeSurface = hardest([background, ...diff], mode);
   const code: DerivedPalette["code"] = {};
   for (const key of CODE_COLORS) {
     const from = palette.code?.[key];

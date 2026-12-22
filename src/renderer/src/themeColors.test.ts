@@ -27,7 +27,9 @@ describe("the UI's colors", () => {
   it("come from the theme", () => {
     const palette = found(new RegExp(`\\b${COLOR_CLASS}-(?:white|black|(?:red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|slate|gray|zinc|neutral|stone)-\\d+)(?:/\\d+)?`, "g"));
     const arbitrary = found(new RegExp(`\\b${COLOR_CLASS}-\\[(?:#|rgb|hsl|okl)[^\\]]*\\]`, "g"));
-    expect([...palette, ...arbitrary].map((f) => f.where).sort()).toEqual([
+    // The Shiki themes' own colors are listed to be replaced.
+    const literal = found(/#(?:[0-9a-f]{3}|[0-9a-f]{6})\b|\b(?:rgba?|hsla?|oklch|oklab)\(/gi).filter(({ where }) => !where.startsWith("codeColors.ts"));
+    expect([...palette, ...arbitrary, ...literal].map((f) => f.where).sort()).toEqual([
       // A web page's own white, a video's surround and the shade behind dialogs carry no text.
       "BrowserPanel.tsx: bg-white",
       "FilePreview.tsx: bg-black",
@@ -53,8 +55,11 @@ describe("the UI's colors", () => {
       // Rows being dragged, and icons that only repeat what's beside them.
       "App.tsx: opacity-50", "QueuePanel.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
     ]);
-    const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:ring-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]));
+    const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:(?:ring|outline)-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]));
     expect(rings.map((f) => f.where)).toEqual([]);
+    // Every other control has the browser's outline, half see-through in the built-ins.
+    expect(css).toContain("@apply border-border outline-ring/50;");
+    expect(customRules).toMatch(/\n@layer base \{\n  :where\(:root\[data-theme\]\) \* \{\n    outline-color: var\(--ring\);/);
   });
 
   it("get a solid, checked color where a class would fade them", () => {

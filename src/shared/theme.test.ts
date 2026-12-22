@@ -56,6 +56,9 @@ function failures({ vars, code, codeSurface }: DerivedPalette): string[] {
     for (const surface of SURFACES) check(`${fill} on its own tint over ${surface} under the pointer`, v(fill), mix(v(`${fill}-fill`), v(surface), TINTS.hover), TEXT_CONTRAST);
     for (const surface of PLAIN) check(`${fill} bar on ${surface}`, v(`${fill}-fill`), v(surface), GRAPHIC_CONTRAST);
   }
+  for (const fill of FILLS) for (const top of SURFACES) for (const under of PLAIN) {
+    check(`${fill} badge on ${top}/50 over ${under}`, v(fill), mix(v(`${fill}-fill`), mix(v(top), v(under), 0.5), TINTS.notice), TEXT_CONTRAST);
+  }
   for (const surface of SURFACES) check(`a search's mark on ${surface}`, v("foreground"), mix(v("warning-fill"), v(surface), TINTS.hover), TEXT_CONTRAST);
   for (const [label, fill] of [["primary-foreground", "primary"], ["sidebar-primary-foreground", "sidebar-primary"], ["destructive-foreground", "destructive-button"]]) {
     check(label, v(label), v(fill), TEXT_CONTRAST);
@@ -124,6 +127,10 @@ describe("derivePalette", () => {
       for (const { color, contrast } of corrections) if (/^(?:mutedText|accent|success|warning|error|info|merged|accent as text)$|^code/.test(color)) {
         expect(contrast!.after, color).toBeGreaterThanOrEqual(TEXT_CONTRAST);
         expect(contrast!.after, color).toBeLessThan(TEXT_CONTRAST + 0.2);
+      }
+      if (corrections.some((c) => c.color === "error as a button")) {
+        const [label, red] = [vars["destructive-foreground"] as Hex, vars["destructive-button"] as Hex];
+        expect(Math.min(...[red, ...SURFACES.map((s) => mix(red, vars[s] as Hex, 0.9))].map((under) => contrast(label, under)))).toBeLessThan(TEXT_CONTRAST + 0.2);
       }
       // Text is also a fill, which can take it a little further.
       const text = corrections.find((c) => c.color === "text");

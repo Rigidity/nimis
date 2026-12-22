@@ -296,6 +296,12 @@ body[inert] * {
     opacity: 1;
   }
 }
+/* And the focus outline of controls with no ring of their own. */
+@layer base {
+  :where(:root[data-theme]) * {
+    outline-color: var(--ring);
+  }
+}
 :root[data-theme] {
   color-scheme: light;
   &.dark {
