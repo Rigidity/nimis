@@ -11,6 +11,7 @@ const badgeVariants = cva(
         default: "bg-primary text-primary-foreground [a&]:hover:bg-primary/90",
         secondary:
           "bg-secondary text-secondary-foreground [a&]:hover:bg-secondary/90",
+        // nimis: dark: repeats the fill so that it keeps winning over hover:, as it did before themes.
         destructive:
           "bg-destructive-button text-destructive-foreground focus-visible:ring-destructive/20 dark:bg-destructive-button dark:focus-visible:ring-destructive/40 [a&]:hover:bg-destructive-button/90",
         outline:

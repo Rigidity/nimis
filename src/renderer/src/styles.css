@@ -7,9 +7,9 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* shadcn/ui theme: zinc neutrals with an emerald primary. `.dark` follows the system
-   appearance (see main.tsx). A custom theme (src/shared/theme.ts) sets these variables to its own
-   colors, on an <html> with a data-theme attribute; the rules at the end of this file are for those only. */
+/* shadcn/ui theme: zinc neutrals with an emerald primary. `.dark` follows the system appearance (see
+   main.tsx). A custom theme (src/shared/theme.ts) sets these variables to its own colors, on an <html>
+   with a data-theme attribute; the rules at the end of this file are for those only. */
 :root {
   --radius: 0.625rem;
   --background: oklch(1 0 0);

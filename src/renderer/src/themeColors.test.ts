@@ -17,10 +17,11 @@ const customRules = css.slice(css.indexOf("/* Custom themes only."));
 function found(pattern: RegExp): { where: string; match: RegExpMatchArray }[] {
   return sources.flatMap(({ file, text }) => [...text.matchAll(pattern)].map((match) => ({ where: `${file}: ${match[0]}`, match })));
 }
-const COLOR_CLASS = "(?:text|bg|border|ring|fill|stroke|from|via|to|outline|decoration|divide|caret|shadow|accent|placeholder)";
+const COLOR_CLASS = "(?:text|bg|border(?:-[lrtbxyse])?|ring|fill|stroke|from|via|to|outline|decoration|divide|caret|shadow|accent|placeholder)";
 
-/** Whether the rules for custom themes replace a class. */
-const covered = (name: string) => customRules.includes(`.${name.replace(/[^\w-]/g, "\\$&")}`);
+/** The classes the rules for custom themes replace, whole: `text-foreground/4` isn't covered by a rule for /45. */
+const ruled = new Set([...customRules.matchAll(/\.((?:[\w-]|\\.)+)/g)].map(([, name]) => name.replaceAll("\\", "")));
+const covered = (name: string) => ruled.has(name);
 
 describe("the UI's colors", () => {
   it("come from the theme", () => {
@@ -72,12 +73,17 @@ describe("the UI's colors", () => {
   it("tint no more strongly than themes allow for", () => {
     const strongest = TINTS.hover * 100;
     const notice = TINTS.notice * 100;
-    const over = found(/((?:[\w-]+:|\[[^\]]*\]:)*)bg-(?:primary|success|warning|info|merged|destructive|added)\/(\d+)/g)
-      .filter(({ match }) => match[0].includes("bg-primary") || Number(match[2]) > (/hover:|focus:/.test(match[1]) ? strongest : notice));
-    // No text is checked on a tint of the accent, so there may be none behind any. An accent button under the pointer is still a button's fill, whose label is checked on it.
+    const over = found(/((?:[\w-]+:|\[[^\]]*\]:)*)bg-(?:primary|success|warning|info|merged|destructive|added|ring|(?:muted-)?foreground)\/(\d+)/g)
+      .filter(({ match }) => /bg-(?:primary|ring|(?:muted-)?foreground)/.test(match[0]) ? !covered(match[0]) : Number(match[2]) > (/hover:|focus:/.test(match[1]) ? strongest : notice));
+    // No text is checked on a tint of the accent or of the text's own color, so there may be none behind any. An accent button under the pointer is still a button's fill, whose label is checked on it.
     expect(over.map((f) => f.where).filter((where) => !where.endsWith("hover:bg-primary/90")).sort()).toEqual([
+      "ActivitySummary.tsx: bg-muted-foreground/40", // An idle dot, beside its label.
+      "ComposerSend.tsx: hover:bg-foreground/85", // The stop button under the pointer: an icon on nearly the text's color.
       "Search.tsx: bg-warning/25", // A search's mark, which plain text is checked on.
+      "SidePanel.tsx: bg-ring/40", // A panel's edge while it's dragged.
+      "SidePanel.tsx: hover:bg-ring/30",
       "SidebarResizeHandle.tsx: bg-primary/50", // A line and a bar's track, with no text.
+      "UsageHistoryView.tsx: group-hover:bg-foreground/80", // A chart's bar, stronger than when it isn't pointed at.
       "UsageMeter.tsx: bg-destructive/45", // Parts of a bar, with the numbers beside it.
       "UsageMeter.tsx: bg-success/35",
       "VoiceInput.tsx: bg-destructive/20", // The microphone's level, behind its icon.

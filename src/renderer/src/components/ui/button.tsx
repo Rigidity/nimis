@@ -9,6 +9,7 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground hover:bg-primary/90",
+        // nimis: dark: repeats the fill so that it keeps winning over hover:, as it did before themes.
         destructive:
           "bg-destructive-button text-destructive-foreground hover:bg-destructive-button/90 focus-visible:ring-destructive/20 dark:bg-destructive-button dark:focus-visible:ring-destructive/40",
         outline:
