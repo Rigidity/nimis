@@ -58,7 +58,7 @@ async function imageFor(backend: Backend, self: string, image: string): Promise<
     checkThemeImage(data);
     return data;
   } catch (err) {
-    // The agent saw this image but was never told its path, which it needs to scale it down.
+    // An image the agent was shown came without its path, which it needs to scale it down.
     throw new Error(`${(err as Error).message} The file is ${path}. Save a changed copy in your working folder, give its path, and delete the copy once the theme has it.`);
   }
 }
