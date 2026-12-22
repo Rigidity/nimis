@@ -7,7 +7,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rena
 import { basename, join, sep } from "node:path";
 import { IMAGE_EXTENSIONS, isShownImageType, MAX_ATTACHMENT_BYTES, UPLOAD_CHUNK_BYTES } from "@shared/types";
 
-const MEDIA_TYPES = new Map(Object.entries(IMAGE_EXTENSIONS).map(([type, ext]) => [ext, type]));
+/** Each shown image format by its file extension. */
+export const MEDIA_TYPES = new Map(Object.entries(IMAGE_EXTENSIONS).map(([type, ext]) => [ext, type]));
 /** A file name `save` gives out: the data's hash and its extension. Anything else is refused. */
 const NAME = new RegExp(`^[0-9a-f]{64}\\.(${[...MEDIA_TYPES.keys()].join("|")})$`);
 /** Thread ids are UUIDs; checked so a caller can't reach outside the folder. */

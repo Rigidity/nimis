@@ -126,6 +126,8 @@ const methods = {
   themeState: true,
   chooseTheme: true,
   deleteTheme: true,
+  themeImage: true,
+  setThemeImage: true,
   listSchedules: true,
   createSchedule: true,
   updateSchedule: true,

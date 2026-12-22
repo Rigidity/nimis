@@ -182,6 +182,7 @@ describe("splitDataDir", () => {
       "10\t/d/images/t1",
       "20\t/d/images/t2",
       "30\t/d/images",
+      "5\t/d/theme-images",
       "200\t/d/models/read-aloud",
       "500\t/d/models",
       "100\t/d/Cache/Cache_Data",
@@ -195,12 +196,12 @@ describe("splitDataDir", () => {
     const split = splitDataDir(duSizes(out, "/d"), "/d", ["/d/worktrees", "/d/worktrees/demo", "/d/repos/demo", "/elsewhere"], 4 * 1024);
     expect(split).toEqual({
       database: 4 * 1024,
-      images: 30 * 1024,
+      images: 35 * 1024,
       imagesByThread: { t1: 10 * 1024, t2: 20 * 1024 },
       voice: 300 * 1024,
       readAloud: 200 * 1024,
       // 700 less the database, images, models, worktrees and the project: Cache and anything else.
-      app: (700 - 4 - 30 - 500 - 40 - 8) * 1024,
+      app: (700 - 4 - 35 - 500 - 40 - 8) * 1024,
     });
   });
 });

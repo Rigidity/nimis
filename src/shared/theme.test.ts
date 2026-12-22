@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  CODE_COLORS, contrast, derivePalette, type DerivedPalette, GRAPHIC_CONTRAST, type Hex, luminance, mix, OPTIONAL_COLORS, type Palette,
+  CODE_COLORS, contrast, derivedPalettes, derivePalette, type DerivedPalette, GRAPHIC_CONTRAST, type Hex, luminance, mix, OPTIONAL_COLORS, type Palette,
   type PaletteMode, readable, TEXT_CONTRAST, TINTS,
 } from "./theme";
 
@@ -30,17 +30,24 @@ function randomPalettes(count: number): [PaletteMode, Palette][] {
   return Array.from({ length: count }, (_, i) => [i % 2 ? "light" : "dark", { background: hex(), text: hex(), accent: hex(), ...some(OPTIONAL_COLORS), code: some(CODE_COLORS) }]);
 }
 
-const SURFACES = ["background", "card", "popover", "muted", "accent", "secondary", "input", "sidebar", "sidebar-accent"];
-const PLAIN = ["background", "card", "popover", "muted", "sidebar"];
+const SOLID = ["background", "card", "popover", "muted", "accent", "secondary", "input", "sidebar", "sidebar-accent"];
+const BASES = ["background", "card", "popover", "muted", "sidebar"];
 const TEXTS = ["foreground", "card-foreground", "popover-foreground", "secondary-foreground", "accent-foreground", "sidebar-foreground", "sidebar-accent-foreground", "foreground-soft", "muted-foreground", "primary", "success", "warning", "warning-strong", "destructive", "destructive-strong", "info", "merged"];
 const FILLS = ["success", "warning", "destructive", "info", "merged"];
 
 /** Every pair of a derived palette that falls short, each checked on its own rather than by the derivation's shortcuts. */
-function failures({ vars, code, codeSurface }: DerivedPalette): string[] {
-  const v = (name: string) => vars[name] as Hex;
+function failures({ vars, code, codeSurface }: DerivedPalette, pixels: Hex[] = []): string[] {
+  // The page and the sidebar over each pixel of an image are surfaces like the others.
+  const over = Object.fromEntries(pixels.flatMap((pixel) => [["background", "page-panel"], ["sidebar", "sidebar-panel"]].map(([panel, strength]) =>
+    [`${panel} over ${pixel}`, mix(vars[panel] as Hex, pixel, parseFloat(vars[strength]) / 100)])));
+  const SURFACES = [...SOLID, ...Object.keys(over)], PLAIN = [...BASES, ...Object.keys(over)];
+  const v = (name: string) => over[name] ?? (vars[name] as Hex);
   const out: string[] = [];
+  const light = new Map<Hex, number>();
+  const lum = (color: Hex) => light.get(color) ?? (light.set(color, luminance(color)), light.get(color)!);
   const check = (what: string, color: Hex, under: Hex, target: number) => {
-    const got = contrast(color, under);
+    const [a, b] = [lum(color), lum(under)];
+    const got = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
     if (!(got >= target)) out.push(`${what}: ${color} on ${under} is ${got.toFixed(2)}, not ${target}`);
   };
   for (const text of TEXTS) {
@@ -61,13 +68,13 @@ function failures({ vars, code, codeSurface }: DerivedPalette): string[] {
   }
   for (const surface of SURFACES) check(`text added on ${surface}`, v("foreground"), mix(v("added"), v(surface), TINTS.notice), TEXT_CONTRAST);
   for (const surface of SURFACES) check(`a search's mark on ${surface}`, v("foreground"), mix(v("warning-fill"), v(surface), TINTS.hover), TEXT_CONTRAST);
-  for (const [label, fill] of [["primary-foreground", "primary"], ["sidebar-primary-foreground", "sidebar-primary"], ["destructive-foreground", "destructive-button"]]) {
+  for (const [label, fill] of [["primary-foreground", "primary-fill"], ["sidebar-primary-foreground", "sidebar-primary"], ["destructive-foreground", "destructive-button"]]) {
     check(label, v(label), v(fill), TEXT_CONTRAST);
     for (const surface of SURFACES) check(`${label} under the pointer`, v(label), mix(v(fill), v(surface), 0.9), TEXT_CONTRAST);
   }
   // Tooltips and the stop button are the page's colors the other way around.
   for (const strength of [1, 0.85]) check("inverted", v("background"), mix(v("foreground"), v("background"), strength), TEXT_CONTRAST);
-  for (const surface of SURFACES) for (const graphic of ["ring", "sidebar-ring", "input-border", "foreground-bar"]) check(`${graphic} on ${surface}`, v(graphic), v(surface), GRAPHIC_CONTRAST);
+  for (const surface of SURFACES) for (const graphic of ["ring", "sidebar-ring", "input-border", "foreground-bar", "primary-fill"]) check(`${graphic} on ${surface}`, v(graphic), v(surface), GRAPHIC_CONTRAST);
   for (const surface of PLAIN) for (let i = 1; i <= 9; i++) check(`chart-${i} on ${surface}`, v(`chart-${i}`), v(surface), GRAPHIC_CONTRAST);
   for (const [name, color] of [...Object.entries(code), ["any other", readable("#7f7f7f", codeSurface, vars.background && luminance(v("background")) < 0.2 ? "dark" : "light")]] as [string, Hex][]) {
     check(`code ${name}`, color, v("background"), TEXT_CONTRAST);
@@ -92,11 +99,35 @@ describe("derivePalette", () => {
     }
   });
 
+  it("makes every pairing readable over any pixel of an image", () => {
+    const pixels: Hex[] = ["#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff"];
+    for (const [mode, palette] of [...Object.values(SAMPLES), ...randomPalettes(20)]) {
+      const derived = derivePalette(palette, mode, true);
+      expect(failures(derived, pixels), JSON.stringify({ mode, palette })).toEqual([]);
+      for (const panel of ["page-panel", "sidebar-panel"]) {
+        expect(parseFloat(derived.vars[panel])).toBeGreaterThanOrEqual(70);
+        expect(parseFloat(derived.vars[panel])).toBeLessThanOrEqual(88);
+      }
+    }
+    expect(derivePalette(SAMPLES.ember[1], "dark").vars).not.toHaveProperty("page-panel");
+    // As much of the image as it may, where the page's color leaves room for it.
+    for (const [name, share] of [["black", "73%"], ["white", "80%"]] as const) expect(derivePalette(SAMPLES[name][1], SAMPLES[name][0], true).vars["page-panel"], name).toBe(share);
+  });
+
+  it("draws and reports a theme's palettes for the image behind them", () => {
+    const palettes = { light: SAMPLES.sand[1], dark: SAMPLES.dracula[1] };
+    const [plain, over] = [derivedPalettes(palettes), derivedPalettes({ ...palettes, image: { file: "a.png", width: 1, height: 1 } })];
+    expect(plain.map((p) => p.mode)).toEqual(["light", "dark"]);
+    expect(plain[0].vars).not.toHaveProperty("page-panel");
+    expect(over).toEqual([derivePalette(palettes.light, "light", true), derivePalette(palettes.dark, "dark", true)]);
+    expect(over[1].corrections).not.toEqual(plain[1].corrections);
+  });
+
   it("leaves readable colors alone and reports nothing", () => {
     const [mode, palette] = SAMPLES.ember;
     const { vars, corrections } = derivePalette(palette, mode);
     expect(corrections).toEqual([]);
-    expect(vars).toMatchObject({ background: "#1f1410", foreground: "#f5e6d8", primary: "#ff7a3d" });
+    expect(vars).toMatchObject({ background: "#1f1410", foreground: "#f5e6d8", "primary-fill": "#ff7a3d", primary: "#ff7a3d" });
   });
 
   it("moves a color only as far as it needs and says what changed", () => {
@@ -125,14 +156,18 @@ describe("derivePalette", () => {
         expect(corrections, `${color} as ${name} in ${JSON.stringify({ mode, palette })}`).toContainEqual(expect.objectContaining({ palette: mode, from, to: vars[name] }));
       }
       for (const [key, to] of Object.entries(code)) if (to !== palette.code![key as "comment"]) expect(corrections).toContainEqual(expect.objectContaining({ color: `code.${key}`, to }));
-      for (const { color, contrast } of corrections) if (/^(?:mutedText|accent|success|warning|error|info|merged|accent as text)$|^code/.test(color)) {
+      for (const { color, contrast } of corrections) if (/^(?:mutedText|success|warning|error|info|merged|accent as text)$|^code/.test(color)) {
         expect(contrast!.after, color).toBeGreaterThanOrEqual(TEXT_CONTRAST);
         expect(contrast!.after, color).toBeLessThan(TEXT_CONTRAST + 0.2);
       }
       if (corrections.some((c) => c.color === "error as a button")) {
         const [label, red] = [vars["destructive-foreground"] as Hex, vars["destructive-button"] as Hex];
-        expect(Math.min(...[red, ...SURFACES.map((s) => mix(red, vars[s] as Hex, 0.9))].map((under) => contrast(label, under)))).toBeLessThan(TEXT_CONTRAST + 0.2);
+        expect(Math.min(...[red, ...SOLID.map((s) => mix(red, vars[s] as Hex, 0.9))].map((under) => contrast(label, under)))).toBeLessThan(TEXT_CONTRAST + 0.2);
       }
+      // Buttons need less, but a label on them has to read too.
+      const button = corrections.find((c) => c.color === "accent");
+      if (button) expect(button.contrast!.after).toBeGreaterThanOrEqual(GRAPHIC_CONTRAST);
+      if (button) expect(button.contrast!.after).toBeLessThan(GRAPHIC_CONTRAST + 0.6);
       // Text is also a fill, at 85% under the pointer, which can take it a little further.
       const text = corrections.find((c) => c.color === "text");
       const page = vars.background as Hex;
@@ -154,7 +189,7 @@ describe("derivePalette", () => {
 
   it("gives no color that isn't checked here", () => {
     const labels = ["primary-foreground", "sidebar-primary-foreground", "destructive-foreground"], fills = [...FILLS.map((f) => `${f}-fill`), "primary-fill", "sidebar-primary", "destructive-button", "added"];
-    const checked = new Set([...TEXTS, ...SURFACES, ...labels, ...fills, "ring", "sidebar-ring", "input-border", "foreground-bar"]);
+    const checked = new Set([...TEXTS, ...SOLID, ...labels, ...fills, "ring", "sidebar-ring", "input-border", "foreground-bar"]);
     const { vars } = derivePalette(SAMPLES.ember[1], "dark");
     // Dividers aren't held to a contrast.
     expect(Object.keys(vars).filter((name) => !checked.has(name) && !/^chart-[1-9]$/.test(name))).toEqual(["border", "sidebar-border", "diff-word"]);

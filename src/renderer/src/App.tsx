@@ -1469,7 +1469,7 @@ export function App() {
       {editingLengths && settings && <LengthsDialog settings={settings} syncSettings={syncSettings} close={() => setEditingLengths(false)} />}
       <Profiler id="sidebar" onRender={onProfilerRender}>
       <aside
-        className={cn("relative flex shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none", narrow && "w-full border-r-0", narrow && showMain && "hidden")}
+        className={cn("relative flex shrink-0 flex-col border-r bg-sidebar sidebar-panel text-sidebar-foreground select-none", narrow && "w-full border-r-0", narrow && showMain && "hidden")}
         style={narrow ? undefined : { width: sidebar.width }}
       >
         {!narrow && <SidebarResizeHandle sidebar={sidebar} />}
@@ -1604,7 +1604,7 @@ export function App() {
       <CodexModels.Provider value={codexModels}>
       <ThreadNavContext.Provider value={threadNav}>
       <Profiler id="main" onRender={onProfilerRender}>
-      <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", !showMain && "hidden")}>
+      <main ref={main} className={cn("relative flex min-w-0 flex-1 flex-col", view.kind !== "empty" && "page-panel", !showMain && "hidden")}>
         {narrow && view.kind !== "empty" && (
           // Sticky and opaque so iOS 26 shows its colour at the top rather than blurring (see the strip in the sidebar).
           <div className="sticky top-0 z-10 flex shrink-0 items-center border-b bg-background px-1.5 py-1">
@@ -1614,7 +1614,7 @@ export function App() {
           </div>
         )}
         {view.kind === "empty" && (
-          <div className="m-auto flex flex-col items-center gap-1.5 p-6 text-center">
+          <div className="page-card m-auto flex flex-col items-center gap-1.5 p-6 text-center">
             <Logo className="-mt-3 mb-0.5 size-16" />
             <h1 className="text-lg font-semibold tracking-tight">Pick up a thread</h1>
             <p className="mb-3 max-w-85 text-muted-foreground">Choose a thread in the sidebar or start a new one.</p>
@@ -1748,11 +1748,11 @@ export function App() {
       */}
       {!narrow && (
         <div
-          className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background pr-[calc(0.75rem+env(safe-area-inset-right))]"
+          className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background page-strip pr-[calc(0.75rem+env(safe-area-inset-right))]"
           // Elsewhere there are no window controls to clear, so the sidebar runs to the top and the strip starts beside it.
           style={isMac ? undefined : { left: sidebar.width }}
         >
-          {isMac && <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar" style={{ width: sidebar.width }} />}
+          {isMac && <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar sidebar-strip" style={{ width: sidebar.width }} />}
           {topStrip}
         </div>
       )}
@@ -3934,7 +3934,7 @@ function SettingsView({
               </Card>
             </>
           )}
-          <div className={cn("space-y-1 rounded-md bg-background p-2", (pending || errors.length || phone.pending || phone.errors.length) && "sticky bottom-2")}>
+          <div className={cn("space-y-1 rounded-md p-2", (pending || errors.length || phone.pending || phone.errors.length) && "sticky bottom-2 bg-background")}>
             {(phone.pending || phone.errors.length > 0) && <AutosaveStatus queue={destinations} />}
             {phone.errors.length > 0 && (
               <Button size="sm" variant="outline" onClick={() => destinations.takeFailed()}>Use current phone destination</Button>

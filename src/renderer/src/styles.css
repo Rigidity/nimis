@@ -44,7 +44,8 @@
   --info: oklch(0.546 0.245 262.881);
   /* A merged PR or completed issue, as GitHub shows them */
   --merged: oklch(0.541 0.247 293.009);
-  /* The status colors as fills (bars, dots, tints), apart from the same colors as text. */
+  /* The accent and status colors as fills (buttons, bars, dots, tints), apart from the same colors as text. */
+  --primary-fill: var(--primary);
   --success-fill: var(--success);
   --warning-fill: var(--warning);
   --info-fill: var(--info);
@@ -161,6 +162,7 @@
   --color-chart-8: var(--chart-8);
   --color-chart-9: var(--chart-9);
   /* bg-success and the like use the fills, and border-input the field's outline. */
+  --background-color-primary: var(--primary-fill);
   --background-color-success: var(--success-fill);
   --background-color-warning: var(--warning-fill);
   --background-color-info: var(--info-fill);
@@ -321,11 +323,63 @@ body[inert] * {
     color-scheme: dark;
   }
   & ::selection {
-    background-color: var(--primary);
+    background-color: var(--primary-fill);
     color: var(--primary-foreground);
   }
   /* Sonner's own styles are in no layer, so these can't be either. */
   & :is([data-sonner-toast], [data-sonner-toast] :is([data-button], [data-close-button])):focus-visible {
     box-shadow: 0 0 0 2px var(--ring);
+  }
+}
+
+/* A theme's background image, behind everything. The page and the sidebar let some of it through (how much
+   is worked out in src/shared/theme.ts, so text on them reads over any image); everything drawn with a plain
+   bg- class stays solid. Until the image is here they're solid too. */
+:root[data-theme-image] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--theme-image) center / cover no-repeat;
+  animation: theme-image-in 400ms ease-out;
+}
+@keyframes theme-image-in {
+  from {
+    opacity: 0;
+  }
+}
+@layer utilities {
+  .page-panel {
+    :root[data-theme-image] & {
+      background-color: color-mix(in srgb, var(--background) var(--page-panel), transparent);
+    }
+  }
+  .sidebar-panel {
+    :root[data-theme-image] & {
+      background-color: color-mix(in srgb, var(--sidebar) var(--sidebar-panel), transparent);
+    }
+  }
+  /* The strip across the window's top, which pages scroll under: the same panel and the same part of the
+     image, but opaque. Safari on an iPad can't hold an image still behind an element, so there it's plain. */
+  @supports not (-webkit-touch-callout: none) {
+    .page-strip {
+      :root[data-theme-image] & {
+        --strip: color-mix(in srgb, var(--background) var(--page-panel), transparent);
+        background: linear-gradient(var(--strip), var(--strip)), var(--theme-image) center / cover fixed var(--background);
+      }
+    }
+    .sidebar-strip {
+      :root[data-theme-image] & {
+        --strip: color-mix(in srgb, var(--sidebar) var(--sidebar-panel), transparent);
+        background: linear-gradient(var(--strip), var(--strip)), var(--theme-image) center / cover fixed var(--sidebar);
+      }
+    }
+  }
+  /* The empty page and the crash screen have little on them, so the image shows in full around a card. */
+  .page-card {
+    :root[data-theme-image] & {
+      background-color: var(--card);
+      border-radius: var(--radius-xl);
+    }
   }
 }
