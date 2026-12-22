@@ -276,8 +276,9 @@ const PER_PR = 100;
  * commit (check runs from GitHub Actions and apps, and commit statuses from older CI).
  */
 const CHECK_ROLLUP_FIELDS =
-  `statusCheckRollup { state contexts(first: ${PER_PR}) { nodes { __typename ` +
-  `... on CheckRun { name status conclusion title summary detailsUrl } ... on StatusContext { context state description targetUrl } } } }`;
+  `statusCheckRollup { state contexts(first: ${PER_PR}) { pageInfo { hasNextPage } nodes { __typename ` +
+  `... on CheckRun { name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } } } ` +
+  `... on StatusContext { context state description targetUrl createdAt } } } }`;
 const PR_STATUS_FIELDS =
   `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid mergeable reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
   `commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } }`;
@@ -352,14 +353,51 @@ function isRunning(node: Node): boolean {
   return node.__typename === "StatusContext" && node.state === "PENDING";
 }
 
+/**
+ * What makes two entries the same check, and which is newer: a check run's name within its app, workflow
+ * and event (as `gh pr checks` groups them), by check suite, since each workflow run has its own. Null if
+ * GitHub didn't say enough to tell, so that check is kept.
+ */
+function checkVersion(node: Node): { key: string; order: number } | null {
+  if (node.__typename === "StatusContext") {
+    const order = Date.parse(String(node.createdAt));
+    return Number.isFinite(order) ? { key: JSON.stringify(["status", node.context]), order } : null;
+  }
+  const suite = node.checkSuite as { databaseId?: unknown; app?: { slug?: unknown } | null; workflowRun?: { event?: unknown; workflow?: { databaseId?: unknown } | null } | null } | null | undefined;
+  const app = suite?.app?.slug;
+  const workflow = suite?.workflowRun?.workflow?.databaseId;
+  // Without its workflow, an Actions job could be mistaken for another workflow's job of the same name.
+  if (typeof suite?.databaseId !== "number" || !app || (app === "github-actions" && !workflow)) return null;
+  return { key: JSON.stringify([app, workflow, suite.workflowRun?.event, node.name]), order: suite.databaseId };
+}
+
+/** The checks without those a newer run of the same check replaced, which GitHub still lists and counts. */
+function currentChecks(nodes: Node[]): Node[] {
+  const versions = nodes.map(checkVersion);
+  const newest = new Map<string, number>();
+  for (const v of versions) if (v) newest.set(v.key, Math.max(v.order, newest.get(v.key) ?? v.order));
+  return nodes.filter((_, i) => !versions[i] || versions[i].order === newest.get(versions[i].key));
+}
+
+const isPassed = (node: Node) =>
+  node.__typename === "StatusContext" ? node.state === "SUCCESS" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(node.conclusion));
+
 /** A commit's checks, from the CHECK_ROLLUP_FIELDS of a GraphQL answer. */
 function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "running"> {
   const rollup = (commit?.statusCheckRollup ?? null) as Node | null;
-  return {
-    checks: (rollup && ROLLUP_STATE[String(rollup.state)]) ?? null,
-    failed: nodesOf(rollup?.contexts).flatMap((c) => failedCheck(c) ?? []),
-    running: nodesOf(rollup?.contexts).filter(isRunning).length,
-  };
+  const all = nodesOf(rollup?.contexts);
+  const current = currentChecks(all);
+  const failed = current.flatMap((c) => failedCheck(c) ?? []);
+  const running = current.filter(isRunning).length;
+  let checks = (rollup && ROLLUP_STATE[String(rollup.state)]) ?? null;
+  // GitHub's state counts replaced runs too, so work it out again without them. If there are more
+  // checks than were read, one of those may have failed: then only GitHub's state can be trusted to not pass.
+  if (current.length < all.length) {
+    const more = (rollup?.contexts as { pageInfo?: { hasNextPage?: unknown } }).pageInfo?.hasNextPage === true;
+    const state = running ? "pending" : failed.length ? "failing" : current.every(isPassed) ? "passing" : "pending";
+    if (state !== "passing" || !more) checks = state;
+  }
+  return { checks, failed, running };
 }
 
 /** A PR's checks and reviews from the PR_STATUS_FIELDS of a GraphQL answer. */

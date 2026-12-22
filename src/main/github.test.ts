@@ -148,6 +148,68 @@ describe("parseAnswer", () => {
     expect(answer({ state: "CLOSED" })).toBeNull();
   });
 
+  describe("checks a newer run replaced", () => {
+    const run = (name: string, suite: number, conclusion: string | null, over: { app?: string; workflow?: number | null; event?: string; status?: string } = {}) => ({
+      __typename: "CheckRun", name, status: over.status ?? (conclusion ? "COMPLETED" : "IN_PROGRESS"), conclusion, title: null, summary: null, detailsUrl: `https://ci/${suite}/${name}`,
+      checkSuite: {
+        databaseId: suite, app: { slug: over.app ?? "github-actions" },
+        workflowRun: over.workflow === null ? null : { event: over.event ?? "pull_request", workflow: { databaseId: over.workflow ?? 1 } },
+      },
+    });
+    const status = (context: string, createdAt: string, state: string) => ({ __typename: "StatusContext", context, state, description: null, targetUrl: null, createdAt });
+    const read = (state: string, nodes: object[], hasNextPage = false) => {
+      const commits = { nodes: [{ commit: { statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage }, nodes } } } }] };
+      const n7 = { __typename: "PullRequest", number: 7, title: "Retry", state: "OPEN", isDraft: false, headRefOid: "abc", commits };
+      const { checks, failed, running } = parseAnswer({ repo: "a/b", numbers: [7], heads: [] }, JSON.stringify({ data: { repository: { n7 } } })).items[7].pr!;
+      return { checks, failed: failed.map((c) => c.url), running };
+    };
+    const cancelled = ["build", "test", "linux", "package"].map((name) => run(name, 10, "CANCELLED"));
+
+    it("passes when every job in the newer run passed, in either order", () => {
+      const nodes = [...cancelled, ...["build", "test", "linux", "package"].map((name) => run(name, 11, "SUCCESS"))];
+      expect(read("FAILURE", nodes)).toEqual({ checks: "passing", failed: [], running: 0 });
+      expect(read("FAILURE", nodes.reverse())).toEqual({ checks: "passing", failed: [], running: 0 });
+    });
+
+    it("counts only the real failure in the newer run", () => {
+      const nodes = [...cancelled, run("build", 11, "SUCCESS"), run("test", 11, "SUCCESS"), run("linux", 11, "SKIPPED"), run("package", 11, "FAILURE")];
+      expect(read("FAILURE", nodes)).toEqual({ checks: "failing", failed: ["https://ci/11/package"], running: 0 });
+    });
+
+    it("is pending while the newer run is going, even after a real failure in either", () => {
+      expect(read("FAILURE", [run("build", 10, "FAILURE"), run("test", 10, "CANCELLED"), run("build", 11, "SUCCESS"), run("test", 11, null)])).toEqual({ checks: "pending", failed: [], running: 1 });
+      expect(read("FAILURE", [run("build", 10, "CANCELLED"), run("test", 10, "CANCELLED"), run("build", 11, "FAILURE"), run("test", 11, null)]))
+        .toEqual({ checks: "pending", failed: ["https://ci/11/build"], running: 1 });
+      // Waiting on an approval isn't running, but it hasn't passed.
+      expect(read("FAILURE", [run("deploy", 10, "CANCELLED"), run("deploy", 11, null, { status: "WAITING" })])).toEqual({ checks: "pending", failed: [], running: 0 });
+    });
+
+    it("doesn't pass when the newest run was cancelled, or an older pass was replaced by a failure", () => {
+      expect(read("FAILURE", [run("test", 10, "SUCCESS"), run("test", 11, "CANCELLED")])).toEqual({ checks: "failing", failed: ["https://ci/11/test"], running: 0 });
+      expect(read("FAILURE", [run("test", 10, "SUCCESS"), run("test", 11, "FAILURE")])).toEqual({ checks: "failing", failed: ["https://ci/11/test"], running: 0 });
+    });
+
+    it("keeps same-named checks from other workflows, events and apps, and those it can't place", () => {
+      const failed = (node: object) => read("FAILURE", [run("test", 9, "CANCELLED"), node, run("test", 11, "SUCCESS")]);
+      for (const over of [{ workflow: 2 }, { event: "push" }, { app: "other-ci", workflow: null }, { workflow: null }])
+        expect(failed(run("test", 10, "FAILURE", over))).toEqual({ checks: "failing", failed: ["https://ci/10/test"], running: 0 });
+      expect(failed({ ...run("test", 10, "FAILURE"), checkSuite: null })).toMatchObject({ checks: "failing", failed: ["https://ci/10/test"] });
+      // Another app's check has no workflow, and is still replaced by its own newer run.
+      expect(read("FAILURE", [run("test", 10, "FAILURE", { app: "other-ci", workflow: null }), run("test", 11, "SUCCESS", { app: "other-ci", workflow: null })]).checks).toBe("passing");
+    });
+
+    it("goes by the newest legacy status of each context, apart from check runs of the same name", () => {
+      const old = status("test", "2026-12-22T14:00:00Z", "FAILURE");
+      expect(read("FAILURE", [status("test", "2026-12-22T15:00:00Z", "SUCCESS"), old])).toEqual({ checks: "passing", failed: [], running: 0 });
+      expect(read("FAILURE", [old, status("test", "2026-12-22T15:00:00Z", "PENDING")])).toEqual({ checks: "pending", failed: [], running: 1 });
+      expect(read("FAILURE", [old, run("test", 10, "CANCELLED"), run("test", 11, "SUCCESS")])).toMatchObject({ checks: "failing", failed: [null] });
+    });
+
+    it("doesn't call it passing when there are more checks than it read", () => {
+      expect(read("FAILURE", [run("test", 10, "CANCELLED"), run("test", 11, "SUCCESS")], true)).toEqual({ checks: "failing", failed: [], running: 0 });
+    });
+  });
+
   it("reads what's left of the rate limit, if GitHub says", () => {
     const repo = { n5: { __typename: "Issue", number: 5, title: "Bug", state: "OPEN" } };
     const read = (rateLimit: unknown) => parseAnswer({ repo: "a/b", numbers: [5], heads: [] }, JSON.stringify({ data: { rateLimit, repository: repo } })).rateLimit;
