@@ -53,14 +53,18 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
     setEditing(null);
   }, [closed, takenOver]);
 
-  // The list scrolls, so a message moved with its buttons is kept in view, and the buttons with it.
+  // The list scrolls, so a message that was just moved or edited is kept in view.
   const list = useRef<HTMLOListElement>(null);
   const moved = useRef<string | null>(null);
+  const reveal = (id: string) => list.current?.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
   useEffect(() => {
-    if (!moved.current) return;
-    list.current?.children[items.findIndex((m) => m.id === moved.current)]?.scrollIntoView({ block: "nearest" });
+    if (moved.current) reveal(moved.current);
     moved.current = null;
   }, [queue]);
+  const editingId = editing?.id;
+  useEffect(() => {
+    if (editingId) return () => reveal(editingId);
+  }, [editingId]);
 
   if (!queue || !items.length) return null;
 
@@ -120,7 +124,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const anySending = items.some((m) => m.sending);
   const hint = queueHint(queue, busy, canSend);
   return (
-    <div className={cn("mb-2 flex flex-col rounded-xl border bg-muted/40 p-1.5 shadow-sm", items.length > 1 && !editing ? "min-h-30" : "shrink-0")} aria-label="Queued messages">
+    <div className={cn("mb-2 flex flex-col rounded-xl border bg-muted/40 p-1.5 shadow-sm", editing ? "shrink-0" : "min-h-20")} aria-label="Queued messages">
       <div className="flex shrink-0 items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
         <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground">
           <ListOrdered className="size-3.5" />
@@ -145,6 +149,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
         {items.map((m, i) => (
           <li
             key={m.id}
+            data-id={m.id}
             className={cn("relative flex shrink-0 items-start gap-1 rounded-lg border bg-card py-1.5 pr-1.5 pl-0.5 text-sm", dragging === m.id && "opacity-50")}
             onDragOver={(e) => onDragOver(e, m.id)}
             onDrop={onDrop}

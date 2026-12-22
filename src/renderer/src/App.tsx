@@ -2307,7 +2307,7 @@ const ThreadView = memo(function ThreadView({
       </header>
 
       {/* Kept mounted (its scroll, the composer's draft) while another tab hides it. Files dropped anywhere on it go to the composer. */}
-      <div ref={chat} tabIndex={-1} className={cn("relative col-start-1 row-span-2 row-start-2 grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_fit-content(calc(100%-8rem))]", panels.shown !== "chat" && "hidden")}>
+      <div ref={chat} tabIndex={-1} className={cn("relative col-start-1 row-span-2 row-start-2 grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_fit-content(min(100%,max(100%-8rem,14.25rem)))]", panels.shown !== "chat" && "hidden")}>
         <LinksContext.Provider value={linksContext}>
           <RoleReviewProviders.Provider value={settings?.providers}>
           <Profiler id="timeline" onRender={onProfilerRender}>
@@ -2344,7 +2344,8 @@ const ThreadView = memo(function ThreadView({
           </RoleReviewProviders.Provider>
         </LinksContext.Provider>
 
-        {/* The top padding leaves room for the text box's focus ring, which this would clip. When space is short the queue shrinks first. */}
+        {/* Leaves the chat 8rem, unless the text box needs it. When space is short the queue shrinks first.
+            The top padding is room for the text box's focus ring, which this would clip. */}
         <div className="flex min-h-0 flex-col overflow-y-auto px-6 pt-1 pb-5 max-md:px-3 max-md:pb-3">
           <div className="mx-auto flex min-h-0 w-full max-w-3xl flex-col">
             {thread.settledAt !== null && <SettledBanner thread={thread} settings={settings} />}

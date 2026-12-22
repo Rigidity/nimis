@@ -29,9 +29,8 @@ it("scrolls a long queue in a list of its own, under a header that stays put", (
   expect(list.match(/<li/g)).toHaveLength(16);
 });
 
-it("gives way to the text box when space is short, unless it holds one message", () => {
-  const panel = (count: number) => render(count).match(/class="([^"]*)" aria-label="Queued messages"/)![1].split(" ");
-  expect(panel(2)).not.toContain("shrink-0");
-  expect(panel(2)).toContain("min-h-30");
-  expect(panel(1)).toContain("shrink-0");
+it("gives way to the text box when space is short", () => {
+  const panel = render(2).match(/class="([^"]*)" aria-label="Queued messages"/)![1].split(" ");
+  expect(panel).toContain("min-h-20");
+  expect(panel).not.toContain("shrink-0");
 });
