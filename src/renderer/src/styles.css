@@ -292,6 +292,13 @@ body[inert] * {
   :where(:root[data-theme]) :is(.focus-visible\:ring-destructive\/20, .dark\:focus-visible\:ring-destructive\/40:is(.dark *)):focus-visible {
     --tw-ring-color: var(--destructive-fill);
   }
+  /* The sidebar's resize handle and the Watching rows, which mark focus their own way. */
+  :where(:root[data-theme]) .group\/resize:focus-visible > * {
+    background-color: var(--ring);
+  }
+  :where(:root[data-theme]) .focus-visible\:bg-accent:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ring);
+  }
   :where(:root[data-theme]) :is(.opacity-60, .opacity-70, .opacity-75, .opacity-80, .hover\:opacity-80:hover) {
     opacity: 1;
   }
@@ -316,5 +323,9 @@ body[inert] * {
   & ::selection {
     background-color: var(--primary);
     color: var(--primary-foreground);
+  }
+  /* Sonner's own styles are in no layer, so these can't be either. */
+  & :is([data-sonner-toast], [data-sonner-toast] :is([data-button], [data-close-button])):focus-visible {
+    box-shadow: 0 0 0 2px var(--ring);
   }
 }

@@ -76,9 +76,16 @@ describe("the UI's colors", () => {
     expect(color(String.raw`ring-ring\\/`)).toEqual(["--tw-ring-color: var(--ring);"]);
     expect(color(String.raw`ring-destructive\\/`)).toEqual(["--tw-ring-color: var(--destructive-fill);"]);
     expect(color(String.raw`\.opacity-`)).toEqual(["opacity: 1;"]);
-    expect(rules).toHaveLength(9);
+    expect(color(String.raw`\.group\\/resize:focus-visible > \*`)).toEqual(["background-color: var(--ring);"]);
+    expect(color(String.raw`\.focus-visible\\:bg-accent:focus-visible`)).toEqual(["box-shadow: inset 0 0 0 2px var(--ring);"]);
+    expect(rules).toHaveLength(11);
     // The system's own controls and selected text.
     expect(css).toMatch(/\n}\n:root\[data-theme\] \{\n  color-scheme: light;[^}]*}\n  & ::selection \{\n    background-color: var\(--primary(?:-fill)?\);\n    color: var\(--primary-foreground\);/);
+    expect(css).toMatch(/\n  & :is\(\[data-sonner-toast\], \[data-sonner-toast\] :is\(\[data-button\], \[data-close-button\]\)\):focus-visible \{\n    box-shadow: 0 0 0 2px var\(--ring\);/);
+    // The only controls outside the shared components that turn the browser's outline off, which have rules above.
+    expect(found(/outline-(?:none|hidden)/g).map((f) => f.where).filter((where) => !where.startsWith("components/")).sort()).toEqual([
+      "AssistantTracking.tsx: outline-hidden", "SidebarResizeHandle.tsx: outline-none",
+    ]);
     expect(css.slice(css.indexOf("@layer utilities")).match(/color-scheme:|::selection/g)).toHaveLength(3);
     for (const [, selector] of rules) expect(selector.trim()).toMatch(/^:where\(:root\[data-theme\]\) /);
   });
