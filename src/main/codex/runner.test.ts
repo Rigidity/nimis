@@ -316,7 +316,6 @@ describe("Codex forks", () => {
     expect(server.last("thread/start")!.developerInstructions).toContain("/old");
     expect(input).toContain("source request");
     expect(input).toContain("source answer");
-    expect(input).toContain("in thread " + t.source);
     expect(input).not.toContain("after the fork point");
     expect(await t.turn(id, "second")).not.toContain("source request");
     expect(server.count("thread/start")).toBe(1);
@@ -353,6 +352,9 @@ describe("Codex forks", () => {
       const order = ["source request", "source answer", "fork request", "fork answer"].map(text => input.indexOf(text));
       expect(order[0]).toBeGreaterThan(-1);
       expect(order).toEqual(order.toSorted((a, b) => a - b));
+      // Quoted event numbers belong to the thread they came from.
+      expect(input.indexOf("in thread " + t.source)).toBeGreaterThan(-1);
+      expect(input.indexOf("in thread " + t.source)).toBeLessThan(order[0]);
       expect(input).not.toContain("after the fork point");
     }
     t.backend.shutdown();
