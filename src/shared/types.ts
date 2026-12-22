@@ -1233,6 +1233,8 @@ export interface PrivateThreads {
     updatedAt: number;
     /** Its worktree, if it has one that still exists, and what deleting that would lose (null for nothing). */
     worktree: { path: string; atRisk: string | null } | null;
+    /** What an earlier attempt to remove its worktree left on disk, and where; null for nothing. */
+    leftover: string | null;
   }[];
   /** How many of the former private window's conversations couldn't be read in yet. The next start tries again. */
   unread: number;

@@ -223,7 +223,7 @@ export function CreationEditor({ preview, name, setName, draft, setDraft, busy, 
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Create an ordinary assistant</DialogTitle>
+        <DialogTitle>Create an assistant</DialogTitle>
         <DialogDescription className="break-all">
           New folder {preview.folder}<br />Home {preview.home}<br />Primary thread {preview.primaryId}
         </DialogDescription>

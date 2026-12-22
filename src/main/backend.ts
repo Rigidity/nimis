@@ -3567,8 +3567,8 @@ export class Backend {
   /** See NimisApi.listPrivateThreads. */
   async listPrivateThreads(): Promise<PrivateThreads> {
     const withheld = this.store.listThreads(undefined, true).filter(t => this.isLocalOnly(t.id));
-    const threads = await mapLimit(withheld, 6, async ({ id, title, projectId, updatedAt, worktreePath }) => ({
-      id, title, updatedAt,
+    const threads = await mapLimit(withheld, 6, async ({ id, title, projectId, updatedAt, worktreePath, cleanupBlocked }) => ({
+      id, title, updatedAt, leftover: worktreePath ? null : cleanupBlocked,
       project: this.store.getProject(projectId)?.name ?? null,
       worktree: worktreePath && existsSync(worktreePath) ? {
         path: worktreePath,
@@ -3668,7 +3668,7 @@ export class Backend {
     // Only create_thread takes the override: not a fork (manage_thread) or a schedule's run.
     const override = input.fork || recheckSchedule || request?.refreshSchedule ? undefined : "overrideUsageStop";
     if (input.permissionMode !== undefined) input = { ...input, permissionMode: parsePermissionMode(input.permissionMode) };
-    // An older client may still ask for a private thread. Never start one that isn't.
+    // An older client may still ask for a private thread. Refuse, rather than start an ordinary one.
     if (!isOrdinary(input) || (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
     if (fromThread) this.checkDelegator(fromThread);
     if (input.workerRole !== undefined && (!input.workerRole || input.fork)) throw new Error("Choose a role for a fresh worker.");

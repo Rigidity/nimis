@@ -331,11 +331,12 @@ describe("a performance recording", () => {
   /** The service with the desktop app's recorder. `fail` breaks one stage; `begun` counts Chromium's recordings. */
   async function recorder() {
     const t = start();
-    const state = { fail: "", begun: 0, open: false, shown: [] as string[] };
+    const state = { fail: "", begun: 0, open: false, profiling: 0, shown: [] as string[] };
     const at = (stage: string) => { if (state.fail === stage) throw new Error(`${stage} failed`); };
     const profile = (process: string) => async () => {
       at(`${process} profile`);
-      return async () => { at(`${process} profile's end`); return { process }; };
+      state.profiling++;
+      return async () => { state.profiling--; at(`${process} profile's end`); return { process }; };
     };
     vi.spyOn(perf, "startCpuProfile").mockImplementation(profile("backend"));
     const folder = join(t.dir, "traces");
@@ -386,14 +387,14 @@ describe("a performance recording", () => {
     expect(t.state.open).toBe(true);
     await expect(first).resolves.toMatch(/\.json$/);
     await expect(next.service.handlers.recordPerfTrace(1)).resolves.toMatch(/\.json$/);
-    expect(t.state.begun).toBe(2);
+    expect([t.state.begun, t.state.profiling]).toEqual([2, 0]);
   });
 
   it.each(["backend profile", "start", "main profile", "main profile's end", "stop", "backend profile's end"])("can start again after its %s failed", async stage => {
     const t = await recorder();
     t.state.fail = stage;
     await expect(t.record()).rejects.toThrow(`${stage} failed`);
-    expect(t.state.open).toBe(false);
+    expect([t.state.open, t.state.profiling]).toEqual([false, 0]);
     // One that didn't finish leaves no trace behind and shows none.
     if (stage.startsWith("main")) expect([readdirSync(t.folder), t.state.shown]).toEqual([[], []]);
     t.state.fail = "";

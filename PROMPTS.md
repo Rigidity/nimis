@@ -1450,7 +1450,7 @@ Schedule requested work in any registered repository or @no-project. Paired runs
 - `input.anyOf.1.threadId` — Active ordinary thread to watch, or null. Required for idle, attention and thread delivery.
 - `input.anyOf.1.roleId` — Shared role ID for worker delivery only.
 - `input.anyOf.1.briefing` — Include project changes. Requires a repository and no watched thread.
-- `input.anyOf.1.primaryId` — Exact ordinary assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling.
+- `input.anyOf.1.primaryId` — Exact assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling.
 - `requestId` — Unique per creation. Reuse on retry, even after deletion.
 - `userRequested` — When the user asked for an idle follow-up without an assistant. It becomes the user's schedule.
 
@@ -1691,7 +1691,7 @@ Move a waiting request first with direct user approval except in bypass mode or 
 
 ### propose_assistant_settings
 
-Propose one ordinary assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Bypass applies immediately. Otherwise the user reviews on Mac or paired phone (Mac only for browser switches). One proposal waits until decided or turn end. Never include secrets. Use automaticSaving for local memory saving only. Use followUp for a new assistant-owned schedule. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.
+Propose one assistant change. For create use primaryId null, a name and blank or coding preset, with optional extra instructions. Creates a fresh home in Plan mode using the configured model. For an existing assistant replace instructions, add, edit or delete a preference (zero-based index), or use profile for one name, model ID, effort, permissionMode or browserProfile. Switching browser profiles can expose saved logins to this assistant. Propose provider switches and Codex permission increases from another thread while the assistant is idle. Switching providers requests a new session that may spend usage. Bypass applies immediately. Otherwise the user reviews on Mac or paired phone (Mac only for browser switches). One proposal waits until decided or turn end. Never include secrets. Use automaticSaving for local memory saving only. Use followUp for a new assistant-owned schedule. For requested schedules including assistant follow-ups use create_schedule directly. No grants or visibility changes.
 
 - `primaryId` — Null only for create. Otherwise the exact assistant thread ID from list_threads or current_thread.
 - `change.oneOf.3.enabled` — Save edits to existing memory notes automatically and request note updates before manual session changes.
@@ -1923,7 +1923,7 @@ Replace a managed schedule, or any other with userRequested, using the full requ
 - `input.anyOf.1.threadId` — Active ordinary thread to watch, or null. Required for idle, attention and thread delivery.
 - `input.anyOf.1.roleId` — Shared role ID for worker delivery only.
 - `input.anyOf.1.briefing` — Include project changes. Requires a repository and no watched thread.
-- `input.anyOf.1.primaryId` — Exact ordinary assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling.
+- `input.anyOf.1.primaryId` — Exact assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling.
 - `userRequested` — When the user asked for this. Also reaches the user's and other agents' schedules in any project, and rebinds an assistant follow-up to its assistant's and watched thread's current provider and permission modes, within the permission caps.
 
 ### wait_for

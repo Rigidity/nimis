@@ -47,7 +47,8 @@ const REFUSED_GLASSES_TOKEN = "Nimis didn't accept this token. Make a new one in
 const GLASSES_PATH = /^\/even(?:\/v1)?(?:\/(models|chat\/completions))?\/?$/;
 /**
  * Fields naming a destination, which the glasses' endpoint can't honor: the question would otherwise
- * go to the default assistant when another was meant. Other fields are ignored.
+ * go to the default assistant when another was meant. The last two asked for conversations Nimis no
+ * longer has, which an ordinary one mustn't stand in for. Other fields are ignored.
  */
 const GLASSES_DESTINATIONS = ["assistantId", "threadId", "projectId", "privacy", "incognito"];
 /** Added to what was asked, so the assistant answers in a form the glasses' small display shows whole. */
@@ -80,7 +81,7 @@ export type CallTable = Record<string, (...args: unknown[]) => unknown>;
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
  * decided. Paired devices can manage remote access, relaunch Nimis, review, edit, apply or cancel
  * assistant settings and worker role proposals ("proposal": scoped to the proposal's thread), and manage
- * an ordinary assistant's integrations (its browser profile and managed MCP accounts: "home" checks both
+ * an assistant's integrations (its browser profile and managed MCP accounts: "home" checks both
  * the home and the primary thread). Reply memory inspection and placement of the native browser view
  * stay on the originating Mac.
  */
@@ -794,7 +795,7 @@ export class RemoteAccess {
           // Switching browser profiles can expose saved logins. Cancelling it from here is fine.
           if (proposal.browserProfile && name !== "cancelAssistantSettings") throw new Error("Review browser profile changes in Nimis on the Mac. You can cancel this proposal here.");
         }
-        // From an older client. Never answer with a thread that isn't private.
+        // An older client may ask for a private thread. Refuse, rather than start an ordinary one.
         if (name === "createThread" && (typeof first !== "object" || first === null || !isOrdinary(first))) throw new Error("Unavailable.");
         // The window is told why. A paired device isn't told that a project holds withheld private threads.
         if (name === "removeProject" && typeof first === "string") {

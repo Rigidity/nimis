@@ -46,7 +46,7 @@ it.each([true, false])("explains the reviewed new home and access (first %s)", f
     name: "Edited", draft: "Updated", busy: false, save: () => { throw new Error("Unexpected save"); },
     cancel: () => {}, setDraft: () => {}, setName: () => {},
   })));
-  for (const text of ["ordinary assistant", "/new/folder", "home-id", "primary-id", "Edited", "Updated",
+  for (const text of ["Create an assistant", "/new/folder", "home-id", "primary-id", "Edited", "Updated",
     first ? "first assistant" : "default assistant stays", "test-model", "high effort", "Plan (read-only + network",
     "registered project code", "eligible messages and replies", "linked MCP accounts on request", "Separate browser profile", "Provider tools", "Local memory saving is on by default", "Automatic recall from connected accounts stays off", "paired devices",
     "Blank", "Coding", "Restore proposal", "Cancel proposal", "Approve and create"]) expect(html).toContain(text);

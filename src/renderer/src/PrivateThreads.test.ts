@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { PrivateThreads as Pending } from "@shared/types";
 import { Dialog } from "@/components/ui/dialog";
 import { drafts } from "./drafts";
-import { askAtLaunch, couldNotRemove, deletePrivateThread, deletionNote, PrivateThreadsPrompt } from "./PrivateThreads";
+import { askAtLaunch, deletePrivateThread, deletionNote, PrivateThreadsPrompt, withStuck } from "./PrivateThreads";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), dismiss: vi.fn() } }));
 vi.mock("./drafts", () => ({ drafts: { discardThread: vi.fn() } }));
@@ -14,7 +14,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const thread = { id: "t", title: "Trip ideas", project: "app" as string | null, updatedAt: 0, worktree: null };
+const thread = { id: "t", title: "Trip ideas", project: "app" as string | null, updatedAt: 0, worktree: null, leftover: null as string | null };
 const path = "/worktrees/app/t";
 const atRisk = "it has uncommitted changes";
 
@@ -29,23 +29,32 @@ it("says what deleting a private thread does to its files", () => {
 it("deletes a worktree only when nothing in it would be lost, and the unsent draft only with the thread", async () => {
   const deleteThread = vi.fn(async () => ({ keptBranch: null }));
   vi.stubGlobal("window", { nimis: { deleteThread } });
-  await deletePrivateThread(thread);
-  await deletePrivateThread({ ...thread, worktree: { path, atRisk: null } });
-  await deletePrivateThread({ ...thread, worktree: { path, atRisk } });
+  const stuck = vi.fn();
+  await deletePrivateThread(thread, stuck);
+  await deletePrivateThread({ ...thread, worktree: { path, atRisk: null } }, stuck);
+  await deletePrivateThread({ ...thread, worktree: { path, atRisk } }, stuck);
   expect(deleteThread.mock.calls).toEqual([["t", false], ["t", true], ["t", false]]);
   expect(drafts.discardThread).toHaveBeenCalledTimes(3);
   deleteThread.mockRejectedValueOnce(new Error("busy"));
-  await expect(deletePrivateThread(thread)).rejects.toThrow("busy");
+  await expect(deletePrivateThread(thread, stuck)).rejects.toThrow("busy");
   expect(drafts.discardThread).toHaveBeenCalledTimes(3);
+  expect(stuck).not.toHaveBeenCalled();
 });
 
 it("says why a worktree git won't remove stays, and then deletes the thread without it", async () => {
   const deleteThread = vi.fn(async () => ({ keptBranch: null }));
   vi.stubGlobal("window", { nimis: { deleteThread } });
-  const stays = { ...thread, worktree: { path, atRisk: couldNotRemove(new Error("Error invoking remote method 'deleteThread': Error: cannot remove a locked working tree")) } };
-  expect(deletionNote(stays)).toBe(`Its worktree stays in ${path}, because Nimis couldn't remove it (cannot remove a locked working tree).`);
-  await deletePrivateThread(stays);
-  expect(deleteThread).toHaveBeenCalledExactlyOnceWith("t", false);
+  deleteThread.mockRejectedValueOnce(new Error("Error invoking remote method 'deleteThread': Error: cannot remove a locked working tree"));
+  const listed = { ...thread, worktree: { path, atRisk: null } };
+  let why: string | undefined;
+  await expect(deletePrivateThread(withStuck(listed, why), (reason) => { why = reason; })).rejects.toThrow("locked");
+  const again = withStuck(listed, why);
+  expect(deletionNote(again)).toBe(`Its worktree stays in ${path}, because Nimis couldn't remove it (cannot remove a locked working tree).`);
+  await deletePrivateThread(again, () => {});
+  expect(deleteThread.mock.calls).toEqual([["t", true], ["t", false]]);
+  expect(withStuck(thread, why)).toBe(thread);
+  // One Git only partly removed isn't a worktree any more, but its files are still somewhere.
+  expect(deletionNote({ ...thread, leftover: `Some files are left in ${path}.` })).toBe(`Some files are left in ${path}. They stay there.`);
 });
 
 /** Runs askAtLaunch over these answers in turn. */

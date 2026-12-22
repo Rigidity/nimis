@@ -1838,9 +1838,12 @@ export class Store {
         this.db.exec("ROLLBACK");
         return undefined;
       }
-      this.db.prepare(`INSERT INTO message_text (thread_id, seq, text)
-        SELECT thread_id, seq, text FROM (SELECT thread_id, seq, ${replyText("events.json")} AS text FROM events WHERE thread_id = ?)
-        WHERE trim(text, char(32, 9, 10, 13)) <> '' ORDER BY seq`).run(id);
+      // Numbered before every other message: search looks at the highest numbers first, as the most recent.
+      const { first } = this.db.prepare("SELECT coalesce(min(id), 1) AS first FROM message_text").get() as { first: number };
+      this.db.prepare(`INSERT INTO message_text (id, thread_id, seq, text)
+        SELECT ? - row_number() OVER (ORDER BY seq DESC), thread_id, seq, text
+        FROM (SELECT thread_id, seq, ${replyText("events.json")} AS text FROM events WHERE thread_id = ?)
+        WHERE trim(text, char(32, 9, 10, 13)) <> ''`).run(first, id);
       this.moveThreadToTop(id);
       this.db.exec("COMMIT");
     } catch (error) {
@@ -1887,9 +1890,7 @@ export class Store {
       if (instructions !== undefined) this.setAssistantInstructions(thread.projectId, instructions, presetVersion);
       const result = this.insertThread(thread);
       this.db.exec("COMMIT");
-      if (isOrdinary(thread)) {
-        for (const scope of this.proposalScopes) if (scope.kind === "create") this.proposalScopes.delete(scope);
-      }
+      for (const scope of this.proposalScopes) if (scope.kind === "create") this.proposalScopes.delete(scope);
       return result;
     } catch (error) {
       this.db.exec("ROLLBACK");

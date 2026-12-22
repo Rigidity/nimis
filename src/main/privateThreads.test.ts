@@ -7,7 +7,7 @@ import { githubLink } from "@shared/links";
 import { localEvent } from "@shared/privacy";
 import { NO_PROJECT, type CreateThreadInput, type Thread } from "@shared/types";
 import { legacyPrivateAssistant, legacyPrivateChat, makeBackend, makeProject, sh, tempDir, waitFor, withhold } from "../test/helpers";
-import { Store } from "./db";
+import { MIGRATIONS, Store } from "./db";
 import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { nimisMcp } from "./mcp";
 import { THREAD_UNAVAILABLE } from "./mcpInspection";
@@ -161,7 +161,7 @@ describe("a withheld private thread", () => {
     // Git won't remove a locked one. The thread stays until it's deleted without it.
     sh(repo, "worktree", "lock", path);
     await expect(u.backend.deleteThread(id, true)).rejects.toThrow(/locked/);
-    expect((await u.backend.listPrivateThreads()).threads.map(x => x.id)).toEqual([id]);
+    expect((await u.backend.listPrivateThreads()).threads).toMatchObject([{ id, leftover: null, worktree: { path } }]);
     sh(repo, "worktree", "unlock", path);
     await u.backend.deleteThread(id, true);
     expect([existsSync(path), sh(repo, "branch", "--list", "test/half-made").trim()]).toEqual([false, ""]);
@@ -225,7 +225,7 @@ describe("answering for a private thread", () => {
     const { threads, unread, copies } = await backend.listPrivateThreads();
     expect(threads).toHaveLength(3);
     const of = (id: string) => threads.find(x => x.id === id);
-    expect(of(clean.id)).toEqual({ id: clean.id, title: clean.title, updatedAt: expect.any(Number), project: project.name, worktree: { path: clean.worktreePath, atRisk: null } });
+    expect(of(clean.id)).toEqual({ id: clean.id, title: clean.title, leftover: null, updatedAt: expect.any(Number), project: project.name, worktree: { path: clean.worktreePath, atRisk: null } });
     expect(of(dirty.id)?.worktree).toEqual({ path: dirty.worktreePath, atRisk: expect.stringContaining("uncommitted changes") });
     expect(of(general.id)).toMatchObject({ project: null, worktree: null });
     expect([unread, copies]).toEqual([0, []]);
@@ -246,10 +246,22 @@ describe("answering for a private thread", () => {
     store.appendEvent(kept.id, { kind: "user", text: "secondWord618", fromUser: true });
     store.appendEvent(kept.id, { kind: "reply", blocks: [{ type: "text", text: "replyWord926" }] });
     await waitFor(() => !!backend["changes"].all()[kept.id], "its changes to be counted");
-    const before = JSON.stringify(store.listEvents(kept.id));
     const seen = t.events.length;
     const { privacy: _, ...rest } = store.getThread(kept.id)!;
+    // Newest of what search finds, for now. What was said in the kept thread came before it, whatever is kept when.
+    store.appendEvent(other.id, { kind: "user", text: "sharedWord355", fromUser: true });
+    store.appendEvent(kept.id, { kind: "user", text: "sharedWord355 again", fromUser: true });
+    const before = JSON.stringify(store.listEvents(kept.id));
+    const newest = () => store["db"].prepare("SELECT thread_id FROM message_text ORDER BY id DESC LIMIT 1").get();
+    expect(newest()).toEqual({ thread_id: other.id });
+    // A linked desktop looked while it was withheld.
+    new PairedThreads(backend, store, true).directory();
     backend.keepPrivateThread(kept.id);
+    expect(newest()).toEqual({ thread_id: other.id });
+    expect(backend.searchThreads("sharedWord355").map(r => r.threadId).sort()).toEqual([kept.id, other.id].sort());
+    const order = store["db"].prepare("SELECT seq FROM message_text WHERE thread_id = ? ORDER BY id").all(kept.id).map(r => Number(r.seq));
+    expect(order.length).toBeGreaterThan(3);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(store.getThread(kept.id)).toEqual({ ...rest, hideFromComputers: true, position: expect.any(Number) });
     expect(backend.listThreads().map(x => x.id)).toEqual([kept.id, other.id]);
     expect(JSON.stringify(store.listEvents(kept.id))).toBe(before);
@@ -331,10 +343,26 @@ describe("answering for a private thread", () => {
     await backend.shutdown();
   });
 
+  it("can go without a worktree Git won't remove, and says where files are that one left", async () => {
+    const t = await makeProject();
+    const locked = await finished(t, { prompt: "hello", workspace: "worktree" });
+    sh(t.repo, "worktree", "lock", locked.worktreePath!);
+    await expect(t.backend.deleteThread(locked.id, true)).rejects.toThrow(/locked/);
+    await t.backend.deleteThread(locked.id, false);
+    expect([t.store.hasThread(locked.id), existsSync(locked.worktreePath!)]).toEqual([false, true]);
+    const partly = await finished(t, { prompt: "hello" });
+    const left = "The worktree was only partly removed: some files are left in /x.";
+    t.store.updateThread(partly.id, { worktreePath: null, cleanupBlocked: left });
+    expect((await t.backend.listPrivateThreads()).threads).toMatchObject([{ id: partly.id, leftover: left, worktree: null }]);
+    await t.backend.shutdown();
+  });
+
   it("names the database copies that hold private conversations, and only those", async () => {
     const dir = tempDir();
     const file = join(dir, "nimis.db");
     const seed = new Store(file);
+    // One from before there were private threads, and one from when there were, without any.
+    new Store(`${file}.before-migration-40`, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("ADD COLUMN privacy"))))["db"].close();
     seed["db"].prepare("VACUUM INTO ?").run(`${file}.before-migration-50`);
     legacyPrivateChat(seed, "Trip ideas", [["Where in May?", "Lisbon."]]);
     seed["db"].close();

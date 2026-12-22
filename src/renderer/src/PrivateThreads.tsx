@@ -29,7 +29,8 @@ function copiesSeen(copies: string[]): boolean {
 }
 
 /** What deleting the thread does to its files. */
-export function deletionNote({ worktree, project }: PrivateThread): string {
+export function deletionNote({ worktree, project, leftover }: PrivateThread): string {
+  if (leftover) return `${leftover} They stay there.`;
   if (worktree?.atRisk) return `Its worktree stays in ${worktree.path}, because ${worktree.atRisk}.`;
   if (worktree) return "Its worktree goes too. A branch with unmerged commits is kept.";
   return project === null ? "Files it saved stay in its folder." : "Files in the project stay as they are.";
@@ -120,11 +121,19 @@ export function PrivateThreadsPrompt({ pending: { threads, unread, copies }, bus
 }
 
 /** Why a worktree stays after all, as deletionNote words it: one that's locked or has submodules, say, which git won't remove. */
-export const couldNotRemove = (error: unknown): string => `Nimis couldn't remove it (${errorText(error)})`;
+const couldNotRemove = (error: unknown): string => `Nimis couldn't remove it (${errorText(error)})`;
 
-/** Deletes the thread, and its worktree unless that holds unsaved work. */
-export async function deletePrivateThread({ id, worktree }: PrivateThread): Promise<void> {
-  const { keptBranch } = await window.nimis.deleteThread(id, !!worktree && !worktree.atRisk);
+/** The thread with why its worktree stays, if deleting it failed before. Deleting it again leaves the worktree. */
+export const withStuck = (t: PrivateThread, why: string | undefined): PrivateThread =>
+  t.worktree && why ? { ...t, worktree: { ...t.worktree, atRisk: t.worktree.atRisk ?? why } } : t;
+
+/** Deletes the thread, and its worktree unless that holds unsaved work. `stuck` is told why the worktree couldn't be removed. */
+export async function deletePrivateThread({ id, worktree }: PrivateThread, stuck: (why: string) => void): Promise<void> {
+  const removes = !!worktree && !worktree.atRisk;
+  const { keptBranch } = await window.nimis.deleteThread(id, removes).catch((error) => {
+    if (removes) stuck(couldNotRemove(error));
+    throw error;
+  });
   // No event says it's gone, since none said it was there.
   drafts.discardThread(id);
   if (keptBranch) toast.info(`Kept the branch ${keptBranch}: it has commits that aren't merged.`);
@@ -163,7 +172,7 @@ export function PrivateThreads() {
 
   if (!pending) return null;
   const { unread, copies } = pending;
-  const threads = pending.threads.map((t) => t.worktree && stuck[t.id] ? { ...t, worktree: { ...t.worktree, atRisk: t.worktree.atRisk ?? stuck[t.id] } } : t);
+  const threads = pending.threads.map((t) => withStuck(t, stuck[t.id]));
   const waiting = threads.length + unread;
 
   const answer = async (id: string, act: () => Promise<void>) => {
@@ -181,14 +190,8 @@ export function PrivateThreads() {
     if (!failed) setConfirming(null);
     setBusy(null);
   };
-  const remove = (thread: PrivateThread) => answer(thread.id, async () => {
-    try {
-      await deletePrivateThread(thread);
-    } catch (error) {
-      if (thread.worktree && !thread.worktree.atRisk) setStuck((old) => ({ ...old, [thread.id]: couldNotRemove(error) }));
-      throw error;
-    }
-  });
+  const remove = (thread: PrivateThread) => answer(thread.id, () =>
+    deletePrivateThread(thread, (why) => setStuck((old) => ({ ...old, [thread.id]: why }))));
   const dismiss = () => {
     setOpen(false);
     setConfirming(null);

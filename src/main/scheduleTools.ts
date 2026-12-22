@@ -40,7 +40,7 @@ export const followUp = followUpEdit.extend({
 export type FollowUp = z.infer<typeof followUp>;
 
 const requested = followUp.omit({ action: true }).extend({
-  primaryId: z.string().min(1).describe("Exact ordinary assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling."),
+  primaryId: z.string().min(1).describe("Exact assistant thread ID from list_threads. Uses its model, effort and permissions within the creator’s ceiling."),
 });
 export type RequestedFollowUp = z.infer<typeof requested>;
 const input = z.union([regular, requested]);
