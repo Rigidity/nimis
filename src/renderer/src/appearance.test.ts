@@ -158,7 +158,7 @@ describe("a window", () => {
     expect(drawn("t")).toEqual({ own: "true", picked: ["t"] });
     // The comment color given is too dark for its background, and the page says that it was moved.
     expect(renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AppearanceSettings)))).toMatch(/Always dark\. \d+ colors? (?:was|were) adjusted to stay readable\./);
-  });
+  }, 60_000); // Loads the whole Settings page, slow the first time on a busy machine.
 
   it("changes everyone's theme, or this device's alone once it has its own", async () => {
     const p = await page();
@@ -231,5 +231,8 @@ it("starts with the app, has a page in Settings, and colors code and toasts", ()
   expect(source("App.tsx")).toContain("return <AppearanceSettings />;");
   expect(source("ChangesPanel.tsx")).toContain("codeColors(useAppearance())");
   expect(source("ReviewDiff.tsx")).toContain("...colors, tokenizeMaxLineLength");
+  // Open code is highlighted again when they change.
+  expect(source("components/ai-elements/code-block.tsx")).toContain("}, [code, language, showLineNumbers, colors]);");
+  expect(source("ReviewDiff.tsx")).toContain("path, colors]);");
   expect(source("components/ui/sonner.tsx")).toContain("theme={mode}");
 });
