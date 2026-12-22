@@ -2,13 +2,16 @@ import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileS
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
-import { insideFolder } from "./insideFolder";
 
 const listing = vi.hoisted(() => ({ names: null as string[] | null }));
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   return { ...real, readdirSync: (path: string) => listing.names ?? real.readdirSync(path) };
 });
+
+// The setup file has already loaded it with the real node:fs.
+vi.resetModules();
+const { insideFolder } = await import("./insideFolder");
 
 const onLinux = (path: string, root: string) => insideFolder(path, root, undefined, "linux");
 const onMac = (path: string, root: string) => insideFolder(path, root, undefined, "darwin");
