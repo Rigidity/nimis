@@ -558,6 +558,15 @@ it("gets a packaged app's branch and origin without a checkout or launch record"
   expect(await describeCheckout(root, dir)).toEqual(build);
 });
 
+it.runIf(process.platform === "linux")("gets the installed Linux app's branch and origin beside its AppImage", async () => {
+  const dir = tempDir();
+  const build = { source: "https://example.com/nimis.git", commit: "abcd123", branch: "feature" };
+  writeFileSync(join(dir, "build.json"), JSON.stringify(build));
+  expect(await describeCheckout(dir, dir)).toBeNull();
+  writeFileSync(join(dir, "Nimis.AppImage"), "");
+  expect(await describeCheckout(dir, dir)).toEqual(build);
+});
+
 const confirmCliRelaunch = vi.fn<(message: string) => Promise<boolean>>();
 
 describe("relaunching from the command line", () => {
@@ -648,6 +657,17 @@ describe("relaunching from the command line", () => {
     expect(vi.mocked(confirmCliRelaunch).mock.calls).toEqual(policy === "never" ? [] : [[expect.stringMatching(/c0ffee1234.*main/s)]]);
     expect(t.launches).toEqual([]);
     expect(launchedSlot(t.root)).toBeNull();
+  });
+
+  it("mentions the signing identity only for a build it will sign", async () => {
+    for (const [macSeal, signs] of [["a".repeat(40) + ":" + "b".repeat(40), true], ["sha256:" + "a".repeat(64), false]] as const) {
+      const t = cli();
+      const { build } = t.options;
+      t.options.build = async (o) => ({ ...(await build(o)), macSeal });
+      await t.run();
+      expect(vi.mocked(confirmCliRelaunch).mock.calls[0][0].includes("signs the build")).toBe(signs);
+      expect(t.launches).toHaveLength(1);
+    }
   });
 
   it("asks on an existing profile with no preference and rechecks it before launch", async () => {

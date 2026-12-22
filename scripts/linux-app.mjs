@@ -45,7 +45,7 @@ Exec="${exec}"
 Icon=${icon.replaceAll("\\", "\\\\")}
 Terminal=false
 Categories=Development;
-StartupWMClass=Nimis
+StartupWMClass=nimis
 StartupNotify=true
 `;
 }

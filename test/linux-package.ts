@@ -118,7 +118,7 @@ assert.equal((read("SELECT value FROM ci_marker") as { value: string }).value, "
 const windows = execFileSync("xwininfo", ["-root", "-tree"], { encoding: "utf8" }).split("\n").filter((line) => /nimis/i.test(line));
 console.log(windows.join("\n"));
 const wmClass = /^StartupWMClass=(.+)$/m.exec(readFileSync(entry, "utf8"))![1];
-assert(windows.some((line) => line.includes(`" "${wmClass}")`) || line.includes(`("${wmClass}" `)), `no window has the class ${wmClass}`);
+assert(windows.some((line) => line.includes(`"Nimis": ("nimis" "${wmClass}")`)), `the window's class isn't ${wmClass}`);
 
 const mounted = readlinkSync(`/proc/${pid}/exe`);
 assert.match(mounted, /^\/tmp\/\.mount_[^/]+\/nimis$/);
