@@ -82,7 +82,16 @@ export class ManagedAccounts {
         {
           name: "list_tools", description: "List the selected account’s tools and input schemas. Pass nextCursor as cursor for another page.",
           shape: { connection, cursor: z.string().optional().describe("nextCursor from the previous page") }, readOnly: true, openWorld: true,
-          run: async (args, call) => request(connection.parse(args.connection), { cursor: z.string().optional().parse(args.cursor) }, call?.signal),
+          run: async (args, call) => {
+            const id = connection.parse(args.connection);
+            const cursor = z.string().optional().parse(args.cursor);
+            // Another connection's cursor, or a server's own from an older Nimis, would skip tools.
+            const prefix = id + "/";
+            if (cursor !== undefined && !cursor.startsWith(prefix)) {
+              return { isError: true, content: [{ type: "text", text: "Unknown cursor for this connection. List again without one." }] };
+            }
+            return request(id, { prefix, after: cursor?.slice(prefix.length) }, call?.signal);
+          },
         },
         {
           name: "call_tool", description: "Call a tool on that connection. Supply the arguments the task needs as a JSON object encoded as text.",

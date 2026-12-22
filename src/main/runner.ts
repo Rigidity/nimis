@@ -156,6 +156,7 @@ export interface RunnerHooks {
   codexChildren?(sessionId: string): Iterable<ThreadEvent>;
   /** Codex registers dynamic tools only when creating a session. */
   sessionTools?: {
+    /** The catalog of the session to resume or, for a new fork, of the one it's forked from. Null if unknown. */
     given: string | null;
     deferRefresh(): boolean;
     started(sessionId: string, fingerprint: string, refresh: boolean): void;

@@ -1996,7 +1996,7 @@ export class Store {
     return row?.session_instructions ?? null;
   }
 
-  codexTools(id: string): { fingerprint: string; end?: number } | null {
+  codexTools(id: string): { sessionId: string; fingerprint: string; end?: number } | null {
     const row = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ? AND session_id = json_extract(codex_tools, '$.sessionId')").get(id);
     return typeof row?.codex_tools === "string" ? JSON.parse(row.codex_tools) : null;
   }

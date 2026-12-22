@@ -915,6 +915,16 @@ const origin = recovered?.length
 if (origin) input.origin = NIMIS_NOTE + " " + origin;
 ~~~~
 
+### Fork source history
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+const divider = this.store.getThread(fork.threadId)
+  ? `The messages above are from thread ${fork.threadId}, forked here into thread ${id}. Event numbers are each thread's own.`
+  : `Thread ${fork.threadId}, forked here into thread ${id}, was deleted. Its conversation is unavailable.`;
+~~~~
+
 ### Automatic denial
 
 [`src/main/backend.ts`](src/main/backend.ts)
