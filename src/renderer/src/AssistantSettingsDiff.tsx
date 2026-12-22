@@ -1,9 +1,10 @@
 import { diffLines } from "diff";
 
-/** The lines around each change, without the rest of a long unchanged part. */
-function shorten(text: string) {
-  const lines = text.split("\n");
-  return lines.length > 6 ? [...lines.slice(0, 2), "…", ...lines.slice(-3)].join("\n") : text;
+/** An unchanged part cut down to the lines next to a change. */
+function shorten(text: string, first: boolean, last: boolean) {
+  const lines = text.replace(/\n$/, "").split("\n");
+  if (lines.length <= 3) return lines.join("\n  ");
+  return [...(first ? [] : [lines[0]]), "…", ...(last ? [] : [lines.at(-1)])].join("\n  ");
 }
 
 export function AssistantSettingsDiff({ before, after, short }: { before: string; after: string; short?: boolean }) {
@@ -15,7 +16,7 @@ export function AssistantSettingsDiff({ before, after, short }: { before: string
       {changes.map(({ value, added, removed }, i) => removed
         ? <del className="block bg-destructive/10" key={i}>− {value}</del>
         : added ? <ins className="block bg-emerald-500/15" key={i}>+ {value}</ins>
-        : <span className="block" key={i}>  {short ? shorten(value) : value}</span>)}
+        : <span className="block" key={i}>  {short ? shorten(value, i === 0, i === changes.length - 1) : value}</span>)}
     </pre>
   );
 }

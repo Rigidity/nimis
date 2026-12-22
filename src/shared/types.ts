@@ -2276,7 +2276,7 @@ export interface NimisApi {
   listTemplates(): Promise<PromptTemplate[]>;
   reviewAssistantSettings(id: string): Promise<import("./assistantPreferences").AssistantSettingsPreview>;
   cancelAssistantSettings(id: string): Promise<void>;
-  approveAssistantSettings(id: string, text: string, creationName?: string, presetVersion?: number): Promise<void>;
+  approveAssistantSettings(id: string, text: string, creationName?: string): Promise<void>;
   approveWorkerRole(approvalId: string, draft: TemplateInput): Promise<void>;
   createTemplate(input: TemplateInput): Promise<PromptTemplate>;
   updateTemplate(id: string, input: Partial<TemplateInput>): Promise<PromptTemplate>;

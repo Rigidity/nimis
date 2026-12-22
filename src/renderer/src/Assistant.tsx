@@ -8,7 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
 import { MAX_INSTRUCTIONS } from "@shared/assistantPreferences";
 import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
-import { CodingPresetUpdate, draftAfterKeeping } from "./CodingPresetUpdate";
+import { CodingPresetUpdate, comparedVersion, keepCopy, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
@@ -30,11 +30,12 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const [creating, setCreating] = useState(false);
   const [saved, setSaved] = useState<string | undefined>(homeId ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
   const [presetUpdated, setPresetUpdated] = useState(false);
-  // An update stays open through other edits until the user takes it or keeps theirs.
-  const [compared, setCompared] = useState(false);
-  const presetVersion = presetUpdated && !compared ? undefined : CODING_PRESET_VERSION;
-  const [draft, setDraft] = useState<string>();
-  const editInstructions = (value: string) => setDraft(value === saved ? undefined : value);
+  const [edit, setEdit] = useState<InstructionsEdit>({});
+  const { draft } = edit;
+  const presetVersion = comparedVersion(presetUpdated, edit);
+  const asDraft = (value: string) => value === saved ? undefined : value;
+  const editInstructions = (value: string) => setEdit({ ...edit, draft: asDraft(value) });
+  const applyPreset = (value: string) => setEdit(takePreset(edit, asDraft(value)));
   const instructions = draft ?? saved;
   useEffect(() => {
     if (!settings.assistantProfiles || !homeId) return;
@@ -46,7 +47,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         setPresetUpdated(updated);
         const committed = value ?? ASSISTANT_INSTRUCTIONS;
         setSaved(committed);
-        setDraft(draft => draft === committed ? undefined : draft);
+        setEdit(edit => edit.draft === committed ? {} : edit);
       }, showError);
     }
     refresh(homeId);
@@ -56,11 +57,11 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     });
     return () => { request++; off(); };
   }, [homeId, assistant?.id, settings.assistantProfiles]);
-  const keepMine = async (id: string, saved: string) => {
+  const keepMine = async (id: string) => {
     try {
       await window.nimis.keepAssistantInstructions(id, CODING_PRESET_VERSION);
       setPresetUpdated(false);
-      setDraft(draft => draftAfterKeeping(saved, draft));
+      setEdit(keepCopy);
     } catch (error) {
       showError(error);
     }
@@ -70,11 +71,11 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
       details={<p>The Coding preset improves with Nimis updates. Lines you add after it are kept, and each new session gets the latest preset. If you edit the preset itself, your copy stays as it is and updates are shown here to compare.</p>}>
       <div className="mb-2 flex gap-2">
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => editInstructions("")}>Blank</Button>
-        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => { setCompared(true); editInstructions(ASSISTANT_INSTRUCTIONS); }}>Coding</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => applyPreset(ASSISTANT_INSTRUCTIONS)}>Coding</Button>
       </div>
       {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">Switching assistants discards unsaved instructions.</p>}
       {presetUpdated && homeId && saved !== undefined && <CodingPresetUpdate {...{ saved, draft }} disabled={creating}
-        onUse={text => { setCompared(true); editInstructions(text); }} onKeep={() => void keepMine(homeId, saved)} />}
+        onUse={applyPreset} onKeep={() => void keepMine(homeId)} />}
       <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={MAX_INSTRUCTIONS} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
     </SettingRow>
   );

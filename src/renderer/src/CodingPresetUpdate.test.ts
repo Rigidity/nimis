@@ -1,8 +1,8 @@
 import { Children, createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
-import { CodingPresetUpdate, draftAfterKeeping, presetComparison } from "./CodingPresetUpdate";
+import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
+import { CodingPresetUpdate, comparedVersion, keepCopy, presetComparison, takePreset } from "./CodingPresetUpdate";
 
 const mine = "\n\nPrefer small changes.";
 const saved = ASSISTANT_INSTRUCTIONS.replace("Check queues, snoozes and pauses.", "Check queues only.") + mine;
@@ -27,10 +27,9 @@ it("shows what the new preset changes in the copy, and lets the user take it or 
   expect(html).toContain("The Coding preset was updated");
   expect(html).toContain("− Check queues only.");
   expect(html).toContain("+ Check queues, snoozes and pauses.");
-  expect(html).toContain("Prefer small changes.");
-  // Long unchanged parts are cut down to the lines around each change.
-  expect(html).toContain("…");
-  expect(html).not.toContain("Use the latest Assistant Memory snapshot");
+  // Only the lines next to each change are shown of the rest.
+  expect(html).toMatch(/  …\n  For urgent stops [^\n]*<\/span><del/);
+  expect(html).toMatch(/<\/ins><span[^>]*>  Keep private history and secrets local\.\n  …<\/span>/);
   buttons(input)["Use new preset"].onClick();
   expect(input.onUse).toHaveBeenCalledWith(next);
   buttons(input)["Keep mine"].onClick();
@@ -47,7 +46,21 @@ it("compares what's in the editor, then the saved copy once the new preset is th
   expect(renderToStaticMarkup(createElement(CodingPresetUpdate, props(next)))).toContain("The new preset is in the editor below");
 });
 
-it("keeps everything the user typed when they keep their copy", () => {
-  expect(draftAfterKeeping(saved, next)).toBeUndefined();
-  for (const draft of [undefined, saved + "\nMore.", next + "\nMore.", ""]) expect(draftAfterKeeping(saved, draft)).toBe(draft);
+it("goes back to what the user had when they keep their copy after trying the preset", () => {
+  for (const draft of [undefined, saved + "\nUse short answers.", ""]) {
+    const taken = takePreset({ draft }, next);
+    expect(taken.draft).toBe(next);
+    // Typing after it, or pressing Coding too, still goes back to before either.
+    for (const edit of [taken, { ...taken, draft: next + "\nMore." }, takePreset(taken, ASSISTANT_INSTRUCTIONS)]) {
+      expect(keepCopy(edit)).toEqual({ draft });
+    }
+    expect(keepCopy({ draft })).toEqual({ draft });
+  }
+});
+
+it("leaves the update open through other edits until the user takes the preset", () => {
+  expect(comparedVersion(true, {})).toBeUndefined();
+  expect(comparedVersion(true, { draft: saved + "\nMore." })).toBeUndefined();
+  expect(comparedVersion(true, { ...takePreset({}, next), draft: next + "\nMore." })).toBe(CODING_PRESET_VERSION);
+  expect(comparedVersion(false, { draft: saved })).toBe(CODING_PRESET_VERSION);
 });

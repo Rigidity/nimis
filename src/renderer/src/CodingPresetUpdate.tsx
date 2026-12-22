@@ -1,17 +1,24 @@
-import { adoptCodingPreset } from "@shared/assistantPreset";
+import { adoptCodingPreset, CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { Button } from "@/components/ui/button";
 import { AssistantSettingsDiff } from "./AssistantSettingsDiff";
+
+/** The unsaved instructions, and what the preset replaced there once the user takes it. */
+export type InstructionsEdit = { draft?: string; replaced?: { draft?: string } };
+
+export const takePreset = (edit: InstructionsEdit, draft: string | undefined): InstructionsEdit =>
+  ({ draft, replaced: edit.replaced ?? { draft: edit.draft } });
+
+/** Back to what was there before the preset, so it can't be saved over the copy the user keeps. */
+export const keepCopy = (edit: InstructionsEdit): InstructionsEdit => ({ draft: edit.replaced ? edit.replaced.draft : edit.draft });
+
+/** The preset version to save with. An update stays open through other edits until the user takes it or keeps theirs. */
+export const comparedVersion = (updated: boolean, edit: InstructionsEdit) => updated && !edit.replaced ? undefined : CODING_PRESET_VERSION;
 
 /** What the update shows: how the new preset changes the text in the editor or, once it's there, the saved copy. */
 export function presetComparison(saved: string, draft: string | undefined) {
   const text = draft ?? saved;
   const next = adoptCodingPreset(text);
   return { before: next === text ? saved : text, after: next, used: next === text };
-}
-
-/** The editor's unsaved text once the user keeps their copy: the new preset goes, anything they typed stays. */
-export function draftAfterKeeping(saved: string, draft: string | undefined) {
-  return draft === adoptCodingPreset(saved) ? undefined : draft;
 }
 
 /** Settings → Assistant: an edited copy of the Coding preset, compared with the preset after an update. */

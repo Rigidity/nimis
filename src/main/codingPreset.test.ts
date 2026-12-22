@@ -232,3 +232,43 @@ it("keeps an edited copy and its waiting update when a deleted assistant is rest
   expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
   await t.backend.shutdown();
 });
+
+it("refuses to keep a copy that a session switch is about to replace", async () => {
+  const t = await setUp();
+  const { id, projectId: home } = await t.legacy(EDITED);
+  t.backend.sendMessage(id, "hello");
+  await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "first message");
+  // The notes turn runs first, and the new instructions are saved after it.
+  await t.backend.startNewSession(id, undefined, adoptCodingPreset(EDITED), CODING_PRESET_VERSION);
+  expect(t.saved(home)).toBe(EDITED);
+  expect(() => t.backend.keepAssistantInstructions(home, CODING_PRESET_VERSION)).toThrow(/on its way/);
+  await waitFor(() => t.eventKinds(id).includes("new-session"), "new session");
+  expect(t.saved(home)).toBe(adoptCodingPreset(EDITED));
+  await t.backend.shutdown();
+});
+
+it("keeps following when the current preset is saved without a version, or kept with no update waiting", async () => {
+  const t = await setUp();
+  const { id, projectId: home } = await t.legacy(EDITED);
+  t.store.compareCodingPreset(home, CODING_PRESET_VERSION - 1);
+  await t.backend.startNewSession(id, undefined, ASSISTANT_INSTRUCTIONS + "\nMine.");
+  expect(t.store.getValue(`assistantPreset:${home}`)).toMatchObject({ version: CODING_PRESET_VERSION });
+  t.store.setSetting(`assistantInstructions:${home}`, FIRST);
+  t.store.compareCodingPreset(home, 1);
+  t.backend.keepAssistantInstructions(home, CODING_PRESET_VERSION);
+  expect(t.backend.getAssistantInstructions(home)).toBe(ASSISTANT_INSTRUCTIONS);
+  await t.backend.shutdown();
+});
+
+it("records the version when a running session updates its notes before the switch", async () => {
+  const t = await setUp();
+  const { id, projectId: home } = await t.legacy(EDITED);
+  t.backend.sendMessage(id, "hello");
+  await waitFor(() => t.results(id).length === 1 && t.statusOf(id) === "idle", "first message");
+  // Deleting lines back to an older preset, with the new one compared, stays an edit.
+  await t.backend.startNewSession(id, undefined, FIRST, CODING_PRESET_VERSION);
+  await waitFor(() => t.eventKinds(id).includes("new-session"), "new session");
+  expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
+  expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+  await t.backend.shutdown();
+});

@@ -683,7 +683,7 @@ function anyActive(tasks: Map<string, Task> | null | undefined): boolean {
 interface AssistantProposal {
   release: () => void;
   review: () => AssistantSettingsPreview;
-  apply: (text: string, creationName?: string, presetVersion?: number) => void | Promise<void> | { cleanup: Promise<void> };
+  apply: (text: string, creationName?: string) => void | Promise<void> | { cleanup: Promise<void> };
   applying?: boolean;
   profile?: boolean;
   /** A browser profile switch, which paired devices can cancel but not review or apply. */
@@ -2741,7 +2741,7 @@ export class Backend {
         const draft = preview.action === "followUp"
           ? JSON.stringify({ name: preview.input.name, prompt: preview.input.prompt, when: preview.input.when })
           : preview.draft;
-        const saving = proposal.apply(draft, preview.action === "create" ? preview.name : undefined, CODING_PRESET_VERSION);
+        const saving = proposal.apply(draft, preview.action === "create" ? preview.name : undefined);
         await (saving && "cleanup" in saving ? saving.cleanup : saving);
         if (preview.action === "profile" && preview.field === "model" && this.handoffs.has(preview.primaryId)) {
           return "Provider switch requested. The assistant must finish updating its notes before the switch can complete.";
@@ -2918,13 +2918,13 @@ export class Backend {
       return { action: "create", name: change.name, preset: change.preset, draft, home, primaryId,
         folder, first, provider, model, effort };
     };
-    const apply = (instructions: string, name?: string, presetVersion?: number) => {
+    const apply = (instructions: string, name?: string) => {
       review();
       if (!name || typeof name !== "string" || /[\r\n]/.test(name)) throw new Error("Invalid name.");
       this.checkAssistantProfile({ name, instructions });
       return destination.prepare(review, () =>
         this.saveAssistant({ id: primaryId, projectId: home, title: name.trim(), cwd: folder, provider, model,
-          effort, permissionMode: "plan" }, { defaultAssistant: first }, instructions, presetVersion)).then(thread => { this.announceAssistant(thread, true); });
+          effort, permissionMode: "plan" }, { defaultAssistant: first }, instructions, CODING_PRESET_VERSION)).then(thread => { this.announceAssistant(thread, true); });
     };
     return { review, apply, release, reviewed: false };
   }
@@ -3105,10 +3105,10 @@ export class Backend {
     this.settleApproval(id, false, undefined, true);
   }
 
-  approveAssistantSettings(id: string, text: string, creationName?: string, presetVersion?: number) {
+  approveAssistantSettings(id: string, text: string, creationName?: string) {
     const proposal = this.approvals.get(id)?.assistantProposal;
     if (!proposal?.reviewed || proposal.applying) throw new Error("No reviewed proposal pending.");
-    const saving = proposal.apply(text, creationName, presetVersion);
+    const saving = proposal.apply(text, creationName);
     if (saving && !("cleanup" in saving)) {
       proposal.applying = true;
       return saving.then(() => this.settleApproval(id, true, undefined, true)).finally(() => { proposal.applying = false; });
@@ -4288,8 +4288,10 @@ export class Backend {
   keepAssistantInstructions(assistantId: string, version: number) {
     if (!assistantId || !this.store.getAssistantHome(assistantId)) throw new Error("Assistant unavailable.");
     if (version !== CODING_PRESET_VERSION) throw new Error("The Coding preset changed again. Reload to compare it.");
-    this.store.compareCodingPreset(assistantId, version);
     const thread = this.store.getAssistantThread(assistantId);
+    if (thread && this.handoffs.get(thread.id)?.instructions !== undefined) throw new Error("A new session with new instructions is on its way. Wait for it to start.");
+    if (!this.store.codingPresetUpdated(assistantId)) return;
+    this.store.compareCodingPreset(assistantId, version);
     if (thread) this.emit({ type: "assistant-settings-changed", threadId: thread.id });
   }
 

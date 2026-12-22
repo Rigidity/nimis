@@ -1865,7 +1865,8 @@ export class Store {
   /** `version` is the Coding preset the user had when they wrote these. Without it, any update stays open to compare. */
   setAssistantInstructions(home: string, instructions: string, version?: number): void {
     const known = Number.isInteger(version) && version! > 0 && version! <= CODING_PRESET_VERSION;
-    const compared = known ? version : this.savedInstructions(home)?.version;
+    const compared = followCodingPreset(instructions, CODING_PRESET_VERSION) !== undefined ? CODING_PRESET_VERSION
+      : known ? version : this.savedInstructions(home)?.version;
     this.setSetting(`assistantInstructions:${home}`, instructions);
     if (compared) this.compareCodingPreset(home, compared);
     this.invalidateProposals(home);

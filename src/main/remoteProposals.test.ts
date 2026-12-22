@@ -131,7 +131,7 @@ it("reviews a proposal against the text the assistant gets now, and keeps an edi
   t.store.compareCodingPreset(t.home, 1);
   const next = t.propose("propose_assistant_settings", { primaryId: t.assistant, change: { action: "instructions", text: edited + "\nMine." } });
   await t.request("reviewAssistantSettings", next.id);
-  expect((await t.request("approveAssistantSettings", next.id, edited + "\nMine.", undefined, CODING_PRESET_VERSION)).status).toBe(200);
+  expect((await t.request("approveAssistantSettings", next.id, edited + "\nMine.")).status).toBe(200);
   expect(await t.request("getAssistantPresetUpdated", t.home)).toMatchObject({ body: true });
   expect((await t.request("keepAssistantInstructions", t.home, 1)).status).toBe(500);
   expect((await t.request("keepAssistantInstructions", t.home, CODING_PRESET_VERSION)).status).toBe(200);
@@ -144,7 +144,7 @@ it("keeps preset lines deleted while reviewing a new assistant deleted", async (
   const old = readFileSync(join(import.meta.dirname, "../test/codingPreset1.txt"), "utf8");
   const { id } = t.propose("propose_assistant_settings", { primaryId: null, change: { action: "create", name: "Second", preset: "coding" } });
   const { body } = await t.request("reviewAssistantSettings", id) as { body: { home: string } };
-  expect((await t.request("approveAssistantSettings", id, old, "Second", CODING_PRESET_VERSION)).status).toBe(200);
+  expect((await t.request("approveAssistantSettings", id, old, "Second")).status).toBe(200);
   expect(t.backend.getAssistantInstructions(body.home)).toBe(old);
 });
 
