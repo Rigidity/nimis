@@ -5,6 +5,8 @@
 import { CornerLeftUp, MessagesSquare } from "lucide-react";
 import { createContext, useContext, useRef } from "react";
 import { isWorking } from "./activity";
+import { desktopName, type DesktopState } from "@shared/desktop";
+import type { LimitedView } from "./Desktops";
 import { isBusy, type Project, type TaskCounts, type Thread } from "@shared/types";
 import {
   AlertDialog,
@@ -38,11 +40,27 @@ export const ThreadNavContext = createContext<{
   elsewhere?: readonly ElsewhereThreads[];
 }>({ threads: [], tasks: {}, projects: [], open: () => {} });
 
+/**
+ * The linked Macs' threads: those a Mac online now lists, in full or as the basic list a phone gets (no
+ * task counts, no settled threads), else the titles it last listed. `key` changes when anything shown does.
+ */
+export function linkedThreads(peers: readonly DesktopState[], limited: Readonly<Record<string, LimitedView>>, open: (threadId: string, trustId: string) => void) {
+  const elsewhere = peers.flatMap((p): ElsewhereThreads[] => {
+    const trustId = p.trustId!, where = desktopName(p), basic = limited[trustId];
+    const list = !p.online ? undefined : p.directory ?? (basic?.stale ? undefined : basic?.view);
+    if (list) return [{ where, trustId, threads: list.threads, tasks: p.directory?.tasks, open: (id) => open(id, trustId) }];
+    return p.known?.length ? [{ where, trustId, known: p.known }] : [];
+  });
+  const key = JSON.stringify(elsewhere.map((e) => [e.trustId, e.where, "known" in e ? e.known
+    : [e.threads.map((t) => [t.id, t.title, t.status, t.settledAt !== null, t.snoozedUntil !== null]), e.tasks]]));
+  return { key, elsewhere };
+}
+
 /** A thread by id, here first, else on a linked Mac (`where`), and how to open it. */
-export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>, "threads" | "open" | "elsewhere">, threadId: string):
+export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>, "threads" | "tasks" | "open" | "elsewhere">, threadId: string):
   { thread: Thread; open: (threadId: string) => void; where?: string; tasks?: TaskCounts } | { known: { id: string; title: string }; where: string } | undefined {
   const local = nav.threads.find((t) => t.id === threadId);
-  if (local) return { thread: local, open: nav.open };
+  if (local) return { thread: local, open: nav.open, tasks: nav.tasks[threadId] };
   for (const e of nav.elsewhere ?? []) {
     if ("known" in e) {
       const known = e.known.find((t) => t.id === threadId);

@@ -64,7 +64,7 @@ describe("count", () => {
   });
 });
 
-it("groups watched threads by live state, keeping watch order and leaving out settled ones", () => {
+it("groups watched threads by live state, keeping watch order", () => {
   const row = (t: Thread, tasks?: TaskCounts) => ({ thread: t, tasks });
   const rows = [
     row(thread("c", "running")), row(thread("a", "creating")), row(thread("b", "setting-up")),
@@ -72,7 +72,7 @@ it("groups watched threads by live state, keeping watch order and leaving out se
     row(thread("g", "idle", { settledAt: 1 })), row(thread("h", "error", { snoozedUntil: 1 })), row(thread("i", "idle")),
   ];
   expect(watchedWork(rows).map(([label, in_]) => [label, in_.map((r) => r.thread.id)])).toEqual([
-    ["Waiting for input", ["d"]], ["Failed", ["e"]], ["Running", ["c", "a", "b", "f"]], ["Finished", ["i"]], ["Snoozed", ["h"]],
+    ["Waiting for input", ["d"]], ["Failed", ["e"]], ["Running", ["c", "a", "b", "f"]], ["Finished", ["i"]], ["Snoozed", ["h"]], ["Settled", ["g"]],
   ]);
   expect(watchedWork([])).toEqual([]);
 });

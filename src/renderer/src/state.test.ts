@@ -225,31 +225,28 @@ it("drops stale queue and task reads even without a subsequent live update, and 
   expect(render().live.size).toBe(0);
 });
 
-it("reads an assistant's tracking again on its own changes and reconnects, keeps the newest read, and recovers from a failed one", async () => {
+it("reads an assistant's tracking again on its own changes and reconnects, keeping the newest good read", async () => {
   const { api, render, emit } = mount();
   const stale = delayed<unknown>();
   const list = (text: string) => ({ checklist: [{ id: 1, text, createdAt: 0 }], paired: [] });
   api.getAssistantTracking.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(list("new"));
-  const { retry } = render().assistant;
-  expect(render().assistant).toMatchObject({ tracking: null, failed: false });
+  expect(render().assistant).toBeNull();
   emit({ type: "assistant-tracking-changed", threadId: "other" });
   expect(api.getAssistantTracking).toHaveBeenCalledTimes(1);
   emit({ type: "assistant-tracking-changed", threadId: "t" });
   await drain();
   stale.resolve(list("old"));
   await drain();
-  expect(render().assistant).toMatchObject({ tracking: list("new"), failed: false });
-  api.getAssistantTracking.mockRejectedValueOnce(new Error("offline"));
+  expect(render().assistant).toEqual(list("new"));
+  // A failed read says so and keeps what was shown.
+  api.getAssistantTracking.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(list("resynced"));
   emit({ type: "assistant-tracking-changed", threadId: "t" });
   await drain();
-  expect(render().assistant).toMatchObject({ tracking: null, failed: true });
-  api.getAssistantTracking.mockResolvedValueOnce(list("retried")).mockResolvedValueOnce(list("resynced"));
-  retry();
-  await drain();
-  expect(render().assistant).toMatchObject({ tracking: list("retried"), failed: false });
+  expect(showError).toHaveBeenCalledOnce();
+  expect(render().assistant).toEqual(list("new"));
   emit({ type: "resync" });
   await drain();
-  expect(render().assistant).toMatchObject({ tracking: list("resynced"), failed: false });
+  expect(render().assistant).toEqual(list("resynced"));
 });
 
 it("ignores obsolete project rollback and preserves thread deletion during reorder recovery", async () => {

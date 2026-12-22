@@ -161,8 +161,10 @@ describe("RemoteAccess", () => {
       }
       env.remote.broadcast({ type: "assistant-settings-changed", threadId: "hidden-assistant" });
       env.remote.broadcast({ type: "assistant-tracking-changed", threadId: "hidden-assistant" });
+      env.remote.broadcast({ type: "assistant-tracking-changed", threadId: "ordinary-assistant" });
       env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
       await waitFor(() => stream.text().includes(marker), "ordinary update");
+      expect(stream.text()).toContain('{"type":"assistant-tracking-changed","threadId":"ordinary-assistant"}');
       expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
       // A private assistant's integrations stay out of reach, by its home or its thread: refused before reaching Nimis.
       const refused = async (name: string, args: unknown[], label?: string) => {

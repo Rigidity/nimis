@@ -5,7 +5,6 @@ import { ChevronDown, ListChecks } from "lucide-react";
 import { type ContextType, type ReactNode, useContext, useState } from "react";
 import type { AssistantTracking as Tracking } from "@shared/checklist";
 import type { TaskCounts, Thread } from "@shared/types";
-import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { watchedWork } from "./activity";
 import { useAssistantTracking } from "./state";
@@ -21,57 +20,51 @@ interface WatchedRow {
   open: (threadId: string) => void;
 }
 
-/** The threads to list as watched, by state. Those on a linked Mac that can't be read now are `away`, with their last known title. */
+/**
+ * The threads to list as watched, by state. Settling pauses a watch here, so `local` leaves those out; one
+ * on a linked Mac goes on. Those on a Mac that doesn't list them now are `away`, by their last known title.
+ */
 export function watchedRows(local: readonly string[], paired: Tracking["paired"], nav: Nav) {
-  const threads = new Map(nav.threads.map((t) => [t.id, t]));
-  const projects = new Map(nav.projects.map((p) => [p.id, p.name]));
-  const rows = local.flatMap((id): WatchedRow[] => {
-    const thread = threads.get(id);
-    return thread ? [{ thread, tasks: nav.tasks[id], place: projects.get(thread.projectId), open: nav.open }] : [];
-  });
+  const rows: WatchedRow[] = [];
   const away: { id: string; title?: string; device: string }[] = [];
-  for (const { threadId: id, device } of paired) {
-    const found = findThread({ ...nav, threads: [] }, id);
-    if (found && "thread" in found) rows.push({ thread: found.thread, tasks: found.tasks, place: `on ${found.where}`, open: found.open });
-    else away.push({ id, title: found?.known.title, device });
+  for (const { threadId: id, device } of [...local.map((threadId) => ({ threadId, device: undefined })), ...paired]) {
+    const found = findThread(nav, id);
+    if (found && "thread" in found) {
+      const { thread, where } = found;
+      rows.push({ ...found, place: where ? `on ${where}` : nav.projects.find((p) => p.id === thread.projectId)?.name });
+    } else if (device) away.push({ id, title: found?.known.title, device });
   }
-  const groups = watchedWork(rows);
-  return { groups, away, count: groups.reduce((total, [, in_]) => total + in_.length, away.length) };
+  return { groups: watchedWork(rows), away, count: rows.length + away.length };
 }
 
 export function AssistantTracking({ thread }: { thread: Thread }) {
   const nav = useContext(ThreadNavContext);
-  const { tracking, failed, retry } = useAssistantTracking(thread.id);
+  const tracking = useAssistantTracking(thread.id);
   const [open, setOpen] = useState(false);
   const watched = watchedRows(thread.watchedThreadIds ?? [], tracking?.paired ?? [], nav);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger className="no-drag flex items-center gap-1.5 tabular-nums hover:text-foreground" title="What the assistant is keeping track of">
         <ListChecks />
-        Checklist{tracking && ` ${tracking.checklist.length}`} · Watching {watched.count}
+        Checklist{tracking && ` ${tracking.checklist.length}`} · Watching{tracking && ` ${watched.count}`}
         <ChevronDown className="size-3!" />
       </PopoverTrigger>
       <PopoverContent align="start" collisionPadding={8} aria-label="What the assistant is keeping track of"
         className="max-h-[min(32rem,var(--radix-popover-content-available-height))] w-88 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain p-0 pb-2 text-sm">
-        <TrackingLists checklist={tracking?.checklist ?? null} failed={failed} watched={watched} retry={retry} close={() => setOpen(false)} />
+        <TrackingLists checklist={tracking?.checklist ?? null} watched={watched} close={() => setOpen(false)} />
       </PopoverContent>
     </Popover>
   );
 }
 
-/** The popover's contents. `checklist` is null until it's read. */
-export function TrackingLists({ checklist, failed, watched, retry, close }: {
-  checklist: Tracking["checklist"] | null; failed: boolean; watched: ReturnType<typeof watchedRows>; retry: () => void; close: () => void;
+/** The popover's contents. `checklist` is null until it's read, along with the watches on linked Macs. */
+export function TrackingLists({ checklist, watched, close }: {
+  checklist: Tracking["checklist"] | null; watched: ReturnType<typeof watchedRows>; close: () => void;
 }) {
   return (
     <>
       <Section title="Checklist">
-        {failed ? (
-          <div className="flex items-center justify-between gap-2 px-3 text-muted-foreground" role="alert">
-            Couldn't load all of this.
-            <Button size="xs" variant="outline" onClick={retry}>Try again</Button>
-          </div>
-        ) : !checklist ? <Empty>Loading…</Empty> : checklist.length ? (
+        {!checklist ? <Empty>Loading…</Empty> : checklist.length ? (
           <ul className="ml-7 list-disc space-y-1.5 pr-3 marker:text-muted-foreground">
             {checklist.map((item) => <li key={item.id} className="wrap-anywhere whitespace-pre-line">{item.text}</li>)}
           </ul>
@@ -79,7 +72,7 @@ export function TrackingLists({ checklist, failed, watched, retry, close }: {
         {!!checklist?.length && <p className="px-3 pt-2 text-xs text-muted-foreground">To change an item, tell the assistant.</p>}
       </Section>
       <Section title="Watching">
-        {!watched.count && <Empty>Not watching any threads.</Empty>}
+        {!watched.count && <Empty>{checklist ? "Not watching any threads." : "Loading…"}</Empty>}
         {watched.groups.map(([label, rows]) => (
           <Group key={label} label={label}>
             {rows.map(({ thread, tasks, place, open }) => (

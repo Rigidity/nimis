@@ -40,7 +40,7 @@ The fresh session's first message carries a short note from Nimis, the watch lis
 
 Each coordinator keeps a private checklist for tasks that don't yet have a thread. Once a worker takes a task, the coordinator follows it through watches.
 
-The assistant's header shows both: **Checklist** counts its items and **Watching** the threads it watches, here and on linked desktops. Open it to read the items, see each thread's status and open a thread. It works on a paired phone too. It's read-only, so tell the assistant to change an item. Settled threads are left out, since settling pauses the watch.
+The assistant's header shows both: **Checklist** counts its items and **Watching** the threads it watches, here and on linked desktops. Open it to read the items, see each thread's status and open a thread. It works on a paired phone too. It's read-only, so tell the assistant to change an item. Settling a thread here pauses its watch and leaves it out. A thread on a linked desktop that's offline shows its last known title. A phone gets a basic list from linked desktops, without background work or settled threads.
 
 Give instructions in the conversation. Open a linked PR from the thread header. Nimis does not merge automatically.
 

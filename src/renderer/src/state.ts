@@ -433,24 +433,20 @@ export function useThreadQueue(threadId: string): ThreadQueue | null {
   return queue;
 }
 
-/** An assistant's checklist and its watches on linked Macs, read again as they change: null until read, or when the last read `failed`. */
-export function useAssistantTracking(threadId: string) {
-  const [{ tracking, failed }, set] = useState<{ tracking: AssistantTracking | null; failed: boolean }>({ tracking: null, failed: false });
-  const load = useRef(() => {});
+/** An assistant's checklist and its watches on linked Macs, read again as they change. */
+export function useAssistantTracking(threadId: string): AssistantTracking | null {
+  const [tracking, setTracking] = useState<AssistantTracking | null>(null);
   useEffect(() => {
-    let latest = 0;
-    load.current = () => {
-      const read = ++latest;
-      const show = (tracking: AssistantTracking | null) => { if (read === latest) set({ tracking, failed: !tracking }); };
-      window.nimis.getAssistantTracking(threadId).then(show, () => show(null));
-    };
-    load.current();
+    setTracking(null);
+    const sync = snapshot<AssistantTracking | null>(null, setTracking);
+    const load = () => void sync.load(window.nimis.getAssistantTracking(threadId)).catch(showError);
     const off = window.nimis.onEvent((e) => {
-      if (e.type === "resync" || (e.type === "assistant-tracking-changed" && e.threadId === threadId)) load.current();
+      if (e.type === "resync" || (e.type === "assistant-tracking-changed" && e.threadId === threadId)) load();
     });
-    return () => { latest++; off(); };
+    load();
+    return () => { sync.cancel(); off(); };
   }, [threadId]);
-  return { tracking, failed, retry: () => load.current() };
+  return tracking;
 }
 
 /** The ids of the sub-agent tasks running right now in a thread's session. */

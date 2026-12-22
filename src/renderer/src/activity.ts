@@ -72,13 +72,13 @@ export function tasksText(tasks: TaskCounts | undefined, subagent = "sub-agent")
   return parts.join(" and ");
 }
 
-/** Watched threads by live state, each once, even when a pending approval overlaps background work. A watch pauses while its thread is settled. */
+/** Watched threads by live state, each once, even when a pending approval overlaps background work. */
 export function watchedWork<T extends { thread: Thread; tasks?: TaskCounts }>(watched: readonly T[]): [string, T[]][] {
-  const groups: Record<string, T[]> = { "Waiting for input": [], Failed: [], Running: [], Finished: [], Snoozed: [] };
+  const groups: Record<string, T[]> = { "Waiting for input": [], Failed: [], Running: [], Finished: [], Snoozed: [], Settled: [] };
   for (const row of watched) {
     const { thread, tasks } = row;
-    if (thread.settledAt !== null) continue;
-    if (thread.snoozedUntil != null) groups.Snoozed.push(row);
+    if (thread.settledAt !== null) groups.Settled.push(row);
+    else if (thread.snoozedUntil != null) groups.Snoozed.push(row);
     else if (thread.status === "awaiting-approval") groups["Waiting for input"].push(row);
     else if (thread.status === "error") groups.Failed.push(row);
     else if (thread.status === "idle" && !taskCount(tasks)) groups.Finished.push(row);

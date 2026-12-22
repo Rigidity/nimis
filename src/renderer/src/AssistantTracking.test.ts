@@ -1,51 +1,69 @@
-import { createElement } from "react";
+import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import type { AssistantTracking as Tracking } from "@shared/checklist";
 import type { Project, Thread } from "@shared/types";
-import { TrackingLists, watchedRows } from "./AssistantTracking";
+import { AssistantTracking, TrackingLists, watchedRows } from "./AssistantTracking";
+import { ThreadNavContext } from "./ThreadRefs";
+
+const read = vi.hoisted(() => ({ tracking: null as Tracking | null }));
+vi.mock("./state", () => ({ useAssistantTracking: () => read.tracking }));
+afterEach(() => vi.clearAllMocks());
 
 const thread = (id: string, extra: Partial<Thread> = {}) => ({ id, title: `Title ${id}`, status: "idle", projectId: "p", settledAt: null, snoozedUntil: null, ...extra }) as Thread;
 const here = vi.fn(), there = vi.fn();
+const agent = { subagents: 1, otherTasks: 0 };
 const nav = {
-  threads: [thread("a", { status: "running" }), thread("b"), thread("settled", { settledAt: 1 })], tasks: {}, projects: [{ id: "p", name: "web" } as Project], open: here,
+  threads: [thread("a", { status: "running" }), thread("b"), thread("c")], tasks: { c: agent }, projects: [{ id: "p", name: "web" } as Project], open: here,
   elsewhere: [
-    { where: "Studio", threads: [thread("s1"), thread("s2", { status: "awaiting-approval" })], tasks: { s1: { subagents: 1, otherTasks: 0 } }, open: there },
+    { where: "Studio", threads: [thread("s1"), thread("s2", { status: "awaiting-approval" }), thread("s3", { settledAt: 1 })], tasks: { s1: agent }, open: there },
     { where: "Laptop", known: [{ id: "l1", title: "Offline work" }] },
   ],
 };
-const paired = [{ threadId: "s1", device: "Studio" }, { threadId: "s2", device: "Studio" }, { threadId: "l1", device: "Laptop" }, { threadId: "gone", device: "Mini" }];
+const paired = [["s1", "Studio"], ["s2", "Studio"], ["s3", "Studio"], ["l1", "Laptop"], ["gone", "Mini"]].map(([threadId, device]) => ({ threadId, device }));
+const item = { id: 1, text: "web: <b>release</b> notes", createdAt: 0 };
+const text = (node: ReactElement) => renderToStaticMarkup(node).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+const lists = (props: Partial<Parameters<typeof TrackingLists>[0]>) => TrackingLists({ checklist: [], watched: watchedRows([], [], nav), close() {}, ...props });
 
-/** The popover's text, with spaces between its parts collapsed. */
-function shown(props: Partial<Parameters<typeof TrackingLists>[0]>) {
-  const html = renderToStaticMarkup(createElement(TrackingLists, { checklist: [], failed: false, watched: watchedRows([], [], nav), retry() {}, close() {}, ...props }));
-  return { html, text: html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim() };
+/** The buttons in an element tree, unrendered. */
+function buttons(node: ReactNode): ReactElement<{ title: string; onClick: () => void }>[] {
+  if (Array.isArray(node)) return node.flatMap(buttons);
+  if (!isValidElement<{ children?: ReactNode }>(node)) return [];
+  return [...(node.type === "button" ? [node as never] : []), ...buttons(node.props.children)];
 }
 
-it("lists watched threads here and on linked Macs by state, and opens each where it is", () => {
-  const { groups, away, count } = watchedRows(["a", "b", "missing", "settled"], paired, nav);
+it("lists watched threads here and on linked Macs by state", () => {
+  const { groups, away, count } = watchedRows(["a", "b", "c", "missing"], paired, nav);
   expect(groups.map(([label, rows]) => [label, rows.map((r) => [r.thread.id, r.place])])).toEqual([
     ["Waiting for input", [["s2", "on Studio"]]],
-    // A linked Mac's idle thread with a sub-agent still running isn't finished.
-    ["Running", [["a", "web"], ["s1", "on Studio"]]],
+    // Idle threads with a sub-agent still running aren't finished, here or there.
+    ["Running", [["a", "web"], ["c", "web"], ["s1", "on Studio"]]],
     ["Finished", [["b", "web"]]],
+    ["Settled", [["s3", "on Studio"]]],
   ]);
   expect(away).toEqual([{ id: "l1", title: "Offline work", device: "Laptop" }, { id: "gone", title: undefined, device: "Mini" }]);
-  expect(count).toBe(6);
-  for (const [, rows] of groups) for (const r of rows) r.open(r.thread.id);
-  expect(there.mock.calls).toEqual([["s2"], ["s1"]]);
-  expect(here.mock.calls).toEqual([["a"], ["b"]]);
+  expect(count).toBe(8);
 });
 
-it("shows items and threads, with nothing to open for a thread on a Mac that can't be read", () => {
-  const { html, text } = shown({ checklist: [{ id: 1, text: "web: <b>release</b> notes", createdAt: 0 }], watched: watchedRows(["a"], paired.slice(2), nav) });
-  expect(text).toBe("Checklist web: &lt;b&gt;release&lt;/b&gt; notes To change an item, tell the assistant. Watching Running Title a web Status unavailable Offline work on Laptop A thread on Mini");
-  expect(html.match(/<button/g)).toHaveLength(1);
+it("opens a thread where it is and closes the view, with nothing to open on a Mac that can't be read", () => {
+  const close = vi.fn();
+  const tree = lists({ checklist: [item], watched: watchedRows(["a"], [paired[1], ...paired.slice(3)], nav), close });
+  expect(text(tree)).toBe("Checklist web: &lt;b&gt;release&lt;/b&gt; notes To change an item, tell the assistant. Watching Waiting for input Title s2 on Studio Running Title a web Status unavailable Offline work on Laptop A thread on Mini");
+  const rows = buttons(tree);
+  expect(rows.map((b) => b.props.title)).toEqual(["Title s2", "Title a"]);
+  for (const row of rows) row.props.onClick();
+  expect([there.mock.calls, here.mock.calls, close.mock.calls.length]).toEqual([[["s2"]], [["a"]], 2]);
 });
 
-it("tells apart nothing tracked, still loading, and a failed read", () => {
-  expect(shown({}).text).toBe("Checklist Nothing on its checklist. Watching Not watching any threads.");
-  expect(shown({ checklist: null }).text).toContain("Loading…");
-  const failed = shown({ checklist: null, failed: true, watched: watchedRows(["a"], [], nav) }).text;
-  expect(failed).toContain("Couldn&#x27;t load all of this. Try again");
-  expect(failed).toContain("Title a");
+it("says there's nothing only once it knows", () => {
+  expect(text(lists({}))).toBe("Checklist Nothing on its checklist. Watching Not watching any threads.");
+  expect(text(lists({ checklist: null }))).toBe("Checklist Loading… Watching Loading…");
+  expect(text(lists({ checklist: null, watched: watchedRows(["a"], [], nav) }))).toBe("Checklist Loading… Watching Running Title a web");
+});
+
+it("counts the checklist and every watch in the header once they're read", () => {
+  const header = () => text(createElement(ThreadNavContext.Provider, { value: nav }, createElement(AssistantTracking, { thread: thread("assistant", { watchedThreadIds: ["a", "b"] }) })));
+  expect(header()).toBe("Checklist · Watching");
+  read.tracking = { checklist: [item], paired };
+  expect(header()).toBe("Checklist 1 · Watching 7");
 });
