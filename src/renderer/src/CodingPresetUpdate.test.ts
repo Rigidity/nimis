@@ -2,7 +2,7 @@ import { Children, createElement, isValidElement, type ReactElement, type ReactN
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
-import { CodingPresetUpdate, comparedVersion, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
+import { CodingPresetUpdate, comparedVersion, isEdit, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
 
 const mine = "\n\nPrefer small changes.";
 const saved = ASSISTANT_INSTRUCTIONS.replace("Check queues, snoozes and pauses.", "Check queues only.") + mine;
@@ -78,6 +78,13 @@ it("compares the editor with the saved copy once the new preset is there", () =>
   expect(html).toContain("The new preset is in the editor below, not saved yet");
   expect(html).toContain("− Check queues only.");
   expect(html).toContain("More.</ins>");
+});
+
+it("keeps text put back to the saved copy while a session is about to save over it", () => {
+  for (const update of [null, "open", "saving"] as const) {
+    expect(isEdit(saved, saved, update)).toBe(update === "saving");
+    expect(isEdit(next, saved, update)).toBe(true);
+  }
 });
 
 it("leaves the update open through other edits until the user takes the preset", () => {

@@ -1,3 +1,4 @@
+import type { PresetUpdate } from "@shared/types";
 import { adoptCodingPreset, CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { Button } from "@/components/ui/button";
 import { AssistantSettingsDiff } from "./AssistantSettingsDiff";
@@ -8,6 +9,9 @@ export type InstructionsEdit = { draft?: string; replaced?: { draft?: string } }
 /** Going back from a blank editor means the saved copy. */
 export const takePreset = (edit: InstructionsEdit, draft: string | undefined): InstructionsEdit =>
   ({ draft, replaced: edit.replaced ?? { draft: edit.draft || undefined } });
+
+/** Text that matches the saved copy isn't an edit, unless a session is about to save something else over it. */
+export const isEdit = (text: string, saved: string | undefined, update: PresetUpdate | null) => text !== saved || update === "saving";
 
 /** The preset version to save with. An update stays open through other edits until the user takes it or keeps theirs. */
 export const comparedVersion = (updated: boolean, edit: InstructionsEdit) => updated && !edit.replaced ? undefined : CODING_PRESET_VERSION;

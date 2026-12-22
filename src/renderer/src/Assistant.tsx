@@ -8,7 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Card } from "@/components/ui/card";
 import { MAX_INSTRUCTIONS } from "@shared/assistantPreferences";
 import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
-import { CodingPresetUpdate, comparedVersion, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
+import { CodingPresetUpdate, comparedVersion, isEdit, takePreset, type InstructionsEdit } from "./CodingPresetUpdate";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
@@ -33,8 +33,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const [edit, setEdit] = useState<InstructionsEdit>({});
   const { draft } = edit;
   const presetVersion = comparedVersion(!!presetUpdate, edit);
-  // Text that matches the saved copy is still an edit while a session is about to save something else.
-  const asDraft = (value: string) => value === saved && presetUpdate !== "saving" ? undefined : value;
+  const asDraft = (value: string) => isEdit(value, saved, presetUpdate) ? value : undefined;
   const editInstructions = (value: string) => setEdit({ ...edit, draft: asDraft(value) });
   const instructions = draft ?? saved;
   useEffect(() => {
@@ -47,7 +46,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         setPresetUpdate(update);
         const committed = value ?? ASSISTANT_INSTRUCTIONS;
         setSaved(committed);
-        setEdit(edit => edit.draft === committed ? {} : edit);
+        setEdit(edit => edit.draft === undefined || isEdit(edit.draft, committed, update) ? edit : {});
       }, showError);
     }
     refresh(homeId);
