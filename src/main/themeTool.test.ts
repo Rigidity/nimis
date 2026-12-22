@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { MAX_THEME_IMAGE_BYTES } from "@shared/theme";
@@ -139,7 +139,7 @@ it("takes an image from the project, by path, and only a safe one", async () => 
   expect(t.backend.themes.must(made.showing.id)).not.toHaveProperty("image");
 });
 
-it("takes one from the home folder, or from the hidden folder Nimis gave the assistant or a thread without a project", async () => {
+it("takes one from the home folder, or from the thread's own folder where that's hidden", async () => {
   const home = realpathSync(tempDir());
   vi.stubEnv("HOME", home);
   onTestFinished(() => void vi.unstubAllEnvs());
@@ -149,8 +149,11 @@ it("takes one from the home folder, or from the hidden folder Nimis gave the ass
   t.inTurn.mockRestore();
   const assistant = await t.backend.createAssistant({ folder: join(home, ".nimis/assistant"), permissionMode: "auto" });
   const general = await t.backend.createThread({ projectId: NO_PROJECT, prompt: "hello", workspace: "local", permissionMode: "auto" });
+  cpSync(t.repo, join(home, ".dotfiles"), { recursive: true });
+  const project = await t.backend.addProject(join(home, ".dotfiles"));
+  const hidden = await t.backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", permissionMode: "auto" });
   vi.spyOn(t.backend as unknown as { inTurn(id: string): boolean }, "inTurn").mockReturnValue(true);
-  for (const thread of [assistant, general]) {
+  for (const thread of [assistant, general, hidden]) {
     writeFileSync(join(thread.cwd, "small.png"), PIXEL);
     const input = { action: "update", theme: id, image: join(realpathSync(thread.cwd), "small.png"), userRequested: true };
     expect((await nimisMcp(t.backend, thread.id).call("change_theme", input)).isError, thread.cwd).toBeFalsy();
@@ -168,7 +171,7 @@ it("opens a thread's own hidden folder for an image, and nothing around or hidde
     writeFileSync(path, PIXEL);
   }
   expect(await readThemeImage(join(own, "a.png"), { ...places, own })).toEqual(PIXEL);
-  for (const [path, folder] of [[join(own, ".git/a.png"), own], [join(home, ".nimis/a.png"), own], [join(home, "Library/a.png"), home]]) {
+  for (const [path, folder] of [[join(own, ".git/a.png"), own], [join(home, ".nimis/a.png"), own], [join(home, "Library/a.png"), home], [join(home, "Library/a.png"), join(home, "..")]]) {
     await expect(readThemeImage(path, { ...places, own: folder }), path).rejects.toThrow("Put a copy");
   }
 });
@@ -177,13 +180,13 @@ it("takes the newest image the user attached, and names its file when it must be
   const t = await setUp();
   await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow("hasn't attached");
   // The turn the change is made in is only pretended, so it can't hold these messages back.
-  const attach = async (data: Buffer, name = "photo.png", mediaType = "image/png") => {
+  const attach = async (data: Buffer, name = "photo.png", mediaType = "image/png", before: Buffer[] = []) => {
     t.inTurn.mockRestore();
     await waitFor(() => t.statusOf(t.self) === "idle", "idle");
     const sent = () => t.backend.getEvents(t.self).filter((e) => e.event.kind === "user").length;
-    const before = sent();
-    t.backend.sendMessage(t.self, "use this", undefined, [{ kind: "upload", name, mediaType, data: data.toString("base64") }]);
-    await waitFor(() => sent() > before && t.statusOf(t.self) === "idle", "sent");
+    const count = sent();
+    t.backend.sendMessage(t.self, "use this", undefined, [...before, data].map((d) => ({ kind: "upload", name, mediaType, data: d.toString("base64") })));
+    await waitFor(() => sent() > count && t.statusOf(t.self) === "idle", "sent");
     t.inTurn = vi.spyOn(t.backend as unknown as { inTurn(id: string): boolean }, "inTurn").mockReturnValue(true);
   };
   await attach(PIXEL);
@@ -195,8 +198,12 @@ it("takes the newest image the user attached, and names its file when it must be
   await waitFor(() => !!t.store.turnCommit(t.self, end.seq), "the reply's commit");
   t.inTurn.mockRestore();
   const fork = await t.backend.createThread({ projectId: t.project.id, prompt: "carry on", workspace: "local", fork: { threadId: t.self, seq: reply.seq } });
-  expect(t.backend.attachedImage(fork.id)).toBe(t.backend.attachedImage(t.self));
-  await attach(HUGE);
+  const shared = t.backend.attachedImage(t.self);
+  expect(t.backend.attachedImage(fork.id)).toBe(shared);
+  // The last of several in a message.
+  await attach(HUGE, undefined, undefined, [PIXEL]);
+  // One attached after the fork isn't in the fork's conversation.
+  expect(t.backend.attachedImage(fork.id)).toBe(shared);
   await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow(/5000×1.*The file is \/.*\.png\. Save a changed copy/);
   await attach(Buffer.concat([PIXEL, Buffer.alloc(MAX_THEME_IMAGE_BYTES)]));
   await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow(/1\.5 MB.*The file is/);

@@ -5,7 +5,6 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { z } from "zod";
 import { BUILT_IN_CHOICES, derivedPalettes, isBuiltInChoice, MAX_THEME_IMAGE_BYTES, MAX_THEME_IMAGE_SIDE, type Theme, type ThemeChoice } from "@shared/theme";
-import { NO_PROJECT } from "@shared/types";
 import type { Backend } from "./backend";
 import { readThemeImage } from "./localLink";
 import type { DefineTool } from "./mcp";
@@ -49,8 +48,7 @@ function pairedDevice(backend: Backend, given: string) {
 async function imageFor(backend: Backend, self: string, image: string): Promise<Buffer> {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(image)) throw new Error("Give an image file on this computer, not an address. Save it in your working folder first.");
   if (image !== "attached") {
-    const { projectId, assistant, cwd } = backend.activeCaller(self);
-    return readThemeImage(image, { home: homedir(), ...backend.localFileRoots(), ...((assistant || projectId === NO_PROJECT) && { own: cwd }) });
+    return readThemeImage(image, { home: homedir(), ...backend.localFileRoots(), own: backend.activeCaller(self).cwd });
   }
   const path = backend.attachedImage(self);
   if (!path) throw new Error("The user hasn't attached an image in this thread.");
@@ -61,7 +59,7 @@ async function imageFor(backend: Backend, self: string, image: string): Promise<
     return data;
   } catch (err) {
     // The agent saw this image but was never told its path, which it needs to scale it down.
-    throw new Error(`${(err as Error).message} The file is ${path}. Save a changed copy in your working folder and give its path.`);
+    throw new Error(`${(err as Error).message} The file is ${path}. Save a changed copy in your working folder, give its path, and delete the copy once the theme has it.`);
   }
 }
 

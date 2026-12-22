@@ -6,7 +6,7 @@ A saved theme has a light palette, a dark one or both. With both it follows the 
 
 ## Ask for one
 
-Ask any thread or the assistant for a theme, such as “make Nimis look like a forest at dusk” or “use the photo I attached as the background and match its colors”. It applies right away on the computer and every paired device, unless you name one device. The agent tells you which colors Nimis adjusted. New themes never replace your saved ones, and you can go back in **Settings → Appearance**. See [the tools](agent-tools.md#themes-through-nimis-mcp).
+Ask the assistant or any thread that isn't private for a theme, such as “make Nimis look like a forest at dusk” or “use the photo I attached as the background and match its colors”. It applies right away on the computer and every paired device, unless you name one device. The agent tells you which colors Nimis adjusted. New themes never replace your saved ones, and you can go back in **Settings → Appearance**. See [the tools](agent-tools.md#themes-through-nimis-mcp).
 
 ## On a phone
 

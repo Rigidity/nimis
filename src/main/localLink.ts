@@ -114,7 +114,7 @@ export function followedLink(path: string, real: string, platform: NodeJS.Platfo
   return platform === "linux" ? real !== path : foldPath(real) !== foldPath(path);
 }
 
-/** `own` is a folder Nimis made for the thread asking, which its files may be in even where it's hidden. */
+/** `own` is the working folder of the thread asking, which its files may be in even where that's hidden. */
 type Places = { home: string; worktrees: string; roots: () => string[]; own?: string };
 
 export async function previewLocalFile(url: unknown, places: Places): Promise<TextPreview> {
