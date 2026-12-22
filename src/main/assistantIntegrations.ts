@@ -18,7 +18,6 @@ export type ApproveCalendar = (home: string, primary: string, endpoint: string, 
 export class AssistantIntegrations {
   readonly accounts: ManagedAccounts;
   private connections = new Map<string, { attempt: string; controller: AbortController }>();
-  private memoryVersions = new Map<string, object>();
 
   constructor(private store: Store, private backend: Pick<Backend, "desktops">, private changing: (id: string) => boolean) {
     this.accounts = new ManagedAccounts((home, primary) => this.current(home, primary));
@@ -55,15 +54,7 @@ export class AssistantIntegrations {
     });
   }
 
-  memoryVersion(home: string, primary: string) {
-    if (!this.current(home, primary) || this.changing(primary)) throw new Error(unavailable);
-    const value = this.memoryVersions.get(primary) ?? {};
-    this.memoryVersions.set(primary, value);
-    return value;
-  }
-
   invalidatePermissions(primary: string) {
-    this.memoryVersions.delete(primary);
     this.connections.get(primary)?.controller.abort();
   }
 
