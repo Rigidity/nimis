@@ -17,7 +17,7 @@ describe("desktop actions", () => {
   it.each([
     ["testWakeAlarm", ["darwin", "linux"]],
     ["viewLocalLink", ["darwin"]],
-    ["setReadingMusic", ["darwin"]],
+    ["setReadingMusic", ["darwin", "linux"]],
   ])("offers %s only on %j", async (action, platforms) => {
     const offered: string[] = [];
     for (const platform of ["darwin", "linux", "win32"]) {

@@ -80,12 +80,15 @@ Allow, Deny and Open buttons work where the desktop's notification server suppor
 
 Closing a notification never answers it. Cinnamon also closes all of Nimis's notifications when you focus its window, and Nimis can't tell that from you closing one, so closing one on Linux doesn't clear the alert on paired devices. Opening the thread does.
 
+## Music during read aloud
+
+Read aloud pauses whatever is playing through MPRIS (Spotify, Rhythmbox, VLC, a video in Firefox or Chrome) and afterwards resumes only what it paused. It uses `busctl`, which comes with systemd. Players without MPRIS keep playing, and one that stops instead of pausing (a live stream, say) stays stopped.
+
 ## Not on Linux yet
 
 These are macOS-only for now:
 
 - Quick Look previews
-- Pausing music during read aloud
 - Open in Terminal presets (use a custom command)
 
 Some text still says "Mac".
