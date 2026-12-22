@@ -776,9 +776,18 @@ interface UsedPath {
  */
 function usedByOthers(worktreePath: string, owner: Thread | null, used: UsedPath[]): boolean {
   const key = diskPathKey(worktreePath);
+  const others = used.filter(u => u.threadId !== owner?.id);
+  if (others.some(u => usedInside(u, u.key, key))) return true;
+  const hidden = others.filter(u => u.protected);
+  if (process.platform !== "linux" || !hidden.length) return false;
   // Git follows a worktree path that's a symlink, so on Linux a protected folder is looked for where it leads too.
-  const target = process.platform === "linux" ? protectedPath(worktreePath) : key;
-  return used.some(u => u.threadId !== owner?.id && (usedInside(u, u.key, key) || (!!u.protected && usedInside(u, u.key, target))));
+  try {
+    const target = protectedPath(worktreePath);
+    return hidden.some(u => usedInside(u, u.key, target));
+  } catch {
+    // It can't be followed, so it may lead to one.
+    return true;
+  }
 }
 
 /** Whether `path` is `root` or inside it. A protected folder counts however its path is cased, where that names the same folder. */

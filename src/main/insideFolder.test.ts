@@ -98,6 +98,20 @@ describe("insideFolder", () => {
     }
   });
 
+  it("keeps the paths together on Linux when both spellings exist but only one is listed", ({ skip }) => {
+    // Like a mount that ignores case and gives each spelling its own inode number.
+    if (!caseSensitive) skip();
+    make("work", "WORK");
+    try {
+      for (const name of ["work", "WORK"]) {
+        listing.names = [name];
+        expect(onLinux(join(dir, "WORK"), join(dir, "work"))).toBe(true);
+      }
+    } finally {
+      listing.names = null;
+    }
+  });
+
   it("keeps the paths together on Linux when the folder can't be searched or listed", ({ skip }) => {
     if (process.getuid?.() === 0) skip();
     const [locked] = make("locked");
