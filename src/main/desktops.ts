@@ -1185,8 +1185,10 @@ export class Desktops {
         if (body.op === "scheduleCreator") {
           requireThat(p.host?.control && body.device === this.data.id, "Control sharing disabled.");
           const thread = uuid.parse(body.thread);
-          if (!this.backend.scheduleCreatorReady(thread)) return { waiting: true };
-          const status = this.backend.scheduleTools.creatorStatus(thread);
+          // A hidden thread answers only for schedules it made there itself.
+          const known = !this.backend.desktopView.hidden(thread) || this.scheduleDependsOn(thread, "needed");
+          if (known && !this.backend.scheduleCreatorReady(thread)) return { waiting: true };
+          const status = this.backend.scheduleTools.creatorStatus(known ? thread : "");
           if (body.action && !("error" in status)) {
             try { this.backend.activeCaller(thread, body.action === "write"); }
             catch (error) { return { error: message(error) }; }
@@ -2588,7 +2590,7 @@ export class Desktops {
           error = message(e);
           // As locally, a refused change leaves the watch as it was.
           const kept = previous.find(p => p.watcher === w.watcher && p.thread === w.thread);
-          if (kept) watches.push(kept);
+          if (kept && !this.backend.desktopView.hidden(w.thread)) watches.push(kept);
         }
       }
       for (const old of previous) {
@@ -2605,7 +2607,7 @@ export class Desktops {
     const items: z.infer<typeof prNewsReply>["items"] = [];
     const kept = (this.data.prNews?.[device] ?? []).filter(item => {
       const w = watches.find(w => w.key === item.key && w.events.includes(item.event));
-      if (request.ack.includes(item.seq) || !w || ("head" in item.news && w.verbosePr && w.verbosePr !== item.news.ref)) return false;
+      if (request.ack.includes(item.seq) || !w || this.backend.desktopView.hidden(item.thread) || ("head" in item.news && w.verbosePr && w.verbosePr !== item.news.ref)) return false;
       // As locally, news waits while the watched thread is snoozed, and is rechecked before it's sent.
       if (this.backend.getThread(item.thread)?.snoozedUntil != null) return true;
       const line = this.backend.currentPrNews(item.thread, item.news);

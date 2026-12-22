@@ -1313,13 +1313,13 @@ for (const path of ["server", "direct"] as const) {
       .toMatchObject({ wakeAlarms: !shown.wakeAlarms, attentionMode: "focus" });
     expect(JSON.parse(await invoke("change_settings", { threadId, autoSettle: false, projectId: project, beads: "read", userRequested: true })))
       .toMatchObject({ beads: "read", thread: { threadId, autoSettle: false } });
-    await invoke("change_settings", { threadId, hideThread: true }, /userRequested/);
-    await invoke("change_settings", { hideFromComputers: true }, /userRequested/);
+    await invoke("change_settings", { threadId, hideFromComputers: true }, /userRequested/);
+    await invoke("change_settings", { hideThreadsByDefault: true }, /userRequested/);
     expect(t.store.isHiddenFromComputers(threadId)).toBe(false);
-    expect(JSON.parse(await invoke("change_settings", { threadId, hideThread: true, hideFromComputers: true, userRequested: true })))
-      .toMatchObject({ hideFromComputers: true, thread: { threadId, hideThread: true } });
-    await invoke("change_settings", { hideFromComputers: false, userRequested: true });
-    expect(JSON.parse(await invoke("change_settings", { threadId, hideThread: false, userRequested: true })).thread).toMatchObject({ hideThread: false });
+    expect(JSON.parse(await invoke("change_settings", { threadId, hideFromComputers: true, hideThreadsByDefault: true, userRequested: true })))
+      .toMatchObject({ hideThreadsByDefault: true, thread: { threadId, hideFromComputers: true } });
+    await invoke("change_settings", { hideThreadsByDefault: false, userRequested: true });
+    expect(JSON.parse(await invoke("change_settings", { threadId, hideFromComputers: false, userRequested: true })).thread).toMatchObject({ hideFromComputers: false });
     await invoke("change_settings", { wakeAlarms: shown.wakeAlarms, attentionMode: "normal", threadId, autoSettle: true, projectId: project, beads: "off", userRequested: true });
     // Themes: read by either role, changed only on the user's request, and never with anything but colors.
     const palette = { background: "#101418", text: "#e8eef4", accent: "#4cc2ff" };

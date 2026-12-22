@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { makeBackend, makeProject, makeRepo, sh, waitFor, githubRemotes, rewindToPermissionUpgrade } from "../test/helpers";
+import { githubRemotes, makeBackend, makeProject, makeRepo, rerunPermissionUpgrade, sh, waitFor } from "../test/helpers";
 import { Store } from "./db";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
@@ -208,7 +208,7 @@ it.each(["default", "acceptEdits", "auto"])("rechecks queued work against the or
   x.shutdown();
   // Reopen the persisted assignment with the lead's pre-upgrade mode.
   a.store["db"].prepare("UPDATE threads SET permission_mode=? WHERE id=?").run(mode, lead.id);
-  rewindToPermissionUpgrade(a.store);
+  rerunPermissionUpgrade(a.store);
   const store = new Store(a.store.file);
   const restored = new Desktops(a.backend, store);
   onTestFinished(() => { restored.shutdown(); store["db"].close(); });
@@ -250,7 +250,7 @@ it.each([
   Object.assign(journal.jobs[0].queue[0], { ceiling: mode });
   a.store.setSetting("pairedDesktops.v1", journal);
   a.store["db"].prepare("UPDATE threads SET permission_mode=? WHERE id=?").run(mode, lead.id);
-  rewindToPermissionUpgrade(a.store);
+  rerunPermissionUpgrade(a.store);
   const store = new Store(a.store.file);
   const restored = new Desktops(a.backend, store);
   onTestFinished(() => { restored.shutdown(); store["db"].close(); });
@@ -282,7 +282,7 @@ it("rechecks the original receipt on the receiving Mac before accepting a queued
   const journal = y["data"];
   Object.assign(Object.values(journal.receipts)[0], { ceiling: "default" });
   b.store.setSetting("pairedDesktops.v1", journal);
-  rewindToPermissionUpgrade(b.store);
+  rerunPermissionUpgrade(b.store);
   const store = new Store(b.store.file);
   const restored = new Desktops(b.backend, store);
   onTestFinished(() => { restored.shutdown(); store["db"].close(); });

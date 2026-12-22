@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDERS } from "@shared/providers";
 import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
-import { makeBackend, makeProject, waitFor, legacyPrivateAssistant, rewindToPermissionUpgrade } from "../test/helpers";
+import { makeBackend, makeProject, waitFor, legacyPrivateAssistant, rerunPermissionUpgrade } from "../test/helpers";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
 import { Store } from "./db";
 import { readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
@@ -477,11 +477,7 @@ describe("schedules", () => {
     if (paused) tools.pauseFor(id, task.id, task.updatedAt, true);
     // Reopen the same database as an installation where the owner lowered its limit.
     t.store["db"].prepare("UPDATE threads SET permission_mode='default' WHERE id=?").run(id);
-    // Only that change runs again: later ones already have.
-    const upgrade = MIGRATIONS.findIndex(m => m.includes("askNimisTools"));
-    t.store["db"].exec("PRAGMA user_version=" + upgrade);
-    new Store(t.store.file, MIGRATIONS.slice(0, upgrade + 1))["db"].close();
-    t.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.length);
+    rerunPermissionUpgrade(t.store);
     const [saved] = tools.listFor(id, t.project.id);
     expect(saved).toMatchObject({ paused: true, managed: false, user: true });
     await expect(tools.runFor(id, task.id, saved.updatedAt)).rejects.toThrow(/cannot manage/);

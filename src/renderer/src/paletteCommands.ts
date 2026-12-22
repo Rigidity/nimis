@@ -257,7 +257,7 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
   } else {
     items.push({ id: "unsettle", label: "Unsettle thread", icon: Undo2, run: () => void unsettleThread(t.id) });
   }
-  const hide = threadHidden(t, settings);
+  const hide = threadHidden(t, settings?.hideFromComputers ?? false);
   if (!t.assistant) items.push({
     id: "hide-from-computers",
     label: hide ? "Show on other computers" : "Hide from other computers",

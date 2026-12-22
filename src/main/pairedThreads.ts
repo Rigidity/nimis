@@ -104,15 +104,6 @@ export class PairedThreads {
   }
 
   async handle(input: unknown, recheck: () => void): Promise<DesktopResponse> {
-    const response = await this.respond(input, recheck);
-    // Hidden while this was worked on.
-    if ("changes" in response || "diff" in response) {
-      if (!this.shared((input as { id: string }).id)) throw new Error(unavailable);
-    }
-    return response;
-  }
-
-  private async respond(input: unknown, recheck: () => void): Promise<DesktopResponse> {
     const a: DesktopRequest = request.parse(input);
     const b = this.b;
     const id = a.id;
@@ -137,7 +128,7 @@ export class PairedThreads {
     if (!thread) throw new Error(unavailable);
     if (a.kind === "sidebar") {
       recheck();
-      if (a.revision !== this.rowRevision(thread, this.sidebarSettings(), b.liveTasks(), b.desktopView.approvals(b.pendingApprovals()))) throw new Error(changed);
+      if (a.revision !== this.rowRevision(thread, this.sidebarSettings(), b.liveTasks(), b.pendingApprovals())) throw new Error(changed);
       const command = a.command;
       const generates = command.action === "regenerate" || (command.action === "rename" && !command.title.trim() && !thread.assistant);
       if (generates && b.titlingThreads().includes(id)) throw new Error("Already naming this thread.");
@@ -152,10 +143,14 @@ export class PairedThreads {
       }
       return {};
     }
-    if (a.kind === "changes" && a.turn) return { turn: await b.reviewList(id, turnSource(a.turn)) };
-    if (a.kind === "diff" && a.turn) return { diff: await b.turnDiff(id, a.turn, a.path) };
-    if (a.kind === "changes") return { changes: await b.getChanges(id) };
-    if (a.kind === "diff") return { diff: await b.getFileDiff(id, a.section, a.path, a.untracked) };
+    if (a.kind === "changes" || a.kind === "diff") {
+      const response = a.kind === "changes"
+        ? a.turn ? { turn: await b.reviewList(id, turnSource(a.turn)) } : { changes: await b.getChanges(id) }
+        : { diff: await (a.turn ? b.turnDiff(id, a.turn, a.path) : b.getFileDiff(id, a.section, a.path, a.untracked)) };
+      // It may have been hidden meanwhile.
+      if (!this.shared(id)) throw new Error(unavailable);
+      return response;
+    }
     // Silent replies have no inbox timestamp. Bind their acknowledgement to
     // this grant and the exact turn, even if the mode has since changed.
     const replyReceipt = this.control && thread.attentionAt === null && completedAssistant(thread)

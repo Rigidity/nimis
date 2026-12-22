@@ -3,8 +3,9 @@ import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
 import { parseSenderNote } from "@shared/threadRefs";
-import { replyText, type StoredEvent, type ThreadEvent } from "@shared/types";
+import { replyText, type ThreadEvent } from "@shared/types";
 import type { Backend } from "./backend";
+import type { EventContent } from "./desktopView";
 import type { DefineTool } from "./mcp";
 import { changeResult, InspectionError, pagination, selectedChange, type ChangeQuery } from "./mcpChanges";
 
@@ -35,11 +36,11 @@ export function inputOrigin(event: Extract<ThreadEvent, { kind: "user" }>) {
 }
 
 /** `shared` takes out what a paired caller may not see (see DesktopView); undefined for a caller here. */
-type Shared = ((event: StoredEvent) => StoredEvent) | undefined;
+type Shared = ((event: EventContent) => EventContent) | undefined;
 
 function visibleText(threadId: string, seq: number, payload: string, shared: Shared) {
   const stored: ThreadEvent = JSON.parse(payload);
-  const event = shared ? shared({ threadId, seq, at: 0, event: stored }).event : stored;
+  const event = shared ? shared({ threadId, seq, event: stored }).event : stored;
   if (event.kind === "user" && !event.welcome && !event.requeued) {
     const sent = parseSenderNote(event.text);
     const from = inputOrigin(event);

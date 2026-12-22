@@ -50,9 +50,9 @@ export const threadAutoSettles = (thread: Pick<Thread, "autoSettle" | "assistant
 
 export const setAutoSettle = (threadId: string, on: boolean) => window.nimis.setAutoSettle(threadId, on).catch(showError);
 
-/** Whether the thread is hidden from the user's other computers, going by Settings once they've loaded. */
-export const threadHidden = (thread: Pick<Thread, "hideFromComputers" | "assistant">, settings: Settings | null) =>
-  hiddenFromComputers(thread, { hideFromComputers: settings?.hideFromComputers ?? false });
+/** Whether the thread is hidden from the user's other computers, by its own choice or the setting. */
+export const threadHidden = (thread: Pick<Thread, "hideFromComputers" | "assistant">, fallback: boolean) =>
+  hiddenFromComputers(thread, { hideFromComputers: fallback });
 
 export const setHideFromComputers = (threadId: string, hide: boolean) => window.nimis.setHideFromComputers(threadId, hide).catch(showError);
 

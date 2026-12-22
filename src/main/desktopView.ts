@@ -11,16 +11,11 @@ import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
 import { parseSenderNote } from "@shared/threadRefs";
 import { BRIEFING_CONTEXT_START } from "./briefing";
+import type { Store } from "./db";
 import { frameWatchNote, isNimisNote, watchNoteLines } from "@shared/watchNote";
 
-/** The part of Store this needs. */
-export interface DesktopStore {
-  isHiddenFromComputers(id: string): boolean;
-  isPrivateHome(id: string): boolean;
-  hasHiddenThreads(): boolean;
-  getThread(id: string): Thread | undefined;
-  toolCallInput(threadId: string, toolId: string, before: number): { name: string; input: unknown } | undefined;
-}
+type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "toolCallInput">;
+export type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
 
 const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** Stands for a hidden thread wherever something must be said. */
@@ -42,9 +37,11 @@ export class DesktopView {
   }
 
   thread(t: Thread): Thread {
-    if (!this.hidden(t.parentId) && !this.hidden(t.forkedFrom?.threadId) && !t.watchedThreadIds?.some(this.hidden)) return t;
+    if (t.hideFromComputers === null && !this.hidden(t.parentId) && !this.hidden(t.forkedFrom?.threadId) && !t.watchedThreadIds?.some(this.hidden)) return t;
     return {
       ...t,
+      // Whether it was ever hidden is this computer's business.
+      hideFromComputers: null,
       parentId: this.hidden(t.parentId) ? null : t.parentId,
       forkedFrom: this.hidden(t.forkedFrom?.threadId) ? null : t.forkedFrom,
       ...(t.watchedThreadIds && { watchedThreadIds: t.watchedThreadIds.filter((id) => !this.hidden(id)) }),
@@ -76,7 +73,7 @@ export class DesktopView {
     return this.store.hasHiddenThreads() ? all.map((e) => this.event(e)) : all;
   }
 
-  event(e: StoredEvent): StoredEvent {
+  event<T extends EventContent>(e: T): T {
     if (!this.store.hasHiddenThreads()) return e;
     const event = this.content(e);
     return event === e.event ? e : { ...e, event };
@@ -85,6 +82,9 @@ export class DesktopView {
   /** A message Nimis put together: a report on watched threads, or another thread's message and its sender. */
   messageText(text: string): string {
     if (!this.mentions(text)) return text;
+    // What a scheduled follow-up adds to its prompt (see Scheduler.checkReady).
+    text = text.replace(/(\n\nScheduled follow-up for )thread ([0-9a-f-]{36})(?=\.)/g, (all, lead: string, id: string) =>
+      this.hidden(id) ? `${lead}a thread hidden from this computer` : all);
     const note = parseSenderNote(text);
     if (note && this.hidden(note.senderId)) return this.messageText(note.text);
     if (text.includes(BRIEFING_CONTEXT_START)) return this.briefing(text);
@@ -104,7 +104,7 @@ export class DesktopView {
     return text.slice(0, start) + kept.join("\n");
   }
 
-  private content({ threadId, seq, event }: StoredEvent): ThreadEvent {
+  private content({ threadId, seq, event }: EventContent): ThreadEvent {
     switch (event.kind) {
       case "user": {
         const lead = this.hidden(event.delegatedBy);

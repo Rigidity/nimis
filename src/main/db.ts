@@ -1489,7 +1489,6 @@ export class Store {
 
   /** Threads hidden from other computers, deleted ones included. Cleared when a change may alter it, then read again. */
   private hiddenIds: Set<string> | undefined;
-  private readonly canHide: boolean;
 
   /** Whether linked desktops must not learn of this thread (see hiddenFromComputers in types.ts). */
   isHiddenFromComputers(id: string): boolean {
@@ -1501,7 +1500,6 @@ export class Store {
   }
 
   private hiddenThreads(): ReadonlySet<string> {
-    if (!this.canHide) return new Set();
     return this.hiddenIds ??= new Set(this.db.prepare(`SELECT id FROM threads WHERE assistant = 0 AND coalesce(hide_from_computers, ?) = 1
       UNION SELECT id FROM hidden_deleted_threads`).all(this.readSetting("hideFromComputers") === true ? 1 : 0).map(row => String(row.id)));
   }
@@ -1537,7 +1535,6 @@ export class Store {
 
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
   constructor(readonly file: string, migrations: readonly string[] = MIGRATIONS) {
-    this.canHide = migrations.some(m => m.includes("ADD COLUMN hide_from_computers"));
     this.conflictJoin = migrations.some(m => m.includes("CREATE TABLE conflict_resolution")) ? "LEFT JOIN conflict_resolution ON pr = pr_key(ref)" : "";
     this.db = new DatabaseSync(file);
     this.db.function("holds_pr_work", { deterministic: true }, text => Number(typeof text === "string" && holdsPrWork(text)));

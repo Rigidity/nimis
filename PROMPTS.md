@@ -1374,14 +1374,14 @@ Show Nimis settings, or change them when the user asked (userRequested): attenti
 - `quietHours.end` — HH:MM, Mac local time.
 - `wakeAlarms` — Allow wake_user alarms.
 - `autoSettleMerged` — The default: settle a thread once every PR it implements is merged or closed.
-- `hideFromComputers` — The default: hide threads from the user's other computers (paired desktops). Their phone still sees them.
+- `hideThreadsByDefault` — The default: hide threads from the user's other computers (paired desktops). Their phone still sees them.
 - `resolveConflicts` — The default: resolve merge conflicts on implemented PRs automatically.
 - `providers` — Turn providers on or off. At least one stays on. Running threads keep their provider.
 - `projectId` — The project for beads, by id or name from list_projects.
 - `beads` — The project's Beads access for agents.
-- `threadId` — The thread for autoSettle, hideThread or pr.
+- `threadId` — The thread for autoSettle, hideFromComputers or pr.
 - `autoSettle` — This thread's auto-settle, overriding the default.
-- `hideThread` — Hide this thread from the user's other computers (true) or show it there (false), overriding the default. Threads it starts later begin hidden too.
+- `hideFromComputers` — Hide this thread from the user's other computers (true) or show it there (false), overriding the default. Threads it starts later begin hidden too.
 - `pr` — A PR the thread implements, as owner/repo#number, for prConflicts.
 - `prConflicts` — Pause (false) or resume (true) resolving this PR's merge conflicts; resuming also clears a block. Only applies while resolveConflicts is on.
 - `userRequested` — When the user asked for this. Required to change anything.

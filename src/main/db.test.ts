@@ -462,6 +462,31 @@ describe("Store", () => {
     expect(store.getThread("c")!.parentId).toBeNull();
   });
 
+  it("adds hiding from other computers to an existing database, and remembers deleted threads that were hidden", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+    dirs.push(dir);
+    const file = join(dir, "nimis.db");
+    const before = MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN hide_from_computers"));
+    const old = new Store(file, MIGRATIONS.slice(0, before))["db"];
+    old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0), ('q', 'q', '/q', 0)");
+    for (const [id, project] of [["t", "p"], ["u", "p"], ["v", "q"]])
+      old.exec(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('${id}', '${project}', 't', 'idle', '/tmp', 'auto', 0, 0)`);
+    old.close();
+
+    let store = new Store(file);
+    expect(store.getThread("t")!.hideFromComputers).toBeNull();
+    expect(store.hasHiddenThreads()).toBe(false);
+    // One that isn't hidden leaves nothing behind. One hidden by the setting does, also when its project goes.
+    store.deleteThread("t");
+    store.setSetting("hideFromComputers", true);
+    store.deleteThread("u");
+    store.deleteProject("q");
+    store.setSetting("hideFromComputers", false);
+    store["db"].close();
+    store = new Store(file);
+    expect(["t", "u", "v"].map((id) => store.isHiddenFromComputers(id))).toEqual([false, true, true]);
+  });
+
   it("gives threads from before headlines none, and reads a damaged one as none", () => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
     dirs.push(dir);

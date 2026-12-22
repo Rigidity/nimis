@@ -1119,7 +1119,12 @@ function following(pr: string, tookOver?: boolean) {
 export async function settleOther(backend: Backend, target: Thread, from: string, userRequested = false) {
   if (userRequested) {
     const { cleared, left } = await backend.settleAtUserRequest(target.id, from);
-    const section = (title: string, items: string[]) => (items.length ? [title, ...items.map(item => `- ${item}`)] : []);
+    // Asked from a paired desktop: nothing about threads hidden from it.
+    const paired = !backend.getLocalThread(from);
+    const section = (title: string, all: string[]) => {
+      const items = paired ? all.filter(item => !backend.desktopView.mentions(item)) : all;
+      return items.length ? [title, ...items.map(item => `- ${item}`)] : [];
+    };
     return ["Settled.", ...section("Cleared:", cleared), ...section("Left as is:", left)].join("\n");
   }
   await backend.settleThread(target.id, from);
@@ -1291,7 +1296,8 @@ export async function startWorker(backend: Backend, lead: { thread: string; perm
       effort: worker.effort,
       permissionMode,
       links: args.links,
-      hideFromComputers,
+      // Whoever asked from a paired desktop must be able to reach it.
+      hideFromComputers: lead.paired ? false : hideFromComputers,
     },
     lead.paired ? undefined : lead.thread,
     watch, undefined, undefined, { recheck, overrideUsageStop: args.overrideUsageStop === true, ...(lead.paired && { pairedLead: lead.thread, pairedDevice: lead.device }) },

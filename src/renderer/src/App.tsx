@@ -39,7 +39,6 @@ import {
   type TaskCounts,
   type Thread,
   type Workspace,
-  hiddenFromComputers,
   isBusy,
   isSettingUp,
   SETUP_ENV,
@@ -170,6 +169,7 @@ import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./fork
 import {
   autoSettleDefault,
   setHideFromComputers,
+  threadHidden,
   setModel,
   switchChoice,
   interruptThread,
@@ -641,7 +641,7 @@ function AutoSettleMenuItem({ actions, thread, fallback }: { actions: RowActions
 /** A sidebar row's toggle for hiding the thread from linked desktops. Only offered where the thread lives (its own computer, or a phone connected to it). */
 function HideMenuItem({ thread, fallback }: { thread: Thread; fallback: boolean }) {
   return (
-    <ContextMenuCheckboxItem checked={hiddenFromComputers(thread, { hideFromComputers: fallback })} onCheckedChange={(v) => void setHideFromComputers(thread.id, v === true)}>
+    <ContextMenuCheckboxItem checked={threadHidden(thread, fallback)} onCheckedChange={(v) => void setHideFromComputers(thread.id, v === true)}>
       Hide from other computers
     </ContextMenuCheckboxItem>
   );
@@ -3497,6 +3497,18 @@ function SettingsView({
                 <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
               </SettingRow>
             </Card>
+            <Heading>Other computers</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="hide-from-computers"
+                title="Hide threads from other computers"
+                description="Linked desktops can't see or reach threads on this one. Your phone still can."
+                details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts begin hidden too. Assistants are never hidden. A computer that's offline may show old titles until it reconnects. A browser paired through remote access counts as a phone, even on another computer."
+                compact
+              >
+                <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
+              </SettingRow>
+            </Card>
             <Heading>Cleanup and build limits</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
@@ -3570,15 +3582,6 @@ function SettingsView({
               compact
             >
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
-            </SettingRow>
-            <SettingRow
-              id="hide-from-computers"
-              title="Hide threads from other computers"
-              description="Linked desktops can't see or reach threads on this one. Your phone still can."
-              details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts are hidden too. Assistants are never hidden. A computer that's offline may show old titles until it reconnects. A browser paired through remote access counts as a phone, even on another computer."
-              compact
-            >
-              <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
             </SettingRow>
             <SettingRow
               id="commit-instructions"

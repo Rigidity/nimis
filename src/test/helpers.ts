@@ -135,6 +135,14 @@ export async function waitFor(check: () => boolean, what: string, timeoutMs = 10
   }
 }
 
+/** Runs only the permission upgrade again on an up-to-date database, as if its threads predated it. */
+export function rerunPermissionUpgrade(store: Store): void {
+  const upgrade = MIGRATIONS.findIndex((m) => m.includes("askNimisTools"));
+  store["db"].exec(`PRAGMA user_version=${upgrade}`);
+  new Store(store.file, MIGRATIONS.slice(0, upgrade + 1))["db"].close();
+  store["db"].exec(`PRAGMA user_version=${MIGRATIONS.length}`);
+}
+
 /** A fresh backend (see makeBackend) with one project: a repository with one commit. */
 export async function makeProject(options: BackendTestOptions = {}) {
   const dir = tempDir();

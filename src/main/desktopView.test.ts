@@ -1,0 +1,83 @@
+// What a linked desktop is given instead of what Nimis wrote about a hidden thread, one case per kind.
+import { expect, it, onTestFinished } from "vitest";
+import type { ThreadEvent } from "@shared/types";
+import { withSenderNote } from "@shared/threadRefs";
+import { frameWatchNote } from "@shared/watchNote";
+import { makeProject, waitFor } from "../test/helpers";
+import { briefingContext } from "./briefing";
+import { HIDDEN_NOTE } from "./desktopView";
+
+const TITLE = "Sentinel heron plans";
+
+async function fixture() {
+  const t = await makeProject();
+  onTestFinished(() => t.backend.shutdown());
+  const start = (title: string, hideFromComputers?: boolean) =>
+    t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "hello", title, hideFromComputers });
+  const [secret, open] = [await start(TITLE, true), await start("Open work")];
+  await waitFor(() => [secret, open].every(s => t.statusOf(s.id) === "idle"), "idle");
+  const view = t.backend.desktopView;
+  /** The event as stored in the visible thread and as a linked desktop gets it. */
+  const seen = (event: ThreadEvent) => {
+    const shown = view.event(t.store.appendEvent(open.id, event)).event;
+    const text = JSON.stringify(shown);
+    expect(text).not.toContain(secret.id);
+    expect(text).not.toContain(TITLE);
+    return shown;
+  };
+  return { ...t, view, seen, secret: t.thread(secret.id)!, open: t.thread(open.id)! };
+}
+
+it("takes a hidden thread out of messages Nimis put together, and keeps the rest", async () => {
+  const { view, seen, secret, open, project } = await fixture();
+  const line = (id: string, title: string) => `Watched thread ${id} "${title}" finished its turn.`;
+  expect(seen({ kind: "user", text: withSenderNote("go on", secret.id), delegatedBy: secret.id })).toEqual({ kind: "user", text: "go on" });
+  expect(seen({ kind: "user", fromNimis: true, text: frameWatchNote([line(secret.id, TITLE), line(open.id, open.title)]) }))
+    .toMatchObject({ text: expect.stringContaining(open.id) });
+  expect(seen({ kind: "user", fromNimis: true, text: frameWatchNote([line(secret.id, TITLE)]) })).toMatchObject({ text: `From Nimis: ${HIDDEN_NOTE}` });
+  const row = (id: string, title: string) => ({ id, title, status: "finished", body: "done" });
+  expect(seen({ kind: "user", text: "Updates", watchUpdates: [row(secret.id, TITLE), row(open.id, open.title)] }))
+    .toMatchObject({ watchUpdates: [{ id: open.id }] });
+  // A scheduled follow-up's note, alone and under its sender's.
+  const follow = `Check on it.\n\nScheduled follow-up for thread ${secret.id}.`;
+  const shown = "Check on it.\n\nScheduled follow-up for a thread hidden from this computer.";
+  expect(seen({ kind: "user", text: follow, scheduled: { id: "s", name: null } })).toMatchObject({ text: shown });
+  expect(seen({ kind: "user", text: withSenderNote(follow, open.id) })).toMatchObject({ text: withSenderNote(shown, open.id) });
+  const briefing = `Brief me.\n\n${briefingContext({ projectName: project.name, since: null, now: Date.now(), github: { unavailable: false, checkedAt: null }, threads: [secret, open].map(t => ({ ...t, headline: { seq: 1, text: `About ${t.title}`, source: "rule" as const } })) })}`;
+  expect(briefing).toContain(TITLE);
+  expect(seen({ kind: "user", text: briefing })).toMatchObject({ text: expect.stringMatching(/^Brief me\.[\s\S]*Open work/) });
+  // What the user typed is theirs to share.
+  const typed: ThreadEvent = { kind: "user", fromUser: true, text: `Look at ${secret.id}` };
+  expect(view.event({ threadId: open.id, seq: 1, event: typed }).event).toBe(typed);
+  expect(view.queue({ paused: null, items: [{ id: "q", text: withSenderNote("queued", secret.id) }] } as never)).toMatchObject({ items: [{ text: "queued" }] });
+});
+
+it("takes a hidden thread out of tool calls, answers, errors and references", async () => {
+  const { backend, store, view, seen, secret, open } = await fixture();
+  const call = (id: string, name: string, input: Record<string, unknown>) => seen({ kind: "reply", blocks: [{ type: "tool", id, name, input }] });
+  const result = (toolId: string, text: string) => (seen({ kind: "tool-results", results: [{ toolId, text, isError: false }] }) as Extract<ThreadEvent, { kind: "tool-results" }>).results[0].text;
+  call("a", "mcp__nimis__get_thread", { threadId: secret.id });
+  // Its answer needn't repeat the id.
+  expect(result("a", `{"title":"${TITLE}"}`)).toBe(HIDDEN_NOTE);
+  call("b", "mcp__nimis__list_threads", {});
+  expect(result("b", `[{"id":"${secret.id}","title":"${TITLE}"}]`)).toBe(HIDDEN_NOTE);
+  expect(result("b", `[{"id":"${open.id}"}]`)).toContain(open.id);
+  call("c", "Bash", { command: "ls" });
+  expect(result("c", `Denied by the thread watching this one (${secret.id}): no`)).toBe("Denied by the thread watching this one (hidden): no");
+  expect(seen({ kind: "auto-answered", toolUseId: "c", allowed: true, byThread: secret.id })).toMatchObject({ byThread: "hidden" });
+  expect(seen({ kind: "error", text: `Couldn't reach ${secret.id}.` })).toMatchObject({ text: HIDDEN_NOTE });
+  const request = { id: "r", threadId: open.id, toolName: "mcp__nimis__send_message", input: { threadId: secret.id } };
+  expect(view.approvals([request, { ...request, id: "s", threadId: secret.id }] as never)).toEqual([{ ...request, input: { note: HIDDEN_NOTE } }]);
+
+  // A fork shown separately from its hidden source, and a thread the user once made a choice for.
+  const seq = backend.getEvents(secret.id).findLast(e => e.event.kind === "reply")!.seq;
+  const { id } = await backend.createThread({ projectId: secret.projectId, prompt: "carry on", title: "Fork", fork: { threadId: secret.id, seq } }, open.id);
+  expect(store.getThread(id)!.hideFromComputers).toBe(true);
+  backend.setHideFromComputers(id, false);
+  const fork = view.thread({ ...store.getThread(id)!, watchedThreadIds: [secret.id, open.id] });
+  expect(fork).toMatchObject({ forkedFrom: null, parentId: open.id, hideFromComputers: null, watchedThreadIds: [open.id] });
+  const notes = JSON.stringify(view.events(backend.getEvents(id)));
+  expect(JSON.stringify(backend.getEvents(id))).toContain(TITLE);
+  expect(notes).toContain("Forked from a thread hidden from this computer.");
+  expect(notes).not.toContain(TITLE);
+});

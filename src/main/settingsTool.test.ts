@@ -54,7 +54,7 @@ it("changes a PR's conflict resolution and a thread's auto-settle, even above th
   await expect(t.call({ threadId: worker, pr: "acme/app#7", prConflicts: true, userRequested: true })).rejects.toThrow(/resolveConflicts first/);
   expect((await t.call({ threadId: worker, pr: "acme/app#7" })).thread).toMatchObject({ prConflicts: false });
   expect((await t.call({ threadId: worker, pr: "ACME/app#7", prConflicts: false, autoSettle: false, resolveConflicts: true, userRequested: true })).thread)
-    .toEqual({ threadId: worker, autoSettle: false, hideThread: false, pr: "acme/app#7", prConflicts: false });
+    .toEqual({ threadId: worker, autoSettle: false, hideFromComputers: false, pr: "acme/app#7", prConflicts: false });
   expect(t.thread(worker)!.autoSettle).toBe(false);
   expect((await t.call({ threadId: worker, pr: "acme/app#7", prConflicts: true, userRequested: true })).thread).toMatchObject({ prConflicts: true });
   // An attempt interrupted by a restart blocks it until resumed, and the tool says so.
@@ -69,17 +69,17 @@ it("changes a PR's conflict resolution and a thread's auto-settle, even above th
 it("hides a thread from other computers and sets the default, like auto-settle", async () => {
   const t = await setUp();
   const worker = await t.start("bypassPermissions");
-  expect(await t.call({ threadId: worker })).toMatchObject({ hideFromComputers: false, thread: { hideThread: false } });
-  await expect(t.call({ threadId: worker, hideThread: true })).rejects.toThrow(/userRequested/);
-  await expect(t.call({ hideThread: true, userRequested: true })).rejects.toThrow(/Give threadId/);
+  expect(await t.call({ threadId: worker })).toMatchObject({ hideThreadsByDefault: false, thread: { hideFromComputers: false } });
+  await expect(t.call({ threadId: worker, hideFromComputers: true })).rejects.toThrow(/userRequested/);
+  await expect(t.call({ hideFromComputers: true, userRequested: true })).rejects.toThrow(/Give threadId/);
   expect(t.thread(worker)!.hideFromComputers).toBeNull();
-  expect((await t.call({ threadId: worker, hideThread: true, userRequested: true })).thread).toMatchObject({ threadId: worker, hideThread: true });
+  expect((await t.call({ threadId: worker, hideFromComputers: true, userRequested: true })).thread).toMatchObject({ threadId: worker, hideFromComputers: true });
   expect(t.store.isHiddenFromComputers(worker)).toBe(true);
-  expect(await t.call({ threadId: worker, hideFromComputers: true, hideThread: false, userRequested: true })).toMatchObject({ hideFromComputers: true, thread: { hideThread: false } });
+  expect(await t.call({ threadId: worker, hideThreadsByDefault: true, hideFromComputers: false, userRequested: true })).toMatchObject({ hideThreadsByDefault: true, thread: { hideFromComputers: false } });
   expect([worker, t.self].map(id => t.store.isHiddenFromComputers(id))).toEqual([false, true]);
   // Nothing in a refused call is saved.
   const assistant = await t.backend.createAssistant({ permissionMode: "auto" });
-  await expect(t.call({ threadId: assistant.id, hideFromComputers: false, hideThread: true, userRequested: true })).rejects.toThrow();
+  await expect(t.call({ threadId: assistant.id, hideThreadsByDefault: false, hideFromComputers: true, userRequested: true })).rejects.toThrow();
   expect(t.backend.getSettings().hideFromComputers).toBe(true);
   t.backend.shutdown();
 });
