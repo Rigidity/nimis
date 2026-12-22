@@ -1,6 +1,6 @@
-# Run on Linux from a checkout
+# Nimis on Linux
 
-Nimis runs from a source checkout on Linux, with relaunches and updates through the build slots in `~/.nimis/app`. There's no packaged Linux app yet. The target is Linux Mint (Cinnamon, X11) on x64; other X11 desktops on Ubuntu 24.04-based systems should behave the same. Wayland and Flatpak aren't supported.
+Install Nimis as an app from a source checkout, or run it straight from the checkout. The target is Linux Mint (Cinnamon, X11) on x64; other X11 desktops on Ubuntu 24.04-based systems should behave the same. Wayland and Flatpak aren't supported.
 
 ## Prerequisites
 
@@ -11,7 +11,29 @@ Nimis runs from a source checkout on Linux, with relaunches and updates through 
 - **procps** (`ps`), which every desktop install has. **lsof** is optional: without it Nimis reads `/proc` instead (`sudo apt install lsof` to use it).
 - Optional: **whisper.cpp** for voice input (`brew install whisper-cpp` with Homebrew on Linux, or build it and put `whisper-server` on your PATH).
 
-## Electron's sandbox
+## Install as an app
+
+From a clean checkout of `main`:
+
+```sh
+npm ci
+npm run install:linux
+```
+
+This builds an [AppImage](https://appimage.org) and installs it for your user, without root, in `~/.local/opt/nimis`, with a Nimis entry in the app menu. If your system needs a setup step, it prints the commands. Nimis checks again each time you open it, and shows them instead of starting:
+
+- **Sandbox** — Mint 22 and Ubuntu 23.10 or later can restrict the user namespaces Chromium's sandbox uses. The commands install an AppArmor profile for this one app (and for Electron in your checkouts). Nimis never runs without the sandbox.
+- **FUSE** — An AppImage needs `fuse3`, which Mint includes. It doesn't need `libfuse2`.
+
+Building needs `file` and `desktop-file-utils`, which Mint also includes. Keep Node, npm, Git and your agent CLIs installed for updates and agent work.
+
+**Coming from a checkout** — Quit the running Nimis, install, then open Nimis from the menu. Both use the same settings and threads in `~/.config/nimis`, so nothing is copied or lost. Install from the branch you were running or a newer one: older code may not work with a newer database. Once Nimis is installed, Settings, `relaunch_nimis` and `npm run relaunch` all update the installed app, including from a checkout.
+
+**Updates** — As [on a Mac](install-macos.md), Nimis builds the branch from the Git remote it was installed from, on this computer. It checks a copy of the finished package against the checksum you approved, quits, checks it again and swaps it in. If the new version doesn't start, the previous one comes back. If an update is cut off, by a power cut say, the next start from the menu goes back to the version before it. Database changes persist either way. `~/.nimis/app/launch.log` has the details. Unlike a Mac, Linux has no signing identity for the app, so the checksum shows that the package is the one you approved, not who built it. Only build trusted code.
+
+**Uninstall** — Quit Nimis and delete `~/.local/opt/nimis` and `~/.local/share/applications/nimis.desktop`. Settings and threads stay in `~/.config/nimis`. Remove the sandbox profile with `sudo apparmor_parser -R /etc/apparmor.d/nimis-electron && sudo rm /etc/apparmor.d/nimis-electron` unless you still run Nimis from a checkout. `~/.cache/nimis-packaging` holds the downloaded AppImage tools.
+
+## Electron's sandbox in a checkout
 
 Electron's Chromium sandbox needs unprivileged user namespaces. Ubuntu 23.10 and later can block those with AppArmor, and Electron then exits at startup with a sandbox error. Check:
 
@@ -19,7 +41,7 @@ Electron's Chromium sandbox needs unprivileged user namespaces. Ubuntu 23.10 and
 sysctl kernel.apparmor_restrict_unprivileged_userns
 ```
 
-If it prints `= 1`, install the profile in this repository, which allows user namespaces for Electron binaries under `node_modules/electron/dist` in your home folder (the checkout and the relaunch slots):
+If it prints `= 1`, install the profile in this repository, which allows user namespaces for the installed app and for Electron binaries under `node_modules/electron/dist` in your home folder (the checkout and the relaunch slots):
 
 ```sh
 sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
@@ -28,7 +50,7 @@ sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
 
 On Debian-style kernels that turn user namespaces off entirely (`sysctl kernel.unprivileged_userns_clone` prints `= 0`), run `sudo sysctl kernel.unprivileged_userns_clone=1` instead. `npm install` warns when either applies and nothing's set up. Making `node_modules/electron/dist/chrome-sandbox` setuid root also works, but only for that one checkout: every relaunch slot installs a fresh copy. Don't run Nimis with `--no-sandbox`.
 
-## Install and run
+## Run from a checkout
 
 From a clone of this repository:
 
@@ -37,7 +59,7 @@ npm install
 npm run dev
 ```
 
-`npm run dev` runs Nimis from the checkout until you close the terminal. To run a build that relaunches and updates itself, run `npm run relaunch -- main` once instead: it builds `main` in a slot under `~/.nimis/app`, asks you to confirm by default, and starts it. **Never** blocks CLI relaunches and **Approve** skips confirmation, including for database mismatches. Later relaunches from Settings or threads build the next slot and hand over. Check `~/.nimis/app/launch.log` if a start fails.
+`npm run dev` runs Nimis from the checkout until you close the terminal. To run a build that relaunches and updates itself without installing it, run `npm run relaunch -- main` once instead: it builds `main` in a slot under `~/.nimis/app`, asks you to confirm by default, and starts it. **Never** blocks CLI relaunches and **Approve** skips confirmation, including for database mismatches. Later relaunches from Settings or threads build the next slot and hand over. Check `~/.nimis/app/launch.log` if a start fails.
 
 Nimis started outside a terminal (a launcher or desktop entry) takes PATH from your login shell, so `claude`, `codex`, `git` and `gh` in `~/.local/bin`, nvm or Homebrew are found.
 

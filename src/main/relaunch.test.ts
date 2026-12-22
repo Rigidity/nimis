@@ -16,6 +16,7 @@ import {
   cleanEnv,
   type CommandRunner,
   type DatabaseState,
+  confirmStarted,
   describeCheckout,
   describeWorktree,
   isAlive,
@@ -25,6 +26,7 @@ import {
   loginShell,
   migrationWarning,
   packageForRelaunch,
+  packagesBuilds,
   readDatabaseState,
   readMigrations,
   readPidFile,
@@ -361,6 +363,16 @@ describe("the database check", () => {
 });
 
 describe("launching", () => {
+  it("keeps running slots on Linux until Nimis is installed there", () => {
+    const home = tempDir();
+    const mac = process.platform === "darwin";
+    expect(packagesBuilds(home)).toBe(mac);
+    mkdirSync(join(home, ".local/opt/nimis"), { recursive: true });
+    expect(packagesBuilds(home)).toBe(mac);
+    writeFileSync(join(home, ".local/opt/nimis/nimis-launch"), "");
+    expect(packagesBuilds(home)).toBe(mac || process.platform === "linux");
+  });
+
   /** A slot whose "Electron" records its arguments. */
   function fakeSlot(): { dir: string; record: string } {
     const dir = tempDir();
@@ -558,6 +570,22 @@ it("gets a packaged app's branch and origin without a checkout or launch record"
   expect(await describeCheckout(root, dir)).toEqual(build);
 });
 
+it("notes that an installed Linux app started in what an update left", () => {
+  const root = tempDir();
+  for (const name of ["app", ".stage-1", ".stage-2"]) mkdirSync(join(root, name));
+  confirmStarted(join(root, "app"));
+  expect(["app", ".stage-1", ".stage-2"].map((name) => existsSync(join(root, name, "started")))).toEqual([false, true, true]);
+});
+
+it.runIf(process.platform === "linux")("gets the installed Linux app's branch and origin beside its AppImage", async () => {
+  const dir = tempDir();
+  const build = { source: "https://example.com/nimis.git", commit: "abcd123", branch: "feature" };
+  writeFileSync(join(dir, "build.json"), JSON.stringify(build));
+  expect(await describeCheckout(dir, dir)).toBeNull();
+  writeFileSync(join(dir, "Nimis.AppImage"), "");
+  expect(await describeCheckout(dir, dir)).toEqual(build);
+});
+
 const confirmCliRelaunch = vi.fn<(message: string) => Promise<boolean>>();
 
 describe("relaunching from the command line", () => {
@@ -648,6 +676,17 @@ describe("relaunching from the command line", () => {
     expect(vi.mocked(confirmCliRelaunch).mock.calls).toEqual(policy === "never" ? [] : [[expect.stringMatching(/c0ffee1234.*main/s)]]);
     expect(t.launches).toEqual([]);
     expect(launchedSlot(t.root)).toBeNull();
+  });
+
+  it("mentions the signing identity only for a build it will sign", async () => {
+    for (const [macSeal, signs] of [["a".repeat(40) + ":" + "b".repeat(40), true], ["sha256:" + "a".repeat(64), false]] as const) {
+      const t = cli();
+      const { build } = t.options;
+      t.options.build = async (o) => ({ ...(await build(o)), macSeal });
+      await t.run();
+      expect(vi.mocked(confirmCliRelaunch).mock.calls[0][0].includes("signs the build")).toBe(signs);
+      expect(t.launches).toHaveLength(1);
+    }
   });
 
   it("asks on an existing profile with no preference and rechecks it before launch", async () => {
@@ -1056,15 +1095,15 @@ describe("the app's relauncher", () => {
   });
 
   it("uses staging mode before approval and requires a complete package seal", async () => {
-    const seal = "a".repeat(40) + ":" + "b".repeat(40);
+    const seal = process.platform === "linux" ? "sha256:" + "a".repeat(64) : "a".repeat(40) + ":" + "b".repeat(40);
     const stage = (output: string) => packageForRelaunch("feature", "/slot", async (command, dir, line) => {
-      expect(command).toMatch(/package-mac\.mjs' --stage 'feature'$/);
+      expect(command).toMatch(process.platform === "linux" ? /package-linux\.mjs' --stage 'feature'$/ : /package-mac\.mjs' --stage 'feature'$/);
       expect(dir).toBe("/slot");
       line(output);
     }, () => {});
     await expect(stage("nimis-seal=" + seal)).resolves.toBe(seal);
     for (const output of ["", "nimis-seal=" + seal.slice(1)])
-      await expect(stage(output)).rejects.toThrow("Missing macOS package signature");
+      await expect(stage(output)).rejects.toThrow(process.platform === "darwin" ? "Missing macOS package signature" : "Missing the package's checksum");
   });
 
   it("requires Settings approval for the exact ready macOS package even for a rebuild of the same commit", async () => {

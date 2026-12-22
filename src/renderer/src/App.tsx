@@ -8,6 +8,7 @@ import { ComposerSend } from "./ComposerSend";
 import { ComposerOptions, type ComposerSettings } from "./PendingSettings";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { notificationOrigin } from "@shared/notificationOrigin";
+import { signsBuild } from "@shared/packageSeal";
 import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
@@ -4194,7 +4195,7 @@ function RelaunchCard() {
                 <p>
                   <span className="font-medium">{state.branch}</span> is built at <code>{state.commit.slice(0, 7)}</code>: {state.subject}
                 </p>
-                {state.macSeal && <p>Relaunch signs this build. Only approve code you trust with Nimis’s permissions.</p>}
+                {signsBuild(state.macSeal) && <p>Relaunch signs this build. Only approve code you trust with Nimis’s permissions.</p>}
                 {state.warning && <SettingWarning className="text-xs">{state.warning}</SettingWarning>}
               </div>
               <Button onClick={() => void relaunch()} variant={state.warning ? "outline" : "default"}>
