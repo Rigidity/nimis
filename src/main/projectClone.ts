@@ -12,7 +12,7 @@ import { dirname, join, sep } from "node:path";
 import type { Project } from "@shared/types";
 import { command, findCommand, forgetCommand } from "./commands";
 import { git, listRemotes, type Remote } from "./git";
-import { insideFolder } from "./insideFolder";
+import { withinFolder } from "./insideFolder";
 import { parseGitHubRemote, pickGitHubRepo } from "./links";
 
 /** How long one request waits for a clone before saying it's still running, within a paired request's 12 seconds. */
@@ -39,12 +39,10 @@ export const CLONE_TO_HINT = "Nothing was changed. To clone it elsewhere, pass c
 
 /**
  * Whether no clone may go to `path`, a full one. In a .git folder, or as one, the repository's own
- * files would configure git. One named like a partial clone would be deleted as a leftover. On a Mac,
- * /System/Volumes/Data and the likes of /.nofollow hold every folder under a second name (also with a
- * long s), which the checks on folders don't see.
+ * files would configure git. One named like a partial clone would be deleted as a leftover.
  */
 export function isReserved(path: string): boolean {
-  return /^\/(\.(nofollow|resolve|vol)|[s\u017f]ystem)\//i.test(path) || path.split(sep).some((name) => /^\.git$/i.test(name) || name.toLowerCase().startsWith(PARTIAL));
+  return path.split(sep).some((name) => /^\.git$/i.test(name) || name.toLowerCase().startsWith(PARTIAL));
 }
 
 export interface CloneOptions {
@@ -96,7 +94,7 @@ export class ProjectClones {
       const holders: Running["holders"] = new Map();
       const place = (target: string) => {
         // Two clones can't share a folder, nor can one go inside the other.
-        const other = [...this.running].find(([, c]) => c.target && (insideFolder(target, c.target) || insideFolder(c.target, target)));
+        const other = [...this.running].find(([, c]) => c.target && (withinFolder(target, c.target) || withinFolder(c.target, target)));
         if (other) throw new Error(`${other[0]} is being cloned to ${other[1].target}. ${CLONE_TO_HINT}`);
         this.running.get(key)!.target = target;
       };

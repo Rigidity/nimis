@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -449,8 +449,21 @@ it("clones beside the projects in the clones folder, and to another name or full
   writeFileSync(join(dir, "plain"), "mine");
   const deep = Array.from({ length: 45 }, (_, i) => `d${i}`).join("/");
   for (const [cloneTo, error] of [
-    [join(desktop, "git/hooks"), /can't be used/], [join(desktop, "linked", deep), /in the project/], ["/System/Volumes/Data" + join(repo, "below"), /can't be used/], ["/.nofollow" + join(repo, "below"), /can't be used/], [join(dir, "plain/below"), /can't be used/], ["n".repeat(300), /can't be used/],
+    [join(desktop, "git/hooks"), /can't be used/], [join(desktop, "linked", deep), /in the project/], [join(dir, "plain/below"), /can't be used/], ["n".repeat(300), /can't be used/],
   ] as const) await expect(add("third/app", cloneTo), cloneTo).rejects.toThrow(error);
+
+  if (process.platform === "darwin") {
+    const real = realpathSync(repo);
+    const wt = join(realpathSync(dir), "worktrees");
+    mkdirSync(wt, { recursive: true });
+    for (const at of ["/System/Volumes/Data", "/Sy\u017ftem/Volumes/Data", "/.nofollow"]) {
+      await expect(add("third/app", at + join(real, "below")), at).rejects.toThrow(/in the project/);
+      await expect(add("third/app", at + join(wt, "x")), at).rejects.toThrow(/worktrees folder/);
+    }
+    await expect(add("third/app", join(dir, "worktree\u017f/x"))).rejects.toThrow(/worktrees folder/);
+    mkdirSync(hidden, { recursive: true });
+    await expect(add("third/app", join(hidden.replace("assistants", "a\u017fsistants"), "x"))).rejects.toThrow(/^Folder unavailable\.$/);
+  }
 
   // Folders that are gone or not made yet inside it, but not in the clones folder.
   const inner = await backend.addProject(makeRepo(join(desktop, "mono/pkg")));

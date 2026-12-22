@@ -2,7 +2,7 @@ import { eventSentAt, sentNote, wakeTimes } from "./agentTime";
 import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
-import { insideFolder } from "./insideFolder";
+import { insideFolder, withinFolder } from "./insideFolder";
 import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
 import { allowsAlert, completedAssistant, defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
@@ -752,14 +752,19 @@ function protectedPath(path: string, remaining = 40): string {
   return join(protectedPath(dirname(path), remaining), basename(path));
 }
 
-/** protectedPath for a clone's checks, or undefined if it can't be followed: it's below a file, say, so no clone can be there. */
-function cloneTarget(path: string): string | undefined {
+/** protectedPath, or undefined if it can't be followed: it's below a file, say. */
+function followedPath(path: string): string | undefined {
   try {
-    const target = protectedPath(path);
-    return isReserved(path) || isReserved(target) ? undefined : target;
+    return protectedPath(path);
   } catch {
     return undefined;
   }
+}
+
+/** Where a clone at `path` would really be, or undefined if none can be there. */
+function cloneTarget(path: string): string | undefined {
+  const target = followedPath(path);
+  return target === undefined || isReserved(path) || isReserved(target) ? undefined : target;
 }
 
 /**
@@ -3292,28 +3297,28 @@ export class Backend {
     const target = cloneTarget(folder);
     if (!target) throw new Error(`${folder} can't be used for a clone. ${CLONE_TO_HINT}`);
     this.checkProtectedFolder(target);
-    if (insideFolder(protectedPath(root), target)) throw new Error(`cloneTo is the clone's own folder, but ${folder} holds the clones folder. Give a folder inside it.`);
+    if (withinFolder(followedPath(root) ?? root, target)) throw new Error(`cloneTo is the clone's own folder, but ${folder} holds the clones folder. Give a folder inside it.`);
     this.checkCloneTarget(folder, target, dirname(folder), CLONE_TO_HINT);
     let free = !existsSync(target);
     try {
       free ||= !readdirSync(target).length;
     } catch { /* Not a folder, or not one Nimis can read: refused once it's looked at. */ }
     // Folders that are gone, or not made yet, would become a new clone's own.
-    if (free) for (const path of [this.getSettings().worktreesDir, ...this.store.listProjects().map((p) => p.path)]) {
-      const inner = existsSync(path) ? undefined : cloneTarget(projectPath(path));
-      if (inner && insideFolder(inner, target)) throw new Error(`${folder} is where Nimis keeps ${path}. ${CLONE_TO_HINT}`);
+    if (free) for (const path of [projectPath(this.getSettings().worktreesDir), ...this.store.listProjects().map((p) => p.path)]) {
+      if (!existsSync(path) && withinFolder(followedPath(path) ?? path, target)) throw new Error(`${folder} is where Nimis keeps ${path}. ${CLONE_TO_HINT}`);
     }
     return { folder, target };
   }
 
   private checkCloneTarget(folder: string, target: string, parent: string, hint: string) {
+    if (this.store.protectedFolders().some((path) => withinFolder(target, followedPath(path) ?? path))) throw new Error("Folder unavailable.");
     // Checkouts in there count as threads' worktrees, which cleanup can delete.
-    const worktrees = cloneTarget(projectPath(this.getSettings().worktreesDir));
-    if (worktrees && insideFolder(target, worktrees)) throw new Error(`${folder} is in the worktrees folder. ${hint}`);
+    const { worktreesDir } = this.getSettings();
+    if (withinFolder(target, followedPath(projectPath(worktreesDir)) ?? worktreesDir)) throw new Error(`${folder} is in the worktrees folder. ${hint}`);
     // Also a project whose folder is gone: it needn't have been the same repository.
     for (const { name, path } of this.store.listProjects()) {
-      const project = cloneTarget(path);
-      if (project && insideFolder(target, project)) throw new Error(`${folder} is ${insideFolder(project, target) ? "the folder of" : "in"} the project ${name}. ${hint}`);
+      const project = followedPath(path) ?? path;
+      if (withinFolder(target, project)) throw new Error(`${folder} is ${withinFolder(project, target) ? "the folder of" : "in"} the project ${name}. ${hint}`);
     }
     // Missing folders are made by the clone, so until then the closest one there counts.
     let existing = parent;
