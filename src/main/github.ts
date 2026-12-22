@@ -277,7 +277,7 @@ const PER_PR = 100;
  */
 const CHECK_ROLLUP_FIELDS =
   `statusCheckRollup { state contexts(first: ${PER_PR}) { pageInfo { hasNextPage } nodes { __typename ` +
-  `... on CheckRun { name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } } } ` +
+  `... on CheckRun { databaseId name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } } } ` +
   `... on StatusContext { context state description targetUrl createdAt } } } }`;
 const PR_STATUS_FIELDS =
   `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid mergeable reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
@@ -354,29 +354,32 @@ function isRunning(node: Node): boolean {
 }
 
 /**
- * What makes two entries the same check, and which is newer: a check run's name within its app, workflow
- * and event (as `gh pr checks` groups them), by check suite, since each workflow run has its own. Null if
- * GitHub didn't say enough to tell, so that check is kept.
+ * What makes two entries the same check (a check run's name within its app, workflow and event, as
+ * `gh pr checks` groups them), which run each is from, and which is newer. Null if GitHub didn't say
+ * enough to tell, so that check is kept.
  */
-function checkVersion(node: Node): { key: string; order: number } | null {
+function checkVersion(node: Node): { key: string; run: number; order: number } | null {
   if (node.__typename === "StatusContext") {
     const order = Date.parse(String(node.createdAt));
-    return Number.isFinite(order) ? { key: JSON.stringify(["status", node.context]), order } : null;
+    return Number.isFinite(order) ? { key: JSON.stringify(["status", node.context]), run: order, order } : null;
   }
   const suite = node.checkSuite as { databaseId?: unknown; app?: { slug?: unknown } | null; workflowRun?: { event?: unknown; workflow?: { databaseId?: unknown } | null } | null } | null | undefined;
   const app = suite?.app?.slug;
   const workflow = suite?.workflowRun?.workflow?.databaseId;
   // Without its workflow, an Actions job could be mistaken for another workflow's job of the same name.
-  if (typeof suite?.databaseId !== "number" || !app || (app === "github-actions" && !workflow)) return null;
-  return { key: JSON.stringify([app, workflow, suite.workflowRun?.event, node.name]), order: suite.databaseId };
+  if (typeof node.databaseId !== "number" || typeof suite?.databaseId !== "number" || !app || (app === "github-actions" && !workflow)) return null;
+  // Each workflow run has its own suite. Suites of runs created together can be numbered out of order,
+  // and re-running one keeps its number, so the check runs' own numbers say which is newer.
+  return { key: JSON.stringify([app, workflow, suite.workflowRun?.event, node.name]), run: suite.databaseId, order: node.databaseId };
 }
 
 /** The checks without those a newer run of the same check replaced, which GitHub still lists and counts. */
 function currentChecks(nodes: Node[]): Node[] {
   const versions = nodes.map(checkVersion);
-  const newest = new Map<string, number>();
-  for (const v of versions) if (v) newest.set(v.key, Math.max(v.order, newest.get(v.key) ?? v.order));
-  return nodes.filter((_, i) => !versions[i] || versions[i].order === newest.get(versions[i].key));
+  const newest = new Map<string, { run: number; order: number }>();
+  for (const v of versions) if (v && v.order > (newest.get(v.key)?.order ?? -1)) newest.set(v.key, v);
+  // By run, so jobs that share a name within the newest one all count.
+  return nodes.filter((_, i) => !versions[i] || versions[i].run === newest.get(versions[i].key)?.run);
 }
 
 const isPassed = (node: Node) =>

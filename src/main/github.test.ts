@@ -149,8 +149,8 @@ describe("parseAnswer", () => {
   });
 
   describe("checks a newer run replaced", () => {
-    const run = (name: string, suite: number, conclusion: string | null, over: { app?: string; workflow?: number | null; event?: string; status?: string } = {}) => ({
-      __typename: "CheckRun", name, status: over.status ?? (conclusion ? "COMPLETED" : "IN_PROGRESS"), conclusion, title: null, summary: null, detailsUrl: `https://ci/${suite}/${name}`,
+    const run = (name: string, suite: number, conclusion: string | null, over: { app?: string; workflow?: number | null; event?: string; status?: string; id?: number } = {}) => ({
+      __typename: "CheckRun", databaseId: over.id ?? suite * 100, name, status: over.status ?? (conclusion ? "COMPLETED" : "IN_PROGRESS"), conclusion, title: null, summary: null, detailsUrl: `https://ci/${suite}/${name}`,
       checkSuite: {
         databaseId: suite, app: { slug: over.app ?? "github-actions" },
         workflowRun: over.workflow === null ? null : { event: over.event ?? "pull_request", workflow: { databaseId: over.workflow ?? 1 } },
@@ -169,6 +169,20 @@ describe("parseAnswer", () => {
       const nodes = [...cancelled, ...["build", "test", "linux", "package"].map((name) => run(name, 11, "SUCCESS"))];
       expect(read("FAILURE", nodes)).toEqual({ checks: "passing", failed: [], running: 0 });
       expect(read("FAILURE", nodes.reverse())).toEqual({ checks: "passing", failed: [], running: 0 });
+    });
+
+    it("goes by when each job was created, since GitHub can number suites out of order and a re-run keeps its suite", () => {
+      // PR #444's head: two runs created in the same second, the cancelled one with the higher suite.
+      expect(read("FAILURE", [run("build", 136245609545, "CANCELLED", { id: 155550413643 }), run("build", 136245609508, "SUCCESS", { id: 155550415052 })]))
+        .toEqual({ checks: "passing", failed: [], running: 0 });
+      // The older run was run again after the newer one.
+      expect(read("FAILURE", [run("test", 10, "FAILURE", { id: 1200 }), run("test", 11, "SUCCESS")])).toEqual({ checks: "failing", failed: ["https://ci/10/test"], running: 0 });
+      expect(read("FAILURE", [run("test", 10, "SUCCESS", { id: 1200 }), run("test", 11, "FAILURE")])).toEqual({ checks: "passing", failed: [], running: 0 });
+    });
+
+    it("counts every job of the same name in the newest run", () => {
+      expect(read("FAILURE", [run("test", 10, "CANCELLED"), run("test", 11, "FAILURE", { id: 1100 }), run("test", 11, "SUCCESS", { id: 1101 })]))
+        .toEqual({ checks: "failing", failed: ["https://ci/11/test"], running: 0 });
     });
 
     it("counts only the real failure in the newer run", () => {
