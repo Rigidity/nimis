@@ -82,6 +82,12 @@ sudo ufw allow from 192.168.0.0/16 to any port 5353 proto udp
 
 Adjust the range to your network.
 
+## Notifications
+
+Allow, Deny and Open buttons work where the desktop's notification server supports actions, as Cinnamon does. Clicking the notification opens its thread. On a server without action support the notification only informs: open Nimis to answer.
+
+Closing a notification never answers it. Cinnamon also closes all of Nimis's notifications when you focus its window, and Nimis can't tell that from you closing one, so closing one on Linux doesn't clear the alert on paired devices. Opening the thread does.
+
 ## Not on Linux yet
 
-The wake-up alarm's sound, Approve and Deny buttons on notifications, pausing music during read aloud, Quick Look previews, and Open in Terminal presets (use a custom command) are macOS-only for now. Some text still says "Mac".
+The wake-up alarm's sound, pausing music during read aloud, Quick Look previews, and Open in Terminal presets (use a custom command) are macOS-only for now. Some text still says "Mac".

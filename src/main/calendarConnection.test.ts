@@ -64,6 +64,13 @@ it("sends nothing for unsafe destinations, missing local authority or stale appr
     return true;
   });
   await expect(t.connect()).rejects.toThrow();
+  t.approved.mockImplementationOnce(async () => {
+    const { permissionMode } = t.store.getThread(t.id)!;
+    await t.backend.setPermissionMode(t.id, permissionMode === "plan" ? "auto" : "plan");
+    await t.backend.setPermissionMode(t.id, permissionMode);
+    return true;
+  });
+  await expect(t.connect()).rejects.toThrow();
   expect(t.http).not.toHaveBeenCalled();
   t.backend.shutdown();
 });
@@ -167,7 +174,14 @@ it.each(["claude", "codex"] as const)("provides exact live destinations to direc
     expect(destinations).toEqual([{ ...first, identity: "server reported", home: t.home, fromOrigin: false }, { ...second, identity: "server reported", home: other.projectId, fromOrigin: session !== standalone }]);
     expect(JSON.stringify(result)).not.toContain(input.token);
     t.hooks.next = ["arbitrary.new_tool"];
-    expect(JSON.stringify(await list.run({ connection: first.id, cursor: "next" }))).toContain("arbitrary.new_tool");
+    // Both of the server's pages, read in one session after checking whose it is.
+    const listed = JSON.stringify(await list.run({ connection: first.id }));
+    for (const name of [...t.hooks.listed, "arbitrary.new_tool"]) expect(listed).toContain(name);
+    expect(t.calls.slice(-3)).toEqual(["account_info", "tools/list", "tools/list"]);
+    // The server's own cursor, which Nimis never hands out.
+    const sent = t.calls.length;
+    expect(await list.run({ connection: first.id, cursor: "next" })).toMatchObject({ isError: true });
+    expect(t.calls).toHaveLength(sent);
     for (const [connection, token] of [[second.id, "fixture-other"], [first.id, input.token]]) {
       const args = { nested: { value: [1, "text"] } };
       expect((await call.run({ connection, tool: "arbitrary.new_tool", arguments: JSON.stringify(args) })).isError).toBeFalsy();
