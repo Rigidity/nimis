@@ -11,8 +11,7 @@ import { NO_PROJECT, type Thread } from "@shared/types";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { sessionPrompt, type RunnerHooks } from "./runner";
-import { commit, makeClone, tempDir, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
-import { cloneLocally } from "../test/githubRemotes";
+import { commit, githubRemotes, makeClone, tempDir, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { slugify } from "./git";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -1263,11 +1262,15 @@ for (const path of ["server", "direct"] as const) {
     expect(await invoke("list_projects")).not.toContain(t.home);
     await invoke("add_project", { path: t.repo });
     // Cloning runs only when the user asked, never in plan mode or for an inbound or private thread.
-    const github = cloneLocally(backend, t.dir);
+    const github = githubRemotes(t.dir);
     github.create("acme/cloned");
     const registered = backend.listProjects().length;
     const clone = { repo: "acme/cloned", userRequested: true };
     await invoke("add_project", { repo: clone.repo }, /userRequested/);
+    // Refused here, before a paired desktop hears of it.
+    const addedThere = vi.spyOn(backend.desktops, "addProjectPaired");
+    await invoke("add_project", { repo: clone.repo, device: "elsewhere" }, /userRequested/);
+    await invoke("add_project", { path: t.repo, device: "elsewhere" }, /userRequested/);
     await invoke("add_project", { ...clone, repo: "--upload-pack=x/y" }, /owner\/repo/);
     await invoke("add_project", { ...clone, device: "elsewhere" }, /No paired desktop/);
     t.store.updateThread(self, { permissionMode: "plan" });
@@ -1275,12 +1278,14 @@ for (const path of ["server", "direct"] as const) {
     t.store.updateThread(self, { permissionMode: "auto" });
     const inbound = vi.spyOn(backend.desktops, "inbound").mockReturnValue(true);
     await invoke("add_project", clone, /Paired workers cannot/);
+    await invoke("add_project", { path: t.repo, device: "elsewhere", userRequested: true }, /Paired workers cannot/);
     inbound.mockRestore();
     const concealed = vi.spyOn(backend, "isLocalOnly").mockReturnValue(true);
     await invoke("add_project", clone, /unavailable/);
     concealed.mockRestore();
     expect(backend.listProjects()).toHaveLength(registered);
     expect(existsSync(join(t.dir, "clones"))).toBe(false);
+    expect(addedThere).not.toHaveBeenCalled();
     const cloned = JSON.parse(await invoke("add_project", clone));
     expect(cloned).toEqual({ id: expect.any(String), name: "cloned", path: join(t.dir, "clones/acme/cloned") });
     expect(JSON.parse(await invoke("add_project", { ...clone, repo: "https://github.com/Acme/Cloned.git" }))).toEqual(cloned);
@@ -1346,6 +1351,7 @@ for (const path of ["server", "direct"] as const) {
       ["send_message", { threadId, text: "skip", overrideUsageStop: true }],
       ["watch_thread", { threadId, events: ["finished"] }],
       ["create_thread", { prompt: "skip", watch: [] }],
+      ["add_project", { repo: "acme/skip", userRequested: true }],
     ] as const) {
       const malformed = { ...args, delivry: "idleOnly" };
       const tool = tools.server().tools.find(d => d.name === name)!;

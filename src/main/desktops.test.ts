@@ -6,9 +6,8 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { makeBackend, makeProject, makeRepo, sh, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, makeRepo, sh, waitFor, githubRemotes } from "../test/helpers";
 import { Store, MIGRATIONS } from "./db";
-import { cloneLocally } from "../test/githubRemotes";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
 import { replyCursor } from "./replyPage";
@@ -2830,7 +2829,7 @@ it("checks paired create requests on the owning desktop as for a local caller", 
 
 it("checks paired add_project requests on the owning desktop, whatever the sender's Mac let through", async () => {
   const { b } = await setup();
-  const github = cloneLocally(b.backend, b.dir);
+  const github = githubRemotes(b.dir);
   github.create("acme/tool");
   const sender = { thread: randomUUID(), permissionMode: "auto" as const };
   const add = (request: Record<string, unknown>) => handleAgentRequest(b.backend, { kind: "addProject", source: { repo: "acme/tool" }, sender, userRequested: true, ...request }, undefined, "device");
@@ -2852,7 +2851,7 @@ it("clones into the folder set on the Mac that clones, and checks it there", asy
   const { a, b, x, y, sessions } = await setup();
   const { call } = await pairedLead(a, sessions);
   await x.poll();
-  const github = cloneLocally(b.backend, b.dir);
+  const github = githubRemotes(b.dir);
   github.create("acme/one");
   github.create("acme/two");
   const add = (repo: string) => call("add_project", { repo, device: y.state().id, userRequested: true });
@@ -2870,7 +2869,7 @@ it("keeps waiting for a slow clone on a paired desktop, clones once after a lost
   const { a, b, x, y, sessions } = await setup();
   const { call } = await pairedLead(a, sessions);
   await x.poll();
-  const github = cloneLocally(b.backend, b.dir);
+  const github = githubRemotes(b.dir);
   github.create("acme/tool");
   const device = y.state().id;
   const add = () => call("add_project", { repo: "acme/tool", device, userRequested: true });

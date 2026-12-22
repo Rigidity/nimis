@@ -1885,7 +1885,7 @@ export class Desktops {
       throw error;
     }
   }
-  /** add_project on `p`, once this Mac has checked the caller (see Backend.checkProjectCaller). Still `cloning` until asked again. */
+  /** add_project on `p`, once this Mac has checked the caller (see add_project in mcp.ts). Still `cloning` until asked again. */
   async addProjectPaired(self: string, p: Peer, source: AddProjectCall["source"]) {
     const added = (await this.ask(this.sender(self, p), p, { kind: "addProject", source, userRequested: true })).result as Awaited<ReturnType<typeof addProject>>;
     return "cloning" in added ? added : { ...added, device: desktopName(p) };

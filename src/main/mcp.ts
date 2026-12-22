@@ -27,7 +27,6 @@ import { slotTools } from "./mcpSlots";
 import { settingsChangeShape } from "./settingsTool";
 import { DEFAULT_LOG_COMMITS, DEFAULT_READ_LINES, MAX_LOG_COMMITS, MAX_READ_LINES } from "./codeLookup";
 import type { Backend } from "./backend";
-import { githubRepoArg } from "./projectClone";
 import type { RelaunchTarget } from "./relaunch";
 import type { AgentToolCall, ToolServer } from "./runner";
 import { replyPage } from "./replyPage";
@@ -302,11 +301,13 @@ const TOOLS = {
     },
     run: async ({ backend, self, call }, { path, repo, device, userRequested }) => {
       if ((path === undefined) === (repo === undefined)) throw new Error("Give either path or repo.");
-      const source = repo === undefined ? { path: path! } : { repo: githubRepoArg(repo) };
+      const source = repo === undefined ? { path: path! } : { repo };
       if (repo === undefined && device === undefined) return addProject(backend, source, self);
       if (userRequested !== true) throw new Error("Only when the user asked for it: pass userRequested.");
-      backend.checkProjectCaller(self);
-      if (path !== undefined) checkPairedText(path, "Paths sent to a paired desktop are limited to 32,000 characters.");
+      // As for manage_project. A paired desktop checks the rest, as for a local thread.
+      backend.checkManagementCaller(self);
+      if (backend.desktops.inbound(self)) throw new Error("Paired workers cannot clone projects or add them on other desktops. Ask the lead to.");
+      checkPairedText(path ?? repo!, "Paths and repositories are limited to 32,000 characters.");
       const desktop = device === undefined ? undefined : backend.desktops.pairedDesktop(device, "project");
       for (;;) {
         const added = desktop ? await backend.desktops.addProjectPaired(self, desktop, source) : await addProject(backend, source, self, call.signal);
@@ -856,7 +857,7 @@ const TOOLS = {
 } satisfies Record<string, ToolDef<z.ZodRawShape>>;
 
 // Check these before provider adapters can strip an unsupported constraint.
-const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "create_thread", "send_message", "watch_thread"] as const satisfies readonly NimisToolName[];
+const strictActions = ["manage_desktop_work", "complete_worker", "notify_user", "manage_thread", "manage_project", "add_project", "create_thread", "send_message", "watch_thread"] as const satisfies readonly NimisToolName[];
 export const strictAction = (name: string) => strictActions.some(action => action === name);
 
 export function unsupportedActionField(name: string, input: unknown) {

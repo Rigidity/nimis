@@ -972,15 +972,15 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it.each(["notify_user", "complete_worker", "watch_thread"])("binds requested %s to the main turn", async name => {
+  it.each(["notify_user", "complete_worker", "watch_thread", "add_project"])("binds requested %s to the main turn", async name => {
     const { server, runner, tools } = setup({ thread: { permissionMode: "bypassPermissions" } });
-    const action = tool(name, { shape: { userRequested: z.boolean().optional(), followPr: z.string().optional() } });
+    const action = tool(name, { shape: { userRequested: z.boolean().optional(), followPr: z.string().optional(), repo: z.string().optional() } });
     tools.push(action);
     server.handle("turn/start", () => ({ turn: { id: "current" } }));
     runner.send({ text: "work", images: [] }, "msg");
     await tick();
     const call = { threadId: "codex-thread", turnId: "current", namespace: "nimis", tool: name,
-      arguments: name === "watch_thread" ? { followPr: "owner/repo#1" } : { userRequested: true } };
+      arguments: name === "watch_thread" ? { followPr: "owner/repo#1" } : { userRequested: true, ...(name === "add_project" && { repo: "owner/repo" }) } };
     for (const patch of [{ threadId: "child" }, { turnId: "old" }])
       expect(await server.request("item/tool/call", { ...call, callId: "bad", ...patch }).answer).toMatchObject({ result: { success: false } });
     expect(await server.request("item/tool/call", { ...call, callId: "ok" }).answer).toMatchObject({ result: { success: true } });

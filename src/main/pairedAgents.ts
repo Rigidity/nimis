@@ -210,7 +210,7 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
       () => receiveSchedule(b, id, a.tool, a.args)) };
   }
   if (a.kind === "addProject") {
-    // Its Mac checked the caller and its turn (see Backend.checkProjectCaller).
+    // Its Mac checked the caller and its turn (see add_project in mcp.ts).
     if (a.sender.permissionMode === "plan") throw new Error("Your thread is in plan mode. The user can switch it out of plan mode.");
     return { result: await addProject(b, a.source, `paired:${device}:${a.sender.thread}`) };
   }

@@ -13,8 +13,7 @@ import { parseForm } from "@shared/elicitation";
 import type { Store } from "./db";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { commit, makeClone, makeRepo, sh, waitFor } from "../test/helpers";
-import { cloneLocally } from "../test/githubRemotes";
+import { commit, makeClone, makeRepo, sh, waitFor, githubRemotes } from "../test/helpers";
 import { approve, setup } from "../test/pairedDesktops";
 import { PAIRED_TURN_NEWS } from "@shared/desktop";
 import { feedSdk } from "../test/sdkEvents";
@@ -582,7 +581,7 @@ for (const path of ["server", "direct"] as const)
     const transcripts: unknown[] = [];
     for (const [i, { backend, name }] of sides.entries()) {
       const { dir } = [a, b][i];
-      const github = cloneLocally(backend, dir);
+      const github = githubRemotes(dir);
       github.create("acme/tool");
       const folder = makeRepo(join(dir, "folder"));
       const where = name === "paired" ? { device } : {};

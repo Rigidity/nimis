@@ -741,10 +741,20 @@ function diskPathKey(path: string): string {
   return join(realPath(dirname(path)), basename(path));
 }
 
+/** What is at `path` itself, a link included, or nothing, also below a file. */
+function entryAt(path: string) {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+
 /** Git retains the physical checkout path even after a saved symlink starts dangling. */
 function protectedPath(path: string, remaining = 40): string {
   if (existsSync(path) || dirname(path) === path || !remaining) return realPath(path);
-  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+  if (entryAt(path)?.isSymbolicLink()) {
     return protectedPath(resolve(realPath(dirname(path)), readlinkSync(path)), remaining - 1);
   }
   return join(protectedPath(dirname(path), remaining - 1), basename(path));
@@ -3257,15 +3267,20 @@ export class Backend {
    */
   private checkClonesFolder(input: string, repo = ""): string {
     const root = projectPath(input);
-    const inside = (folder: string, other: string) => insideFolder(protectedPath(folder), protectedPath(other));
-    this.checkProtectedFolder(root, true);
+    // Where the clone itself goes counts: an <owner> folder can be a project, or a link elsewhere.
+    const folder = protectedPath(join(root, repo));
+    this.checkProtectedFolder(folder, true);
     // Checkouts in there count as threads' worktrees, which cleanup can delete.
-    if (inside(join(root, repo), projectPath(this.getSettings().worktreesDir))) throw new Error(`${root} is in the worktrees folder. Choose another folder for clones.`);
-    const project = this.store.listProjects().find((p) => inside(root, p.path));
-    if (project) throw new Error(`${root} is in the project ${project.name}. Choose a folder outside your projects for clones.`);
+    if (insideFolder(folder, protectedPath(projectPath(this.getSettings().worktreesDir)))) throw new Error(`${root} is in the worktrees folder. Choose another folder for clones.`);
+    const project = this.store.listProjects().find((p) => {
+      const path = protectedPath(p.path);
+      // A project's own folder can be cloned again once it's gone.
+      return insideFolder(folder, path) && !(repo && insideFolder(path, folder));
+    });
+    if (project) throw new Error(`${join(root, repo)} is in the project ${project.name}. Choose a folder outside your projects for clones.`);
     // It's made by the first clone, so until then its closest parent counts.
     let existing = root;
-    while (!lstatSync(existing, { throwIfNoEntry: false }) && dirname(existing) !== existing) existing = dirname(existing);
+    while (!entryAt(existing) && dirname(existing) !== existing) existing = dirname(existing);
     try {
       if (!statSync(existing).isDirectory()) throw new Error();
       accessSync(existing, constants.W_OK | constants.X_OK);
@@ -3273,13 +3288,6 @@ export class Backend {
       throw new Error(`Nimis can't make folders in ${existing}. Choose another folder for clones.`);
     }
     return root;
-  }
-
-  /** The caller's half of the checks for cloning a project or adding one on a paired desktop, as for manage_project. */
-  checkProjectCaller(self: string) {
-    this.checkManagementCaller(self);
-    if (this.isLocalOnly(self)) throw new Error("Thread unavailable.");
-    if (this.desktops.inbound(self)) throw new Error("Paired workers cannot clone projects or add them on other desktops. Ask the lead to.");
   }
 
   beadAccess(self: string, thread = this.store.getThread(self)) {

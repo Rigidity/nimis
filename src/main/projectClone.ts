@@ -9,18 +9,19 @@ import { mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Project } from "@shared/types";
 import { command, findCommand, forgetCommand } from "./commands";
-import { git, listRemotes } from "./git";
+import { git, listRemotes, type Remote } from "./git";
 import { parseGitHubRemote, pickGitHubRepo } from "./links";
 
 /** How long one request waits for a clone before saying it's still running, within a paired request's 12 seconds. */
 export const CLONE_WAIT_MS = 8_000;
 /** How long a clone goes on after whoever asked for it last did: they stopped, disconnected or restarted. */
 const LEASE_MS = 60_000;
-/** Git reports progress all along, so silence means it's stuck, on a sign-in window say. */
+/** How long git may stay silent before the repository starts arriving. It's stuck then, on a sign-in window say. */
 const STALL_MS = 120_000;
-const LIMIT_MS = 30 * 60_000;
+/** For the whole clone. Large files can take long to check out without a word from git. */
+const LIMIT_MS = 60 * 60_000;
 const PARTIAL = ".nimis-clone-";
-/** Leftovers of a crash. No clone runs for this long. */
+/** Leftovers of a crash. No clone runs for this long (see LIMIT_MS). */
 const PARTIAL_AGE_MS = 24 * 60 * 60_000;
 
 /** "owner/repo" from exactly that or a github.com repository URL. Throws for anything else. */
@@ -31,7 +32,7 @@ export function githubRepoArg(input: string): string {
 }
 
 export interface CloneOptions {
-  /** Added to git's environment while cloning. Tests point github.com at a local folder. */
+  /** Added to git's environment while cloning. Tests point github.com at local folders. */
   env?: Record<string, string>;
   leaseMs?: number;
   stallMs?: number;
@@ -123,9 +124,9 @@ export class ProjectClones {
   private async registered(repo: string) {
     const projects = await Promise.all(this.host.projects().filter((p) => !p.assistant).map(async (project) => {
       const remotes = await listRemotes(project.path);
-      return { project, repo: pickGitHubRepo(remotes), origin: originRepo(remotes) };
+      return { project, repo: pickGitHubRepo(remotes), cloned: await hasOrigin(project.path, repo, remotes) };
     }));
-    return (projects.find((p) => sameRepo(p.repo, repo)) ?? projects.find((p) => sameRepo(p.origin, repo)))?.project;
+    return (projects.find((p) => sameRepo(p.repo, repo)) ?? projects.find((p) => p.cloned))?.project;
   }
 
   private async clone(repo: string, root: string, folder: string, signal: AbortSignal) {
@@ -133,9 +134,18 @@ export class ProjectClones {
     await removeLeftovers(root);
     const partial = join(root, PARTIAL + randomUUID());
     try {
-      const https = await this.git(`https://github.com/${repo}.git`, partial, signal);
-      // Many Macs sign in to GitHub only with an SSH key.
-      const failure = https && isAccessFailure(https) ? await this.git(`git@github.com:${repo}.git`, partial, signal) : https;
+      const https = `https://github.com/${repo}.git`;
+      const gh = findCommand("gh");
+      let failure: string | null = null;
+      for (const [url, ...config] of [
+        [https],
+        // The gh sign-in alone, so git neither prefers another account's saved one nor saves gh's with it.
+        ...(gh ? [[https, "-c", "credential.helper=", "-c", `credential.https://github.com.helper=!'${gh.replaceAll("'", String.raw`'\''`)}' auth git-credential`]] : []),
+        [`git@github.com:${repo}.git`],
+      ]) {
+        failure = await this.git(url, partial, signal, config);
+        if (!failure || !isAccessFailure(failure)) break;
+      }
       if (failure) {
         throw new Error(isAccessFailure(failure)
           ? `Couldn't access ${repo} on GitHub. Check its name, and that git or gh is signed in to an account that can read it on the Mac cloning it (gh auth login).`
@@ -151,14 +161,13 @@ export class ProjectClones {
   }
 
   /** Runs git clone. Resolves with what git complained about if it failed. */
-  private git(url: string, folder: string, signal: AbortSignal): Promise<string | null> {
-    const gh = findCommand("gh");
+  private git(url: string, folder: string, signal: AbortSignal, config: string[]): Promise<string | null> {
     const args = [
       // Never code from the repository: a user's own hooks path can be one inside it (.githooks).
       "-c", "core.hooksPath=/dev/null",
-      "-c", "submodule.recurse=false",
-      // After the user's own credential helpers. Only for this command, not saved in the clone.
-      ...(gh ? ["-c", `credential.https://github.com.helper=!'${gh.replaceAll("'", String.raw`'\''`)}' auth git-credential`] : []),
+      // Give up on a dead connection.
+      "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=120",
+      ...config,
       "clone", "--progress", "--no-recurse-submodules", "--origin", "origin", "--", url, folder,
     ];
     const env = {
@@ -195,8 +204,9 @@ export class ProjectClones {
         signal.removeEventListener("abort", abort);
       };
       child.stderr.setEncoding("utf8").on("data", (text: string) => {
-        stall.refresh();
         output = (output + text).slice(-8_000);
+        if (output.includes("Receiving objects:")) clearTimeout(stall);
+        else stall.refresh();
       });
       child.on("error", (error) => {
         done();
@@ -216,9 +226,10 @@ function sameRepo(a: string | null, b: string) {
   return a?.toLowerCase() === b.toLowerCase();
 }
 
-function originRepo(remotes: Awaited<ReturnType<typeof listRemotes>>) {
-  const origin = remotes.find((r) => r.name === "origin");
-  return origin ? parseGitHubRemote(origin.url) : null;
+/** Whether the checkout's origin is `repo`, also when the user's git rewrites its URL (insteadOf), to an SSH alias say. */
+async function hasOrigin(folder: string, repo: string, remotes: Remote[]) {
+  const saved = await git(folder, "config", "--get", "remote.origin.url").catch(() => "");
+  return [saved, remotes.find((r) => r.name === "origin")?.url ?? ""].some((url) => sameRepo(parseGitHubRemote(url), repo));
 }
 
 /** Whether something is at `folder` that a clone can't replace: anything but an empty folder. */
@@ -234,7 +245,7 @@ async function hasFiles(folder: string) {
 async function isCloneOf(folder: string, repo: string) {
   // Its own repository, not a folder inside another one.
   const top = await git(folder, "rev-parse", "--show-toplevel").catch(() => null);
-  return !!top && (await realpath(top)) === (await realpath(folder)) && sameRepo(originRepo(await listRemotes(folder)), repo);
+  return !!top && (await realpath(top)) === (await realpath(folder)) && hasOrigin(folder, repo, await listRemotes(folder));
 }
 
 async function removeLeftovers(root: string) {
@@ -247,7 +258,7 @@ async function removeLeftovers(root: string) {
 }
 
 function isAccessFailure(text: string) {
-  return /could not read (username|password)|terminal prompts disabled|authentication failed|repository .*not found|permission denied|host key verification failed|error: 40[13]/i.test(text);
+  return /could not read (username|password)|terminal prompts disabled|authentication failed|repository .*not found|permission denied \(|permission to .* denied|host key verification failed|error: 40[13]/i.test(text);
 }
 
 /** Git's own error lines, without any sign-in a URL in them holds: another Mac may read this. */
