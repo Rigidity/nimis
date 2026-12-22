@@ -47,8 +47,33 @@ describe("local links in saved and streaming replies", () => {
       const html = render("[image](file:///tmp/caf%C3%A9%20%231%3F%2520.jpg)");
       expect(html).toContain('<button type="button"');
       expect(html).toContain('title="/tmp/café #1?%20.jpg"');
+      // Quick Look, not the in-app dialog.
+      expect(html).toContain("↗ Mac");
+      expect(html).not.toContain("aria-haspopup");
       expect(html).not.toContain("href=");
       expect(viewLocalLink).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("previews images in the app on Linux and shows folders and other files in the file manager", () => {
+    const revealLocalLink = vi.fn();
+    vi.stubGlobal("window", { revealLocalLink });
+    try {
+      const html = render("[image](file:///tmp/a.png) [folder](file:///tmp/out) [doc](file:///tmp/a.pdf) [notes](file:///tmp/a.md)");
+      expect(html.match(/<button/g)).toHaveLength(4);
+      // The image and the text open dialogs.
+      expect(html.match(/aria-haspopup="dialog"/g)).toHaveLength(2);
+      expect(html).toContain('title="/tmp/a.png"');
+      expect(html).toContain('title="Show /tmp/out in its folder"');
+      expect(html).toContain('title="Show /tmp/a.pdf in its folder"');
+      expect(html).not.toMatch(/Mac|href=|file:/);
+      expect(revealLocalLink).not.toHaveBeenCalled();
+      // A paired device's links stay text: the files are on the other machine.
+      const paired = renderToStaticMarkup(createElement(LinksContext.Provider, { value: { repo: null, links: [], jiraSites: [], paired: true } },
+        createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, "[image](file:///tmp/a.png)")));
+      expect(paired).not.toContain("<button");
     } finally {
       vi.unstubAllGlobals();
     }

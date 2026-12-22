@@ -57,9 +57,10 @@ export function canPreviewLocalText(path: string): boolean {
 
 /**
  * How an attached file previews in nimis: as Markdown, a table (CSV and TSV), highlighted code, plain
- * text, or a PDF, audio or video player; null for anything else, which opens as before.
+ * text, or a PDF, audio or video player; null for anything else, which opens as before. "image" is
+ * for linked local images on Linux; attached ones have their own viewer.
  */
-export type PreviewKind = "markdown" | "csv" | "tsv" | "code" | "text" | "pdf" | "audio" | "video";
+export type PreviewKind = "markdown" | "csv" | "tsv" | "code" | "text" | "pdf" | "audio" | "video" | "image";
 
 const PLAIN = new Set(["txt", "text", "log", "out"]);
 

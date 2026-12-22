@@ -99,4 +99,5 @@ ipcRenderer.on("nimis:incognito-showing", (_e, showing: unknown) => {
 const mac = process.platform === "darwin";
 if (mac || process.platform === "linux") contextBridge.exposeInMainWorld("testWakeAlarm", (start: boolean) => ipcRenderer.invoke("nimis:alarm-test", start));
 if (mac) contextBridge.exposeInMainWorld("viewLocalLink", (url: string) => ipcRenderer.invoke("nimis:view-local-link", url));
+if (process.platform === "linux") contextBridge.exposeInMainWorld("revealLocalLink", (url: string) => ipcRenderer.invoke("nimis:reveal-local-link", url));
 if (mac || process.platform === "linux") contextBridge.exposeInMainWorld("setReadingMusic", (active: boolean) => ipcRenderer.invoke("nimis:reading-music", active));

@@ -22,7 +22,7 @@ import { installIncognito } from "./incognitoView";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { controlPlayers } from "./mpris";
 import { ReadAloudMusic } from "./readAloudMusic";
-import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
+import { externalLinkAllowed, localLinkSender, revealLocalLink, viewLocalLink } from "./localLink";
 import { PrivateTraceGuard, type TraceStep } from "./privateTrace";
 import { LoopSampler, startCpuProfile } from "./perf";
 import type { NotificationSpec } from "./notifications";
@@ -259,6 +259,14 @@ ipcMain.handle("nimis:view-local-link", (event, url: unknown) => {
     preview: (path) => win.previewFile(path),
     reveal: (path) => shell.showItemInFolder(path),
   });
+});
+
+// Linux has no Quick Look: files preview in the app, and this selects them in the file manager.
+ipcMain.handle("nimis:reveal-local-link", (event, url: unknown) => {
+  if (!mainWindow || quitting || !localLinkSender(process.platform, mainWindow.webContents, event, "linux")) {
+    throw new Error("Showing local files requires the Linux desktop window.");
+  }
+  return revealLocalLink(url, (path) => shell.showItemInFolder(path));
 });
 
 /** The backend Incognito talks to, while there is one. */
