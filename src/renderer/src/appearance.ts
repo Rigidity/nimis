@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from "react";
 import { type DerivedPalette, derivePalette, type PaletteMode, type ResolvedTheme, resolveTheme, type ThemeChoice, type ThemeState } from "@shared/theme";
 import { showError } from "./errors";
-import { loadThemeImage } from "./themeImage";
+import { forgetThemeImages, loadThemeImage } from "./themeImage";
 
 /** The last state this device saw, so a page opens in its theme before nimis has answered. */
 const CACHE_KEY = "nimis.themeState";
@@ -70,37 +70,36 @@ function show(next: ThemeState): void {
     applyAppearance(document.documentElement, before, appearance);
     shown = key;
   }
-  void showImage(appearance.image).catch(() => {}); // Without it, the theme's plain colors stay; the next answer tries again.
+  void showImage(appearance.image);
   for (const listener of listeners) listener();
 }
 
 let drawn: { file: string; url: string } | null = null;
-/** The image being fetched, so each answer from nimis doesn't fetch it again. */
-let fetching: string | null = null;
+/** The image the theme shown has, which may still be on its way. */
+let wanted: string | null = null;
 
 /** Draws the theme's image once it's here, behind the colors already on the page, or takes the last one off. */
 async function showImage(file: string | null): Promise<void> {
-  if (drawn?.file === file || (file && fetching === file)) return;
+  // Each answer from nimis comes here, mostly with the image that's drawn or being fetched.
+  if (file === wanted) return;
+  wanted = file;
   const root = document.documentElement;
-  const clear = () => {
+  if (drawn) {
     delete root.dataset.themeImage;
     root.style.removeProperty("--theme-image");
-    if (drawn) URL.revokeObjectURL(drawn.url);
+    URL.revokeObjectURL(drawn.url);
     drawn = null;
-  };
-  fetching = file;
-  if (!file) return clear();
-  try {
-    const url = await loadThemeImage(file);
-    if (fetching !== file) return void (url && URL.revokeObjectURL(url));
-    clear();
-    if (!url) return;
-    drawn = { file, url };
-    root.style.setProperty("--theme-image", `url("${url}")`);
-    root.dataset.themeImage = "";
-  } finally {
-    if (fetching === file) fetching = null;
   }
+  // Whoever took an image away doesn't expect their phone to keep it.
+  if (!file) return forgetThemeImages();
+  const url = await loadThemeImage(file, () => wanted === file).catch(() => null);
+  // Another theme was picked meanwhile, or this one again, which has asked for it itself.
+  if (wanted !== file || drawn) return void (url && URL.revokeObjectURL(url));
+  // Without it, the theme's plain colors stay, and nimis's next answer tries again.
+  if (!url) return void (wanted = null);
+  drawn = { file, url };
+  root.style.setProperty("--theme-image", `url("${url}")`);
+  root.dataset.themeImage = "";
 }
 
 /** Takes the state nimis answered with, and keeps it for the next time this page opens. */

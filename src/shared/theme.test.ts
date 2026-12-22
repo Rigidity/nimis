@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  CODE_COLORS, contrast, derivePalette, type DerivedPalette, GRAPHIC_CONTRAST, type Hex, luminance, mix, OPTIONAL_COLORS, type Palette,
+  CODE_COLORS, contrast, derivedPalettes, derivePalette, type DerivedPalette, GRAPHIC_CONTRAST, type Hex, luminance, mix, OPTIONAL_COLORS, type Palette,
   type PaletteMode, readable, TEXT_CONTRAST, TINTS,
 } from "./theme";
 
@@ -43,8 +43,11 @@ function failures({ vars, code, codeSurface }: DerivedPalette, pixels: Hex[] = [
   const SURFACES = [...SOLID, ...Object.keys(over)], PLAIN = [...BASES, ...Object.keys(over)];
   const v = (name: string) => over[name] ?? (vars[name] as Hex);
   const out: string[] = [];
+  const light = new Map<Hex, number>();
+  const lum = (color: Hex) => light.get(color) ?? (light.set(color, luminance(color)), light.get(color)!);
   const check = (what: string, color: Hex, under: Hex, target: number) => {
-    const got = contrast(color, under);
+    const [a, b] = [lum(color), lum(under)];
+    const got = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
     if (!(got >= target)) out.push(`${what}: ${color} on ${under} is ${got.toFixed(2)}, not ${target}`);
   };
   for (const text of TEXTS) {
@@ -107,6 +110,15 @@ describe("derivePalette", () => {
       }
     }
     expect(derivePalette(SAMPLES.ember[1], "dark").vars).not.toHaveProperty("page-panel");
+  });
+
+  it("draws and reports a theme's palettes for the image behind them", () => {
+    const palettes = { light: SAMPLES.sand[1], dark: SAMPLES.dracula[1] };
+    const [plain, over] = [derivedPalettes(palettes), derivedPalettes({ ...palettes, image: { file: "a.png", width: 1, height: 1 } })];
+    expect(plain.map((p) => p.mode)).toEqual(["light", "dark"]);
+    expect(plain[0].vars).not.toHaveProperty("page-panel");
+    expect(over).toEqual([derivePalette(palettes.light, "light", true), derivePalette(palettes.dark, "dark", true)]);
+    expect(over[1].corrections).not.toEqual(plain[1].corrections);
   });
 
   it("leaves readable colors alone and reports nothing", () => {

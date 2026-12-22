@@ -179,6 +179,13 @@ it.each([
   expect(contrast(colors["primary-foreground"], colors.primary)).toBeGreaterThanOrEqual((misses["primary-foreground"] ?? 4.5) - 0.01);
 });
 
+it("lets an image through panels only as far as its theme allows", () => {
+  for (const [name, color, panel] of [["page-panel", "background", "page-panel"], ["sidebar-panel", "sidebar", "sidebar-panel"], ["page-strip", "background", "page-panel"], ["sidebar-strip", "sidebar", "sidebar-panel"]]) {
+    const rule = css.slice(css.indexOf(` .${name} {`), css.indexOf("}", css.indexOf(` .${name} {`)));
+    expect(rule, name).toContain(`color-mix(in srgb, var(--${color}) var(--${panel}), transparent)`);
+  }
+});
+
 it("knows the built-ins' own colors for what a theme leaves out", () => {
   for (const [mode, block] of [["light", ":root"], ["dark", ".dark"]] as const) {
     const { success, warning, destructive, info, merged } = { ...builtIn(":root"), ...builtIn(block) };

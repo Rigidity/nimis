@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { bundledThemes } from "shiki";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { contrast, type Hex, resolveTheme, type Theme, type ThemeState } from "@shared/theme";
+import { forgetThemeImages, loadThemeImage } from "./themeImage";
 import { type Appearance, appearanceOf, applyAppearance, readCache, type ThemeRoot } from "./appearance";
 import { codeColors, SHIKI_COLORS } from "./codeColors";
 import { highlightCode } from "./components/ai-elements/code-block";
@@ -57,6 +58,14 @@ it("opens in the theme this device last had, or the built-ins when that can't be
   for (const bad of [null, "", "{", "[]", '{"themes":1}', '{"themes":[{"id":"t","dark":{}}],"shared":"t"}']) expect(read(bad)).toEqual({ themes: [], shared: "system" });
 });
 
+it("draws a theme with an image for text over it", () => {
+  const image = { file: "a.png", width: 1, height: 1 };
+  const shown = appearanceOf({ mode: "dark", theme: { ...theme({ dark }), image }, palette: dark });
+  expect(shown.image).toBe("a.png");
+  expect(shown.derived!.vars).toHaveProperty("page-panel");
+  expect(appearanceOf({ mode: "dark", theme: theme({ dark }), palette: dark }).derived!.vars).not.toHaveProperty("page-panel");
+});
+
 describe("codeColors", () => {
   it("leaves the built-ins' highlighting alone", () => {
     expect(codeColors({ mode: "light", derived: null, image: null })).toEqual({ theme: "one-light" });
@@ -89,7 +98,7 @@ describe("codeColors", () => {
 });
 
 describe("a window", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => (vi.unstubAllGlobals(), vi.doUnmock("./themeImage")));
 
   /** A page with its own copy of the module, and nimis's answers in the test's hands. */
   async function page(saved?: ThemeState) {
@@ -105,11 +114,16 @@ describe("a window", () => {
     const media = { get matches() { return system.matches; }, addEventListener: (_: string, listener: () => void) => void (system.listener = listener) };
     vi.stubGlobal("window", { matchMedia: () => media, nimis });
     const turn = (dark: boolean) => ((system.matches = dark), system.listener());
+    const files: Record<string, (data: string | null) => void> = {};
+    const images = { load: vi.fn((file: string) => new Promise<string | null>((resolve) => (files[file] = resolve))), forget: vi.fn() };
+    vi.spyOn(URL, "revokeObjectURL").mockReturnValue();
+    vi.doMock("./themeImage", () => ({ loadThemeImage: images.load, forgetThemeImages: images.forget }));
     vi.resetModules();
     const appearance = await import("./appearance");
     appearance.startAppearance();
     const reply = async (n: number, next: ThemeState | Promise<never>) => (asked[n](next), new Promise((r) => setTimeout(r)));
-    return { ...appearance, el, vars, classes, turn, storage, nimis, reply, tell: (type: string) => tell({ type }) };
+    const arrive = async (file: string, url: string | null = `blob:${file}`) => (files[file](url), new Promise((r) => setTimeout(r)));
+    return { ...appearance, images, arrive, el, vars, classes, turn, storage, nimis, reply, tell: (type: string) => tell({ type }) };
   }
 
   it("opens in its last theme, then follows each change nimis tells it about", async () => {
@@ -221,6 +235,71 @@ describe("a window", () => {
     vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } });
     await p.reply(0, state("t", [theme({ dark })]));
     expect(p.vars.get("--background")).toBe("#1f1410");
+  });
+
+  const pictured = (id: string) => state(id, ["a", "b"].map((file) => ({ ...theme({ dark }, file), image: { file, width: 1, height: 1 } })));
+
+  it("shows only the picked theme's image, whatever order they arrive in", async () => {
+    const p = await page();
+    p.setThemeState(pictured("a"));
+    p.setThemeState(pictured("a"));
+    expect(p.images.load).toHaveBeenCalledTimes(1);
+    expect(p.el.dataset).not.toHaveProperty("themeImage");
+    await p.arrive("a");
+    expect([p.vars.get("--theme-image"), p.el.dataset.themeImage]).toEqual(['url("blob:a")', ""]);
+    p.setThemeState(pictured("b"));
+    expect(p.vars.has("--theme-image")).toBe(false);
+    p.setThemeState(pictured("a"));
+    await p.arrive("b");
+    expect(p.vars.has("--theme-image")).toBe(false);
+    await p.arrive("a");
+    expect(p.vars.get("--theme-image")).toBe('url("blob:a")');
+  });
+
+  it("asks again for an image it couldn't get, and forgets one that's taken away", async () => {
+    const p = await page();
+    p.setThemeState(pictured("a"));
+    await p.arrive("a", null);
+    p.setThemeState(pictured("a"));
+    await p.arrive("a");
+    expect(p.vars.get("--theme-image")).toBe('url("blob:a")');
+    expect(p.images.forget).not.toHaveBeenCalled();
+    p.setThemeState(state("light"));
+    expect([p.vars.size, "themeImage" in p.el.dataset]).toEqual([0, false]);
+    expect(p.images.forget).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a device's own copy of an image", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** As much of IndexedDB as the copy needs: one store, whose requests succeed a moment later. */
+  function device() {
+    const kept = new Map<string, Blob>();
+    const request = <T,>(result: T) => {
+      const req: { result: T; onsuccess?: () => void } = { result };
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    };
+    const store = { get: (k: string) => request(kept.get(k)), clear: () => request(kept.clear()), put: (v: Blob, k: string) => request(kept.set(k, v)) };
+    vi.stubGlobal("indexedDB", { open: () => request({ transaction: () => ({ objectStore: () => store }), close: () => {} }), deleteDatabase: () => kept.clear() });
+    const themeImage = vi.fn(async () => `data:image/png;base64,${btoa("png")}`);
+    vi.stubGlobal("window", { nimis: { themeImage } });
+    return { kept, themeImage };
+  }
+
+  it("is fetched once, replaced by the next one and gone when it's forgotten", async () => {
+    const { kept, themeImage } = device();
+    expect(await loadThemeImage("a", () => true)).toMatch(/^blob:/);
+    expect(await loadThemeImage("a", () => true)).toMatch(/^blob:/);
+    expect(themeImage).toHaveBeenCalledTimes(1);
+    expect(await kept.get("a")!.text()).toBe("png");
+    expect(await loadThemeImage("b", () => false)).toBeNull();
+    expect([...kept.keys()]).toEqual(["a"]);
+    await loadThemeImage("b", () => true);
+    expect([...kept.keys()]).toEqual(["b"]);
+    forgetThemeImages();
+    expect(kept.size).toBe(0);
   });
 });
 

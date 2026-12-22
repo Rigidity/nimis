@@ -24,7 +24,7 @@ function jpeg(width = 40, height = 30): Buffer {
   const frame = Buffer.from([0xff, 0xc2, 0, 17, 8, height >> 8, height & 255, width >> 8, width & 255, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   // An EXIF segment whose thumbnail has a frame of its own, a table and padding come first.
   const exif = Buffer.concat([Buffer.from([0xff, 0xe1, 0, 13]), Buffer.from([0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1, 3, 0])]);
-  return Buffer.concat([Buffer.from([0xff, 0xd8]), exif, Buffer.from([0xff, 0xc4, 0, 3, 0, 0xff]), frame, Buffer.alloc(8)]);
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), exif, Buffer.from([0xff, 0xc4, 0, 3, 0, 0xff]), frame, Buffer.from([1, 2, 3, 4, 0xff, 0xd9])]);
 }
 function webp(kind: "VP8X" | "VP8 " | "VP8L", animated = false): Buffer {
   const data = Buffer.alloc(40);
@@ -55,7 +55,9 @@ describe("checkThemeImage", () => {
     ["an animated PNG", png(40, 30, [chunk("acTL", Buffer.alloc(8))]), /animated/],
     ["an animated WebP", webp("VP8X", true), /animated/],
     ["a cut-off PNG", png().subarray(0, 30), /damaged/],
+    ["a PNG without its end", png().subarray(0, -12), /damaged/],
     ["a cut-off JPEG", jpeg().subarray(0, 12), /damaged/],
+    ["a JPEG without its end", jpeg().subarray(0, -2), /damaged/],
     ["a cut-off WebP", webp("VP8 ").subarray(0, 32), /damaged/],
     ["a PNG with no size", png(0, 30), /damaged/],
     ["one with too many pixels", png(60000, 60000), /60000×60000.*2560/],

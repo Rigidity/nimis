@@ -1,7 +1,7 @@
 // Background images on this device: fetched from nimis once, kept in IndexedDB so a phone shows its own at
 // once and without a connection, and scaled down before one picked here is sent.
 
-import { MAX_THEME_IMAGE_BYTES, MAX_THEME_IMAGE_SIDE, THEME_IMAGE_TYPES } from "@shared/theme";
+import { MAX_THEME_IMAGE_BYTES, MAX_THEME_IMAGE_SIDE } from "@shared/theme";
 
 const DATABASE = "nimis-theme-images";
 const STORE = "images";
@@ -24,20 +24,20 @@ async function images<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) 
   }
 }
 
-/** An image as a blob: URL, from this device or from nimis; null if nimis no longer has it. */
-export async function loadThemeImage(file: string): Promise<string | null> {
+/** An image as a blob: URL, from this device or from nimis; null if nimis no longer has it, or if it isn't `wanted` by the time it's here. */
+export async function loadThemeImage(file: string, wanted: () => boolean): Promise<string | null> {
   // A browser that refuses storage (a private window) fetches it each time.
   const saved = await images<Blob | undefined>("readonly", (store) => store.get(file)).catch(() => undefined);
   if (saved) return URL.createObjectURL(saved);
   const data = await window.nimis.themeImage(file);
-  if (!data) return null;
+  if (!data || !wanted()) return null;
   const blob = dataBlob(data);
   // Only the one shown is kept, so switching themes doesn't fill the device.
   await images("readwrite", (store) => (store.clear(), store.put(blob, file))).catch(() => {});
   return URL.createObjectURL(blob);
 }
 
-/** Forgets what this device kept, when it isn't paired any more. */
+/** Forgets what this device kept: its theme has no image now, or it isn't paired any more. */
 export function forgetThemeImages(): void {
   try {
     indexedDB.deleteDatabase(DATABASE);
@@ -66,7 +66,7 @@ export async function fitThemeImage(file: Blob, backdrop: string): Promise<Blob>
   try {
     bitmap = await createImageBitmap(file);
   } catch {
-    throw new Error(`This browser can't read that image. Choose a ${THEME_IMAGE_TYPES.map((t) => t.slice(6).toUpperCase()).join(", ").replace(/, (\w+)$/, " or $1")}.`);
+    throw new Error("This browser can't read that image. Choose a PNG, JPEG or WebP image.");
   }
   try {
     const fit = Math.min(1, MAX_THEME_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
