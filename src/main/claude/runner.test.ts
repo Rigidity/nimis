@@ -147,6 +147,11 @@ describe("ClaudeRunner", () => {
       expect(await guard.hooks[0]({ ...child, tool_name, tool_input: { overrideUsageStop: true } }))
         .toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     }
+    expect(matcher.test("mcp__nimis__add_project")).toBe(true);
+    const adding = (tool_input: object) => guard.hooks[0]({ ...child, tool_name: "mcp__nimis__add_project", tool_input });
+    expect(await adding({ path: "~/code/app" })).toEqual({});
+    for (const source of [{ repo: "acme/app" }, { path: "~/code/app", device: "Mac" }])
+      expect(await adding({ ...source, userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
     for (const name of ["notify_user", "complete_worker", "watch_thread"]) {
       const tool_name = "mcp__nimis__" + name;
       const tool_input = name === "watch_thread" ? { followPr: "owner/repo#1" } : { userRequested: true };

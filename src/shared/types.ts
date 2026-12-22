@@ -966,6 +966,8 @@ export interface Settings {
   branchPrefix: string;
   /** Directory that holds per-project worktree folders. */
   worktreesDir: string;
+  /** The folder this computer clones GitHub repositories into, each as <repo> (see projectClone.ts). */
+  clonesDir: string;
   /** The model new threads use; its provider is the one they run with (see providerOfModel). */
   defaultModel: string;
   /**

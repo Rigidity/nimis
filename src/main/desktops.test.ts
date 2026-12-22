@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { legacyPair } from "../test/legacyPair";
 import { feedSdk } from "../test/sdkEvents";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { makeBackend, makeProject, makeRepo, sh, waitFor } from "../test/helpers";
+import { makeBackend, makeProject, makeRepo, sh, waitFor, githubRemotes } from "../test/helpers";
 import { Store, MIGRATIONS } from "./db";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
@@ -2845,6 +2845,122 @@ it("checks paired create requests on the owning desktop as for a local caller", 
   // Worded for an agent, as for a local one.
   await expect(start({})).rejects.toThrow(/Report the blocked work/);
   expect((await start({ args: { ...args, overrideUsageStop: true } })).result).toMatchObject({ usage: expect.stringMatching(/First turn only/) });
+});
+
+it("checks paired add_project requests on the owning desktop, whatever the sender's Mac let through", async () => {
+  const { b } = await setup();
+  const github = githubRemotes(b.dir);
+  github.create("acme/tool");
+  const sender = { thread: randomUUID(), permissionMode: "auto" as const };
+  const add = (request: Record<string, unknown>) => handleAgentRequest(b.backend, { kind: "addProject", source: { repo: "acme/tool" }, sender, userRequested: true, ...request }, undefined, "device");
+  const before = b.backend.listProjects().length;
+  await expect(add({ sender: { ...sender, permissionMode: "plan" } })).rejects.toThrow(/plan mode/);
+  await expect(add({ userRequested: undefined })).rejects.toThrow();
+  await expect(add({ userRequested: false })).rejects.toThrow();
+  const local = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "hello" });
+  await expect(add({ sender: { ...sender, thread: local.id } })).rejects.toThrow("Sender unavailable.");
+  for (const repo of ["acme/../../x", "ext::sh -c x/y", "--upload-pack=x/y", "https://evil.test/acme/tool"]) await expect(add({ source: { repo } }), repo).rejects.toThrow(/owner\/repo/);
+  await expect(add({ source: { path: b.repo, repo: "acme/tool" } })).rejects.toThrow();
+  await expect(add({ source: { repo: "acme/tool", folder: "/tmp/x" } })).rejects.toThrow();
+  await expect(add({ source: { path: b.repo, cloneTo: "tool" } })).rejects.toThrow();
+  await expect(add({ source: { repo: "acme/tool", cloneTo: "../up" } })).rejects.toThrow(/full path/);
+  await expect(add({ folder: "/tmp/x" })).rejects.toThrow(/Unrecognized key/);
+  expect(b.backend.listProjects()).toHaveLength(before);
+  expect((await add({})).result).toMatchObject({ name: "tool", path: join(b.dir, "clones/tool") });
+});
+
+it("clones into the folder set on the Mac that clones, and checks it there", async () => {
+  const { a, b, x, y, sessions } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  await x.poll();
+  const github = githubRemotes(b.dir);
+  github.create("acme/one");
+  github.create("acme/two");
+  const add = (repo: string, cloneTo?: string) => call("add_project", { repo, device: y.state().id, userRequested: true, ...(cloneTo && { cloneTo }) });
+  await b.backend.updateSettings({ clonesDir: join(b.dir, "chosen") });
+  expect(JSON.parse((await add("acme/one")).text).path).toBe(join(b.dir, "chosen/one"));
+  // The caller can name another place, which is checked there too.
+  github.create("other/one");
+  expect((await add("other/one")).text).toMatch(/chosen\/one is the folder of the project one\. .*pass cloneTo/);
+  expect((await add("other/one", join(b.repo, "in"))).text).toMatch(/is in the project/);
+  expect(JSON.parse((await add("other/one", "other-one")).text).path).toBe(join(b.dir, "chosen/other-one"));
+  // One that stopped being usable since it was saved.
+  await b.backend.updateSettings({ worktreesDir: join(b.dir, "chosen") });
+  expect((await add("acme/two")).text).toMatch(/is in the worktrees folder/);
+  // A registered repository is found wherever it is.
+  expect(JSON.parse((await add("acme/one")).text).path).toBe(join(b.dir, "chosen/one"));
+  expect(existsSync(join(a.dir, "clones"))).toBe(false);
+});
+
+it("keeps waiting for a slow clone on a paired desktop, clones once after a lost reply, and refuses older or view-only desktops", async () => {
+  const { a, b, x, y, sessions } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  await x.poll();
+  const github = githubRemotes(b.dir);
+  github.create("acme/tool");
+  const device = y.state().id;
+  const add = () => call("add_project", { repo: "acme/tool", device, userRequested: true });
+  const peer = [...(x as unknown as { peers: Map<string, { features: string[]; host?: { control: boolean } }> }).peers.values()][0];
+  const { features } = peer;
+  peer.features = features.filter((f) => f !== "agent-projects/1");
+  expect((await add()).text).toMatch(/runs an older Nimis or shares view only\. Update Nimis there to add projects on it from agents\.$/);
+  peer.features = features;
+  const host = [...(y as unknown as { peers: Map<string, { host: { control: boolean } }> }).peers.values()][0].host;
+  host.control = false;
+  expect(await add()).toEqual({ error: true, text: "View only on the owning Mac." });
+  host.control = true;
+  expect(b.backend.listProjects()).toHaveLength(1);
+
+  // The reply is lost after the clone: asking again finds the project.
+  const wire = x.transport;
+  x.transport = async (...args) => {
+    await wire(...args);
+    throw new Error("Connection reset.");
+  };
+  expect((await add()).text).toBe("Connection reset. The outcome is unknown. Call add_project again: it never adds or clones a project twice.");
+  x.transport = wire;
+  const cloning = vi.spyOn(b.backend, "cloneProject").mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+  const added = JSON.parse((await add()).text);
+  expect(cloning).toHaveBeenCalledTimes(3);
+  expect(new Set(cloning.mock.calls.map(([, holder]) => holder)).size).toBe(1);
+  expect(b.backend.listProjects().map((p) => p.id)).toEqual([b.project.id, added.id]);
+
+  // A caller switched to plan mode meanwhile stops waiting.
+  cloning.mockImplementation(async () => {
+    a.store.updateThread([...sessions.keys()][0], { permissionMode: "plan" });
+    return null;
+  });
+  expect((await add()).text).toMatch(/plan mode/);
+  expect(cloning).toHaveBeenCalledTimes(4);
+});
+
+it("stops waiting for a clone here or on a paired desktop once add_project is cancelled", async () => {
+  const { a, b, x, y, sessions } = await setup();
+  const { lead } = await pairedLead(a, sessions);
+  await x.poll();
+  for (const [backend, where] of [[a.backend, {}], [b.backend, { device: y.state().id }]] as const) {
+    const cloning = vi.spyOn(backend, "cloneProject").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return null;
+    });
+    const cancel = new AbortController();
+    const call = sessions.get(lead.id)!.nimis.call("add_project", { repo: "acme/tool", userRequested: true, ...where }, { signal: cancel.signal });
+    await waitFor(() => cloning.mock.calls.length > 1, "it to ask again");
+    cancel.abort();
+    expect((await call).isError).toBe(true);
+    const { length } = cloning.mock.calls;
+    // Here the clone itself is told too.
+    if (backend === a.backend) expect(cloning.mock.calls[0][2]!.signal!.aborted).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(cloning).toHaveBeenCalledTimes(length);
+  }
+  // Here too, a caller switched to plan mode meanwhile stops waiting.
+  const cloning = vi.spyOn(a.backend, "cloneProject").mockClear().mockRejectedValue(new Error("Asked again.")).mockImplementationOnce(async () => {
+    a.store.updateThread(lead.id, { permissionMode: "plan" });
+    return null;
+  });
+  expect((await sessions.get(lead.id)!.nimis.call("add_project", { repo: "acme/tool", userRequested: true })).content[0].text).toMatch(/plan mode/);
+  expect(cloning).toHaveBeenCalledOnce();
 });
 
 it.each([["finished"], ["finished", "pr"]])("watches a paired thread whose first turn ends before this Mac sees it (%s)", async (...watch) => {

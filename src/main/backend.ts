@@ -2,7 +2,7 @@ import { eventSentAt, sentNote, wakeTimes } from "./agentTime";
 import { followUpEdit, type FollowUp, type RequestedFollowUp } from "./scheduleTools";
 import { isDeepStrictEqual } from "node:util";
 import { eligiblePrimary } from "./managedAccounts";
-import { insideFolder } from "./insideFolder";
+import { insideFolder, withinFolder } from "./insideFolder";
 import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
 import { allowsAlert, completedAssistant, defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
@@ -16,7 +16,7 @@ import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } fr
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
-import { rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
+import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, existsSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -165,6 +165,7 @@ import { changePreference, preferenceContext, profileValue, readPreferences, typ
 import type { SettingsToolChange } from "./settingsTool";
 import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantProfileChange, type AssistantProfilePreview, type AssistantSettingsPreview, type FollowUpPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
+import { CLONE_TO_HINT, githubRepoArg, isReserved, ProjectClones, type CloneOptions } from "./projectClone";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
@@ -564,6 +565,8 @@ export interface BackendOptions {
   wake?: (request: WakeRequest, accepted: () => void) => Promise<WakeResult>;
   /** How notifications reach ntfy; tests and the sandbox catch them instead. */
   fetch?: typeof fetch;
+  /** Tests clone from local folders. */
+  clones?: CloneOptions;
 }
 
 /** What the backend needs of the host's Relauncher. */
@@ -591,6 +594,7 @@ export const DEFAULT_SETTINGS: Settings = {
   providers: [DEFAULT_PROVIDER],
   branchPrefix: "nimis/",
   worktreesDir: join(homedir(), ".nimis", "worktrees"),
+  clonesDir: join(homedir(), "Projects"),
   defaultModel: PROVIDERS[DEFAULT_PROVIDER].defaultModel,
   utilityModel: PROVIDERS[DEFAULT_PROVIDER].utilityModel,
   defaultPermissionMode: "auto",
@@ -745,7 +749,22 @@ function protectedPath(path: string, remaining = 40): string {
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
     return protectedPath(resolve(realPath(dirname(path)), readlinkSync(path)), remaining - 1);
   }
-  return join(protectedPath(dirname(path), remaining - 1), basename(path));
+  return join(protectedPath(dirname(path), remaining), basename(path));
+}
+
+/** protectedPath, or undefined if it can't be followed: it's below a file, say. */
+function followedPath(path: string): string | undefined {
+  try {
+    return protectedPath(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Where a clone at `path` would really be, or undefined if none can be there. */
+function cloneTarget(path: string): string | undefined {
+  const target = followedPath(path);
+  return target === undefined || isReserved(path) || isReserved(target) ? undefined : target;
 }
 
 /**
@@ -1143,6 +1162,7 @@ export class Backend {
   private processes: SessionProcesses;
   /** The ports each thread's commands listen on (see devServers.ts). */
   private devServers: DevServerWatch;
+  private clones: ProjectClones;
   /** Stopping what earlier starts left running (see SessionProcesses.sweep). */
   private leftovers: Promise<SweepResult>;
   /**
@@ -1331,6 +1351,11 @@ export class Backend {
       load: () => store.getValue<SessionRecord[]>(SESSION_PROCESSES_KEY) ?? [],
       save: (records) => store.setSetting(SESSION_PROCESSES_KEY, records),
     }, options.processSystem);
+    this.clones = new ProjectClones({
+      folder: (repo, cloneTo) => this.cloneFolder(repo, cloneTo),
+      projects: () => this.listProjects(),
+      add: (path) => this.addProject(path),
+    }, options.clones);
     this.devServers = new DevServerWatch(this.processes, options.listPorts ?? lsofPorts, (id) => this.emitThread(id), options.devServerPollMs);
     this.devServers.start();
     // Before anything is resumed (see recoverWork): two sessions must never work in one thread at once.
@@ -2441,6 +2466,7 @@ export class Backend {
     }
     // Resolve the local remotes before merging edits, including immediately after restart.
     if (patch.assistantUpdates) await Promise.allSettled(this.githubRepoLookups.values());
+    if (patch.clonesDir !== undefined) patch = { ...patch, clonesDir: this.checkClonesFolder(patch.clonesDir) };
     const collect = patch.attentionMode === "normal" && this.getSettings().attentionMode === "focus"
       ? await this.desktops.prepareCatchUp() : undefined;
     const current = this.getSettings();
@@ -3240,6 +3266,69 @@ export class Backend {
     this.emit({ type: "projects-changed" });
     void this.lookUpGitHubRepo(path);
     return project;
+  }
+
+  /**
+   * The project for a GitHub repository, cloning it on this Mac if none is (see ProjectClones), or
+   * null while that's still going on. `holder` is who asks, and asks again to keep it going.
+   * `cloneTo` is where to clone it instead of the clones folder's <repo>: another name there, or a full path.
+   */
+  cloneProject(repo: string, holder: string, options: { cloneTo?: string; signal?: AbortSignal } = {}): Promise<Project | null> {
+    return this.clones.request(githubRepoArg(repo), holder, options);
+  }
+
+  /** The clones folder as its full path, once it's one Nimis can use. Projects can be inside it. */
+  private checkClonesFolder(input: string): string {
+    const root = projectPath(input, "Give the clones folder's full path, like ~/Projects.");
+    const target = cloneTarget(root);
+    if (!target) throw new Error(`Nimis can't make folders in ${root}. Choose another folder for clones.`);
+    this.checkProtectedFolder(target, true);
+    this.checkCloneTarget(root, target, root, "Choose another folder for clones.");
+    return root;
+  }
+
+  /** Where a clone of `repo` goes (see cloneProject). Checked for each clone, since the folders around it can change. */
+  private cloneFolder(repo: string, cloneTo = basename(repo)) {
+    const root = projectPath(this.getSettings().clonesDir);
+    const to = cloneTo.trim();
+    const usage = "Give cloneTo as a folder name, or a full path like ~/code/app.";
+    if (/[\0-\x1f\x7f]/.test(to)) throw new Error(usage);
+    const folder = to && !to.includes("/") && !["~", ".", ".."].includes(to) ? join(root, to) : projectPath(to, usage);
+    const target = cloneTarget(folder);
+    if (!target) throw new Error(`${folder} can't be used for a clone. ${CLONE_TO_HINT}`);
+    this.checkProtectedFolder(target);
+    if (withinFolder(followedPath(root) ?? root, target)) throw new Error(`cloneTo is the clone's own folder, but ${folder} holds the clones folder. Give a folder inside it.`);
+    this.checkCloneTarget(folder, target, dirname(folder), CLONE_TO_HINT);
+    let free = !existsSync(target);
+    try {
+      free ||= !readdirSync(target).length;
+    } catch { /* Not a folder, or not one Nimis can read: refused once it's looked at. */ }
+    // Folders that are gone, or not made yet, would become a new clone's own.
+    if (free) for (const path of [projectPath(this.getSettings().worktreesDir), ...this.store.listProjects().map((p) => p.path)]) {
+      if (!existsSync(path) && withinFolder(followedPath(path) ?? path, target)) throw new Error(`${folder} is where Nimis keeps ${path}. ${CLONE_TO_HINT}`);
+    }
+    return { folder, target };
+  }
+
+  private checkCloneTarget(folder: string, target: string, parent: string, hint: string) {
+    if (this.store.protectedFolders().some((path) => withinFolder(target, followedPath(path) ?? path))) throw new Error("Folder unavailable.");
+    // Checkouts in there count as threads' worktrees, which cleanup can delete.
+    const { worktreesDir } = this.getSettings();
+    if (withinFolder(target, followedPath(projectPath(worktreesDir)) ?? worktreesDir)) throw new Error(`${folder} is in the worktrees folder. ${hint}`);
+    // Also a project whose folder is gone: it needn't have been the same repository.
+    for (const { name, path } of this.store.listProjects()) {
+      const project = followedPath(path) ?? path;
+      if (withinFolder(target, project)) throw new Error(`${folder} is ${withinFolder(project, target) ? "the folder of" : "in"} the project ${name}. ${hint}`);
+    }
+    // Missing folders are made by the clone, so until then the closest one there counts.
+    let existing = parent;
+    while (!lstatSync(existing, { throwIfNoEntry: false }) && dirname(existing) !== existing) existing = dirname(existing);
+    try {
+      if (!statSync(existing).isDirectory()) throw new Error();
+      accessSync(existing, constants.W_OK | constants.X_OK);
+    } catch {
+      throw new Error(`Nimis can't make folders in ${existing}. ${hint}`);
+    }
   }
 
   beadAccess(self: string, thread = this.store.getThread(self)) {
@@ -8806,6 +8895,7 @@ export class Backend {
     this.watchNews.clear();
     if (this.sweepTimer) clearTimeout(this.sweepTimer);
     this.devServers.stop();
+    this.clones.stop();
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     this.usageRefresher?.stop();
     this.scheduler.stop();
@@ -11163,10 +11253,10 @@ export class Backend {
 }
 
 /** A project's folder as given: absolute, or starting with ~ for the home folder. Throws for a relative path. */
-export function projectPath(input: string): string {
+export function projectPath(input: string, hint = "Give the repository's full path, like ~/code/app."): string {
   const typed = typeof input === "string" ? input.trim() : "";
   const expanded = typed === "~" ? homedir() : typed.startsWith("~/") ? join(homedir(), typed.slice(2)) : typed;
-  if (!isAbsolute(expanded)) throw new Error(typed ? `${typed} isn't a full path. Give the repository's full path, like ~/code/app.` : "Give the repository's full path, like ~/code/app.");
+  if (!isAbsolute(expanded)) throw new Error(typed ? `${typed} isn't a full path. ${hint}` : hint);
   return resolve(expanded);
 }
 

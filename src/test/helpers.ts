@@ -57,6 +57,18 @@ export function makeRepo(path: string): string {
   return path;
 }
 
+/** A folder of local repositories that a test backend clones from as if they were on github.com (see CloneOptions.env). */
+export function githubRemotes(dir: string) {
+  const root = join(dir, "github");
+  const path = (repo: string) => join(root, repo + ".git");
+  return {
+    env: { GIT_ALLOW_PROTOCOL: "file", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.file://${root}/.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/" } as Record<string, string>,
+    /** Makes "owner/repo" with one commit, and returns its folder. */
+    create: (repo: string) => makeRepo(path(repo)),
+    remove: (repo: string) => rmSync(path(repo), { recursive: true }),
+  };
+}
+
 /** Commits a change to `file` in `repo`. */
 export function commit(repo: string, file: string, content: string, message = `Change ${file}`): void {
   writeFileSync(join(repo, file), content);
@@ -152,6 +164,8 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
   const runnerThreads: Thread[] = [];
   /** Every session started, oldest first. */
   const runners: FakeRunner[] = [];
+  // Saved unchecked: a test's project can be `dir` itself.
+  store.setSetting("clonesDir", join(dir, "clones"));
   const backend = new Backend(store, (e) => {
     events.push(e);
     options.onEvent?.(e);
@@ -165,7 +179,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);
     return runner;
-  }, titler, github, { readTranscript: readFakeTranscript, resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, countChangesOnStart: false, changesDelayMs: 20, imagesDir: join(dir, "images"), ...options.backend });
+  }, titler, github, { readTranscript: readFakeTranscript, resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, countChangesOnStart: false, changesDelayMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
     store,

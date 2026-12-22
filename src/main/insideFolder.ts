@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync } from "node:fs";
-import { join, sep } from "node:path";
+import { lstatSync, readdirSync, statSync } from "node:fs";
+import { basename, dirname, join, sep } from "node:path";
 
 /** A path as a case-insensitive filesystem compares it: ignoring case and Unicode normalization. */
 export const foldPath = (path: string) => path.normalize().toLowerCase();
@@ -44,5 +44,37 @@ function differentFolders(parent: string, a: string, b: string): boolean {
     return names.includes(a) && names.includes(b);
   } catch {
     return false;
+  }
+}
+
+/**
+ * Whether `path` is `root` or inside it, also under another name for the same folder: a Mac reaches every
+ * folder through /System/Volumes/Data too, and takes a long s for an s. `path` has its links resolved.
+ */
+export function withinFolder(path: string, root: string): boolean {
+  return insideFolder(path, root) || identities(path).includes(identities(root)[0]!);
+}
+
+/** What identifies `path` and each folder above it: its inode, or the closest one there and the missing names below that. */
+function identities(path: string): string[] {
+  const missing: string[] = [];
+  let folder = path;
+  while (!inode(folder) && dirname(folder) !== folder) {
+    missing.unshift(foldPath(basename(folder).toUpperCase()));
+    folder = dirname(folder);
+  }
+  const all = missing.map((_, i) => [inode(folder), ...missing.slice(0, missing.length - i)].join(sep));
+  for (; ; folder = dirname(folder)) {
+    all.push(inode(folder));
+    if (dirname(folder) === folder) return all;
+  }
+}
+
+function inode(path: string): string {
+  try {
+    const { dev, ino } = statSync(path);
+    return `${dev}:${ino}`;
+  } catch {
+    return "";
   }
 }

@@ -12,7 +12,7 @@ import { withSenderNote } from "@shared/threadRefs";
 import { PAIRED_TEXT_MAX } from "@shared/desktop";
 import { applyThreadChange, threadChange } from "./mcpManagement";
 import { changeQuery, type ChangeQuery } from "./mcpChanges";
-import { receiveSchedule, answerResult, pairedDestination, pairedThreadDetails, rename, settleOther, startWorker, unsettle, workerShape, type WorkerArgs } from "./mcp";
+import { addProject, receiveSchedule, answerResult, pairedDestination, pairedThreadDetails, rename, settleOther, startWorker, unsettle, workerShape, type WorkerArgs } from "./mcp";
 import { snoozeTiming } from "./snoozeTiming";
 import { inspect, PAIRED_INSPECTIONS, THREAD_UNAVAILABLE } from "./mcpInspection";
 import type { Backend } from "./backend";
@@ -36,8 +36,11 @@ const schedule = z.strictObject({ kind: z.literal("schedule"), tool: id, args: z
   inbound: z.boolean().optional(), followUpError: z.string().optional(), sender });
 export type ScheduleCall = Omit<z.infer<typeof schedule>, "sender">;
 export const SCHEDULE_FEATURE = "agent-schedules/1";
+const projectSource = z.union([z.strictObject({ path: text.min(1) }), z.strictObject({ repo: text.min(1), cloneTo: text.optional() })]);
+const addProjectRequest = z.strictObject({ kind: z.literal("addProject"), source: projectSource, sender, userRequested: z.literal(true) });
 const agentRequest = z.discriminatedUnion("kind", [
   schedule,
+  addProjectRequest,
   z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional(), paths: z.boolean().optional(), reasons: z.boolean().optional(),
     cursors: z.boolean().optional(), reviewTurn: id.optional() }),
   z.strictObject({ kind: z.literal("confirm"), id, sender, token: id, turn: id, userRequested: z.boolean().optional() }),
@@ -117,6 +120,9 @@ export type QueueCall = ({ revision: string; userRequested?: boolean } & (
 /** `project` names one there as list_threads shows it, or is @no-project. */
 export type CreateCall = { kind: "create"; project: string; args: WorkerArgs };
 
+/** add_project: a folder on that desktop, or a GitHub repository it clones. */
+export type AddProjectCall = Omit<z.infer<typeof addProjectRequest>, "sender">;
+
 export const LEAD_FEATURE = "agent-lead/1";
 export const AGENT_FEATURE = "agents/1";
 /** Watch paths on reads and refusal markers on answers. */
@@ -147,6 +153,8 @@ export const QUEUE_FEATURE = "agent-queue/1";
 export const PR_FEATURE = "agent-pr/1";
 /** create_thread on another desktop. Owners refuse arguments they don't know, so bump it when one is added, removed or changed. */
 export const CREATE_FEATURE = "agent-create/1";
+/** add_project on another desktop. Owners refuse arguments they don't know, so bump it when one is added, removed or changed. */
+export const PROJECT_FEATURE = "agent-projects/1";
 /** manage_thread without userRequested, or with a model and effort together. Earlier owners refuse both. */
 export const WORKER_MODEL_FEATURE = "agent-worker-model/1";
 /** Agent requests that change nothing, so a lost reply can be retried and replayed. */
@@ -203,6 +211,11 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
     if (a.args.userRequested === true && a.sender.permissionMode === "plan") throw new Error("Plan mode cannot change user schedules.");
     return { result: await b.scheduleTools.asCreator({ id, permissionMode: a.sender.permissionMode, inbound: a.inbound, followUpError: a.followUpError },
       () => receiveSchedule(b, id, a.tool, a.args)) };
+  }
+  if (a.kind === "addProject") {
+    // Its Mac checked the caller and its turn (see add_project in mcp.ts).
+    if (a.sender.permissionMode === "plan") throw new Error("Your thread is in plan mode. The user can switch it out of plan mode.");
+    return { result: await addProject(b, a.source, `paired:${device}:${a.sender.thread}`) };
   }
   if (a.kind === "create") {
     // Its Mac checked the caller and its turn (see Backend.checkPairedCreator); this one the rest, as for a local caller.

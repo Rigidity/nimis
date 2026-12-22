@@ -13,7 +13,7 @@ import { parseForm } from "@shared/elicitation";
 import type { Store } from "./db";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { commit, makeClone, sh, waitFor } from "../test/helpers";
+import { commit, makeClone, makeRepo, sh, waitFor, githubRemotes } from "../test/helpers";
 import { approve, setup } from "../test/pairedDesktops";
 import { PAIRED_TURN_NEWS } from "@shared/desktop";
 import { DEFAULT_WORKER_MODELS, type WorkerModels } from "@shared/workerModels";
@@ -569,6 +569,57 @@ for (const path of ["server", "direct"] as const)
       log.push(["first", first.title, first.permissionMode, assignment]);
       // A thread on another Mac can't be a parent here.
       expect(first.parentId).toBe(name === "paired" ? null : lead);
+      transcripts.push(normalize(log, ids));
+    }
+    expect(transcripts[1]).toEqual(transcripts[0]);
+  });
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: a %s lead clones and adds projects on a paired desktop as on its own`, async (role) => {
+    const { lead, a, b, call, sides } = await pairedFixture(role, path);
+    const device = a.backend.desktops.pairedTarget(sides[1].worker)!.device;
+    const transcripts: unknown[] = [];
+    for (const [i, { backend, name }] of sides.entries()) {
+      const { dir } = [a, b][i];
+      const github = githubRemotes(dir);
+      github.create("acme/tool");
+      const folder = makeRepo(join(dir, "folder"));
+      const where = name === "paired" ? { device } : {};
+      const ids = new Map([[dir, "<dir>"], [device, "<device>"]]);
+      const log: unknown[] = [];
+      const add = async (args: Record<string, unknown>) => {
+        const result = await call("add_project", { ...where, userRequested: true, ...args });
+        const body = result.error ? result : JSON.parse(result.text);
+        if (!result.error) {
+          expect(body.device).toBe(name === "paired" ? device : undefined);
+          delete body.device;
+          if (!ids.has(body.id)) ids.set(body.id, `<project ${ids.size}>`);
+        }
+        log.push([args, body]);
+        return body;
+      };
+      const others = [a, b][1 - i].backend.listProjects().length;
+      const count = backend.listProjects().length;
+      const cloned = await add({ repo: "acme/tool" });
+      expect(await add({ repo: "https://github.com/acme/tool" })).toEqual(cloned);
+      await add({ path: folder });
+      await add({ path: join(dir, "missing") });
+      await add({ path: "relative" });
+      await add({ repo: "acme/../x" });
+      github.create("other/tool");
+      expect((await add({ repo: "other/tool" })).text).toMatch(/is the folder of the project tool\. .*pass cloneTo/);
+      await add({ repo: "other/tool", cloneTo: "other-tool" });
+      await add({ path: folder, cloneTo: "x" });
+      await add({});
+      a.store.updateThread(lead, { permissionMode: "plan" });
+      log.push((await add({ repo: "acme/other" })).error);
+      a.store.updateThread(lead, { permissionMode: "auto" });
+      // On that Mac only, where the thread can start at once.
+      expect([a, b][1 - i].backend.listProjects()).toHaveLength(others);
+      expect(backend.listProjects()).toHaveLength(count + 3);
+      const started = await call("create_thread", { ...where, project: cloned.id, prompt: "Work", workspace: "local", watch: [] });
+      expect(started.error, started.text).toBe(false);
+      expect(backend.getThread(JSON.parse(started.text).id)!.cwd).toBe(cloned.path);
       transcripts.push(normalize(log, ids));
     }
     expect(transcripts[1]).toEqual(transcripts[0]);

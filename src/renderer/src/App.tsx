@@ -3290,7 +3290,7 @@ function SettingsView({
     const group = key === "editorCommand" ? "editor" : key === "terminalCommand" ? "terminal"
       : ["providers", "defaultModel", "utilityModel"].includes(key) ? "models" : key;
     // Never activate a half-typed command, notification destination or token.
-    const leaveField = ["editorCommand", "terminalCommand", "jiraSite", "worktreesDir"].includes(key);
+    const leaveField = ["editorCommand", "terminalCommand", "jiraSite", "worktreesDir", "clonesDir"].includes(key);
     preferences.edit(settings, key, value, async (patch, base) => {
       if (patch.worktreesDir !== undefined && !patch.worktreesDir.trim()) throw new Error("Enter a worktrees folder.");
       await syncSettings(patch, base);
@@ -3326,6 +3326,9 @@ function SettingsView({
               </SettingRow>
               <SettingRow id="worktrees-dir" title="Worktrees folder" description="Nimis creates a subfolder for each project.">
                 <Input id="worktrees-dir" className="font-mono text-xs" value={draft.worktreesDir} onChange={(e) => set("worktreesDir", e.target.value)} />
+              </SettingRow>
+              <SettingRow id="clones-dir" title="Clones folder" description="Where this computer clones GitHub repositories that agents add as projects, each in a folder named after it. Existing files are never overwritten.">
+                <Input id="clones-dir" className="font-mono text-xs" value={draft.clonesDir} onChange={(e) => set("clonesDir", e.target.value)} />
               </SettingRow>
               <OpenAppSetting target="editor" draft={draft} set={set} />
               <OpenAppSetting target="terminal" draft={draft} set={set} />
