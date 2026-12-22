@@ -101,6 +101,7 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   const operation = () => ({ operation: randomUUID(), revision: "0".repeat(64) });
   for (const request of [
     { kind: "changes" }, { kind: "diff", section: "committed", path: "README.md", untracked: false },
+    { kind: "changes", turn: 1 }, { kind: "diff", section: "committed", path: "README.md", untracked: false, turn: 1 },
     { kind: "queue", ...operation(), text: "hi" }, { kind: "interrupt", ...operation() },
     { kind: "sidebar", ...operation(), command: { action: "settle" } },
   ]) {
@@ -200,6 +201,13 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
   await b.backend.deleteThread(secret, false);
   expect(b.thread(secret)).toBeUndefined();
   await check();
+  // Turns are listed by the start of the message that began them.
+  b.backend["deliverMessage"](child, `From Nimis: ${line}`, { note: true, unsnooze: false });
+  await waitFor(() => b.results(child).length === 2, "a turn begun by news of it");
+  await b.backend.turnsRecorded();
+  expect(b.backend.turnChanges(child)[0].prompt).toContain(secret);
+  expect((await ask({ kind: "read", id: child, after: 0 })).conversation!.turns!.map(turn => turn.prompt))
+    .toEqual(["From Nimis: About a thread hidden from this computer.", "hello"]);
 });
 
 it("takes a thread off a linked desktop when hidden, ends its watches and brings it back when shown", async () => {
@@ -491,6 +499,8 @@ it("refuses a diff when the thread is hidden while it's read, and names no hidde
   for (const [request, method] of [
     [{ kind: "changes", id }, "getChanges"],
     [{ kind: "diff", id, section: "committed", path: "README.md", untracked: false }, "getFileDiff"],
+    [{ kind: "changes", id, turn: 1 }, "reviewList"],
+    [{ kind: "diff", id, section: "committed", path: "README.md", untracked: false, turn: 1 }, "turnDiff"],
   ] as const) {
     const read = vi.spyOn(b.backend, method).mockImplementationOnce(async () => {
       b.backend.setHideFromComputers(id, true);
@@ -614,9 +624,16 @@ it("shows hidden threads to a connected phone as usual, and lets it hide and sho
   expect(t.thread(id)!.hideFromComputers).toBe(true);
   await request("resolveApproval", backend.pendingApprovals()[0].id, true);
   await waitFor(() => t.statusOf(id) === "idle", "idle");
+  // It can look at what each turn changed.
+  await backend.turnsRecorded();
+  const turns = await request("turnChanges", id);
+  expect(turns).toContain(WORDS);
+  await request("reviewList", id, `turn:${JSON.parse(turns)[0].seq}`);
   // Live updates aren't filtered either.
   remote.broadcast({ type: "thread-updated", thread: t.thread(id)! });
   await waitFor(() => live.text().includes(id), "live update");
+  remote.broadcast({ type: "turn-changes-updated", threadId: id });
+  await waitFor(() => live.text().includes("turn-changes-updated"), "turn update");
 });
 
 function scheduleFor(projectId: string) {

@@ -189,7 +189,7 @@ export class PairedThreads {
     if (a.kind === "read") {
       const events = b.desktopView.events(this.store.desktopEvents(id, a.after));
       const more = (events.at(-1)?.seq ?? a.after) < this.store.lastEventSequence(id);
-      return { events, conversation: { thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more, turns: b.turnChanges(id) } };
+      return { events, conversation: { thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more, turns: b.desktopView.turns(id, b.turnChanges(id)) } };
     }
     if (!delivery || a.revision !== stamp) throw new Error(changed);
     if ("text" in a) checkCommand(a.text, thread.provider, !!thread.sessionId, false);

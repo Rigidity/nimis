@@ -6,15 +6,15 @@
 //
 // Text an agent or the user wrote is left alone, except as the input of a call to one of Nimis's own tools.
 
-import type { ApprovalRequest, Schedule, ScheduledInput, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult } from "@shared/types";
+import type { ApprovalRequest, Schedule, ScheduledInput, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult, TurnChanges } from "@shared/types";
 import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
 import { FOLLOW_UP_FOR, FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL } from "@shared/threadRefs";
 import { BRIEFING_CONTEXT_START } from "./briefing";
-import type { Store } from "./db";
+import { promptStart, type Store } from "./db";
 import { frameWatchNote, isNimisNote, watchNoteLines } from "@shared/watchNote";
 
-type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "getSchedule" | "getValue" | "toolCallInput" | "toolCallResult">;
+type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "getSchedule" | "getValue" | "toolCallInput" | "toolCallResult" | "turnMessage" | "getEvent">;
 type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
 
 const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -97,6 +97,23 @@ export class DesktopView {
     if (e.event.kind !== "reply" && e.event.kind !== "user" && !this.store.hasHiddenThreads()) return e;
     const event = this.content(e);
     return event === e.event ? e : { ...e, event };
+  }
+
+  /** The messages that began turns, by thread and turn. Neither changes once a turn has ended, and an open conversation asks often. */
+  private openings = new Map<string, number | undefined>();
+
+  /** What a thread's turns changed. Each is listed by the start of a message, too short to tell what it names, so the whole message is looked at. */
+  turns(threadId: string, all: TurnChanges[]): TurnChanges[] {
+    if (!this.store.hasHiddenThreads()) return all;
+    return all.map((turn) => {
+      if (turn.prompt === null) return turn;
+      const key = `${threadId}:${turn.seq}`;
+      if (!this.openings.has(key)) this.openings.set(key, this.store.turnMessage(threadId, turn.seq)?.seq);
+      const seq = this.openings.get(key);
+      const message = seq === undefined ? undefined : this.store.getEvent(threadId, seq);
+      const shown = message && this.event(message).event;
+      return { ...turn, prompt: shown?.kind === "user" ? promptStart(shown.text) : null };
+    });
   }
 
   /** A message Nimis put together: a report on watched threads, or another thread's message and its sender. */

@@ -79,6 +79,28 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   expect(view.queue({ paused: null, items: [{ id: "q", text: withSenderNote("queued", secret.id) }] } as never)).toMatchObject({ items: [{ text: "queued" }] });
 });
 
+it("lists a turn by its message as a linked desktop sees it, even when the start is cut within a hidden thread's id", async () => {
+  const { store, view, secret, open } = await fixture();
+  const turn = (event: Extract<ThreadEvent, { kind: "user" }>) => {
+    const uuid = randomUUID();
+    store.appendEvent(open.id, { ...event, uuid });
+    const { seq } = store.appendEvent(open.id, { kind: "turn-end", ok: true, answers: [uuid] } as ThreadEvent);
+    return { seq, at: 1, files: 1, added: 1, removed: 0, prompt: store.turnPrompt(open.id, seq), problem: null, since: null, reopened: false, skipped: 0 };
+  };
+  const news = turn({ kind: "user", fromNimis: true, text: `From Nimis: the work that you were waiting for is over in thread ${secret.id}.` });
+  expect(news.prompt).toContain(secret.id.slice(0, 8));
+  expect(news.prompt).not.toContain(secret.id);
+  const own = turn({ kind: "user", fromUser: true, text: "  Tidy up\nand test" });
+  const none = { ...own, prompt: null };
+  const all = [none, own, news];
+  const shown = [none, own, { ...news, prompt: `From Nimis: ${HIDDEN_NOTE}` }];
+  expect(view.turns(open.id, all)).toEqual(shown);
+  expect(view.turns(open.id, all)).toEqual(shown);
+  // Shown again, it's listed as it is.
+  store.updateThread(secret.id, { hideFromComputers: false });
+  expect(view.turns(open.id, all)).toEqual(all);
+});
+
 it("takes a hidden thread out of tool calls, answers, errors and references", async () => {
   const { backend, store, view, seen, secret, open } = await fixture();
   const call = (id: string, name: string, input: Record<string, unknown>) => seen({ kind: "reply", blocks: [{ type: "tool", id, name, input }] });

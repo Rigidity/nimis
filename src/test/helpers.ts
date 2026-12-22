@@ -15,13 +15,6 @@ import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
 
-/** Takes a database back to before the permission upgrade, so that opening it again upgrades it again. */
-export function rewindToPermissionUpgrade(store: Store): void {
-  // What later migrations add can't be added twice.
-  store["db"].exec("DROP TABLE turn_snapshots; ALTER TABLE threads DROP COLUMN switched_from");
-  store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex((m) => m.includes("askNimisTools")));
-}
-
 /** Keep the backend in its running turn until the test lets the fake agent answer. */
 export function holdNextTurn(runner: FakeRunner): () => void {
   const send = runner.send.bind(runner);
