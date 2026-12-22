@@ -349,6 +349,24 @@ it("stops a linked desktop's schedules, PR news and assignments for a thread onc
   await waitFor(() => prompts() === before + 1, "scheduled turn");
 });
 
+it("keeps a hidden thread hidden when it moves to the other provider and back", async () => {
+  const { b, x, wire, ask, start, idle } = await linked();
+  const [visible, secret] = [await start("hello", "Visible work"), await start("hello", TITLE, undefined, { hideFromComputers: true })];
+  await Promise.all([idle(visible), idle(secret)]);
+  await b.backend.updateSettings({ providers: ["claude", "codex"] });
+  vi.spyOn(b.backend, "providerStatus").mockReturnValue((["claude", "codex"] as const).map((provider) => ({ provider, installed: true, path: null })));
+  for (const provider of ["codex", "claude"] as const) {
+    for (const id of [visible, secret]) await b.backend.switchProvider(id, { provider });
+    expect(b.thread(secret)).toMatchObject({ provider, hideFromComputers: true });
+    await x.poll();
+    expect(x.state().directory!.threads.map((t) => [t.id, t.provider])).toEqual([[visible, provider]]);
+  }
+  // One that's visible shows both moves there.
+  expect((await ask({ kind: "read", id: visible, after: 0 })).events!.filter((e) => e.event.kind === "provider-switched")).toHaveLength(2);
+  expect(await ask({ kind: "read", id: secret, after: 0 })).toEqual({ missingThread: true });
+  for (const word of [TITLE, secret]) expect(wire.join("\n")).not.toContain(word);
+});
+
 it("refuses hidden threads on their own computer, whatever the other one asks, and leaves them out of its counts", async () => {
   const { b, x, y, wire, start, idle } = await linked();
   const [visible, secret] = [await start("hello", "Visible work"), await start("hello", TITLE, undefined, { hideFromComputers: true })];
@@ -359,6 +377,7 @@ it("refuses hidden threads on their own computer, whatever the other one asks, a
     { kind: "read", id, sender }, { kind: "send", id, sender, text: "hi" }, { kind: "interrupt", id, sender }, { kind: "settle", id, sender, userRequested: true },
     { kind: "snooze", id, sender, minutes: 5 }, { kind: "answer", id, sender, approvalId: randomUUID(), allow: true }, { kind: "unsettle", id, sender }, { kind: "unsnooze", id, sender }, { kind: "rename", id, sender, title: "Mine" }, { kind: "changes", id, sender },
     { kind: "manage", id, sender, change: { action: "delete", removeWorktree: false }, userRequested: true },
+    { kind: "manage", id, sender, change: { action: "provider", provider: "codex" }, userRequested: true },
     { kind: "inspect", id, sender, tool: "get_events", args: { threadId: id } },
   ];
   const missing = randomUUID();
@@ -635,6 +654,12 @@ it("shows hidden threads to a connected phone as usual, and lets it hide and sho
   const turns = await request("turnChanges", id);
   expect(turns).toContain(WORDS);
   await request("reviewList", id, `turn:${JSON.parse(turns)[0].seq}`);
+  // And move it to the other provider.
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  vi.spyOn(backend, "providerStatus").mockReturnValue((["claude", "codex"] as const).map((provider) => ({ provider, installed: true, path: null })));
+  expect(await request("previewProviderSwitch", id, "codex")).toContain('"blocked":null');
+  await request("switchProvider", id, { provider: "codex" });
+  expect(t.thread(id)).toMatchObject({ provider: "codex", hideFromComputers: true });
   // Nothing Nimis wrote about it is taken out either.
   const { id: other } = await backend.createThread({ projectId: project.id, workspace: "local", title: "Visible", prompt: "hello", hideFromComputers: false });
   await waitFor(() => t.results(other).length === 1, "a visible thread");

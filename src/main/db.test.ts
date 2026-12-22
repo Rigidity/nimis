@@ -467,7 +467,8 @@ describe("Store", () => {
     dirs.push(dir);
     const file = join(dir, "nimis.db");
     const before = MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN hide_from_computers"));
-    expect(before).toBeGreaterThan(MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE turn_snapshots")));
+    // After every migration that shipped before it.
+    for (const shipped of ["CREATE TABLE turn_snapshots", "ADD COLUMN switched_from"]) expect(before).toBeGreaterThan(MIGRATIONS.findIndex((m) => m.includes(shipped)));
     const old = new Store(file, MIGRATIONS.slice(0, before))["db"];
     old.exec("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 0), ('q', 'q', '/q', 0)");
     for (const [id, project] of [["t", "p"], ["u", "p"], ["v", "q"], ["w", "p"], ["x", "p"]])

@@ -149,7 +149,7 @@ describe("the thread on screen's commands", () => {
     expect(item(input({ currentThread: thread("a", { autoSettle: false }) }), "auto-settle")?.label).toBe("Settle when PRs are done");
     // So does hiding, settled threads included.
     const hiding = (patch: Partial<Thread>, hideFromComputers = false) =>
-      item(input({ currentThread: thread("a", patch), settings: { hideFromComputers } as Settings }), "hide-from-computers")?.label;
+      item(input({ currentThread: thread("a", patch), settings: { hideFromComputers, providers: ["claude"] } as Settings }), "hide-from-computers")?.label;
     expect(hiding({})).toBe("Hide from other computers");
     expect(hiding({}, true)).toBe("Show on other computers");
     expect(hiding({ settledAt: 1, hideFromComputers: true })).toBe("Show on other computers");
