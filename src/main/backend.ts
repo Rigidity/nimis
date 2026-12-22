@@ -776,14 +776,15 @@ interface UsedPath {
  */
 function usedByOthers(worktreePath: string, owner: Thread | null, used: UsedPath[]): boolean {
   const key = diskPathKey(worktreePath);
-  return used.some(u => u.threadId !== owner?.id && usedInside(u, u.key, key));
+  // Git follows a worktree path that's a symlink, so on Linux a protected folder is looked for where it leads too.
+  const target = process.platform === "linux" ? protectedPath(worktreePath) : key;
+  return used.some(u => u.threadId !== owner?.id && (usedInside(u, u.key, key) || (!!u.protected && usedInside(u, u.key, target))));
 }
 
 /** Whether `path` is `root` or inside it. A protected folder counts however its path is cased, where that names the same folder. */
 function usedInside(used: UsedPath, path: string, root: string): boolean {
   // On macOS this guard has only ever ignored case, not normalization.
-  const fold = process.platform === "darwin" ? (p: string) => p.toLowerCase() : undefined;
-  return used.protected ? insideFolder(path, root, fold) : path === root || path.startsWith(root + sep);
+  return used.protected ? insideFolder(path, root, p => p.toLowerCase()) : path === root || path.startsWith(root + sep);
 }
 
 /** A worktree disk cleanup looks after: its project, what git lists for it, its thread, and whether its folder is gone. */

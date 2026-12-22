@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultAttentionRules } from "@shared/attention";
 import { isOrdinary, localEvent } from "@shared/privacy";
@@ -332,11 +332,12 @@ describe("local-only conversations", () => {
     await backend.shutdown();
   });
 
-  it.runIf(guardsTellCaseApart)("keeps a private worktree when an ordinary thread's is a symlink to it that differs only in case", async () => {
+  it.runIf(process.platform === "linux").each(["repo/WORK", "REPO/work", "repo/unrelated"])("keeps a private worktree on Linux when an ordinary thread's is a symlink to it (%s)", async name => {
     const { backend, store, repo, project } = await makeProject();
-    const folder = join(backend.getSettings().worktreesDir, "repo");
-    const [path, alias] = [join(folder, "work"), join(folder, "WORK")];
+    const { worktreesDir } = backend.getSettings();
+    const [path, alias] = [join(worktreesDir, "repo", "work"), join(worktreesDir, name)];
     sh(repo, "worktree", "add", "-q", "-b", "test/private", path);
+    mkdirSync(dirname(alias), { recursive: true });
     symlinkSync(path, alias, "dir");
     store.insertThread({ ...row, id: "hidden", privacy: "private", projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
     store.insertThread({ ...row, projectId: project.id, workspace: "worktree", cwd: alias, worktreePath: alias });

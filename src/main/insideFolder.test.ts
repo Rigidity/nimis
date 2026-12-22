@@ -1,8 +1,14 @@
 import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
 import { insideFolder } from "./insideFolder";
+
+const listing = vi.hoisted(() => ({ names: null as string[] | null }));
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  return { ...real, readdirSync: (path: string) => listing.names ?? real.readdirSync(path) };
+});
 
 const onLinux = (path: string, root: string) => insideFolder(path, root, undefined, "linux");
 const onMac = (path: string, root: string) => insideFolder(path, root, undefined, "darwin");
@@ -36,6 +42,7 @@ describe("insideFolder", () => {
   it("always ignores case and normalization on macOS, without looking at the filesystem", () => {
     expect(onMac("/Nowhere/FOO/bar", "/nowhere/foo")).toBe(true);
     expect(onMac("/nowhere/Cafe\u0301", "/nowhere/caf\u00e9")).toBe(true);
+    expect(insideFolder("/nowhere/Cafe\u0301", "/nowhere/caf\u00e9", (p) => p.toLowerCase(), "darwin")).toBe(false);
     make("work");
     expect(onMac(join(dir, "WORK", "app"), join(dir, "work"))).toBe(true);
   });
@@ -76,6 +83,19 @@ describe("insideFolder", () => {
     expect(onLinux(join(dir, "GONE", "app"), join(dir, "gone"))).toBe(true);
     expect(onLinux(join(dir, "gone"), join(dir, "GONE"))).toBe(true);
     expect(onLinux(join(dir, "gone", "Cafe\u0301"), join(dir, "gone", "caf\u00e9"))).toBe(true);
+    expect(onLinux(join(dir, "gone", "J\u030c"), join(dir, "gone", "j\u030c"))).toBe(true);
+  });
+
+  it("keeps the paths together on Linux when both listed names are one folder", ({ skip }) => {
+    // Like a mount that ignores case over a server holding both names.
+    if (caseSensitive) skip();
+    make("work");
+    listing.names = ["work", "WORK"];
+    try {
+      expect(onLinux(join(dir, "WORK"), join(dir, "work"))).toBe(true);
+    } finally {
+      listing.names = null;
+    }
   });
 
   it("keeps the paths together on Linux when the folder can't be searched or listed", ({ skip }) => {
