@@ -15,7 +15,7 @@ describe("desktop actions", () => {
   });
 
   it.each([
-    ["testWakeAlarm", ["darwin"]],
+    ["testWakeAlarm", ["darwin", "linux"]],
     ["viewLocalLink", ["darwin"]],
     ["setReadingMusic", ["darwin"]],
   ])("offers %s only on %j", async (action, platforms) => {

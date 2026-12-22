@@ -60,6 +60,20 @@ sudo ufw allow from 192.168.0.0/16 to any port 5353 proto udp
 
 Adjust the range to your network.
 
+## Wake-up alarm
+
+[Wake-up alarms](assistant.md#wake-up-alarms-on-mac) ring here too, with the same window and phone backup. The tones play with the first of these that works:
+
+1. `paplay`, for PulseAudio and PipeWire (`sudo apt install pulseaudio-utils`).
+2. `pw-play`, for PipeWire (`pipewire-bin`).
+3. `aplay`, for ALSA (`alsa-utils`). It has no volume control, so the alarm starts at full app volume.
+
+If none works, or the only sound output is the dummy one (which takes `pulseaudio-utils` to notice), the alarm window says so and keeps retrying. It can't tell that the output is muted or turned down.
+
+The short spoken reason uses Read aloud's voice. It needs **Read aloud** on and its model, which downloads the first time you use it. Otherwise the tones play alone.
+
+Closing the main window quits Nimis on Linux, or once the alarm stops if one is ringing. Leave it open while you wait for an alarm, and try **Test Alarm** in **Settings → Notifications** first.
+
 ## Notifications
 
 Allow, Deny and Open buttons work where the desktop's notification server supports actions, as Cinnamon does. Clicking the notification opens its thread. On a server without action support the notification only informs: open Nimis to answer.
@@ -70,7 +84,6 @@ Closing a notification never answers it. Cinnamon also closes all of Nimis's not
 
 These are macOS-only for now:
 
-- The wake-up alarm's sound
 - Quick Look previews
 - Pausing music during read aloud
 - Open in Terminal presets (use a custom command)

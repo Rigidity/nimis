@@ -2,15 +2,20 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { BrowserWindow, dialog } from "electron";
 import { WakeAlarm } from "./wake";
-import { macAlarmAudio } from "./wakeAudio";
+import { linuxAlarmAudio, macAlarmAudio } from "./wakeAudio";
 import { wakePage } from "./wakePage";
 
-export const wakeAlarm = new WakeAlarm({
-  audio: (signal) => macAlarmAudio(signal, promisify(execFile)),
+const linux = process.platform === "linux";
+/** Whether this computer can ring. */
+export const canRing = linux || process.platform === "darwin";
+
+/** `speak` speaks a phrase as a WAV file, where the system has no voice of its own. */
+export const createWakeAlarm = (speak: (phrase: string) => Promise<Uint8Array>) => new WakeAlarm({
+  audio: (signal) => linux ? linuxAlarmAudio(signal, promisify(execFile), speak) : macAlarmAudio(signal, promisify(execFile)),
   async open(stop, failed, signal, test) {
     const win = new BrowserWindow({
       width: 450, height: 330, minWidth: 330, minHeight: 285, show: false,
-      alwaysOnTop: true, minimizable: false, fullscreenable: false,
+      alwaysOnTop: true, minimizable: false, fullscreenable: false, autoHideMenuBar: true,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     win.once("closed", stop);
@@ -42,7 +47,7 @@ export const wakeAlarm = new WakeAlarm({
         if (win.isDestroyed()) return;
         const messages = requests.map((r) => r.thread + "\n" + r.message).join("\n\n");
         const status = audioFailed
-          ? "Sound failed. Retrying in a few seconds."
+          ? `Sound failed. ${linux ? "Check the sound output, and that paplay is installed. " : ""}Retrying in a few seconds.`
           : test ? "No phone notification. Press Escape to stop." : "Repeats until stopped. Check your Mac’s sound output if silent.";
         const script = `document.getElementById("messages").textContent = ${JSON.stringify(messages)};
           document.getElementById("status").textContent = ${JSON.stringify(status)};`;

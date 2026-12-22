@@ -97,6 +97,6 @@ ipcRenderer.on("nimis:incognito-showing", (_e, showing: unknown) => {
 
 // Desktop only. These actions have no remote bridge.
 const mac = process.platform === "darwin";
-if (mac) contextBridge.exposeInMainWorld("testWakeAlarm", (start: boolean) => ipcRenderer.invoke("nimis:alarm-test", start));
+if (mac || process.platform === "linux") contextBridge.exposeInMainWorld("testWakeAlarm", (start: boolean) => ipcRenderer.invoke("nimis:alarm-test", start));
 if (mac) contextBridge.exposeInMainWorld("viewLocalLink", (url: string) => ipcRenderer.invoke("nimis:view-local-link", url));
 if (mac) contextBridge.exposeInMainWorld("setReadingMusic", (active: boolean) => ipcRenderer.invoke("nimis:reading-music", active));

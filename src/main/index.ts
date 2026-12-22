@@ -15,7 +15,7 @@ import { Rpc } from "@shared/rpc";
 import { BROWSER_METHODS, WINDOW_PORT } from "./backendProtocol";
 import type { BackendConfig } from "./backendService";
 import { ringOnMac } from "./wakeRpc";
-import { wakeAlarm } from "./electronWake";
+import { canRing, createWakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
 import { INCOGNITO_ENABLED } from "@shared/incognito";
 import { installIncognito } from "./incognitoView";
@@ -100,6 +100,8 @@ let backendReady: Promise<void> = new Promise(() => {});
 /** When the backend process last stopped without being asked to, to give up on one that keeps crashing. */
 const crashes: number[] = [];
 
+const wakeAlarm = createWakeAlarm((phrase) => backend ? backend.call("speakAlarm", phrase) : Promise.reject(new Error("The backend isn't running.")));
+
 const notifications = new SystemNotifications(tellBackend);
 
 function startBackend(): void {
@@ -113,7 +115,7 @@ function startBackend(): void {
     { send: (m) => child.postMessage(m), listen: (r) => (receive = r) },
     {
       wake(request: WakeRequest, id: number) {
-        if (quitting || process.platform !== "darwin") return "alarm unavailable";
+        if (quitting || !canRing) return "alarm unavailable";
         return ringOnMac(rpc, wakeAlarm, request, id);
       },
       async pickDirectory() {
@@ -260,7 +262,7 @@ ipcMain.handle("nimis:open-incognito", (event) => {
 
 // Preview is available only to the desktop settings window. No remote or MCP route.
 ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
-  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || quitting || process.platform !== "darwin") {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || quitting || !canRing) {
     throw new Error("Alarm tests require the Mac desktop window.");
   }
   if (start !== true) return wakeAlarm.stopTest();

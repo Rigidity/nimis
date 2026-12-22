@@ -60,6 +60,8 @@ Open **Project settings → Updates from GitHub** to tell the assistant about de
 
 ## Wake-up alarms on Mac
 
+On Linux the sound needs a player program and the voice needs Read aloud's model. See [Run on Linux](linux.md#wake-up-alarm).
+
 Enable **Settings → Notifications → Allow wake-up alarms** to let the assistant and worker threads call the `wake_user` MCP tool. This is separate from ordinary chimes and phone notifications. Example requests include
 
 - “Wake me when this build passes.”
