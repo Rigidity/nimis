@@ -22,9 +22,10 @@ it("orders assistants apart from projects and threads, without changing the defa
   const repos = ["repo", "other"].map(id => ({ id, name: id } as Project));
   const source = [homes[0], repos[0], homes[1], homes[2], repos[1]];
   const primaries = homes.map(p => ({ ...threads[0], id: p.id + "-thread", projectId: p.id, assistant: true } as Thread));
-  const rows = [primaries[0], threads[0], primaries[1], threads[1], primaries[2]];
+  const rows = [primaries[1], threads[0], primaries[0], threads[1], primaries[2]];
   const show = (orders: Record<string, string[]>) => {
-    const { projects, threads: listed } = organize({ orders, flags: {} }, "local", source, withAssistantOrder(rows, orders[ASSISTANT_ORDER]), false);
+    const { projects, threads: listed } = organize({ orders, flags: {} }, "local", source,
+      withAssistantOrder(rows, ordered(source, orders[ASSISTANT_ORDER])), false);
     return { projects: projects.map(p => p.id), assistants: listed.filter(t => t.assistant).map(t => t.projectId),
       threads: listed.filter(t => !t.assistant).map(t => t.id) };
   };
@@ -33,7 +34,7 @@ it("orders assistants apart from projects and threads, without changing the defa
   const order = ["c", "a", "b"];
   expect(show({ [ASSISTANT_ORDER]: order })).toEqual({ ...plain, assistants: order });
   expect(show({ local: ["other", "repo"] })).toEqual({ ...plain, projects: ["other", "repo"] });
-  // A removed assistant is skipped and one the order doesn't know goes last.
+  // Before any drag they follow their homes. A removed assistant is skipped and one the order doesn't know goes last.
   expect(show({ [ASSISTANT_ORDER]: ["gone", "c", "a"] })).toEqual({ ...plain, assistants: ["c", "a", "b"] });
   for (const ids of [["a", "b", "c"], ["c", "b", "a"], ["c"]]) {
     expect(defaultAssistantHome(ordered(source, ids), { assistantProfiles: true })).toBe("b");

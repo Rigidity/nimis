@@ -1234,7 +1234,7 @@ export function App() {
   // the default one is marked on its home, never the first (see defaultAssistantHome).
   const assistantOrder = layout.orders[ASSISTANT_ORDER];
   const registered = useMemo(() => ordered(savedProjects, assistantOrder), [savedProjects, assistantOrder]);
-  const threads = useMemo(() => withAssistantOrder(savedThreads, assistantOrder), [savedThreads, assistantOrder]);
+  const threads = useMemo(() => withAssistantOrder(savedThreads, registered), [savedThreads, registered]);
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   // refreshUsage is a new function each render but always does the same, so the first one is enough.
   useEffect(() => recheckUsageOnFocus(refreshUsage), []);
