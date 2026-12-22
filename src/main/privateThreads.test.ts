@@ -149,7 +149,7 @@ describe("a withheld private thread", () => {
     const path = join(realpathSync(dir), "half-made");
     sh(repo, "worktree", "add", "-q", "-b", "test/half-made", path);
     const db = new Store(store.file);
-    db.updateThread(id, { status, ...(status === "error" && { error: "Setting it up again failed: disk full." }) });
+    db.updateThread(id, { status, ...(status === "error" && { error: "Setting it up again failed: disk full. Delete the thread and start a new one." }) });
     db.setSetting("pendingWorktrees", { [id]: { branch: "test/half-made", worktreePath: path } });
     db["db"].close();
 
@@ -158,7 +158,7 @@ describe("a withheld private thread", () => {
     // Nobody else may use or clean it up, and the prompt says it's there.
     expect(u.store.protectedFolders()).toContain(path);
     expect((await u.backend.listPrivateThreads()).threads).toMatchObject([{ id, worktree: { path, atRisk: null } }]);
-    expect(u.store.getThread(id)!.error).toMatch(status === "error" ? /disk full\. Its worktree may be incomplete/ : /may be incomplete/);
+    expect(u.store.getThread(id)!.error).toMatch(status === "error" ? /disk full\. Its worktree may be incomplete\. Delete the thread and start a new one\.$/ : /may be incomplete/);
     // Git won't remove a locked one. The thread stays until it's deleted without it.
     sh(repo, "worktree", "lock", path);
     await expect(u.backend.deleteThread(id, true)).rejects.toThrow(/locked/);

@@ -354,6 +354,7 @@ const QUIT_MID_COMPACT = "Nimis quit while the conversation was being compacted.
  */
 const MAX_LOST_TASK_RESUMES = 3;
 const QUIT_MID_SETUP = "Nimis quit while this thread was being set up.";
+const START_OVER = " Delete the thread and start a new one.";
 
 /** Why a thread's queue stopped sending by itself (see ThreadQueue.paused). */
 const QUEUE_PAUSED = {
@@ -1495,7 +1496,7 @@ export class Backend {
         if (left) this.store.updateThread(t.id, { worktreePath: pending.worktreePath, branch: pending.branch, cwd: pending.worktreePath });
         if (left || isSettingUp(t.status)) {
           const why = (!isSettingUp(t.status) && t.error) || QUIT_MID_SETUP;
-          this.setupCutOff(t.id, left ? `${why} Its worktree may be incomplete. Delete the thread and start a new one.` : why);
+          this.setupCutOff(t.id, left ? `${why.replace(START_OVER, "")} Its worktree may be incomplete.${START_OVER}` : why);
         } else if (isBusy(t.status) && !(turnEnded && t.status === "running")) {
           this.turnCutOff(t.provider);
           this.cutOff(t.id, QUIT_MID_TURN);
@@ -1562,7 +1563,7 @@ export class Backend {
       // A setup that was cut off waits for resumeInterrupted() to set the thread up again.
       if (isSettingUp(t.status)) {
         if (resumeOnLaunch && !resumedBefore.has(t.id)) this.setupResumes.add(t.id);
-        else if (resumeOnLaunch) this.setupCutOff(t.id, `${QUIT_MID_SETUP} Its setup had already been restarted once after Nimis quit, so it wasn't restarted again. Delete the thread and start a new one.`);
+        else if (resumeOnLaunch) this.setupCutOff(t.id, `${QUIT_MID_SETUP} Its setup had already been restarted once after Nimis quit, so it wasn't restarted again.${START_OVER}`);
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
