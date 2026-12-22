@@ -228,9 +228,11 @@ test("an update cancelled because something still uses Nimis's files opens Nimis
   const prepared = run(["prepare", home, "0", "asked", "", installed, ""], { stdio: ["ignore", log, "pipe"], env: { BASH_ENV: join(home, "note") } });
   closeSync(log);
   assert.equal(prepared.status, 0, prepared.stderr);
-  for (let i = 0; i < 150 && readdirSync(root).some(name => name.startsWith(".stage-")); i++) await sleep(200);
+  // It clears its folder before it says why it stopped, and what it opens writes on its own time.
+  const read = file => existsSync(file) ? readFileSync(file, "utf8") : "";
+  for (let i = 0; i < 150 && !(read(join(home, "log")).includes("cancelled") && read(opened).endsWith("\n")); i++) await sleep(200);
   assert.deepEqual(readdirSync(root).filter(name => name.startsWith(".stage-")), []);
-  assert.match(readFileSync(join(home, "log"), "utf8"), /still in use\. Update cancelled/);
-  assert.equal(readFileSync(opened, "utf8"), "asked 1\n");
+  assert.match(read(join(home, "log")), /still in use\. Update cancelled/);
+  assert.equal(read(opened), "asked 1\n");
   validate(installed, "one");
 });
