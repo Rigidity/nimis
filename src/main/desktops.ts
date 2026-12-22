@@ -1838,6 +1838,12 @@ export class Desktops {
     }
     return undefined;
   }
+  /** The paired desktop listing a thread this Mac doesn't have, by name, even while it can't be reached. */
+  threadDevice(id: string): string | undefined {
+    if (this.backend.getLocalThread(id)) return undefined;
+    const p = [...this.peers.values()].find(p => p.directory?.threads.some(t => t.id === id && isOrdinary(t)));
+    return p && desktopName(p);
+  }
   /** Sends an agent's request to the paired desktop holding the target. */
   async agent(self: string, target: PairedTarget, request: AgentCall): Promise<AgentReply> {
     const sender = this.sender(self, target.p);

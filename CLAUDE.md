@@ -32,6 +32,15 @@ Publish safe images on the orphan branch `<branch>-screenshots`. Keep it after m
 ![Caption](https://github.com/Rigidity/nimis/blob/<commit>/<file>.png?raw=true)
 ```
 
+## Linked desktops
+
+New features ship for threads on this computer first. Linked-desktop support comes when a feature needs it, as its own issue.
+
+- Say in the PR and the feature's docs whether it supports linked desktops.
+- One that doesn't must refuse clearly there or not be offered, never fail oddly or act on this computer instead. Give an MCP tool with a `threadId` a `thisDesktopOnly` reason in main/mcp.ts, which refuses for it. `mcpParityPaired.test.ts` fails until a new tool that names a thread or device declares this or is listed as supported, with probes.
+- One that does works the same as for local threads, with paired probes there. Name any difference in the PR.
+- What already works on linked desktops keeps working, with its tests. Paired phones and [MCP parity](MCP-PARITY.md) between assistants and ordinary threads are separate and unchanged.
+
 ## Conventions
 
 - Add each call to NimisApi, main/api, shared/apiCalls (bindings for both preload and httpBridge) and the separate REMOTE_CALLS policy in main/remote. Keep Electron imports out of the backend. Append SQLite migrations.

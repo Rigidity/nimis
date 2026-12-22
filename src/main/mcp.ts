@@ -80,6 +80,11 @@ interface ToolDef<S extends z.ZodRawShape> {
   destructive?: boolean;
   /** The refusal for a private thread's ID, matching what the tool says for a missing one. "Thread unavailable." by default. */
   unavailable?: string;
+  /**
+   * Why the tool doesn't take a linked desktop's threads, in a sentence for the agent. Its `threadId` then
+   * refuses one (see runTool). Leave it out only if the tool handles them (see CLAUDE.md, Linked desktops).
+   */
+  thisDesktopOnly?: string;
   /** Returns text, or anything else to send as JSON. Throws to report an error to the agent. */
   run(caller: Caller, args: z.infer<z.ZodObject<S>>): unknown;
 }
@@ -107,6 +112,7 @@ const optionalThreadIdArg = z.string().optional().describe("The thread's id. Def
 const userAsked = (what: string) => z.boolean().optional().describe(`When the user asked for this. ${what}`);
 const linkArg = z.string().describe('The link: its ref as get_thread shows it ("owner/repo#12", "ABC-123"), or anything link takes (a URL, "#12").');
 const role = z.enum(["implementing", "reviewing"]);
+const LINKS_THERE = "Its links can be changed only there.";
 const projectArg = z.string().describe("The project's id or name, from list_projects.");
 const lookupPathArg = z.string().optional();
 const watchKinds = Object.entries(WATCH_EVENT_DESCRIPTIONS)
@@ -611,6 +617,7 @@ const TOOLS = {
       ...settingsChangeShape,
       userRequested: userAsked("Required to change anything."),
     },
+    thisDesktopOnly: "Each desktop keeps its own settings.",
     run: ({ backend, self, call }, { userRequested, projectId, ...change }) =>
       backend.changeSettingsFor(self, { ...change, ...(projectId !== undefined && { projectId: mustProject(backend, projectId).id }) }, userRequested, call.signal),
   }),
@@ -783,6 +790,7 @@ const TOOLS = {
       role: role.optional().describe("What the thread does with it. A new link defaults to implementing; an existing one keeps its role."),
       threadId: optionalThreadIdArg,
     },
+    thisDesktopOnly: LINKS_THERE,
     run: async ({ backend, self }, args) => {
       const link = await backend.addLink(args.threadId ?? self, args.target, args.role, "agent");
       return linkDetails(link);
@@ -792,6 +800,7 @@ const TOOLS = {
   unlink: def({
     description: "Removes a link from a thread. Nimis won't link it again on its own.",
     shape: { link: linkArg, threadId: optionalThreadIdArg },
+    thisDesktopOnly: LINKS_THERE,
     run: async ({ backend, self }, args) => {
       const threadId = args.threadId ?? self;
       const link = await backend.findLink(threadId, args.link);
@@ -803,6 +812,7 @@ const TOOLS = {
   set_link_role: def({
     description: "Set implementing or reviewing. Automatic detection preserves this choice.",
     shape: { link: linkArg, role, threadId: optionalThreadIdArg },
+    thisDesktopOnly: LINKS_THERE,
     run: async ({ backend, self }, args) => {
       const threadId = args.threadId ?? self;
       const link = await backend.findLink(threadId, args.link);
@@ -888,6 +898,9 @@ export type NimisToolName = keyof typeof TOOLS;
 /** Unfiltered registry. Parity checks must also see tools hidden from both sessions. */
 export const NIMIS_TOOL_NAMES = Object.freeze(Object.keys(TOOLS) as NimisToolName[]);
 
+/** The reason a tool gives for refusing a linked desktop's threads, if it does. */
+export const thisDesktopOnly = (name: NimisToolName): string | undefined => (TOOLS[name] as ToolDef<z.ZodRawShape>).thisDesktopOnly;
+
 /** Only registered repositories, never the private assistant home. */
 function lookupProject(backend: Backend, self: string, project: string): string {
   backend.activeCaller(self);
@@ -958,6 +971,10 @@ async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<s
     const { backend, self } = caller;
     if (backend.isLocalOnly(self)) throw new Error("Thread unavailable.");
     if (typeof args.threadId === "string" && backend.isLocalOnly(args.threadId)) throw new Error(d.unavailable ?? "Thread unavailable.");
+    if (d.thisDesktopOnly && typeof args.threadId === "string") {
+      const device = backend.desktops.threadDevice(args.threadId);
+      if (device) throw new Error(`That thread is on ${device}, and this tool works only with threads on this desktop. ${d.thisDesktopOnly}`);
+    }
     const schedule = scheduleDefinitions.get(d);
     const out = await (schedule ? scheduleCall(schedule, d, caller, args) : d.run(caller, args));
     return { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out) }] };
