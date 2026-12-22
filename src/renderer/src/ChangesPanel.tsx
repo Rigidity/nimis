@@ -4,11 +4,14 @@
 import { Button } from "@/components/ui/button";
 import { ChevronRight, FileDiff, Loader2, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type ChangeTotals, type FileChange, type FileChangeStatus, isSettingUp, type Thread, type ThreadChanges } from "@shared/types";
+import { type FileChange, type FileChangeStatus, isSettingUp, type Thread, type ThreadChanges, type TurnChanges, turnOf, turnSource } from "@shared/types";
 import { cn } from "@/lib/utils";
 import { changeScope, fileVersion, watchChanges } from "./changeRefresh";
 import { reviewAnchor } from "./reviewScroll";
+import { ChangeCounts } from "./ChangeCounts";
+import { changedAnything, LAST_TURN, turnOption, turnScope, turnTime } from "./turnChanges";
 import { errorText, showError } from "./errors";
+import { timeOnDay } from "./time";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
 
 import { reviewKey, type ReviewRequest, type ReviewList, type ReviewFile } from "@shared/types";
@@ -36,16 +39,6 @@ export function useChangesPanel(threadId: string) {
     setOpenState(value);
   };
   return [open, setOpen] as const;
-}
-
-/** Lines added and removed, as "+12 −3" in the theme's colours. */
-export function ChangeCounts({ totals, className }: { totals: Pick<ChangeTotals, "added" | "removed">; className?: string }) {
-  return (
-    <span className={cn("flex shrink-0 items-center gap-1 font-mono tabular-nums", className)}>
-      <span className="text-success">+{totals.added}</span>
-      <span className="text-destructive">−{totals.removed}</span>
-    </span>
-  );
 }
 
 const STATUS: Record<FileChangeStatus, { letter: string; label: string; className: string }> = {
@@ -80,12 +73,18 @@ type Snapshot = ReviewFile & { viewed: string | null; viewedMode?: string };
 
 export function ChangesPanel({
   thread,
+  turns,
+  show,
   tab,
   onPlacement,
   onHide,
   onQuote,
 }: {
   thread: Thread;
+  /** The thread's recorded turns, newest first; undefined until loaded. */
+  turns: TurnChanges[] | undefined;
+  /** A turn to show, from the link under its reply. A new object each time it's asked for. */
+  show?: { seq: number };
   tab: boolean;
   onPlacement?: (tab: boolean) => void;
   onHide: () => void;
@@ -98,7 +97,12 @@ export function ChangesPanel({
   const [baselines, setBaselines] = useState(new Map<string, number>());
   const watcher = useRef<ReturnType<typeof watchChanges> | null>(null);
   const id = thread.id;
-  const [source, choose] = useState("");
+  const [picked, choose] = useState(show ? turnSource(show.seq) : "");
+  useEffect(() => {
+    if (show) choose(turnSource(show.seq));
+  }, [show]);
+  const source = picked !== LAST_TURN ? picked : turns?.length ? turnSource(turns[0].seq) : "";
+  const turn = turns?.find((t) => turnSource(t.seq) === source);
   const [commits, history] = useState<{ sha: string; title: string }[]>([]);
   const [result, setRemote] = useState<ReviewList & { source: string; retry: number }>();
   const remote = result?.source === source ? result : undefined;
@@ -213,12 +217,15 @@ export function ChangesPanel({
     };
   }, [id, source, retry]);
   useEffect(() => {
-    if (source && !(source.includes("#") ? thread.links.some((l) => l.kind === "github-pr" && l.ref === source) : commits.some((c) => c.sha === source))) {
+    const listed = source.includes("#") ? thread.links.some((l) => l.kind === "github-pr" && l.ref === source)
+      : turnOf(source) !== null ? !turns || !!turn
+      : commits.some((c) => c.sha === source);
+    if (source && !listed) {
       choose("");
       setRemote(undefined);
       select([]);
     }
-  }, [source, thread.links, commits]);
+  }, [source, thread.links, commits, turns, turn]);
   function jump(hunk: boolean, direction: number) {
     const root = list.current!;
     const targets = Array.from(root.querySelectorAll<HTMLElement>(hunk ? "[data-hunk]" : "article"));
@@ -230,7 +237,7 @@ export function ChangesPanel({
   }
   const sections = source
     ? remote
-      ? [{ title: source.includes("#") ? "Pull request · " + remote.revision.slice(0, 7) : "Commit " + source.slice(0, 7), files: remote.files, source }]
+      ? [{ title: source.includes("#") ? "Pull request · " + remote.revision.slice(0, 7) : turn ? "Turn that ended " + turnTime(turn) : "Commit " + source.slice(0, 7), files: remote.files, source }]
       : []
     : changes
       ? [
@@ -253,7 +260,11 @@ export function ChangesPanel({
             : "Worktree unavailable"
         : filter || only
           ? "No matching files"
-          : "No changes yet";
+          : turn
+            ? "No files changed in this turn"
+            : "No changes yet";
+  // The ones worth looking at, and the one on show.
+  const earlier = turns?.filter((t) => changedAnything(t) || turnSource(t.seq) === picked) ?? [];
   const counts = rows.map((s) => s.files.filter((f) => !only || !unchanged.has(reviewKey({ ...f, source: s.source }))).length);
   return (
     <SidePanel widthKey={WIDTH_KEY} label="Resize the changes" tab={tab}>
@@ -282,10 +293,22 @@ export function ChangesPanel({
           <select
             aria-label="Review source"
             className="min-w-0 flex-1 truncate rounded bg-muted p-1.5"
-            value={source}
+            value={picked}
             onChange={(e) => choose(e.target.value)}
           >
             <option value="">All changes</option>
+            <option value={LAST_TURN} disabled={!turns?.length}>
+              {turns && !turns.length ? "Last turn · none recorded yet" : "Last turn"}
+            </option>
+            {earlier.length > 0 && (
+              <optgroup label="Turns">
+                {earlier.map((t) => (
+                  <option key={t.seq} value={turnSource(t.seq)}>
+                    {turnOption(t)}
+                  </option>
+                ))}
+              </optgroup>
+            )}
             {thread.links
               .filter((l) => l.kind === "github-pr")
               .map((l) => (
@@ -349,7 +372,7 @@ export function ChangesPanel({
             </button>
           )}
         </div>
-        <ReviewComments {...{ id, selection, select, source, edit, editor, onQuote }} />
+        <ReviewComments {...{ id, selection, select, edit, editor, onQuote }} source={turn ? `Changes in the turn that ended ${timeOnDay(turn.at)}` : source} />
         <div
           ref={list}
           className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none"
@@ -363,6 +386,7 @@ export function ChangesPanel({
           <div>
             {(problem || (!source && error)) && <p className="break-all p-3 text-destructive">{problem || error}</p>}
             {remote?.warning && <p className="p-2 text-warning">{remote.warning}</p>}
+            {turn && !turn.problem && <p className="px-3 pt-2 text-muted-foreground">{turnScope(turn, thread.workspace === "local")}</p>}
             {!source && changes && (
               <p className="px-3 pt-2 text-muted-foreground">
                 {changeScope(changes.base, thread.workspace === "local")}

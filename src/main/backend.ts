@@ -94,7 +94,8 @@ import { FRESH_CODEX_KEY, GOAL_WORKER_NOTICE_KEY, publicLink, RETIRED_WORKERS_KE
 import type { WakeRequest, WakeResult } from "./wake";
 import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./schedules";
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
-import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
+import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
+import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
 import type { PullReview } from "./github";
 import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -186,7 +187,7 @@ import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
+import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
 import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
@@ -1320,6 +1321,7 @@ export class Backend {
   /** Sizes getStorage has measured (see storage.ts). */
   private sizes: SizeCache;
   private changes: ChangeTracker;
+  private turns: TurnSnapshots;
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
@@ -1366,6 +1368,7 @@ export class Backend {
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
+    this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());
     for (const provider of PROVIDER_IDS) {
       const usage = store.getValue<PlanUsage>(usageKey(provider));
       if (usage) this.usage[provider] = usage;
@@ -1725,7 +1728,17 @@ export class Backend {
     // Like a failed turn's, a cut-off turn's passing remarks aren't where the thread got to.
     this.dropTurnHeadline(threadId);
     const closes = (unansweredMessages(this.store.listEvents(threadId)) ?? []).map((m) => m.uuid).filter((uuid) => !keep.includes(uuid));
-    this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}) });
+    const stored = this.appendEvent(threadId, { kind: "error", text, ...(closes.length ? { closes } : {}) });
+    if (stored) this.endTurnSnapshot(threadId, stored.seq);
+  }
+
+  // Private threads leave nothing behind in the repository.
+  private beginTurnSnapshot(threadId: string): void {
+    if (!this.isLocalOnly(threadId)) this.turns.begin(threadId);
+  }
+
+  private endTurnSnapshot(threadId: string, seq: number): void {
+    if (!this.isLocalOnly(threadId)) this.turns.end(threadId, seq, this.hasActiveTasks(threadId));
   }
 
   /** What a thread waiting to be resumed says it was cut off by, if it's not resumed after all. */
@@ -3474,6 +3487,7 @@ export class Backend {
     }
     this.store.deleteProject(id);
     for (const t of threads) this.images?.removeThread(t.id);
+    this.turns.clean();
     this.emit({ type: "projects-changed" });
     this.emit({ type: "assignments-changed" });
     // Its schedules went with it.
@@ -5814,6 +5828,7 @@ export class Backend {
       // A later report cannot be attributed to this input if older tasks may still report.
       const canReport = !this.hasActiveTasks(threadId) && !this.pendingReports.has(threadId);
       this.deliveryLimits.set(threadId, { superseded, canReport, pairedInputs: this.desktops.followInputs() });
+      this.beginTurnSnapshot(threadId);
     }
     const pending: PendingMessage = { uuid, userMessages, workNotice };
     this.pending.set(threadId, [...(this.pending.get(threadId) ?? []), pending]);
@@ -6071,6 +6086,8 @@ export class Backend {
     // Where the thread's code was as the turn ended, for a fork from it to start from.
     if (own && record.kind === "turn-end") this.finishConflict(threadId, record.ok);
     if (stored && record.kind === "turn-end" && record.ok) void this.recordTurnCommit(threadId, stored.seq);
+    if (stored && own && record.kind === "turn-end") this.endTurnSnapshot(threadId, stored.seq);
+    if (record.kind === "reply" && record.blocks.some((b) => b.type === "tool" && !READING_TOOLS.has(b.name))) this.turns.touched(threadId);
     // Subagents (reviewers, explorers) read plenty of PRs and tickets that aren't the thread's.
     if ((record.kind === "reply" || record.kind === "tool-results") && own) this.detectInToolCalls(threadId, record);
     if (record.kind === "turn-end") {
@@ -7648,6 +7665,7 @@ export class Backend {
       // A backstop for the wake timer, which runs late when the computer has been asleep.
       this.wakeSnoozed();
       void this.scheduler.runDue();
+      this.turns.clean();
       void this.sweepSettled().finally(() => {
         if (!this.quitting) this.scheduleSweep(interval, interval);
       });
@@ -7842,6 +7860,7 @@ export class Backend {
     this.closeBrowserQuietly(threadId);
     this.images?.removeThread(threadId);
     this.changes.forget(threadId);
+    this.turns.cleanThread(threadId);
     this.attention.clear(threadId);
     this.emit({ type: "thread-deleted", threadId });
     if (replacement && !next) this.emit({ type: "settings-changed" });
@@ -8500,6 +8519,8 @@ export class Backend {
     return this.changes.history(id);
   }
   async reviewList(id: string, source: string): Promise<ReviewList> {
+    const turn = turnOf(source);
+    if (turn !== null) return this.turns.files(id, turn);
     if (!source.includes("#")) return this.changes.commitList(id, source);
     const ref = this.linkedPull(id, source);
     if (!this.github.review) throw Error("GitHub unavailable.");
@@ -8529,7 +8550,7 @@ export class Backend {
       }
       return data;
     };
-    const read = request.source.includes("#") ? readPull : await this.changes.prepareRead(id, request);
+    const read = request.source.includes("#") ? readPull : await this.changes.prepareRead(id, request, (seq) => this.turns.entries(id, seq));
     if (this.activeReads < 4) this.activeReads++;
     else await new Promise<void>(resolve => this.waitingReads.push(resolve));
     try {
@@ -8562,6 +8583,17 @@ export class Backend {
   getFileDiff(threadId: string, section: ChangeSection, path: string, untracked: boolean): Promise<string> {
     this.mustThread(threadId);
     return this.changes.getFileDiff(threadId, section, path, untracked === true);
+  }
+
+  /** See NimisApi.turnChanges. */
+  turnChanges(threadId: string): TurnChanges[] {
+    this.mustThread(threadId);
+    return this.turns.list(threadId);
+  }
+
+  turnDiff(threadId: string, seq: number, path: string): Promise<string> {
+    this.mustThread(threadId);
+    return this.turns.diff(threadId, seq, path);
   }
 
   changeTotals(includePrivate = false): Record<string, ChangeTotals> {
@@ -8689,6 +8721,11 @@ export class Backend {
   /** Resolves once no count of a thread's changes is waiting or running; for tests. */
   changesCounted(): Promise<void> {
     return this.changes.idle();
+  }
+
+  /** Resolves once no turn's changes are being recorded; for tests. */
+  turnsRecorded(): Promise<void> {
+    return this.turns.idle();
   }
 
   getAssistantBrowserProfile(assistantId: string, primaryId: string) {
@@ -8905,6 +8942,7 @@ export class Backend {
     this.partialTimers.clear();
     this.githubAsker.stop();
     this.changes.stop();
+    this.turns.stop();
     // Nothing will wait for setup scripts, so kill them outright, including ones already being cancelled.
     for (const setup of this.setups.values()) {
       setup.kill.abort();
@@ -11221,6 +11259,7 @@ export class Backend {
     const thread = this.store.getThread(threadId);
     if (thread && (thread.status === "idle" || thread.status === "error") && thread.settledAt === null) {
       this.ownTurns.add(threadId);
+      this.beginTurnSnapshot(threadId);
       this.update(threadId, { status: "running", error: null, attentionAt: null });
     }
   }

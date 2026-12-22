@@ -1,8 +1,9 @@
 import { isOrdinary } from "@shared/privacy";
-import { NO_PROJECT } from "@shared/types";
+import { NO_PROJECT, turnSource } from "@shared/types";
 import { cleanProjectDefaults } from "@shared/projectDefaults";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
+import type { TurnSnapshot } from "./turnSnapshots";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { replyText as eventReplyText } from "@shared/types";
@@ -958,6 +959,15 @@ export const MIGRATIONS = [
   `ALTER TABLE projects ADD COLUMN thread_defaults TEXT;`,
   `UPDATE settings SET value = '"approve"' WHERE key = 'relaunchPolicy' AND value = '"assistant"';`,
   UPGRADE_PERMISSIONS,
+  // What each turn changed (see TurnSnapshot). No foreign key: a deleted thread's rows say which refs
+  // are still to be deleted from which repository.
+  `CREATE TABLE turn_snapshots (
+     thread_id TEXT NOT NULL,
+     seq INTEGER NOT NULL,
+     at INTEGER NOT NULL,
+     snapshot TEXT NOT NULL,
+     PRIMARY KEY (thread_id, seq)
+   );`,
 ];
 
 /**
@@ -2199,6 +2209,47 @@ export class Store {
   turnCommit(threadId: string, resultSeq: number): string | null {
     const r = this.db.prepare("SELECT commit_sha FROM turn_commits WHERE thread_id = ? AND result_seq = ?").get(threadId, resultSeq) as Row | undefined;
     return (r?.commit_sha as string | undefined) ?? null;
+  }
+
+  // Turn snapshots
+
+  private toSnapshots(rows: unknown[]): TurnSnapshot[] {
+    return (rows as Row[]).map((r) => ({ ...JSON.parse(r.snapshot as string), threadId: r.thread_id, seq: r.seq, at: r.at }) as TurnSnapshot);
+  }
+
+  saveTurnSnapshot({ threadId, seq, at, ...snapshot }: TurnSnapshot): void {
+    this.db.prepare("INSERT OR REPLACE INTO turn_snapshots (thread_id, seq, at, snapshot) VALUES (?, ?, ?, ?)").run(threadId, seq, at, JSON.stringify(snapshot));
+  }
+
+  /** The thread's finished turns that were recorded, newest first. */
+  turnSnapshots(threadId: string): TurnSnapshot[] {
+    return this.toSnapshots(this.db.prepare("SELECT * FROM turn_snapshots WHERE thread_id = ? AND seq > 0 ORDER BY seq DESC").all(threadId));
+  }
+
+  turnSnapshot(threadId: string, seq: number): TurnSnapshot | undefined {
+    return this.toSnapshots(this.db.prepare("SELECT * FROM turn_snapshots WHERE thread_id = ? AND seq = ?").all(threadId, seq))[0];
+  }
+
+  /** Snapshots to delete, of one thread or all: a deleted thread's, finished turns past the latest `keep`, and ones from before `since`. */
+  staleTurnSnapshots(keep: number, since: number, threadId?: string): TurnSnapshot[] {
+    return this.toSnapshots(this.db.prepare(`
+      SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY thread_id ORDER BY seq DESC) AS nth FROM turn_snapshots ${threadId === undefined ? "" : "WHERE thread_id = ?"})
+      WHERE thread_id NOT IN (SELECT id FROM threads) OR (seq > 0 AND (nth > ? OR at < ?))`).all(...(threadId === undefined ? [] : [threadId]), keep, since));
+  }
+
+  /** Forgets snapshots, with what was marked viewed in them. */
+  deleteTurnSnapshots(turns: Pick<TurnSnapshot, "threadId" | "seq">[]): void {
+    for (const { threadId, seq } of turns) {
+      this.db.prepare("DELETE FROM turn_snapshots WHERE thread_id = ? AND seq = ?").run(threadId, seq);
+      if (seq) this.db.prepare("DELETE FROM viewed_files WHERE thread_id = ? AND json_extract(file_key, '$[0]') = ?").run(threadId, turnSource(seq));
+    }
+  }
+
+  /** The start of the message that began the turn the event `seq` ended, or null if none did. */
+  turnPrompt(threadId: string, seq: number): string | null {
+    const since = this.db.prepare("SELECT seq FROM events WHERE thread_id = ? AND seq < ? AND json ->> '$.kind' = 'turn-end' AND json ->> '$.agent' IS NULL ORDER BY seq DESC LIMIT 1").get(threadId, seq)?.seq ?? 0;
+    const text = this.db.prepare("SELECT json ->> '$.text' AS text FROM events WHERE thread_id = ? AND seq > ? AND seq < ? AND json ->> '$.kind' = 'user' ORDER BY seq LIMIT 1").get(threadId, since, seq)?.text;
+    return typeof text === "string" ? text.trim().split("\n", 1)[0].slice(0, 80) || null : null;
   }
 
   descendants(id: string): { id: string; parentId: string }[] {

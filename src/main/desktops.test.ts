@@ -759,6 +759,14 @@ it("creates a host worktree, reads tools and diffs, and answers a question over 
   const diff = { kind: "diff", id, path: file.path, section: "uncommitted", untracked: false } as const;
   expect((await call(diff)).diff).toContain("README.md");
   await expect(call({ ...diff, path: "../outside" })).rejects.toThrow();
+  // What one turn changed, listed with the conversation.
+  await b.backend.turnsRecorded();
+  const [turn] = (await call({ kind: "read", id, after: 0 })).conversation!.turns!;
+  expect(turn.files).toBeGreaterThan(0);
+  const { files } = (await call({ kind: "changes", id, turn: turn.seq })).turn!;
+  expect(files).toHaveLength(turn.files);
+  expect((await call({ ...diff, path: files[0].path, turn: turn.seq })).diff).toContain(files[0].path);
+  await expect(call({ ...diff, path: "../outside", turn: turn.seq })).rejects.toThrow();
   await call({ kind: "send", id, revision: (await read(id)).revision, operation: randomUUID(), text: "question" });
   await waitFor(() => !!b.backend.pendingApprovals().length, "question");
   const q = (await read(id)).approvals[0];

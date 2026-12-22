@@ -5,6 +5,7 @@ import { CodeBlock } from "@/components/ai-elements/code-block";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { changedAnything, LAST_TURN, turnOption, turnScope, turnTime } from "./turnChanges";
 import { desktopName, type DesktopConversation, type DesktopDirectory, type DesktopRequest, type DesktopState } from "@shared/desktop";
 import {
   checkCommand,
@@ -17,7 +18,10 @@ import {
   type Project,
   type StoredEvent,
   type ThreadQueue,
+  type FileChange,
+  type ReviewList,
   type ThreadChanges,
+  type TurnChanges,
 } from "@shared/types";
 import { changeScope } from "./changeRefresh";
 import { providerLabel, providerOfModel } from "@shared/providers";
@@ -95,21 +99,38 @@ export function RunOn({
 
 type Call = (request: DesktopRequest) => Promise<import("@shared/desktop").DesktopResponse>;
 
-function Changes({ id, call, local }: { id: string; call: Call; local: boolean }) {
+function Changes({ id, call, local, turns, picked, pick }: {
+  id: string; call: Call; local: boolean;
+  /** Undefined from a Mac on an older version, which has none to show. */
+  turns: TurnChanges[] | undefined;
+  /** The turn on show, by seq, LAST_TURN, or "" for all changes. */
+  picked: string;
+  pick: (value: string) => void;
+}) {
+  const turn = picked === LAST_TURN ? turns?.[0] : turns?.find((t) => String(t.seq) === picked);
+  const seq = turn?.seq;
   const [changes, set] = useState<ThreadChanges | null>();
+  const [turnFiles, list] = useState<ReviewList & { seq: number }>();
   const [file, choose] = useState<Extract<DesktopRequest, { kind: "diff" }>>();
   const [patch, show] = useState<string>();
   const [error, fail] = useState("");
   const [refresh, reload] = useState(0);
+  useEffect(() => choose(undefined), [seq]);
   useEffect(() => {
+    // The last turn's file, about to be cleared.
+    if (file && file.turn !== seq) return;
     let live = true;
     fail("");
     show(undefined);
-    if (!file) set(undefined);
-    void call(file ?? { kind: "changes", id }).then(
+    if (!file) {
+      set(undefined);
+      list(undefined);
+    }
+    void call(file ?? { kind: "changes", id, ...(seq && { turn: seq }) }).then(
       (r) => {
         if (!live) return;
         if (file) show(r.diff);
+        else if (seq) list(r.turn && { ...r.turn, seq });
         else set(r.changes);
       },
       (e) => {
@@ -119,9 +140,36 @@ function Changes({ id, call, local }: { id: string; call: Call; local: boolean }
     return () => {
       live = false;
     };
-  }, [id, call, file, refresh]);
+  }, [id, call, file, refresh, seq]);
+  const row = (section: "committed" | "uncommitted", f: FileChange) => {
+    const active = file?.section === section && file.path === f.path && file.untracked === !!f.untracked;
+    return (
+      <div key={f.path + !!f.untracked}>
+        <button
+          className="flex w-full gap-3 rounded-md p-2 text-left hover:bg-muted"
+          aria-expanded={active}
+          onClick={() => {
+            show(undefined);
+            choose(active ? undefined : { kind: "diff", id, section, path: f.path, untracked: !!f.untracked, ...(seq && { turn: seq }) });
+          }}
+        >
+          <span className="flex-1 wrap-anywhere">{f.path}</span>
+          <span className="text-success">+{f.added ?? "–"}</span>
+          <span className="text-destructive">−{f.removed ?? "–"}</span>
+        </button>
+        {active && (patch !== undefined ? <CodeBlock code={patch} language="diff" unbounded /> : !error && "Loading diff…")}
+      </div>
+    );
+  };
   return (
     <section className="min-h-0 flex-1 overflow-auto p-4 text-sm">
+      {!!turns?.length && (
+        <select aria-label="Changes to show" className="mr-2 max-w-full truncate rounded-md border bg-background p-1.5" value={turn ? picked : ""} onChange={(e) => pick(e.target.value)}>
+          <option value="">All changes</option>
+          <option value={LAST_TURN}>Last turn</option>
+          {turns.filter((t) => changedAnything(t) || String(t.seq) === picked).map((t) => <option key={t.seq} value={t.seq}>{turnOption(t)}</option>)}
+        </select>
+      )}
       <Button
         variant="outline"
         size="sm"
@@ -134,7 +182,18 @@ function Changes({ id, call, local }: { id: string; call: Call; local: boolean }
       </Button>
       {error && <p role="alert">{error}</p>}
       {changes && <p className="pt-2 text-muted-foreground">{changeScope(changes.base, local)}</p>}
-      {changes === null ? (
+      {turn ? (
+        <>
+          {!turn.problem && <p className="pt-2 text-muted-foreground">{turnScope(turn, local)}</p>}
+          {turnFiles?.seq !== seq ? !error && <p>Loading changes…</p> : (
+            <>
+              {turnFiles?.warning && <p className="pt-2 text-warning">{turnFiles.warning}</p>}
+              <h3 className="mt-3 font-semibold">{turnFiles?.files.length ? `Turn that ended ${turnTime(turn)} · ${turnFiles.files.length}` : "No files changed in this turn"}</h3>
+              {turnFiles?.files.map((f) => row("committed", f))}
+            </>
+          )}
+        </>
+      ) : changes === null ? (
         <p>No checkout available.</p>
       ) : !changes ? (
         !error && <p>Loading changes…</p>
@@ -146,26 +205,7 @@ function Changes({ id, call, local }: { id: string; call: Call; local: boolean }
                 <h3 className="mt-3 font-semibold capitalize">
                   {section} · {changes[section].length}
                 </h3>
-                {changes[section].map((f) => {
-                  const active = file?.section === section && file.path === f.path && file.untracked === !!f.untracked;
-                  return (
-                    <div key={f.path + !!f.untracked}>
-                      <button
-                        className="flex w-full gap-3 rounded-md p-2 text-left hover:bg-muted"
-                        aria-expanded={active}
-                        onClick={() => {
-                          show(undefined);
-                          choose(active ? undefined : { kind: "diff", id, section, path: f.path, untracked: !!f.untracked });
-                        }}
-                      >
-                        <span className="flex-1 wrap-anywhere">{f.path}</span>
-                        <span className="text-success">+{f.added ?? "–"}</span>
-                        <span className="text-destructive">−{f.removed ?? "–"}</span>
-                      </button>
-                      {active && (patch !== undefined ? <CodeBlock code={patch} language="diff" unbounded /> : !error && "Loading diff…")}
-                    </div>
-                  );
-                })}
+                {changes[section].map((f) => row(section, f))}
               </div>
             ),
         )
@@ -287,6 +327,11 @@ export function PairedConversation({
     composer.current?.focus();
   }, [drafts, key, write]);
   const [changes, toggle] = useState(false);
+  const [turn, pickTurn] = useState("");
+  const openTurn = useCallback((seq: number) => {
+    pickTurn(String(seq));
+    toggle(true);
+  }, []);
   const [agent, showAgent] = useState<string | null>(null);
   const [folder, choose] = useDraft("workspace:" + key, drafts);
   // The project's own defaults on the owning desktop, where it has them.
@@ -424,7 +469,10 @@ export function PairedConversation({
           </div>
         </div>
         {thread && (
-          <Button size="sm" variant="outline" onClick={() => toggle(!changes)}>
+          <Button size="sm" variant="outline" onClick={() => {
+            pickTurn("");
+            toggle(!changes);
+          }}>
             {changes ? "Conversation" : "Changes"}
           </Button>
         )}
@@ -461,7 +509,7 @@ export function PairedConversation({
           </p>
         </section>
       ) : changes ? (
-        <Changes id={id} call={call} local={thread?.workspace === "local"} />
+        <Changes id={id} call={call} local={thread?.workspace === "local"} turns={current?.turns} picked={turn} pick={pickTurn} />
       ) : !current || current.more ? (
         <p className="m-auto text-sm">{loadError || "Loading history… " + events.length}</p>
       ) : (
@@ -488,6 +536,8 @@ export function PairedConversation({
                 forks={noForks}
                 forkSeqs={empty}
                 onFork={noop}
+                turns={current.turns}
+                onOpenTurn={openTurn}
                 onDraftReply={canMessage ? draftReply : undefined}
                 onOpenLocal={noop}
                 onOpenThread={open}

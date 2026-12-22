@@ -1,7 +1,7 @@
 import { commitChanges, headCommit, readReview, reviewEntries, reviewHistory } from "./git";
 import type { ReviewRequest } from "@shared/types";
 import { existsSync } from "node:fs";
-import { type BackendEvent, type ChangeSection, type ChangeTotals, sameTotals, type ThreadChanges } from "@shared/types";
+import { type BackendEvent, type ChangeSection, type ChangeTotals, sameTotals, type ThreadChanges, turnOf } from "@shared/types";
 import type { Store } from "./db";
 import { changesBase, checkoutRoot, countChanges, fileDiff, findChange, listChanges } from "./git";
 
@@ -57,6 +57,13 @@ export class ChangeTracker {
     // A worktree thread without its worktree (being set up, or removed) has nothing to show.
     if (!thread || thread.workspace !== "local" || !this.store.getProject(thread.projectId) || !existsSync(thread.cwd)) return null;
     return { cwd: await checkoutRoot(thread.cwd), repo: this.store.getProject(thread.projectId)!.path, worktree: false };
+  }
+
+  /** The folder the thread works in (its worktree, or its project's folder, which may not be a repository), or null if it's gone. */
+  folder(threadId: string): string | null {
+    const thread = this.store.getThread(threadId);
+    if (!thread || !this.store.getProject(thread.projectId)) return null;
+    return this.worktree(threadId) ?? (thread.workspace === "local" && existsSync(thread.cwd) ? thread.cwd : null);
   }
 
   private async base(checkout: Checkout) {
@@ -119,11 +126,13 @@ export class ChangeTracker {
     return { cwd, files: await reviewEntries(cwd, base.commit, head) };
   }
 
-  async prepareRead(id: string, { source, path, untracked }: ReviewRequest) {
+  /** `turnEntries` lists a turn's files, for a request about one. */
+  async prepareRead(id: string, { source, path, untracked }: ReviewRequest, turnEntries: (seq: number) => ReturnType<ChangeTracker["reviewListing"]>) {
     const key = JSON.stringify([id, source]);
     let listing = this.listings.get(key);
     if (!listing) {
-      listing = this.reviewListing(id, source).finally(() => this.listings.delete(key));
+      const turn = turnOf(source);
+      listing = (turn === null ? this.reviewListing(id, source) : turnEntries(turn)).finally(() => this.listings.delete(key));
       this.listings.set(key, listing);
     }
     const { cwd, files } = await listing;

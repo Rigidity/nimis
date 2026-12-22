@@ -98,7 +98,9 @@ import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
-import { ChangeCounts, ChangesPanel, useChangesPanel } from "./ChangesPanel";
+import { ChangeCounts } from "./ChangeCounts";
+import { ChangesPanel, useChangesPanel } from "./ChangesPanel";
+import { useTurnChanges } from "./turnChanges";
 import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
 import { defaultAssistantHome } from "./assistantHome";
@@ -2039,7 +2041,19 @@ const ThreadView = memo(function ThreadView({
     if (change.agentOpen === false) setOpenAgent(null);
     if (change.tab !== undefined) setTab(change.tab);
   };
-  const showChanges = (open: boolean) => apply(showPanel(panelState, "changes", open));
+  const turns = useTurnChanges(thread.id);
+  // The turn whose changes the panel was opened for, until it's hidden.
+  const [shownTurn, setShownTurn] = useState<{ seq: number }>();
+  const showChanges = (open: boolean) => {
+    if (!open) setShownTurn(undefined);
+    apply(showPanel(panelState, "changes", open));
+  };
+  const openTurnNow = useRef((_seq: number) => {});
+  openTurnNow.current = (seq) => {
+    setShownTurn({ seq });
+    showChanges(true);
+  };
+  const onOpenTurn = useCallback((seq: number) => openTurnNow.current(seq), []);
   const showBrowser = (open: boolean) => apply(showPanel(panelState, "browser", open));
   const openLocalNow = useRef((_url: string) => {});
   openLocalNow.current = (url) => {
@@ -2305,6 +2319,8 @@ const ThreadView = memo(function ThreadView({
             forkSeqs={forkSeqs}
             forks={family?.forks ?? NO_FORKS}
             onFork={forkAt}
+            turns={turns}
+            onOpenTurn={onOpenTurn}
             onDraftReply={canCompose ? draftReply : undefined}
             onOpenLocal={onOpenLocal}
             onOpenThread={onOpenThread}
@@ -2363,7 +2379,7 @@ const ThreadView = memo(function ThreadView({
               setQuotes((current) => [...current, ...added]);
               setTab("chat");
               requestAnimationFrame(() => composer.current?.focus());
-            }} thread={thread} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
+            }} thread={thread} turns={turns} show={shownTurn} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
           ) : panel === "agent" ? (
             <SubagentPanel
               tab={panels.shown === "agent"}
