@@ -292,10 +292,10 @@ const TOOLS = {
 
   add_project: def({
     description:
-      "Register or return a git repository when requested, here or on a paired desktop. Give its folder as path, or a GitHub repo to clone where that Mac keeps clones, using that Mac's GitHub access. Returns the existing project if the repo is already registered. Waits for the clone. Use the returned ID as create_thread's project, with the same device.",
+      "Register or return a git repository when requested, here or on a paired desktop. Returns the existing project if it's already registered. Waits for a clone. Use the returned ID as create_thread's project, with the same device.",
     shape: {
       path: z.string().optional().describe("The repository's folder: an absolute path, or one starting with ~/. With device, a folder on that desktop."),
-      repo: z.string().optional().describe("Instead of path: a GitHub repository to clone, as owner/repo or its https://github.com URL."),
+      repo: z.string().optional().describe("Instead of path: a GitHub repository, as owner/repo or its https://github.com URL. That Mac clones it into its own clones folder, with its own GitHub access."),
       device: z.string().optional().describe("Add it on a paired desktop instead: its name or ID, as list_threads shows it."),
       userRequested: userAsked("Required with repo or device."),
     },

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { Project } from "@shared/types";
-import { commit, githubRemotes, isAlive, makeProject, makeRepo, sh, tempDir, waitFor, waitForPid } from "../test/helpers";
+import { commit, githubRemotes, isAlive, makeProject, legacyPrivateAssistant, makeBackend, makeRepo, sh, tempDir, waitFor, waitForPid } from "../test/helpers";
 import { DEFAULT_SETTINGS } from "./backend";
 import { githubRepoArg, ProjectClones, type CloneOptions } from "./projectClone";
 
@@ -170,7 +170,7 @@ it("recognises its clone when the user's git rewrites GitHub's address to an SSH
   }
 });
 
-it("runs nothing from the repository: no hooks, submodules or setup", async () => {
+it("runs nothing from the repository: no hooks or submodules", async () => {
   const t = fixture();
   const source = t.github.create("acme/app");
   t.github.create("acme/sub");
@@ -228,6 +228,10 @@ esac
   await withFakeGit(t, refuse + `mkdir -p "$folder"; echo ok > "$folder/README.md"`, async (clones) => {
     expect((await clone(clones, "acme/keyed")).path).toBe(join(t.root, "acme/keyed"));
   });
+  // However SSH fails after that, it's still about access.
+  await withFakeGit(t, refuse + `echo "ssh: connect to host github.com port 22: Operation timed out" >&2; echo "fatal: Could not read from remote repository." >&2; exit 128`, async (clones) => {
+    await expect(clone(clones, "acme/blocked")).rejects.toThrow(/^Couldn't access acme\/blocked on GitHub\./);
+  });
 });
 
 it("doesn't try other sign-ins for other failures, and keeps credentials out of the error", async () => {
@@ -243,20 +247,21 @@ it("doesn't try other sign-ins for other failures, and keeps credentials out of 
 
 it("doesn't take a slow clone for a stuck one, before or after the repository arrives", async () => {
   const t = fixture();
-  await withFakeGit(t, `for i in 1 2 3 4 5 6 7 8; do echo "remote: Counting objects: $i" >&2; sleep 0.4; done
-echo "Receiving objects: 100%" >&2; sleep 3; mkdir -p "$folder"; echo ok > "$folder/README.md"`, async (clones) => {
+  await withFakeGit(t, `for i in 1 2 3 4 5 6 7 8 9 10; do echo "remote: Counting objects: $i" >&2; sleep 0.6; done
+echo "Receiving objects: 100%" >&2; sleep 6; mkdir -p "$folder"; echo ok > "$folder/README.md"`, async (clones) => {
     expect((await clone(clones, "acme/app")).name).toBe("app");
-  }, { stallMs: 2_000 });
-});
+  }, { stallMs: 5_000 });
+}, 30_000);
 
 it("waits only so long at a time, and goes on while someone asks again", async () => {
-  const t = fixture({ leaseMs: 60_000 });
+  const t = fixture({ leaseMs: 2_000 });
   t.github.create("acme/app");
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   t.add.mockImplementationOnce(async (path) => { await gate; return { id: "1", name: "app", path } as Project; });
-  expect(await t.clones.request("acme/app", "a", undefined, 20)).toBeNull();
-  expect(await t.clones.request("acme/app", "a", undefined, 20)).toBeNull();
+  // Well past one lease.
+  const until = Date.now() + 5_000;
+  while (Date.now() < until) expect(await t.clones.request("acme/app", "a", undefined, 200)).toBeNull();
   release();
   expect(await clone(t.clones, "acme/app")).toMatchObject({ id: "1" });
   expect(t.add).toHaveBeenCalledOnce();
@@ -345,10 +350,12 @@ it("saves only a clones folder Nimis can use, without making it", async () => {
   mkdirSync(locked, { mode: 0o500 });
   symlinkSync(join(t.dir, "gone"), join(t.dir, "dangling"));
   symlinkSync(t.repo, join(t.dir, "alias"));
+  const hidden = legacyPrivateAssistant(t.store, "Private").cwd!;
   for (const [input, error] of [
-    ["", /full path/], ["clones", /full path/], ["./clones", /full path/],
+    ["", /clones folder's full path/], ["clones", /clones folder's full path/], ["./clones", /full path/],
     [join(t.dir, "file"), /can't make folders/], [join(t.dir, "file/below"), /can't make folders/], [join(locked, "below"), /can't make folders/], [join(t.dir, "dangling"), /can't make folders/],
     [t.repo, /in the project/], [join(t.repo, "below"), /in the project/], [join(t.dir, "alias/below"), /in the project/],
+    [hidden, /^Folder unavailable\.$/], [join(hidden, "below"), /^Folder unavailable\.$/],
     [join(t.dir, "worktrees"), /worktrees folder/], [join(t.dir, "worktrees/below"), /worktrees folder/],
   ] as const) await expect(save(input), input).rejects.toThrow(error);
   await expect(t.backend.updateSettings({ clonesDir: 5 as unknown as string })).rejects.toThrow(/full path/);
@@ -369,4 +376,38 @@ it("never clones into a project, through an owner folder either", async () => {
   github.create("linked/app");
   await expect(t.backend.cloneProject("linked/app", "a")).rejects.toThrow(/is in the project/);
   expect(existsSync(join(t.repo, "app"))).toBe(false);
+});
+
+it("starts and works with a project that holds the clones folder, and refuses only to clone there", async () => {
+  const dir = makeRepo(join(tempDir(), "home"));
+  const first = await makeBackend(dir);
+  const project = await first.backend.addProject(dir);
+  githubRemotes(dir).create("acme/app");
+  await first.backend.shutdown();
+  // Started again with that project and folder saved.
+  const { backend, statusOf } = await makeBackend(dir);
+  await backend.updateSettings({ snoozeMinutes: [30] });
+  const thread = await backend.createThread({ projectId: project.id, workspace: "worktree", prompt: "hello" });
+  await waitFor(() => statusOf(thread.id) === "idle", "the thread");
+  await expect(backend.cloneProject("acme/app", "a")).rejects.toThrow(/is in the project home\. Choose a folder outside your projects/);
+  expect(existsSync(join(dir, "clones"))).toBe(false);
+  // Choosing another folder is all it takes.
+  await backend.updateSettings({ clonesDir: join(dir, "../clones") });
+  let cloned: Project | null = null;
+  while (!cloned) cloned = await backend.cloneProject("acme/app", "a");
+  expect(cloned.path).toBe(join(dir, "../clones/acme/app"));
+});
+
+it("stops a clone as Nimis quits", async () => {
+  const upload = heldUpload(tempDir());
+  const t = await makeProject();
+  const github = githubRemotes(t.dir);
+  github.create("acme/app");
+  (t.backend as unknown as { clones: { options: CloneOptions } }).clones.options = { env: { ...github.env, ...upload.env } };
+  const running = t.backend.cloneProject("acme/app", "a");
+  running.catch(() => {});
+  const pid = await waitForPid(upload.pid);
+  await t.backend.shutdown();
+  await expect(running).rejects.toThrow(/quitting/);
+  await waitFor(() => !isAlive(pid), "git's own processes to stop");
 });

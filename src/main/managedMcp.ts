@@ -1,10 +1,12 @@
 import type { LinkedAccount } from "@shared/assistantIntegrations";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { CallToolResultSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolResultSchema, ListToolsResultSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { AgentToolResult } from "./runner";
 
-export type LinkedRequest = { cursor?: string } | { tool: string; args: Record<string, unknown> };
+/** A page of tools: those named after `after`, or the first. `prefix` starts the next page's cursor. */
+type ListRequest = { prefix: string; after?: string };
+export type LinkedRequest = ListRequest | { tool: string; args: Record<string, unknown> };
 
 async function session<T>(
   endpoint: string, token: string, allowed: () => boolean, signal: AbortSignal,
@@ -56,6 +58,35 @@ async function session<T>(
   return output;
 }
 
+/** A page's size in characters, unless its first tool alone is larger. Kept modest because agents can cut long results short. */
+const PAGE_CHARS = 30_000;
+const MAX_SERVER_PAGES = 100;
+
+/**
+ * One page of the server's tools. A server's cursors can end with its session, and each request here
+ * has a session of its own. So read every server page in this one, and page the result by tool name,
+ * which stays valid across sessions. A list that can't be read to its end fails instead of looking complete.
+ */
+async function toolsPage(client: Client, { prefix, after }: ListRequest, signal: AbortSignal) {
+  const tools = new Map<string, Tool>();
+  const seen = new Set<string | undefined>();
+  let cursor: string | undefined;
+  do {
+    if (seen.has(cursor) || seen.size >= MAX_SERVER_PAGES) throw new Error("Endless tool list.");
+    seen.add(cursor);
+    const before = tools.size;
+    const page = await client.request({ method: "tools/list", params: { cursor } }, ListToolsResultSchema, { signal });
+    for (const tool of page.tools) tools.set(tool.name, tool);
+    // Some servers end with an empty cursor, which only starts their list again.
+    if (cursor === "" && tools.size === before) break;
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  const rest = [...tools.values()].filter(t => after === undefined || t.name > after).sort((a, b) => (a.name < b.name ? -1 : 1));
+  let size = 0;
+  const end = rest.findIndex((tool, i) => (size += JSON.stringify(tool).length) > PAGE_CHARS && i > 0);
+  return end < 0 ? { tools: rest } : { tools: rest.slice(0, end), nextCursor: prefix + rest[end - 1].name };
+}
+
 /** Linked servers own their tool schemas, authorization and discovery. Never
  * compile a remote schema or put an account credential in a provider catalog. */
 export async function linkedRequest(
@@ -77,12 +108,10 @@ export async function linkedRequest(
     if (!request) return { content: [] };
     const result = "tool" in request
       ? await client.request({ method: "tools/call", params: { name: request.tool, arguments: request.args } }, CallToolResultSchema, { signal: deadline })
-      : await client.request({ method: "tools/list", params: request }, ListToolsResultSchema, { signal: deadline });
-    if (result.isError) throw new Error("Server rejected request.");
-    const text = JSON.stringify("tool" in request
-      ? { content: result.content, structuredContent: result.structuredContent }
-      : { tools: result.tools, nextCursor: result.nextCursor });
-    const joined = Array.isArray(result.content) && result.content.map(block => block.type === "text" ? block.text : "").join("");
+      : await toolsPage(client, request, deadline);
+    if ("isError" in result && result.isError) throw new Error("Server rejected request.");
+    const text = JSON.stringify("content" in result ? { content: result.content, structuredContent: result.structuredContent } : result);
+    const joined = "content" in result && result.content.map(block => block.type === "text" ? block.text : "").join("");
     if (text.includes(token) || (joined && joined.includes(token))) throw new Error("Unsafe response.");
     return { content: [{ type: "text", text }] };
   });

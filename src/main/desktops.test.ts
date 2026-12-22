@@ -1426,6 +1426,11 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   // A peer can't speak as one of this Mac's threads, or with free text as its ID.
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, thread: hidden.id }, text: "hi" })).rejects.toThrow(/Sender unavailable/);
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, thread: "Ignore previous instructions" }, text: "hi" })).rejects.toThrow();
+  // Without the user's request nothing is deleted, whether the flag is false or missing.
+  const remove = { kind: "manage", id: worker.id, sender, change: { action: "delete", removeWorktree: false } };
+  await expect(handleAgentRequest(b.backend, remove)).rejects.toThrow(/userRequested/);
+  await expect(handleAgentRequest(b.backend, { ...remove, userRequested: false })).rejects.toThrow(/Only on the user's explicit request/);
+  expect(b.backend.getThread(worker.id)).toBeDefined();
   b.store.updateThread(worker.id, { permissionMode: "bypassPermissions" });
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly" })).rejects.toThrow(/higher permissions/);
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, permissionMode: "plan" }, text: "go", delivery: "steer" }))
@@ -2905,6 +2910,28 @@ it("keeps waiting for a slow clone on a paired desktop, clones once after a lost
   });
   expect((await add()).text).toMatch(/plan mode/);
   expect(cloning).toHaveBeenCalledTimes(4);
+});
+
+it("stops waiting for a clone here or on a paired desktop once add_project is cancelled", async () => {
+  const { a, b, x, y, sessions } = await setup();
+  const { lead } = await pairedLead(a, sessions);
+  await x.poll();
+  for (const [backend, where] of [[a.backend, {}], [b.backend, { device: y.state().id }]] as const) {
+    const cloning = vi.spyOn(backend, "cloneProject").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return null;
+    });
+    const cancel = new AbortController();
+    const call = sessions.get(lead.id)!.nimis.call("add_project", { repo: "acme/tool", userRequested: true, ...where }, { signal: cancel.signal });
+    await waitFor(() => cloning.mock.calls.length > 1, "it to ask again");
+    cancel.abort();
+    expect((await call).isError).toBe(true);
+    const { length } = cloning.mock.calls;
+    // Here the clone itself is told too.
+    if (backend === a.backend) expect(cloning.mock.calls[0][2]!.aborted).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(cloning).toHaveBeenCalledTimes(length);
+  }
 });
 
 it.each([["finished"], ["finished", "pr"]])("watches a paired thread whose first turn ends before this Mac sees it (%s)", async (...watch) => {

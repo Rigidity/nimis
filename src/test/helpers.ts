@@ -161,6 +161,8 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
   const runnerThreads: Thread[] = [];
   /** Every session started, oldest first. */
   const runners: FakeRunner[] = [];
+  // Saved unchecked: a test's project can be `dir` itself.
+  store.setSetting("clonesDir", join(dir, "clones"));
   const backend = new Backend(store, (e) => {
     events.push(e);
     options.onEvent?.(e);
@@ -175,7 +177,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     runners.push(runner);
     return runner;
   }, titler, github, { readTranscript: readFakeTranscript, resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, countChangesOnStart: false, changesDelayMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
-  await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), clonesDir: join(dir, "clones"), branchPrefix: "test/" });
+  await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
     store,
     backend,

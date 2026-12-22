@@ -66,6 +66,15 @@ function modelAllowed(rules: Pick<WorkerModels, "allowedModels">, model: string)
   return rules.allowedModels.length === 0 || rules.allowedModels.includes(model);
 }
 
+/** Why workers may not run with this model or effort under `rules`, or null if they may. */
+export function outsideWorkerRules(rules: WorkerModels, { model, effort }: { model?: string; effort?: EffortLevel }): string | null {
+  if (model !== undefined && !modelAllowed(rules, model)) return `${modelLabel(model)} isn't one of the models workers may use (${rules.allowedModels.map((m) => modelLabel(m)).join(", ")}).`;
+  if (effort !== undefined && !effortAllowed(rules, effort)) {
+    return `Workers may run from ${effortLabel(rules.minEffort).toLowerCase()} to ${effortLabel(rules.maxEffort).toLowerCase()} effort, not ${effortLabel(effort).toLowerCase()}.`;
+  }
+  return null;
+}
+
 const sameChoice = (a: WorkerChoice, b: WorkerChoice) => a.model === b.model && a.effort === b.effort;
 const dedupe = (choices: WorkerChoice[]) => choices.filter((c, i) => choices.findIndex((d) => sameChoice(c, d)) === i);
 
@@ -356,10 +365,8 @@ export function chooseWorkerModel(rules: WorkerModels, request: WorkerRequest, c
   // An empty override is none; one with spaces around it is the model it names.
   const model = request.model?.trim() || undefined;
   const refuse = (why: string, fixable?: true): WorkerDecision => ({ ok: false, why, weighed: [], ...(fixable && { fixable }) });
-  if (model !== undefined && !modelAllowed(rules, model)) return refuse(`${modelLabel(model)} isn't one of the models workers may use (${rules.allowedModels.map((m) => modelLabel(m)).join(", ")}).`);
-  if (effort !== undefined && !effortAllowed(rules, effort)) {
-    return refuse(`Workers may run from ${effortLabel(rules.minEffort).toLowerCase()} to ${effortLabel(rules.maxEffort).toLowerCase()} effort, not ${effortLabel(effort).toLowerCase()}.`);
-  }
+  const outside = outsideWorkerRules(rules, { model, effort });
+  if (outside) return refuse(outside);
   if (model !== undefined && request.provider !== undefined && providerOfModel(model) !== request.provider) {
     return refuse(`${modelLabel(model)} is a ${providerLabel(providerOfModel(model))} model, not one of ${providerLabel(request.provider)}'s.`, true);
   }

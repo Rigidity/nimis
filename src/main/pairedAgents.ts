@@ -37,9 +37,10 @@ const schedule = z.strictObject({ kind: z.literal("schedule"), tool: id, args: z
 export type ScheduleCall = Omit<z.infer<typeof schedule>, "sender">;
 export const SCHEDULE_FEATURE = "agent-schedules/1";
 const projectSource = z.union([z.strictObject({ path: text.min(1) }), z.strictObject({ repo: text.min(1) })]);
+const addProjectRequest = z.strictObject({ kind: z.literal("addProject"), source: projectSource, sender, userRequested: z.literal(true) });
 const agentRequest = z.discriminatedUnion("kind", [
   schedule,
-  z.strictObject({ kind: z.literal("addProject"), source: projectSource, sender, userRequested: z.literal(true) }),
+  addProjectRequest,
   z.strictObject({ kind: z.literal("read"), id, sender, compact: z.boolean().optional(), inputs: z.boolean().optional(), paths: z.boolean().optional(), reasons: z.boolean().optional(),
     cursors: z.boolean().optional(), reviewTurn: id.optional() }),
   z.strictObject({ kind: z.literal("confirm"), id, sender, token: id, turn: id, userRequested: z.boolean().optional() }),
@@ -53,7 +54,7 @@ const agentRequest = z.discriminatedUnion("kind", [
     userRequested: z.boolean().optional(), overrideUsageStop: z.boolean().optional(),
   }),
   z.strictObject({ kind: z.literal("changes"), id, sender, ...changeQuery.shape }),
-  z.strictObject({ kind: z.literal("manage"), id, sender, change: threadChange, userRequested: z.literal(true) }),
+  z.strictObject({ kind: z.literal("manage"), id, sender, change: threadChange, userRequested: z.boolean() }),
   z.strictObject({ kind: z.literal("interrupt"), id, sender }),
   z.strictObject({
     kind: z.literal("answer"), id, sender,
@@ -96,7 +97,7 @@ export type AgentCall =
   | { kind: "inspect"; tool: PairedInspection; args: Record<string, unknown> }
   | { kind: "send"; text: string; delivery?: "steer" | "idleOnly"; userRequested?: boolean; overrideUsageStop?: boolean }
   | ({ kind: "changes" } & ChangeQuery)
-  | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: true }
+  | { kind: "manage"; change: z.infer<typeof threadChange>; userRequested: boolean }
   | { kind: "interrupt" }
   | { kind: "answer"; approvalId: string; allow: boolean; message?: string; answers?: Record<string, string>; userRequested?: boolean; callerBlocked?: string; lengthError?: "each" | "total"; circle?: true }
   | OrganizeCall
@@ -120,7 +121,7 @@ export type QueueCall = ({ revision: string; userRequested?: boolean } & (
 export type CreateCall = { kind: "create"; project: string; args: WorkerArgs };
 
 /** add_project: a folder on that desktop, or a GitHub repository it clones. */
-export type AddProjectCall = { kind: "addProject"; source: z.infer<typeof projectSource>; userRequested: true };
+export type AddProjectCall = Omit<z.infer<typeof addProjectRequest>, "sender">;
 
 export const LEAD_FEATURE = "agent-lead/1";
 export const AGENT_FEATURE = "agents/1";
@@ -154,6 +155,8 @@ export const PR_FEATURE = "agent-pr/1";
 export const CREATE_FEATURE = "agent-create/1";
 /** add_project on another desktop. Owners refuse arguments they don't know, so bump it when one is added, removed or changed. */
 export const PROJECT_FEATURE = "agent-projects/1";
+/** manage_thread without userRequested, or with a model and effort together. Earlier owners refuse both. */
+export const WORKER_MODEL_FEATURE = "agent-worker-model/1";
 /** Agent requests that change nothing, so a lost reply can be retried and replayed. */
 export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
 /** The tool that shows whether a change whose reply was lost landed, where get_thread doesn't. */
@@ -223,7 +226,7 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
   const thread = reachable(b, a.id);
   if (!thread) throw new Error(a.kind === "inspect" ? INSPECTION_UNAVAILABLE : a.kind === "changes" ? CHANGES_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
   switch (a.kind) {
-    case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.sender.permissionMode) };
+    case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.userRequested, { device, permissionMode: a.sender.permissionMode }) };
     case "changes": {
       // As get_changes or get_diff runs for a local caller, with the same checks and errors.
       const { id: _, kind: __, sender: ___, ...query } = a;

@@ -1,7 +1,8 @@
 // Cloning a GitHub repository for add_project, on the Mac that will hold it, whichever Mac asked.
 //
-// Clones go to <owner>/<repo> in the folder that Mac's own settings name (Settings.clonesDir). Git writes into a new folder of its own there and is moved into place once done, so nothing that
-// was there before is ever written to or deleted. Git signs in as it does for this Mac's user.
+// Clones go to <owner>/<repo> in the folder that Mac's own settings name (Settings.clonesDir). Git
+// writes into a new temporary folder there, which is moved into place once complete, so nothing that
+// was there before is written to or deleted. Git signs in as it does for this Mac's user.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -13,7 +14,7 @@ import { git, listRemotes, type Remote } from "./git";
 import { parseGitHubRemote, pickGitHubRepo } from "./links";
 
 /** How long one request waits for a clone before saying it's still running, within a paired request's 12 seconds. */
-export const CLONE_WAIT_MS = 8_000;
+const CLONE_WAIT_MS = 8_000;
 /** How long a clone goes on after whoever asked for it last did: they stopped, disconnected or restarted. */
 const LEASE_MS = 60_000;
 /** How long git may stay silent before the repository starts arriving. It's stuck then, on a sign-in window say. */
@@ -258,7 +259,7 @@ async function removeLeftovers(root: string) {
 }
 
 function isAccessFailure(text: string) {
-  return /could not read (username|password)|terminal prompts disabled|authentication failed|repository .*not found|permission denied \(|permission to .* denied|host key verification failed|error: 40[13]/i.test(text);
+  return /could not read (username|password)|terminal prompts disabled|authentication failed|repository .*not found|permission denied \(|permission to .* denied|host key verification failed|could not read from remote repository|error: 40[13]/i.test(text);
 }
 
 /** Git's own error lines, without any sign-in a URL in them holds: another Mac may read this. */

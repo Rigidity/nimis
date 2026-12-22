@@ -95,7 +95,7 @@ import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./sc
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList } from "@shared/types";
 import type { PullReview } from "./github";
-import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
+import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
 import {
   git,
@@ -3266,7 +3266,7 @@ export class Backend {
    * again for each clone (`repo`), since the folders around it can change.
    */
   private checkClonesFolder(input: string, repo = ""): string {
-    const root = projectPath(input);
+    const root = projectPath(input, "Give the clones folder's full path, like ~/Projects.");
     // Where the clone itself goes counts: an <owner> folder can be a project, or a link elsewhere.
     const folder = protectedPath(join(root, repo));
     this.checkProtectedFolder(folder, true);
@@ -3279,7 +3279,7 @@ export class Backend {
     });
     if (project) throw new Error(`${join(root, repo)} is in the project ${project.name}. Choose a folder outside your projects for clones.`);
     // It's made by the first clone, so until then its closest parent counts.
-    let existing = root;
+    let existing = repo ? dirname(join(root, repo)) : root;
     while (!entryAt(existing) && dirname(existing) !== existing) existing = dirname(existing);
     try {
       if (!statSync(existing).isDirectory()) throw new Error();
@@ -5588,16 +5588,19 @@ export class Backend {
     }
     if (this.rotation?.id === threadId) this.rotation.controller.abort();
     let runner = this.runners.get(threadId);
-    // A fork records its worktree instructions only after Codex accepts the first
-    // ordinary turn. Preserve that child across rejected starts, even after restart.
-    const pendingFork = currentThread.provider === "codex" && currentThread.forkedFrom && !this.store.sessionInstructions(threadId);
-    const preserveSession = recovered !== undefined || isCompactCommand(text) || !!pendingFork;
-    // Recovery owns its original transcript until all inputs and approvals finish.
+    // Once a thread it descends from is deleted, a fork's earlier conversation is only in the session it's
+    // forked from. Keep that until Codex accepts the first ordinary turn, which records the instructions.
+    const pendingFork = () => currentThread.provider === "codex" && this.forkSourceMissing(currentThread)
+      && !this.store.sessionInstructions(threadId);
+    // Interrupted work owns its original transcript until all inputs and approvals finish. A message
+    // recovery sends again never reached the session, so it isn't interrupted work.
+    const interrupted = recovered !== undefined && !this.store.userMessage(threadId, uuid);
+    const preserveSession = () => interrupted || isCompactCommand(text) || pendingFork();
     // Refreshing closes the old session, including ambient dev servers.
     // Check here because approval cleanup can release the queue after turn-end.
     if (runner && this.deferredCatalogs.has(runner) && !this.inTurn(threadId)
       && !this.handoffs.has(threadId) && !this.tasks.has(threadId) && !this.hasPendingApproval(threadId)
-      && !preserveSession) {
+      && !preserveSession()) {
       void this.stopRunner(threadId);
       runner = undefined;
     }
@@ -5636,7 +5639,7 @@ export class Backend {
         codexChildren: sessionId => this.store.codexChildren(threadId, sessionId),
         sessionTools: thread.provider === "codex" ? this.codexTools(thread, uuid, (pending) => {
           const continuity = this.store.continuity(threadId);
-          const defer = pending || preserveSession || this.handoffs.has(threadId)
+          const defer = pending || preserveSession() || this.handoffs.has(threadId)
             || (continuity?.pending === true && continuity.kind !== "compaction");
           if (defer) this.deferredCatalogs.add(created);
           return defer;
@@ -5688,8 +5691,6 @@ export class Backend {
       const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId)
         ? deferredRunner(this.leftovers, () => this.createRunner(thread, hooks), hooks.onExit)
         : this.createRunner(thread, hooks));
-      // A fork must first use the selected turn, but Codex cannot confirm its inherited tools.
-      if (thread.provider === "codex" && thread.forkedFrom && !thread.sessionId) this.deferredCatalogs.add(created);
       this.runners.set(threadId, created);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
@@ -5756,18 +5757,41 @@ export class Backend {
     runner.send(input, uuid, steer ? "next" : undefined);
   }
 
-  private handoffHistory(id: string, end: number) {
+  /** Whether a thread this one descends from by forking was deleted, so handoffHistory can't quote it. */
+  private forkSourceMissing(thread: Thread): boolean {
+    for (let fork = thread.forkedFrom; fork;) {
+      const source = this.store.getThread(fork.threadId);
+      if (!source) return true;
+      fork = source.forkedFrom;
+    }
+    return false;
+  }
+
+  /** A thread's conversation through event `end`. A fork's starts with its source's, through the reply it was forked from. */
+  private handoffHistory(id: string, end: number): { recent: string; earlier: string } {
     const since = this.store.lastAssistantReset(id, 0);
-    const recent = recentMessages(this.store.recentEvents(id, end, since), since);
-    return { recent: recent.text, earlier: this.assignmentHistory(id, since, Math.min(recent.oldest, end + 1)) };
+    const { text: recent, oldest } = recentMessages(this.store.recentEvents(id, end, since), since);
+    const earlier = this.assignmentHistory(id, since, Math.min(oldest, end + 1));
+    const fork = this.store.getThread(id)?.forkedFrom;
+    if (!fork) return { recent, earlier };
+    const source = this.handoffHistory(fork.threadId, fork.seq);
+    // @prompt Fork source history
+    const divider = this.store.getThread(fork.threadId)
+      ? `The messages above are from thread ${fork.threadId}, forked here into thread ${id}. Event numbers are each thread's own.`
+      : `Thread ${fork.threadId}, forked here into thread ${id}, was deleted. Its conversation is unavailable.`;
+    // @endprompt
+    return { recent, earlier: [source.earlier, source.recent, divider, earlier].filter(Boolean).join("\n\n") };
   }
 
   private codexTools(thread: Thread, uuid: string, defer: (pending: boolean) => boolean): RunnerHooks["sessionTools"] {
-    const { id, sessionId } = thread;
+    const { id, sessionId, forkedFrom } = thread;
     const saved = this.store.codexTools(id);
+    // A new fork gets its source session's tools, known only while that's still the source's session.
+    const source = !sessionId && forkedFrom ? this.store.codexTools(forkedFrom.threadId) : null;
+    const known = source && source.sessionId === forkedFrom?.sessionId ? source : null;
     let end = saved?.end;
     return {
-      given: saved?.fingerprint ?? null,
+      given: (saved ?? known)?.fingerprint ?? null,
       // Interrupted work needs its original transcript. Never replace a pending handoff.
       deferRefresh: () => defer(end !== undefined),
       started: (next, fingerprint, refresh) => {
@@ -6556,6 +6580,22 @@ export class Backend {
     if (!modelFits(trimmed, thread.provider)) throw new Error(`${modelLabel(trimmed)} isn't one of ${providerLabel(thread.provider)}'s models, and a thread keeps the provider it started with.`);
     // Like effort: a model the live session refused isn't shown as the thread's.
     await this.changeSetting(threadId, "model", runner => runner.setModel(trimmed), { model: trimmed });
+  }
+
+  /**
+   * Checks a model or effort an agent sets without the user's request, before giving a worker new
+   * work. Only while the worker model rules are on and allow the model and effort it ends up with,
+   * and only on an idle worker the caller started: nothing records who picked a thread's model, and
+   * one the user started may run on their own choice.
+   */
+  checkWorkerModelChange(self: string, threadId: string, change: { model?: string; effort?: EffortLevel }, remote?: { device?: string; permissionMode: PermissionMode }): void {
+    const rules = this.getSettings().workerModels;
+    if (!rules.enabled) throw new Error("The worker model rules are off, so a model or effort changes only on the user's explicit request (userRequested).");
+    const target = this.controlTarget(self, threadId, false, { settledTarget: true }, remote?.permissionMode);
+    if (!this.childOf(target, self, remote?.device)) throw new Error("You didn't start this thread, so its model and effort may be the user's choice. Keep them or start a new thread.");
+    if (target.status !== "idle" || this.inTurn(threadId) || this.activeWork(target)) throw new Error("The worker must be idle with an empty queue to change its model or effort.");
+    const outside = outsideWorkerRules(rules, { model: change.model ?? target.model ?? PROVIDERS[target.provider].defaultModel, effort: change.effort ?? target.effort });
+    if (outside) throw new Error(`${outside} Set a model and effort within the rules together. Anything else needs the user's explicit request (userRequested).`);
   }
 
   private changingSettings = { model: new WeakSet<AgentRunner>(), effort: new WeakSet<AgentRunner>() };
@@ -11098,10 +11138,10 @@ export class Backend {
 }
 
 /** A project's folder as given: absolute, or starting with ~ for the home folder. Throws for a relative path. */
-export function projectPath(input: string): string {
+export function projectPath(input: string, hint = "Give the repository's full path, like ~/code/app."): string {
   const typed = typeof input === "string" ? input.trim() : "";
   const expanded = typed === "~" ? homedir() : typed.startsWith("~/") ? join(homedir(), typed.slice(2)) : typed;
-  if (!isAbsolute(expanded)) throw new Error(typed ? `${typed} isn't a full path. Give the repository's full path, like ~/code/app.` : "Give the repository's full path, like ~/code/app.");
+  if (!isAbsolute(expanded)) throw new Error(typed ? `${typed} isn't a full path. ${hint}` : hint);
   return resolve(expanded);
 }
 
