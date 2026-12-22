@@ -1,44 +1,41 @@
+// Private threads an earlier Nimis left (see NimisApi.listPrivateThreads): withheld until the user keeps or deletes each.
 import type { Titler } from "./titler";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { localEvent } from "@shared/privacy";
 import { githubLink } from "@shared/links";
-import { NO_PROJECT, type Thread } from "@shared/types";
-import { makeProject, waitFor } from "../test/helpers";
+import { localEvent } from "@shared/privacy";
+import { NO_PROJECT, type CreateThreadInput, type Thread } from "@shared/types";
+import { legacyPrivateAssistant, legacyPrivateChat, makeBackend, makeProject, sh, tempDir, waitFor, withhold } from "../test/helpers";
+import { Store } from "./db";
+import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { nimisMcp } from "./mcp";
 import { THREAD_UNAVAILABLE } from "./mcpInspection";
 import { PairedThreads } from "./pairedThreads";
 
-describe("private threads", () => {
-  it("run like ordinary threads in a project worktree, shown only in this Mac's window", async () => {
+type Made = Awaited<ReturnType<typeof makeProject>>;
+
+/** A thread whose first turn ended before it was withheld. */
+async function finished(t: Made, input: Partial<CreateThreadInput> & { prompt: string }) {
+  const { id } = await t.backend.createThread({ projectId: t.project.id, workspace: "local", ...input, fromUser: true });
+  await waitFor(() => t.results(id).length === 1, "turn");
+  await t.backend.turnsRecorded();
+  return withhold(t.store, id);
+}
+
+describe("a withheld private thread", () => {
+  it("is out of every list, lookup, search and tool, both ways", async () => {
     const t = await makeProject();
     const { backend, store, project } = t;
-    const thread = await backend.createThread({ projectId: project.id, prompt: "fix the bug", workspace: "worktree", privacy: "private", fromUser: true });
-    expect(thread).toMatchObject({ privacy: "private", projectId: project.id, workspace: "worktree" });
-    await waitFor(() => t.results(thread.id).length === 1, "first turn");
-    const current = store.getThread(thread.id)!;
-    expect(current.worktreePath && existsSync(current.worktreePath)).toBeTruthy();
-    expect(t.runnerThreads.map(r => r.id)).toContain(thread.id);
-    backend.sendMessage(thread.id, "and the test");
-    await waitFor(() => t.results(thread.id).length === 2, "second turn");
-    expect(backend.listThreads(undefined, true).map(x => x.id)).toContain(thread.id);
-    expect(backend.listThreads().map(x => x.id)).not.toContain(thread.id);
-    expect(backend.getLocalThread(thread.id)?.id).toBe(thread.id);
-    expect(backend.getThread(thread.id)).toBeUndefined();
-    // Its events reach the window (the service keeps them from paired devices and notifications).
-    expect(t.events.some(e => e.type === "thread-updated" && e.thread.id === thread.id)).toBe(true);
-    expect(t.events.filter(e => "threadId" in e && e.threadId === thread.id).every(e => localEvent(e, store))).toBe(true);
-    expect(store.search("fix the bug")).toEqual([]);
-    expect(store.listTurnUsage(0).map(r => r.threadId)).not.toContain(thread.id);
-    await backend.shutdown();
-  });
-
-  it("keep their tools and other threads' tools away from each other", async () => {
-    const t = await makeProject();
-    const { backend, project } = t;
     const ordinary = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", fromUser: true });
-    const hidden = await backend.createThread({ projectId: NO_PROJECT, prompt: "secretWord512", workspace: "local", privacy: "private", fromUser: true });
-    await waitFor(() => t.results(ordinary.id).length === 1 && t.results(hidden.id).length === 1, "both turns");
+    await waitFor(() => t.results(ordinary.id).length === 1, "turn");
+    const hidden = await finished(t, { projectId: NO_PROJECT, prompt: "secretWord512" });
+    expect(backend.listThreads().map(x => x.id)).toEqual([ordinary.id]);
+    expect(backend.getThread(hidden.id)).toBeUndefined();
+    expect(backend.searchThreads("secretWord512")).toEqual([]);
+    expect(() => backend.getStorage({ threadId: hidden.id })).toThrow("Unknown thread.");
+    expect(localEvent({ type: "thread-updated", thread: hidden }, store)).toBe(true);
+    for (const control of [true, false]) expect(JSON.stringify(new PairedThreads(backend, store, control).directory())).not.toContain(hidden.id);
     const own = nimisMcp(backend, hidden.id);
     const tools = own.server().tools.map(tool => tool.name as Parameters<typeof own.call>[0]);
     expect(tools.length).toBeGreaterThan(20);
@@ -60,49 +57,24 @@ describe("private threads", () => {
     await backend.shutdown();
   });
 
-  it("start only from the user, with no parent, fork, links or schedule", async () => {
+  it("can't be made any more, so an older client asking for one gets nothing instead of an ordinary thread", async () => {
     const t = await makeProject();
-    const { backend, project } = t;
-    const parent = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", fromUser: true });
-    await waitFor(() => t.results(parent.id).length === 1, "parent turn");
-    const input = { projectId: project.id, prompt: "x", workspace: "local", privacy: "private" } as const;
-    const before = backend.listThreads(undefined, true).length;
-    await expect(backend.createThread(input)).rejects.toThrow(/unavailable/);
-    await expect(backend.createThread({ ...input, fromUser: true }, parent.id)).rejects.toThrow(/unavailable/);
-    await expect(backend.createThread({ ...input, fromUser: true, links: [{ target: "#1" }] })).rejects.toThrow(/unavailable/);
-    await expect(backend.createThread({ ...input, fromUser: true }, undefined, [], () => {})).rejects.toThrow(/unavailable/);
-    await expect(backend.createThread({ ...input, fromUser: true, fork: { threadId: parent.id, seq: 1 } })).rejects.toThrow(/unavailable/);
-    await expect(backend.createThread({ ...input, fromUser: true, privacy: "incognito" as "private" })).rejects.toThrow(/unavailable/);
-    expect(backend.listThreads(undefined, true)).toHaveLength(before);
-    await backend.shutdown();
+    for (const privacy of ["private", "incognito"]) {
+      await expect(t.backend.createThread({ projectId: t.project.id, prompt: "x", workspace: "local", fromUser: true, privacy } as never)).rejects.toThrow(/unavailable/);
+    }
+    expect(t.store.listThreads(undefined, true)).toEqual([]);
+    await t.backend.shutdown();
   });
 
-  it("keep their project from being removed and stay out of automatic cleanup", async () => {
+  it("keeps its project from being removed, its links and name to itself, and out of ordinary positions", async () => {
     const t = await makeProject();
     const { backend, store, project } = t;
-    const thread: Thread = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
-    await waitFor(() => t.results(thread.id).length === 1, "turn");
+    const ordinary = await backend.createThread({ projectId: project.id, prompt: "review", workspace: "local", fromUser: true });
+    await waitFor(() => t.results(ordinary.id).length === 1, "turn");
+    const hidden = await finished(t, { prompt: "review" });
     await expect(backend.removeProject(project.id)).rejects.toThrow(/private threads/);
     // It works in the project's own folder, which stays free for other projects and worktrees.
     expect(store.protectedFolders()).not.toContain(project.path);
-    store.updateThread(thread.id, { settledAt: 1 });
-    await backend.updateSettings({ cleanUpSettled: true });
-    await backend.sweepSettled();
-    expect(store.getThread(thread.id)).toBeDefined();
-    await backend.deleteThread(thread.id, true);
-    expect(store.getThread(thread.id)).toBeUndefined();
-    await backend.removeProject(project.id);
-    await backend.shutdown();
-  });
-
-  it("have no links, aren't named in bulk, and move only when the window lists them", async () => {
-    const t = await makeProject();
-    const { backend, store, project } = t;
-    const pr = "https://github.com/acme/widgets/pull/7";
-    const ordinary = await backend.createThread({ projectId: project.id, prompt: "review", workspace: "local", fromUser: true });
-    const hidden = await backend.createThread({ projectId: project.id, prompt: "review", workspace: "local", privacy: "private", fromUser: true });
-    const second = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
-    await waitFor(() => [ordinary, hidden, second].every(x => t.results(x.id).length === 1), "turns");
     const links = (id: string) => store["db"].prepare("SELECT COUNT(*) AS n FROM thread_links WHERE thread_id = ?").get(id)?.n;
     // As if each thread's prompt, branch or tool call named the PR.
     const found = { ...githubLink("acme/widgets", "github-pr", 7), role: "reviewing" as const };
@@ -112,121 +84,301 @@ describe("private threads", () => {
     };
     for (const x of [ordinary, hidden]) internals.detectLinks(x.id, () => ({ links: [found], jiraSite: null }));
     await waitFor(() => links(ordinary.id) === 1, "the ordinary thread's link");
-    expect(links(hidden.id)).toBe(0);
     expect(internals.saveLinks(hidden.id, [found], "agent")).toEqual([]);
     // Nor does one teach Nimis its Jira site.
     internals.detectLinks(hidden.id, () => ({ links: [], jiraSite: "acme.atlassian.net" } as never));
     expect(JSON.stringify(backend.getSettings())).not.toContain("acme.atlassian.net");
-    await expect(backend.addLink(hidden.id, pr)).rejects.toThrow(/Private threads can't have links/);
+    await expect(backend.addLink(hidden.id, "https://github.com/acme/widgets/pull/7")).rejects.toThrow(/unavailable/);
     expect(links(hidden.id)).toBe(0);
-
-    await waitFor(() => backend.titlingThreads(true).length === 0, "first titles");
-    for (const x of [ordinary, hidden]) store.updateThread(x.id, { titleSource: "auto" });
-    const retitle = vi.spyOn(backend as unknown as { retitle: (id: string) => Promise<boolean> }, "retitle");
+    const retitle = vi.spyOn(backend as unknown as { retitle: (id: string, force: boolean) => Promise<boolean> }, "retitle");
     await backend.regenerateOpenTitles();
-    expect(retitle.mock.calls.map(([id]) => id)).toContain(ordinary.id);
-    expect(retitle.mock.calls.map(([id]) => id)).not.toContain(hidden.id);
-
-    const order = () => backend.listThreads(project.id, true).map(x => x.id);
-    // The newest thread goes on top, private or not.
-    expect(order()).toEqual([second.id, hidden.id, ordinary.id]);
-    let seen = t.events.length;
-    // The window hears where the private threads went.
-    const heard = () => {
-      const moved = t.events.slice(seen).flatMap(e => e.type === "thread-updated" ? [[e.thread.id, e.thread.position]] : []);
-      for (const id of [second.id, hidden.id]) expect(moved).toContainEqual([id, store.getThread(id)!.position]);
-      seen = t.events.length;
-    };
+    // Forced ones only: its first turn's own rename may still end here.
+    const forced = retitle.mock.calls.filter(([, force]) => force).map(([id]) => id);
+    expect(forced).toEqual([ordinary.id]);
     const later = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", fromUser: true });
-    expect(order()).toEqual([later.id, second.id, hidden.id, ordinary.id]);
-    heard();
-    // As when an ordinary thread is taken back from settled (or woken from snooze).
-    await backend.settleThread(ordinary.id);
-    backend.unsettleThread(ordinary.id);
-    expect(order()).toEqual([ordinary.id, later.id, second.id, hidden.id]);
-    heard();
-    backend.reorderThreads(project.id, [second.id, ordinary.id, hidden.id, later.id]);
-    expect(order()).toEqual([second.id, ordinary.id, hidden.id, later.id]);
-    // Ordinary positions stay whole and gapless, so shared lists reveal nothing about private ones.
-    expect(backend.listThreads(project.id).map(x => x.position)).toEqual([1, 2]);
-    // A list without them (all a paired device can send) keeps each just above the same ordinary thread.
-    backend.reorderThreads(project.id, [later.id, ordinary.id]);
-    expect(order()).toEqual([hidden.id, later.id, second.id, ordinary.id]);
-    expect(backend.listThreads(project.id).map(x => x.position)).toEqual([1, 2]);
-    expect(() => backend.getStorage({ threadId: hidden.id })).toThrow("Unknown thread.");
+    backend.reorderThreads(project.id, [ordinary.id, hidden.id, later.id]);
+    // Whole and gapless, so they reveal nothing.
+    expect(backend.listThreads(project.id).map(x => [x.id, x.position])).toEqual([[ordinary.id, 1], [later.id, 2]]);
     await backend.shutdown();
   });
 
-  it("delete with their worktree, and keep their approvals out of the backend's shared lists", async () => {
-    const t = await makeProject();
-    const { backend, store, project } = t;
-    const thread = await backend.createThread({ projectId: project.id, prompt: "question", workspace: "worktree", privacy: "private", fromUser: true });
-    await waitFor(() => backend.pendingApprovals(true).some(a => a.threadId === thread.id), "the private question");
-    // Paired Macs and other shared callers use the defaults.
-    expect(backend.pendingApprovals().map(a => a.threadId)).not.toContain(thread.id);
-    // A linked Mac's view of this Mac, with control or without.
-    for (const control of [true, false]) expect(JSON.stringify(new PairedThreads(backend, store, control).directory())).not.toContain(thread.id);
-    await backend.interruptThread(thread.id);
-    await waitFor(() => t.statusOf(thread.id) !== "running" && t.statusOf(thread.id) !== "awaiting-approval", "the interrupt");
-    const worktree = store.getThread(thread.id)!.worktreePath!;
-    expect(existsSync(worktree)).toBe(true);
-    await backend.deleteThread(thread.id, true);
-    expect(store.getThread(thread.id)).toBeUndefined();
-    expect(existsSync(worktree)).toBe(false);
-    // And when its folder was removed outside Nimis.
-    const gone = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "worktree", privacy: "private", fromUser: true });
-    await waitFor(() => t.results(gone.id).length === 1, "turn");
-    rmSync(store.getThread(gone.id)!.worktreePath!, { recursive: true, force: true });
-    await backend.deleteThread(gone.id, true);
-    expect(store.getThread(gone.id)).toBeUndefined();
-    await backend.shutdown();
-  });
-
-  it("keep their tasks, names being written and changes out of the backend's shared lists and linked Macs' view", async () => {
+  it("keeps its approvals, tasks, names being written and changes out of shared lists", async () => {
     // Background tasks keep running, and names keep being written, until the test ends.
     const titler = { generate: (_context: unknown, signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("Stopped.")))) } as unknown as Titler;
     const t = await makeProject({ titler, fake: { backgroundRuns: () => new Promise(() => {}) } });
     const { backend, store, project } = t;
-    const tasks = await backend.createThread({ projectId: project.id, prompt: "background", workspace: "local", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
-    const files = await backend.createThread({ projectId: project.id, prompt: "localfiles", workspace: "worktree", permissionMode: "bypassPermissions", privacy: "private", fromUser: true });
-    await waitFor(() => files.id in backend.changeTotals(true), "the private changes");
-    await waitFor(() => tasks.id in backend.liveTasks(true), "the private task");
-    await waitFor(() => backend.titlingThreads(true).includes(tasks.id), "the private thread's name");
-    expect(Object.keys(backend.liveTasks())).not.toContain(tasks.id);
-    expect(backend.titlingThreads()).not.toContain(tasks.id);
-    expect(Object.keys(backend.changeTotals())).not.toContain(files.id);
-    for (const control of [true, false]) {
-      const view = JSON.stringify(new PairedThreads(backend, store, control).directory());
-      for (const id of [tasks.id, files.id]) expect(view).not.toContain(id);
+    const make = (prompt: string, workspace: "local" | "worktree" = "local") =>
+      backend.createThread({ projectId: project.id, prompt, workspace, permissionMode: prompt === "question" ? "auto" : "bypassPermissions", fromUser: true });
+    const [asking, tasks, files] = [await make("question"), await make("background"), await make("localfiles", "worktree")];
+    const lists = () => JSON.stringify([backend.pendingApprovals(), backend.liveTasks(), backend.titlingThreads(), backend.compactingThreads(), backend.changeTotals()]);
+    await waitFor(() => backend.pendingApprovals().some(a => a.threadId === asking.id) && tasks.id in backend.liveTasks()
+      && backend.titlingThreads().includes(tasks.id) && files.id in backend.changeTotals(), "one of each");
+    for (const { id } of [asking, tasks, files]) withhold(store, id);
+    for (const { id } of [asking, tasks, files]) {
+      expect(lists()).not.toContain(id);
+      for (const control of [true, false]) expect(JSON.stringify(new PairedThreads(backend, store, control).directory())).not.toContain(id);
     }
     await backend.shutdown();
   });
 
-  it("wake from snooze on their own", async () => {
-    const t = await makeProject();
-    const { backend, project } = t;
-    const hidden = await backend.createThread({ projectId: project.id, prompt: "hi", workspace: "local", privacy: "private", fromUser: true });
-    await waitFor(() => t.results(hidden.id).length === 1, "turn");
-    backend.snoozeThread(hidden.id, 0.001);
-    expect(t.store.snoozedThreads().map(x => x.id)).toContain(hidden.id);
-    await waitFor(() => t.thread(hidden.id)?.snoozedUntil === null, "the snooze to end");
-    await backend.shutdown();
-  });
-
-  it("send nothing to the phone and stay out of other threads' recaps", async () => {
+  it("sends nothing to the phone and stays out of other threads' recaps", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response());
     const t = await makeProject({ backend: { fetch } });
     const { backend, project } = t;
     await backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test" });
     const ordinary = await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", fromUser: true });
-    const hidden = await backend.createThread({ projectId: project.id, prompt: "secretWord777", workspace: "local", privacy: "private", fromUser: true });
-    await waitFor(() => t.results(ordinary.id).length === 1 && t.results(hidden.id).length === 1, "both turns");
+    await waitFor(() => t.results(ordinary.id).length === 1, "turn");
+    const hidden = await finished(t, { prompt: "secretWord777" });
+    fetch.mockClear();
+    const seen = t.events.length;
     await backend.notifyUser(ordinary.id, { message: "visibleNote" }, true);
-    await backend.notifyUser(hidden.id, { message: "secretNote" }, true).catch(() => {});
+    await expect(backend.notifyUser(hidden.id, { message: "secretNote" }, true)).rejects.toThrow();
     await backend.updateSettings({ attentionMode: "normal" });
     expect(JSON.stringify(fetch.mock.calls)).toContain("visibleNote");
-    const shared = JSON.stringify([fetch.mock.calls, t.events.filter(e => e.type === "thread-attention" && e.threadId !== hidden.id)]);
-    for (const value of [hidden.id, "secretWord777", "secretNote", t.thread(hidden.id)!.title]) expect(shared).not.toContain(value);
+    const shared = JSON.stringify([fetch.mock.calls, t.events.slice(seen).filter(e => !localEvent(e, t.store))]);
+    for (const value of [hidden.id, "secretWord777", "secretNote"]) expect(shared).not.toContain(value);
     await backend.shutdown();
+  });
+
+  it("keeps a worktree it was cut off creating, until the user deletes it", async () => {
+    const t = await makeProject();
+    const { repo, store, dir } = t;
+    const { id } = await finished(t, { prompt: "hello" });
+    await t.backend.shutdown();
+    const path = join(realpathSync(dir), "half-made");
+    sh(repo, "worktree", "add", "-q", "-b", "test/half-made", path);
+    const db = new Store(store.file);
+    db.updateThread(id, { status: "creating", workspace: "worktree" });
+    db.setSetting("pendingWorktrees", { [id]: { branch: "test/half-made", worktreePath: path } });
+    db["db"].close();
+
+    const u = await makeBackend(dir);
+    await u.backend.resumeInterrupted();
+    // Nobody else may use or clean it up, and the prompt says it's there.
+    expect(u.store.protectedFolders()).toContain(path);
+    expect((await u.backend.listPrivateThreads()).threads).toMatchObject([{ id, worktree: { path, atRisk: null } }]);
+    expect(u.store.getThread(id)!.error).toMatch(/may be incomplete/);
+    // Git won't remove a locked one. The thread stays until it's deleted without it.
+    sh(repo, "worktree", "lock", path);
+    await expect(u.backend.deleteThread(id, true)).rejects.toThrow(/locked/);
+    expect((await u.backend.listPrivateThreads()).threads.map(x => x.id)).toEqual([id]);
+    sh(repo, "worktree", "unlock", path);
+    await u.backend.deleteThread(id, true);
+    expect([existsSync(path), sh(repo, "branch", "--list", "test/half-made").trim()]).toEqual([false, ""]);
+    await u.backend.shutdown();
+  });
+
+  it("isn't resumed, set up or sent its queue at startup", async () => {
+    const t = await makeProject();
+    const { backend, store, dir } = t;
+    const made: Thread[] = [];
+    for (let i = 0; i < 4; i++) made.push(await finished(t, { prompt: "hello" }));
+    const [running, creating, waiting, snoozed] = made;
+    const visible = await backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", fromUser: true });
+    await waitFor(() => t.results(visible.id).length === 1, "turn");
+    await backend.shutdown();
+    // As a crash in the middle of a turn, or of setting a worktree up, leaves them.
+    const db = new Store(store.file);
+    for (const { id } of [running, visible]) {
+      db.updateThread(id, { status: "running" });
+      db.appendEvent(id, { kind: "user", text: "carry on", uuid: crypto.randomUUID(), fromUser: true });
+    }
+    db.updateThread(creating.id, { status: "creating" });
+    // Its turn had ended, with a command still running in the background.
+    db.setSetting("backgroundTasks", { [waiting.id]: { tasks: [{ id: "b", type: "local_bash", description: "npm run dev" }], turnEnded: true } });
+    // Its snooze ended while Nimis was closed.
+    db.updateThread(snoozed.id, { snoozedUntil: 1 });
+    for (const { id } of made) db.enqueue({ id: "q-" + id, threadId: id, text: "next", fromUser: true, attachments: [], createdAt: 1 });
+    db["db"].close();
+
+    const u = await makeBackend(dir);
+    await u.backend.resumeInterrupted();
+    await waitFor(() => u.results(visible.id).length === 2, "the ordinary thread to resume");
+    expect(u.runnerThreads.map(r => r.id)).toEqual([visible.id]);
+    expect([u.statusOf(running.id), u.statusOf(creating.id)]).toEqual(["idle", "error"]);
+    expect(u.store.getThread(snoozed.id)!.snoozedUntil).toBeNull();
+    expect(u.events.filter(e => made.some(m => JSON.stringify(e).includes(m.id)) && !localEvent(e, u.store))).toEqual([]);
+    for (const { id } of made) expect(u.backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ text: "next" }] });
+    // Each says how the quit cut it off.
+    expect(u.backend.getEvents(running.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/during this turn/) });
+    expect(u.backend.getEvents(waiting.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/background tasks were running/) });
+    await u.backend.turnsRecorded();
+    for (const { id } of made) expect([u.store.turnSnapshot(id, 0), ...u.store.turnSnapshots(id)]).toEqual([undefined]);
+    // Kept, it still waits for the user.
+    u.backend.keepPrivateThread(running.id);
+    expect(u.backend.getQueue(running.id)).toMatchObject({ paused: expect.any(String), items: [{ text: "next" }] });
+    u.backend.sendMessage(running.id, "hello again");
+    await waitFor(() => u.results(running.id).length === 2, "its next turn");
+    await u.backend.shutdown();
+  });
+});
+
+describe("answering for a private thread", () => {
+  it("lists what's waiting, and what deleting each would lose", async () => {
+    const t = await makeProject();
+    const { backend, store, project } = t;
+    const clean = await finished(t, { prompt: "hello", workspace: "worktree" });
+    const dirty = await finished(t, { prompt: "hello", workspace: "worktree" });
+    const general = await finished(t, { projectId: NO_PROJECT, prompt: "hello" });
+    writeFileSync(join(dirty.worktreePath!, "notes.txt"), "unsaved");
+    await backend.createThread({ projectId: project.id, prompt: "hello", workspace: "local", fromUser: true });
+    const { threads, unread, copies } = await backend.listPrivateThreads();
+    expect(threads).toHaveLength(3);
+    const of = (id: string) => threads.find(x => x.id === id);
+    expect(of(clean.id)).toEqual({ id: clean.id, title: clean.title, updatedAt: expect.any(Number), project: project.name, worktree: { path: clean.worktreePath, atRisk: null } });
+    expect(of(dirty.id)?.worktree).toEqual({ path: dirty.worktreePath, atRisk: expect.stringContaining("uncommitted changes") });
+    expect(of(general.id)).toMatchObject({ project: null, worktree: null });
+    expect([unread, copies]).toEqual([0, []]);
+    // Conversations the former window left that couldn't be read in are counted, not lost.
+    legacyPrivateAssistant(store, "Coach");
+    expect((await backend.listPrivateThreads()).unread).toBe(1);
+    await backend.shutdown();
+  });
+
+  it("keeps one as an ordinary thread that's hidden from other computers, with everything it had", async () => {
+    const t = await makeProject();
+    const { backend, store } = t;
+    const other = await backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", fromUser: true });
+    await waitFor(() => t.results(other.id).length === 1, "turn");
+    const kept = await finished(t, { prompt: "secretWord512", workspace: "worktree" });
+    writeFileSync(join(kept.worktreePath!, "notes.txt"), "unsaved");
+    store.setSetting(`privateAssistantMemory:${kept.id}`, { text: "Call me Sam." });
+    store.appendEvent(kept.id, { kind: "user", text: "secondWord618", fromUser: true });
+    store.appendEvent(kept.id, { kind: "reply", blocks: [{ type: "text", text: "replyWord926" }] });
+    await waitFor(() => !!backend["changes"].all()[kept.id], "its changes to be counted");
+    const before = JSON.stringify(store.listEvents(kept.id));
+    const seen = t.events.length;
+    const { privacy: _, ...rest } = store.getThread(kept.id)!;
+    backend.keepPrivateThread(kept.id);
+    expect(store.getThread(kept.id)).toEqual({ ...rest, hideFromComputers: true, position: expect.any(Number) });
+    expect(backend.listThreads().map(x => x.id)).toEqual([kept.id, other.id]);
+    expect(JSON.stringify(store.listEvents(kept.id))).toBe(before);
+    expect(existsSync(join(kept.worktreePath!, "notes.txt"))).toBe(true);
+    // A former private assistant's memory is still its own.
+    expect(store.legacyPrivateMemory(kept.id)).toBe("Call me Sam.");
+    // The window and phones hear of it, and it's found here like any other.
+    expect(t.events.slice(seen)).toContainEqual({ type: "thread-updated", thread: expect.objectContaining({ id: kept.id }) });
+    expect(t.events.slice(seen)).toContainEqual({ type: "changes-updated", threadId: kept.id, totals: backend.changeTotals()[kept.id] });
+    expect(localEvent({ type: "thread-updated", thread: t.thread(kept.id)! }, store)).toBe(false);
+    for (const word of ["secretWord512", "secondWord618", "replyWord926"]) expect(backend.searchThreads(word).map(r => r.threadId), word).toEqual([kept.id]);
+    expect(JSON.stringify(await nimisMcp(backend, other.id).call("list_threads", {}))).toContain(kept.id);
+    // Later messages are too.
+    backend.sendMessage(kept.id, "laterWord734");
+    await waitFor(() => t.results(kept.id).length === 2, "its next turn");
+    expect(backend.searchThreads("laterWord734").map(r => r.threadId)).toEqual([kept.id]);
+    // What each turn changes is recorded from here on.
+    await backend.turnsRecorded();
+    expect(backend.turnChanges(kept.id)).toMatchObject([{ prompt: "laterWord734", problem: null }]);
+    // Linked desktops still know nothing of it.
+    expect(backend.desktopView.hidden(kept.id)).toBe(true);
+    for (const control of [true, false]) expect(JSON.stringify(new PairedThreads(backend, store, control).directory())).not.toContain(kept.id);
+    expect((await backend.listPrivateThreads()).threads).toEqual([]);
+    expect(() => backend.keepPrivateThread(kept.id)).toThrow(/isn't waiting/);
+    expect(() => backend.keepPrivateThread(other.id)).toThrow(/isn't waiting/);
+    expect(store.getThread(other.id)!.hideFromComputers).toBeNull();
+    await backend.shutdown();
+    // It's stored, not only remembered.
+    const again = new Store(store.file);
+    expect(again.isLocalOnly(kept.id)).toBe(false);
+    expect(again.isHiddenFromComputers(kept.id)).toBe(true);
+    again.deleteThread(kept.id);
+    expect(again.legacyPrivateMemory(kept.id)).toBe("");
+    again["db"].close();
+  });
+
+  it("never cleans one up by itself, and gives a settled one its full time again once it's kept", async () => {
+    let now = Date.now();
+    const t = await makeProject({ backend: { now: () => now } });
+    const { backend, store } = t;
+    const { id } = await finished(t, { prompt: "hello" });
+    store.updateThread(id, { settledAt: 1 });
+    await backend.updateSettings({ cleanUpSettled: true, cleanUpSettledAfterHours: 72 });
+    await backend.sweepSettled();
+    expect(store.hasThread(id)).toBe(true);
+    backend.keepPrivateThread(id);
+    await backend.sweepSettled();
+    expect(store.getThread(id)).toMatchObject({ settledAt: now });
+    now += 73 * 3_600_000;
+    await backend.sweepSettled();
+    expect(store.hasThread(id)).toBe(false);
+    await backend.shutdown();
+  });
+
+  it("deletes one with its worktree, but never unsaved work", async () => {
+    const t = await makeProject();
+    const { backend, store, project, repo } = t;
+    const clean = await finished(t, { prompt: "hello", workspace: "worktree" });
+    const dirty = await finished(t, { prompt: "hello", workspace: "worktree" });
+    const gone = await finished(t, { prompt: "hello", workspace: "worktree" });
+    const seen = t.events.length;
+    await backend.deleteThread(clean.id, true);
+    expect([store.hasThread(clean.id), existsSync(clean.worktreePath!)]).toEqual([false, false]);
+    const notes = join(dirty.worktreePath!, "notes.txt");
+    writeFileSync(notes, "unsaved");
+    // Written after the prompt listed it as clean.
+    await expect(backend.deleteThread(dirty.id, true)).rejects.toThrow(/uncommitted changes/);
+    expect((await backend.listPrivateThreads()).threads.map(x => x.id)).toContain(dirty.id);
+    await backend.deleteThread(dirty.id, false);
+    expect([store.hasThread(dirty.id), existsSync(notes)]).toEqual([false, true]);
+    expect(sh(repo, "worktree", "list")).toContain(dirty.worktreePath);
+    // And when its folder was removed outside Nimis.
+    rmSync(gone.worktreePath!, { recursive: true, force: true });
+    await backend.deleteThread(gone.id, true);
+    expect(store.hasThread(gone.id)).toBe(false);
+    // Nobody hears that it was there.
+    expect(t.events.slice(seen).every(e => localEvent(e, store))).toBe(true);
+    await backend.removeProject(project.id);
+    await backend.shutdown();
+  });
+
+  it("names the database copies that hold private conversations, and only those", async () => {
+    const dir = tempDir();
+    const file = join(dir, "nimis.db");
+    const seed = new Store(file);
+    seed["db"].prepare("VACUUM INTO ?").run(`${file}.before-migration-50`);
+    legacyPrivateChat(seed, "Trip ideas", [["Where in May?", "Lisbon."]]);
+    seed["db"].close();
+    writeFileSync(`${file}.before-migration-51`, "not a database");
+    const t = await makeBackend(dir);
+    const files = readdirSync(dir).sort();
+    // The one it can't read may hold some.
+    expect((await t.backend.listPrivateThreads()).copies).toEqual([`${file}.before-migration-51`, `${file}.before-private-fold`]);
+    expect(readdirSync(dir).sort()).toEqual(files);
+    // Deleting the thread leaves the copy, which the prompt says.
+    await t.backend.deleteThread((await t.backend.listPrivateThreads()).threads[0].id, false);
+    expect((await t.backend.listPrivateThreads())).toEqual({ threads: [], unread: 0, copies: [`${file}.before-migration-51`, `${file}.before-private-fold`] });
+    await t.backend.shutdown();
+  });
+});
+
+describe("what an Incognito conversation left", () => {
+  const name = `incognito-${crypto.randomUUID()}`;
+  const swept = (...uncleared: string[]) => ({ sweep: async () => ({ stopped: new Set<string>(), uncleared: new Set(uncleared) }) });
+
+  it("is deleted at the next start, and nothing else is", async () => {
+    const dir = tempDir();
+    const outside = tempDir();
+    writeFileSync(join(outside, "file"), "");
+    for (const path of [name, "incognito-notes", "images", `${name}.txt`]) mkdirSync(join(dir, path));
+    writeFileSync(join(dir, name, "transcript"), "secret");
+    const link = `incognito-${crypto.randomUUID()}`;
+    symlinkSync(outside, join(dir, link), "dir");
+    const t = await makeBackend(dir, { backend: { dataDir: dir } });
+    await waitFor(() => !existsSync(join(dir, name)), "the leftover to go");
+    await waitFor(() => !readdirSync(dir).includes(link), "the link to go");
+    expect(readdirSync(dir)).toEqual(expect.arrayContaining(["incognito-notes", "images", `${name}.txt`]));
+    expect(existsSync(join(outside, "file"))).toBe(true);
+    await t.backend.shutdown();
+  });
+
+  it("stays while a process it started may still write there", async () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, name));
+    await removeIncognitoLeftovers(dir, swept(name));
+    expect(existsSync(join(dir, name))).toBe(true);
+    await expect(removeIncognitoLeftovers(dir, { sweep: () => Promise.reject(new Error("no process table")) })).rejects.toThrow();
+    expect(existsSync(join(dir, name))).toBe(true);
+    await removeIncognitoLeftovers(dir, swept("some-thread"));
+    expect(existsSync(join(dir, name))).toBe(false);
   });
 });

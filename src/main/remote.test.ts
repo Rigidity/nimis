@@ -4,9 +4,9 @@ import { createConnection } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BackendEvent, RemoteAccessState, Thread } from "@shared/types";
+import type { BackendEvent, RemoteAccessState } from "@shared/types";
 import { call, events, freePort, pair } from "../test/pairedClient";
-import { makeBackend, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
+import { insertPrivate, makeBackend, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { Store } from "./db";
 import { INSTANCE } from "./httpApi";
 import { GLASSES_REPLY_CHARS } from "./assistant";
@@ -143,13 +143,13 @@ describe("RemoteAccess", () => {
     const cookie = await paired(env);
     let stream = await events(env, cookie);
     env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
-    const thread = env.store.insertThread({
-      id: "hidden", privacy: "private", projectId: "p", title: "sentinelPine495", titleSource: "user", titledAtTurn: 0, status: "idle",
+    const thread = insertPrivate(env.store, {
+      id: "hidden", projectId: "p", title: "sentinelPine495", titleSource: "user", titledAtTurn: 0, status: "idle",
       workspace: "local", cwd: "/tmp", worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
       permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0,
     });
     env.store.insertProject({ id: "hidden-home", assistant: true, name: thread.title, path: "/a", setupScript: "", createdAt: 0 });
-    env.store.insertThread({ ...thread, assistant: true, projectId: "hidden-home", id: "hidden-assistant" });
+    insertPrivate(env.store, { ...thread, assistant: true, projectId: "hidden-home", id: "hidden-assistant" });
     env.store.enqueue({ id: "queued", threadId: thread.id, text: thread.title, fromUser: true, attachments: [], createdAt: 1 });
     for (const marker of ["first", "second"]) {
       if (marker === "second") stream = await events(env, cookie);
@@ -371,7 +371,7 @@ describe("RemoteAccess", () => {
     await env.enable();
     const cookie = await paired(env);
     const localOnly = [
-      "inspectReplyMemory", "placeBrowser",
+      "inspectReplyMemory", "placeBrowser", "listPrivateThreads", "keepPrivateThread",
     ];
     // Neither are the desktop-only form answer and the event subscription.
     for (const name of [...localOnly, "privateThreads", "setAssistantIntegrationGrants", "onEvent", "answerServerForm", "constructor", "__proto__", "nothing"]) {
@@ -381,7 +381,7 @@ describe("RemoteAccess", () => {
     expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
     expect(env.calls.placeBrowser).not.toHaveBeenCalled();
     const refused = Object.entries(REMOTE_CALLS).filter(([, ok]) => !ok).map(([name]) => name);
-    expect(refused).toEqual(localOnly);
+    expect(refused.sort()).toEqual(localOnly.sort());
 
     expect((await call(env, "openThreadIn", ["t1", "finder"], cookie)).status).toBe(200);
     expect(env.calls.openThreadIn).toHaveBeenCalledWith("t1", "finder");
@@ -1282,47 +1282,22 @@ describe("serveStatic", () => {
   });
 });
 
-it("keeps the window's private threads out of a paired device's lists, starts and answers", async () => {
+it("never starts a private thread for a paired device, nor asks it about the ones left", async () => {
   const env = await setup();
   await env.enable();
   const cookie = await paired(env);
-  env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
-  const row = { projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
-    worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
-    costUsd: 0, error: null, createdAt: 0, updatedAt: 0 } as const;
-  const hidden = env.store.insertThread({ ...row, id: "hidden", privacy: "private" });
-  const shown = env.store.insertThread({ ...row, id: "shown" });
-  // The handlers serve this Mac's window, so they include private threads (see api.ts).
-  env.calls.listThreads.mockReturnValue([hidden, shown]);
-  env.calls.pendingApprovals.mockReturnValue([{ id: "a-hidden", threadId: hidden.id, toolName: "AskUserQuestion" }, { id: "a-shown", threadId: shown.id, toolName: "AskUserQuestion" }] as never);
-  env.calls.titlingThreads.mockReturnValue([hidden.id, shown.id]);
-  env.calls.compactingThreads.mockReturnValue([hidden.id, shown.id]);
-  env.calls.liveTasks.mockReturnValue({ [hidden.id]: {}, [shown.id]: {} });
-  env.calls.changeTotals.mockReturnValue({ [hidden.id]: {}, [shown.id]: {} });
-  for (let i = 0; i < 2; i++) {
-    const stream = await events(env, cookie);
-    const json = async <T,>(name: string) => (await (await call(env, name, [], cookie)).json()) as T;
-    expect((await json<Thread[]>("listThreads")).map(t => t.id)).toEqual([shown.id]);
-    expect((await json<{ id: string }[]>("pendingApprovals")).map(a => a.id)).toEqual(["a-shown"]);
-    expect(await json("titlingThreads")).toEqual([shown.id]);
-    expect(await json("compactingThreads")).toEqual([shown.id]);
-    expect(Object.keys(await json<object>("liveTasks"))).toEqual([shown.id]);
-    expect(Object.keys(await json<object>("changeTotals"))).toEqual([shown.id]);
-    expect((await call(env, "resolveApproval", ["a-hidden", true], cookie)).ok).toBe(false);
-    expect((await call(env, "answerQuestion", ["a-hidden", {}], cookie)).ok).toBe(false);
-    expect((await call(env, "answerQuestion", ["a-shown", {}], cookie)).ok).toBe(true);
-    for (const privacy of ["private", "incognito", "unknown", null]) {
-      expect((await call(env, "createThread", [{ projectId: "p", prompt: "x", workspace: "local", privacy }], cookie)).ok).toBe(false);
-    }
-    for (const input of [null, "x", 1]) expect((await call(env, "createThread", [input], cookie)).ok).toBe(false);
-    expect((await call(env, "createThread", [{ projectId: "p", prompt: "x", workspace: "local", privacy: "ordinary" }], cookie)).ok).toBe(true);
-    expect((await call(env, "createThread", [{ projectId: "p", prompt: "x", workspace: "local" }], cookie)).ok).toBe(true);
-    expect((await call(env, "resolveApproval", ["a-shown", true], cookie)).ok).toBe(true);
-    stream.res.destroy();
+  const input = { projectId: "p", prompt: "x", workspace: "local" };
+  for (const bad of [null, "x", 1, ...["private", "incognito", "unknown", null].map(privacy => ({ ...input, privacy }))]) {
+    expect((await call(env, "createThread", [bad], cookie)).ok).toBe(false);
   }
-  expect(env.calls.resolveApproval.mock.calls).toEqual([["a-shown", true], ["a-shown", true]]);
-  expect(env.calls.answerQuestion).toHaveBeenCalledTimes(2);
-  expect(env.calls.createThread).toHaveBeenCalledTimes(4);
+  for (const good of [{ ...input, privacy: "ordinary" }, input]) expect((await call(env, "createThread", [good], cookie)).ok).toBe(true);
+  expect(env.calls.createThread).toHaveBeenCalledTimes(2);
+  const table = env.calls as unknown as Record<string, ReturnType<typeof vi.fn>>;
+  for (const name of ["listPrivateThreads", "keepPrivateThread"]) {
+    table[name] = vi.fn();
+    expect((await call(env, name, ["x"], cookie)).status, name).toBe(403);
+    expect(table[name]).not.toHaveBeenCalled();
+  }
 });
 
 it("refuses every paired call that names a private thread, its queue or its images", async () => {
@@ -1333,7 +1308,7 @@ it("refuses every paired call that names a private thread, its queue or its imag
   const row = { projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
     worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
     costUsd: 0, error: null, createdAt: 0, updatedAt: 0 } as const;
-  const hidden = env.store.insertThread({ ...row, id: "hidden", privacy: "private" });
+  const hidden = insertPrivate(env.store, { ...row, id: "hidden" });
   env.store.enqueue({ id: "q-hidden", threadId: hidden.id, text: "x", attachments: [], createdAt: 0 });
   const table = env.calls as unknown as Record<string, ReturnType<typeof vi.fn>>;
   const scoped = Object.entries(REMOTE_CALLS).filter(([, scope]) => typeof scope === "string") as [string, string][];
@@ -1347,15 +1322,15 @@ it("refuses every paired call that names a private thread, its queue or its imag
   }
 });
 
-it("finds an approval's thread itself, not from the window's current list", async () => {
+it("finds an approval's thread itself, not from a list", async () => {
   const env = await setup({ approvalThread: id => (id === "a-hidden" ? "hidden" : undefined) });
   await env.enable();
   const cookie = await paired(env);
   env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
-  env.store.insertThread({ projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
+  insertPrivate(env.store, { projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
     worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
-    costUsd: 0, error: null, createdAt: 0, updatedAt: 0, id: "hidden", privacy: "private" });
-  // The window's list leaves it out while a recording runs.
+    costUsd: 0, error: null, createdAt: 0, updatedAt: 0, id: "hidden" });
+  // No list has it.
   env.calls.pendingApprovals.mockReturnValue([]);
   expect((await call(env, "resolveApproval", ["a-hidden", true], cookie)).ok).toBe(false);
   expect((await call(env, "answerQuestion", ["a-hidden", {}], cookie)).ok).toBe(false);
@@ -1368,14 +1343,14 @@ it("doesn't tell a paired device that a project holds private threads", async ()
   await env.enable();
   const cookie = await paired(env);
   env.store.insertProject({ id: "p", name: "p", path: "/p", setupScript: "", createdAt: 0 });
-  env.store.insertThread({ projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
+  insertPrivate(env.store, { projectId: "p", title: "t", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
     worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
-    costUsd: 0, error: null, createdAt: 0, updatedAt: 0, id: "hidden", privacy: "private" });
+    costUsd: 0, error: null, createdAt: 0, updatedAt: 0, id: "hidden" });
   const removeProject = vi.fn();
   (env.calls as unknown as Record<string, unknown>).removeProject = removeProject;
   const response = await call(env, "removeProject", ["p"], cookie);
   expect(response.ok).toBe(false);
   expect(JSON.stringify(await response.json())).not.toContain("private");
   expect(removeProject).not.toHaveBeenCalled();
-  expect(() => env.store.assertRemovable("p")).toThrow("Delete this project's private threads before removing it.");
+  expect(() => env.store.assertRemovable("p")).toThrow("Answer what to do with this project's private threads before removing it.");
 });

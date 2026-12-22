@@ -158,7 +158,6 @@ describe("DraftStore", () => {
     store.set(newThreadDraftKey("p-live"), "e");
     store.set(newThreadDraftKey("p-gone"), "f");
     store.set("role:" + newThreadDraftKey("p-gone"), "r:1");
-    store.set("privacy:" + newThreadDraftKey("p-gone"), "private");
     store.prune(new Set(["live"]), new Set(["p-live"]));
     expect([...storage.items.keys()].sort()).toEqual([DRAFT_PREFIX + "fork:live:4", DRAFT_PREFIX + "new:p-live", DRAFT_PREFIX + "thread:live", "unrelated"]);
     expect(store.get(threadDraftKey("gone"))).toBe("");

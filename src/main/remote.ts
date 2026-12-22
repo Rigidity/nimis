@@ -47,7 +47,7 @@ const REFUSED_GLASSES_TOKEN = "Nimis didn't accept this token. Make a new one in
 const GLASSES_PATH = /^\/even(?:\/v1)?(?:\/(models|chat\/completions))?\/?$/;
 /**
  * Fields naming a destination, which the glasses' endpoint can't honor: the question would otherwise
- * go to the default assistant when another (a private one, say) was meant. Other fields are ignored.
+ * go to the default assistant when another was meant. Other fields are ignored.
  */
 const GLASSES_DESTINATIONS = ["assistantId", "threadId", "projectId", "privacy", "incognito"];
 /** Added to what was asked, so the assistant answers in a form the glasses' small display shows whole. */
@@ -75,17 +75,6 @@ const MAX_DEVICE_NAME = 60;
 
 type ApiCall = Exclude<keyof NimisApi, "onEvent">;
 export type CallTable = Record<string, (...args: unknown[]) => unknown>;
-
-/** Drops private threads from the window's own lists before they reach a paired device. */
-function sharedResult(name: string, result: unknown, hidden: (id: unknown) => boolean): unknown {
-  if (name === "listThreads" && Array.isArray(result)) return result.filter((t: { id?: unknown }) => !hidden(t?.id));
-  if (name === "pendingApprovals" && Array.isArray(result)) return result.filter((a: { threadId?: unknown }) => !hidden(a?.threadId));
-  if ((name === "titlingThreads" || name === "compactingThreads") && Array.isArray(result)) return result.filter((id) => !hidden(id));
-  if ((name === "liveTasks" || name === "changeTotals") && result && typeof result === "object") {
-    return Object.fromEntries(Object.entries(result).filter(([id]) => !hidden(id)));
-  }
-  return result;
-}
 
 /**
  * Which calls a paired device may make. Every call is listed, so a new one is a type error until it's
@@ -134,6 +123,9 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   listThreads: "id",
   reorderThreads: "reorder",
   createThread: true,
+  // Asked only on this Mac, in its own window.
+  listPrivateThreads: false,
+  keepPrivateThread: false,
   sendMessage: "id",
   startUpload: true,
   uploadChunk: true,
@@ -318,7 +310,7 @@ export interface RemoteAccessOptions {
    * profile (see Backend.remoteProposal).
    */
   proposal: (id: string) => { threadId: string; browserProfile: boolean } | undefined;
-  /** The thread an approval waits in, private ones included, whatever the window may show now. */
+  /** The thread an approval waits in, withheld private ones included. */
   approvalThread(id: string): string | undefined;
   /** The Mac's Tailscale addresses; read from its network interfaces unless given (tests). */
   tailnetAddresses?: () => string[];
@@ -802,9 +794,9 @@ export class RemoteAccess {
           // Switching browser profiles can expose saved logins. Cancelling it from here is fine.
           if (proposal.browserProfile && name !== "cancelAssistantSettings") throw new Error("Review browser profile changes in Nimis on the Mac. You can cancel this proposal here.");
         }
-        // The handlers serve this Mac's window, private threads included. Only it starts one.
+        // From an older client. Never answer with a thread that isn't private.
         if (name === "createThread" && (typeof first !== "object" || first === null || !isOrdinary(first))) throw new Error("Unavailable.");
-        // The window is told why. A paired device isn't told that a project holds private threads.
+        // The window is told why. A paired device isn't told that a project holds withheld private threads.
         if (name === "removeProject" && typeof first === "string") {
           try {
             store.assertRemovable(first);
@@ -815,7 +807,7 @@ export class RemoteAccess {
         if (name === "resolveApproval" || name === "answerQuestion") {
           if (typeof first !== "string" || hidden(this.options.approvalThread(first))) throw new Error("Unavailable.");
         }
-        return sharedResult(name, await fn(...args), hidden);
+        return fn(...args);
       }, MAX_CALL_BODY);
     }
     if (path.startsWith("/api/")) return sendJson(res, 404, { error: "Not found." });

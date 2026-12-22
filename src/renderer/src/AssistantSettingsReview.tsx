@@ -79,7 +79,7 @@ export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }:
         ? "Edits to existing notes save as you type in Memory. During future work, this assistant may write and commit notes without a separate request. Before a manual session change, Nimis asks this assistant to update its notes. This can write files and spend usage."
         : "Save edits manually in Memory. Nimis skips the automatic notes update before manual session changes and asks this assistant to write notes only on request."}</p>
       <p>Applies to future saves and messages. Reopen Memory to refresh an open editor. Work already running and filesystem access are unaffected.</p>
-      <p>Existing notes, recall, history and visibility stay unchanged. This ordinary assistant does not become Private or Incognito.</p>
+      <p>Existing notes, recall, history and visibility stay unchanged.</p>
     </div>
     <DialogFooter>
       <Button variant="outline" disabled={busy} onClick={cancel}>Cancel proposal</Button>
@@ -104,7 +104,7 @@ export function SettingsEditor({ preview, draft, setDraft, busy, save, cancel }:
       <p className="text-sm">{instructions
         ? "The running session keeps its instructions. Changes apply when Nimis starts a new session or reloads the existing one. Blank keeps only shared Nimis guidance."
         : "Advisory guidance for the assistant’s next message. Existing conversations retain earlier copies."}
-        {" "}Accounts, permissions, privacy and schedules stay unchanged.</p>
+        {" "}Accounts, permissions and schedules stay unchanged.</p>
       <AssistantSettingsDiff before={preview.before} after={text} />
       {deleting ? <p className="text-sm">After · Preference removed</p> :
         <label className="text-sm font-semibold">After · Edit before saving
@@ -192,7 +192,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
               <p>Provider tools keep their own access. Linked MCP tools remain available on request in every mode, including Plan, without a separate Nimis prompt.</p>
             </>}
           </>}
-        {field !== "browserProfile" && <p>Linked accounts, browser profile and privacy stay unchanged.</p>}
+        {field !== "browserProfile" && <p>Linked accounts and browser profile stay unchanged.</p>}
         {(field === "model" || field === "effort") &&
           <p>Scheduled worker roles owned by this assistant inherit its model and effort, which can change unattended costs. A change during worker setup can pause the schedule.</p>}
         {(switching || field === "permissionMode") &&

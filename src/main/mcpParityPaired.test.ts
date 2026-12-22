@@ -1,7 +1,7 @@
 // Tools that support linked desktops treat them as one device (see pairedAgents.ts). Each probe here runs
 // the same calls against a thread on the caller's own Mac and one on a paired desktop, and expects the same
-// results, errors and effects. Private and Incognito threads (covered in desktops.test.ts) and threads
-// hidden from other computers (in hiddenThreads.test.ts) are the exceptions.
+// results, errors and effects. Private threads waiting for an answer (covered in
+// desktops.test.ts) and threads hidden from other computers (in hiddenThreads.test.ts) are the exceptions.
 // New tools can stay on this desktop instead, by declaring thisDesktopOnly (see CLAUDE.md, Linked desktops).
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -15,7 +15,7 @@ import { parseForm } from "@shared/elicitation";
 import type { Store } from "./db";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { commit, makeClone, makeRepo, sh, waitFor, githubRemotes } from "../test/helpers";
+import { withhold, commit, makeClone, makeRepo, sh, waitFor, githubRemotes } from "../test/helpers";
 import { approve, setup } from "../test/pairedDesktops";
 import { PAIRED_TURN_NEWS } from "@shared/desktop";
 import { DEFAULT_WORKER_MODELS, type WorkerModels } from "@shared/workerModels";
@@ -949,7 +949,7 @@ it("enforces privacy, delegation and user-requested changes on an explicit devic
   const { a, b, call, lead, sides } = await pairedFixture("ordinary", "direct");
   const device = a.backend.desktops.pairedThreads().find(t => t.thread.id === sides[1].idle)!.device;
   const projectId = b.project.id;
-  const hidden = await b.backend.createThread({ projectId, workspace: "local", privacy: "private", fromUser: true, prompt: "private" });
+  const hidden = withhold(b.store, (await b.backend.createThread({ projectId, workspace: "local", fromUser: true, prompt: "private" })).id);
   const input = { projectId, threadId: sides[1].idle, prompt: "report", name: "check", workspace: "local",
     model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", when: { kind: "idle" } };
   const create = { device, requestId: "idle", userRequested: true };

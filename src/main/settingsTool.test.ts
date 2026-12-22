@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { NO_PROJECT } from "@shared/types";
-import { makeProject, waitFor } from "../test/helpers";
+import { withhold, makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 import type { LinkRecord } from "./links";
 
@@ -92,7 +92,7 @@ it("refuses changes from plan mode, without the user's request and for private t
   await expect(t.call({ wakeAlarms: true })).rejects.toThrow(/userRequested/);
   await expect(t.call({ projectId: t.project.id, beads: "write" })).rejects.toThrow(/userRequested/);
   expect(t.store.getProject(t.project.id)?.beads ?? "off").toBe("off");
-  const hidden = await t.backend.createThread({ projectId: NO_PROJECT, prompt: "hello", workspace: "local", privacy: "private", fromUser: true });
+  const hidden = withhold(t.store, (await t.backend.createThread({ projectId: NO_PROJECT, prompt: "hello", workspace: "local", fromUser: true })).id);
   expect(t.store.getThread(hidden.id)?.privacy).toBe("private");
   await expect(t.call({ threadId: hidden.id, autoSettle: false, userRequested: true })).rejects.toThrow(/unavailable/i);
   expect(t.backend.getSettings().wakeAlarms).toBe(false);

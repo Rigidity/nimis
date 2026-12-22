@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
-import { commit, makeProject, sh, waitFor } from "../test/helpers";
+import { withhold, commit, makeProject, sh, waitFor } from "../test/helpers";
 import { claudeRecord } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { watchLine } from "./watches";
@@ -282,7 +282,7 @@ it("names why changes can't be read without telling private threads from missing
     return result.content[0].text;
   };
   const assistant = await t.backend.createAssistant({});
-  const hidden = await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "secret", privacy: "private", fromUser: true });
+  const hidden = withhold(t.store, (await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "secret", fromUser: true })).id);
   const file = { section: "staged", path: "code.ts" };
   const missing = await refusal("get_diff", { ...file, threadId: "missing" });
   expect(missing).toMatch(/No thread with that ID can be inspected/);

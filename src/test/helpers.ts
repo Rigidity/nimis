@@ -221,6 +221,30 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
 }
 
 /**
+ * Makes a thread one of the private threads an earlier Nimis left, as the store holds it from the next
+ * start on: withheld until the user answers for it. Nimis itself no longer makes them.
+ */
+export function withhold(store: Store, id: string): Thread {
+  const db = store["db"];
+  db.prepare("UPDATE threads SET privacy = 'private' WHERE id = ?").run(id);
+  // Its messages never joined search, nor its usage and links the shared records, and its turns' changes weren't recorded.
+  for (const table of ["message_text", "turn_usage", "thread_links", "turn_snapshots"]) db.prepare(`DELETE FROM ${table} WHERE thread_id = ?`).run(id);
+  store["localIds"].add(id);
+  const { assistant, projectId } = store.getThread(id)!;
+  if (assistant) {
+    db.prepare("UPDATE projects SET private_home = 1 WHERE id = ?").run(projectId);
+    store["privateHomes"].add(projectId);
+  }
+  return store.getThread(id)!;
+}
+
+/** Inserts a withheld private thread (see withhold). */
+export function insertPrivate(store: Store, thread: Parameters<Store["insertThread"]>[0]): Thread {
+  store.insertThread({ ...thread, privacy: undefined });
+  return withhold(store, thread.id);
+}
+
+/**
  * Rows as Nimis's former private window stored them (see privateFold.ts), for tests of the migration
  * and of the hidden-home gates that remain for rows it couldn't move. Nothing else makes them now.
  */
@@ -230,7 +254,7 @@ const legacyRow = { titleSource: "user", titledAtTurn: 0, status: "idle", worksp
 /** One of the window's text chats, with its exchanges. */
 export function legacyPrivateChat(store: Store, title: string, exchanges: [string, string][] = [], model = "claude-haiku-5-5"): Thread {
   const now = Date.now();
-  const thread = store.insertThread({ ...legacyRow, privacy: "private", id: crypto.randomUUID(), projectId: NO_PROJECT, title, cwd: "", model, createdAt: now, updatedAt: now });
+  const thread = insertPrivate(store, { ...legacyRow, id: crypto.randomUUID(), projectId: NO_PROJECT, title, cwd: "", model, createdAt: now, updatedAt: now });
   for (const [text, answer] of exchanges) {
     store.appendEvent(thread.id, { kind: "user", text, fromUser: true });
     store.appendEvent(thread.id, { kind: "reply", blocks: [{ type: "text", text: answer }] });
@@ -244,7 +268,7 @@ export function legacyPrivateAssistant(store: Store, name: string, model = "clau
   const now = Date.now();
   const path = join(dirname(store.file), "private-assistants", projectId);
   store.insertProject({ id: projectId, name, path, setupScript: "", createdAt: now, assistant: true });
-  const thread = store.insertThread({ ...legacyRow, privacy: "private", id: crypto.randomUUID(), projectId, assistant: true, title: name, cwd: path, model, createdAt: now, updatedAt: now });
+  const thread = insertPrivate(store, { ...legacyRow, id: crypto.randomUUID(), projectId, assistant: true, title: name, cwd: path, model, createdAt: now, updatedAt: now });
   if (memory !== undefined) store.setSetting(`privateAssistantMemory:${thread.id}`, { assistantId: projectId, revision: crypto.randomUUID(), text: memory });
   return thread;
 }

@@ -25,6 +25,8 @@ const methods = {
   listThreads: true,
   reorderThreads: true,
   createThread: true,
+  listPrivateThreads: true,
+  keepPrivateThread: true,
   manageAssistant: true,
   createAssistant: true,
   inspectReplyMemory: true,

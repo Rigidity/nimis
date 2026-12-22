@@ -1,7 +1,6 @@
 // Images and files attached to the user's messages: saving what the composer uploads, and turning a
 // message with attachments into what the session is sent.
 
-import { imageTypeFromHeader, type ImageMediaType } from "@shared/imageType";
 import { type AttachmentInput, base64Bytes, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type MessageAttachment } from "@shared/types";
 import { rmSync } from "node:fs";
 import { dirname } from "node:path";
@@ -19,7 +18,17 @@ export const MAX_IMAGE_BASE64 = (MAX_IMAGE_BYTES * 4) / 3;
  */
 export const MAX_MESSAGE_IMAGES_BASE64 = 20 * 1024 * 1024;
 
-export type { ImageMediaType } from "@shared/imageType";
+/** The image formats the Messages API takes, which are the ones nimis saves (IMAGE_EXTENSIONS). */
+export type ImageMediaType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+
+/** First 12 bytes as a binary string. Clipboard MIME labels can be wrong. */
+function imageTypeFromHeader(header: string): ImageMediaType | null {
+  if (header.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (header.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (header.startsWith("GIF87a") || header.startsWith("GIF89a")) return "image/gif";
+  if (header.startsWith("RIFF") && header.startsWith("WEBP", 8)) return "image/webp";
+  return null;
+}
 
 /**
  * The image format the data really is, from its first bytes, or null if it's none the Messages

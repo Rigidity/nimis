@@ -206,7 +206,7 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
   const a = agentRequest.parse(input);
   // The sender is on the other Mac. Never let it speak as one of this Mac's threads, which would
   // give it their queue ownership and attribution.
-  if (b.getLocalThread(a.sender.thread)) throw new Error("Sender unavailable.");
+  if (b.ownsThread(a.sender.thread)) throw new Error("Sender unavailable.");
   if (a.kind === "schedule") {
     if (!trust) throw new Error("Missing schedule pairing.");
     const id = `paired:${trust}:${a.sender.thread}`;

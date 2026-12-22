@@ -78,7 +78,7 @@ interface ToolDef<S extends z.ZodRawShape> {
   /** Reads only. Sets the MCP readOnlyHint; otherwise it may change things (destructive if `destructive`). */
   readOnly?: boolean;
   destructive?: boolean;
-  /** The refusal for a private thread's ID, matching what the tool says for a missing one. "Thread unavailable." by default. */
+  /** The refusal for a withheld private thread's ID, matching what the tool says for a missing one. "Thread unavailable." by default. */
   unavailable?: string;
   /**
    * Why the tool doesn't take a linked desktop's threads, in a sentence for the agent. Its `threadId` then
@@ -250,7 +250,7 @@ const TOOLS = {
       backend.proposeAssistantSettings(self, primaryId, change, call.signal),
   }),
   propose_worker_role: def({
-    description: "Propose a shared role for future workers. Bypass saves immediately. Otherwise the user reviews on Mac or paired phone until decided or turn end. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.",
+    description: "Propose a shared role for future workers. Bypass saves immediately. Otherwise the user reviews on Mac or paired phone until decided or turn end. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account or schedule changes.",
     shape: {
       role: z.strictObject({
         replaceRoleId: z.string().min(1).optional().describe("Replace a role from current_thread in the same scope. Omit to create."),
@@ -408,7 +408,6 @@ const TOOLS = {
       "Start a visible paid session for separate work and return its ID. Use native subagents for independent reviews. Defaults to the project's workspace (else a new worktree) and new-thread permissions capped by yours. Pass workspace \"worktree\" for isolation. Watch events arrive after your turn.",
     shape: {
       overrideUsageStop: overrideArg,
-      privacy: z.literal("ordinary").optional(),
       roleId: roleArg,
       prompt: promptArg,
       watch: watchEvents.describe(
@@ -420,11 +419,9 @@ const TOOLS = {
       ...laterWorkerArgs,
     },
     run: async ({ backend, self, call }, args) => {
-      // Server calls can arrive with replacement arguments after validation.
-      if (args.privacy !== undefined && args.privacy !== "ordinary") throw new Error("Thread unavailable.");
       const recheck = args.overrideUsageStop === true ? backend.turnGuard(self, call.signal) : undefined;
       const parent = mustThread(backend, self);
-      const { device, watch, project: requested = parent.projectId, privacy: _, hideFromComputers, ...worker } = args;
+      const { device, watch, project: requested = parent.projectId, hideFromComputers, ...worker } = args;
       if (device !== undefined) {
         if (hideFromComputers) throw new Error("A thread on a paired desktop can't be hidden from this one. Omit device or hideFromComputers.");
         // This Mac checks its own thread; the paired desktop checks the rest, as for a local thread.
@@ -502,7 +499,7 @@ const TOOLS = {
 
   watch_thread: def({
     description:
-      "Replace watched events. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.",
+      "Replace watched events. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.",
     shape: {
       threadId: threadIdArg,
       events: watchEvents.min(1).describe(`Replacement events: ${watchKinds}.`),
@@ -1119,7 +1116,7 @@ export async function settleOther(backend: Backend, target: Thread, from: string
   if (userRequested) {
     const { cleared, left } = await backend.settleAtUserRequest(target.id, from);
     // Asked from a paired desktop: nothing about threads hidden from it.
-    const paired = !backend.getLocalThread(from);
+    const paired = !backend.ownsThread(from);
     const section = (title: string, all: string[]) => {
       const items = paired ? all.filter(item => !backend.desktopView.mentions(item)) : all;
       return items.length ? [title, ...items.map(item => `- ${item}`)] : [];

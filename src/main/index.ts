@@ -5,7 +5,7 @@
 // bypasses this thread; the backend asks this process for what needs Electron.
 
 import { execFileSync } from "node:child_process";
-import { closeSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, openSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isatty } from "node:tty";
 import { dirname, join } from "node:path";
@@ -17,14 +17,12 @@ import type { BackendConfig } from "./backendService";
 import { ringOnMac } from "./wakeRpc";
 import { canRing, createWakeAlarm } from "./electronWake";
 import type { WakeRequest } from "./wake";
-import { INCOGNITO_ENABLED } from "@shared/incognito";
-import { installIncognito } from "./incognitoView";
 import { ElectronBrowserHost } from "./electronBrowser";
 import { controlPlayers } from "./mpris";
 import { ReadAloudMusic } from "./readAloudMusic";
 import { externalLinkAllowed, localLinkSender, revealLocalLink, viewLocalLink } from "./localLink";
-import { PrivateTraceGuard, type TraceStep } from "./privateTrace";
-import { LoopSampler, startCpuProfile } from "./perf";
+import { LoopSampler } from "./perf";
+import { traceRecorder } from "./perfTrace";
 import type { NotificationSpec } from "./notifications";
 import { SystemNotifications } from "./systemNotifications";
 import { confirmStarted, defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
@@ -89,9 +87,6 @@ const browser = new ElectronBrowserHost(
   () => mainWindow,
   (threadId, state) => tellBackend("browserUpdated", threadId, state),
 );
-// Only use the bundled local renderer. A dev server can leave stale files in out/.
-const privateTrace = new PrivateTraceGuard();
-const incognito = INCOGNITO_ENABLED && !process.env.ELECTRON_RENDERER_URL ? installIncognito(() => privateTrace.recording, incognitoChanged) : undefined;
 const runRoot = defaultRunRoot();
 /** How long a new nimis waits for the one it replaces to finish quitting and let go of the lock. */
 const LOCK_WAIT_MS = 5_000;
@@ -142,14 +137,9 @@ function startBackend(): void {
         if (error) throw new Error(`Couldn't open ${path}: ${error}`);
       },
       perf() {
-        return { main: mainLoop.sample(), processes: processMetrics(mainWindow, incognito?.rendererPid()) };
+        return { main: mainLoop.sample(), processes: processMetrics(mainWindow) };
       },
-      privateTrace(step: TraceStep) {
-        privateTrace.step(step, incognito?.traceBlocked());
-      },
-      recordTrace(seconds: number) {
-        return incognito ? incognito.trace(() => recordTrace(seconds)) : recordTrace(seconds);
-      },
+      recordTrace,
       browser(method: string, args: unknown[]) {
         if (!(BROWSER_METHODS as readonly string[]).includes(method)) throw new Error(`The browser has no ${method}.`);
         return (browser[method as (typeof BROWSER_METHODS)[number]] as (...a: unknown[]) => unknown)(...args);
@@ -197,8 +187,6 @@ function startBackend(): void {
   child.on("exit", (code) => {
     receive = () => {};
     rpc.close("The Nimis backend stopped.");
-    incognito?.backendExited(rpc);
-    browser.closeTemporaryPages();
     if (backendProcess === child) backendProcess = null;
     if (quitting) {
       backendStopped = true;
@@ -230,21 +218,8 @@ function tellBackend(name: string, ...args: unknown[]): void {
   });
 }
 
-function incognitoChanged(): void {
-  sendWindowState();
-  tellPageIncognito();
-}
-
-/** The main page goes inert while Incognito covers it. */
-function tellPageIncognito(): void {
-  if (mainWindow && !mainWindow.webContents.isDestroyed()) {
-    mainWindow.webContents.send("nimis:incognito-showing", !!incognito?.showing());
-  }
-}
-
 function sendWindowState(): void {
-  // Incognito covers the whole window, so the threads behind it are out of sight.
-  tellBackend("windowState", { open: !!mainWindow, focused: !!mainWindow?.isFocused() && !incognito?.showing() });
+  tellBackend("windowState", { open: !!mainWindow, focused: !!mainWindow?.isFocused() });
 }
 
 // The window
@@ -267,18 +242,6 @@ ipcMain.handle("nimis:reveal-local-link", (event, url: unknown) => {
     throw new Error("Showing local files requires the Linux desktop window.");
   }
   return revealLocalLink(url, (path) => shell.showItemInFolder(path));
-});
-
-/** The backend Incognito talks to, while there is one. */
-const incognitoBackend = () => quitting || !backend ? null : { rpc: backend, ready: backendReady };
-
-// The new thread page's Incognito button: the same as the shortcut, from the main window only.
-ipcMain.handle("nimis:open-incognito", (event) => {
-  const win = mainWindow;
-  if (!incognito || !win || quitting || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) {
-    throw new Error("Incognito requires the built desktop app.");
-  }
-  incognito.request(win, incognitoBackend);
 });
 
 // Preview is available only to the desktop settings window. No remote or MCP route.
@@ -319,9 +282,6 @@ function createWindow(): void {
   // A new window doesn't know the threads yet, and until the page has loaded its threads, a thread a
   // notification opens waits (see ThreadOpener).
   tellBackend("windowLoading");
-  incognito?.listen(mainWindow);
-  // A page reloaded behind Incognito (the menu's Reload, or a crash) starts out interactive.
-  mainWindow.webContents.on("dom-ready", () => { if (incognito?.showing()) tellPageIncognito(); });
   mainWindow.webContents.on("did-start-loading", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("render-process-gone", () => wakeAlarm.stopTest());
   mainWindow.webContents.on("did-start-loading", () => tellBackend("windowLoading"));
@@ -386,37 +346,8 @@ ipcMain.on("nimis:connect", (e) => {
 /** The main process's own event loop, for the performance monitor. */
 const mainLoop = new LoopSampler();
 
-/** Records every process for a few seconds into a trace Perfetto opens, and shows it in Finder. */
-async function recordTrace(seconds: number): Promise<string> {
-  await contentTracing.startRecording({
-    included_categories: [
-      "toplevel",
-      "benchmark",
-      "blink",
-      "blink.user_timing",
-      "cc",
-      "gpu",
-      "viz",
-      "v8.execute",
-      "devtools.timeline",
-      "disabled-by-default-devtools.timeline",
-      "disabled-by-default-devtools.timeline.frame",
-      "disabled-by-default-v8.cpu_profiler",
-      "loading",
-      "input",
-      "ipc",
-      "electron",
-    ],
-  });
-  // The trace doesn't name the main process's JavaScript functions, so profile them alongside it.
-  const stopProfile = await startCpuProfile();
-  await new Promise((r) => setTimeout(r, seconds * 1000));
-  const stem = join(tmpdir(), `nimis-trace-${new Date().toISOString().replace(/[:.]/g, "-")}`);
-  writeFileSync(`${stem}-main.cpuprofile`, JSON.stringify(await stopProfile()));
-  const path = await contentTracing.stopRecording(`${stem}.json`);
-  shell.showItemInFolder(path);
-  return path;
-}
+/** Records every process for a few seconds, and shows the trace in Finder. */
+const recordTrace = traceRecorder(contentTracing, tmpdir(), (path) => shell.showItemInFolder(path));
 
 /**
  * One nimis at a time: two would write the same database. The nimis this one replaces (after a

@@ -8,6 +8,7 @@ import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
 import { allowsAlert, completedAssistant, defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
 import { AssistantIntegrations } from "./assistantIntegrations";
 import { isOrdinary } from "@shared/privacy";
+import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
@@ -190,7 +191,7 @@ import { Themes } from "./themes";
 import { THEME_IMAGES_DIR, ThemeImages } from "./themeImages";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrStatus, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
+import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrivateThreads, PrStatus, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
 import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
@@ -1378,12 +1379,15 @@ export class Backend {
       console.warn(`[nimis] Couldn't stop the sessions an earlier Nimis left running: ${errorMessage(err)}`);
       return { stopped: new Set<string>(), uncleared: new Set<string>() };
     });
+    if (options.dataDir) void removeIncognitoLeftovers(options.dataDir, this.processes).catch((err) => {
+      console.warn(`[nimis] Couldn't delete the temporary files an Incognito conversation left: ${errorMessage(err)}`);
+    });
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.themes = new Themes(store, () => emit({ type: "themes-changed" }),
       options.imagesDir ? new ThemeImages(join(dirname(options.imagesDir), THEME_IMAGES_DIR)) : null);
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
-    this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant || this.isLocalOnly(id) ? null : this.changes.folder(id)), emit, () => this.now());
+    this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());
     for (const provider of PROVIDER_IDS) {
       const usage = store.getValue<PlanUsage>(usageKey(provider));
       if (usage) this.usage[provider] = usage;
@@ -1432,7 +1436,8 @@ export class Backend {
       if (row.source === "turn" && !row.update) row.key = watchDigest(row.key);
     }
     for (const { id } of store.snoozedThreads()) this.holdQueuedUpdates(id);
-    // Before anything reads threads: the former private window's rows become ordinary private threads.
+    // Before anything reads threads: the former private window's rows become private threads like the rest, which wait for
+    // the user to keep or delete them (see listPrivateThreads).
     foldLegacyPrivateThreads(store, (id) => this.generalFolder(id, "if-missing"));
     const startupThreads = store.listThreads(undefined, true);
     const destination = store.getAssistantThread(this.getSettings().assistantUpdates.assistantId);
@@ -1478,6 +1483,22 @@ export class Backend {
     // Turns that had ended go first, before their threads are resumed or cut off below.
     for (const id of store.runningTurns()) this.recordLeftTurn(id, lost[id]?.turnEnded);
     for (const t of startupThreads) {
+      if (this.isLocalOnly(t.id)) {
+        // Withheld until the user keeps it, so nothing in it starts again by itself.
+        const { tasks = [], turnEnded = false } = lost[t.id] ?? {};
+        if (isSettingUp(t.status)) {
+          // A worktree it was still creating is its own from here on, so it stays protected, and the user is told of it.
+          const pending = this.pendingWorktrees()[t.id];
+          const left = pending && !t.worktreePath && existsSync(pending.worktreePath);
+          if (left) this.store.updateThread(t.id, { worktreePath: pending.worktreePath, branch: pending.branch, cwd: pending.worktreePath });
+          this.setupCutOff(t.id, left ? `${QUIT_MID_SETUP} Its worktree may be incomplete. Delete the thread and start a new one.` : QUIT_MID_SETUP);
+        } else if (isBusy(t.status) && !(turnEnded && t.status === "running")) {
+          this.turnCutOff(t.provider);
+          this.cutOff(t.id, QUIT_MID_TURN);
+        } else if (tasks.length || t.status === "running") this.cutOff(t.id, QUIT_WITH_TASKS);
+        this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
+        continue;
+      }
       if (interruptedConflicts.has(t.id) && isBusy(t.status)) {
         this.cutOff(t.id, "Automatic conflict resolution was interrupted. Check the worktree before resuming from the PR menu.");
         this.pauseQueue(t.id, QUEUE_PAUSED.stopped);
@@ -2386,12 +2407,6 @@ export class Backend {
   /** Runs the schedules that are due; the timer does this by itself unless `scheduleTimer` is false. */
   runDueSchedules(): Promise<void> {
     return this.scheduler.runDue();
-  }
-
-  // Called once at desktop startup so abandoned storage is swept before first use.
-  async prepareIncognito(dataDir: string) {
-    const { prepareIncognitoRuntime } = await import("./incognitoRuntime");
-    return prepareIncognitoRuntime(dataDir, this.processes);
   }
 
   // Settings
@@ -3527,9 +3542,8 @@ export class Backend {
     return active ? { ...live, activeSettings: { ...active } } : live;
   }
 
-  /** `includePrivate` only for this Mac's window: shared callers never see private threads. */
-  listThreads(projectId?: string, includePrivate = false): Thread[] {
-    return this.store.listThreads(projectId, includePrivate).map(t => this.withActiveSettings(t));
+  listThreads(projectId?: string): Thread[] {
+    return this.store.listThreads(projectId).map(t => this.withActiveSettings(t));
   }
 
   isLocalOnly(id: string): boolean {
@@ -3537,17 +3551,44 @@ export class Backend {
   }
 
   /**
-   * Shared lookup for tools, paired Macs, notifications and other modules: private threads stay
-   * hidden. Inside the backend, the thread lifecycle reads the store directly and sees them.
+   * Lookup for the window, tools, paired devices, notifications and other modules, which withholds
+   * private threads. Inside the backend, the thread lifecycle reads the store directly and sees them.
    */
   getThread(threadId: string): Thread | undefined {
-    return this.isLocalOnly(threadId) ? undefined : this.getLocalThread(threadId);
+    const thread = this.isLocalOnly(threadId) ? undefined : this.store.getThread(threadId);
+    return thread && this.withActiveSettings(thread);
   }
 
-  /** Includes private threads. Only for this Mac's window (see createHandlers). */
-  getLocalThread(threadId: string): Thread | undefined {
-    const thread = this.store.getThread(threadId);
-    return thread && this.withActiveSettings(thread);
+  /** Whether a thread is on this Mac, a withheld one included, so it can't come from another. */
+  ownsThread(threadId: string): boolean {
+    return this.store.hasThread(threadId);
+  }
+
+  /** See NimisApi.listPrivateThreads. */
+  async listPrivateThreads(): Promise<PrivateThreads> {
+    const withheld = this.store.listThreads(undefined, true).filter(t => this.isLocalOnly(t.id));
+    const threads = await mapLimit(withheld, 6, async ({ id, title, projectId, updatedAt, worktreePath }) => ({
+      id, title, updatedAt,
+      project: this.store.getProject(projectId)?.name ?? null,
+      worktree: worktreePath && existsSync(worktreePath) ? {
+        path: worktreePath,
+        atRisk: await workAtRisk(worktreePath).catch(err => `Nimis couldn't check it for uncommitted work (${errorMessage(err)})`),
+      } : null,
+    }));
+    // Answered while the folders were checked.
+    return { threads: threads.filter(t => this.isLocalOnly(t.id) && this.store.hasThread(t.id)), unread: this.store.legacyPrivateThreads().length, copies: this.store.privateCopies() };
+  }
+
+  /** See NimisApi.keepPrivateThread. */
+  keepPrivateThread(threadId: string): void {
+    if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
+    const thread = this.store.keepPrivate(threadId, this.now());
+    if (!thread) throw new Error("That thread isn't waiting for an answer.");
+    // From here on it's like any other thread, for everything that lists or looks one up.
+    this.emitThread(threadId);
+    // Counted while it was withheld, so no list or event has said it yet.
+    const totals = this.changes.all()[threadId];
+    if (totals) this.emit({ type: "changes-updated", threadId, totals });
   }
 
   /** Reorders without touching `updatedAt`: moving a thread isn't activity in it. */
@@ -3627,10 +3668,8 @@ export class Backend {
     // Only create_thread takes the override: not a fork (manage_thread) or a schedule's run.
     const override = input.fork || recheckSchedule || request?.refreshSchedule ? undefined : "overrideUsageStop";
     if (input.permissionMode !== undefined) input = { ...input, permissionMode: parsePermissionMode(input.permissionMode) };
-    // Only the user starts a private thread, and nothing links it to other work (see CreateThreadInput.privacy).
-    const local = input.privacy === "private" && input.fromUser === true && fromThread === undefined && !input.fork &&
-      !input.links?.length && !recheckSchedule && reservedId === undefined;
-    if ((!isOrdinary(input) && !local) || (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
+    // An older client may still ask for a private thread. Never start one that isn't.
+    if (!isOrdinary(input) || (input.fork && this.isLocalOnly(input.fork.threadId))) throw new Error("Thread unavailable.");
     if (fromThread) this.checkDelegator(fromThread);
     if (input.workerRole !== undefined && (!input.workerRole || input.fork)) throw new Error("Choose a role for a fresh worker.");
     const assignment = input.prompt.trim();
@@ -3721,12 +3760,10 @@ export class Backend {
       parentId: fromThread ?? null,
       // Whoever asked for it or scheduled it from another computer must be able to reach it.
       hideFromComputers: this.startsHidden(request?.pairedLead || request?.creator?.startsWith("paired:") ? false : input.hideFromComputers, [fromThread, fork?.origin.threadId, request?.creator]),
-      ...(local && { privacy: "private" as const }),
     });
     // Watched from the start, so no news is missed.
     if (fromThread && watch.length) this.store.setWatch(fromThread, id, watch, now);
     this.emit({ type: "thread-updated", thread });
-    if (!local) this.privateMoved(thread.projectId);
     if (fromThread && watch.length) this.refreshAssistantWatches(fromThread);
     const uuid = randomUUID();
     const paired = reservedId && this.desktops.inbound(id);
@@ -6697,8 +6734,8 @@ export class Backend {
   }
 
   /** The tasks running in each thread's session, by thread id; threads running none are left out. */
-  liveTasks(includePrivate = false): Record<string, LiveTasks> {
-    return Object.fromEntries([...this.tasks].filter(([id]) => includePrivate || !this.isLocalOnly(id)).map(([id, tasks]) => [id, liveTasks(tasks)]));
+  liveTasks(): Record<string, LiveTasks> {
+    return Object.fromEntries([...this.tasks].filter(([id]) => !this.isLocalOnly(id)).map(([id, tasks]) => [id, liveTasks(tasks)]));
   }
 
   async stopOwnBackgroundTask(self: string, threadId: string, taskId: string, toolUseId: string, signal?: AbortSignal, userRequested = false,
@@ -6763,8 +6800,8 @@ export class Backend {
   }
 
   /** Threads whose session is compacting its conversation right now. */
-  compactingThreads(includePrivate = false): string[] {
-    return [...this.compacting].filter((id) => includePrivate || !this.isLocalOnly(id));
+  compactingThreads(): string[] {
+    return [...this.compacting].filter((id) => !this.isLocalOnly(id));
   }
 
   private clearPartial(threadId: string): void {
@@ -6964,7 +7001,6 @@ export class Backend {
   }
 
   private async runBulkTitling(): Promise<BulkTitleResult> {
-    // Paired devices can ask for this, and the counts include every thread named, so private threads are left out.
     const queue = this.store.listThreads().map((t) => t.id);
     const result: BulkTitleResult = { renamed: 0, failed: 0, error: null };
     // Checked as each thread's turn comes, so one settled, deleted or renamed by hand meanwhile is skipped, as is the rest once work stops.
@@ -6991,8 +7027,8 @@ export class Backend {
     return result;
   }
 
-  titlingThreads(includePrivate = false): string[] {
-    return [...this.titling.keys()].filter((id) => includePrivate || !this.isLocalOnly(id));
+  titlingThreads(): string[] {
+    return [...this.titling.keys()].filter((id) => !this.isLocalOnly(id));
   }
 
   /**
@@ -7654,7 +7690,7 @@ export class Backend {
     // Cleanup may be deleting it right now; taking it back must not leave you a thread about to vanish.
     if (this.deleting.has(threadId)) throw new Error("This thread is being deleted.");
     this.cleanupTried.delete(threadId);
-    this.moveToTop(thread);
+    this.store.moveThreadToTop(thread.id);
 
     // Catch up at once, so a PR merged from here on (by the turn a reply starts, say) counts again.
     const unchecked = thread.links.filter((l) => pollable(l)).map((l) => l.ref.toLowerCase());
@@ -7782,7 +7818,7 @@ export class Backend {
   private wake(thread: Thread, timeUp: boolean, writing = false): void {
     const id = thread.id;
     this.conflictRevision++;
-    this.moveToTop(thread);
+    this.store.moveThreadToTop(thread.id);
     const attention = "snoozeAttention:" + id;
     const pending = this.store.getValue<number>(attention);
     const finished = !writing && pending !== null && pending === this.store.lastEventSequence(id) && !this.inTurn(id);
@@ -8169,28 +8205,9 @@ export class Backend {
     return null;
   }
 
-  /** Puts `thread` on top of its project, telling the window where the private threads it passed went. */
-  private moveToTop(thread: Thread): void {
-    this.store.moveThreadToTop(thread.id);
-    this.privateMoved(thread.projectId);
-  }
-
-  /**
-   * An ordinary thread that went on top can move private ones in its project (see Store.belowTop). Their
-   * new places go to this Mac's window, the only one that shows them.
-   */
-  private privateMoved(projectId: string): void {
-    if (!this.store.hasLocalThreads()) return;
-    for (const thread of this.store.listThreads(projectId, true)) {
-      if (this.isLocalOnly(thread.id)) this.emit({ type: "thread-updated", thread });
-    }
-  }
-
   private protectedPaths(except?: string): UsedPath[] {
-    // A private thread's worktree is protected while it's being created too, before the thread records it.
-    const pending = Object.entries(this.pendingWorktrees()).filter(([id]) => id !== except && this.isLocalOnly(id)).map(([, p]) => p.worktreePath);
     // Git lists the resolved checkout, even when the saved folder is a symlink.
-    const keys = new Set([...this.store.protectedFolders(except), ...pending].flatMap(path => [diskPathKey(path), protectedPath(path)]));
+    const keys = new Set(this.store.protectedFolders(except).flatMap(path => [diskPathKey(path), protectedPath(path)]));
     return Array.from(keys, key => ({ key, protected: true, threadId: null }));
   }
 
@@ -8228,7 +8245,6 @@ export class Backend {
   getStorage(scope: StorageScope, refresh = false): StorageReport {
     const all = "all" in scope;
     const projects = this.store.listProjects();
-    // Storage is reported from the shared list, so a private thread is unknown here as it was before.
     if ("threadId" in scope && !this.getThread(scope.threadId)) throw new Error("Unknown thread.");
     if ("projectId" in scope && scope.projectId !== NO_PROJECT && !projects.some((p) => p.id === scope.projectId)) throw new Error("No such project.");
     const threads = this.store.listThreads().filter((t) => all || ("threadId" in scope ? t.id === scope.threadId : t.projectId === scope.projectId));
@@ -8409,7 +8425,7 @@ export class Backend {
       ? [{ approvalId: p.request.id, form: p.form }] : []);
   }
 
-  /** Pending Codex MCP form requests by thread, private ones left out: for paired watchers' needs-input news (see Desktops.pairedWatchNews). */
+  /** Pending Codex MCP form requests by thread: for paired watchers' needs-input news (see Desktops.pairedWatchNews). */
   pendingFormIds(): Record<string, string[]> {
     const forms: Record<string, string[]> = {};
     for (const { form, request } of this.approvals.values()) {
@@ -8418,12 +8434,11 @@ export class Backend {
     return forms;
   }
 
-  /** `includePrivate` only for this Mac's window (see listThreads). */
-  pendingApprovals(includePrivate = false): ApprovalRequest[] {
-    return [...this.approvals.values()].filter(a => !a.form).map((a) => a.request).filter((r) => includePrivate || !this.isLocalOnly(r.threadId));
+  pendingApprovals(): ApprovalRequest[] {
+    return [...this.approvals.values()].filter(a => !a.form).map((a) => a.request).filter((r) => !this.isLocalOnly(r.threadId));
   }
 
-  /** The thread an approval waits in, private ones included (for RemoteAccess's check). */
+  /** The thread an approval waits in, withheld ones included (for RemoteAccess's check). */
   approvalThread(id: string): string | undefined {
     return this.approvals.get(id)?.request.threadId;
   }
@@ -8810,8 +8825,8 @@ export class Backend {
     return this.turns.diff(threadId, seq, path);
   }
 
-  changeTotals(includePrivate = false): Record<string, ChangeTotals> {
-    return Object.fromEntries(Object.entries(this.changes.all()).filter(([id]) => includePrivate || !this.isLocalOnly(id)));
+  changeTotals(): Record<string, ChangeTotals> {
+    return Object.fromEntries(Object.entries(this.changes.all()).filter(([id]) => !this.isLocalOnly(id)));
   }
 
   /** The checkout Commit & PR works in, refusing threads that have none of their own to push from. */
@@ -9053,7 +9068,7 @@ export class Backend {
       ? `This signs commit ${prepared.built.commit.slice(0, 7)} with your local Nimis identity. Only approve code you trust with Nimis’s permissions.`
       : "";
     if (!automatic) {
-      // The approval is shared with paired devices and watching agents, so it doesn't count private threads (see DesktopView.approval for hidden ones).
+      // The approval is shared with paired devices and watching agents, so it doesn't count withheld threads (see DesktopView.approval for hidden ones).
       const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
       const resumes = settings.resumeOnLaunch;
       const effect =
@@ -9209,7 +9224,7 @@ export class Backend {
     const thread = this.mustThread(threadId);
     if (thread.projectId === NO_PROJECT) throw new Error("Links require a project.");
     // Links are shared with other threads, so private threads have none.
-    if (!isOrdinary(thread)) throw new Error("Private threads can't have links.");
+    if (!isOrdinary(thread)) throw new Error("Thread unavailable.");
     const ctx = await this.linkContext(thread.projectId);
     let found = mustLinkTarget(target, ctx);
     // A number alone can name a PR. Keep the issue fallback for refresh to correct if offline.

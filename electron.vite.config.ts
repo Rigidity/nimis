@@ -14,10 +14,7 @@ export default defineConfig({
   preload: {
     plugins: [externalizeDepsPlugin()],
     resolve: { alias: shared },
-    build: { rollupOptions: { input: { index: "src/preload/index.ts", incognito: "src/preload/incognito.ts" }, output: { format: "cjs", entryFileNames: "[name].cjs" } } },
+    build: { rollupOptions: { output: { format: "cjs", entryFileNames: "[name].cjs" } } },
   },
-  renderer: {
-    ...rendererConfig,
-    build: { rollupOptions: { input: { index: "src/renderer/index.html", incognito: "src/renderer/incognito.html" } } },
-  },
+  renderer: rendererConfig,
 });

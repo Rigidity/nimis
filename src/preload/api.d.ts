@@ -9,8 +9,6 @@ declare global {
     revealLocalLink?: (url: string) => Promise<void>;
     testWakeAlarm?: (start: boolean) => Promise<void>;
     setReadingMusic?: (active: boolean) => Promise<void>;
-    openIncognito?: () => Promise<void>;
-    onIncognitoShortcut?: (open: () => void) => () => void;
     nimis: NimisApi;
   }
 }

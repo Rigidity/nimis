@@ -9,6 +9,7 @@ import { eventsConnected } from "./httpBridge";
 import { RefreshFailure } from "./settingsDraft";
 import { showError } from "./errors";
 import { drafts } from "./drafts";
+import { localWindow } from "./localWindow";
 
 /** A thread's task counts from what the backend sent, keeping `old` when they're unchanged so rows showing them don't re-render. */
 function taskCounts({ subagents, otherTasks }: TaskCounts, old?: TaskCounts): TaskCounts {
@@ -119,10 +120,19 @@ export function useBackendState() {
   const prunePending = useRef(false);
   // Removing a project doesn't send individual thread-deleted events. Wait for
   // both current reads, even when a project save supersedes just one of them.
-  const prune = () => {
-    if (!prunePending.current || !projectSync.ready || !threadSync.ready) return;
+  const prune = async () => {
+    const ready = () => prunePending.current && projectSync.ready && threadSync.ready;
+    if (!ready()) return;
+    // Private threads waiting for an answer aren't listed, but what was typed in one is still the user's.
+    let withheld: string[] = [];
+    try {
+      if (localWindow()) withheld = (await window.nimis.listPrivateThreads()).threads.map(t => t.id);
+    } catch {
+      return; // Better a stale draft than a lost one. The next load tries again.
+    }
+    if (!ready()) return;
     prunePending.current = false;
-    drafts.prune(new Set(threadSync.value.map(t => t.id)), new Set(projectSync.value.map(p => p.id)));
+    drafts.prune(new Set([...threadSync.value.map(t => t.id), ...withheld]), new Set(projectSync.value.map(p => p.id)));
   };
   const loadProjects = () => projectSync.load(window.nimis.listProjects(), prune);
   const loadThreads = () => threadSync.load(window.nimis.listThreads(), prune);

@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { NO_PROJECT } from "@shared/types";
-import { legacyPrivateAssistant, legacyPrivateChat, makeBackend, tempDir, waitFor } from "../test/helpers";
+import { insertPrivate, legacyPrivateAssistant, legacyPrivateChat, makeBackend, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import type { AgentInput } from "./runner";
 import { Store } from "./db";
@@ -27,9 +27,9 @@ function seed(dir: string) {
   // A private thread made on the new thread page, which has a folder and isn't the window's.
   const folder = join(dir, "general", "current");
   mkdirSync(folder, { recursive: true });
-  const current = store.insertThread({ id: "current", projectId: NO_PROJECT, title: "Current", titleSource: "user", titledAtTurn: 0, status: "idle",
+  const current = insertPrivate(store, { id: "current", projectId: NO_PROJECT, title: "Current", titleSource: "user", titledAtTurn: 0, status: "idle",
     workspace: "local", cwd: folder, worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null,
-    permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0, privacy: "private" });
+    permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0 });
   store.appendEvent(current.id, { kind: "user", text: "kept as is", fromUser: true });
   const snapshot = (id: string) => JSON.stringify(store.listEvents(id));
   const before = {
@@ -77,18 +77,15 @@ describe("folding the former private window into private threads", () => {
     expect(store["db"].prepare("SELECT 1 FROM projects WHERE id = ?").get(assistant.projectId)).toBeUndefined();
     expect(store.isPrivateHome(assistant.projectId)).toBe(false);
     expect(store.legacyPrivateMemory(assistant.id)).toBe("Call me Sam.\nKeep it short.");
-    // Shown in this Mac's window, still out of shared lists.
+    // Waiting for the user to keep or delete them, like the private thread that was already there, and out of every list until then.
     const ids = [chat.id, empty.id, assistant.id];
-    expect(backend.listThreads(undefined, true).map(x => x.id)).toEqual(expect.arrayContaining([...ids, ordinary.id, current.id]));
-    // On top of No project, above the private thread that was already there.
-    const top = Math.max(...ids.map(id => store.getThread(id)!.position));
-    expect(top).toBeLessThan(store.getThread(current.id)!.position);
+    expect((await backend.listPrivateThreads()).threads.map(x => x.id).sort()).toEqual([...ids, current.id].sort());
     expect(backend.listThreads().map(x => x.id)).toEqual([ordinary.id]);
     for (const id of ids) expect(backend.getThread(id)).toBeUndefined();
     await backend.shutdown();
   });
 
-  it("sends the seed ahead of the next message only, then runs as an ordinary private thread", async () => {
+  it("sends the seed ahead of the next message only, then runs as an ordinary thread, once the user keeps it", async () => {
     const dir = tempDir();
     const { assistant } = seed(dir);
     const sent: AgentInput[] = [];
@@ -99,6 +96,8 @@ describe("folding the former private window into private threads", () => {
     });
     try {
       const t = await makeBackend(dir);
+      t.backend.keepPrivateThread(assistant.id);
+      expect(t.thread(assistant.id)).toMatchObject({ hideFromComputers: true, projectId: NO_PROJECT });
       t.backend.sendMessage(assistant.id, "What about Tuesday?");
       await waitFor(() => t.results(assistant.id).length === 1, "first turn");
       expect(sent[0].text).toContain("Standing instructions");
@@ -174,7 +173,7 @@ describe("folding the former private window into private threads", () => {
     expect(JSON.stringify(store.listEvents(assistant.id))).toBe(before.assistant);
     expect(store.legacyPrivateThreads().sort()).toEqual([empty.id, assistant.id].sort());
     expect(store.legacyPrivateMemory(assistant.id)).toBe("Call me Sam.\nKeep it short.");
-    // Rows still waiting stay out of the window's list: a hidden home, or a chat with no folder to run in.
+    // Rows still waiting stay out of what the user is asked about: a hidden home, or a chat with no folder to run in.
     const shown = store.listThreads(undefined, true).map(x => x.id);
     expect(shown).toContain(chat.id);
     for (const legacy of [empty, assistant]) expect(shown).not.toContain(legacy.id);
@@ -199,7 +198,7 @@ describe("folding the former private window into private threads", () => {
 
   it("changes nothing, and still starts, when the copy can't be made", async () => {
     const dir = tempDir();
-    const { chat, assistant, before } = seed(dir);
+    const { chat, assistant, current, before } = seed(dir);
     const backUp = vi.spyOn(Store.prototype, "backUpLegacyPrivate").mockImplementation(() => { throw new Error("Disk full"); });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -208,7 +207,8 @@ describe("folding the former private window into private threads", () => {
       expect(t.store.legacyPrivateThreads()).toHaveLength(3);
       expect(t.store.getThread(assistant.id)).toMatchObject({ projectId: assistant.projectId, assistant: true });
       expect(JSON.stringify(t.store.listEvents(chat.id))).toBe(before.chat);
-      expect(t.backend.listThreads(undefined, true).map(x => x.id)).not.toContain(chat.id);
+      expect(await t.backend.listPrivateThreads()).toMatchObject({ threads: [{ id: current.id }], unread: 3 });
+      expect(() => t.backend.keepPrivateThread(chat.id)).toThrow(/isn't waiting/);
       await t.backend.shutdown();
     } finally {
       backUp.mockRestore();

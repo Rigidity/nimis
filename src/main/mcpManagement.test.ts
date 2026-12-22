@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import { makeProject, waitFor } from "../test/helpers";
+import { withhold, makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 
 it.each(["assistant", "worker"])("requires explicit direction and manages ordinary sessions from a %s", async role => {
@@ -11,7 +11,7 @@ it.each(["assistant", "worker"])("requires explicit direction and manages ordina
   const target = await backend.createThread({ ...base, prompt: "hi", provider: "codex" });
   await waitFor(() => t.results(target.id).length === 1, "first turn");
   const seq = backend.getEvents(target.id).findLast(e => e.event.kind === "reply")!.seq;
-  const hidden = await backend.createThread({ ...base, privacy: "private", fromUser: true, prompt: "hello" });
+  const hidden = withhold(t.store, (await backend.createThread({ ...base, fromUser: true, prompt: "hello" })).id);
   const lead = role === "assistant" ? await backend.createAssistant({ permissionMode: "auto" })
     : await backend.createThread({ ...base, prompt: "slow report" });
   if (role === "assistant") backend.sendMessage(lead.id, "slow report");

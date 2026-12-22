@@ -62,6 +62,7 @@ function mount() {
     reorderProjects: vi.fn(async () => {}),
     reorderThreads: vi.fn(async () => {}),
     listTemplates: vi.fn(async (): Promise<unknown[]> => []),
+    listPrivateThreads: vi.fn(async (): Promise<unknown> => ({ threads: [], unread: 0, copies: [] })),
   };
   vi.stubGlobal("window", { nimis: api });
   function render() {
@@ -120,6 +121,18 @@ it("replays approval requests once and removes even unseen resolved and deleted 
   read.resolve([{ id: "done" }, request, { id: "old", threadId: "gone" }, { id: "keep" }]);
   await drain();
   expect(render().approvals).toEqual([request, { id: "keep" }, { id: "new" }]);
+});
+
+it("keeps what was typed in a private thread that waits for an answer, and drops nothing when it can't tell", async () => {
+  const { api, render, emit } = mount();
+  api.listThreads.mockResolvedValue([{ id: "t" }]);
+  api.listPrivateThreads.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ threads: [{ id: "withheld" }], unread: 0, copies: [] });
+  render();
+  await drain();
+  expect(drafts.prune).not.toHaveBeenCalled();
+  emit({ type: "resync" });
+  await drain();
+  expect(drafts.prune).toHaveBeenCalledExactlyOnceWith(new Set(["t", "withheld"]), new Set());
 });
 
 it("prunes only against reconciled membership after both reads and a superseding project save", async () => {

@@ -8,8 +8,6 @@ export const WINDOW_PORT = "window-port";
 
 /** The browser host's methods, which the main process runs on its pages when the backend asks. */
 export const BROWSER_METHODS = [
-  "openTemporary",
-  "closeTemporary",
   "open",
   "close",
   "state",

@@ -24,11 +24,3 @@ describe("processTransport", () => {
     await transport.close();
   });
 });
-
-it("rejects script launchers before starting an isolated Codex session", () => {
-  const dir = tempDir();
-  const script = join(dir, "codex");
-  writeFileSync(script, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  vi.stubEnv("NIMIS_CODEX", script);
-  expect(() => processTransport(dir, undefined, { directBinary: true, args: [], env: {} })).toThrow("native Codex");
-});

@@ -605,7 +605,7 @@ export function DesktopSettings({ pair, threads, openThread, openPeer }: {
       )}
       {(s.group || !s.device) && <section className="space-y-3 border-t pt-3">
         <h3 className="font-medium">Link a Mac</h3>
-        <p>Only link Macs you own. Every linked Mac can read every thread except private ones and those you hide from other computers (right-click one, or Settings → Threads), answer approvals, run paid work and setup scripts, update apps, and add or remove Macs.</p>
+        <p>Only link Macs you own. Every linked Mac can read every thread except those you hide from other computers (right-click one, or Settings → Threads), answer approvals, run paid work and setup scripts, update apps, and add or remove Macs.</p>
         {s.pending ? <>
           <p className="wrap-anywhere"><strong>{s.pending.name}</strong> wants to join. Confirm only if the new Mac shows this fingerprint.</p>
           <code className="block select-all">{s.pending.fingerprint.slice(0, 16)}</code>

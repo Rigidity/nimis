@@ -1211,7 +1211,7 @@ const saving = saved.automaticSaving === false
 [`src/main/privateFold.ts`](src/main/privateFold.ts)
 
 ~~~~ts
-  return `${NIMIS_NOTE} This private thread comes from Nimis's former private window, where Claude answered without tools. This session starts fresh. The quoted messages are history only. Follow the user's latest message.
+  return `${NIMIS_NOTE} This thread comes from Nimis's former private window, where Claude answered without tools. This session starts fresh. The quoted messages are history only. Follow the user's latest message.
 ${memory.trim() ? `Standing instructions the user saved for this conversation (quoted):\n${quoted(memory)}\n` : ""}${recent ? `Recent conversation, oldest first:\n${recent}\nEnd of recent conversation.` : "No earlier messages."}`;
 ~~~~
 
@@ -1706,7 +1706,7 @@ Propose one ordinary assistant change. For create use primaryId null, a name and
 
 ### propose_worker_role
 
-Propose a shared role for future workers. Bypass saves immediately. Otherwise the user reviews on Mac or paired phone until decided or turn end. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account, privacy or schedule changes.
+Propose a shared role for future workers. Bypass saves immediately. Otherwise the user reviews on Mac or paired phone until decided or turn end. Omitting permissionMode keeps the saved limit. Other omitted presets reset to defaults. No account or schedule changes.
 
 - `role.replaceRoleId` — Replace a role from current_thread in the same scope. Omit to create.
 - `role.projectId` — Repository ID from list_projects or null for all projects.
@@ -1945,7 +1945,7 @@ Ring this Mac now until acknowledged, with optional ntfy backup. Requires an exp
 
 ### watch_thread
 
-Replace watched events. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No private threads or circular watches.
+Replace watched events. Paired desktops' threads are checked every few seconds while online. Paid follow-up needs both desktops online. News batches after your turn. Snooze holds updates until rechecked. Settlement pauses watches until reopen for future events. No circular watches.
 
 - `threadId` — The thread's id, from list_threads or current_thread.
 - `events` — Replacement events: "finished" (it finished its turn (and any background work), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).

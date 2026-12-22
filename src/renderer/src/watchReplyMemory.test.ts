@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { BackendEvent, Thread } from "@shared/types";
+import type { BackendEvent } from "@shared/types";
 import type { ReplyMemory } from "@shared/memory";
 import { watchReplyMemory } from "./watchReplyMemory";
 
@@ -29,7 +29,7 @@ it("drops delayed results after forgetting and switching homes, even for the sam
   close();
 });
 
-it.each(["private", "incognito"] as const)("discards a late inspection after %s access loss", async privacy => {
+it("discards a late inspection once its thread is deleted", async () => {
   const focus = new EventTarget();
   let emit!: (event: BackendEvent) => void;
   let resolve!: (value: ReplyMemory) => void;
@@ -39,7 +39,7 @@ it.each(["private", "incognito"] as const)("discards a late inspection after %s 
   };
   const show = vi.fn();
   const close = watchReplyMemory(focus, api, "home", "owner", 3, show);
-  emit({ type: "thread-updated", thread: { id: "owner", privacy } as Thread });
+  emit({ type: "thread-deleted", threadId: "owner" });
   resolve({ suppliedAt: 1, partial: false, inspectionPartial: false, entries: [{ source: "old", text: "hidden" }] });
   focus.dispatchEvent(new Event("focus"));
   expect(api.inspectReplyMemory).toHaveBeenCalledOnce();

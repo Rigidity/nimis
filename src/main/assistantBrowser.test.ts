@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { FakeBrowserHost } from "../sandbox/fakeBrowser";
-import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { insertPrivate, makeBackend, makeProject, waitFor } from "../test/helpers";
 import { feedSdk } from "../test/sdkEvents";
 import { browserAccess } from "./assistantBrowser";
 import { browserPartition } from "./browser";
@@ -195,7 +195,7 @@ it("keeps profile selection scoped to the active home and refuses a private prim
   expect(browser.partitions.get(second.id)).toBe(browserPartition(second.projectId));
   expect(backend.getBrowser(id)).toBeNull();
   const hidden = store.insertProject({ id: "hidden", name: "Hidden", path: join(dir, "hidden"), assistant: true, setupScript: "", createdAt: 1 });
-  const local = store.insertThread({ ...primary, id: "local", projectId: hidden.id, cwd: hidden.path, privacy: "private" });
+  const local = insertPrivate(store, { ...primary, id: "local", projectId: hidden.id, cwd: hidden.path });
   expect(() => backend.getAssistantBrowserProfile(hidden.id, local.id)).toThrow(/unavailable/);
   await expect(backend.setAssistantBrowserProfile(hidden.id, local.id, 0, "home")).rejects.toThrow(/unavailable/);
   await expect(backend.navigateBrowser(local.id, go)).rejects.toThrow();

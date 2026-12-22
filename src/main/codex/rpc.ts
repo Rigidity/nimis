@@ -4,7 +4,7 @@
 // nimis's tools.
 
 import { type ChildProcessByStdio, spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -70,28 +70,11 @@ export function findCodex(env: NodeJS.ProcessEnv = process.env): string | null {
 export function processTransport(
   cwd: string,
   track?: (child: SessionChild) => void,
-  options?: { env: NodeJS.ProcessEnv; args: string[]; directBinary: true },
 ): CodexTransport {
   const binary = findCodex();
   if (!binary) throw new Error("Codex isn't installed: Nimis looks for the Codex app, or the codex command.");
-  if (options?.directBinary) {
-    // Incognito waits for the app server itself to exit before deleting its home.
-    // Script launchers can exit while their child is still writing. This checks
-    // the executable format only. As with normal sessions the install must be trusted.
-    const fd = openSync(binary, "r");
-    try {
-      const header = Buffer.alloc(4);
-      readSync(fd, header);
-      // Mach-O 64-bit, universal Mach-O, ELF.
-      if (!["cffaedfe", "cafebabe", "cafebabf", "7f454c46"].includes(header.toString("hex"))) {
-        throw new Error("Incognito requires a native Codex executable.");
-      }
-    } finally {
-      closeSync(fd);
-    }
-  }
   // In a process group of its own, so what it starts can be told from nimis's own processes and stopped with it.
-  const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server", ...(options?.args ?? [])], { cwd, env: options?.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+  const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server"], { cwd, stdio: ["pipe", "pipe", "pipe"], detached: true });
   track?.(child);
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {
