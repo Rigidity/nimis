@@ -79,25 +79,24 @@ export function setThemeState(next: ThemeState): void {
   show(next);
 }
 
-/** Answers can come back out of order: only the latest question's counts. */
 let asked = 0;
-async function load(): Promise<void> {
-  const ask = ++asked;
-  const next = await window.nimis.themeState();
-  if (ask === asked) setThemeState(next);
+let answered = 0;
+/** Shows an answer, unless a later question was answered first. One that failed doesn't count. */
+async function ask(question: Promise<ThemeState>): Promise<void> {
+  const mine = ++asked;
+  const next = await question;
+  if (mine < answered) return;
+  answered = mine;
+  setThemeState(next);
 }
 
-async function choose(...choice: Parameters<typeof window.nimis.chooseTheme>): Promise<void> {
-  const ask = ++asked;
-  const next = await window.nimis.chooseTheme(...choice);
-  if (ask === asked) setThemeState(next);
-}
+const load = () => ask(window.nimis.themeState());
 
 /** Picks a theme and shows it at once: for this device alone once it has one of its own, or for all. */
-export const pickTheme = (choice: ThemeChoice): Promise<void> => choose(choice, state.own ? "device" : "shared");
+export const pickTheme = (choice: ThemeChoice): Promise<void> => ask(window.nimis.chooseTheme(choice, state.own ? "device" : "shared"));
 
 /** Gives this device a theme of its own, the shared one to begin with, or takes it back to that. */
-export const setOwnTheme = (on: boolean): Promise<void> => choose(on ? state.shared : null, "device");
+export const setOwnTheme = (on: boolean): Promise<void> => ask(window.nimis.chooseTheme(on ? state.shared : null, "device"));
 
 /** Shows the saved theme now, then follows nimis and the system. Call once, after window.nimis is set. */
 export function startAppearance(): void {

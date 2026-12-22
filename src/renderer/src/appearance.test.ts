@@ -95,7 +95,7 @@ describe("a window", () => {
   async function page(saved?: ThemeState) {
     const { el, vars, classes } = root();
     const storage = new Map(saved ? [["nimis.themeState", JSON.stringify(saved)]] : []);
-    const asked: ((next: ThemeState) => void)[] = [];
+    const asked: ((next: ThemeState | Promise<never>) => void)[] = [];
     let tell!: (e: { type: string }) => void;
     const answer = () => new Promise<ThemeState>((resolve) => asked.push(resolve));
     vi.stubGlobal("document", { documentElement: el });
@@ -108,7 +108,7 @@ describe("a window", () => {
     vi.resetModules();
     const appearance = await import("./appearance");
     appearance.startAppearance();
-    const reply = async (n: number, next: ThemeState) => (asked[n](next), new Promise((r) => setTimeout(r)));
+    const reply = async (n: number, next: ThemeState | Promise<never>) => (asked[n](next), new Promise((r) => setTimeout(r)));
     return { ...appearance, el, vars, classes, turn, storage, nimis, reply, tell: (type: string) => tell({ type }) };
   }
 
@@ -150,6 +150,7 @@ describe("a window", () => {
       p.setThemeState(state("light", [theme({ dark })], own));
       const html = renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AppearanceSettings)));
       const checked = (pattern: RegExp) => html.match(pattern)?.[0].match(/aria-checked="(\w+)"/)?.[1];
+      expect(html.match(/aria-label="Delete [^"]*"/g)).toEqual(['aria-label="Delete t"']);
       return { own: checked(/<button[^>]*id="own-theme"[^>]*>/), picked: [...html.matchAll(/<button[^>]*role="radio"[^>]*>/g)].filter(([tag]) => tag.includes('aria-checked="true"')).map(([tag]) => tag.match(/value="(\w+)"/)?.[1]) };
     };
     expect(drawn()).toEqual({ own: undefined, picked: ["light"] });
@@ -182,12 +183,39 @@ describe("a window", () => {
     await p.reply(0, state("light"));
     expect(p.vars.get("--background")).toBe("#1f1410");
   });
+
+  it("shows an older answer when the newer question failed", async () => {
+    const p = await page();
+    const refused = expect(p.pickTheme("gone")).rejects.toThrow("no such theme");
+    await p.reply(1, Promise.reject(new Error("no such theme")));
+    await refused;
+    await p.reply(0, state("t", [theme({ dark })]));
+    expect(p.vars.get("--background")).toBe("#1f1410");
+  });
+
+  it("keeps the theme from last time while nimis can't be reached, and follows it once it can", async () => {
+    const p = await page(state("t", [theme({ dark })]));
+    await p.reply(0, Promise.reject(new Error("offline")));
+    expect(p.vars.get("--background")).toBe("#1f1410");
+    p.tell("resync");
+    await p.reply(1, state("light"));
+    expect(p.vars.size).toBe(0);
+  });
+
+  it("changes theme even with no room to remember it", async () => {
+    const p = await page();
+    vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } });
+    await p.reply(0, state("t", [theme({ dark })]));
+    expect(p.vars.get("--background")).toBe("#1f1410");
+  });
 });
 
-it("starts with the app, and colors its code and toasts", () => {
+it("starts with the app, has a page in Settings, and colors code and toasts", () => {
   const source = (file: string) => readFileSync(join(import.meta.dirname, file), "utf8");
   expect(source("main.tsx")).toMatch(/^startAppearance\(\);$/m);
   expect(source("components/ai-elements/code-block.tsx")).toContain("codeColors(useAppearance())");
+  expect(source("App.tsx")).toContain("return <AppearanceSettings />;");
+  expect(source("ChangesPanel.tsx")).toContain("codeColors(useAppearance())");
   expect(source("ReviewDiff.tsx")).toContain("...colors, tokenizeMaxLineLength");
   expect(source("components/ui/sonner.tsx")).toContain("theme={mode}");
 });

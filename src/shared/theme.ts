@@ -277,8 +277,8 @@ export interface Theme {
   dark?: Palette;
 }
 
-/** What's picked in Settings → Appearance: a built-in, or a saved theme's id. */
 export const BUILT_IN_CHOICES = ["system", "light", "dark"] as const;
+/** What's picked in Settings → Appearance: a built-in, or a saved theme's id. */
 export type ThemeChoice = string;
 export const isBuiltInChoice = (choice: unknown): choice is (typeof BUILT_IN_CHOICES)[number] => (BUILT_IN_CHOICES as readonly unknown[]).includes(choice);
 

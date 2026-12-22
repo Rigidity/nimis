@@ -27,8 +27,8 @@ function Swatch({ vars }: { vars: DerivedPalette["vars"] }) {
 
 function describe(theme: Theme, palettes: DerivedPalette[]): string {
   const modes = theme.light && theme.dark ? "Follows the device’s light or dark setting." : theme.dark ? "Always dark." : "Always light.";
-  // The accent can move twice, once for buttons and once for text, but it's one color.
-  const moved = palettes.reduce((n, { corrections }) => n + new Set(corrections.map((c) => c.color.replace(" as text", ""))).size, 0);
+  // A color can move more than once (as text, as a fill, as a button), but it's still one color.
+  const moved = palettes.reduce((n, { corrections }) => n + new Set(corrections.map((c) => c.color.replace(/ as .*/, ""))).size, 0);
   return moved ? `${modes} ${moved} ${moved === 1 ? "color was" : "colors were"} adjusted to stay readable.` : modes;
 }
 
@@ -38,14 +38,15 @@ export function AppearanceSettings() {
   const [deleting, setDeleting] = useState<Theme | null>(null);
   const choice = state.own ?? state.shared;
   const paired = state.own !== undefined;
-  // Working out a palette takes a few milliseconds, too long to repeat whenever the page is drawn.
+  // Working out a palette takes a few milliseconds, too long to repeat for every answer that changes no theme.
   const options = useMemo(() => [
     ...BUILT_INS.map((b) => ({ ...b, palettes: b.modes.map((mode) => derivePalette(BUILT_IN_PALETTES[mode], mode)), theme: null })),
     ...state.themes.map((theme) => {
       const palettes = derivedPalettes(theme);
       return { choice: theme.id, name: theme.name, description: describe(theme, palettes), theme, palettes };
     }),
-  ], [state.themes]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- each answer brings new objects for the same themes
+  ], [JSON.stringify(state.themes)]);
   return (
     <>
       {paired && (
