@@ -1745,11 +1745,11 @@ export function App() {
       */}
       {!narrow && (
         <div
-          className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background pr-[calc(0.75rem+env(safe-area-inset-right))]"
+          className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background page-strip pr-[calc(0.75rem+env(safe-area-inset-right))]"
           // Elsewhere there are no window controls to clear, so the sidebar runs to the top and the strip starts beside it.
           style={isMac ? undefined : { left: sidebar.width }}
         >
-          {isMac && <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar" style={{ width: sidebar.width }} />}
+          {isMac && <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar sidebar-strip" style={{ width: sidebar.width }} />}
           {topStrip}
         </div>
       )}
@@ -3916,7 +3916,7 @@ function SettingsView({
               </Card>
             </>
           )}
-          <div className={cn("space-y-1 rounded-md bg-background p-2", (pending || errors.length || phone.pending || phone.errors.length) && "sticky bottom-2")}>
+          <div className={cn("space-y-1 rounded-md p-2", (pending || errors.length || phone.pending || phone.errors.length) && "sticky bottom-2 bg-background")}>
             {(phone.pending || phone.errors.length > 0) && <AutosaveStatus queue={destinations} />}
             {phone.errors.length > 0 && (
               <Button size="sm" variant="outline" onClick={() => destinations.takeFailed()}>Use current phone destination</Button>

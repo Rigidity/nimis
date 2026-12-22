@@ -359,6 +359,20 @@ body[inert] * {
       background-color: color-mix(in srgb, var(--sidebar) var(--sidebar-panel), transparent);
     }
   }
+  /* The strip across the window's top, which pages scroll under: the same panel and the same part of the
+     image, but opaque. */
+  .page-strip {
+    :root[data-theme-image] & {
+      --strip: color-mix(in srgb, var(--background) var(--page-panel), transparent);
+      background: linear-gradient(var(--strip), var(--strip)), var(--theme-image) center / cover fixed var(--background);
+    }
+  }
+  .sidebar-strip {
+    :root[data-theme-image] & {
+      --strip: color-mix(in srgb, var(--sidebar) var(--sidebar-panel), transparent);
+      background: linear-gradient(var(--strip), var(--strip)), var(--theme-image) center / cover fixed var(--sidebar);
+    }
+  }
   /* The empty page has little on it, so the image shows in full around a card. */
   .page-card {
     :root[data-theme-image] & {
