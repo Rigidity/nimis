@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isatty } from "node:tty";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { app, BrowserWindow, contentTracing, dialog, ipcMain, MessageChannelMain, Notification, shell, utilityProcess, type UtilityProcess } from "electron";
 import { processMetrics } from "./electronMetrics";
 import { Rpc } from "@shared/rpc";
@@ -35,12 +35,19 @@ if (smoke) {
   app.setPath("sessionData", app.getPath("userData"));
   process.env.NIMIS_RUN_DIR = join(smoke, "run");
 }
-const installedMac = app.isPackaged && process.platform === "darwin";
-if (installedMac) {
-  // The updater already waits for exit. A Finder duplicate must leave before
+const installed = app.isPackaged;
+// An AppImage's own files are only mounted while it runs, so go by the folder it's installed in, which
+// updates replace. What its runtime sets is for it alone, not for agents and the apps Nimis opens.
+const appImage = installed && process.platform === "linux" ? process.env.APPIMAGE : undefined;
+if (appImage) for (const key of ["APPIMAGE", "APPDIR", "ARGV0", "OWD"]) delete process.env[key];
+const appDir = appImage ? dirname(appImage) : app.getAppPath();
+if (installed) {
+  // The updater already waits for exit. A Finder or app menu duplicate must leave before
   // shell startup, app.whenReady and any window or shutdown handlers.
   if (!app.requestSingleInstanceLock()) process.exit(0);
   delete process.env.ELECTRON_RENDERER_URL;
+}
+if (installed && process.platform === "darwin") {
   // LaunchServices supplies a minimal PATH.
   importLoginPath("/bin/zsh", ["/opt/homebrew/bin", "/usr/local/bin"]);
 } else if (process.platform === "linux" && !isatty(0)) {
@@ -170,7 +177,7 @@ function startBackend(): void {
   backend = rpc;
   const config: BackendConfig = {
     userData: app.getPath("userData"),
-    appPath: app.getAppPath(),
+    appPath: appDir,
     runRoot,
     mainPid: process.pid,
     rendererUrl: process.env.ELECTRON_RENDERER_URL ?? null,
@@ -428,7 +435,7 @@ async function takeSingleInstanceLock(): Promise<boolean> {
   }
   return true;
 }
-const locked = installedMac || takeSingleInstanceLock();
+const locked = installed || takeSingleInstanceLock();
 app.on("second-instance", () => {
   // A nimis on its way out leaves the window to the one replacing it.
   if (quitting) return;
@@ -451,7 +458,7 @@ function started(): void {
 function markReady(): void {
   if (hasStarted || !backendProcess || quitting) return;
   hasStarted = true;
-  writePidFile(runRoot, { pid: process.pid, dir: app.getAppPath() });
+  writePidFile(runRoot, { pid: process.pid, dir: appDir });
   tellBackend("started");
 }
 

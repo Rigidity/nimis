@@ -1,0 +1,209 @@
+// Linux CI: takes the AppImage `npm run install:linux` installed through its real life: first start
+// from the menu entry, an update that fails, one that's cut off, and one built by `npm run relaunch`.
+// It uses the real install and profile paths and sudo, so it only runs on GitHub's disposable runners:
+//   xvfb-run -a node_modules/.bin/tsx test/linux-package.ts
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+// @ts-expect-error Plain JavaScript, shared with the updater.
+import { digest } from "../scripts/linux-app.mjs";
+import { defaultDatabasePath, defaultRunRoot, electronBinary, launchWhenExited, processesUsing, readPidFile } from "../src/main/relaunch";
+
+if (process.platform !== "linux" || process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted")
+  throw new Error("This replaces the user's installed Nimis and profile. It only runs on a GitHub-hosted runner.");
+
+const root = join(homedir(), ".local/opt/nimis");
+const app = join(root, "app");
+const image = join(app, "Nimis.AppImage");
+const launcher = join(root, "nimis-launch");
+const entry = join(homedir(), ".local/share/applications/nimis.desktop");
+const runRoot = defaultRunRoot();
+const database = defaultDatabasePath();
+const built = JSON.parse(readFileSync("dist/linux/app/build.json", "utf8")).commit as string;
+
+let stepStarted = Date.now();
+function step(name: string): void {
+  console.log(`\n== ${name} (previous step ${Math.round((Date.now() - stepStarted) / 1000)} s)`);
+  stepStarted = Date.now();
+}
+async function until<T>(what: string, check: () => T | null | undefined | false | Promise<T | null | undefined | false>, seconds = 60): Promise<T> {
+  const end = Date.now() + seconds * 1000;
+  for (;;) {
+    const value = await check();
+    if (value !== null && value !== undefined && value !== false) return value;
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** The processes `match` accepts, by what they run and their command line. */
+function processes(match: (exe: string, command: string) => boolean): number[] {
+  return readdirSync("/proc").filter((pid) => {
+    try {
+      return /^\d+$/.test(pid) && match(readlinkSync(`/proc/${pid}/exe`), readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " "));
+    } catch {
+      return false;
+    }
+  }).map(Number);
+}
+const serving = () => processes((exe) => exe === image);
+/** The installed app once it has started, as a process other than `not`. */
+const started = (commit: string, not?: number, seconds?: number) => until(`${commit.slice(0, 7)} to start`, () => {
+  const record = readPidFile(runRoot);
+  if (!record || record.pid === not || !alive(record.pid)) return null;
+  assert.equal(record.dir, app);
+  return commitIn(app) === commit ? record.pid : null;
+}, seconds);
+const commitIn = (dir: string) => JSON.parse(readFileSync(join(dir, "build.json"), "utf8")).commit as string;
+async function quit(pid: number): Promise<void> {
+  process.kill(pid, "SIGTERM");
+  await until("Nimis to quit", () => !alive(pid) && serving().length === 0);
+}
+const stages = () => readdirSync(root).filter((name) => name.startsWith(".stage-"));
+async function settled(): Promise<void> {
+  await until("the updater to finish", () => stages().length === 0);
+  // Nothing it started may keep its lock.
+  await until("the update lock", () => spawnSync("flock", ["-n", join(root, "update.lock"), "true"]).status === 0, 10);
+}
+/** The desktop's menu: its own short PATH, and nothing of this terminal's. */
+const menu = { HOME: homedir(), DISPLAY: process.env.DISPLAY!, XAUTHORITY: process.env.XAUTHORITY ?? "", SHELL: "/bin/bash", PATH: "/usr/bin:/bin" };
+const read = (query: string) => {
+  const db = new DatabaseSync(database, { readOnly: true });
+  try {
+    return db.prepare(query).get();
+  } finally {
+    db.close();
+  }
+};
+
+step("Refuses to start without the sandbox, and says how to set it up");
+assert.equal(readFileSync("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").trim(), "1", "the runner no longer restricts user namespaces, so this proves nothing");
+const refused = spawnSync(launcher, { encoding: "utf8", env: menu, timeout: 30_000 });
+console.log(refused.stderr);
+assert.equal(refused.status, 1);
+const commands = refused.stderr.split("\n").filter((line) => line.startsWith("sudo "));
+assert.equal(commands.length, 2);
+assert(!existsSync(database));
+for (const command of commands) execFileSync("sh", ["-c", command], { stdio: "inherit" });
+
+step("Keeps what a checkout install left");
+const checkout = spawn(electronBinary(process.cwd()), [process.cwd()], { stdio: "inherit" });
+await until("the checkout to start", () => readPidFile(runRoot)?.pid === checkout.pid);
+const db = new DatabaseSync(database);
+db.exec("CREATE TABLE ci_marker (value TEXT); INSERT INTO ci_marker VALUES ('from the checkout')");
+db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('relaunchPolicy', '\"approve\"')").run();
+db.close();
+checkout.kill("SIGTERM");
+await until("the checkout to quit", () => checkout.exitCode !== null || checkout.signalCode !== null);
+await until("its profile to be free", async () => (await processesUsing(database))?.length === 0);
+
+step("Starts from the menu entry");
+const probe = mkdtempSync(join(tmpdir(), "nimis-login-path-"));
+const profile = [".bash_profile", ".bash_login", ".profile"].map((name) => join(homedir(), name)).find((file) => existsSync(file)) ?? join(homedir(), ".profile");
+appendFileSync(profile, `\nexport PATH="$PATH:${probe}"\n`);
+execFileSync("desktop-file-validate", [entry], { stdio: "inherit" });
+execFileSync("gio", ["launch", entry], { env: menu, stdio: "inherit" });
+let pid = await started(built);
+assert.equal((read("SELECT value FROM ci_marker") as { value: string }).value, "from the checkout");
+const windows = execFileSync("xwininfo", ["-root", "-tree"], { encoding: "utf8" }).split("\n").filter((line) => /nimis/i.test(line));
+console.log(windows.join("\n"));
+const wmClass = /^StartupWMClass=(.+)$/m.exec(readFileSync(entry, "utf8"))![1];
+assert(windows.some((line) => line.includes(`" "${wmClass}")`) || line.includes(`("${wmClass}" `)), `no window has the class ${wmClass}`);
+
+const mounted = readlinkSync(`/proc/${pid}/exe`);
+assert.match(mounted, /^\/tmp\/\.mount_[^/]+\/nimis$/);
+const running = (type: string) => processes((exe, command) => exe === mounted && command.includes(type));
+assert.equal(processes((_exe, command) => command.includes("--no-sandbox")).length, 0);
+const renderer = running("--type=renderer")[0];
+const status = readFileSync(`/proc/${renderer}/status`, "utf8");
+assert.match(status, /^NSpid:\s+\d+\s+\d+/m, "the renderer has no namespace of its own");
+assert.match(status, /^Seccomp:\s+2$/m);
+const [backend] = (await processesUsing(database))!.filter((opener) => opener !== pid);
+const environment = readFileSync(`/proc/${backend}/environ`, "utf8").split("\0");
+assert(environment.find((line) => line.startsWith("PATH="))?.split(/[=:]/).includes(probe), "the login shell's PATH is missing");
+assert.deepEqual(environment.filter((line) => /^(APPIMAGE|APPDIR|ARGV0|OWD)=/.test(line)), []);
+
+step("A second click brings the running one forward");
+execFileSync(launcher, { env: menu, stdio: "inherit", timeout: 30_000 });
+assert.equal(readPidFile(runRoot)?.pid, pid);
+await until("the second one to be gone", () => serving().length === 1);
+
+step("Packages a build that doesn't start");
+const slot = mkdtempSync(join(tmpdir(), "nimis-broken-"));
+execFileSync(image, ["--appimage-extract"], { cwd: slot, stdio: "ignore" });
+const appDir = join(slot, "squashfs-root");
+writeFileSync(join(appDir, "resources/app/out/main/index.js"), "if (process.env.NIMIS_TEST_HANG) setInterval(() => {}, 1000);\nelse process.exit(3);\n");
+const next = join(slot, "dist/linux/app");
+cpSync(app, next, { recursive: true });
+rmSync(join(next, "Nimis.AppImage"));
+const tools = join(homedir(), ".cache/nimis-packaging");
+const tool = (name: string) => join(tools, readdirSync(tools).find((file) => file.startsWith(name + "-"))!);
+execFileSync(tool("appimagetool"), ["--appimage-extract-and-run", "--no-appstream", "--runtime-file", tool("runtime"), appDir, join(next, "Nimis.AppImage")],
+  { stdio: "ignore", env: { ...process.env, ARCH: "x86_64" } });
+const broken = "f".repeat(40);
+writeFileSync(join(next, "build.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(next, "build.json"), "utf8")), commit: broken }));
+const seal: string = digest(next);
+writeFileSync(join(next, "seal"), seal);
+const update = () => launchWhenExited(runRoot, slot, pid, { commit: broken, macSeal: seal, fallback: app });
+
+step("Refuses a build that changed after it was approved, and one with no checksum");
+chmodSync(join(next, "icon.png"), 0o600);
+await assert.rejects(async () => update(), /Could not stage/);
+chmodSync(join(next, "icon.png"), 0o644);
+await assert.rejects(async () => launchWhenExited(runRoot, slot, pid, { commit: broken, fallback: app }), /Could not stage/);
+assert(alive(pid));
+assert.equal(commitIn(app), built);
+await settled();
+
+step("Rolls back when the new version doesn't start");
+await update();
+assert(stages().length === 1);
+process.kill(pid, "SIGTERM");
+pid = await started(built, pid);
+await settled();
+assert.match(readFileSync(join(runRoot, "launch.log"), "utf8"), /did not report ready/);
+assert.equal(digest(app), readFileSync(join(app, "seal"), "utf8"));
+
+step("Goes back to the old version when an update is cut off");
+process.env.NIMIS_TEST_HANG = "1";
+await update();
+delete process.env.NIMIS_TEST_HANG;
+process.kill(pid, "SIGTERM");
+await until("the new version to be in place and running", () => commitIn(existsSync(app) ? app : next) === broken && existsSync(app) && serving().length === 1 && !alive(pid));
+const updater = processes((_exe, command) => command.includes("install-linux.mjs apply"));
+assert.equal(updater.length, 1);
+const hung = processes((exe) => /^\/tmp\/\.mount_[^/]+\/nimis$/.test(exe));
+for (const victim of [...updater, ...serving(), ...hung]) spawnSync("kill", ["-9", String(victim)]);
+await until("everything to be gone", () => serving().length === 0);
+assert.equal(commitIn(app), broken);
+execFileSync("gio", ["launch", entry], { env: menu, stdio: "inherit" });
+pid = await started(built, pid);
+await settled();
+
+step("Updates to a branch with npm run relaunch");
+const remote = execFileSync("git", ["config", "--get", "remote.origin.url"], { encoding: "utf8" }).trim();
+const commit = execFileSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.com", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "An update"], { encoding: "utf8" }).trim();
+assert(remote.startsWith("/"), "expected a local remote");
+execFileSync("git", ["push", "--quiet", remote, `${commit}:refs/heads/ci/update`], { stdio: "inherit" });
+execFileSync("npm", ["run", "relaunch", "--", "ci/update"], { stdio: "inherit" });
+pid = await started(commit, pid, 120);
+await settled();
+assert.equal(JSON.parse(readFileSync(join(app, "build.json"), "utf8")).branch, "ci/update");
+assert.equal((read("SELECT value FROM ci_marker") as { value: string }).value, "from the checkout");
+assert.equal(digest(app), readFileSync(join(app, "seal"), "utf8"));
+
+step("Quits, and opens again from the menu");
+await quit(pid);
+execFileSync("gio", ["launch", entry], { env: menu, stdio: "inherit" });
+await quit(await started(commit, pid));
+step("Done");

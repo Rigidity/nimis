@@ -40,7 +40,7 @@ npm run dev
 
 `npm run dev` opens the Nimis window. To install Nimis as a regular Mac app instead, follow [Installing on macOS](docs/install-macos.md).
 
-On Linux, follow [Run on Linux from a checkout](docs/linux.md) first.
+On Linux, follow [Nimis on Linux](docs/linux.md) to install it as an app or run it from a checkout.
 
 ### Your first thread
 

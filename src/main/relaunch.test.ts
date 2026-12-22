@@ -1056,15 +1056,15 @@ describe("the app's relauncher", () => {
   });
 
   it("uses staging mode before approval and requires a complete package seal", async () => {
-    const seal = "a".repeat(40) + ":" + "b".repeat(40);
+    const seal = process.platform === "linux" ? "sha256:" + "a".repeat(64) : "a".repeat(40) + ":" + "b".repeat(40);
     const stage = (output: string) => packageForRelaunch("feature", "/slot", async (command, dir, line) => {
-      expect(command).toMatch(/package-mac\.mjs' --stage 'feature'$/);
+      expect(command).toMatch(process.platform === "linux" ? /package-linux\.mjs' --stage 'feature'$/ : /package-mac\.mjs' --stage 'feature'$/);
       expect(dir).toBe("/slot");
       line(output);
     }, () => {});
     await expect(stage("nimis-seal=" + seal)).resolves.toBe(seal);
     for (const output of ["", "nimis-seal=" + seal.slice(1)])
-      await expect(stage(output)).rejects.toThrow("Missing macOS package signature");
+      await expect(stage(output)).rejects.toThrow("Missing the package's seal");
   });
 
   it("requires Settings approval for the exact ready macOS package even for a rebuild of the same commit", async () => {

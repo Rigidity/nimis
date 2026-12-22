@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import type { RelaunchInfo, RelaunchState } from "@shared/types";
+import { PACKAGE_SEAL, signsBuild } from "@shared/packageSeal";
 import { APPLIED_MIGRATIONS_KEY, migrationHash } from "./db";
 import { confirmCliRelaunch } from "./confirmCliRelaunch";
 import { findCommand } from "./commands";
@@ -14,14 +15,14 @@ import { checkoutRoot, git, realPath } from "./git";
 import { lsofMissing, procOpeners } from "./procFs";
 
 /**
- * Build in two private clones ("slots"). macOS runs the installed bundle,
- * other platforms run a slot directly. A new build goes into a slot that is neither
+ * Build in two private clones ("slots"). macOS, and Linux once Nimis is installed there, run the
+ * installed app; otherwise a slot runs directly. A new build goes into a slot that is neither
  * running nor the last one launched, and the app only quits once that build has succeeded.
  */
 
 // Electron's shared chunks can move within out/main. Find the package root
 // from the script itself, including when invoked via tsx from the CLI.
-function macScript(name: string): string {
+function packageScript(name: string): string {
   let dir = import.meta.dirname;
   // src/main, out/main or out/main/chunks. Never search above the package.
   for (let depth = 0; depth <= 3; depth++) {
@@ -34,6 +35,14 @@ function macScript(name: string): string {
   }
   throw new Error("Missing " + name);
 }
+
+/** Whether `dir` is an installed app (on macOS the code inside it), rather than a slot or checkout. */
+const isInstalled = (dir: string) =>
+  dir.endsWith(".app/Contents/Resources/app") || (process.platform === "linux" && existsSync(join(dir, "Nimis.AppImage")));
+
+/** Whether builds go into an installed app. On Linux that's once install-linux.mjs has put its launcher there. */
+const packagesBuilds = () =>
+  process.platform === "darwin" || (process.platform === "linux" && existsSync(join(homedir(), ".local/opt/nimis/nimis-launch")));
 
 const SLOTS = ["a", "b"];
 
@@ -56,6 +65,7 @@ export function defaultDatabasePath(): string {
 
 /** A build ready to launch. */
 export interface BuiltApp {
+  /** What the user approves when the build is packaged for an installed app (see PACKAGE_SEAL). */
   macSeal?: string;
   dir: string;
   branch: string;
@@ -334,8 +344,8 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   if (!existsSync(join(dir, "out", "main", "index.js"))) throw new Error(`Building ${o.branch} didn't produce out/main/index.js.`);
 
   let macSeal: string | undefined;
-  if (process.platform === "darwin" && !o.run) {
-    step("Packaging Nimis.app");
+  if (!o.run && packagesBuilds()) {
+    step(process.platform === "darwin" ? "Packaging Nimis.app" : "Packaging Nimis");
     macSeal = await packageForRelaunch(o.branch, dir, run, line);
   }
 
@@ -345,17 +355,20 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   return { dir, branch: o.branch, commit, subject, migrations, ...(macSeal && { macSeal }) };
 }
 
+const SEAL_LINE = new RegExp(`^nimis-seal=(${PACKAGE_SEAL.source})$`);
+
 /** Only an explicit install or an approved relaunch may use the persistent key. */
 export async function packageForRelaunch(branch: string, dir: string, run: CommandRunner, line: (s: string) => void): Promise<string> {
   if (isolatedTest() && run === loginShell) throw new Error("Packaging is disabled in tests.");
   let seal: string | undefined;
   const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  await run(`node ${quote(macScript("package-mac.mjs"))} --stage ${quote(branch)}`, dir, output => {
-    const match = /^nimis-seal=([a-f0-9]{40}:[a-f0-9]{40})$/.exec(output);
+  const script = process.platform === "linux" ? "package-linux.mjs" : "package-mac.mjs";
+  await run(`node ${quote(packageScript(script))} --stage ${quote(branch)}`, dir, output => {
+    const match = SEAL_LINE.exec(output);
     if (match) seal = match[1];
     else line(output);
   });
-  if (!seal) throw new Error("Missing macOS package signature");
+  if (!seal) throw new Error("Missing the package's seal");
   return seal;
 }
 
@@ -400,18 +413,18 @@ export function launchWhenExited(root: string, dir: string, pid: number | null, 
       if (!existsSync(binary)) throw new Error(`There's no Electron in ${slot}; build it again.`);
       const base = realpathSync(tmpdir()) + "/nimis-test-";
       if (!realpathSync(slot).startsWith(base) || realpathSync(binary) !== join(realpathSync(slot), "node_modules/electron/dist/fake-electron")
-          || !readFileSync(binary, "utf8").startsWith("#!/bin/sh\n") || slot.endsWith(".app/Contents/Resources/app")) {
+          || !readFileSync(binary, "utf8").startsWith("#!/bin/sh\n") || isInstalled(slot)) {
         throw new Error("App launch is disabled in tests.");
       }
     }
   }
-  const installed = [dir, o.fallback].find(path => path?.endsWith(".app/Contents/Resources/app"));
-  if (process.platform === "darwin" && (o.commit || installed)) {
+  const installed = [dir, o.fallback].find(path => path && isInstalled(path));
+  if (installed || o.macSeal || (process.platform === "darwin" && o.commit)) {
     const node = findCommand("node");
     if (!node) throw new Error("Cannot update Nimis without Node on PATH.");
     mkdirSync(root, { recursive: true });
     const unlock = o.commit ? lockRunFolder(root) : () => {};
-    return stageMac(node, root, dir, pid, installed, o).finally(unlock);
+    return stageInstalled(node, root, dir, pid, installed, o).finally(unlock);
   }
   const binary = electronBinary(dir);
   if (!existsSync(binary)) throw new Error(`There's no Electron in ${dir}; build it again.`);
@@ -433,17 +446,17 @@ export function launchWhenExited(root: string, dir: string, pid: number | null, 
 }
 
 // The updater must finish staging before we give up the slot or quit.
-async function stageMac(node: string, root: string, dir: string, pid: number | null, installed: string | null | undefined, o: LaunchOptions): Promise<void> {
+async function stageInstalled(node: string, root: string, dir: string, pid: number | null, installed: string | null | undefined, o: LaunchOptions): Promise<void> {
   const log = openSync(launchLog(root), "a");
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(node, [macScript("install-mac.mjs"), "prepare", root, String(pid ?? 0),
+      const child = spawn(node, [packageScript(process.platform === "darwin" ? "install-mac.mjs" : "install-linux.mjs"), "prepare", root, String(pid ?? 0),
         o.relaunchId ?? "", o.commit ?? "", installed ?? "", o.macSeal ?? ""], {
         cwd: dir, env: cleanEnv(), stdio: ["ignore", log, log],
       });
       child.once("error", reject).once("exit", code => {
         if (code === 0) resolve();
-        else reject(new Error(`Could not stage Nimis.app. See ${launchLog(root)}.`));
+        else reject(new Error(`Could not stage the new Nimis. See ${launchLog(root)}.`));
       });
     });
   } finally {
@@ -564,7 +577,7 @@ export async function databaseOwners(openers: number[], recorded: number | undef
 /** Where `dir` (an app's folder) gets its code: its origin remote, its commit, and the branch it's on, if any. */
 export async function describeCheckout(root: string, dir: string): Promise<{ source: string; commit: string; branch: string | null } | null> {
   try {
-    if (dir.endsWith(".app/Contents/Resources/app")) return JSON.parse(readFileSync(join(dir, "build.json"), "utf8"));
+    if (isInstalled(dir)) return JSON.parse(readFileSync(join(dir, "build.json"), "utf8"));
     const source = await git(dir, "config", "--get", "remote.origin.url");
     const commit = await git(dir, "rev-parse", "HEAD");
     const branch = await git(dir, "rev-parse", "--abbrev-ref", "HEAD");
@@ -645,7 +658,7 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
 
   const message = [
     "Every thread’s session will stop.",
-    built.macSeal && "This signs the build with your local Nimis identity. Only approve code you trust with Nimis’s permissions.",
+    signsBuild(built.macSeal) && "This signs the build with your local Nimis identity. Only approve code you trust with Nimis’s permissions.",
     migrations > 0 && `Database changes on startup: ${migrations}. These persist even if Nimis rolls back.`,
     warning,
     `Commit: ${built.commit}`,
@@ -672,16 +685,17 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
     );
   }
 
-  // macOS locks and checks the approved seal while staging. Other platforms run the slot
+  // An installed app's update locks and checks the approved seal while staging. A slot runs
   // directly, so hold the build lock from final verification until the handoff is recorded.
-  const unlock = process.platform === "darwin" ? undefined : lockRunFolder(o.root);
+  const packaged = process.platform === "darwin" || !!built.macSeal;
+  const unlock = packaged ? undefined : lockRunFolder(o.root);
   try {
     await (o.verify ?? verifyBuild)(built);
     if (!checkCliPolicy(o.database) && automatic) throw new Error("Relaunch policy changed. Retry to confirm.");
     const latest = migrationWarning(built, readDatabaseState(o.database));
     if (latest && latest !== warning) throw new Error(latest);
     if (o.launch) o.launch(o.root, built.dir, running?.pid ?? null);
-    else await launchWhenExited(o.root, built.dir, running?.pid ?? null, { commit: built.commit, macSeal: built.macSeal, fallback: process.platform === "darwin" ? running?.dir : undefined });
+    else await launchWhenExited(o.root, built.dir, running?.pid ?? null, { commit: built.commit, macSeal: built.macSeal, fallback: packaged ? running?.dir : undefined });
     recordLaunch(o.root, built);
   } finally {
     unlock?.();
@@ -690,8 +704,8 @@ export async function relaunchFromCli(o: RelaunchFromCliOptions): Promise<void> 
     o.log("Started Nimis.");
     return;
   }
-  // Staging a signed bundle can take minutes. Never signal a recycled PID.
-  if (!o.launch && process.platform === "darwin") {
+  // Staging a package can take minutes. Never signal a recycled PID.
+  if (!o.launch && packaged) {
     const current = readPidFile(o.root);
     const stillOpen = await findOpeners(o.database);
     if (!current || current.pid !== running.pid || current.dir !== running.dir ||

@@ -7,6 +7,7 @@ import { replyText, type Thread } from "@shared/types";
 import { desktopName, type DesktopState, type DesktopView, type DesktopUpdate, type DesktopAction } from "@shared/desktop";
 import { FormPage } from "./FormParts";
 import { PendingApproval } from "./Timeline";
+import { signsBuild } from "@shared/packageSeal";
 import { providerLabel } from "@shared/providers";
 import { Owner, useDecisionOwner } from "./decisionOwner";
 import { showError, errorText } from "./errors";
@@ -380,7 +381,7 @@ function Updates({ state, showLocal }: { state: DesktopState; showLocal: boolean
             " (" +
             build.commit +
             ")?" +
-            (build.macSeal ? "\nRelaunch signs this build. Only approve code you trust with Nimis’s permissions." : "")
+            (signsBuild(build.macSeal) ? "\nRelaunch signs this build. Only approve code you trust with Nimis’s permissions." : "")
           : "Build " + target + " on " + label + "? Only build trusted code. Build scripts run with your account.";
       if (!confirm(warning)) return;
       wait(true);
@@ -418,7 +419,7 @@ function Updates({ state, showLocal }: { state: DesktopState; showLocal: boolean
                 ? build.branch + " · " + build.subject + " · " + build.commit
                 : ""}
         </p>
-        {build.status === "ready" && build.macSeal && (
+        {build.status === "ready" && signsBuild(build.macSeal) && (
           <p>Relaunch signs this build. Only approve code you trust with Nimis’s permissions.</p>
         )}
         {health.expected && (

@@ -1933,7 +1933,7 @@ export type RelaunchState =
       branch: string;
       commit: string;
       subject: string;
-      /** Binds Settings approval to the displayed macOS package. */
+      /** Binds Settings approval to the displayed package (see packageSeal.ts). */
       macSeal?: string;
       /** Why relaunching into it needs confirming (its code is older than the database, say), or null. */
       warning: string | null;

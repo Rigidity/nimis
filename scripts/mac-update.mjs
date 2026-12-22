@@ -30,11 +30,13 @@ export function handoffValidator(validate, pin, seal, verify = verifySigner, rea
   };
 }
 
-export async function replace({ stage, target, roots, original, commit, validate, running, open, ready, stop }) {
+// Linux (install-linux.mjs) has one fixed location, so it passes its own find, name and publishedName.
+export async function replace({ stage, target, roots, original, commit, validate, running, open, ready, stop,
+  find = () => findInstallation(roots), name = appName, publishedName = replacementName }) {
   const backup = join(stage, "previous.app");
-  const next = join(stage, appName);
+  const next = join(stage, name);
   let launch = target;
-  const unchanged = () => findInstallation(roots) === (original ? target : undefined) && identity(target) === original;
+  const unchanged = () => find() === (original ? target : undefined) && identity(target) === original;
   if (!unchanged()) throw Error("Install location changed during handoff");
   if (original) validate(target);
   if (running(target)) throw Error("Nimis is already running");
@@ -45,18 +47,18 @@ export async function replace({ stage, target, roots, original, commit, validate
     if (commit) {
       const candidate = identity(next);
       validate(next, commit);
-      launch = join(dirname(target), replacementName(next));
+      launch = join(dirname(target), publishedName(next));
       if (!candidate || running(target) || !unchanged() || identity(next) !== candidate) throw Error("Install changed during validation");
       if (original) {
         publish(target, backup);
         saved = true;
       }
-      if (findInstallation(roots)) throw Error("Destination occupied");
+      if (find()) throw Error("Destination occupied");
       publish(next, launch);
       published = candidate;
     }
     const expected = published || original;
-    const intact = () => expected && findInstallation(roots) === launch && identity(launch) === expected;
+    const intact = () => expected && find() === launch && identity(launch) === expected;
     if (!intact()) throw Error("Install changed before launch");
     open(false, launch);
     if (!await ready(launch)) throw Error("Nimis did not report ready");
@@ -71,7 +73,7 @@ export async function replace({ stage, target, roots, original, commit, validate
         if (running(launch) || identity(launch) !== published) throw Error("Cannot safely roll back. Backup: " + backup);
         publish(launch, join(stage, "failed.app"));
       }
-      if (findInstallation(roots) || identity(backup) !== original) throw Error("Cannot restore backup at " + backup);
+      if (find() || identity(backup) !== original) throw Error("Cannot restore backup at " + backup);
       publish(backup, target);
     }
     if (original && unchanged() && !running(target)) {

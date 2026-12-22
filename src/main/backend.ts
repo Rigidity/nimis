@@ -130,6 +130,7 @@ import { measureFolder } from "./disk";
 import { bucket, type DataDirSize, measureDataDir, SizeCache, storageSize, worktreeFolders } from "./storage";
 import { addSizes, NO_SIZE } from "@shared/storageSize";
 import { mapLimit } from "@shared/mapLimit";
+import { signsBuild } from "@shared/packageSeal";
 import {
   type Detection,
   findJiraSite,
@@ -8602,7 +8603,7 @@ export class Backend {
     const settings = this.getSettings();
     if (settings.relaunchPolicy === "never") return blocked;
     const automatic = settings.relaunchPolicy === "approve";
-    const signing = prepared.built?.macSeal
+    const signing = prepared.built && signsBuild(prepared.built.macSeal)
       ? `This signs commit ${prepared.built.commit.slice(0, 7)} with your local Nimis identity. Only approve code you trust with Nimis’s permissions.`
       : "";
     if (!automatic) {
