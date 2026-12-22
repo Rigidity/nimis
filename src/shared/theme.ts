@@ -145,8 +145,10 @@ function hardest(surfaces: Hex[], mode: PaletteMode): Hex {
   return surfaces.reduce((a, b) => (mode === "dark" ? luminance(b) > luminance(a) : luminance(b) < luminance(a)) ? b : a);
 }
 
+const STATUSES = ["success", "warning", "error", "info", "merged"] as const;
+type Status = (typeof STATUSES)[number];
 /** Nimis's own status colors (styles.css), for a palette that doesn't set them. */
-export const STATUS_DEFAULTS: Record<PaletteMode, Record<"success" | "warning" | "error" | "info" | "merged", Hex>> = {
+export const STATUS_DEFAULTS: Record<PaletteMode, Record<Status, Hex>> = {
   light: { success: "#009966", warning: "#e17100", error: "#e7000b", info: "#155dfc", merged: "#7c3aed" },
   dark: { success: "#00bc7d", warning: "#f9a93d", error: "#ff6467", info: "#51a2ff", merged: "#a684ff" },
 };
@@ -186,20 +188,19 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   // on. As fills they're held near the least contrast a bar needs, so a tint barely changes how light the
   // surface is, and text needn't move far to read on it.
   const base = hardest(plain, mode);
-  const given = { success: palette.success, warning: palette.warning, error: palette.error, info: palette.info, merged: palette.merged };
-  const statuses = Object.keys(given) as (keyof typeof given)[];
-  const asked = (key: keyof typeof given) => given[key] ?? STATUS_DEFAULTS[mode][key];
-  const fill = Object.fromEntries(statuses.map((key) => {
+  const layered = hardest(surfaces, mode);
+  const asked = (key: Status) => palette[key] ?? STATUS_DEFAULTS[mode][key];
+  const fill = Object.fromEntries(STATUSES.map((key) => {
     const enough = readable(asked(key), base, mode, GRAPHIC_CONTRAST);
     return [key, shift(enough, !dark, (c) => contrast(c, base) <= GRAPHIC_CONTRAST + 0.4)];
-  })) as Record<keyof typeof given, Hex>;
-  const worst = hardest([...surfaces, ...statuses.flatMap((key) => tints(fill[key], TINTS.notice))], mode);
-  const status = Object.fromEntries(statuses.map((key) => {
+  })) as Record<Status, Hex>;
+  const worst = hardest([...surfaces, ...STATUSES.flatMap((key) => tints(fill[key], TINTS.notice))], mode);
+  const status = Object.fromEntries(STATUSES.map((key) => {
     const under = hardest([worst, ...tints(fill[key], TINTS.hover)], mode);
     const color = readable(asked(key), under, mode);
-    report(key, given[key], color, under);
+    report(key, palette[key], color, under);
     return [key, color];
-  })) as Record<keyof typeof given, Hex>;
+  })) as Record<Status, Hex>;
 
   // Plain text also has a search's marks behind it.
   const marked = hardest([worst, ...tints(fill.warning, TINTS.hover)], mode);
@@ -218,8 +219,8 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   const danger = shift(fill.error, dark, (c) => onFill(label(c), c) >= TEXT_CONTRAST);
 
   const soft = readable(mix(text, background, 0.8), worst, mode);
-  const bar = readable(mix(text, background, 0.5), hardest(surfaces, mode), mode, GRAPHIC_CONTRAST);
-  const outline = readable(mix(text, background, 0.3), hardest(surfaces, mode), mode, GRAPHIC_CONTRAST);
+  const bar = readable(mix(text, background, 0.5), layered, mode, GRAPHIC_CONTRAST);
+  const outline = readable(mix(text, background, 0.3), layered, mode, GRAPHIC_CONTRAST);
 
   // Code sits on the page's background, and in a diff on a tinted row with its changed words tinted again.
   const rows = [fill.success, fill.error].map((c) => mix(c, mix(c, background, TINTS.row), TINTS.word));
@@ -231,7 +232,7 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
     code[key] = readable(from, codeSurface, mode);
     report(`code.${key}`, from, code[key], codeSurface);
   }
-  const chart = CHART_DEFAULTS.map((c) => readable(c, hardest(plain, mode), mode, GRAPHIC_CONTRAST));
+  const chart = CHART_DEFAULTS.map((c) => readable(c, base, mode, GRAPHIC_CONTRAST));
 
   const divider = dark ? mix("#ffffff", background, 0.13) : mix("#000000", background, 0.1);
   const vars: Record<string, string> = {
@@ -250,7 +251,6 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
     "sidebar-border": divider, "sidebar-ring": primary,
     success: status.success, warning: status.warning, "warning-strong": status.warning, info: status.info, merged: status.merged,
     "success-fill": fill.success, added: fill.success, "warning-fill": fill.warning, "info-fill": fill.info, "merged-fill": fill.merged,
-    selection: primary, "selection-foreground": label(primary),
     "foreground-soft": soft, "foreground-bar": bar, "diff-word": `${TINTS.word * 100}%`,
     ...Object.fromEntries(chart.map((c, i) => [`chart-${i + 1}`, c])),
   };

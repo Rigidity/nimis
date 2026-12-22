@@ -289,7 +289,7 @@ body[inert] * {
   :where(:root[data-theme]) :is(.focus-visible\:ring-ring\/50:focus-visible, .has-\[\[data-slot\=input-group-control\]\:focus-visible\]\:ring-ring\/50:has([data-slot="input-group-control"]:focus-visible)) {
     --tw-ring-color: var(--ring);
   }
-  :where(:root[data-theme]) .focus-visible\:ring-destructive\/20:focus-visible {
+  :where(:root[data-theme]) :is(.focus-visible\:ring-destructive\/20, .dark\:focus-visible\:ring-destructive\/40:is(.dark *)):focus-visible {
     --tw-ring-color: var(--destructive-fill);
   }
   :where(:root[data-theme]) :is(.opacity-60, .opacity-70, .opacity-75, .opacity-80, .hover\:opacity-80:hover) {
@@ -302,7 +302,7 @@ body[inert] * {
     color-scheme: dark;
   }
   & ::selection {
-    background-color: var(--selection);
-    color: var(--selection-foreground);
+    background-color: var(--primary);
+    color: var(--primary-foreground);
   }
 }

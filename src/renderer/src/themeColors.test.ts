@@ -1,5 +1,6 @@
 // Keeps the UI's colors within what themes check (src/shared/theme.ts): a color a theme can't change, text
 // faded past what was corrected, or a stronger tint than was allowed for would be unreadable in some theme.
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -51,16 +52,29 @@ describe("the UI's colors", () => {
       // Rows being dragged, and icons that only repeat what's beside them.
       "App.tsx: opacity-50", "QueuePanel.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
     ]);
-    const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:ring-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]) && !match[0].startsWith("dark:"));
+    const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:ring-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]));
     expect(rings.map((f) => f.where)).toEqual([]);
+  });
+
+  it("get a solid, checked color where a class would fade them", () => {
+    const rules = [...customRules.slice(0, customRules.indexOf("\n}\n")).replace(/\/\*.*?\*\//gs, "").matchAll(/([^{}]+)\{\s*([^{}]+?)\s*\}/g)];
+    const color = (name: string) => rules.filter(([, selector]) => new RegExp(name).test(selector)).map(([, , declaration]) => declaration);
+    expect(color(String.raw`\.text-muted-foreground\\/|\.before`)).toEqual(["color: var(--muted-foreground);", "color: var(--muted-foreground);"]);
+    expect(color(String.raw`\.text-(?:sidebar-)?foreground\\/`)).toEqual(["color: var(--foreground-soft);", "color: var(--foreground-soft);"]);
+    expect(color("text-destructive/90")).toEqual(["color: var(--destructive);"]);
+    expect(color(String.raw`\.bg-foreground\\/`)).toEqual(["background-color: var(--foreground-bar);"]);
+    expect(color(String.raw`ring-ring\\/`)).toEqual(["--tw-ring-color: var(--ring);"]);
+    expect(color(String.raw`ring-destructive\\/`)).toEqual(["--tw-ring-color: var(--destructive-fill);"]);
+    expect(color(String.raw`\.opacity-`)).toEqual(["opacity: 1;"]);
+    expect(rules).toHaveLength(9);
   });
 
   it("tint no more strongly than themes allow for", () => {
     const strongest = TINTS.hover * 100;
     const notice = TINTS.notice * 100;
     const over = found(/((?:[\w-]+:|\[[^\]]*\]:)*)bg-(?:primary|success|warning|info|merged|destructive|added)\/(\d+)/g)
-      .filter(({ match }) => Number(match[2]) > (/hover:|focus:/.test(match[1]) ? strongest : notice));
-    // An accent button under the pointer is still a button's fill, whose label is checked on it.
+      .filter(({ match }) => match[0].includes("bg-primary") || Number(match[2]) > (/hover:|focus:/.test(match[1]) ? strongest : notice));
+    // No text is checked on a tint of the accent, so there may be none behind any. An accent button under the pointer is still a button's fill, whose label is checked on it.
     expect(over.map((f) => f.where).filter((where) => !where.endsWith("hover:bg-primary/90")).sort()).toEqual([
       "Search.tsx: bg-warning/25", // A search's mark, which plain text is checked on.
       "SidebarResizeHandle.tsx: bg-primary/50", // A line and a bar's track, with no text.
@@ -118,35 +132,9 @@ it("knows the built-ins' own colors for what a theme leaves out", () => {
   expect(CHART_DEFAULTS.map((_, i) => builtIn(":root")[`chart-${i + 1}`])).toEqual(CHART_DEFAULTS);
 });
 
-it("keeps the built-ins' surfaces, text and accent as they are", () => {
-  const main = (block: ":root" | ".dark") => Object.fromEntries(Object.entries({ ...builtIn(":root"), ...builtIn(block) })
-    .filter(([name]) => ["background", "foreground", "card", "popover", "muted", "muted-foreground", "accent", "sidebar", "primary", "primary-foreground"].includes(name)));
-  expect([main(":root"), main(".dark")]).toMatchInlineSnapshot(`
-    [
-      {
-        "accent": "#f4f4f5",
-        "background": "#ffffff",
-        "card": "#ffffff",
-        "foreground": "#09090b",
-        "muted": "#f4f4f5",
-        "muted-foreground": "#71717b",
-        "popover": "#ffffff",
-        "primary": "#009966",
-        "primary-foreground": "#fafafa",
-        "sidebar": "#fafafa",
-      },
-      {
-        "accent": "#222226",
-        "background": "#0d0d0f",
-        "card": "#151517",
-        "foreground": "#ececee",
-        "muted": "#1e1e21",
-        "muted-foreground": "#8e8e98",
-        "popover": "#18181b",
-        "primary": "#00bc7d",
-        "primary-foreground": "#081a12",
-        "sidebar": "#111114",
-      },
-    ]
-  `);
+// Light and Dark are to look as they did before there were themes. Changing one on purpose changes this too.
+it("keeps every color of the built-ins", () => {
+  const declared = [":root", ".dark"].flatMap((block) => css.slice(css.indexOf(`\n${block} {`), css.indexOf("\n}", css.indexOf(`\n${block} {`))).match(/--[\w-]+: [^;]+;/g) ?? []);
+  expect(declared.length).toBeGreaterThan(80);
+  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("3148f0028ae6aa59");
 });

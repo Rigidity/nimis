@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  CODE_COLORS, contrast, derivePalette, type DerivedPalette, GRAPHIC_CONTRAST, type Hex, luminance, mix, type Palette,
+  CODE_COLORS, contrast, derivePalette, type DerivedPalette, GRAPHIC_CONTRAST, type Hex, luminance, mix, OPTIONAL_COLORS, type Palette,
   type PaletteMode, readable, TEXT_CONTRAST, TINTS,
 } from "./theme";
 
@@ -21,11 +21,9 @@ function randomPalettes(count: number): [PaletteMode, Palette][] {
   let seed = 20261222;
   const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
   const hex = () => `#${Math.floor(next() * 2 ** 24).toString(16).padStart(6, "0")}` as Hex;
-  return Array.from({ length: count }, (_, i) => [i % 2 ? "light" : "dark", {
-    background: hex(), sidebar: hex(), panel: hex(), text: hex(), mutedText: hex(), accent: hex(),
-    success: hex(), warning: hex(), error: hex(), info: hex(), merged: hex(),
-    code: Object.fromEntries(CODE_COLORS.map((c) => [c, hex()])),
-  }]);
+  // Often without the colors a palette may leave out.
+  const some = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.filter(() => next() < 0.7).map((k) => [k, hex()])) as Partial<Record<K, Hex>>;
+  return Array.from({ length: count }, (_, i) => [i % 2 ? "light" : "dark", { background: hex(), text: hex(), accent: hex(), ...some(OPTIONAL_COLORS), code: some(CODE_COLORS) }]);
 }
 
 const SURFACES = ["background", "card", "popover", "muted", "accent", "secondary", "input", "sidebar", "sidebar-accent"];
@@ -54,7 +52,7 @@ function failures({ vars, code, codeSurface }: DerivedPalette): string[] {
     check(`${fill} bar on ${surface}`, v(`${fill}-fill`), v(surface), GRAPHIC_CONTRAST);
   }
   for (const surface of PLAIN) check("a search's mark", v("foreground"), mix(v("warning-fill"), v(surface), TINTS.hover), TEXT_CONTRAST);
-  for (const [label, fill] of [["primary-foreground", "primary"], ["sidebar-primary-foreground", "sidebar-primary"], ["destructive-foreground", "destructive-button"], ["selection-foreground", "selection"]]) {
+  for (const [label, fill] of [["primary-foreground", "primary"], ["sidebar-primary-foreground", "sidebar-primary"], ["destructive-foreground", "destructive-button"]]) {
     check(label, v(label), v(fill), TEXT_CONTRAST);
     for (const surface of SURFACES) check(`${label} under the pointer`, v(label), mix(v(fill), v(surface), 0.9), TEXT_CONTRAST);
   }
