@@ -426,7 +426,7 @@ export type LinkKind = "github-issue" | "github-pr" | "jira";
 /** A GitHub issue's or PR's state, as nimis stores it on a link. */
 export type GitHubState = "open" | "draft" | "merged" | "closed";
 
-/** How a PR's checks stand on its latest commit, as GitHub rolls them up. */
+/** How a PR's checks stand on its latest commit, counting only the newest run of each. */
 export type ChecksState = "passing" | "failing" | "pending";
 
 /** What a PR's reviews decide, as GitHub sums them up. */
