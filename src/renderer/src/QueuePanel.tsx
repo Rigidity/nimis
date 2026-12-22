@@ -308,6 +308,7 @@ function QueueEditor({
   onCancel: () => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
+  const buttons = useRef<HTMLDivElement>(null);
   /** How far each add whose files are still being read or copied has got; saving waits for them, so none is left out. */
   const adding = useRef(new Map<number, UploadProgress>());
   const nextAdd = useRef(0);
@@ -317,6 +318,8 @@ function QueueEditor({
     else adding.current.delete(key);
     setProgress(adding.current.size ? totalProgress(adding.current.values()) : null);
   };
+  // The editor grows as it fills, which would push Save past the end of the queue's list.
+  useEffect(() => buttons.current?.scrollIntoView({ block: "nearest" }), [text, attachments, progress]);
   const canSave = !progress && (!!text.trim() || attachments.length > 0);
   /** Files still being added, so files added meanwhile count them against MAX_ATTACHMENTS. */
   const addingFiles = useRef(0);
@@ -420,7 +423,7 @@ function QueueEditor({
         onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
         aria-label="Edit queued message"
       />
-      <div className="flex items-center justify-end gap-1.5">
+      <div ref={buttons} className="flex items-center justify-end gap-1.5">
         <input
           ref={fileInput}
           type="file"
