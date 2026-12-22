@@ -1449,7 +1449,7 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender: { ...sender, permissionMode: "plan" }, text: "go", delivery: "steer" }))
     .rejects.toThrow(/plan mode/);
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: "go", delivery: "idleOnly", userRequested: true }))
-    .resolves.toEqual({ result: "Sent on the user's request although the worker has higher permissions than your thread." });
+    .resolves.toEqual({ result: "Sent. On the user's request, this went to a worker with higher permissions than your thread." });
   // Snoozing checks the target against the sender's mode, as locally; settling and naming check only the target.
   await expect(handleAgentRequest(b.backend, { kind: "snooze", id: worker.id, sender, minutes: 5 })).rejects.toThrow(/higher permissions/);
   await expect(handleAgentRequest(b.backend, { kind: "snooze", id: worker.id, sender: { ...sender, permissionMode: "plan" }, minutes: 5, userRequested: true }))

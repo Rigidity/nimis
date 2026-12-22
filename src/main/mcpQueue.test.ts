@@ -320,6 +320,29 @@ it("holds a requested fallback after a stop with an empty queue", async () => {
   expect(t.dispatch).not.toHaveBeenCalled();
 });
 
+it("says when a requested steer reaches running work above the permission ceiling", async () => {
+  const t = await steeringFixture();
+  t.backend["store"].updateThread(t.senderId, { permissionMode: "auto" });
+  t.backend["store"].updateThread(t.threadId, { permissionMode: "bypassPermissions" });
+  const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery: "steer", userRequested: true });
+  expect(JSON.parse(result.content[0].text)).toMatchObject({ status: "Steering requested", note: expect.stringMatching(/higher permissions than your thread/) });
+});
+
+it.each(["steer", "idleOnly"] as const)("says when a requested %s starts an idle worker above the permission ceiling", async delivery => {
+  const t = await steeringFixture();
+  const { backend, threadId } = t;
+  const send = (args = {}) => t.tools.call("send_message", { threadId, text: "requested", delivery, ...args });
+  backend["store"].updateThread(t.senderId, { permissionMode: "auto" });
+  backend["store"].updateThread(threadId, { permissionMode: "bypassPermissions" });
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  expect(backend.getThread(threadId)?.status).toBe("idle");
+  expect((await send()).content[0].text).toMatch(/it has higher permissions than your thread/);
+  t.dispatch.mockClear();
+  // An idle worker starts a turn, whichever way it was asked for.
+  expect((await send({ userRequested: true })).content[0].text).toMatch(/^Sent\. On the user's request, .*higher permissions than your thread/);
+  expect(t.dispatch).toHaveBeenCalledTimes(1);
+});
+
 it("names each state that keeps a worker from taking a message now", async () => {
   const t = await steeringFixture();
   const { backend, threadId } = t;

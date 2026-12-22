@@ -633,6 +633,9 @@ for (const path of ["server", "direct"] as const)
       store.enqueue({ id: "waiting", threadId: worker, text: "Earlier work", attachments: [], createdAt: Date.now() });
       await change(effort("low"), /^The worker's queue has messages\..*userRequested/);
       store.dequeue("waiting");
+      const tasks = vi.spyOn(backend as unknown as { hasActiveTasks(id: string): boolean }, "hasActiveTasks").mockReturnValue(true);
+      await change(effort("low"), /^The worker has background tasks running\./);
+      tasks.mockRestore();
       // Everything else still takes the user's request, checked on the Mac holding the thread.
       for (const fields of [{ action: "delete", removeWorktree: false }, { action: "permission", permissionMode: "plan" }, { action: "compact" },
         { action: "fork", seq: 1, prompt: "continue" }, { action: "autoReview", pr: "acme/app#3", enabled: true }])

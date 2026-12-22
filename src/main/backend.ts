@@ -4986,14 +4986,19 @@ export class Backend {
     }
     const ready = this.deliveryTarget(threadId, self, delivery, userRequested, paired);
     signal?.throwIfAborted();
+    // Only the user's request gets past deliveryTarget to a worker above the sender's permissions.
+    const above = !permissionWithin(this.mustThread(threadId).permissionMode, paired ?? this.controlCaller(self).permissionMode);
+    // @prompt Requested delivery above the sender's permissions
+    const note = above && "On the user's request, this went to a worker with higher permissions than your thread.";
+    // @endprompt
+    const sent = note ? `Sent. ${note}` : null;
     if (typeof ready === "string") {
       // Queue source metadata is transient. Keep the validated PR in the durable message.
       if (pr) text = withSenderNote("Target PR: " + pr + "\n" + (parseSenderNote(text)?.text ?? text), self);
       const queued = this.sendAgentMessage(threadId, text, self, { enqueue: true, targetPr: pr });
-      return queued && { ...queued, reason: `Not ${delivery === "steer" ? "steered" : "sent now"}. ${ready} Check get_thread and get_queue before acting.` };
+      return queued && { ...queued, reason: `Not ${delivery === "steer" ? "steered" : "sent now"}. ${ready} Check get_thread and get_queue before acting.`, ...(note && { note }) };
     }
     const { target, queue } = ready;
-    const above = !permissionWithin(target.permissionMode, paired ?? this.controlCaller(self).permissionMode);
     if (delivery === "steer") text = checkedCorrection(text);
     signal?.throwIfAborted();
     // Choose and dispatch synchronously after the last check. A late provider
@@ -5003,9 +5008,7 @@ export class Backend {
         // @prompt Immediate delivery
         source: `Immediate idleOnly delivery from ${self}.${pr ? ` Target PR: ${pr}.` : ""}` });
         // @endprompt
-      // @prompt Requested delivery above the sender's permissions
-      return above ? "Sent on the user's request although the worker has higher permissions than your thread." : null;
-      // @endprompt
+      return sent;
     }
     const canSteer = this.canSteerTurn(target);
     if (canSteer && !queue.paused
@@ -5018,17 +5021,17 @@ export class Backend {
       });
       // @prompt Steering receipt
       return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
-        ...(above && { note: "Steered on the user's request although the worker has higher permissions than your thread." }) };
+        ...(note && { note }) };
       // @endprompt
     }
     const queued = this.sendAgentMessage(threadId, text, self, { correction: true });
-    if (!queued) return null;
+    if (!queued) return sent;
     const reason = queue.paused ? "The queue is paused."
       : this.hasPendingApproval(threadId) ? "An approval or answer is pending."
       : target.status === "idle" ? "Earlier messages are waiting."
       : !canSteer ? "The turn cannot take mid-turn input right now."
       : "Earlier protected messages must go first.";
-    return { ...queued, reason: `Not steered. ${reason} Check get_queue before retrying. Use interrupt_thread for urgent stops.` };
+    return { ...queued, reason: `Not steered. ${reason} Check get_queue before retrying. Use interrupt_thread for urgent stops.`, ...(note && { note }) };
   }
 
   /**
@@ -6552,7 +6555,8 @@ export class Backend {
     if (!rules.enabled) throw new Error("The worker model rules are off, so a model or effort changes only on the user's explicit request (userRequested).");
     const target = this.controlTarget(self, threadId, false, { settledTarget: true }, remote?.permissionMode);
     if (!this.childOf(target, self, remote?.device)) throw new Error("You didn't start this thread, so its model and effort may be the user's choice. Keep them or start a new thread.");
-    const busy = this.workerBusy(target) ?? (this.activeWork(target) ? "The worker has work pending." : null);
+    const busy = this.workerBusy(target) ?? (this.resumes.has(threadId) ? "The worker is resuming after a restart."
+      : this.hasActiveTasks(threadId) ? "The worker has background tasks running." : this.activeWork(target) ? "The worker has work pending." : null);
     if (busy) throw new Error(`${busy} It must be idle with an empty queue and no background tasks to change its model or effort without the user's explicit request (userRequested).`);
     const outside = outsideWorkerRules(rules, { model: change.model ?? target.model ?? PROVIDERS[target.provider].defaultModel, effort: change.effort ?? target.effort });
     if (outside) throw new Error(`${outside} Set a model and effort within the rules together. Anything else needs the user's explicit request (userRequested).`);

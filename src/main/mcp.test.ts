@@ -935,7 +935,7 @@ describe("user-requested overrides", () => {
     t.backend.sendUserMessage(target, "slow");
     await waitFor(() => t.statusOf(target) === "running", "the target's turn");
     expect(await text("send_message", { threadId: target, text: "go", delivery: "steer" })).toMatch(/higher permissions than your thread/);
-    expect(await text("send_message", { threadId: target, text: "go", delivery: "steer", userRequested: true })).toMatch(/Steering requested.*on the user's request although the worker has higher permissions|Queued/);
+    expect(await text("send_message", { threadId: target, text: "go", delivery: "steer", userRequested: true })).toMatch(/(Steering requested|Queued).*this went to a worker with higher permissions than your thread/);
     await t.backend.interruptThread(target);
     await waitFor(() => t.statusOf(target) === "idle", "the target's stop");
 
