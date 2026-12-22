@@ -7,7 +7,7 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import type { Project } from "@shared/types";
 import { command, findCommand, forgetCommand } from "./commands";
@@ -34,15 +34,16 @@ export function githubRepoArg(input: string): string {
   return `${m[1]}/${m[2]}`;
 }
 
-/** Ends each error about where a clone would go. */
+/** Ends errors that another destination would solve. */
 export const CLONE_TO_HINT = "Nothing was changed. To clone it elsewhere, pass cloneTo: another folder name, or a full path.";
 
 /**
  * Whether no clone may go to `path`, a full one. In a .git folder, or as one, the repository's own
- * files would configure git. One named like a partial clone would be deleted as a leftover.
+ * files would configure git. One named like a partial clone would be deleted as a leftover. On a Mac
+ * /System/Volumes/Data is every folder under a second name, which the checks on folders don't see.
  */
 export function isReserved(path: string): boolean {
-  return path.split(sep).some((name) => /^\.git$/i.test(name) || name.toLowerCase().startsWith(PARTIAL));
+  return /^\/System\//i.test(path) || path.split(sep).some((name) => /^\.git$/i.test(name) || name.toLowerCase().startsWith(PARTIAL));
 }
 
 export interface CloneOptions {
@@ -154,7 +155,7 @@ export class ProjectClones {
 
   private async clone(repo: string, folder: string, signal: AbortSignal) {
     const parent = dirname(folder);
-    await mkdir(parent, { recursive: true });
+    const made = await mkdir(parent, { recursive: true });
     await removeLeftovers(parent);
     const partial = join(parent, PARTIAL + randomUUID());
     try {
@@ -177,11 +178,17 @@ export class ProjectClones {
       }
       signal.throwIfAborted();
       // Fails if a file, a link or a folder with anything in it has appeared there meanwhile.
-      await rename(partial, folder).catch((error: NodeJS.ErrnoException) => {
-        throw ["ENOTEMPTY", "EEXIST", "ENOTDIR"].includes(error.code!) ? taken(folder, repo) : error;
+      await rename(partial, folder).catch(async (error: NodeJS.ErrnoException) => {
+        if (!["ENOTEMPTY", "EEXIST", "ENOTDIR"].includes(error.code!)) throw error;
+        // Someone else may have cloned the same one.
+        if (!(await isCloneOf(folder, repo))) throw taken(folder, repo);
       });
     } finally {
       await rm(partial, { recursive: true, force: true });
+      // The folders made for it too, if it failed and nothing else is in them.
+      for (let dir = parent; made && dir.length >= made.length; dir = dirname(dir)) {
+        if (!(await rmdir(dir).then(() => true, () => false))) break;
+      }
     }
   }
 
@@ -278,7 +285,7 @@ async function isCloneOf(folder: string, repo: string) {
 }
 
 async function removeLeftovers(root: string) {
-  for (const name of await readdir(root)) {
+  for (const name of await readdir(root).catch(() => [])) {
     if (!name.startsWith(PARTIAL)) continue;
     const path = join(root, name);
     const made = await stat(path).then((s) => s.mtimeMs, () => Date.now());

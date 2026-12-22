@@ -118,7 +118,6 @@ it("adopts an earlier clone of the repository, and never touches anything else i
   sh(folder, "remote", "add", "origin", "https://github.com/acme/other.git");
   await expect(clone(t.clones, "acme/app")).rejects.toThrow(/isn't a clone of/);
   expect(readFileSync(join(folder, "notes.txt"), "utf8")).toBe("mine");
-  mkdirSync(join(t.root, "acme"), { recursive: true });
   writeFileSync(join(t.root, "file"), "mine");
   await expect(clone(t.clones, "acme/file")).rejects.toThrow(/can't be used/);
   expect(t.add).not.toHaveBeenCalled();
@@ -147,6 +146,19 @@ it("never overwrites what appears in the folder while cloning, or writes through
   await expect(raced).rejects.toThrow(/already exists and isn't a clone of acme\/app\. .*cloneTo/);
   expect(readdirSync(folder)).toEqual(["notes.txt"]);
   expect(t.partials()).toEqual([]);
+
+  // Unless it's the same repository.
+  const again = heldUpload(tempDir());
+  t.github.create("acme/twice");
+  const twice = clone(new ProjectClones({ folder: t.folder, projects: () => [], add: t.add }, { env: { ...t.github.env, ...again.env } }), "acme/twice");
+  await waitForPid(again.pid);
+  const theirs = makeRepo(join(t.root, "twice"));
+  sh(theirs, "remote", "add", "origin", "https://github.com/acme/twice");
+  const head = sh(theirs, "rev-parse", "HEAD");
+  again.go();
+  expect((await twice).path).toBe(theirs);
+  expect(sh(theirs, "rev-parse", "HEAD")).toBe(head);
+  t.add.mockClear();
 
   t.github.create("acme/link");
   const outside = join(t.dir, "outside");
@@ -229,7 +241,7 @@ esac
     const helpers = calls().map((line) => [...line.matchAll(/-c (credential\S*?=)/g)].map(([, key]) => key));
     expect(helpers).toEqual([[], ["credential.helper=", "credential.https://github.com.helper="], []]);
     expect(calls()[1]).toContain(`helper=!'${join(t.dir, "bin/gh")}' auth git-credential`);
-    expect(existsSync(join(t.root, "acme"))).toBe(false);
+    expect(existsSync(t.root)).toBe(false);
   });
   await withFakeGit(t, refuse + `mkdir -p "$folder"; echo ok > "$folder/README.md"`, async (clones) => {
     expect((await clone(clones, "acme/keyed")).path).toBe(join(t.root, "keyed"));
@@ -418,7 +430,7 @@ it("clones beside the projects in the clones folder, and to another name or full
 
   // The same checks as the clones folder's.
   symlinkSync(repo, join(desktop, "linked"));
-  await expect(add("third/app", dir)).rejects.toThrow(/holds other clones/);
+  await expect(add("third/app", dir)).rejects.toThrow(/holds the clones folder/);
   const hidden = legacyPrivateAssistant(store, "Private").cwd!;
   const locked = join(dir, "locked");
   mkdirSync(locked, { mode: 0o500 });
@@ -427,9 +439,29 @@ it("clones beside the projects in the clones folder, and to another name or full
     [".git", /can't be used/], [join(dir, "x/.GIT/hooks"), /can't be used/], [".nimis-clone-x", /can't be used/], [join(dir, ".nimis-clone-x/"), /can't be used/],
     [join(repo, "below"), /in the project/], [join(desktop, "linked/below"), /in the project/], ["linked", /the folder of the project/],
     [hidden, /^Folder unavailable\.$/], [join(hidden, "below"), /^Folder unavailable\.$/],
-    [join(dir, "worktrees/x"), /worktrees folder/], [join(locked, "x"), /can't make folders/], [desktop, /holds other clones/],
+    [join(dir, "worktrees/x"), /worktrees folder/], [join(locked, "x"), /can't make folders/], [desktop, /holds the clones folder/],
   ] as const) await expect(add("third/app", cloneTo), cloneTo).rejects.toThrow(error);
   expect(existsSync(join(repo, "below"))).toBe(false);
+
+  // Nor through a link into .git or below many missing folders, or by a Mac's second name for a folder.
+  mkdirSync(join(dir, "x/.git"), { recursive: true });
+  symlinkSync(join(dir, "x/.git"), join(desktop, "git"));
+  const deep = Array.from({ length: 45 }, (_, i) => `d${i}`).join("/");
+  for (const [cloneTo, error] of [
+    [join(desktop, "git/hooks"), /can't be used/], [join(desktop, "linked", deep), /in the project/], ["/System/Volumes/Data" + join(repo, "below"), /can't be used/], ["n".repeat(300), /can't be used/],
+  ] as const) await expect(add("third/app", cloneTo), cloneTo).rejects.toThrow(error);
+
+  // Folders that are gone or not made yet inside it, but not in the clones folder.
+  const inner = await backend.addProject(makeRepo(join(desktop, "mono/pkg")));
+  rmSync(join(desktop, "mono"), { recursive: true });
+  await expect(add("third/app", "mono")).rejects.toThrow(/mono is where Nimis keeps .*mono\/pkg\. .*cloneTo/);
+  await backend.updateSettings({ worktreesDir: join(dir, "later/worktrees"), clonesDir: desktop });
+  await expect(add("third/app", join(dir, "later"))).rejects.toThrow(/later is where Nimis keeps .*later\/worktrees/);
+  await backend.removeProject(inner.id);
+
+  // A failed clone leaves none of the folders it made.
+  await expect(add("third/missing", join(dir, "typo/x/y"))).rejects.toThrow(/Couldn't/);
+  expect(existsSync(join(dir, "typo"))).toBe(false);
 
   // A project whose folder is gone keeps its place: it may have been another repository's.
   rmSync(own.path, { recursive: true });
@@ -448,8 +480,7 @@ it("clones a repository once when asked for in two places, and never two reposit
   expect(await clones.request("acme/app", "b", { cloneTo: "mine", waitMs: 50 })).toBeNull();
   // In the same folder, in it, or around it.
   for (const cloneTo of [undefined, "APP", "app/inside", t.root])
-    if (cloneTo !== "APP" || process.platform === "darwin")
-      await expect(clones.request("other/app", "b", { cloneTo }), cloneTo).rejects.toThrow(/^acme\/app is being cloned to .*\/app\. Nothing was changed\. .*cloneTo/);
+    await expect(clones.request("other/app", "b", { cloneTo }), cloneTo).rejects.toThrow(/^acme\/app is being cloned to .*\/app\. Nothing was changed\. .*cloneTo/);
   expect(await clones.request("third/app", "c", { cloneTo: "third", waitMs: 50 })).toBeNull();
   upload.go();
   const app = await clone(clones, "acme/app", "b");

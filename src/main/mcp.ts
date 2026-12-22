@@ -307,9 +307,9 @@ const TOOLS = {
       userRequested: userAsked("Required with repo or device."),
     },
     run: async ({ backend, self, call }, { path, repo, cloneTo, device, userRequested }) => {
-      if ((path === undefined) === (repo === undefined)) throw new Error("Give either path, for a folder that's already there, or repo, to clone it (to cloneTo, if given).");
+      if ((path === undefined) === (repo === undefined)) throw new Error("Give either path, for a folder that's already there, or repo, to clone one.");
       if (repo === undefined && cloneTo !== undefined) throw new Error("cloneTo is where to clone repo. For a folder that's already there, give only path.");
-      const source = repo === undefined ? { path: path! } : { repo, ...(cloneTo !== undefined && { cloneTo }) };
+      const source = repo === undefined ? { path: path! } : { repo, cloneTo };
       if (repo === undefined && device === undefined) return addProject(backend, source, self);
       if (userRequested !== true) throw new Error("Only when the user asked for it: pass userRequested.");
       // As for manage_project. A paired desktop checks the rest, as for a local thread.

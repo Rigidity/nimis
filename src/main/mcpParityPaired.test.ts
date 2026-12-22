@@ -607,7 +607,7 @@ for (const path of ["server", "direct"] as const)
       await add({ path: "relative" });
       await add({ repo: "acme/../x" });
       github.create("other/tool");
-      await add({ repo: "other/tool" });
+      expect((await add({ repo: "other/tool" })).text).toMatch(/is the folder of the project tool\. .*pass cloneTo/);
       await add({ repo: "other/tool", cloneTo: "other-tool" });
       await add({ path: folder, cloneTo: "x" });
       await add({});

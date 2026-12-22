@@ -759,7 +759,7 @@ function protectedPath(path: string, remaining = 40): string {
   if (entryAt(path)?.isSymbolicLink()) {
     return protectedPath(resolve(realPath(dirname(path)), readlinkSync(path)), remaining - 1);
   }
-  return join(protectedPath(dirname(path), remaining - 1), basename(path));
+  return join(protectedPath(dirname(path), remaining), basename(path));
 }
 
 /**
@@ -3287,12 +3287,19 @@ export class Backend {
     const usage = "Give cloneTo as a folder name, or a full path like ~/code/app.";
     if (/[\0-\x1f\x7f]/.test(to)) throw new Error(usage);
     const folder = to && !to.includes("/") && !["~", ".", ".."].includes(to) ? join(root, to) : projectPath(to, usage);
-    // An existing folder can be a link elsewhere.
-    const target = protectedPath(folder);
-    if (isReserved(folder) || isReserved(target)) throw new Error(`${folder} can't be used for a clone. ${CLONE_TO_HINT}`);
+    let target: string | undefined;
+    try {
+      // An existing folder can be a link elsewhere.
+      target = protectedPath(folder);
+    } catch { /* Too long a name, say, or a folder Nimis can't read. */ }
+    if (!target || isReserved(folder) || isReserved(target)) throw new Error(`${folder} can't be used for a clone. ${CLONE_TO_HINT}`);
     this.checkProtectedFolder(target);
-    if (insideFolder(protectedPath(root), target)) throw new Error(`cloneTo is the clone's own folder, but ${folder} holds other clones. Give a folder inside it.`);
+    if (insideFolder(protectedPath(root), target)) throw new Error(`cloneTo is the clone's own folder, but ${folder} holds the clones folder. Give a folder inside it.`);
     this.checkCloneTarget(folder, target, dirname(folder), CLONE_TO_HINT);
+    // Folders that are gone, or not made yet, would become the clone's own.
+    for (const path of [this.getSettings().worktreesDir, ...this.store.listProjects().map((p) => p.path)]) {
+      if (!existsSync(path) && insideFolder(protectedPath(projectPath(path)), target)) throw new Error(`${folder} is where Nimis keeps ${path}. ${CLONE_TO_HINT}`);
+    }
     return { folder, target };
   }
 
