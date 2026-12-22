@@ -254,6 +254,14 @@ describe("a window", () => {
     expect(p.vars.get("--background")).toBe("#1f1410");
   });
 
+  it("opens with its last theme's image, before nimis answers", async () => {
+    const p = await page(pictured("a"));
+    expect(p.images.load).toHaveBeenCalledWith("a", expect.any(Function));
+    await p.arrive("a");
+    expect(p.vars.get("--theme-image")).toBe('url("blob:a")');
+    expect(p.nimis.themeState).toHaveBeenCalledTimes(1);
+  });
+
   it("shows only the picked theme's image, whatever order they arrive in", async () => {
     const p = await page();
     p.setThemeState(pictured("a"));

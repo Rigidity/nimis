@@ -60,10 +60,10 @@ const LIGHTEST_DARK = 0.06;
 export const TINTS = { notice: 0.15, hover: 0.25, row: 0.1, word: 0.15 } as const;
 
 /**
- * How much of a background image shows through the page and the sidebar. At least a trace, so surfaces are
- * moved to make room for one, and never so much that the panels stop looking like panels.
+ * How solid the page and the sidebar may be over a background image, in percent. They always let a trace of
+ * it through, so surfaces are moved to make room for one.
  */
-const IMAGE_SHOWS = { least: 0.12, most: 0.3 } as const;
+const MOST_SOLID = 88;
 
 type Rgb = readonly [number, number, number];
 type Lch = readonly [number, number, number];
@@ -71,7 +71,6 @@ type Lch = readonly [number, number, number];
 const toRgb = (hex: Hex): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as unknown as Rgb;
 const toHex = (rgb: Rgb): Hex => `#${rgb.map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255).toString(16).padStart(2, "0")).join("")}`;
 const linear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-const percent = (share: number) => `${Math.round(share * 100)}%`;
 const gamma = (v: number) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
 
 /** WCAG relative luminance, 0 to 1. */
@@ -178,9 +177,9 @@ export function derivePalette(palette: Palette, mode: PaletteMode, image = false
   // Surfaces first: text can only be fitted to surfaces that are clearly light or clearly dark.
   const allowed = (c: Hex) => (dark ? luminance(c) <= LIGHTEST_DARK : luminance(c) >= DARKEST_LIGHT);
   const surface = (color: Hex, ok = allowed) => shift(color, !dark, ok);
-  /** `panel` over the image's worst pixel, with `shows` of the image coming through. */
-  const over = (panel: Hex, shows: number, pixel: Hex = dark ? "#ffffff" : "#000000") => mix(panel, pixel, 1 - shows);
-  const page = (c: Hex) => allowed(image ? over(c, IMAGE_SHOWS.least) : c);
+  /** `panel`, `share` percent of it, over the image's worst pixel. */
+  const over = (panel: Hex, share: number, pixel: Hex = dark ? "#ffffff" : "#000000") => mix(panel, pixel, share / 100);
+  const page = (c: Hex) => allowed(image ? over(c, MOST_SOLID) : c);
   const background = surface(palette.background, page);
   const sidebar = surface(palette.sidebar ?? mix(dark ? "#ffffff" : "#000000", background, dark ? 0.02 : 0.015), page);
   const card = surface(palette.panel ?? (dark ? mix("#ffffff", background, 0.04) : background));
@@ -194,13 +193,14 @@ export function derivePalette(palette: Palette, mode: PaletteMode, image = false
   const accent = raised(palette.panel ? card : background, dark ? 0.08 : 0.045);
   const sidebarAccent = raised(sidebar, dark ? 0.075 : 0.06);
   const input = raised(background, dark ? 0.1 : 0.06);
-  const shows = (panel: Hex) => {
-    let through: number = IMAGE_SHOWS.most;
-    while (through > IMAGE_SHOWS.least && !allowed(over(panel, through))) through -= 0.01;
-    return Math.max(through, IMAGE_SHOWS.least);
+  /** The least of a panel that keeps it clearly light or dark over any image. */
+  const shareOf = (panel: Hex) => {
+    let share = 0;
+    while (share < MOST_SOLID && !allowed(over(panel, share))) share++;
+    return share;
   };
-  const imageShows = { page: shows(background), sidebar: shows(sidebar) };
-  const overImage = image ? (["#ffffff", "#000000"] as const).flatMap((pixel) => [over(background, imageShows.page, pixel), over(sidebar, imageShows.sidebar, pixel)]) : [];
+  const panels = { page: shareOf(background), sidebar: shareOf(sidebar) };
+  const overImage = image ? (["#ffffff", "#000000"] as const).flatMap((pixel) => [over(background, panels.page, pixel), over(sidebar, panels.sidebar, pixel)]) : [];
   const plain = [background, sidebar, card, popover, muted, ...overImage];
   const solid = [...plain, accent, sidebarAccent, input];
   const surfaces = [...solid, ...solid.flatMap((top) => plain.map((under) => mix(top, under, 0.5)))];
@@ -283,8 +283,8 @@ export function derivePalette(palette: Palette, mode: PaletteMode, image = false
     "sidebar-border": divider, "sidebar-ring": button,
     success: status.success, warning: status.warning, "warning-strong": status.warning, info: status.info, merged: status.merged,
     "success-fill": fill.success, added: fill.success, "warning-fill": fill.warning, "info-fill": fill.info, "merged-fill": fill.merged,
-    "foreground-soft": soft, "foreground-bar": bar, "diff-word": percent(TINTS.word),
-    ...(image && { "page-panel": percent(1 - imageShows.page), "sidebar-panel": percent(1 - imageShows.sidebar) }),
+    "foreground-soft": soft, "foreground-bar": bar, "diff-word": `${TINTS.word * 100}%`,
+    ...(image && { "page-panel": `${panels.page}%`, "sidebar-panel": `${panels.sidebar}%` }),
     ...Object.fromEntries(chart.map((c, i) => [`chart-${i + 1}`, c])),
   };
   return { mode, vars, code, codeSurface, corrections };

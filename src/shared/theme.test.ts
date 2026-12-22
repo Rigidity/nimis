@@ -110,6 +110,8 @@ describe("derivePalette", () => {
       }
     }
     expect(derivePalette(SAMPLES.ember[1], "dark").vars).not.toHaveProperty("page-panel");
+    // As much of the image as it may, where the page's color leaves room for it.
+    for (const [name, share] of [["black", "73%"], ["white", "80%"]] as const) expect(derivePalette(SAMPLES[name][1], SAMPLES[name][0], true).vars["page-panel"], name).toBe(share);
   });
 
   it("draws and reports a theme's palettes for the image behind them", () => {
@@ -154,14 +156,18 @@ describe("derivePalette", () => {
         expect(corrections, `${color} as ${name} in ${JSON.stringify({ mode, palette })}`).toContainEqual(expect.objectContaining({ palette: mode, from, to: vars[name] }));
       }
       for (const [key, to] of Object.entries(code)) if (to !== palette.code![key as "comment"]) expect(corrections).toContainEqual(expect.objectContaining({ color: `code.${key}`, to }));
-      for (const { color, contrast } of corrections) if (/^(?:mutedText|accent|success|warning|error|info|merged|accent as text)$|^code/.test(color)) {
+      for (const { color, contrast } of corrections) if (/^(?:mutedText|success|warning|error|info|merged|accent as text)$|^code/.test(color)) {
         expect(contrast!.after, color).toBeGreaterThanOrEqual(TEXT_CONTRAST);
         expect(contrast!.after, color).toBeLessThan(TEXT_CONTRAST + 0.2);
       }
       if (corrections.some((c) => c.color === "error as a button")) {
         const [label, red] = [vars["destructive-foreground"] as Hex, vars["destructive-button"] as Hex];
-        expect(Math.min(...[red, ...SURFACES.map((s) => mix(red, vars[s] as Hex, 0.9))].map((under) => contrast(label, under)))).toBeLessThan(TEXT_CONTRAST + 0.2);
+        expect(Math.min(...[red, ...SOLID.map((s) => mix(red, vars[s] as Hex, 0.9))].map((under) => contrast(label, under)))).toBeLessThan(TEXT_CONTRAST + 0.2);
       }
+      // Buttons need less, but a label on them has to read too.
+      const button = corrections.find((c) => c.color === "accent");
+      if (button) expect(button.contrast!.after).toBeGreaterThanOrEqual(GRAPHIC_CONTRAST);
+      if (button) expect(button.contrast!.after).toBeLessThan(GRAPHIC_CONTRAST + 0.6);
       // Text is also a fill, at 85% under the pointer, which can take it a little further.
       const text = corrections.find((c) => c.color === "text");
       const page = vars.background as Hex;
@@ -183,7 +189,7 @@ describe("derivePalette", () => {
 
   it("gives no color that isn't checked here", () => {
     const labels = ["primary-foreground", "sidebar-primary-foreground", "destructive-foreground"], fills = [...FILLS.map((f) => `${f}-fill`), "primary-fill", "sidebar-primary", "destructive-button", "added"];
-    const checked = new Set([...TEXTS, ...SURFACES, ...labels, ...fills, "ring", "sidebar-ring", "input-border", "foreground-bar"]);
+    const checked = new Set([...TEXTS, ...SOLID, ...labels, ...fills, "ring", "sidebar-ring", "input-border", "foreground-bar"]);
     const { vars } = derivePalette(SAMPLES.ember[1], "dark");
     // Dividers aren't held to a contrast.
     expect(Object.keys(vars).filter((name) => !checked.has(name) && !/^chart-[1-9]$/.test(name))).toEqual(["border", "sidebar-border", "diff-word"]);
