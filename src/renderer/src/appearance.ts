@@ -25,9 +25,9 @@ export interface ThemeRoot {
 }
 
 /** Puts `next` on the page, taking off the variables `before` set. */
-export function applyAppearance(root: ThemeRoot, before: Appearance | null, next: Appearance): void {
+export function applyAppearance(root: ThemeRoot, before: Appearance, next: Appearance): void {
   root.classList.toggle("dark", next.mode === "dark");
-  for (const name of Object.keys(before?.derived?.vars ?? {})) if (!next.derived || !(name in next.derived.vars)) root.style.removeProperty(`--${name}`);
+  for (const name of Object.keys(before.derived?.vars ?? {})) if (!next.derived || !(name in next.derived.vars)) root.style.removeProperty(`--${name}`);
   for (const [name, value] of Object.entries(next.derived?.vars ?? {})) root.style.setProperty(`--${name}`, value);
   if (next.derived) root.dataset.theme = "custom";
   else delete root.dataset.theme;
@@ -61,7 +61,7 @@ function show(next: ThemeState): void {
   // The same colors again (another device's choice, a rename) aren't worth highlighting all code over.
   const key = JSON.stringify([resolved.mode, resolved.palette]);
   if (key !== shown) {
-    const before = shown ? appearance : null;
+    const before = appearance;
     appearance = appearanceOf(resolved);
     applyAppearance(document.documentElement, before, appearance);
     shown = key;
@@ -108,6 +108,9 @@ export function startAppearance(): void {
 // The same getter for a page drawn without a window, as tests draw them.
 const getAppearance = () => appearance;
 const getThemeState = () => state;
+/** Whose theme a change made here is: this device's own once it has one, or everyone's. */
+export const scope = ({ own }: ThemeState): "shared" | "device" => (own ? "device" : "shared");
+
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);

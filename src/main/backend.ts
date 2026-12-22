@@ -1367,7 +1367,7 @@ export class Backend {
       return { stopped: new Set<string>(), uncleared: new Set<string>() };
     });
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
-    this.themes = new Themes(store, () => emit({ type: "themes-changed" }), () => this.now());
+    this.themes = new Themes(store, () => emit({ type: "themes-changed" }));
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     for (const provider of PROVIDER_IDS) {

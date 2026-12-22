@@ -6,7 +6,7 @@ import { codeColors, SHIKI_COLORS } from "./codeColors";
 
 const dark = { background: "#1f1410", text: "#f5e6d8", accent: "#ff7a3d", code: { comment: "#7a5c4a" as Hex } } satisfies Theme["dark"];
 const light = { background: "#f6efe2", text: "#3b2f22", accent: "#8c3f00" } satisfies Theme["light"];
-const theme = (palettes: Pick<Theme, "light" | "dark">, id = "t"): Theme => ({ id, name: id, createdAt: 0, updatedAt: 0, ...palettes });
+const theme = (palettes: Pick<Theme, "light" | "dark">, id = "t"): Theme => ({ id, name: id, ...palettes });
 const state = (shared: string, themes: Theme[] = [], own?: string | null): ThemeState => ({ themes, shared, ...(own !== undefined && { own }) });
 
 describe("resolveTheme", () => {
@@ -41,7 +41,7 @@ it("puts a theme on the page and leaves nothing of it behind for a built-in", ()
   const { el, vars, classes } = root();
   const custom = appearanceOf({ mode: "dark", theme: null, palette: dark });
   const builtIn: Appearance = { mode: "light", derived: null };
-  applyAppearance(el, null, custom);
+  applyAppearance(el, builtIn, custom);
   expect([vars.get("--background"), el.dataset.theme, classes.has("dark")]).toEqual(["#1f1410", "custom", true]);
   applyAppearance(el, custom, builtIn);
   expect([vars.size, "theme" in el.dataset, classes.has("dark")]).toEqual([0, false, false]);
@@ -80,7 +80,7 @@ describe("a window", () => {
 
   /** A page with its own copy of the module, and nimis's answers in the test's hands. */
   async function page(saved?: ThemeState) {
-    const { el, vars } = root();
+    const { el, vars, classes } = root();
     const storage = new Map(saved ? [["nimis.themeState", JSON.stringify(saved)]] : []);
     const asked: ((next: ThemeState) => void)[] = [];
     let tell!: (e: { type: string }) => void;
@@ -88,12 +88,15 @@ describe("a window", () => {
     vi.stubGlobal("document", { documentElement: el });
     vi.stubGlobal("localStorage", { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => void storage.set(k, v) });
     const nimis = { themeState: vi.fn(answer), chooseTheme: vi.fn(answer), onEvent: (listener: typeof tell) => ((tell = listener), () => {}) };
-    vi.stubGlobal("window", { matchMedia: () => ({ matches: false, addEventListener: () => {} }), nimis });
+    const system = { matches: false, listener: () => {} };
+    const media = { get matches() { return system.matches; }, addEventListener: (_: string, listener: () => void) => void (system.listener = listener) };
+    vi.stubGlobal("window", { matchMedia: () => media, nimis });
+    const turn = (dark: boolean) => ((system.matches = dark), system.listener());
     vi.resetModules();
     const appearance = await import("./appearance");
     appearance.startAppearance();
     const reply = async (n: number, next: ThemeState) => (asked[n](next), new Promise((r) => setTimeout(r)));
-    return { ...appearance, el, vars, storage, nimis, reply, tell: (type: string) => tell({ type }) };
+    return { ...appearance, el, vars, classes, turn, storage, nimis, reply, tell: (type: string) => tell({ type }) };
   }
 
   it("opens in its last theme, then follows each change nimis tells it about", async () => {
@@ -108,6 +111,37 @@ describe("a window", () => {
     p.tell("thread-updated");
     p.tell("resync");
     expect(p.nimis.themeState).toHaveBeenCalledTimes(3);
+  });
+
+  it("follows the system's light or dark setting as it changes, unless one is held", async () => {
+    const p = await page();
+    p.turn(true);
+    expect(p.classes.has("dark")).toBe(true);
+    p.setThemeState(state("t", [theme({ light, dark })]));
+    expect(p.vars.get("--background")).toBe("#1f1410");
+    p.turn(false);
+    expect([p.vars.get("--background"), p.classes.has("dark")]).toEqual(["#f6efe2", false]);
+    p.setThemeState(state("light"));
+    p.turn(true);
+    expect(p.classes.has("dark")).toBe(false);
+  });
+
+  it("offers a paired device a theme of its own, and changes the one it's showing", async () => {
+    const p = await page();
+    const { AppearanceSettings } = await import("./AppearanceSettings");
+    const { TooltipProvider } = await import("./components/ui/tooltip");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const drawn = (own?: string | null) => {
+      p.setThemeState(state("light", [theme({ dark })], own));
+      const html = renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AppearanceSettings)));
+      const checked = (pattern: RegExp) => html.match(pattern)?.[0].match(/aria-checked="(\w+)"/)?.[1];
+      return { own: checked(/<button[^>]*id="own-theme"[^>]*>/), picked: [...html.matchAll(/<button[^>]*role="radio"[^>]*>/g)].filter(([tag]) => tag.includes('aria-checked="true"')).map(([tag]) => tag.match(/value="(\w+)"/)?.[1]) };
+    };
+    expect(drawn()).toEqual({ own: undefined, picked: ["light"] });
+    expect(drawn(null)).toEqual({ own: "false", picked: ["light"] });
+    expect(drawn("t")).toEqual({ own: "true", picked: ["t"] });
+    expect([undefined, null, "dark"].map((own) => p.scope(state("light", [], own)))).toEqual(["shared", "shared", "device"]);
   });
 
   it("keeps a newer choice when an older answer comes late", async () => {

@@ -126,8 +126,8 @@ it("keeps a phone's choice for itself apart from one for every device", async ()
   const t = await makeProject();
   onTestFinished(() => t.backend.shutdown());
   t.store.setSetting("remoteDevices", [{ id: "phone", name: "Phone" }]);
-  const { chooseTheme, themeState } = createHandlers(t.backend, { pickDirectory: async () => null, openPath: async () => {}, launch: async () => {}, speech: new FakeSpeech(() => {}) }) as unknown as {
-    chooseTheme(choice: string | null, where: string, device?: string): unknown; themeState(device?: string): unknown;
+  const { chooseTheme, themeState, deleteTheme } = createHandlers(t.backend, { pickDirectory: async () => null, openPath: async () => {}, launch: async () => {}, speech: new FakeSpeech(() => {}) }) as unknown as {
+    chooseTheme(choice: string | null, where: string, device?: string): unknown; themeState(device?: string): unknown; deleteTheme(id: string): void;
   };
   expect(await chooseTheme("dark", "device", "phone")).toEqual({ themes: [], shared: "system", own: "dark" });
   expect(await themeState()).toEqual({ themes: [], shared: "system" });
@@ -135,4 +135,6 @@ it("keeps a phone's choice for itself apart from one for every device", async ()
   expect(await chooseTheme(null, "device", "phone")).toEqual({ themes: [], shared: "light", own: null });
   await expect((async () => chooseTheme("dark", "device"))()).rejects.toThrow("Only a paired device");
   await expect((async () => chooseTheme("dark", "all", "phone"))()).rejects.toThrow("for every device or for this one");
+  deleteTheme(t.backend.themes.create({ name: "Ember", dark }).id);
+  expect(t.backend.themes.list()).toEqual([]);
 });

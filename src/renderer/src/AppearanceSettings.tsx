@@ -5,7 +5,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { chooseTheme, useThemeState } from "./appearance";
+import { chooseTheme, scope, useThemeState } from "./appearance";
 import { showError } from "./errors";
 import { IconButton, SettingRow } from "./FormParts";
 
@@ -57,7 +57,7 @@ export function AppearanceSettings() {
         </Card>
       )}
       <Card className="gap-0 py-0">
-        <RadioGroup aria-label="Theme" value={choice} onValueChange={(next) => pick(next, state.own ? "device" : "shared")} className="gap-0">
+        <RadioGroup aria-label="Theme" value={choice} onValueChange={(next) => pick(next, scope(state))} className="gap-0">
           {options.map(({ choice: value, name, description, palettes, theme }) => (
             <div key={value} className="flex items-center gap-3 px-4.5 py-3 not-first:border-t">
               <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">

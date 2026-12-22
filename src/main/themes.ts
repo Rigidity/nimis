@@ -34,7 +34,7 @@ export interface ThemeStore {
 }
 
 export class Themes {
-  constructor(private store: ThemeStore, private changed: () => void, private now: () => number = Date.now) {}
+  constructor(private store: ThemeStore, private changed: () => void) {}
 
   /** What a window shows: the Mac's own, or the paired device `device`'s. */
   state(device?: string): ThemeState {
@@ -80,8 +80,7 @@ export class Themes {
     if (name === undefined) throw new Error("Give the theme a name.");
     const themes = this.list();
     if (themes.length >= MAX_THEMES) throw new Error(`Nimis keeps up to ${MAX_THEMES} themes. Delete one first.`);
-    const at = this.now();
-    const theme = whole({ id: randomUUID(), name: this.freeName(name), ...(light && { light }), ...(dark && { dark }), createdAt: at, updatedAt: at });
+    const theme = whole({ id: randomUUID(), name: this.freeName(name), ...(light && { light }), ...(dark && { dark }) });
     this.save([...themes, theme]);
     return theme;
   }
@@ -90,7 +89,7 @@ export class Themes {
   update(id: string, input: ThemeEdit): Theme {
     const { name, light, dark } = themeEdit.parse(input);
     const before = this.must(id);
-    const next: Theme = { ...before, updatedAt: this.now() };
+    const next: Theme = { ...before };
     if (name !== undefined) next.name = this.freeName(name, id);
     for (const [mode, palette] of [["light", light], ["dark", dark]] as const) {
       if (palette === null) delete next[mode];

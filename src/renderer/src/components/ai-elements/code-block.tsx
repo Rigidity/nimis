@@ -11,7 +11,6 @@ import {
   type HTMLAttributes,
   useContext,
   useEffect,
-  useRef,
   useState,
 } from "react";
 import { type BundledLanguage, codeToHtml, type ShikiTransformer } from "shiki";
@@ -96,22 +95,20 @@ export const CodeBlock = ({
   const height = unbounded ? "" : "max-h-80";
   const [html, setHtml] = useState<string>("");
   const [darkHtml, setDarkHtml] = useState<string>("");
-  const mounted = useRef(false);
   const appearance = useAppearance();
   // Both built-ins are highlighted at once, so changing between them needs nothing new.
   const colors = appearance.derived ? codeColors(appearance) : undefined;
 
   useEffect(() => {
+    // Only the last one asked for counts: another code or theme may have come while this was worked out.
+    let live = true;
     highlightCode(code, language, showLineNumbers, colors).then(([light, dark]) => {
-      if (!mounted.current) {
-        setHtml(light);
-        setDarkHtml(dark);
-        mounted.current = true;
-      }
+      if (!live) return;
+      setHtml(light);
+      setDarkHtml(dark);
     });
-
     return () => {
-      mounted.current = false;
+      live = false;
     };
   }, [code, language, showLineNumbers, colors]);
 

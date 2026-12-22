@@ -275,8 +275,6 @@ export interface Theme {
   name: string;
   light?: Palette;
   dark?: Palette;
-  createdAt: number;
-  updatedAt: number;
 }
 
 /** What's picked in Settings → Appearance: a built-in, or a saved theme's id. */
