@@ -25,6 +25,7 @@ import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink
 import { PrivateTraceGuard, type TraceStep } from "./privateTrace";
 import { LoopSampler, startCpuProfile } from "./perf";
 import type { NotificationSpec } from "./notifications";
+import { SystemNotifications } from "./systemNotifications";
 import { defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
 
 // The name Electron's menus show ("About Nimis", "Quit Nimis"). It defaults to package.json's name,
@@ -99,8 +100,7 @@ let backendReady: Promise<void> = new Promise(() => {});
 /** When the backend process last stopped without being asked to, to give up on one that keeps crashing. */
 const crashes: number[] = [];
 
-/** The system notifications on screen, by the id the backend gave them, kept so their handlers stay alive. */
-const notifications = new Map<string, Notification>();
+const notifications = new SystemNotifications(tellBackend);
 
 function startBackend(): void {
   const child = utilityProcess.fork(join(import.meta.dirname, "backend.js"), [], { serviceName: "Nimis backend", stdio: "inherit" });
@@ -146,11 +146,10 @@ function startBackend(): void {
           ready();
           break;
         case "showNotification":
-          showNotification(args[0] as string, args[1] as NotificationSpec);
+          notifications.show(args[0] as string, args[1] as NotificationSpec);
           break;
         case "closeNotification":
-          notifications.get(args[0] as string)?.close();
-          notifications.delete(args[0] as string);
+          notifications.close(args[0] as string);
           break;
         case "bounce":
           if (process.platform === "darwin") app.dock?.bounce("informational");
@@ -231,25 +230,6 @@ function tellPageIncognito(): void {
 function sendWindowState(): void {
   // Incognito covers the whole window, so the threads behind it are out of sight.
   tellBackend("windowState", { open: !!mainWindow, focused: !!mainWindow?.isFocused() && !incognito?.showing() });
-}
-
-function showNotification(id: string, spec: NotificationSpec): void {
-  const notification = new Notification({
-    title: spec.title,
-    // Only macOS shows a subtitle; elsewhere it leads the text.
-    ...(process.platform === "darwin" ? { subtitle: spec.subtitle, body: spec.body } : { body: [spec.subtitle, spec.body].filter(Boolean).join("\n") }),
-    groupId: spec.threadId,
-    // The window plays the chime, if the alertSound setting is on.
-    silent: true,
-    actions: spec.actions.map((text) => ({ type: "button", text })),
-  });
-  notification.on("click", () => tellBackend("notificationClicked", id));
-  notification.on("action", (e) => tellBackend("notificationAction", id, e.actionIndex));
-  notification.on("close", () => {
-    if (notifications.delete(id)) tellBackend("notificationDismissed", id);
-  });
-  notification.show();
-  notifications.set(id, notification);
 }
 
 // The window
