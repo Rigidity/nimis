@@ -296,10 +296,16 @@ body[inert] * {
     opacity: 1;
   }
 }
-/* And the focus outline of controls with no ring of their own. */
+/* And what plain controls get by default: the focus outline, a field's outline and its placeholder. */
 @layer base {
   :where(:root[data-theme]) * {
     outline-color: var(--ring);
+  }
+  :where(:root[data-theme]) :is(input, textarea, select) {
+    border-color: var(--input-border);
+  }
+  :where(:root[data-theme]) ::placeholder {
+    color: var(--muted-foreground);
   }
 }
 :root[data-theme] {

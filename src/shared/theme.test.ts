@@ -133,9 +133,10 @@ describe("derivePalette", () => {
         const [label, red] = [vars["destructive-foreground"] as Hex, vars["destructive-button"] as Hex];
         expect(Math.min(...[red, ...SURFACES.map((s) => mix(red, vars[s] as Hex, 0.9))].map((under) => contrast(label, under)))).toBeLessThan(TEXT_CONTRAST + 0.2);
       }
-      // Text is also a fill, which can take it a little further.
+      // Text is also a fill, at 85% under the pointer, which can take it a little further.
       const text = corrections.find((c) => c.color === "text");
-      if (text) expect(text.contrast!.after).toBeLessThan(6);
+      const page = vars.background as Hex;
+      if (text) expect(Math.min(text.contrast!.after, contrast(mix(text.to, page, 0.85), page))).toBeLessThan(TEXT_CONTRAST + 0.2);
       // A surface stops as soon as it's clearly light or dark, short of white or black.
       for (const { color, to } of corrections) if (/^(?:background|sidebar|panel)$/.test(color)) {
         if (mode === "light") expect(luminance(to), color).toBeLessThan(0.61);
@@ -149,6 +150,14 @@ describe("derivePalette", () => {
     const { vars, corrections } = derivePalette(SAMPLES.inverted[1], "light");
     expect(corrections.find((c) => c.color === "background")).toMatchObject({ from: "#101010", contrast: null });
     expect(luminance(vars.background as Hex)).toBeGreaterThanOrEqual(0.6);
+  });
+
+  it("gives no color that isn't checked here", () => {
+    const labels = ["primary-foreground", "sidebar-primary-foreground", "destructive-foreground"], fills = [...FILLS.map((f) => `${f}-fill`), "primary-fill", "sidebar-primary", "destructive-button", "added"];
+    const checked = new Set([...TEXTS, ...SURFACES, ...labels, ...fills, "ring", "sidebar-ring", "input-border", "foreground-bar"]);
+    const { vars } = derivePalette(SAMPLES.ember[1], "dark");
+    // Dividers aren't held to a contrast.
+    expect(Object.keys(vars).filter((name) => !checked.has(name) && !/^chart-[1-9]$/.test(name))).toEqual(["border", "sidebar-border", "diff-word"]);
   });
 
   it("gives only solid colors", () => {

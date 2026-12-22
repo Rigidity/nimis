@@ -57,9 +57,13 @@ describe("the UI's colors", () => {
     ]);
     const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:(?:ring|outline)-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]));
     expect(rings.map((f) => f.where)).toEqual([]);
-    // Every other control has the browser's outline, half see-through in the built-ins.
-    expect(css).toContain("@apply border-border outline-ring/50;");
-    expect(customRules).toMatch(/\n@layer base \{\n  :where\(:root\[data-theme\]\) \* \{\n    outline-color: var\(--ring\);/);
+    // Plain controls have only defaults: a half see-through outline and placeholder, and a divider for a border.
+    const defaults = customRules.slice(customRules.indexOf("\n@layer base {"), customRules.indexOf("\n}\n:root[data-theme]"));
+    expect([...defaults.matchAll(/([^{}]+)\{\s*([\w-]+: [^{}]+;)\s*\}/g)].map(([, selector, rule]) => [selector.trim(), rule])).toEqual([
+      [":where(:root[data-theme]) *", "outline-color: var(--ring);"],
+      [":where(:root[data-theme]) :is(input, textarea, select)", "border-color: var(--input-border);"],
+      [":where(:root[data-theme]) ::placeholder", "color: var(--muted-foreground);"],
+    ]);
   });
 
   it("get a solid, checked color where a class would fade them", () => {
@@ -101,6 +105,24 @@ describe("the UI's colors", () => {
       "UsageMeter.tsx: bg-success/35",
       "VoiceInput.tsx: bg-destructive/20", // The microphone's level, behind its icon.
       "components/ui/progress.tsx: bg-primary/20",
+    ]);
+  });
+
+  it("are used as text or behind it only where they were checked as that", () => {
+    const tokens = new Set([...css.matchAll(/--(?:background-)?color-([\w-]+):/g)].map((m) => m[1]));
+    const used = (kind: string) => found(new RegExp(`(?<![\\w-])${kind}-([a-z][a-z0-9-]*)(?![\\w/-])`, "g")).filter(({ match }) => tokens.has(match[1]));
+    // The labels are checked on their buttons, and the page's color as text on the text's own color.
+    const texts = ["foreground", "card-foreground", "popover-foreground", "secondary-foreground", "accent-foreground", "sidebar-foreground", "sidebar-accent-foreground", "muted-foreground",
+      "primary", "success", "warning", "warning-strong", "destructive", "destructive-strong", "info", "merged", "primary-foreground", "destructive-foreground", "background"];
+    expect(used("text").filter(({ match }) => !texts.includes(match[1])).map((f) => f.where)).toEqual([]);
+    const surfaces = ["background", "card", "popover", "muted", "accent", "secondary", "input", "sidebar", "sidebar-accent", "primary", "destructive-button"];
+    expect([...new Set(used("bg").filter(({ match }) => !surfaces.includes(match[1])).map((f) => f.where))].sort()).toEqual([
+      // Dots, bars and dividers with no text on them, and the page's color on the text's: a tooltip and the stop button.
+      "ActivitySummary.tsx: bg-info", "CodexHistoryView.tsx: bg-info", "ComposerSend.tsx: bg-foreground",
+      ...Array.from({ length: 9 }, (_, i) => `Storage.tsx: bg-chart-${i + 1}`),
+      "Timeline.tsx: bg-border", "UsageMeter.tsx: bg-destructive", "UsageMeter.tsx: bg-foreground", "UsageMeter.tsx: bg-warning",
+      "components/ui/command.tsx: bg-border", "components/ui/context-menu.tsx: bg-border", "components/ui/dropdown-menu.tsx: bg-border",
+      "components/ui/select.tsx: bg-border", "components/ui/separator.tsx: bg-border", "components/ui/tooltip.tsx: bg-foreground",
     ]);
   });
 
