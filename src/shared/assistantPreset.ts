@@ -71,6 +71,7 @@ export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 4879, sha256: "7da8b2504b5595446e9b13b16cc301f26e80c94f00a2bb9305357fd2bdb06dec" },
   { length: 4859, sha256: "bcf9bc8c5b99af6ab7888e498b57e17832ad53d1bde2691b0bc7f0f77ffaf66d" },
   { length: 5012, sha256: "dbb33a20236191cf9a51d60bd22676f126801b95f223d4f1aecc9ee90d9d0f3f" },
+  { length: 5453, sha256: "b5158965ac5feafadd042c966f852aeca653ea5d0c9d7a8c0d7c213a95ccdc05" },
 ];
 export const CODING_PRESET_VERSION = CODING_PRESETS.length;
 

@@ -31,11 +31,12 @@ it("lists every preset, ending with the current one", () => {
   const current = { length: ASSISTANT_INSTRUCTIONS.length, sha256: hash(ASSISTANT_INSTRUCTIONS) };
   expect(CODING_PRESETS.at(-1), "The preset changed. Append its length and hash to CODING_PRESETS, keeping the ones there.").toEqual(current);
   // Never replace an entry: assistants still have copies of it. Add each new one here too.
-  expect(CODING_PRESETS.slice(0, 4)).toEqual([
+  expect(CODING_PRESETS.slice(0, 5)).toEqual([
     { length: 4841, sha256: "966bf7df5d2a821c448deb3491def480597f2ca271feb03c827eb2f5d42fa7f4" },
     { length: 4879, sha256: "7da8b2504b5595446e9b13b16cc301f26e80c94f00a2bb9305357fd2bdb06dec" },
     { length: 4859, sha256: "bcf9bc8c5b99af6ab7888e498b57e17832ad53d1bde2691b0bc7f0f77ffaf66d" },
     { length: 5012, sha256: "dbb33a20236191cf9a51d60bd22676f126801b95f223d4f1aecc9ee90d9d0f3f" },
+    { length: 5453, sha256: "b5158965ac5feafadd042c966f852aeca653ea5d0c9d7a8c0d7c213a95ccdc05" },
   ]);
   expect(CODING_PRESETS[0]).toEqual({ length: FIRST.length, sha256: hash(FIRST) });
 });
