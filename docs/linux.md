@@ -68,4 +68,11 @@ Closing a notification never answers it. Cinnamon also closes all of Nimis's not
 
 ## Not on Linux yet
 
-The wake-up alarm's sound, pausing music during read aloud, Quick Look previews, and Open in Terminal presets (use a custom command) are macOS-only for now. Some text still says "Mac".
+These are macOS-only for now:
+
+- The wake-up alarm's sound
+- Quick Look previews
+- Pausing music during read aloud
+- Open in Terminal presets (use a custom command)
+
+Some text still says "Mac".
