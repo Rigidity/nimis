@@ -31,6 +31,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
   const [saved, setSaved] = useState<string | undefined>(homeId ? undefined : additional ? "" : ASSISTANT_INSTRUCTIONS);
   const [presetUpdated, setPresetUpdated] = useState(false);
   const [edit, setEdit] = useState<InstructionsEdit>({});
+  /** A session the user started will save new instructions, once the one before it has updated its notes. */
+  const [saving, setSaving] = useState(false);
   const { draft } = edit;
   const presetVersion = comparedVersion(presetUpdated, edit);
   const asDraft = (value: string) => value === saved ? undefined : value;
@@ -51,8 +53,10 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     }
     refresh(homeId);
     const off = window.nimis.onEvent(e => {
-      if (e.type === "resync" || (e.type === "assistant-settings-changed" && e.threadId === assistant?.id)
-          || (e.type === "thread-event" && e.event.threadId === assistant?.id && e.event.event.kind === "new-session")) refresh(homeId);
+      const kind = e.type === "thread-event" && e.event.threadId === assistant?.id ? e.event.event.kind : undefined;
+      // The new session started, or an error called it off.
+      if (e.type === "resync" || kind === "new-session" || kind === "error") setSaving(false);
+      if (e.type === "resync" || (e.type === "assistant-settings-changed" && e.threadId === assistant?.id) || kind === "new-session") refresh(homeId);
     });
     return () => { request++; off(); };
   }, [homeId, assistant?.id, settings.assistantProfiles]);
@@ -69,11 +73,11 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
       details={<p>The Coding preset improves with Nimis updates. Lines you add after it are kept, and each new session gets the latest preset. If you edit the preset itself, your copy stays as it is and updates are shown here to compare.</p>}>
       <div className="mb-2 flex gap-2">
         <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit({ draft: asDraft("") })}>Blank</Button>
-        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, instructions!, ASSISTANT_INSTRUCTIONS))}>Coding</Button>
+        <Button size="sm" variant="outline" disabled={creating || instructions === undefined} onClick={() => setEdit(takePreset(edit, asDraft(ASSISTANT_INSTRUCTIONS)))}>Coding</Button>
       </div>
       {draft !== undefined && draft !== saved && <p className="mb-2 text-xs text-muted-foreground" role="status">Switching assistants discards unsaved instructions.</p>}
       {presetUpdated && homeId && saved !== undefined && draft !== "" &&
-        <CodingPresetUpdate {...{ saved, edit, setEdit }} disabled={creating} onKeep={() => void keepMine(homeId)} />}
+        <CodingPresetUpdate {...{ saved, edit, saving, setEdit }} disabled={creating} onKeep={() => void keepMine(homeId)} />}
       <Textarea aria-label="Assistant instructions" className="max-h-56 min-h-24" maxLength={MAX_INSTRUCTIONS} value={instructions ?? ""} disabled={creating || instructions === undefined} onChange={event => editInstructions(event.target.value)} />
     </SettingRow>
   );
@@ -108,11 +112,13 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     const erasure = "Erases the Nimis conversation, queue, watches, checklist, personal preferences and memory except holds. Disconnects managed MCP accounts. Reconnect to use them. Other threads and projects keep running.";
     const startNew = async () => {
       setCreating(true);
+      if (draft !== undefined) setSaving(true);
       try {
         await (draft === undefined ? window.nimis.startNewSession(assistant.id, sessionModel)
           : window.nimis.startNewSession(assistant.id, sessionModel, draft, presetVersion));
         toast.success("New session requested. Changes apply when the new session starts.");
       } catch (err) {
+        setSaving(saving);
         showError(err);
       } finally {
         setCreating(false);

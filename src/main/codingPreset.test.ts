@@ -57,6 +57,7 @@ it("follows the preset only when it's untouched and anything added starts on a n
   }
   // Text that matches an old preset but was written with a newer one is an edit of the newer one.
   expect(followCodingPreset(FIRST, CODING_PRESET_VERSION)).toBeUndefined();
+  expect(followCodingPreset(ASSISTANT_INSTRUCTIONS, 1)).toBe(ASSISTANT_INSTRUCTIONS);
   expect(fromCodingPreset(EDITED)).toBe(true);
 });
 
@@ -138,6 +139,10 @@ it("never puts back preset lines the user deleted, even when that leaves an olde
   await t.backend.startNewSession(id, undefined, FIRST, CODING_PRESET_VERSION);
   expect(t.backend.getAssistantInstructions(home)).toBe(FIRST);
   expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
+  // Nor when the version is left out, with no update waiting.
+  const { id: other, projectId: otherHome } = await t.create(ASSISTANT_INSTRUCTIONS);
+  await t.backend.startNewSession(other, undefined, FIRST);
+  expect(t.backend.getAssistantInstructions(otherHome)).toBe(FIRST);
   // Nor by undoing the other edits of a copy, whether or not its version is known.
   for (const version of [null, 1]) {
     t.store.setSetting(`assistantInstructions:${home}`, EDITED);
