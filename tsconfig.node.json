@@ -12,5 +12,5 @@
     "allowImportingTsExtensions": true,
     "paths": { "@shared/*": ["./src/shared/*"] }
   },
-  "include": ["electron.vite.config.ts", "renderer.vite.ts", "vitest.config.ts", "src/main/**/*", "src/preload/**/*", "src/sandbox/**/*", "src/test/**/*", "src/shared/**/*", "scripts/**/*", "test/linux-smoke.ts"]
+  "include": ["electron.vite.config.ts", "renderer.vite.ts", "vitest.config.ts", "src/main/**/*", "src/preload/**/*", "src/sandbox/**/*", "src/test/**/*", "src/shared/**/*", "scripts/**/*", "test/linux-*.ts"]
 }
