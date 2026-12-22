@@ -1243,7 +1243,7 @@ for (const path of ["server", "direct"] as const)
     for (const [backend, id] of held) expect(backend.getThread(id)?.settledAt).toBeNull();
   }, 60_000);
 
-/** Tools that take a linked desktop's threads or name one, each probed above or in desktops.test.ts. */
+/** Tools that take a linked desktop's threads or name one, each probed above, in desktops.test.ts or in mcpParity.test.ts. */
 const LINKED = [
   "add_project", "answer_approval", "answer_question", "complete_worker", "create_schedule", "create_thread", "delete_schedule",
   "desktop_work", "edit_queued", "get_changes", "get_diff", "get_events", "get_queue", "get_thread", "interrupt_thread",
@@ -1252,8 +1252,9 @@ const LINKED = [
   "settle_thread", "snooze_thread", "stop_task", "unsettle_thread", "unsnooze_thread", "unwatch_thread", "update_schedule", "watch_thread",
 ] as const satisfies readonly NimisToolName[];
 /**
- * Not for new tools. The device change_theme takes is a paired phone or browser. The other two are older than
- * thisDesktopOnly, name threads in other arguments and refuse a linked desktop's as unknown.
+ * Tools thisDesktopOnly can't cover, each with its reason. The device change_theme takes is a paired phone
+ * or browser. The other two name threads in other arguments and refuse a linked desktop's as unknown. A new
+ * tool belongs here only if it takes no linked desktop's thread as `threadId`, and must refuse one clearly itself.
  */
 const EXEMPT = ["change_theme", "wake_user", "propose_assistant_settings"] as const satisfies readonly NimisToolName[];
 
