@@ -2,6 +2,7 @@ import { constants, type Stats } from "node:fs";
 import { access, lstat, open, realpath } from "node:fs/promises";
 import { relative, sep } from "node:path";
 import { sniffImageType } from "./attachments";
+import { checkThemeImageSize } from "./themeImages";
 import { foldPath } from "./insideFolder";
 import { canPreviewLocalImage, localLinkPath, localImageSource } from "@shared/localLink";
 import { canPreviewLocalText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
@@ -113,13 +114,31 @@ export function followedLink(path: string, real: string, platform: NodeJS.Platfo
   return platform === "linux" ? real !== path : foldPath(real) !== foldPath(path);
 }
 
-type Places = { home: string; worktrees: string; roots: () => string[] };
+/** `own` is the working folder of the thread asking, which its files may be in even where that's hidden. */
+type Places = { home: string; worktrees: string; roots: () => string[]; own?: string };
 
 export async function previewLocalFile(url: unknown, places: Places): Promise<TextPreview> {
   const path = localLinkPath(url);
   if (!path) throw new Error("Invalid local link.");
   const { real, check } = await checkedPreview(path, places, canPreviewLocalText);
   return readTextPreview(real, check);
+}
+
+/** An image for a theme's background, from where previews may read or the asking thread's own folder. Only its name, place and size are checked here; what it holds is by themeImages.ts. */
+export async function readThemeImage(path: string, places: Places): Promise<Buffer> {
+  const full = path.startsWith("~/") ? places.home + path.slice(1) : path;
+  if (!full.startsWith("/")) throw new Error("Give the image's absolute path.");
+  if (!canPreviewLocalImage(full)) throw new Error("Give a PNG, JPEG or WebP file.");
+  try {
+    const { real, check } = await checkedPreview(full, places, canPreviewLocalImage);
+    return await readPreview(real, ({ size }) => {
+      checkThemeImageSize(size);
+      return size;
+    }, check);
+  } catch (err) {
+    if (err instanceof Error && err.message === BLOCKED) throw new Error("Nimis can't use that file. Put a copy of the image in your working folder or the home folder, not hidden, linked or executable.");
+    throw err;
+  }
 }
 
 const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
@@ -155,11 +174,14 @@ async function checkedPreview(path: string, places: Places, allowed: (name: stri
   const home = (await resolve(places.home)) ?? places.home;
   const worktrees = await resolve(places.worktrees);
   const inHome = below(home, real);
-  if (inHome?.[0].toLowerCase() === "library") throw new Error(BLOCKED);
+  const own = places.own === undefined ? null : await resolve(places.own);
+  // Not a folder around the home, which would open all of it.
+  const inOwn = own !== null && own !== home && !below(own, home) ? below(own, real) : null;
   const visible = (parts: string[] | null) => parts !== null && parts.every((part) => !part.startsWith("."));
+  if (!visible(inOwn) && inHome?.[0].toLowerCase() === "library") throw new Error(BLOCKED);
   // A project in a hidden folder of the home (~/.config, say) holds credentials; nimis's own
   // worktrees folder, hidden by default, doesn't.
-  if (!visible(inHome) && !(worktrees && visible(below(worktrees, real)))) {
+  if (!visible(inOwn) && !visible(inHome) && !(worktrees && visible(below(worktrees, real)))) {
     if (inHome) throw new Error(BLOCKED);
     const roots = await Promise.all([...new Set(places.roots())].map(resolve));
     if (!roots.some((root) => root && visible(below(root, real)))) throw new Error(BLOCKED);

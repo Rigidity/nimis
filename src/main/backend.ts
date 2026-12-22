@@ -3587,6 +3587,22 @@ export class Backend {
   }
 
   /**
+   * Where the newest image attached to a message in the thread is, whether it was sent as an image or, being too
+   * big or of another format, as a file. A fork's conversation starts with its source's, so that's looked in too.
+   */
+  attachedImage(threadId: string, through = Infinity): string | null {
+    for (const { seq, event } of this.store.listEvents(threadId).toReversed()) {
+      if (event.kind !== "user" || seq > through) continue;
+      for (const a of (event.attachments ?? []).toReversed()) {
+        const path = a.kind === "image" ? this.images?.path(threadId, a.file) : /\.(?:png|jpe?g|webp|gif|heic|heif|avif|bmp|tiff?|svg)$/i.test(a.name) ? this.images?.attachedFile(threadId, a.path) : null;
+        if (path) return path;
+      }
+    }
+    const fork = this.store.getThread(threadId)?.forkedFrom;
+    return fork ? this.attachedImage(fork.threadId, fork.seq) : null;
+  }
+
+  /**
    * `fromThread` is the thread whose agent started this one through nimis's tools, which watches it
    * for the kinds of news in `watch` (none if it's empty). With `input.fork`, the thread is a fork of
    * another (see prepareFork), in that thread's project.

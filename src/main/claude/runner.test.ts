@@ -117,6 +117,13 @@ describe("ClaudeRunner", () => {
       expect(await settings({ usageStopPercent: 50, userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       expect(await settings({ wakeAlarms: true, userRequested: true })).toEqual({});
     }
+    // And so is change_theme, which holds nothing but the colors, name and image it lists.
+    expect(matcher.test("mcp__nimis__change_theme")).toBe(true);
+    for (const agent_id of [undefined, "child"]) {
+      const theme = (tool_input: object) => guard.hooks[0]({ ...parent, agent_id, tool_name: "mcp__nimis__change_theme", tool_input });
+      expect(await theme({ action: "apply", theme: "dark", css: "body{}", userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+      expect(await theme({ action: "apply", theme: "dark", userRequested: true })).toEqual({});
+    }
     const proposal = { primaryId: "target", change: { action: "instructions", text: "Draft" } };
     expect(await guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__propose_assistant_settings",
       tool_input: { ...proposal, browserProfile: "alternate" } })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });

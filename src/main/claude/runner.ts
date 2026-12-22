@@ -289,7 +289,7 @@ export class ClaudeRunner implements AgentRunner {
         // Subagents share the MCP server. Bypass and allow rules can skip canUseTool.
         hooks: {
           PreToolUse: [{
-            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|create_schedule|update_schedule|change_settings)$`,
+            matcher: `^mcp__nimis__(${TURN_BOUND_TOOLS.join("|")}|create_schedule|update_schedule|change_settings|change_theme)$`,
             hooks: [async input => {
               if (input.hook_event_name !== "PreToolUse") return {};
               const name = input.tool_name.replace(/^mcp__nimis__/, "");

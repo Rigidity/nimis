@@ -1314,6 +1314,24 @@ for (const path of ["server", "direct"] as const) {
     expect(JSON.parse(await invoke("change_settings", { threadId, autoSettle: false, projectId: project, beads: "read", userRequested: true })))
       .toMatchObject({ beads: "read", thread: { threadId, autoSettle: false } });
     await invoke("change_settings", { wakeAlarms: shown.wakeAlarms, attentionMode: "normal", threadId, autoSettle: true, projectId: project, beads: "off", userRequested: true });
+    // Themes: read by either role, changed only on the user's request, and never with anything but colors.
+    const palette = { background: "#101418", text: "#e8eef4", accent: "#4cc2ff" };
+    expect(JSON.parse(await invoke("get_themes"))).toMatchObject({ showing: "system", themes: [] });
+    await invoke("change_theme", { action: "create", name: "Dusk", dark: palette }, /userRequested/);
+    await invoke("change_theme", { action: "apply", theme: "dark", name: "Dusk", userRequested: true }, /doesn't take name/);
+    expect(backend.themes.list()).toEqual([]);
+    const theme = JSON.parse(await invoke("change_theme", { action: "create", name: "Dusk", dark: palette, userRequested: true })).showing.id;
+    expect(backend.themes.state()).toMatchObject({ shared: theme, themes: [{ name: "Dusk" }] });
+    await invoke("change_theme", { action: "update", theme, light: { ...palette, background: "#f4f6f8", text: "#101418" }, userRequested: true });
+    await invoke("change_theme", { action: "update", theme, image: "https://example.com/a.png", userRequested: true }, /not an address/);
+    await invoke("change_theme", { action: "update", theme, image: "attached", userRequested: true }, /hasn't attached/);
+    await invoke("change_theme", { action: "apply", theme: "dark", device: "Phone", userRequested: true }, /No device is paired/);
+    expect(backend.themes.must(theme)).not.toHaveProperty("image");
+    await invoke("change_theme", { action: "apply", theme: "light" }, /userRequested/);
+    await invoke("change_theme", { action: "delete", theme }, /userRequested/);
+    expect(backend.themes.state().shared).toBe(theme);
+    await invoke("change_theme", { action: "delete", theme, userRequested: true });
+    expect(backend.themes.state()).toEqual({ themes: [], shared: "system" });
     await invoke("get_thread", target);
     await invoke("get_events", target);
     await invoke("search_thread", { threadId, query: "hello" });

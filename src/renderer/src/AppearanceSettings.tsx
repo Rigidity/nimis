@@ -125,6 +125,7 @@ export function AppearanceSettings() {
           ))}
         </RadioGroup>
       </Card>
+      <p className="text-sm text-muted-foreground">To make a theme, ask any thread or the assistant for one, such as “make Nimis look like a forest at dusk”.</p>
       <BackgroundImage choice={choice} theme={state.themes.find((t) => t.id === choice)} />
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
