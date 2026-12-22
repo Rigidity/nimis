@@ -155,6 +155,12 @@ export function askAtLaunch(load: () => Promise<Pending>, open: () => void): () 
   return window.nimis.onEvent((e) => { if (e.type === "resync") void ask(); });
 }
 
+/** The dialog opens by itself, so a key pressed for something else must not keep or delete a thread: focus goes to the dialog, not a button. */
+export function focusDialog(e: Event): void {
+  e.preventDefault();
+  (e.currentTarget as HTMLElement).focus();
+}
+
 export function PrivateThreads() {
   const [pending, setPending] = useState<Pending | null>(null);
   const [open, setOpen] = useState(false);
@@ -214,10 +220,8 @@ export function PrivateThreads() {
           </Button>
         </div>
       )}
-      <Dialog open={open} onOpenChange={(next) => next ? setOpen(true) : dismiss()}>
-        {/* It opens by itself, so a key pressed for something else must not keep or delete a thread. */}
-        <DialogContent className="max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl"
-          onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).focus(); }}>
+      <Dialog open={open} onOpenChange={(next) => next ? setOpen(true) : waiting ? dismiss() : close()}>
+        <DialogContent className="max-h-[85vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl" onOpenAutoFocus={focusDialog}>
           <PrivateThreadsPrompt pending={{ ...pending, threads }} busy={busy} confirming={confirming} setConfirming={setConfirming} close={close}
             keep={(id) => void answer(id, () => window.nimis.keepPrivateThread(id))}
             keepAll={() => void answer("all", async () => { for (const { id } of threads) await window.nimis.keepPrivateThread(id); })}

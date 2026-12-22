@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { PrivateThreads as Pending } from "@shared/types";
 import { Dialog } from "@/components/ui/dialog";
 import { drafts } from "./drafts";
-import { askAtLaunch, deletePrivateThread, deletionNote, PrivateThreadsPrompt, withStuck } from "./PrivateThreads";
+import { askAtLaunch, deletePrivateThread, deletionNote, focusDialog, PrivateThreadsPrompt, withStuck } from "./PrivateThreads";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), dismiss: vi.fn() } }));
 vi.mock("./drafts", () => ({ drafts: { discardThread: vi.fn() } }));
@@ -101,6 +101,13 @@ it("says when it couldn't check, asks again on Retry, and opens by itself only o
   resync();
   await vi.waitFor(() => expect(toast.dismiss).toHaveBeenCalledTimes(2));
   expect(open).toHaveBeenCalledTimes(1);
+});
+
+it("doesn't put focus on a button that answers", () => {
+  const e = { preventDefault: vi.fn(), currentTarget: { focus: vi.fn() } };
+  focusDialog(e as unknown as Event);
+  expect(e.preventDefault).toHaveBeenCalledOnce();
+  expect(e.currentTarget.focus).toHaveBeenCalledOnce();
 });
 
 function markup(pending: Pending, confirming: string | null = null) {

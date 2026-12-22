@@ -2308,25 +2308,18 @@ export class Store {
   /** Deletes the thread. Threads it started forget it as their parent. */
   deleteThread(id: string): void {
     this.invalidateProposals(id);
-    if (!this.isLocalOnly(id)) {
-      this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
-      this.hiddenIds = undefined;
-      // The memory note is one a kept private assistant left.
-      this.db.prepare("DELETE FROM settings WHERE key IN (?, ?)").run("pairedLead:" + id, privateMemoryKey(id));
-      return;
-    }
-    // Also called inside replaceAssistant. Remove the note and primary together.
-    this.db.exec("SAVEPOINT delete_private");
+    // The memory note, one a former private assistant left, goes with it. Also called inside replaceAssistant's transaction.
+    this.db.exec("SAVEPOINT delete_thread");
     try {
-      this.forgetUpdateDestination(id);
-      this.db.prepare("DELETE FROM settings WHERE key = ?").run(privateMemoryKey(id));
+      this.db.prepare("DELETE FROM settings WHERE key IN (?, ?)").run("pairedLead:" + id, privateMemoryKey(id));
       this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
     } catch (error) {
-      this.db.exec("ROLLBACK TO delete_private");
+      this.db.exec("ROLLBACK TO delete_thread");
       throw error;
     } finally {
-      this.db.exec("RELEASE delete_private");
+      this.db.exec("RELEASE delete_thread");
     }
+    this.hiddenIds = undefined;
   }
 
   // Turn commits

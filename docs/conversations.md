@@ -35,7 +35,7 @@ Conversations from the even older private window are included, in No project. A 
 
 **Copies of the database.** Nimis copies its database before some updates, for example as `nimis.db.before-private-fold`. Such a copy can still hold private conversations, including ones you delete now. Nimis lists these files when it asks, and never deletes them. Delete them yourself if you don't want them.
 
-Going back to a version that had private threads shows the unanswered ones there again. Kept ones stay ordinary, and a version from before **Hide from other computers** shows them on linked computers. Incognito never saved conversations. If one was interrupted, Nimis deletes its temporary files at the next start.
+Going back to a version that had private threads shows the unanswered ones there again. Kept ones stay ordinary, and a version from before **Hide from other computers** shows them on linked computers. Incognito never saved conversations, so one that's open when Nimis restarts for the update ends there and can't be brought back. Finish or copy it first. Nimis deletes any temporary files it left at the next start.
 
 ## Performance recordings
 

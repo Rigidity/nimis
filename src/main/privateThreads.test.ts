@@ -140,7 +140,8 @@ describe("a withheld private thread", () => {
     await backend.shutdown();
   });
 
-  it("keeps a worktree it was cut off creating, until the user deletes it", async () => {
+  // An earlier version could have given up on the setup before the update.
+  it.each(["creating", "error"] as const)("keeps a worktree it was cut off creating, left at %s, until the user deletes it", async (status) => {
     const t = await makeProject();
     const { repo, store, dir } = t;
     const { id } = await finished(t, { prompt: "hello" });
@@ -148,7 +149,7 @@ describe("a withheld private thread", () => {
     const path = join(realpathSync(dir), "half-made");
     sh(repo, "worktree", "add", "-q", "-b", "test/half-made", path);
     const db = new Store(store.file);
-    db.updateThread(id, { status: "creating", workspace: "worktree" });
+    db.updateThread(id, { status, ...(status === "error" && { error: "Its worktree may be incomplete." }) });
     db.setSetting("pendingWorktrees", { [id]: { branch: "test/half-made", worktreePath: path } });
     db["db"].close();
 
@@ -188,15 +189,21 @@ describe("a withheld private thread", () => {
     db.setSetting("backgroundTasks", { [waiting.id]: { tasks: [{ id: "b", type: "local_bash", description: "npm run dev" }], turnEnded: true } });
     // Its snooze ended while Nimis was closed.
     db.updateThread(snoozed.id, { snoozedUntil: 1 });
+    // This one's ends while it's open.
+    db.updateThread(waiting.id, { snoozedUntil: Date.now() + 60_000 });
     for (const { id } of made) db.enqueue({ id: "q-" + id, threadId: id, text: "next", fromUser: true, attachments: [], createdAt: 1 });
     db["db"].close();
 
-    const u = await makeBackend(dir);
+    let ahead = 0;
+    const u = await makeBackend(dir, { backend: { now: () => Date.now() + ahead } });
     await u.backend.resumeInterrupted();
     await waitFor(() => u.results(visible.id).length === 2, "the ordinary thread to resume");
+    expect(u.store.getThread(waiting.id)!.snoozedUntil).not.toBeNull();
+    ahead = 120_000;
+    u.backend.wakeSnoozed();
     expect(u.runnerThreads.map(r => r.id)).toEqual([visible.id]);
     expect([u.statusOf(running.id), u.statusOf(creating.id)]).toEqual(["idle", "error"]);
-    expect(u.store.getThread(snoozed.id)!.snoozedUntil).toBeNull();
+    for (const { id } of [snoozed, waiting]) expect(u.store.getThread(id)!.snoozedUntil).toBeNull();
     expect(u.events.filter(e => made.some(m => JSON.stringify(e).includes(m.id)) && !localEvent(e, u.store))).toEqual([]);
     for (const { id } of made) expect(u.backend.getQueue(id)).toMatchObject({ paused: expect.any(String), items: [{ text: "next" }] });
     // Each says how the quit cut it off.
@@ -204,6 +211,7 @@ describe("a withheld private thread", () => {
     expect(u.backend.getEvents(waiting.id).at(-1)!.event).toMatchObject({ kind: "error", text: expect.stringMatching(/background tasks were running/) });
     await u.backend.turnsRecorded();
     for (const { id } of made) expect([u.store.turnSnapshot(id, 0), ...u.store.turnSnapshots(id)]).toEqual([undefined]);
+    expect(() => u.backend.sendMessage(running.id, "hello again")).toThrow("Thread unavailable.");
     // Kept, it still waits for the user.
     u.backend.keepPrivateThread(running.id);
     expect(u.backend.getQueue(running.id)).toMatchObject({ paused: expect.any(String), items: [{ text: "next" }] });

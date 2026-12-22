@@ -1480,17 +1480,20 @@ export class Backend {
     // when it can't be resumed, it's idle and resumes on the next message.
     const interruptedConflicts = store.recoverConflicts();
     const freshCodex = new Set(store.getValue<string[]>(FRESH_CODEX_KEY) ?? []);
+    // Read before any setup drops the ones no longer being created.
+    const halfMade = store.getValue<PendingWorktrees>(PENDING_WORKTREES_KEY) ?? {};
     // Turns that had ended go first, before their threads are resumed or cut off below.
     for (const id of store.runningTurns()) this.recordLeftTurn(id, lost[id]?.turnEnded);
     for (const t of startupThreads) {
       if (this.isLocalOnly(t.id)) {
         // Withheld until the user keeps it, so nothing in it starts again by itself.
         const { tasks = [], turnEnded = false } = lost[t.id] ?? {};
+        // A worktree it was still creating, or that an earlier version gave up on, is its own from here on,
+        // so it stays protected, and the user is told of it.
+        const pending = halfMade[t.id];
+        const left = pending && !t.worktreePath && existsSync(pending.worktreePath);
+        if (left) this.store.updateThread(t.id, { worktreePath: pending.worktreePath, branch: pending.branch, cwd: pending.worktreePath });
         if (isSettingUp(t.status)) {
-          // A worktree it was still creating is its own from here on, so it stays protected, and the user is told of it.
-          const pending = this.pendingWorktrees()[t.id];
-          const left = pending && !t.worktreePath && existsSync(pending.worktreePath);
-          if (left) this.store.updateThread(t.id, { worktreePath: pending.worktreePath, branch: pending.branch, cwd: pending.worktreePath });
           this.setupCutOff(t.id, left ? `${QUIT_MID_SETUP} Its worktree may be incomplete. Delete the thread and start a new one.` : QUIT_MID_SETUP);
         } else if (isBusy(t.status) && !(turnEnded && t.status === "running")) {
           this.turnCutOff(t.provider);
@@ -5101,6 +5104,7 @@ export class Backend {
   private deliverMessage(threadId: string, text: string, how: { targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean; scheduled?: ScheduledInput }): string | null {
     const { fromThread, uploads } = how;
     const delegatedBy = how.delegated ? fromThread : undefined;
+    if (this.isLocalOnly(threadId)) throw new Error("Thread unavailable.");
     const thread = this.mustThread(threadId);
     // Only composer input may wait for a worktree. Steers and automated sends still require it.
     const queueForSetup = thread.workspace === "worktree" && isSettingUp(thread.status) && how.fromUser && !how.steer;
