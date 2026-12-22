@@ -90,7 +90,7 @@ export class Themes {
   }
 
   /**
-   * Puts an image behind the theme shown, or takes it away with null. A built-in can't change, so an image
+   * Puts an image behind the theme `choice`, or takes it away with null. A built-in can't change, so an image
    * for one makes a new theme with its colors. So does one from a paired device whose own theme is shown
    * elsewhere too: that's a change for `device` alone. A new theme is picked in place of the one it's made from.
    */

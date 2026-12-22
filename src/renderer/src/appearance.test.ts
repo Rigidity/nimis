@@ -115,7 +115,7 @@ describe("a window", () => {
     vi.stubGlobal("window", { matchMedia: () => media, nimis });
     const turn = (dark: boolean) => ((system.matches = dark), system.listener());
     const files: Record<string, (data: string | null) => void> = {};
-    const images = { load: vi.fn((file: string) => new Promise<string | null>((resolve) => (files[file] = resolve))), forget: vi.fn() };
+    const images = { load: vi.fn((file: string, _wanted: () => boolean) => new Promise<string | null>((resolve) => (files[file] = resolve))), forget: vi.fn() };
     vi.spyOn(URL, "revokeObjectURL").mockReturnValue();
     vi.doMock("./themeImage", () => ({ loadThemeImage: images.load, forgetThemeImages: images.forget }));
     vi.resetModules();
@@ -172,16 +172,7 @@ describe("a window", () => {
     expect(drawn()).toEqual({ own: undefined, picked: ["light"] });
     expect(drawn(null)).toEqual({ own: "false", picked: ["light"] });
     expect(drawn("t")).toEqual({ own: "true", picked: ["t"] });
-    // The comment color given is too dark for its background, and the page says that it was moved.
-    expect(renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AppearanceSettings)))).toMatch(/Always dark\. \d+ colors? (?:was|were) adjusted to stay readable\./);
-  }, 60_000); // Loads the whole Settings page, slow the first time on a busy machine.
-
-  it("offers to take an image away only from a theme that has one", async () => {
-    const p = await page();
-    const { AppearanceSettings } = await import("./AppearanceSettings");
-    const { TooltipProvider } = await import("./components/ui/tooltip");
-    const { renderToStaticMarkup } = await import("react-dom/server");
-    const { createElement } = await import("react");
+    // An image can be taken away only from a theme that has one.
     const buttons = (next: ThemeState) => {
       p.setThemeState(next);
       return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AppearanceSettings))).match(/Remove|C\w+ image/g);
@@ -189,7 +180,9 @@ describe("a window", () => {
     expect(buttons(pictured("a"))).toEqual(["Remove", "Change image"]);
     expect(buttons({ ...pictured("a"), shared: "dark" })).toEqual(["Choose image"]);
     expect(buttons(state("t", [theme({ dark })]))).toEqual(["Choose image"]);
-  });
+    // The comment color given is too dark for its background, and the page says that it was moved.
+    expect(renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AppearanceSettings)))).toMatch(/Always dark\. \d+ colors? (?:was|were) adjusted to stay readable\./);
+  }, 60_000); // Loads the whole Settings page, slow the first time on a busy machine.
 
   it("changes everyone's theme, or this device's alone once it has its own", async () => {
     const p = await page();
@@ -273,6 +266,8 @@ describe("a window", () => {
     p.setThemeState(pictured("b"));
     expect(p.vars.has("--theme-image")).toBe(false);
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:a");
+    // One that's late isn't kept in place of the one shown now.
+    expect(p.images.load.mock.calls.map(([, wanted]) => wanted())).toEqual([false, true]);
     p.setThemeState(pictured("a"));
     await p.arrive("b");
     expect(p.vars.has("--theme-image")).toBe(false);

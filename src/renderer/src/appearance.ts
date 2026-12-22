@@ -134,7 +134,7 @@ export const pickTheme = (choice: ThemeChoice): Promise<void> => ask(window.nimi
 /** Gives this device a theme of its own, the shared one to begin with, or takes it back to that. */
 export const setOwnTheme = (on: boolean): Promise<void> => ask(window.nimis.chooseTheme(on ? state.shared : null, "device"));
 
-/** Puts an image (base64) behind a theme shown here, or takes it away. */
+/** Puts an image (base64) behind the theme `choice`, or takes it away. */
 export const setThemeImage = (choice: ThemeChoice, data: string | null): Promise<void> => ask(window.nimis.setThemeImage(choice, data));
 
 /** Shows the saved theme now, then follows nimis and the system. Call once, after window.nimis is set. */
