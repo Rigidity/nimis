@@ -1271,6 +1271,10 @@ for (const path of ["server", "direct"] as const) {
     const addedThere = vi.spyOn(backend.desktops, "addProjectPaired");
     await invoke("add_project", { repo: clone.repo, device: "elsewhere" }, /userRequested/);
     await invoke("add_project", { path: t.repo, device: "elsewhere" }, /userRequested/);
+    await invoke("add_project", { ...clone, path: t.repo }, /Give either path/);
+    await invoke("add_project", { path: t.repo, cloneTo: "elsewhere" }, /cloneTo is where to clone repo/);
+    await invoke("add_project", { repo: clone.repo, cloneTo: "elsewhere" }, /userRequested/);
+    await invoke("add_project", { ...clone, cloneTo: join(t.repo, "inside") }, /in the project/);
     await invoke("add_project", { ...clone, repo: "--upload-pack=x/y" }, /owner\/repo/);
     await invoke("add_project", { ...clone, device: "elsewhere" }, /No paired desktop/);
     t.store.updateThread(self, { permissionMode: "plan" });
@@ -1287,7 +1291,7 @@ for (const path of ["server", "direct"] as const) {
     expect(existsSync(join(t.dir, "clones"))).toBe(false);
     expect(addedThere).not.toHaveBeenCalled();
     const cloned = JSON.parse(await invoke("add_project", clone));
-    expect(cloned).toEqual({ id: expect.any(String), name: "cloned", path: join(t.dir, "clones/acme/cloned") });
+    expect(cloned).toEqual({ id: expect.any(String), name: "cloned", path: join(t.dir, "clones/cloned") });
     expect(JSON.parse(await invoke("add_project", { ...clone, repo: "https://github.com/Acme/Cloned.git" }))).toEqual(cloned);
     await backend.removeProject(cloned.id);
     await invoke("list_threads");

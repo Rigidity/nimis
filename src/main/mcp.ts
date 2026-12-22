@@ -300,20 +300,22 @@ const TOOLS = {
     description:
       "Register or return a git repository when requested, here or on a paired desktop. Returns the existing project if it's already registered. Waits for a clone. Use the returned ID as create_thread's project, with the same device.",
     shape: {
-      path: z.string().optional().describe("The repository's folder: an absolute path, or one starting with ~/. With device, a folder on that desktop."),
-      repo: z.string().optional().describe("Instead of path: a GitHub repository, as owner/repo or its https://github.com URL. That Mac clones it into its own clones folder, with its own GitHub access."),
+      path: z.string().optional().describe("A repository's folder that's already there: an absolute path, or one starting with ~/. With device, a folder on that desktop. Not for where to clone."),
+      repo: z.string().optional().describe("Instead of path: a GitHub repository, as owner/repo or its https://github.com URL. That Mac clones it to <its clones folder>/<repo>, with its own GitHub access."),
+      cloneTo: z.string().optional().describe("Only with repo: where to clone it instead, if that folder is taken or the user wants another. A new folder's name in the clones folder, or the clone's full path. Never overwrites. A repo that's already registered stays where it is."),
       device: z.string().optional().describe("Add it on a paired desktop instead: its name or ID, as list_threads shows it."),
       userRequested: userAsked("Required with repo or device."),
     },
-    run: async ({ backend, self, call }, { path, repo, device, userRequested }) => {
-      if ((path === undefined) === (repo === undefined)) throw new Error("Give either path or repo.");
-      const source = repo === undefined ? { path: path! } : { repo };
+    run: async ({ backend, self, call }, { path, repo, cloneTo, device, userRequested }) => {
+      if ((path === undefined) === (repo === undefined)) throw new Error("Give either path, for a folder that's already there, or repo, to clone it (to cloneTo, if given).");
+      if (repo === undefined && cloneTo !== undefined) throw new Error("cloneTo is where to clone repo. For a folder that's already there, give only path.");
+      const source = repo === undefined ? { path: path! } : { repo, ...(cloneTo !== undefined && { cloneTo }) };
       if (repo === undefined && device === undefined) return addProject(backend, source, self);
       if (userRequested !== true) throw new Error("Only when the user asked for it: pass userRequested.");
       // As for manage_project. A paired desktop checks the rest, as for a local thread.
       backend.checkManagementCaller(self);
       if (backend.desktops.inbound(self)) throw new Error("Paired workers cannot clone projects or add them on other desktops. Ask the lead to.");
-      checkPairedText(path ?? repo!, "Paths and repositories are limited to 32,000 characters.");
+      for (const text of [path ?? repo!, cloneTo ?? ""]) checkPairedText(text, "Paths and repositories are limited to 32,000 characters.");
       const desktop = device === undefined ? undefined : backend.desktops.pairedDesktop(device, "project");
       for (;;) {
         const added = desktop ? await backend.desktops.addProjectPaired(self, desktop, source) : await addProject(backend, source, self, call.signal);
@@ -1267,8 +1269,8 @@ export async function startWorker(backend: Backend, lead: { thread: string; perm
 }
 
 /** add_project on this Mac, for a thread here or on a paired desktop. `cloning` while a clone is still going: `holder` asks again to keep it going. */
-export async function addProject(backend: Backend, source: { path: string } | { repo: string }, holder: string, signal?: AbortSignal) {
-  const project = "path" in source ? await backend.addProject(source.path) : await backend.cloneProject(source.repo, holder, signal);
+export async function addProject(backend: Backend, source: { path: string } | { repo: string; cloneTo?: string }, holder: string, signal?: AbortSignal) {
+  const project = "path" in source ? await backend.addProject(source.path) : await backend.cloneProject(source.repo, holder, { cloneTo: source.cloneTo, signal });
   return project ? { id: project.id, name: project.name, path: project.path } : { cloning: true as const };
 }
 

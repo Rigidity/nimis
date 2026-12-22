@@ -2862,9 +2862,11 @@ it("checks paired add_project requests on the owning desktop, whatever the sende
   for (const repo of ["acme/../../x", "ext::sh -c x/y", "--upload-pack=x/y", "https://evil.test/acme/tool"]) await expect(add({ source: { repo } }), repo).rejects.toThrow(/owner\/repo/);
   await expect(add({ source: { path: b.repo, repo: "acme/tool" } })).rejects.toThrow();
   await expect(add({ source: { repo: "acme/tool", folder: "/tmp/x" } })).rejects.toThrow();
+  await expect(add({ source: { path: b.repo, cloneTo: "tool" } })).rejects.toThrow();
+  await expect(add({ source: { repo: "acme/tool", cloneTo: "../up" } })).rejects.toThrow(/full path/);
   await expect(add({ folder: "/tmp/x" })).rejects.toThrow(/Unrecognized key/);
   expect(b.backend.listProjects()).toHaveLength(before);
-  expect((await add({})).result).toMatchObject({ name: "tool", path: join(b.dir, "clones/acme/tool") });
+  expect((await add({})).result).toMatchObject({ name: "tool", path: join(b.dir, "clones/tool") });
 });
 
 it("clones into the folder set on the Mac that clones, and checks it there", async () => {
@@ -2874,14 +2876,19 @@ it("clones into the folder set on the Mac that clones, and checks it there", asy
   const github = githubRemotes(b.dir);
   github.create("acme/one");
   github.create("acme/two");
-  const add = (repo: string) => call("add_project", { repo, device: y.state().id, userRequested: true });
+  const add = (repo: string, cloneTo?: string) => call("add_project", { repo, device: y.state().id, userRequested: true, ...(cloneTo && { cloneTo }) });
   await b.backend.updateSettings({ clonesDir: join(b.dir, "chosen") });
-  expect(JSON.parse((await add("acme/one")).text).path).toBe(join(b.dir, "chosen/acme/one"));
+  expect(JSON.parse((await add("acme/one")).text).path).toBe(join(b.dir, "chosen/one"));
+  // The caller can name another place, which is checked there too.
+  github.create("other/one");
+  expect((await add("other/one")).text).toMatch(/chosen\/one is the folder of the project one\. .*pass cloneTo/);
+  expect((await add("other/one", join(b.repo, "in"))).text).toMatch(/is in the project/);
+  expect(JSON.parse((await add("other/one", "other-one")).text).path).toBe(join(b.dir, "chosen/other-one"));
   // One that stopped being usable since it was saved.
   await b.backend.updateSettings({ worktreesDir: join(b.dir, "chosen") });
   expect((await add("acme/two")).text).toMatch(/is in the worktrees folder/);
   // A registered repository is found wherever it is.
-  expect(JSON.parse((await add("acme/one")).text).path).toBe(join(b.dir, "chosen/acme/one"));
+  expect(JSON.parse((await add("acme/one")).text).path).toBe(join(b.dir, "chosen/one"));
   expect(existsSync(join(a.dir, "clones"))).toBe(false);
 });
 
@@ -2943,7 +2950,7 @@ it("stops waiting for a clone here or on a paired desktop once add_project is ca
     expect((await call).isError).toBe(true);
     const { length } = cloning.mock.calls;
     // Here the clone itself is told too.
-    if (backend === a.backend) expect(cloning.mock.calls[0][2]!.aborted).toBe(true);
+    if (backend === a.backend) expect(cloning.mock.calls[0][2]!.signal!.aborted).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(cloning).toHaveBeenCalledTimes(length);
   }

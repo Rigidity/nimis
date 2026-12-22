@@ -36,7 +36,7 @@ const schedule = z.strictObject({ kind: z.literal("schedule"), tool: id, args: z
   inbound: z.boolean().optional(), followUpError: z.string().optional(), sender });
 export type ScheduleCall = Omit<z.infer<typeof schedule>, "sender">;
 export const SCHEDULE_FEATURE = "agent-schedules/1";
-const projectSource = z.union([z.strictObject({ path: text.min(1) }), z.strictObject({ repo: text.min(1) })]);
+const projectSource = z.union([z.strictObject({ path: text.min(1) }), z.strictObject({ repo: text.min(1), cloneTo: text.optional() })]);
 const addProjectRequest = z.strictObject({ kind: z.literal("addProject"), source: projectSource, sender, userRequested: z.literal(true) });
 const agentRequest = z.discriminatedUnion("kind", [
   schedule,

@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { Project } from "@shared/types";
 import { commit, githubRemotes, isAlive, makeProject, legacyPrivateAssistant, makeBackend, makeRepo, sh, tempDir, waitFor, waitForPid } from "../test/helpers";
@@ -10,6 +10,7 @@ import { githubRepoArg, ProjectClones, type CloneOptions } from "./projectClone"
 function fixture(options: CloneOptions = {}) {
   const dir = tempDir();
   const root = join(dir, "repos");
+  const folder = (repo: string, cloneTo = repo.split("/")[1]) => ({ folder: resolve(root, cloneTo), target: resolve(root, cloneTo) });
   const github = githubRemotes(dir);
   const projects: Project[] = [];
   const add = vi.fn(async (path: string) => {
@@ -17,9 +18,9 @@ function fixture(options: CloneOptions = {}) {
     if (!projects.includes(project)) projects.push(project);
     return project;
   });
-  const clones = new ProjectClones({ root: () => root, projects: () => projects, add }, { ...options, env: { ...github.env, ...options.env } });
+  const clones = new ProjectClones({ folder, projects: () => projects, add }, { ...options, env: { ...github.env, ...options.env } });
   const partials = () => existsSync(root) ? readdirSync(root).filter((name) => name.startsWith(".nimis-clone-")) : [];
-  return { dir, root, github, projects, add, clones, partials };
+  return { dir, root, folder, github, projects, add, clones, partials };
 }
 
 /** Asks until it's cloned or fails, as add_project does: a busy machine can take longer than one wait. */
@@ -53,7 +54,7 @@ async function withFakeGit(t: ReturnType<typeof fixture>, script: string, run: (
   for (const name of ["GIT_ALLOW_PROTOCOL", "GIT_TERMINAL_PROMPT", "GIT_ASKPASS"]) vi.stubEnv(name, undefined);
   try {
     const fresh = await import("./projectClone");
-    await run(new fresh.ProjectClones({ root: () => t.root, projects: () => [], add: t.add }, options));
+    await run(new fresh.ProjectClones({ folder: t.folder, projects: () => [], add: t.add }, options));
   } finally {
     vi.unstubAllEnvs();
   }
@@ -70,11 +71,11 @@ it("takes only owner/repo and github.com repository URLs", () => {
     expect(() => githubRepoArg(input), input).toThrow(/owner\/repo/);
 });
 
-it("clones once into owner/repo, with the GitHub URL as origin, and returns that project from then on", async () => {
+it("clones once into a folder named after it, with the GitHub URL as origin, and returns that project from then on", async () => {
   const t = fixture();
   t.github.create("acme/app");
   const [one, two] = await Promise.all([clone(t.clones, "acme/app"), clone(t.clones, "Acme/App", "b")]);
-  expect(one).toMatchObject({ name: "app", path: join(t.root, "acme/app") });
+  expect(one).toMatchObject({ name: "app", path: join(t.root, "app") });
   expect(two).toBe(one);
   expect(t.add).toHaveBeenCalledOnce();
   expect(sh(one.path, "remote", "get-url", "origin")).toBe("https://github.com/acme/app.git");
@@ -105,7 +106,7 @@ it("finds a registered project by its repository or its origin, wherever it is",
 it("adopts an earlier clone of the repository, and never touches anything else in the way", async () => {
   const t = fixture();
   t.github.create("acme/app");
-  const folder = join(t.root, "acme/app");
+  const folder = join(t.root, "app");
   // Files, another repository, a folder inside one, and a file.
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "notes.txt"), "mine");
@@ -118,7 +119,7 @@ it("adopts an earlier clone of the repository, and never touches anything else i
   await expect(clone(t.clones, "acme/app")).rejects.toThrow(/isn't a clone of/);
   expect(readFileSync(join(folder, "notes.txt"), "utf8")).toBe("mine");
   mkdirSync(join(t.root, "acme"), { recursive: true });
-  writeFileSync(join(t.root, "acme/file"), "mine");
+  writeFileSync(join(t.root, "file"), "mine");
   await expect(clone(t.clones, "acme/file")).rejects.toThrow(/can't be used/);
   expect(t.add).not.toHaveBeenCalled();
   // The same folder once it's the repository's: adopted as it is.
@@ -127,31 +128,31 @@ it("adopts an earlier clone of the repository, and never touches anything else i
   expect(readFileSync(join(folder, "notes.txt"), "utf8")).toBe("mine");
   // An empty folder is replaced.
   t.github.create("acme/empty");
-  mkdirSync(join(t.root, "acme/empty"));
+  mkdirSync(join(t.root, "empty"));
   expect(existsSync(join((await clone(t.clones, "acme/empty")).path, "README.md"))).toBe(true);
 });
 
 it("never overwrites what appears in the folder while cloning, or writes through a link there", async () => {
   const t = fixture();
   t.github.create("acme/app");
-  const folder = join(t.root, "acme/app");
+  const folder = join(t.root, "app");
   const upload = heldUpload(t.dir);
-  const clones = new ProjectClones({ root: () => t.root, projects: () => [], add: t.add }, { env: { ...t.github.env, ...upload.env } });
+  const clones = new ProjectClones({ folder: t.folder, projects: () => [], add: t.add }, { env: { ...t.github.env, ...upload.env } });
   const raced = clone(clones, "acme/app");
   raced.catch(() => {});
   await waitForPid(upload.pid);
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "notes.txt"), "mine");
   upload.go();
-  await expect(raced).rejects.toThrow(/ENOTEMPTY|EEXIST/);
+  await expect(raced).rejects.toThrow(/already exists and isn't a clone of acme\/app\. .*cloneTo/);
   expect(readdirSync(folder)).toEqual(["notes.txt"]);
   expect(t.partials()).toEqual([]);
 
   t.github.create("acme/link");
   const outside = join(t.dir, "outside");
   mkdirSync(outside);
-  symlinkSync(outside, join(t.root, "acme/link"));
-  await expect(clone(t.clones, "acme/link")).rejects.toThrow(/ENOTDIR/);
+  symlinkSync(outside, join(t.root, "link"));
+  await expect(clone(t.clones, "acme/link")).rejects.toThrow(/already exists and isn't a clone of acme\/link\. .*cloneTo/);
   expect(readdirSync(outside)).toEqual([]);
   expect(t.partials()).toEqual([]);
   expect(t.add).not.toHaveBeenCalled();
@@ -190,7 +191,7 @@ it("runs nothing from the repository: no hooks or submodules", async () => {
   // A user whose own settings would run the repository's hooks and fetch submodules.
   const config = join(t.dir, "gitconfig");
   writeFileSync(config, "[core]\n\thooksPath = .githooks\n[submodule]\n\trecurse = true\n");
-  const clones = new ProjectClones({ root: () => t.root, projects: () => [], add: t.add }, { env: { ...t.github.env, GIT_CONFIG_GLOBAL: config } });
+  const clones = new ProjectClones({ folder: t.folder, projects: () => [], add: t.add }, { env: { ...t.github.env, GIT_CONFIG_GLOBAL: config } });
   const project = await clone(clones, "acme/app");
   expect(existsSync(join(project.path, ".githooks/post-checkout"))).toBe(true);
   expect(existsSync(ran)).toBe(false);
@@ -205,7 +206,7 @@ it("uses only https and ssh, whatever the user's git rewrites github.com to", as
   const t = fixture();
   t.github.create("acme/app");
   const { GIT_ALLOW_PROTOCOL: _, ...env } = t.github.env;
-  const clones = new ProjectClones({ root: () => t.root, projects: () => [], add: t.add }, { env });
+  const clones = new ProjectClones({ folder: t.folder, projects: () => [], add: t.add }, { env });
   await expect(clone(clones, "acme/app")).rejects.toThrow(/transport 'file' not allowed/);
   expect(t.partials()).toEqual([]);
 });
@@ -231,7 +232,7 @@ esac
     expect(existsSync(join(t.root, "acme"))).toBe(false);
   });
   await withFakeGit(t, refuse + `mkdir -p "$folder"; echo ok > "$folder/README.md"`, async (clones) => {
-    expect((await clone(clones, "acme/keyed")).path).toBe(join(t.root, "acme/keyed"));
+    expect((await clone(clones, "acme/keyed")).path).toBe(join(t.root, "keyed"));
   });
   // However SSH fails after that, it's still about access.
   await withFakeGit(t, refuse + `echo "ssh: connect to host github.com port 22: Operation timed out" >&2; echo "fatal: Could not read from remote repository." >&2; exit 128`, async (clones) => {
@@ -266,7 +267,7 @@ it("waits only so long at a time, and goes on while someone asks again", async (
   t.add.mockImplementationOnce(async (path) => { await gate; return { id: "1", name: "app", path } as Project; });
   // Well past one lease.
   const until = Date.now() + 5_000;
-  while (Date.now() < until) expect(await t.clones.request("acme/app", "a", undefined, 200)).toBeNull();
+  while (Date.now() < until) expect(await t.clones.request("acme/app", "a", { waitMs: 200 })).toBeNull();
   release();
   expect(await clone(t.clones, "acme/app")).toMatchObject({ id: "1" });
   expect(t.add).toHaveBeenCalledOnce();
@@ -276,12 +277,12 @@ it("goes on when one of its callers cancels, and stops once nobody asks any more
   const t = fixture();
   t.github.create("acme/app");
   const upload = heldUpload(t.dir);
-  const make = (leaseMs?: number) => new ProjectClones({ root: () => t.root, projects: () => [], add: t.add }, { env: { ...t.github.env, ...upload.env }, leaseMs });
+  const make = (leaseMs?: number) => new ProjectClones({ folder: t.folder, projects: () => [], add: t.add }, { env: { ...t.github.env, ...upload.env }, leaseMs });
   const shared = make();
   const cancel = new AbortController();
-  const first = shared.request("acme/app", "a", cancel.signal);
+  const first = shared.request("acme/app", "a", { signal: cancel.signal });
   first.catch(() => {});
-  expect(await shared.request("acme/app", "b", undefined, 50)).toBeNull();
+  expect(await shared.request("acme/app", "b", { waitMs: 50 })).toBeNull();
   const pid = await waitForPid(upload.pid);
   expect(t.partials()).toHaveLength(1);
   cancel.abort();
@@ -295,8 +296,8 @@ it("goes on when one of its callers cancels, and stops once nobody asks any more
   const other = fixture();
   other.github.create("acme/app");
   const held = heldUpload(other.dir);
-  const left = new ProjectClones({ root: () => other.root, projects: () => [], add: other.add }, { env: { ...other.github.env, ...held.env }, leaseMs: 1_000 });
-  expect(await left.request("acme/app", "a", undefined, 50)).toBeNull();
+  const left = new ProjectClones({ folder: other.folder, projects: () => [], add: other.add }, { env: { ...other.github.env, ...held.env }, leaseMs: 1_000 });
+  expect(await left.request("acme/app", "a", { waitMs: 50 })).toBeNull();
   await waitFor(() => (left as unknown as { running: Map<string, unknown> }).running.size === 0, "the clone to stop", 15_000);
   if (existsSync(held.pid)) await waitFor(() => !isAlive(Number(readFileSync(held.pid, "utf8"))), "git's own processes to stop");
   expect(other.partials()).toEqual([]);
@@ -309,15 +310,15 @@ it("stops at once when its only caller cancels, when git makes no progress, and 
   const t = fixture();
   t.github.create("acme/app");
   const upload = heldUpload(t.dir);
-  const make = (stallMs?: number) => new ProjectClones({ root: () => t.root, projects: () => [], add: t.add }, { env: { ...t.github.env, ...upload.env }, stallMs });
+  const make = (stallMs?: number) => new ProjectClones({ folder: t.folder, projects: () => [], add: t.add }, { env: { ...t.github.env, ...upload.env }, stallMs });
   const cancel = new AbortController();
   const clones = make();
-  const cancelled = clones.request("acme/app", "a", cancel.signal, 30_000);
+  const cancelled = clones.request("acme/app", "a", { signal: cancel.signal, waitMs: 30_000 });
   cancelled.catch(() => {});
   const pid = await waitForPid(upload.pid);
   cancel.abort();
   // Asking again meanwhile starts another, not one that's being cancelled.
-  const again = clones.request("acme/app", "a", undefined, 50);
+  const again = clones.request("acme/app", "a", { waitMs: 50 });
   await expect(cancelled).rejects.toThrow(/cancelled/);
   expect(await again).toBeNull();
   clones.stop();
@@ -343,7 +344,7 @@ it("clears partial clones a crash left long ago, and nothing else", async () => 
     if (name !== ".nimis-clone-new") utimesSync(join(t.root, name), old, old);
   }
   await clone(t.clones, "acme/app");
-  expect(readdirSync(t.root).sort()).toEqual([".nimis-clone-new", "acme", "notes"]);
+  expect(readdirSync(t.root).sort()).toEqual([".nimis-clone-new", "acme", "app", "notes"]);
 });
 
 it("saves only a clones folder Nimis can use, without making it", async () => {
@@ -365,7 +366,7 @@ it("saves only a clones folder Nimis can use, without making it", async () => {
   for (const [input, error] of [
     ["", /clones folder's full path/], ["clones", /clones folder's full path/], ["./clones", /full path/],
     [join(t.dir, "file"), /can't make folders/], [join(t.dir, "file/below"), /can't make folders/], [join(locked, "below"), /can't make folders/], [join(t.dir, "dangling"), /can't make folders/],
-    [t.repo, /in the project/], [join(t.repo, "below"), /in the project/], [join(t.dir, "alias/below"), /in the project/],
+    [t.repo, /the folder of the project/], [join(t.repo, "below"), /in the project/], [join(t.dir, "alias/below"), /in the project/],
     [hidden, /^Folder unavailable\.$/], [join(hidden, "below"), /^Folder unavailable\.$/],
     [join(t.dir, "worktrees"), /worktrees folder/], [join(t.dir, "worktrees/below"), /worktrees folder/],
   ] as const) await expect(save(input), input).rejects.toThrow(error);
@@ -373,20 +374,91 @@ it("saves only a clones folder Nimis can use, without making it", async () => {
   expect(t.backend.getSettings().clonesDir).toBe(folder);
 });
 
-it("never clones into a project, through an owner folder either", async () => {
+/** A backend whose clones folder already holds projects, as ~/Desktop can, with GitHub repositories to clone. */
+async function busyClonesFolder(...repos: string[]) {
   const t = await makeProject();
+  const desktop = join(t.dir, "desktop");
+  const own = await t.backend.addProject(makeRepo(join(desktop, "app")));
+  await t.backend.updateSettings({ clonesDir: desktop });
   const github = githubRemotes(t.dir);
-  github.create("acme/app");
-  const owner = join(t.dir, "clones/acme");
-  mkdirSync(join(t.dir, "clones"), { recursive: true });
-  const project = await t.backend.addProject(makeRepo(owner));
-  await expect(t.backend.cloneProject("acme/app", "a")).rejects.toThrow(/clones\/acme\/app is in the project acme/);
-  expect(readdirSync(owner).sort()).toEqual([".git", "README.md"]);
-  await t.backend.removeProject(project.id);
-  symlinkSync(t.repo, join(t.dir, "clones/linked"));
-  github.create("linked/app");
-  await expect(t.backend.cloneProject("linked/app", "a")).rejects.toThrow(/is in the project/);
-  expect(existsSync(join(t.repo, "app"))).toBe(false);
+  for (const repo of repos) github.create(repo);
+  const add = async (repo: string, cloneTo?: string) => {
+    for (;;) {
+      const project = await t.backend.cloneProject(repo, "a", { cloneTo });
+      if (project) return project;
+    }
+  };
+  return { ...t, desktop, own, add };
+}
+
+it("clones beside the projects in the clones folder, and to another name or full path when one has that name", async () => {
+  const { dir, repo, desktop, own, add, backend, store } = await busyClonesFolder("acme/tool", "acme/app", "other/app", "third/app", "acme/new");
+  expect((await add("acme/tool")).path).toBe(join(desktop, "tool"));
+  const taken = /desktop\/app is the folder of the project app\. Nothing was changed\. To clone it elsewhere, pass cloneTo: another folder name, or a full path\./;
+  await expect(add("acme/app")).rejects.toThrow(taken);
+  expect(readdirSync(own.path).sort()).toEqual([".git", "README.md"]);
+  // Not registered either, or not a repository at all.
+  makeRepo(join(desktop, "loose"));
+  mkdirSync(join(desktop, "notes"));
+  writeFileSync(join(desktop, "notes/a.txt"), "mine");
+  for (const cloneTo of ["loose", "notes", join(desktop, "notes")]) await expect(add("acme/app", cloneTo), cloneTo).rejects.toThrow(/already exists and isn't a clone of acme\/app\. Nothing was changed\. .*cloneTo/);
+  expect(readdirSync(join(desktop, "notes"))).toEqual(["a.txt"]);
+
+  const named = await add("acme/app", " acme-app ");
+  expect(named).toMatchObject({ name: "acme-app", path: join(desktop, "acme-app") });
+  const elsewhere = await add("other/app", join(dir, "deep/er/other"));
+  expect(elsewhere.path).toBe(join(dir, "deep/er/other"));
+  expect(readdirSync(join(dir, "deep/er"))).toEqual(["other"]);
+  // One that's registered stays where it is, whatever it's asked for.
+  expect((await add("acme/app", "again")).id).toBe(named.id);
+  expect(existsSync(join(desktop, "again"))).toBe(false);
+  // An earlier clone there is registered as it is.
+  await backend.removeProject(named.id);
+  expect((await add("acme/app", "acme-app")).path).toBe(named.path);
+
+  // The same checks as the clones folder's.
+  symlinkSync(repo, join(desktop, "linked"));
+  await expect(add("third/app", dir)).rejects.toThrow(/holds other clones/);
+  const hidden = legacyPrivateAssistant(store, "Private").cwd!;
+  const locked = join(dir, "locked");
+  mkdirSync(locked, { mode: 0o500 });
+  for (const [cloneTo, error] of [
+    ["", /folder name, or a full path/], [".", /full path/], ["..", /full path/], ["../up", /full path/], ["a/b", /full path/], ["a\nb", /full path/], ["a\0b", /full path/],
+    [".git", /can't be used/], [join(dir, "x/.GIT/hooks"), /can't be used/], [".nimis-clone-x", /can't be used/], [join(dir, ".nimis-clone-x/"), /can't be used/],
+    [join(repo, "below"), /in the project/], [join(desktop, "linked/below"), /in the project/], ["linked", /the folder of the project/],
+    [hidden, /^Folder unavailable\.$/], [join(hidden, "below"), /^Folder unavailable\.$/],
+    [join(dir, "worktrees/x"), /worktrees folder/], [join(locked, "x"), /can't make folders/], [desktop, /holds other clones/],
+  ] as const) await expect(add("third/app", cloneTo), cloneTo).rejects.toThrow(error);
+  expect(existsSync(join(repo, "below"))).toBe(false);
+
+  // A project whose folder is gone keeps its place: it may have been another repository's.
+  rmSync(own.path, { recursive: true });
+  await expect(add("third/app")).rejects.toThrow(taken);
+  expect(existsSync(own.path)).toBe(false);
+});
+
+it("clones a repository once when asked for in two places, and never two repositories into one folder", async () => {
+  const t = fixture();
+  for (const repo of ["acme/app", "other/app", "third/app"]) t.github.create(repo);
+  const upload = heldUpload(t.dir);
+  const clones = new ProjectClones({ folder: t.folder, projects: () => t.projects, add: t.add }, { env: { ...t.github.env, ...upload.env } });
+  expect(await clones.request("acme/app", "a", { waitMs: 50 })).toBeNull();
+  await waitForPid(upload.pid);
+  // The first one's place counts.
+  expect(await clones.request("acme/app", "b", { cloneTo: "mine", waitMs: 50 })).toBeNull();
+  // In the same folder, in it, or around it.
+  for (const cloneTo of [undefined, "APP", "app/inside", t.root])
+    if (cloneTo !== "APP" || process.platform === "darwin")
+      await expect(clones.request("other/app", "b", { cloneTo }), cloneTo).rejects.toThrow(/^acme\/app is being cloned to .*\/app\. Nothing was changed\. .*cloneTo/);
+  expect(await clones.request("third/app", "c", { cloneTo: "third", waitMs: 50 })).toBeNull();
+  upload.go();
+  const app = await clone(clones, "acme/app", "b");
+  expect(app.path).toBe(join(t.root, "app"));
+  expect((await clone(clones, "third/app", "c")).path).toBe(join(t.root, "third"));
+  expect(t.add).toHaveBeenCalledTimes(2);
+  expect(readdirSync(t.root).sort()).toEqual(["app", "third"]);
+  // Its place is free again once a clone is over, unless it's there.
+  await expect(clone(clones, "other/app", "b")).rejects.toThrow(/already exists and isn't a clone of other\/app/);
 });
 
 it("starts and works with a project that holds the clones folder, and refuses only to clone there", async () => {
@@ -400,19 +472,13 @@ it("starts and works with a project that holds the clones folder, and refuses on
   await backend.updateSettings({ snoozeMinutes: [30] });
   const thread = await backend.createThread({ projectId: project.id, workspace: "worktree", prompt: "hello" });
   await waitFor(() => statusOf(thread.id) === "idle", "the thread");
-  await expect(backend.cloneProject("acme/app", "a")).rejects.toThrow(/is in the project home\. Choose a folder outside your projects/);
+  await expect(backend.cloneProject("acme/app", "a")).rejects.toThrow(/is in the project home\. .*cloneTo/);
   expect(existsSync(join(dir, "clones"))).toBe(false);
   // Choosing another folder is all it takes.
   await backend.updateSettings({ clonesDir: join(dir, "../clones") });
   let cloned: Project | null = null;
   while (!cloned) cloned = await backend.cloneProject("acme/app", "a");
-  expect(cloned.path).toBe(join(dir, "../clones/acme/app"));
-  // A project whose folder is gone gets it back.
-  rmSync(cloned.path, { recursive: true });
-  let again: Project | null = null;
-  while (!again) again = await backend.cloneProject("acme/app", "a");
-  expect(again.id).toBe(cloned.id);
-  expect(existsSync(join(cloned.path, "README.md"))).toBe(true);
+  expect(cloned.path).toBe(join(dir, "../clones/app"));
 });
 
 it("stops a clone as Nimis quits", async () => {

@@ -606,13 +606,17 @@ for (const path of ["server", "direct"] as const)
       await add({ path: join(dir, "missing") });
       await add({ path: "relative" });
       await add({ repo: "acme/../x" });
+      github.create("other/tool");
+      await add({ repo: "other/tool" });
+      await add({ repo: "other/tool", cloneTo: "other-tool" });
+      await add({ path: folder, cloneTo: "x" });
       await add({});
       a.store.updateThread(lead, { permissionMode: "plan" });
       log.push((await add({ repo: "acme/other" })).error);
       a.store.updateThread(lead, { permissionMode: "auto" });
       // On that Mac only, where the thread can start at once.
       expect([a, b][1 - i].backend.listProjects()).toHaveLength(others);
-      expect(backend.listProjects()).toHaveLength(count + 2);
+      expect(backend.listProjects()).toHaveLength(count + 3);
       const started = await call("create_thread", { ...where, project: cloned.id, prompt: "Work", workspace: "local", watch: [] });
       expect(started.error, started.text).toBe(false);
       expect(backend.getThread(JSON.parse(started.text).id)!.cwd).toBe(cloned.path);

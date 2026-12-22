@@ -165,7 +165,7 @@ import { changePreference, preferenceContext, profileValue, readPreferences, typ
 import type { SettingsToolChange } from "./settingsTool";
 import { MAX_INSTRUCTIONS, MAX_PREFERENCES, type AssistantCreation, type AssistantCreationPreview, type AssistantProfileChange, type AssistantProfilePreview, type AssistantSettingsPreview, type FollowUpPreview, type PreferenceChange } from "@shared/assistantPreferences";
 import { CodeLookup } from "./codeLookup";
-import { githubRepoArg, ProjectClones, type CloneOptions } from "./projectClone";
+import { CLONE_TO_HINT, githubRepoArg, isReserved, ProjectClones, type CloneOptions } from "./projectClone";
 import { ASSISTANT_TITLE, clip, defaultAssistantFolder, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing, handoffInNote, handoffOutNote, prepareAssistantFolder, freshHome, VOICE_FOLLOW_UP_MS, VOICE_PUSH_CHARS, VOICE_WAIT_MS, voiceAnswer } from "./assistant";
 import { speakableText, speechContext } from "@shared/speakable";
 import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from "@shared/brief";
@@ -1347,7 +1347,7 @@ export class Backend {
       save: (records) => store.setSetting(SESSION_PROCESSES_KEY, records),
     }, options.processSystem);
     this.clones = new ProjectClones({
-      root: (repo) => this.checkClonesFolder(this.getSettings().clonesDir, repo),
+      folder: (repo, cloneTo) => this.cloneFolder(repo, cloneTo),
       projects: () => this.listProjects(),
       add: (path) => this.addProject(path),
     }, options.clones);
@@ -3265,38 +3265,54 @@ export class Backend {
   /**
    * The project for a GitHub repository, cloning it on this Mac if none is (see ProjectClones), or
    * null while that's still going on. `holder` is who asks, and asks again to keep it going.
+   * `cloneTo` is where to clone it instead of the clones folder's <repo>: another name there, or a full path.
    */
-  cloneProject(repo: string, holder: string, signal?: AbortSignal): Promise<Project | null> {
-    return this.clones.request(githubRepoArg(repo), holder, signal);
+  cloneProject(repo: string, holder: string, options: { cloneTo?: string; signal?: AbortSignal } = {}): Promise<Project | null> {
+    return this.clones.request(githubRepoArg(repo), holder, options);
   }
 
-  /**
-   * The folder to clone into as its full path, once it's one Nimis can use. Checked when it's saved and
-   * again for each clone (`repo`), since the folders around it can change.
-   */
-  private checkClonesFolder(input: string, repo = ""): string {
+  /** The clones folder as its full path, once it's one Nimis can use. Projects can be inside it. */
+  private checkClonesFolder(input: string): string {
     const root = projectPath(input, "Give the clones folder's full path, like ~/Projects.");
-    // Where the clone itself goes counts: an <owner> folder can be a project, or a link elsewhere.
-    const folder = protectedPath(join(root, repo));
-    this.checkProtectedFolder(folder, true);
+    const target = protectedPath(root);
+    this.checkProtectedFolder(target, true);
+    this.checkCloneTarget(root, target, root, "Choose another folder for clones.");
+    return root;
+  }
+
+  /** Where a clone of `repo` goes (see cloneProject). Checked for each clone, since the folders around it can change. */
+  private cloneFolder(repo: string, cloneTo = basename(repo)) {
+    const root = projectPath(this.getSettings().clonesDir);
+    const to = cloneTo.trim();
+    const usage = "Give cloneTo as a folder name, or a full path like ~/code/app.";
+    if (/[\0-\x1f\x7f]/.test(to)) throw new Error(usage);
+    const folder = to && !to.includes("/") && !["~", ".", ".."].includes(to) ? join(root, to) : projectPath(to, usage);
+    // An existing folder can be a link elsewhere.
+    const target = protectedPath(folder);
+    if (isReserved(folder) || isReserved(target)) throw new Error(`${folder} can't be used for a clone. ${CLONE_TO_HINT}`);
+    this.checkProtectedFolder(target);
+    if (insideFolder(protectedPath(root), target)) throw new Error(`cloneTo is the clone's own folder, but ${folder} holds other clones. Give a folder inside it.`);
+    this.checkCloneTarget(folder, target, dirname(folder), CLONE_TO_HINT);
+    return { folder, target };
+  }
+
+  private checkCloneTarget(folder: string, target: string, parent: string, hint: string) {
     // Checkouts in there count as threads' worktrees, which cleanup can delete.
-    if (insideFolder(folder, protectedPath(projectPath(this.getSettings().worktreesDir)))) throw new Error(`${root} is in the worktrees folder. Choose another folder for clones.`);
-    const project = this.store.listProjects().find((p) => {
-      const path = protectedPath(p.path);
-      // A project's own folder can be cloned again once it's gone.
-      return insideFolder(folder, path) && !(repo && insideFolder(path, folder));
-    });
-    if (project) throw new Error(`${join(root, repo)} is in the project ${project.name}. Choose a folder outside your projects for clones.`);
-    // It's made by the first clone, so until then its closest parent counts.
-    let existing = repo ? dirname(join(root, repo)) : root;
+    if (insideFolder(target, protectedPath(projectPath(this.getSettings().worktreesDir)))) throw new Error(`${folder} is in the worktrees folder. ${hint}`);
+    // Also a project whose folder is gone: it needn't have been the same repository.
+    for (const { name, path } of this.store.listProjects()) {
+      const project = protectedPath(path);
+      if (insideFolder(target, project)) throw new Error(`${folder} is ${insideFolder(project, target) ? "the folder of" : "in"} the project ${name}. ${hint}`);
+    }
+    // Missing folders are made by the clone, so until then the closest one there counts.
+    let existing = parent;
     while (!entryAt(existing) && dirname(existing) !== existing) existing = dirname(existing);
     try {
       if (!statSync(existing).isDirectory()) throw new Error();
       accessSync(existing, constants.W_OK | constants.X_OK);
     } catch {
-      throw new Error(`Nimis can't make folders in ${existing}. Choose another folder for clones.`);
+      throw new Error(`Nimis can't make folders in ${existing}. ${hint}`);
     }
-    return root;
   }
 
   beadAccess(self: string, thread = this.store.getThread(self)) {

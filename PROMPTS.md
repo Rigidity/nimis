@@ -1310,8 +1310,9 @@ Union of assistant and worker tools, including optional Beads and build slots. I
 
 Register or return a git repository when requested, here or on a paired desktop. Returns the existing project if it's already registered. Waits for a clone. Use the returned ID as create_thread's project, with the same device.
 
-- `path` — The repository's folder: an absolute path, or one starting with ~/. With device, a folder on that desktop.
-- `repo` — Instead of path: a GitHub repository, as owner/repo or its https://github.com URL. That Mac clones it into its own clones folder, with its own GitHub access.
+- `path` — A repository's folder that's already there: an absolute path, or one starting with ~/. With device, a folder on that desktop. Not for where to clone.
+- `repo` — Instead of path: a GitHub repository, as owner/repo or its https://github.com URL. That Mac clones it to <its clones folder>/<repo>, with its own GitHub access.
+- `cloneTo` — Only with repo: where to clone it instead, if that folder is taken or the user wants another. A new folder's name in the clones folder, or the clone's full path. Never overwrites. A repo that's already registered stays where it is.
 - `device` — Add it on a paired desktop instead: its name or ID, as list_threads shows it.
 - `userRequested` — When the user asked for this. Required with repo or device.
 

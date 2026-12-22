@@ -3327,7 +3327,7 @@ function SettingsView({
               <SettingRow id="worktrees-dir" title="Worktrees folder" description="Nimis creates a subfolder for each project.">
                 <Input id="worktrees-dir" className="font-mono text-xs" value={draft.worktreesDir} onChange={(e) => set("worktreesDir", e.target.value)} />
               </SettingRow>
-              <SettingRow id="clones-dir" title="Clones folder" description="Where this computer clones GitHub repositories that agents add as projects, in owner/repo subfolders. Existing files are never overwritten.">
+              <SettingRow id="clones-dir" title="Clones folder" description="Where this computer clones GitHub repositories that agents add as projects, each in a folder named after it. Existing files are never overwritten.">
                 <Input id="clones-dir" className="font-mono text-xs" value={draft.clonesDir} onChange={(e) => set("clonesDir", e.target.value)} />
               </SettingRow>
               <OpenAppSetting target="editor" draft={draft} set={set} />

@@ -1,16 +1,18 @@
 // Cloning a GitHub repository for add_project, on the Mac that will hold it, whichever Mac asked.
 //
-// Clones go to <owner>/<repo> in the folder that Mac's own settings name (Settings.clonesDir). Git
-// writes into a new temporary folder there, which is moved into place once complete, so nothing that
-// was there before is written to or deleted. Git signs in as it does for this Mac's user.
+// Clones go to <repo> in the folder that Mac's own settings name (Settings.clonesDir), or where the
+// caller asks. Git writes into a new temporary folder beside that, which is moved into place once
+// complete, so nothing that was there before is written to or deleted. Git signs in as it does for
+// this Mac's user.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import type { Project } from "@shared/types";
 import { command, findCommand, forgetCommand } from "./commands";
 import { git, listRemotes, type Remote } from "./git";
+import { insideFolder } from "./insideFolder";
 import { parseGitHubRemote, pickGitHubRepo } from "./links";
 
 /** How long one request waits for a clone before saying it's still running, within a paired request's 12 seconds. */
@@ -32,6 +34,17 @@ export function githubRepoArg(input: string): string {
   return `${m[1]}/${m[2]}`;
 }
 
+/** Ends each error about where a clone would go. */
+export const CLONE_TO_HINT = "Nothing was changed. To clone it elsewhere, pass cloneTo: another folder name, or a full path.";
+
+/**
+ * Whether no clone may go to `path`, a full one. In a .git folder, or as one, the repository's own
+ * files would configure git. One named like a partial clone would be deleted as a leftover.
+ */
+export function isReserved(path: string): boolean {
+  return path.split(sep).some((name) => /^\.git$/i.test(name) || name.toLowerCase().startsWith(PARTIAL));
+}
+
 export interface CloneOptions {
   /** Added to git's environment while cloning. Tests point github.com at local folders. */
   env?: Record<string, string>;
@@ -44,6 +57,8 @@ interface Running {
   abort: AbortController;
   /** Who waits for it, with when each is taken to be gone. */
   holders: Map<string, NodeJS.Timeout>;
+  /** Where it goes, links resolved, once that's known. */
+  target?: string;
 }
 
 export class ProjectClones {
@@ -51,8 +66,8 @@ export class ProjectClones {
 
   constructor(
     private host: {
-      /** The folder clones go in, once checked. Throws if `repo` can't go there. */
-      root(repo: string): string;
+      /** The folder to clone `repo` into, and the same with links resolved. Throws if it can't go there. */
+      folder(repo: string, cloneTo?: string): { folder: string; target: string };
       projects(): Project[];
       add(path: string): Promise<Project>;
     },
@@ -61,9 +76,10 @@ export class ProjectClones {
 
   /**
    * The project for `repo` ("owner/repo"), cloned if this Mac has none, or null while that's still
-   * going on: ask again to keep it going. Asking again never clones twice.
+   * going on: ask again to keep it going. Asking again never clones twice, also with another
+   * `cloneTo`: like a registered project, a clone that's going on stays where it is.
    */
-  async request(repo: string, holder: string, signal?: AbortSignal, waitMs = CLONE_WAIT_MS): Promise<Project | null> {
+  async request(repo: string, holder: string, { cloneTo, signal, waitMs = CLONE_WAIT_MS }: { cloneTo?: string; signal?: AbortSignal; waitMs?: number } = {}): Promise<Project | null> {
     signal?.throwIfAborted();
     const key = repo.toLowerCase();
     let clone = this.running.get(key);
@@ -76,7 +92,13 @@ export class ProjectClones {
     if (!clone) {
       const abort = new AbortController();
       const holders: Running["holders"] = new Map();
-      clone = { abort, holders, result: this.add(repo, abort.signal).finally(() => {
+      const place = (target: string) => {
+        // Two clones can't share a folder, nor can one go inside the other.
+        const other = [...this.running].find(([, c]) => c.target && (insideFolder(target, c.target) || insideFolder(c.target, target)));
+        if (other) throw new Error(`${other[0]} is being cloned to ${other[1].target}. ${CLONE_TO_HINT}`);
+        this.running.get(key)!.target = target;
+      };
+      clone = { abort, holders, result: this.add(repo, cloneTo, place, abort.signal).finally(() => {
         for (const timer of holders.values()) clearTimeout(timer);
         this.running.delete(key);
       }) };
@@ -106,16 +128,16 @@ export class ProjectClones {
     for (const { abort } of this.running.values()) abort.abort(new Error("Nimis is quitting."));
   }
 
-  private async add(repo: string, signal: AbortSignal): Promise<Project> {
+  private async add(repo: string, cloneTo: string | undefined, place: (target: string) => void, signal: AbortSignal): Promise<Project> {
     const existing = await this.registered(repo);
     signal.throwIfAborted();
     if (existing) return existing;
-    const root = this.host.root(repo);
-    const folder = join(root, ...repo.split("/"));
+    const { folder, target } = this.host.folder(repo, cloneTo);
+    place(target);
     if (await hasFiles(folder)) {
-      if (!(await isCloneOf(folder, repo))) throw new Error(`${folder} already exists and isn't a clone of ${repo}. Nothing was changed.`);
+      if (!(await isCloneOf(folder, repo))) throw taken(folder, repo);
     } else {
-      await this.clone(repo, root, folder, signal);
+      await this.clone(repo, folder, signal);
     }
     signal.throwIfAborted();
     return this.host.add(folder);
@@ -130,10 +152,11 @@ export class ProjectClones {
     return (projects.find((p) => p.cloned) ?? projects.find((p) => sameRepo(p.repo, repo)))?.project;
   }
 
-  private async clone(repo: string, root: string, folder: string, signal: AbortSignal) {
-    await mkdir(root, { recursive: true });
-    await removeLeftovers(root);
-    const partial = join(root, PARTIAL + randomUUID());
+  private async clone(repo: string, folder: string, signal: AbortSignal) {
+    const parent = dirname(folder);
+    await mkdir(parent, { recursive: true });
+    await removeLeftovers(parent);
+    const partial = join(parent, PARTIAL + randomUUID());
     try {
       const https = `https://github.com/${repo}.git`;
       const gh = findCommand("gh");
@@ -153,9 +176,10 @@ export class ProjectClones {
           : `Couldn't clone ${repo}: ${failure}`);
       }
       signal.throwIfAborted();
-      await mkdir(dirname(folder), { recursive: true });
-      // Fails if a file or a folder with anything in it has appeared there meanwhile.
-      await rename(partial, folder);
+      // Fails if a file, a link or a folder with anything in it has appeared there meanwhile.
+      await rename(partial, folder).catch((error: NodeJS.ErrnoException) => {
+        throw ["ENOTEMPTY", "EEXIST", "ENOTDIR"].includes(error.code!) ? taken(folder, repo) : error;
+      });
     } finally {
       await rm(partial, { recursive: true, force: true });
     }
@@ -233,13 +257,17 @@ async function hasOrigin(folder: string, repo: string, remotes: Remote[]) {
   return [saved, remotes.find((r) => r.name === "origin")?.url ?? ""].some((url) => sameRepo(parseGitHubRemote(url), repo));
 }
 
+function taken(folder: string, repo: string) {
+  return new Error(`${folder} already exists and isn't a clone of ${repo}. ${CLONE_TO_HINT}`);
+}
+
 /** Whether something is at `folder` that a clone can't replace: anything but an empty folder. */
 async function hasFiles(folder: string) {
   try {
     return (await readdir(folder)).length > 0;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw new Error(`${folder} can't be used for a clone. Nothing was changed.`);
+    throw new Error(`${folder} can't be used for a clone. ${CLONE_TO_HINT}`);
   }
 }
 
