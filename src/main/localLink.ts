@@ -81,8 +81,15 @@ function below(root: string, path: string): string[] | null {
   return rel.split(sep);
 }
 
-/** How macOS compares names by default: ignoring case and Unicode normalization. */
-const folded = (path: string) => path.normalize("NFC").toLowerCase();
+/**
+ * Whether resolving `path` to `real` followed a symlink, rather than only finding the filesystem's own
+ * spelling of a name (its case or Unicode form), as macOS does. Linux keeps the spelling it's given, so
+ * any difference there is a link, even from Notes.md to notes.md.
+ */
+export function followedLink(path: string, real: string, platform: NodeJS.Platform = process.platform): boolean {
+  const spelled = (p: string) => (platform === "linux" ? p : p.normalize("NFC").toLowerCase());
+  return spelled(real) !== spelled(path);
+}
 
 type Places = { home: string; worktrees: string; roots: () => string[] };
 
@@ -120,9 +127,8 @@ async function checkedPreview(path: string, places: Places, allowed: (name: stri
   if (!allowed(path)) throw new Error(BLOCKED);
   const real = await realpath(path).catch(() => null);
   if (!real) throw new Error(MISSING);
-  // A symlink along the way changes the real path. The filesystem's own spelling of a name (its
-  // case or Unicode form) doesn't count, and every check below runs on the real path.
-  if (folded(real) !== folded(path) || !allowed(real)) throw new Error(BLOCKED);
+  // Every check below runs on the real path.
+  if (followedLink(path, real) || !allowed(real)) throw new Error(BLOCKED);
   const resolve = (root: string) => realpath(root).catch(() => null);
   const home = (await resolve(places.home)) ?? places.home;
   const worktrees = await resolve(places.worktrees);

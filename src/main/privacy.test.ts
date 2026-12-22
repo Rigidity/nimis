@@ -11,6 +11,8 @@ import { nimisMcp } from "./mcp";
 import { PairedThreads } from "./pairedThreads";
 
 const secret = "sentinelBlueHeron490";
+/** Whether folders that differ only in case are different ones to Nimis, as on most Linux filesystems. */
+const caseSensitive = process.platform === "linux" && !existsSync(tempDir().toUpperCase());
 const row = {
   id: "ordinary", projectId: "p", title: "public", titleSource: "user", titledAtTurn: 0, status: "idle", workspace: "local", cwd: "/tmp",
   worktreePath: null, branch: null, sessionId: null, provider: "claude", model: null, permissionMode: "auto", effort: "medium",
@@ -285,7 +287,7 @@ describe("local-only conversations", () => {
     expect(existsSync(join(path, "AGENTS.md"))).toBe(false);
   });
 
-  it.each(["alias", "original", "case"])("keeps missing private registrations when ordinary worktrees are pruned (%s)", async spelling => {
+  it.each(["alias", "original", ...(caseSensitive ? [] : ["case"])])("keeps missing private registrations when ordinary worktrees are pruned (%s)", async spelling => {
     const { backend, store, repo, project, dir } = await makeProject();
     for (const privacy of ["private", "ordinary"] as const) {
       const path = join(backend.getSettings().worktreesDir, "repo", privacy);
@@ -306,6 +308,21 @@ describe("local-only conversations", () => {
     expect(await backend.pruneMissingWorktrees()).toEqual({ pruned: 0 });
     await expect(backend.deleteThread("ordinary", true)).rejects.toThrow(/cleanup unavailable/);
     expect(sh(repo, "worktree", "list", "--porcelain")).toContain("refs/heads/test/private");
+  });
+
+  it.runIf(caseSensitive)("keeps a private folder apart from one whose name differs only in case", async () => {
+    const { backend, store, repo, project, dir } = await makeProject();
+    const folder = join(backend.getSettings().worktreesDir, "repo");
+    for (const [name, branch] of [["work", "private"], ["WORK", "ordinary"]] as const) sh(repo, "worktree", "add", "-q", "-b", "test/" + branch, join(folder, name));
+    const path = join(folder, "work");
+    store.insertThread({ ...row, privacy: "private", projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+    expect((await backend.listDiskWorktrees()).map(w => w.branch)).toEqual(["test/ordinary"]);
+    await expect(backend.removeDiskWorktree(path)).rejects.toThrow();
+    await backend.removeDiskWorktree(join(folder, "WORK"));
+    expect(existsSync(path)).toBe(true);
+    // An alias of the private folder is still refused, however the alias is cased.
+    symlinkSync(path, join(dir, "Work"), "dir");
+    await expect(backend.createAssistant({ folder: join(dir, "Work", "home") })).rejects.toThrow(/unavailable/);
   });
 
   it("protects private worktrees from orphan cleanup and refuses removal of mixed projects", async () => {
