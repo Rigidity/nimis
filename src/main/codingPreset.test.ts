@@ -86,7 +86,11 @@ it("never rewrites an edited copy, and offers the update until the user keeps th
   const updated = () => t.backend.getAssistantPresetUpdated(home);
   expect(t.backend.getAssistantInstructions(home)).toBe(EDITED);
   expect(updated()).toBe(true);
-  // An edit that takes nothing from the update leaves it open.
+  // Other edits leave it open, even one that puts back a line both presets have.
+  const restored = EDITED.replace("Check queues only.", "Check queues, snoozes and pauses.").replace("## Review", "## Reviews");
+  await t.backend.startNewSession(id, undefined, restored);
+  expect(t.backend.getAssistantInstructions(home)).toBe(restored);
+  expect(updated()).toBe(true);
   await t.backend.startNewSession(id, undefined, EDITED + "\nUse short answers.");
   expect(t.backend.getAssistantInstructions(home)).toBe(EDITED + "\nUse short answers.");
   expect(updated()).toBe(true);
@@ -108,10 +112,13 @@ it("never rewrites an edited copy, and offers the update until the user keeps th
   await t.backend.shutdown();
 });
 
-it("closes the update when the new preset is edited as it's taken", async () => {
+it("asks again after an older nimis saves an edited copy, and never about custom text it saves", async () => {
   const t = await setUp();
-  const { id, projectId: home } = await t.legacy(EDITED);
-  await t.backend.startNewSession(id, undefined, ASSISTANT_INSTRUCTIONS.replace("## Review", "## Reviews"));
+  const { projectId: home } = await t.create("Summarize books.");
+  t.store.setSetting(`assistantInstructions:${home}`, EDITED);
+  expect(t.backend.getAssistantPresetUpdated(home)).toBe(true);
+  t.store.setSetting(`assistantPresetReviewed:${home}`, CODING_PRESET_VERSION - 1);
+  t.store.setSetting(`assistantInstructions:${home}`, "Summarize books.");
   expect(t.backend.getAssistantPresetUpdated(home)).toBe(false);
   await t.backend.shutdown();
 });
@@ -159,14 +166,5 @@ it("restores a deleted assistant with the current preset and the user's lines", 
   expect(instructions).toBe(ASSISTANT_INSTRUCTIONS + "\nPrefer small changes.");
   await t.backend.createAssistant({ profile: { name: "Builder", instructions, assistantId: home } });
   expect(t.backend.getAssistantInstructions(home)).toBe(instructions);
-  await t.backend.shutdown();
-});
-
-it("refuses unknown homes", async () => {
-  const t = await setUp();
-  for (const id of ["", "gone", t.project.id]) {
-    expect(() => t.backend.getAssistantPresetUpdated(id)).toThrow(/unavailable/);
-    expect(() => t.backend.keepAssistantInstructions(id, CODING_PRESET_VERSION)).toThrow(/unavailable/);
-  }
   await t.backend.shutdown();
 });

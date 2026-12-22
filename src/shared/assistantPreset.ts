@@ -64,7 +64,8 @@ Nimis sends updates asynchronously. On each update check desktop_work for status
 /**
  * Every Coding preset nimis has shipped since assistants began saving copies, oldest first and ending
  * with the one above. Saved copies are recognized by these (see codingPreset.ts), so when the wording
- * changes, append the new preset and keep the rest. A version is its place in the list, from 1.
+ * changes, append the new preset and keep the rest. Add new lines before the last one, which marks
+ * where the user's own begin. A version is its place in the list, from 1.
  */
 export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 4841, sha256: "966bf7df5d2a821c448deb3491def480597f2ca271feb03c827eb2f5d42fa7f4" },

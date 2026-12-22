@@ -19,13 +19,8 @@ export function followCodingPreset(saved: string): string | undefined {
   return undefined;
 }
 
-/** How many of the current preset's lines the text has word for word. */
-export function codingPresetLines(text: string): number {
-  const lines = new Set(text.split("\n"));
-  return [...presetLines].filter(line => lines.has(line)).length;
-}
-
-/** Whether the text is recognizably the Coding preset, edited or not, rather than the user's own. */
+/** Whether the text still has at least half of the preset's lines, rather than being the user's own. */
 export function fromCodingPreset(text: string): boolean {
-  return codingPresetLines(text) * 2 >= presetLines.size;
+  const lines = new Set(text.split("\n"));
+  return [...presetLines].filter(line => lines.has(line)).length * 2 >= presetLines.size;
 }

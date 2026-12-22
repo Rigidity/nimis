@@ -57,8 +57,8 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
     try {
       await window.nimis.keepAssistantInstructions(id, CODING_PRESET_VERSION);
       setPresetUpdated(false);
-      // Back to the saved copy from the new preset, but never over edits of their own.
-      setDraft(draft => draft?.startsWith(ASSISTANT_INSTRUCTIONS) ? undefined : draft);
+      // Back to the saved copy from the new preset, but never over anything they typed.
+      setDraft(draft => saved !== undefined && draft === adoptCodingPreset(saved) ? undefined : draft);
     } catch (error) {
       showError(error);
     }

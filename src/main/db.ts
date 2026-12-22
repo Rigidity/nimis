@@ -38,7 +38,7 @@ import type {
 } from "@shared/types";
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
-import { codingPresetLines, followCodingPreset, fromCodingPreset } from "./codingPreset";
+import { followCodingPreset, fromCodingPreset } from "./codingPreset";
 import { MAX_CHECKLIST, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
 import { type LinkRecord } from "./links";
@@ -1836,8 +1836,7 @@ export class Store {
     const saved = this.savedInstructions(home);
     if (saved === null || followCodingPreset(saved) !== undefined) return false;
     // Copies edited before nimis kept the version may predate any of them.
-    const reviewed = this.getValue<number>(`assistantPresetReviewed:${home}`);
-    return reviewed === null ? fromCodingPreset(saved) : reviewed < CODING_PRESET_VERSION;
+    return fromCodingPreset(saved) && (this.getValue<number>(`assistantPresetReviewed:${home}`) ?? 0) < CODING_PRESET_VERSION;
   }
 
   /** Keeps an edited copy as it is until the Coding preset changes again. */
@@ -1860,12 +1859,10 @@ export class Store {
   }
 
   setAssistantInstructions(home: string, instructions: string): void {
-    // An update the user hasn't dealt with stays open through unrelated edits, until they take some of it.
-    const reviewed = !this.codingPresetUpdated(home)
-      || codingPresetLines(instructions) > codingPresetLines(this.savedInstructions(home) ?? "");
+    // Edits start from the current preset, unless an update is still waiting for the user to compare it.
+    const waiting = this.codingPresetUpdated(home);
     this.setSetting(`assistantInstructions:${home}`, instructions);
-    if (!fromCodingPreset(instructions)) this.setSetting(`assistantPresetReviewed:${home}`, null);
-    else if (reviewed) this.reviewCodingPreset(home);
+    if (!waiting && fromCodingPreset(instructions)) this.reviewCodingPreset(home);
     this.invalidateProposals(home);
   }
 
