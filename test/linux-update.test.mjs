@@ -21,7 +21,7 @@ function app(dir, commit) {
   mkdirSync(dir, { recursive: true });
   for (const file of ["icon.png", "launch.sh", "nimis-electron.apparmor"]) writeFileSync(join(dir, file), file);
   writeFileSync(join(dir, "build.json"), JSON.stringify({ commit }));
-  writeFileSync(appImage(dir), `#!/bin/sh\necho "started ${commit} $*"\n`, { mode: 0o755 });
+  writeFileSync(appImage(dir), `#!/bin/sh\n[ -n "$ELECTRON_RUN_AS_NODE" ] && echo "nimis (unconfined)" && exit\necho "started ${commit} $*"\n`, { mode: 0o755 });
   writeFileSync(join(dir, sealFile), digest(dir));
   return dir;
 }
@@ -91,7 +91,7 @@ for (const [what, starts] of [["swaps in a build that starts", true], ["puts the
 }
 
 /** An install as an update that was killed left it. */
-function interrupted(t, { installed, previous, replaced }) {
+function interrupted(t, { installed, previous, started }) {
   const root = temporary(t);
   const stage = join(root, ".stage-1");
   mkdirSync(stage);
@@ -99,7 +99,7 @@ function interrupted(t, { installed, previous, replaced }) {
   else if (installed) app(join(root, "app"), installed);
   if (previous === "empty") mkdirSync(join(stage, "previous.app"));
   else if (previous) app(join(stage, "previous.app"), previous);
-  if (replaced) app(join(stage, "replaced.app"), replaced);
+  if (started) writeFileSync(join(stage, "started"), "");
   cpSync(launch, join(root, "nimis-launch"));
   return { root, stage };
 }
@@ -109,14 +109,16 @@ for (const [what, state, expected] of [
   ["with the old version moved out", { previous: "old" }, "old"],
   ["with the new version's place reserved", { installed: "empty", previous: "old" }, "old"],
   ["before the new version started", { installed: "new", previous: "old" }, "old"],
-  ["once the new version started", { installed: "new", replaced: "old" }, "new"],
+  ["once the new version started", { installed: "new", previous: "old", started: true }, "new"],
+  ["while putting back the old version of one that started too late", { previous: "old", started: true }, "old"],
 ]) {
   test("opening Nimis after an update cut off " + what + " starts a working version", { skip: linuxOnly }, t => {
     const { root } = interrupted(t, state);
     // The fake app isn't Electron, so the sandbox check has nothing to object to.
-    const out = execFileSync(join(root, "nimis-launch"), ["--flag"], { encoding: "utf8" });
+    const out = execFileSync(join(root, "nimis-launch"), ["--flag"], { encoding: "utf8", env: { ...process.env, NIMIS_RUN_DIR: root } });
     assert.equal(out, `started ${expected} --flag\n`);
     validate(join(root, "app"));
+    assert.equal(existsSync(join(root, "launch.log")), what === "before the new version started");
     assert.deepEqual(readdirSync(root).filter(name => name.startsWith(".stage-")), []);
   });
 }
@@ -132,7 +134,7 @@ test("recovery leaves a version that's running in place", { skip: linuxOnly }, a
   assert.ok(existsSync(appImage(join(stage, "previous.app"))));
   running.kill("SIGKILL");
   await new Promise(ok => running.once("exit", ok));
-  execFileSync("sh", [launch, "--recover", root], { stdio: "pipe" });
+  execFileSync("sh", [launch, "--recover", root], { stdio: "pipe", env: { ...process.env, NIMIS_RUN_DIR: root } });
   assert.equal(commitIn(join(root, "app")), "old");
 });
 

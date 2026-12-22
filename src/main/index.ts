@@ -25,7 +25,7 @@ import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink
 import { PrivateTraceGuard, type TraceStep } from "./privateTrace";
 import { LoopSampler, startCpuProfile } from "./perf";
 import type { NotificationSpec } from "./notifications";
-import { defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
+import { confirmStarted, defaultRunRoot, LAUNCH_ENV, launchedFor, removePidFile, writePidFile } from "./relaunch";
 
 // The name Electron's menus show ("About Nimis", "Quit Nimis"). It defaults to package.json's name,
 // which also names the data folder, so keep the folder where that name put it.
@@ -463,6 +463,7 @@ function started(): void {
 function markReady(): void {
   if (hasStarted || !backendProcess || quitting) return;
   hasStarted = true;
+  if (appImage) confirmStarted(appDir);
   writePidFile(runRoot, { pid: process.pid, dir: appDir });
   tellBackend("started");
 }

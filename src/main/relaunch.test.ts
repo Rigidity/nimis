@@ -16,6 +16,7 @@ import {
   cleanEnv,
   type CommandRunner,
   type DatabaseState,
+  confirmStarted,
   describeCheckout,
   describeWorktree,
   isAlive,
@@ -558,6 +559,13 @@ it("gets a packaged app's branch and origin without a checkout or launch record"
   expect(await describeCheckout(root, dir)).toEqual(build);
 });
 
+it("notes that an installed Linux app started in what an update left", () => {
+  const root = tempDir();
+  for (const name of ["app", ".stage-1", ".stage-2"]) mkdirSync(join(root, name));
+  confirmStarted(join(root, "app"));
+  expect(["app", ".stage-1", ".stage-2"].map((name) => existsSync(join(root, name, "started")))).toEqual([false, true, true]);
+});
+
 it.runIf(process.platform === "linux")("gets the installed Linux app's branch and origin beside its AppImage", async () => {
   const dir = tempDir();
   const build = { source: "https://example.com/nimis.git", commit: "abcd123", branch: "feature" };
@@ -1084,7 +1092,7 @@ describe("the app's relauncher", () => {
     }, () => {});
     await expect(stage("nimis-seal=" + seal)).resolves.toBe(seal);
     for (const output of ["", "nimis-seal=" + seal.slice(1)])
-      await expect(stage(output)).rejects.toThrow("Missing the package's seal");
+      await expect(stage(output)).rejects.toThrow(process.platform === "darwin" ? "Missing macOS package signature" : "Missing the package's checksum");
   });
 
   it("requires Settings approval for the exact ready macOS package even for a rebuild of the same commit", async () => {

@@ -4,7 +4,7 @@
 //   xvfb-run -a node_modules/.bin/tsx test/linux-package.ts
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -56,7 +56,14 @@ const started = (commit: string, not?: number, seconds?: number) => until(`${com
   assert.equal(record.dir, app);
   return commitIn(app) === commit ? record.pid : null;
 }, seconds);
-const commitIn = (dir: string) => JSON.parse(readFileSync(join(dir, "build.json"), "utf8")).commit as string;
+/** The commit in an app folder, or null while it's being moved. */
+function commitIn(dir: string): string | null {
+  try {
+    return JSON.parse(readFileSync(join(dir, "build.json"), "utf8")).commit;
+  } catch {
+    return null;
+  }
+}
 async function quit(pid: number): Promise<void> {
   process.kill(pid, "SIGTERM");
   await until("Nimis to quit", () => !isAlive(pid) && serving().length === 0);
@@ -125,6 +132,7 @@ appendFileSync(profile, `\nexport PATH="${probe}:${dirname(process.execPath)}:$P
 execFileSync("desktop-file-validate", [entry], { stdio: "inherit" });
 execFileSync("gio", ["launch", entry], { env: menu, stdio: "inherit" });
 let pid = await started(built);
+assert((await processesUsing(database))?.some((opener) => processes((exe) => /^\/tmp\/\.mount_[^/]+\/nimis$/.test(exe)).includes(opener)), "the app uses another database");
 assert.equal((read("SELECT value FROM ci_marker") as { value: string }).value, "from the checkout");
 const windows = execFileSync("xwininfo", ["-root", "-tree"], { encoding: "utf8" }).split("\n").filter((line) => /nimis/i.test(line));
 console.log(windows.join("\n"));
@@ -171,14 +179,37 @@ const seal: string = digest(next);
 writeFileSync(join(next, "seal"), seal);
 const update = () => launchWhenExited(runRoot, slot, pid, { commit: broken, macSeal: seal, fallback: app });
 
-step("Refuses a build that changed after it was approved, and one with no checksum");
-chmodSync(join(next, "icon.png"), 0o600);
-await assert.rejects(async () => update(), /Could not stage/);
-chmodSync(join(next, "icon.png"), 0o644);
-await assert.rejects(async () => launchWhenExited(runRoot, slot, pid, { commit: broken, fallback: app }), /Could not stage/);
+step("Refuses a build that isn't the approved one");
+await assert.rejects(async () => launchWhenExited(runRoot, slot, pid, { commit: broken, fallback: app }), /Missing the approved build's checksum/);
+/** Changes a package and seals it again, so only the approved checksum can tell. */
+function swap(dir: string): void {
+  appendFileSync(join(dir, "icon.png"), "swapped");
+  writeFileSync(join(dir, "seal"), digest(dir));
+}
+const good = readFileSync(join(next, "icon.png"));
+swap(next);
+await assert.rejects(async () => update(), /doesn't match its checksum/);
+writeFileSync(join(next, "icon.png"), good);
+writeFileSync(join(next, "seal"), seal);
+assert.equal(digest(next), seal);
 assert(isAlive(pid));
 assert.equal(commitIn(app), built);
 await settled();
+// Swapped after it was staged and checked, while the updater waits for Nimis to quit.
+await update();
+swap(join(root, stages()[0], "app"));
+process.kill(pid, "SIGTERM");
+pid = await started(built, pid);
+await settled();
+assert.match(readFileSync(join(runRoot, "launch.log"), "utf8"), /doesn't match its checksum/);
+
+step("Restarts the version it runs");
+await launchWhenExited(runRoot, app, pid, { fallback: app, relaunchId: "ci-restart" });
+process.kill(pid, "SIGTERM");
+pid = await started(built, pid);
+await settled();
+const restarted = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+assert(restarted.includes("NIMIS_LAUNCH_ID=ci-restart") && restarted.includes("NIMIS_LAUNCH_FELL_BACK=0"));
 
 step("Rolls back when the new version doesn't start");
 await update();
@@ -193,7 +224,7 @@ step("Rolls back when the new version never finishes starting");
 process.env.NIMIS_TEST_HANG = "1";
 await update();
 process.kill(pid, "SIGTERM");
-await until("the new version to be tried", () => existsSync(app) && commitIn(app) === broken, 30);
+await until("the new version to be tried", () => commitIn(app) === broken, 30);
 pid = await started(built, pid, 150);
 await settled();
 
@@ -201,7 +232,7 @@ step("Goes back to the old version when an update is cut off");
 await update();
 delete process.env.NIMIS_TEST_HANG;
 process.kill(pid, "SIGTERM");
-await until("the new version to be in place and running", () => commitIn(existsSync(app) ? app : next) === broken && existsSync(app) && serving().length === 1 && !isAlive(pid));
+await until("the new version to be in place and running", () => commitIn(app) === broken && serving().length === 1 && !isAlive(pid));
 const updater = processes((_exe, command) => command.includes("install-linux.mjs apply"));
 assert.equal(updater.length, 1);
 const hung = processes((exe) => /^\/tmp\/\.mount_[^/]+\/nimis$/.test(exe));
@@ -211,6 +242,7 @@ assert.equal(commitIn(app), broken);
 execFileSync("gio", ["launch", entry], { env: menu, stdio: "inherit" });
 pid = await started(built, pid);
 await settled();
+assert.match(readFileSync(join(runRoot, "launch.log"), "utf8"), /cut off, so Nimis went back/);
 
 /** A new commit on a branch of the remote updates come from. */
 function publish(branch: string): string {

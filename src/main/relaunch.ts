@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { isolatedTest } from "./testIsolation";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -369,7 +369,7 @@ export async function packageForRelaunch(branch: string, dir: string, run: Comma
     if (match) seal = match[1];
     else line(output);
   });
-  if (!seal) throw new Error("Missing the package's seal");
+  if (!seal) throw new Error(process.platform === "darwin" ? "Missing macOS package signature" : "Missing the package's checksum");
   return seal;
 }
 
@@ -449,20 +449,22 @@ export function launchWhenExited(root: string, dir: string, pid: number | null, 
 // The updater must finish staging before we give up the slot or quit.
 async function stageInstalled(node: string, root: string, dir: string, pid: number | null, installed: string | null | undefined, o: LaunchOptions): Promise<void> {
   const log = openSync(launchLog(root), "a");
-  const start = fstatSync(log).size;
   try {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(node, [packageScript(process.platform === "darwin" ? "install-mac.mjs" : "install-linux.mjs"), "prepare", root, String(pid ?? 0),
         o.relaunchId ?? "", o.commit ?? "", installed ?? "", o.macSeal ?? ""], {
-        cwd: dir, env: cleanEnv(), stdio: ["ignore", log, log],
+        cwd: dir, env: cleanEnv(), stdio: ["ignore", log, process.platform === "darwin" ? log : "pipe"],
       });
-      child.once("error", reject).once("exit", code => {
+      // On Linux it says there what the user has to do, such as setting up the sandbox.
+      let reason = "";
+      child.stderr?.setEncoding("utf8").on("data", (text: string) => {
+        reason += text;
+        writeSync(log, text);
+      });
+      child.once("error", reject).once("close", code => {
         if (code === 0) resolve();
-        else {
-          // On Linux it says what the user has to do, such as setting up the sandbox.
-          const reason = process.platform === "linux" ? readFileSync(launchLog(root)).subarray(start).toString().trim() : "";
-          reject(new Error(`Could not stage the new Nimis. ${reason ? reason + "\n\n" : ""}See ${launchLog(root)}.`));
-        }
+        else if (process.platform === "darwin") reject(new Error(`Could not stage Nimis.app. See ${launchLog(root)}.`));
+        else reject(new Error(`Could not stage Nimis. ${reason.trim()}\n\nSee ${launchLog(root)}.`));
       });
     });
   } finally {
@@ -521,6 +523,22 @@ const pidFile = (root: string) => join(root, PID_FILE);
 export function writePidFile(root: string, app: RunningApp): void {
   mkdirSync(root, { recursive: true });
   writeFileSync(pidFile(root), JSON.stringify(app));
+}
+
+/**
+ * Notes that the installed Linux app in `dir` started, so an update that was cut off after this doesn't
+ * go back to the version before it (see launch.sh). Before the pid file, which the updater waits for.
+ */
+export function confirmStarted(dir: string): void {
+  const root = dirname(dir);
+  for (const name of readdirSync(root).filter((n) => n.startsWith(".stage-"))) {
+    try {
+      writeFileSync(join(root, name, "started"), "");
+    } catch (err) {
+      // Going back later is safe; not starting because of this wouldn't be.
+      console.warn(`[nimis] Couldn't note that this version started: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 }
 
 /** Removes the pid file if it's this process's. */

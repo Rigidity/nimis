@@ -8,13 +8,14 @@
 mode=
 case "$1" in --recover|--check) mode=$1; root=$2 ;; *) root=$(dirname "$(readlink -f "$0")") ;; esac
 app=$root/app
+went_back=
 image=$app/Nimis.AppImage
 
 # An AppImage's own process serves its files for as long as anything from it runs.
 running() { ls -l /proc/[0-9]*/exe 2>/dev/null | grep -qF -- " -> $image"; }
 
-# An update keeps the version it replaces in .stage-*/previous.app, and renames it once the new one
-# has started. So if it's still there with no updater running, go back to it:
+# An update keeps the version it replaces in .stage-*/previous.app. The new one notes that it started
+# in .stage-*/started (see confirmStarted in relaunch.ts). Without that, go back to the previous one.
 recover() {
   for stage in "$root"/.stage-*/; do
     stage=${stage%/}
@@ -24,12 +25,12 @@ recover() {
       if [ ! -x "$image" ]; then
         # Cut off between moving the old version out and the new one in. Only an empty folder gives way.
         mv -T "$previous" "$app" || continue
-      elif running; then
-        continue
-      else
-        # The new version is in place, but never got as far as starting.
+      elif [ ! -e "$stage/started" ]; then
+        # The new version is in place, but isn't known to work.
+        running && continue
         mv -T "$app" "$stage/unfinished.app" && mv -T "$previous" "$app" || continue
-        echo "[nimis] The last update was cut off, so Nimis went back to the version before it." >&2
+        went_back="The last Nimis update was cut off, so Nimis went back to the version before it."
+        echo "[nimis] $went_back" | tee -a "${NIMIS_RUN_DIR:-$HOME/.nimis/app}/launch.log" >&2
       fi
     fi
     rm -rf "$stage"
@@ -50,7 +51,8 @@ setup_problem() {
   elif [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
     # What AppArmor really applies to this binary, whichever file its profile came from.
     label=$(ELECTRON_RUN_AS_NODE=1 "$image" -p 'require("fs").readFileSync("/proc/self/attr/current", "utf8").trim()' 2>/dev/null)
-    [ "$label" = unconfined ] || return 1
+    # Another name is a profile this check was started under, which the menu won't be.
+    case "$label" in ""|nimis|"nimis "*) return 1 ;; esac
     echo "Nimis needs a one-time setup step. AppArmor on this system blocks the user namespaces Nimis's security sandbox uses, until a profile allows them. Install it from a terminal, then open Nimis again:"
     echo
     echo "sudo cp '$app/nimis-electron.apparmor' /etc/apparmor.d/nimis-electron"
@@ -63,8 +65,11 @@ setup_problem() {
 fail() {
   printf '%s\n' "$1" >&2
   # Selectable, so the commands can be copied.
-  printf '%s\n' "$1" | zenity --text-info --title=Nimis --width=820 --height=300 2>/dev/null ||
+  if command -v zenity >/dev/null; then
+    printf '%s\n' "$1" | zenity --text-info --title=Nimis --width=820 --height=300 2>/dev/null
+  else
     notify-send Nimis "$1" 2>/dev/null
+  fi
   exit 1
 }
 
@@ -79,6 +84,7 @@ if ! running; then
   flock -w 240 9 || fail "A Nimis update hasn't finished. Try again in a few minutes. ~/.nimis/app/launch.log has the details."
   recover
   exec 9>&-
+  [ -z "$went_back" ] || notify-send Nimis "$went_back" 2>/dev/null
   [ -x "$image" ] || fail "Nimis isn't in $app. Install it again from a checkout with: npm run install:linux"
   problem=$(setup_problem) && fail "$problem"
 fi
