@@ -151,7 +151,7 @@ describe("openThreadIn", () => {
     vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
     try {
       expect(await t.handlers.listTerminals()).toContainEqual({ id: "konsole", label: "Konsole" });
-      expect((await t.handlers.listTerminals()).map((p) => p.id)).not.toContain("iterm");
+      expect(await t.handlers.listTerminals()).not.toContainEqual({ id: "iterm", label: "iTerm" });
       await t.backend.updateSettings({ terminal: "konsole" });
       await t.handlers.openThreadIn(t.thread.id, "terminal");
       expect(t.host.launch).toHaveBeenCalledWith({ file: join(bin, "konsole"), args: ["--workdir", t.thread.cwd], cwd: t.thread.cwd, label: "Konsole" });
