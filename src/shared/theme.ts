@@ -182,7 +182,7 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   const plain = [background, sidebar, card, popover, muted];
   const solid = [...plain, accent, sidebarAccent, input];
   const surfaces = [...solid, ...solid.flatMap((top) => plain.map((under) => mix(top, under, 0.5)))];
-  const tints = (color: Hex, strength: number) => plain.map((under) => mix(color, under, strength));
+  const tints = (color: Hex, strength: number) => solid.map((under) => mix(color, under, strength));
 
   // Status colors are also fills: bars, dots, and tints behind notices and badges, which any text may sit
   // on. As fills they're held near the least contrast a bar needs, so a tint barely changes how light the

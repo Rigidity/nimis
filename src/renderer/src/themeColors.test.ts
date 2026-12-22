@@ -68,6 +68,9 @@ describe("the UI's colors", () => {
     expect(color(String.raw`ring-destructive\\/`)).toEqual(["--tw-ring-color: var(--destructive-fill);"]);
     expect(color(String.raw`\.opacity-`)).toEqual(["opacity: 1;"]);
     expect(rules).toHaveLength(9);
+    // The system's own controls and selected text.
+    expect(css).toMatch(/\n}\n:root\[data-theme\] \{\n  color-scheme: light;[^}]*}\n  & ::selection \{/);
+    expect(css.slice(css.indexOf("@layer utilities")).match(/color-scheme:|::selection/g)).toHaveLength(3);
     for (const [, selector] of rules) expect(selector.trim()).toMatch(/^:where\(:root\[data-theme\]\) /);
   });
 
@@ -76,6 +79,10 @@ describe("the UI's colors", () => {
     const notice = TINTS.notice * 100;
     const over = found(/((?:[\w-]+:|\[[^\]]*\]:)*)bg-(?:primary|success|warning|info|merged|destructive|added|ring|(?:muted-)?foreground)\/(\d+)/g)
       .filter(({ match }) => /bg-(?:primary|ring|(?:muted-)?foreground)/.test(match[0]) ? !covered(match[0]) : Number(match[2]) > (/hover:|focus:/.test(match[1]) ? strongest : notice));
+    // Code in a diff is fitted to fainter rows than that, with the changed words tinted again.
+    const diff = sources.find(({ file }) => file === "ReviewDiff.tsx")!.text;
+    for (const status of ["destructive", "success"]) expect(diff).toContain(`"bg-${status}/${TINTS.row * 100} [--mark:color-mix(in_srgb,var(--${status}-fill)_var(--diff-word),transparent)]"`);
+    expect(derivePalette({ background: "#101010", text: "#eeeeee", accent: "#33aaff" }, "dark").vars["diff-word"]).toBe(`${TINTS.word * 100}%`);
     // No text is checked on a tint of the accent or of the text's own color, so there may be none behind any. An accent button under the pointer is still a button's fill, whose label is checked on it.
     expect(over.map((f) => f.where).filter((where) => !where.endsWith("hover:bg-primary/90")).sort()).toEqual([
       "ActivitySummary.tsx: bg-muted-foreground/40", // An idle dot, beside its label.
@@ -90,6 +97,13 @@ describe("the UI's colors", () => {
       "VoiceInput.tsx: bg-destructive/20", // The microphone's level, behind its icon.
       "components/ui/progress.tsx: bg-primary/20",
     ]);
+  });
+
+  it("put a destructive button's label on the red it's checked on", () => {
+    for (const file of ["components/ui/button.tsx", "components/ui/badge.tsx"]) {
+      const { text } = sources.find((s) => s.file === file)!;
+      expect(text, file).toMatch(/"bg-destructive-button text-destructive-foreground [^"]*dark:bg-destructive-button /);
+    }
   });
 
   it("each have a variable a theme sets, and no theme sets one that isn't used", () => {
