@@ -2168,7 +2168,7 @@ for (const dispatch of ["direct", "server"])
         const result =
           dispatch === "direct" ? await session.call("manage_desktop_work", args) : await tool.run(args);
         // Only a requested takeover reports itself.
-        if (!result.isError) expect(JSON.stringify(result.content).includes("this took over the active assignment")).toBe(action === "start" && options.userRequested === true);
+        if (!result.isError) expect(JSON.stringify(result.content).includes("this made your thread the active assignment's lead")).toBe(action === "start" && options.userRequested === true);
         return result.isError ?? false;
       }
       const id = crypto.randomUUID();

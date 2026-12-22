@@ -524,7 +524,7 @@ it.each(["user", "editor"])("queues behind protected work (%s)", async protectio
     backend.sendMessage(t.senderId, "fresh check");
     const blocked = await t.send("authorize", "idleOnly");
     expect(blocked.isError).toBe(true);
-    expect(blocked.content[0].text).toContain("idle with an empty queue");
+    expect(blocked.content[0].text).toMatch(/^Not sent\. The worker's queue has messages\./);
     expect(t.queue().items).toMatchObject([first, { id: receipt.messageId }]);
     expect(t.dispatch).not.toHaveBeenCalled();
   }

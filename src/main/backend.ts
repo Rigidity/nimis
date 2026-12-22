@@ -4993,6 +4993,7 @@ export class Backend {
       return queued && { ...queued, reason: `Not ${delivery === "steer" ? "steered" : "sent now"}. ${ready} Check get_thread and get_queue before acting.` };
     }
     const { target, queue } = ready;
+    const above = !permissionWithin(target.permissionMode, paired ?? this.controlCaller(self).permissionMode);
     if (delivery === "steer") text = checkedCorrection(text);
     signal?.throwIfAborted();
     // Choose and dispatch synchronously after the last check. A late provider
@@ -5002,7 +5003,9 @@ export class Backend {
         // @prompt Immediate delivery
         source: `Immediate idleOnly delivery from ${self}.${pr ? ` Target PR: ${pr}.` : ""}` });
         // @endprompt
-      return null;
+      // @prompt Requested delivery above the sender's permissions
+      return above ? "Sent on the user's request although the worker has higher permissions than your thread." : null;
+      // @endprompt
     }
     const canSteer = this.canSteerTurn(target);
     if (canSteer && !queue.paused
@@ -5014,7 +5017,8 @@ export class Backend {
         // @endprompt
       });
       // @prompt Steering receipt
-      return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work." };
+      return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
+        ...(above && { note: "Steered on the user's request although the worker has higher permissions than your thread." }) };
       // @endprompt
     }
     const queued = this.sendAgentMessage(threadId, text, self, { correction: true });
@@ -6548,7 +6552,8 @@ export class Backend {
     if (!rules.enabled) throw new Error("The worker model rules are off, so a model or effort changes only on the user's explicit request (userRequested).");
     const target = this.controlTarget(self, threadId, false, { settledTarget: true }, remote?.permissionMode);
     if (!this.childOf(target, self, remote?.device)) throw new Error("You didn't start this thread, so its model and effort may be the user's choice. Keep them or start a new thread.");
-    if (target.status !== "idle" || this.inTurn(threadId) || this.activeWork(target)) throw new Error("The worker must be idle with an empty queue to change its model or effort.");
+    const busy = this.workerBusy(target) ?? (this.activeWork(target) ? "The worker has work pending." : null);
+    if (busy) throw new Error(`${busy} It must be idle with an empty queue and no background tasks to change its model or effort without the user's explicit request (userRequested).`);
     const outside = outsideWorkerRules(rules, { model: change.model ?? target.model ?? PROVIDERS[target.provider].defaultModel, effort: change.effort ?? target.effort });
     if (outside) throw new Error(`${outside} Set a model and effort within the rules together. Anything else needs the user's explicit request (userRequested).`);
   }

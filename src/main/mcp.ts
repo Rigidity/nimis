@@ -224,7 +224,7 @@ const TOOLS = {
     run: ({ backend, self }, args) => {
       const assignment = backend.desktops.submit(self, args);
       // A requested start only ever takes over (see Desktops.submit).
-      return { assignment, ...(args.userRequested && args.action === "start" && { note: "On the user's request, this took over the active assignment from any earlier lead. No second worker started." }) };
+      return { assignment, ...(args.userRequested && args.action === "start" && { note: "On the user's request, this made your thread the active assignment's lead if it wasn't already. No second worker started." }) };
     },
   }),
   ...beads,

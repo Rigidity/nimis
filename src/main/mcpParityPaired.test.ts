@@ -628,10 +628,10 @@ for (const path of ["server", "direct"] as const)
       await change(model("claude-opus-5-6", "high"));
       expect(backend.getThread(worker)).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
       // Only an idle worker the lead started, with nothing waiting.
-      await change(effort("low"), /must be idle/, busy);
+      await change(effort("low"), /^The worker's status is running\. It must be idle/, busy);
       await change(effort("low"), /didn't start this thread/, idle);
       store.enqueue({ id: "waiting", threadId: worker, text: "Earlier work", attachments: [], createdAt: Date.now() });
-      await change(effort("low"), /empty queue/);
+      await change(effort("low"), /^The worker's queue has messages\..*userRequested/);
       store.dequeue("waiting");
       // Everything else still takes the user's request, checked on the Mac holding the thread.
       for (const fields of [{ action: "delete", removeWorktree: false }, { action: "permission", permissionMode: "plan" }, { action: "compact" },

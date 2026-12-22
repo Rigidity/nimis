@@ -892,6 +892,7 @@ describe("delegated PR follow-up", () => {
     await waitFor(() => t.userTexts(t.worker).length === 2, "follow-up turn");
     expect(t.userTexts(t.worker).at(-1)).toContain("new review feedback");
     expect(t.backend.prFollowUp(t.worker)).toMatchObject({ parent: other, remaining: 2 });
+    await waitFor(() => t.idle(t.worker), "follow-up done");
     // Its parent takes it back only on the user's request, and says so.
     expect((await t.call("watch_thread", { threadId: t.worker, events, followPr: ref, userRequested: true }, t.parent)).text).toMatch(/you now own this worker's PR follow-up/);
     expect((await t.call("watch_thread", { threadId: t.worker, events, followPr: ref, userRequested: true }, other)).error).toBe(false);

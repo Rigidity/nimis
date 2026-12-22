@@ -868,6 +868,14 @@ if (busy) throw new Error(`Not sent. ${busy} idleOnly needs an idle worker with 
 source: `Immediate idleOnly delivery from ${self}.${pr ? ` Target PR: ${pr}.` : ""}` });
 ~~~~
 
+### Requested delivery above the sender's permissions
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+return above ? "Sent on the user's request although the worker has higher permissions than your thread." : null;
+~~~~
+
 ### Steering
 
 [`src/main/backend.ts`](src/main/backend.ts)
@@ -881,7 +889,8 @@ fromThread: self, delegated: true, unsnooze: false, steer: true, source: `Steeri
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work." };
+return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
+  ...(above && { note: "Steered on the user's request although the worker has higher permissions than your thread." }) };
 ~~~~
 
 ### Queued delivery
