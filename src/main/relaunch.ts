@@ -1,13 +1,13 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isolatedTest } from "./testIsolation";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import type { RelaunchInfo, RelaunchState } from "@shared/types";
-import { PACKAGE_SEAL, signsBuild } from "@shared/packageSeal";
+import { signsBuild } from "@shared/packageSeal";
 import { APPLIED_MIGRATIONS_KEY, migrationHash } from "./db";
 import { confirmCliRelaunch } from "./confirmCliRelaunch";
 import { findCommand } from "./commands";
@@ -65,7 +65,7 @@ export function defaultDatabasePath(): string {
 
 /** A build ready to launch. */
 export interface BuiltApp {
-  /** What the user approves when the build is packaged for an installed app (see PACKAGE_SEAL). */
+  /** What the user approves when the build is packaged for an installed app (see SEAL_LINE). */
   macSeal?: string;
   dir: string;
   branch: string;
@@ -355,7 +355,8 @@ async function buildUnlocked(o: BuildOptions): Promise<BuiltApp> {
   return { dir, branch: o.branch, commit, subject, migrations, ...(macSeal && { macSeal }) };
 }
 
-const SEAL_LINE = new RegExp(`^nimis-seal=(${PACKAGE_SEAL.source})$`);
+/** What a packaging script prints: a Mac's signing certificate and code directory hash, or on Linux the package's checksum. */
+const SEAL_LINE = /^nimis-seal=([a-f0-9]{40}:[a-f0-9]{40}|sha256:[a-f0-9]{64})$/;
 
 /** Only an explicit install or an approved relaunch may use the persistent key. */
 export async function packageForRelaunch(branch: string, dir: string, run: CommandRunner, line: (s: string) => void): Promise<string> {
@@ -448,6 +449,7 @@ export function launchWhenExited(root: string, dir: string, pid: number | null, 
 // The updater must finish staging before we give up the slot or quit.
 async function stageInstalled(node: string, root: string, dir: string, pid: number | null, installed: string | null | undefined, o: LaunchOptions): Promise<void> {
   const log = openSync(launchLog(root), "a");
+  const start = fstatSync(log).size;
   try {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(node, [packageScript(process.platform === "darwin" ? "install-mac.mjs" : "install-linux.mjs"), "prepare", root, String(pid ?? 0),
@@ -456,7 +458,11 @@ async function stageInstalled(node: string, root: string, dir: string, pid: numb
       });
       child.once("error", reject).once("exit", code => {
         if (code === 0) resolve();
-        else reject(new Error(`Could not stage the new Nimis. See ${launchLog(root)}.`));
+        else {
+          // On Linux it says what the user has to do, such as setting up the sandbox.
+          const reason = process.platform === "linux" ? readFileSync(launchLog(root)).subarray(start).toString().trim() : "";
+          reject(new Error(`Could not stage the new Nimis. ${reason ? reason + "\n\n" : ""}See ${launchLog(root)}.`));
+        }
       });
     });
   } finally {

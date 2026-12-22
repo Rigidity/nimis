@@ -48,6 +48,14 @@ function lock() {
     throw Error("Another Nimis update is in progress");
   return fd;
 }
+// The installed version has started, so nothing goes back to the one before it any more. A rename
+// that a power cut undoes leaves the old version to go back to, never neither.
+function settle() {
+  for (const name of readdirSync(root).filter(name => name.startsWith(".stage-"))) {
+    const previous = join(root, name, "previous.app");
+    if (identity(previous)) renameSync(previous, join(root, name, "replaced.app"));
+  }
+}
 // Puts back a version an interrupted update left aside, and clears what's left of it.
 function recover(script) {
   execFileSync("/bin/sh", [script, "--recover", root], { cwd: root, stdio: "inherit" });
@@ -58,6 +66,13 @@ function installLauncher() {
   copyFileSync(join(app, "launch.sh"), next);
   renameSync(next, launcher);
 }
+function installMenuEntry() {
+  const applications = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "applications");
+  mkdirSync(applications, { recursive: true });
+  writeFileSync(join(applications, "nimis.desktop"), desktopEntry(launcher, join(app, "icon.png")));
+}
+/** What has to be set up once before Nimis can start, or nothing. */
+const setupProblem = script => spawnSync("/bin/sh", [script, "--check", root], { encoding: "utf8" }).stdout;
 
 let child;
 function open(fallback, dir) {
@@ -97,32 +112,50 @@ if (mode === "apply") {
       if (Date.now() > deadline) throw Error("Previous Nimis did not exit. Update cancelled.");
       await sleep(200);
     }
-    if (!await gone(app, 15)) throw Error("Nimis is still running. Update cancelled.");
-    // For recover, if this is cut off once the new version is in place.
-    if (commit) writeFileSync(join(stage, "candidate"), identity(join(stage, "app")));
+    if (!await gone(app, 15)) {
+      // It quit, but something it started still holds its files open. Don't leave nothing running.
+      open(true, app);
+      throw Error("Nimis's files are still in use. Update cancelled.");
+    }
     await replace({
       stage, target: app, original, commit, running, open, ready, stop,
       name: "app", find: () => identity(app) ? app : undefined, publishedName: () => "app",
       validate: (dir, expected) => validate(dir, expected, expected ? seal : undefined),
     });
-    // It started, so from here on nothing goes back to the previous version.
-    rmSync(join(stage, "candidate"), { force: true });
+    settle();
     if (commit) installLauncher();
   } finally {
     recover(launcher);
   }
 } else {
+  // Nimis shows what goes wrong here, so leave out the stack.
+  process.on("uncaughtException", error => {
+    console.error(error.message);
+    process.exit(1);
+  });
   const held = lock();
   const scripts = import.meta.dirname;
-  recover(join(scripts, "linux/launch.sh"));
+  const script = join(scripts, "linux/launch.sh");
+  // The installed app is running and asked for this.
+  if (installed && identity(app) && realpathSync(installed) === app) settle();
+  recover(script);
   const before = identity(app);
   if (mode === "install") {
-    if (before) throw Error(`${app} already exists. Use npm run relaunch to update it.`);
+    if (before) {
+      // An install that was cut off may lack these.
+      validate(app);
+      installLauncher();
+      installMenuEntry();
+      throw Error(`${app} already exists. Use npm run relaunch to update it.`);
+    }
   } else {
     if (!before) throw Error(`Nimis isn't installed in ${app}`);
     validate(app);
     if (installed && realpathSync(installed) !== app) throw Error("Running app is outside the install location");
     if (commit && !seal) throw Error("Missing the approved build's checksum");
+    // Before the caller quits: neither version could start. A checkout has a profile of its own.
+    const problem = setupProblem(script);
+    if (problem) throw Error(problem);
   }
   const stage = mkdtempSync(join(root, ".stage-"));
   let delegated = false;
@@ -137,12 +170,10 @@ if (mode === "apply") {
     if (mode === "install") {
       publish(next, app);
       installLauncher();
-      const applications = join(process.env.XDG_DATA_HOME || join(homedir(), ".local/share"), "applications");
-      mkdirSync(applications, { recursive: true });
-      writeFileSync(join(applications, "nimis.desktop"), desktopEntry(launcher, join(app, "icon.png")));
+      installMenuEntry();
       console.log(`Installed ${app}. Quit any Nimis running from a checkout, then open Nimis from the app menu.`);
-      const check = spawnSync("/bin/sh", [launcher, "--check", root], { encoding: "utf8" });
-      if (check.stdout) console.log("\n" + check.stdout);
+      const problem = setupProblem(launcher);
+      if (problem) console.log("\n" + problem);
     } else {
       cpSync(scripts, stage, { recursive: true });
       const updater = spawn(process.execPath, [join(stage, "install-linux.mjs"), "apply", runRoot, waitPid, id, commit, installed, seal, before], {

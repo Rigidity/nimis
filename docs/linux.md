@@ -31,7 +31,7 @@ Building needs `file` and `desktop-file-utils`, which Mint also includes. Keep N
 
 **Updates** — As [on a Mac](install-macos.md), Nimis builds the branch from the Git remote it was installed from, on this computer. It checks a copy of the finished package against the checksum you approved, quits, checks it again and swaps it in. If the new version doesn't start, the previous one comes back. If an update is cut off, by a power cut say, the next start from the menu goes back to the version before it. Database changes persist either way. `~/.nimis/app/launch.log` has the details. Unlike a Mac, Linux has no signing identity for the app, so the checksum shows that the package is the one you approved, not who built it. Only build trusted code.
 
-**Uninstall** — Quit Nimis and delete `~/.local/opt/nimis` and `~/.local/share/applications/nimis.desktop`. Settings and threads stay in `~/.config/nimis`. `~/.cache/nimis-packaging` holds the downloaded AppImage tools.
+**Uninstall** — Quit Nimis and delete `~/.local/opt/nimis` and `~/.local/share/applications/nimis.desktop`. Settings and threads stay in `~/.config/nimis`. Remove the sandbox profile with `sudo apparmor_parser -R /etc/apparmor.d/nimis-electron && sudo rm /etc/apparmor.d/nimis-electron` unless you still run Nimis from a checkout. `~/.cache/nimis-packaging` holds the downloaded AppImage tools.
 
 ## Electron's sandbox in a checkout
 

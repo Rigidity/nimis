@@ -91,7 +91,7 @@ for (const [what, starts] of [["swaps in a build that starts", true], ["puts the
 }
 
 /** An install as an update that was killed left it. */
-function interrupted(t, { installed, previous, candidate }) {
+function interrupted(t, { installed, previous, replaced }) {
   const root = temporary(t);
   const stage = join(root, ".stage-1");
   mkdirSync(stage);
@@ -99,17 +99,17 @@ function interrupted(t, { installed, previous, candidate }) {
   else if (installed) app(join(root, "app"), installed);
   if (previous === "empty") mkdirSync(join(stage, "previous.app"));
   else if (previous) app(join(stage, "previous.app"), previous);
-  if (candidate) writeFileSync(join(stage, "candidate"), candidate === true ? identity(join(root, "app")) : candidate);
+  if (replaced) app(join(stage, "replaced.app"), replaced);
   cpSync(launch, join(root, "nimis-launch"));
   return { root, stage };
 }
 for (const [what, state, expected] of [
   ["while staging", { installed: "old" }, "old"],
-  ["before the old version moved", { installed: "old", previous: "empty", candidate: "1/2" }, "old"],
-  ["with the old version moved out", { previous: "old", candidate: "1/2" }, "old"],
-  ["with the new version's place reserved", { installed: "empty", previous: "old", candidate: "1/2" }, "old"],
-  ["before the new version started", { installed: "new", previous: "old", candidate: true }, "old"],
-  ["once the new version started", { installed: "new", previous: "old" }, "new"],
+  ["before the old version moved", { installed: "old", previous: "empty" }, "old"],
+  ["with the old version moved out", { previous: "old" }, "old"],
+  ["with the new version's place reserved", { installed: "empty", previous: "old" }, "old"],
+  ["before the new version started", { installed: "new", previous: "old" }, "old"],
+  ["once the new version started", { installed: "new", replaced: "old" }, "new"],
 ]) {
   test("opening Nimis after an update cut off " + what + " starts a working version", { skip: linuxOnly }, t => {
     const { root } = interrupted(t, state);
@@ -122,7 +122,7 @@ for (const [what, state, expected] of [
 }
 
 test("recovery leaves a version that's running in place", { skip: linuxOnly }, async t => {
-  const { root, stage } = interrupted(t, { installed: "new", previous: "old", candidate: true });
+  const { root, stage } = interrupted(t, { installed: "new", previous: "old" });
   cpSync("/bin/sleep", appImage(join(root, "app")));
   const running = spawn(appImage(join(root, "app")), ["60"]);
   t.after(() => running.kill("SIGKILL"));

@@ -5,7 +5,7 @@
 // bypasses this thread; the backend asks this process for what needs Electron.
 
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { closeSync, openSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isatty } from "node:tty";
 import { dirname, join } from "node:path";
@@ -58,9 +58,12 @@ if (installed && process.platform === "darwin") {
 
 /** Takes PATH from the user's login shell. Imports only PATH, never shell output or secrets. */
 function importLoginPath(defaultShell: string, fallback: string[]): void {
+  // An AppImage stays mounted while anything has the pipe its runtime opened (a low descriptor, which
+  // children inherit). Cover it, or an ssh-agent the shell's startup files leave running would hold it.
+  const unused = appImage ? openSync("/dev/null", "r") : null;
   try {
     const output = execFileSync(process.env.SHELL || defaultShell, ["-ilc", 'printf "\\0%s\\0" "$PATH"'], {
-      encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore", ...(unused === null ? [] : Array<number>(13).fill(unused))],
     });
     const path = output.split("\0")[1];
     // Keep what the caller added (node_modules/.bin, an nvm choice) after the login shell's entries.
@@ -68,6 +71,8 @@ function importLoginPath(defaultShell: string, fallback: string[]): void {
     if (path) process.env.PATH = [path, ...extra].join(":");
   } catch {
     process.env.PATH += ":" + fallback.join(":");
+  } finally {
+    if (unused !== null) closeSync(unused);
   }
 }
 

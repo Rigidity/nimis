@@ -280,6 +280,17 @@ describe("relaunching nimis from a thread", () => {
     expect(t.relaunched).toEqual([]);
   });
 
+  it("doesn't mention signing for a Linux package, which has only a checksum", async () => {
+    const t = await setUp("bypassPermissions", {
+      built: { branch: "mine", commit: "c0ffee1234", subject: "Fix the top bar", dir: "/slot", migrations: [], macSeal: "sha256:" + "a".repeat(64) },
+    });
+    t.backend.sendMessage(t.id, "relaunch");
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
+    expect(t.backend.pendingApprovals()[0].reason).toBe("Relaunching Nimis stops every thread's session.");
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, false);
+    await waitFor(() => t.statusOf(t.id) === "idle", "the turn to end");
+  });
+
   it("shows the signing decision on the approval card and changes nothing when the user declines", async () => {
     const t = await setUp("bypassPermissions", {
       built: { branch: "mine", commit: "c0ffee1234", subject: "Fix the top bar", dir: "/slot", migrations: [], macSeal: "seal" },

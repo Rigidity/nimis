@@ -48,7 +48,7 @@ jobs:
         run: echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
       # Real bundle moves and rollback, with launches mocked. mac-signing signs a fixture.
       - name: Smoke test macOS updates
-        run: node --test test/mac-update.test.mjs
+        run: node --test test/mac-update.test.mjs test/mac-signing.test.mjs
       # The app postinstall signs and registers Electron on macOS.
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test

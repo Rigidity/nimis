@@ -13,8 +13,8 @@ image=$app/Nimis.AppImage
 # An AppImage's own process serves its files for as long as anything from it runs.
 running() { ls -l /proc/[0-9]*/exe 2>/dev/null | grep -qF -- " -> $image"; }
 
-# An update keeps the version it replaces in .stage-*/previous.app until the new one has started, and
-# notes the new one's inode in .stage-*/candidate. So if either is still here with no updater running:
+# An update keeps the version it replaces in .stage-*/previous.app, and renames it once the new one
+# has started. So if it's still there with no updater running, go back to it:
 recover() {
   for stage in "$root"/.stage-*/; do
     stage=${stage%/}
@@ -24,9 +24,10 @@ recover() {
       if [ ! -x "$image" ]; then
         # Cut off between moving the old version out and the new one in. Only an empty folder gives way.
         mv -T "$previous" "$app" || continue
-      elif [ "$(stat -c %d/%i "$app")" = "$(cat "$stage/candidate" 2>/dev/null)" ]; then
+      elif running; then
+        continue
+      else
         # The new version is in place, but never got as far as starting.
-        running && continue
         mv -T "$app" "$stage/unfinished.app" && mv -T "$previous" "$app" || continue
         echo "[nimis] The last update was cut off, so Nimis went back to the version before it." >&2
       fi

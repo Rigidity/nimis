@@ -1,16 +1,16 @@
 // Linux CI: takes the AppImage `npm run install:linux` installed through its real life: first start
-// from the menu entry, an update that fails, one that's cut off, and one built by `npm run relaunch`.
+// from the menu entry, updates that fail, one that's cut off, and ones built in the app and by `npm run relaunch`.
 // It uses the real install and profile paths and sudo, so it only runs on GitHub's disposable runners:
 //   xvfb-run -a node_modules/.bin/tsx test/linux-package.ts
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 // @ts-expect-error Plain JavaScript, shared with the updater.
 import { digest } from "../scripts/linux-app.mjs";
-import { defaultDatabasePath, defaultRunRoot, electronBinary, launchWhenExited, processesUsing, readPidFile } from "../src/main/relaunch";
+import { defaultDatabasePath, defaultRunRoot, electronBinary, isAlive, launchWhenExited, processesUsing, readPidFile } from "../src/main/relaunch";
 
 if (process.platform !== "linux" || process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted")
   throw new Error("This replaces the user's installed Nimis and profile. It only runs on a GitHub-hosted runner.");
@@ -38,14 +38,6 @@ async function until<T>(what: string, check: () => T | null | undefined | false 
     await new Promise((r) => setTimeout(r, 200));
   }
 }
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 /** The processes `match` accepts, by what they run and their command line. */
 function processes(match: (exe: string, command: string) => boolean): number[] {
   return readdirSync("/proc").filter((pid) => {
@@ -60,14 +52,14 @@ const serving = () => processes((exe) => exe === image);
 /** The installed app once it has started, as a process other than `not`. */
 const started = (commit: string, not?: number, seconds?: number) => until(`${commit.slice(0, 7)} to start`, () => {
   const record = readPidFile(runRoot);
-  if (!record || record.pid === not || !alive(record.pid)) return null;
+  if (!record || record.pid === not || !isAlive(record.pid)) return null;
   assert.equal(record.dir, app);
   return commitIn(app) === commit ? record.pid : null;
 }, seconds);
 const commitIn = (dir: string) => JSON.parse(readFileSync(join(dir, "build.json"), "utf8")).commit as string;
 async function quit(pid: number): Promise<void> {
   process.kill(pid, "SIGTERM");
-  await until("Nimis to quit", () => !alive(pid) && serving().length === 0);
+  await until("Nimis to quit", () => !isAlive(pid) && serving().length === 0);
 }
 const stages = () => readdirSync(root).filter((name) => name.startsWith(".stage-"));
 async function settled(): Promise<void> {
@@ -88,9 +80,20 @@ const read = (query: string) => {
 
 step("Refuses to start without the sandbox, and says how to set it up");
 assert.equal(readFileSync("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").trim(), "1", "the runner no longer restricts user namespaces, so this proves nothing");
-const refused = spawnSync(launcher, { encoding: "utf8", env: menu, timeout: 30_000 });
+// A menu click shows nothing it prints, only the dialog.
+const dialogs = mkdtempSync(join(tmpdir(), "nimis-dialog-"));
+writeFileSync(join(dialogs, "zenity"), `#!/bin/sh\ncat > "${dialogs}/shown"\n`, { mode: 0o755 });
+const refused = spawnSync(launcher, { encoding: "utf8", env: { ...menu, PATH: `${dialogs}:${menu.PATH}` }, timeout: 30_000 });
 console.log(refused.stderr);
 assert.equal(refused.status, 1);
+assert.equal(readFileSync(join(dialogs, "shown"), "utf8"), refused.stderr);
+// A relaunch from a checkout, which may have its sandbox set up already, says the same before anything quits.
+await assert.rejects(async () => launchWhenExited(runRoot, process.cwd(), null, { commit: built, macSeal: readFileSync("dist/linux/app/seal", "utf8") }), /apparmor_parser/);
+assert.equal(serving().length, 0);
+const fusermount = realpathSync("/usr/bin/fusermount3");
+execFileSync("sudo", ["chmod", "u-s", fusermount]);
+assert.match(spawnSync(launcher, { encoding: "utf8", env: menu, timeout: 30_000 }).stderr, /sudo apt install fuse3/);
+execFileSync("sudo", ["chmod", "u+s", fusermount]);
 const commands = refused.stderr.split("\n").filter((line) => line.startsWith("sudo "));
 assert.equal(commands.length, 2);
 assert(!existsSync(database));
@@ -115,9 +118,10 @@ const probe = mkdtempSync(join(tmpdir(), "nimis-login-path-"));
 const seen = join(probe, "seen");
 mkdirSync(seen);
 for (const [name, then] of [["claude", "exit 1"], ["codex", "exit 1"], ["gh", "exit 1"], ["git", 'exec /usr/bin/git "$@"']])
-  writeFileSync(join(probe, name), `#!/bin/sh\nenv > "${seen}/${name}.$$"\n${then}\n`, { mode: 0o755 });
+  writeFileSync(join(probe, name), `#!/bin/sh\nenv > "${probe}/$$" && mv "${probe}/$$" "${seen}/${name}.$$"\n${then}\n`, { mode: 0o755 });
 const profile = [".bash_profile", ".bash_login", ".profile"].map((name) => join(homedir(), name)).find((file) => existsSync(file)) ?? join(homedir(), ".profile");
-appendFileSync(profile, `\nexport PATH="${probe}:$PATH"\n`);
+// Startup files may also leave something running, such as an ssh-agent. It mustn't hold up an update.
+appendFileSync(profile, `\nexport PATH="${probe}:${dirname(process.execPath)}:$PATH"\nsetsid sleep 3600 >/dev/null 2>&1 &\n`);
 execFileSync("desktop-file-validate", [entry], { stdio: "inherit" });
 execFileSync("gio", ["launch", entry], { env: menu, stdio: "inherit" });
 let pid = await started(built);
@@ -144,7 +148,7 @@ const environment = readFileSync(join(seen, ran), "utf8").split("\n");
 assert(environment.some((line) => line.startsWith(`PATH=${probe}:`)));
 assert.deepEqual(environment.filter((line) => /^(APPIMAGE|APPDIR|ARGV0|OWD)=/.test(line)), []);
 
-step("A second click brings the running one forward");
+step("A second click leaves the first one running, alone");
 execFileSync(launcher, { env: menu, stdio: "inherit", timeout: 30_000 });
 assert.equal(readPidFile(runRoot)?.pid, pid);
 await until("the second one to be gone", () => serving().length === 1);
@@ -172,7 +176,7 @@ chmodSync(join(next, "icon.png"), 0o600);
 await assert.rejects(async () => update(), /Could not stage/);
 chmodSync(join(next, "icon.png"), 0o644);
 await assert.rejects(async () => launchWhenExited(runRoot, slot, pid, { commit: broken, fallback: app }), /Could not stage/);
-assert(alive(pid));
+assert(isAlive(pid));
 assert.equal(commitIn(app), built);
 await settled();
 
@@ -185,12 +189,19 @@ await settled();
 assert.match(readFileSync(join(runRoot, "launch.log"), "utf8"), /did not report ready/);
 assert.equal(digest(app), readFileSync(join(app, "seal"), "utf8"));
 
-step("Goes back to the old version when an update is cut off");
+step("Rolls back when the new version never finishes starting");
 process.env.NIMIS_TEST_HANG = "1";
+await update();
+process.kill(pid, "SIGTERM");
+await until("the new version to be tried", () => existsSync(app) && commitIn(app) === broken, 30);
+pid = await started(built, pid, 150);
+await settled();
+
+step("Goes back to the old version when an update is cut off");
 await update();
 delete process.env.NIMIS_TEST_HANG;
 process.kill(pid, "SIGTERM");
-await until("the new version to be in place and running", () => commitIn(existsSync(app) ? app : next) === broken && existsSync(app) && serving().length === 1 && !alive(pid));
+await until("the new version to be in place and running", () => commitIn(existsSync(app) ? app : next) === broken && existsSync(app) && serving().length === 1 && !isAlive(pid));
 const updater = processes((_exe, command) => command.includes("install-linux.mjs apply"));
 assert.equal(updater.length, 1);
 const hung = processes((exe) => /^\/tmp\/\.mount_[^/]+\/nimis$/.test(exe));
@@ -201,17 +212,71 @@ execFileSync("gio", ["launch", entry], { env: menu, stdio: "inherit" });
 pid = await started(built, pid);
 await settled();
 
+/** A new commit on a branch of the remote updates come from. */
+function publish(branch: string): string {
+  const remote = execFileSync("git", ["config", "--get", "remote.origin.url"], { encoding: "utf8" }).trim();
+  assert(remote.startsWith("/"), "expected a local remote");
+  const commit = execFileSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.com", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", branch], { encoding: "utf8" }).trim();
+  execFileSync("git", ["push", "--quiet", remote, `${commit}:refs/heads/${branch}`], { stdio: "inherit" });
+  return commit;
+}
+function updated(branch: string): void {
+  assert.equal(JSON.parse(readFileSync(join(app, "build.json"), "utf8")).branch, branch);
+  assert.equal((read("SELECT value FROM ci_marker") as { value: string }).value, "from the checkout");
+  assert.equal(digest(app), readFileSync(join(app, "seal"), "utf8"));
+}
+
+step("Updates from inside the app, as Settings does");
+await quit(pid);
+spawn(launcher, ["--remote-debugging-port=9333", "--remote-allow-origins=*"], { env: menu, stdio: "inherit", detached: true }).unref();
+pid = await started(built, pid);
+const page = await until("the window", async () => {
+  const targets = (await (await fetch("http://127.0.0.1:9333/json")).json()) as { type: string; webSocketDebuggerUrl: string }[];
+  return targets.find((target) => target.type === "page");
+});
+const socket = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((ok, fail) => {
+  socket.onopen = ok;
+  socket.onerror = fail;
+});
+let calls = 0;
+/** Runs an expression in Nimis's own page. */
+function evaluate<T>(expression: string): Promise<T> {
+  const id = ++calls;
+  return new Promise((ok, fail) => {
+    const receive = (event: MessageEvent) => {
+      const message = JSON.parse(String(event.data));
+      if (message.id !== id) return;
+      socket.removeEventListener("message", receive);
+      if (message.result?.exceptionDetails) fail(new Error(JSON.stringify(message.result.exceptionDetails)));
+      else ok(message.result?.result?.value);
+    };
+    socket.addEventListener("message", receive);
+    socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+  });
+}
+const inApp = publish("ci/in-app");
+await evaluate('window.nimis.buildForRelaunch("ci/in-app")');
+const state = await until("the build", async () => {
+  const { state } = await evaluate<{ state: { status: string; error?: string; commit?: string; macSeal?: string } }>("window.nimis.relaunchInfo()");
+  assert.notEqual(state.status, "failed", state.error);
+  return state.status === "ready" && state;
+}, 300);
+assert.equal(state.commit, inApp);
+assert.match(state.macSeal!, /^sha256:/);
+// It quits, so there may be no answer.
+void evaluate(`window.nimis.relaunch(null, ${JSON.stringify(state.macSeal)})`).catch(console.error);
+pid = await started(inApp, pid, 120);
+socket.close();
+await settled();
+updated("ci/in-app");
+
 step("Updates to a branch with npm run relaunch");
-const remote = execFileSync("git", ["config", "--get", "remote.origin.url"], { encoding: "utf8" }).trim();
-const commit = execFileSync("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.com", "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "An update"], { encoding: "utf8" }).trim();
-assert(remote.startsWith("/"), "expected a local remote");
-execFileSync("git", ["push", "--quiet", remote, `${commit}:refs/heads/ci/update`], { stdio: "inherit" });
+const commit = publish("ci/update");
 execFileSync("npm", ["run", "relaunch", "--", "ci/update"], { stdio: "inherit" });
 pid = await started(commit, pid, 120);
 await settled();
-assert.equal(JSON.parse(readFileSync(join(app, "build.json"), "utf8")).branch, "ci/update");
-assert.equal((read("SELECT value FROM ci_marker") as { value: string }).value, "from the checkout");
-assert.equal(digest(app), readFileSync(join(app, "seal"), "utf8"));
+updated("ci/update");
 
 step("Quits, and opens again from the menu");
 await quit(pid);
