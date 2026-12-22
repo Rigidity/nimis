@@ -15,6 +15,7 @@ type Nav = ContextType<typeof ThreadNavContext>;
 interface WatchedRow {
   thread: Thread;
   tasks?: TaskCounts;
+  tasksUnknown?: boolean;
   /** Its project, or the linked Mac it's on. */
   place?: string;
   open: (threadId: string) => void;

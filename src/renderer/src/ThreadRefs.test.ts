@@ -63,11 +63,15 @@ it("takes a linked Mac's threads from its full list, a phone's basic one while c
   if (!("open" in phone)) throw new Error("not openable");
   phone.open("a");
   expect(open).toHaveBeenCalledWith("a", "t");
-  expect(linkedThreads([peer({})], basic([at("a")], true), open).elsewhere).toEqual([]);
+  // One that couldn't be refreshed keeps its titles, until the Mac goes offline.
+  expect(linkedThreads([peer({})], basic([at("a")], true), open).elsewhere).toEqual([{ where: "Studio · d", trustId: "t", known: [{ id: "a", title: "Work" }] }]);
+  expect(linkedThreads([peer({ online: false })], basic([at("a")], true), open).elsewhere).toEqual([]);
   expect(linkedThreads([peer({ online: false, known: [{ id: "a", title: "Old" }] })], basic([at("a")]), open).elsewhere).toMatchObject([{ known: [{ title: "Old" }] }]);
   // Anything shown changes the key; a poll that brings the same doesn't.
   const key = (threads: Thread[], tasks = {}) => linkedThreads([full(threads, tasks)], {}, open).key;
   expect(key([at("a", { updatedAt: 5 })])).toBe(key([at("a")]));
-  const keys = [key([at("a")]), key([at("a", { status: "running" })]), key([at("a", { settledAt: 1 })]), key([at("a", { snoozedUntil: 1 })]), key([at("a")], { a: { subagents: 1, otherTasks: 0 } })];
+  const keys = [key([at("a")]), key([at("a", { status: "running" })]), key([at("a", { settledAt: 1 })]), key([at("a", { snoozedUntil: 1 })]), key([at("a")], { a: { subagents: 1, otherTasks: 0 } }),
+    key([at("a", { title: "Renamed" })]), key([at("b")]), linkedThreads([{ ...full([at("a")]), name: "Mini" }], {}, open).key,
+    ...["Old", "Older"].map((title) => linkedThreads([peer({ online: false, known: [{ id: "a", title }] })], {}, open).key)];
   expect(new Set(keys).size).toBe(keys.length);
 });

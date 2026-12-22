@@ -72,16 +72,16 @@ export function tasksText(tasks: TaskCounts | undefined, subagent = "sub-agent")
   return parts.join(" and ");
 }
 
-/** Watched threads by live state, each once, even when a pending approval overlaps background work. */
-export function watchedWork<T extends { thread: Thread; tasks?: TaskCounts }>(watched: readonly T[]): [string, T[]][] {
-  const groups: Record<string, T[]> = { "Waiting for input": [], Failed: [], Running: [], Finished: [], Snoozed: [], Settled: [] };
+/** Watched threads by live state, each once, even when a pending approval overlaps background work. An idle one whose background work isn't known may not be finished. */
+export function watchedWork<T extends { thread: Thread; tasks?: TaskCounts; tasksUnknown?: boolean }>(watched: readonly T[]): [string, T[]][] {
+  const groups: Record<string, T[]> = { "Waiting for input": [], Failed: [], Running: [], Finished: [], Idle: [], Snoozed: [], Settled: [] };
   for (const row of watched) {
-    const { thread, tasks } = row;
+    const { thread, tasks, tasksUnknown } = row;
     if (thread.settledAt !== null) groups.Settled.push(row);
     else if (thread.snoozedUntil != null) groups.Snoozed.push(row);
     else if (thread.status === "awaiting-approval") groups["Waiting for input"].push(row);
     else if (thread.status === "error") groups.Failed.push(row);
-    else if (thread.status === "idle" && !taskCount(tasks)) groups.Finished.push(row);
+    else if (thread.status === "idle" && !taskCount(tasks)) groups[tasksUnknown ? "Idle" : "Finished"].push(row);
     else groups.Running.push(row);
   }
   return Object.entries(groups).filter(([, rows]) => rows.length);

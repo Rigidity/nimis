@@ -416,7 +416,10 @@ describe("the assistant", () => {
     expect(() => t.backend.getAssistantTracking(worker.id)).toThrow("Assistant unavailable.");
     expect(JSON.stringify(t.backend.listThreads())).not.toMatch(/logo|paper|Worker note/);
 
-    // Still readable while the assistant is turned off, and after a restart.
+    // Still readable by the user while the assistant itself is unavailable or turned off, and after a restart.
+    const unavailable = vi.spyOn(t.backend, "activeCaller").mockImplementation(() => { throw new Error("Thread unavailable for this action."); });
+    expect(texts(first.id)).toEqual(["Ask about the logo"]);
+    unavailable.mockRestore();
     await waitFor(() => t.idle(worker.id), "worker done");
     await t.backend.manageAssistant(second.id, "disable");
     expect(texts(second.id)).toEqual(["Read the paper"]);

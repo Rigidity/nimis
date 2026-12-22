@@ -5,6 +5,7 @@ import type { AssistantTracking as Tracking } from "@shared/checklist";
 import type { Project, Thread } from "@shared/types";
 import { AssistantTracking, TrackingLists, watchedRows } from "./AssistantTracking";
 import { ThreadNavContext } from "./ThreadRefs";
+import { ThreadStatusIcon } from "./ThreadStatusIcon";
 
 const read = vi.hoisted(() => ({ tracking: null as Tracking | null }));
 vi.mock("./state", () => ({ useAssistantTracking: () => read.tracking }));
@@ -43,6 +44,15 @@ it("lists watched threads here and on linked Macs by state", () => {
   ]);
   expect(away).toEqual([{ id: "l1", title: "Offline work", device: "Laptop" }, { id: "gone", title: undefined, device: "Mini" }]);
   expect(count).toBe(8);
+  // A phone isn't told what a linked Mac's idle thread still runs, so it doesn't call it finished.
+  const [{ tasks: _tasks, ...basic }] = nav.elsewhere;
+  expect(watchedRows([], paired.slice(0, 2), { ...nav, elsewhere: [basic as typeof nav.elsewhere[0]] }).groups.map(([label, rows]) => [label, rows.map((r) => r.thread.id)]))
+    .toEqual([["Waiting for input", ["s2"]], ["Idle", ["s1"]]]);
+});
+
+it("gives each row its thread's own status icon", () => {
+  const html = renderToStaticMarkup(lists({ watched: watchedRows(["c"], [], nav) }));
+  expect(html).toContain(renderToStaticMarkup(createElement(ThreadStatusIcon, { indicator: "pending" })));
 });
 
 it("opens a thread where it is and closes the view, with nothing to open on a Mac that can't be read", () => {
