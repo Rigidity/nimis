@@ -36,8 +36,8 @@ export function tempDir(): string {
   return dir;
 }
 
-/** Whether Nimis takes folders that differ only in case for different ones here, as on most Linux filesystems. */
-export const caseSensitive = process.platform === "linux" && !existsSync(join(tempDir(), "..", basename(created[0]!).toUpperCase()));
+/** Whether Nimis's folder guards tell names that differ only in case apart here: on Linux, with a case-sensitive temp folder. */
+export const guardsTellCaseApart = process.platform === "linux" && !existsSync(join(tmpdir(), basename(tempDir()).toUpperCase()));
 
 /** Deletes every folder `tempDir()` made; called after each test file (see setup.ts). */
 export function removeTempDirs(): void {

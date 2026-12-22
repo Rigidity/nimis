@@ -1,41 +1,44 @@
 import { lstatSync, readdirSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { join, sep } from "node:path";
 
-/** How a case-insensitive filesystem compares names: ignoring case and Unicode normalization. */
-const foldName = (path: string) => path.normalize().toLowerCase();
+/** A path as a case-insensitive filesystem compares it: ignoring case and Unicode normalization. */
+export const foldPath = (path: string) => path.normalize().toLowerCase();
 
 /**
- * Whether `path` is `root` or inside it, for guards that keep Nimis out of a folder. Both must have
- * their symlinks resolved. Paths that differ only in case or normalization name the same folder on
- * macOS. On Linux that depends on each folder along the way, so they count as the same one unless the
- * filesystem shows otherwise (see differentNames).
+ * Whether `path` is `root` or inside it, for guards that keep Nimis out of a folder. Resolve symlinks
+ * in both first. Off Linux, paths that differ only by `fold` name the same folder. On Linux that
+ * depends on each folder along the way, so they still do unless the filesystem shows otherwise (see
+ * differentFolders).
  */
-export function insideFolder(path: string, root: string, fold = foldName, platform: NodeJS.Platform = process.platform): boolean {
+export function insideFolder(path: string, root: string, fold = foldPath, platform: NodeJS.Platform = process.platform): boolean {
   const child = fold(path);
   const parent = fold(root);
   if (child !== parent && !child.startsWith(parent + sep)) return false;
   if (platform !== "linux") return true;
-  // Folding keeps separators, so the parts line up.
-  const parts = path.split(sep);
-  return !root.split(sep).some((name, i, names) => name !== parts[i] && differentNames(names.slice(0, i).join(sep) || sep, name, parts[i]!));
+  // Folding keeps separators, so the names line up.
+  const names = path.split(sep);
+  let folder: string = sep;
+  for (const [i, name] of root.split(sep).entries()) {
+    if (name !== names[i] && differentFolders(folder, name, names[i]!)) return false;
+    folder = join(folder, name);
+  }
+  return true;
 }
 
 /**
- * Whether two spellings of a name are certainly different entries of `folder`: only one exists, or the
- * folder lists both. Inode numbers wouldn't do: network and FUSE filesystems can give one file several.
- * When neither exists, or the filesystem won't say, this is false.
+ * Whether two spellings of a name are certainly different folders in `parent`: only one exists, or
+ * `parent` lists both. Inode numbers wouldn't do: network and FUSE filesystems can give one file
+ * several. False when neither exists, when either is a symlink (which may lead to the other), or when
+ * the filesystem won't say.
  */
-function differentNames(folder: string, a: string, b: string): boolean {
+function differentFolders(parent: string, a: string, b: string): boolean {
   try {
-    const [hasA, hasB] = [exists(join(folder, a)), exists(join(folder, b))];
-    if (hasA !== hasB) return true;
-    if (!hasA) return false;
-    const names = readdirSync(folder);
+    const [first, second] = [a, b].map((name) => lstatSync(join(parent, name), { throwIfNoEntry: false }));
+    if (first?.isSymbolicLink() || second?.isSymbolicLink()) return false;
+    if (!first || !second) return !!first !== !!second;
+    const names = readdirSync(parent);
     return names.includes(a) && names.includes(b);
   } catch {
     return false;
   }
 }
-
-/** Throws for anything but a missing entry, such as a folder that can't be searched. */
-const exists = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;

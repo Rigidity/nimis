@@ -2,6 +2,7 @@ import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { relative, sep } from "node:path";
 import { sniffImageType } from "./attachments";
+import { foldPath } from "./insideFolder";
 import { canPreviewLocalImage, localLinkPath, localImageSource } from "@shared/localLink";
 import { canPreviewLocalText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
 
@@ -87,8 +88,7 @@ function below(root: string, path: string): string[] | null {
  * any difference there is a link, even from Notes.md to notes.md.
  */
 export function followedLink(path: string, real: string, platform: NodeJS.Platform = process.platform): boolean {
-  const spelled = (p: string) => (platform === "linux" ? p : p.normalize("NFC").toLowerCase());
-  return spelled(real) !== spelled(path);
+  return platform === "linux" ? real !== path : foldPath(real) !== foldPath(path);
 }
 
 type Places = { home: string; worktrees: string; roots: () => string[] };

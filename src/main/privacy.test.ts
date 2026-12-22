@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultAttentionRules } from "@shared/attention";
 import { isOrdinary, localEvent } from "@shared/privacy";
-import { caseSensitive, makeBackend, makeProject, sh, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
+import { guardsTellCaseApart, makeBackend, makeProject, sh, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
 import { MIGRATIONS, Store } from "./db";
 import { memoryContext } from "./memory";
 import { nimisMcp } from "./mcp";
@@ -181,13 +181,14 @@ describe("local-only conversations", () => {
     expect(() => backend.updateProject(home.id, { name: "edited" })).toThrow(/not found/);
     expect(store["db"].prepare("SELECT name FROM projects WHERE id = ?").get(home.id)?.name).toBe(secret);
     await expect(backend.askAssistant("voice")).rejects.toThrow(/set up/);
-    await expect(backend.createAssistant({ folder: home.path })).rejects.toThrow(/unavailable/);
+    // Before it exists, any spelling could be the one it's made with.
+    for (const folder of [home.path, join(dir, "HIDDEN")]) await expect(backend.createAssistant({ folder })).rejects.toThrow(/unavailable/);
     expect(existsSync(home.path)).toBe(false);
     sh(dir, "init", "-q", home.path);
     const alias = join(dir, "alias");
     symlinkSync(home.path, alias, "dir");
     await expect(backend.addProject(alias)).rejects.toThrow(/unavailable/);
-    for (const folder of [alias, join(alias, "new", "home"), ...(caseSensitive ? [] : [join(dir, "HIDDEN")])]) {
+    for (const folder of [alias, join(alias, "new", "home"), ...(guardsTellCaseApart ? [] : [join(dir, "HIDDEN")])]) {
       await expect(backend.createAssistant({ folder })).rejects.toThrow(/unavailable/);
     }
     for (const privacy of ["private", "incognito", "unknown"]) {
@@ -250,7 +251,7 @@ describe("local-only conversations", () => {
     store.insertThread({ ...row, id: "hidden-thread", projectId: "hidden", cwd: path, assistant: true, privacy: "private" });
     const first = await backend.createAssistant({});
     const profile = { name: "Research", instructions: "Summarize" };
-    for (const folder of [alias, join(alias, "nested"), ...(caseSensitive ? [] : [join(dir, "PRIVATE")])]) {
+    for (const folder of [alias, join(alias, "nested"), ...(guardsTellCaseApart ? [] : [join(dir, "PRIVATE")])]) {
       await expect(backend.createAssistant({ profile, folder })).rejects.toThrow(/unavailable/);
     }
     const second = await backend.createAssistant({ profile });
@@ -285,7 +286,7 @@ describe("local-only conversations", () => {
     expect(existsSync(join(path, "AGENTS.md"))).toBe(false);
   });
 
-  it.each(["alias", "original", ...(caseSensitive ? [] : ["case"])])("keeps missing private registrations when ordinary worktrees are pruned (%s)", async spelling => {
+  it.each(["alias", "original", "case"])("keeps missing private registrations when ordinary worktrees are pruned (%s)", async spelling => {
     const { backend, store, repo, project, dir } = await makeProject();
     for (const privacy of ["private", "ordinary"] as const) {
       const path = join(backend.getSettings().worktreesDir, "repo", privacy);
@@ -296,7 +297,8 @@ describe("local-only conversations", () => {
         symlinkSync(path, saved, "dir");
       } else if (privacy === "private" && spelling === "case") saved = path.slice(0, -7) + "PRIVATE";
       store.insertThread({ ...row, id: privacy, privacy, projectId: project.id, workspace: "worktree", cwd: saved, worktreePath: saved });
-      if (privacy === "private") {
+      // While it exists, another spelling is another folder where case matters. Once it's gone, nobody can tell.
+      if (privacy === "private" && !(spelling === "case" && guardsTellCaseApart)) {
         expect(await backend.listDiskWorktrees()).toEqual([]);
         await expect(backend.removeDiskWorktree(path)).rejects.toThrow();
       }
@@ -308,19 +310,48 @@ describe("local-only conversations", () => {
     expect(sh(repo, "worktree", "list", "--porcelain")).toContain("refs/heads/test/private");
   });
 
-  it.runIf(caseSensitive)("keeps a private folder apart from one whose name differs only in case", async () => {
-    const { backend, store, repo, project, dir } = await makeProject();
+  it.runIf(guardsTellCaseApart)("keeps a private folder apart from one whose name differs only in case", async () => {
+    const { backend, store, repo, project } = await makeProject();
     const folder = join(backend.getSettings().worktreesDir, "repo");
-    for (const [name, branch] of [["work", "private"], ["WORK", "ordinary"]] as const) sh(repo, "worktree", "add", "-q", "-b", "test/" + branch, join(folder, name));
     const path = join(folder, "work");
+    const add = (name: string, branch: string) => sh(repo, "worktree", "add", "-q", "-b", "test/" + branch, join(folder, name));
+    const hasOrphans = () => backend.getStorage({ all: true }).buckets.some(b => b.id === "orphans");
+    add("work", "private");
     store.insertThread({ ...row, privacy: "private", projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+    expect(hasOrphans()).toBe(false);
+    add("WORK", "ordinary");
+    expect(hasOrphans()).toBe(true);
     expect((await backend.listDiskWorktrees()).map(w => w.branch)).toEqual(["test/ordinary"]);
     await expect(backend.removeDiskWorktree(path)).rejects.toThrow();
     await backend.removeDiskWorktree(join(folder, "WORK"));
     expect(existsSync(path)).toBe(true);
-    // An alias of the private folder is still refused, however the alias is cased.
-    symlinkSync(path, join(dir, "Work"), "dir");
-    await expect(backend.createAssistant({ folder: join(dir, "Work", "home") })).rejects.toThrow(/unavailable/);
+    // A new folder may differ from it only in case, but not an alias of it.
+    symlinkSync(path, join(folder, "Work"), "dir");
+    await expect(backend.createAssistant({ folder: join(folder, "Work", "home") })).rejects.toThrow(/unavailable/);
+    expect((await backend.createAssistant({ folder: join(folder, "WORk") })).cwd).toBe(join(folder, "WORk"));
+    await backend.shutdown();
+  });
+
+  it.runIf(guardsTellCaseApart)("keeps a private worktree when an ordinary thread's is a symlink to it that differs only in case", async () => {
+    const { backend, store, repo, project } = await makeProject();
+    const folder = join(backend.getSettings().worktreesDir, "repo");
+    const [path, alias] = [join(folder, "work"), join(folder, "WORK")];
+    sh(repo, "worktree", "add", "-q", "-b", "test/private", path);
+    symlinkSync(path, alias, "dir");
+    store.insertThread({ ...row, id: "hidden", privacy: "private", projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+    store.insertThread({ ...row, projectId: project.id, workspace: "worktree", cwd: alias, worktreePath: alias });
+    await expect(backend.deleteThread(row.id, true)).rejects.toThrow(/in use/);
+    expect(existsSync(join(path, "README.md"))).toBe(true);
+  });
+
+  it("doesn't report checkouts inside a private folder as orphans", async () => {
+    const { backend, store, repo, project } = await makeProject();
+    const folder = join(backend.getSettings().worktreesDir, "repo");
+    sh(repo, "worktree", "add", "-q", "-b", "test/inner", join(folder, "inner"));
+    const hasOrphans = () => backend.getStorage({ all: true }).buckets.some(b => b.id === "orphans");
+    expect(hasOrphans()).toBe(true);
+    store.insertThread({ ...row, privacy: "private", projectId: project.id, cwd: guardsTellCaseApart ? folder : folder.slice(0, -4) + "REPO" });
+    expect(hasOrphans()).toBe(false);
   });
 
   it("protects private worktrees from orphan cleanup and refuses removal of mixed projects", async () => {

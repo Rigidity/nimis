@@ -47,7 +47,7 @@ describe("insideFolder", () => {
     expect(onLinux(join(dir, "work"), join(dir, "WORK"))).toBe(!caseSensitive);
     expect(onLinux(join(dir, "WORK", "new"), join(dir, "work"))).toBe(!caseSensitive);
     expect(onLinux(join(dir, "WORK", "APP"), join(dir, "work", "app"))).toBe(!caseSensitive);
-    // The first differing folder settles it, or a later one does.
+    // Also when only a deeper folder's name differs.
     expect(onLinux(join(dir, "work", "APP", "x"), join(dir, "work", "app"))).toBe(!caseSensitive);
   });
 
@@ -59,12 +59,17 @@ describe("insideFolder", () => {
     expect(onLinux(join(lower!, "app"), lower!)).toBe(true);
   });
 
-  it("tells a symlink from the folder it differs from in case only", ({ skip }) => {
+  it("keeps the paths together on Linux when one is a symlink that differs only in case", ({ skip }) => {
     if (!caseSensitive) skip();
     const [root] = make("work");
     symlinkSync(root!, join(dir, "WORK"));
-    // Callers resolve links first, which gives the folder itself.
-    expect(onLinux(realpathSync(join(dir, "WORK")), root!)).toBe(true);
+    symlinkSync(join(dir, "gone"), join(dir, "GONE"));
+    expect(onLinux(join(dir, "WORK"), root!)).toBe(true);
+    expect(onLinux(join(dir, "WORK", "app"), root!)).toBe(true);
+    expect(onLinux(root!, join(dir, "WORK"))).toBe(true);
+    // A dangling one, and one further up whose target lacks the rest.
+    expect(onLinux(join(dir, "GONE"), join(dir, "gone"))).toBe(true);
+    expect(onLinux(join(dir, "WORK", "sub", "p"), join(dir, "work", "sub", "p"))).toBe(true);
   });
 
   it("keeps the paths together on Linux when neither exists", () => {

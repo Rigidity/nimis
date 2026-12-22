@@ -781,7 +781,9 @@ function usedByOthers(worktreePath: string, owner: Thread | null, used: UsedPath
 
 /** Whether `path` is `root` or inside it. A protected folder counts however its path is cased, where that names the same folder. */
 function usedInside(used: UsedPath, path: string, root: string): boolean {
-  return used.protected ? insideFolder(path, root, name => name.toLowerCase()) : path === root || path.startsWith(root + sep);
+  // On macOS this guard has only ever ignored case, not normalization.
+  const fold = process.platform === "darwin" ? (p: string) => p.toLowerCase() : undefined;
+  return used.protected ? insideFolder(path, root, fold) : path === root || path.startsWith(root + sep);
 }
 
 /** A worktree disk cleanup looks after: its project, what git lists for it, its thread, and whether its folder is gone. */
