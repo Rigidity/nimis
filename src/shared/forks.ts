@@ -25,7 +25,9 @@ export interface ForkPoint {
  * leave the call without its result.
  */
 export function forkPoints(events: readonly StoredEvent[], provider: ProviderId = "claude"): ForkPoint[] {
-  const points: ForkPoint[] = [];
+  let points: ForkPoint[] = [];
+  /** The points before the last provider switch: its session's again if the thread goes back to it. */
+  let before: ForkPoint[] = [];
   let reply: Omit<ForkPoint, "resultSeq"> | null = null;
   for (const { seq, event } of events) {
     switch (event.kind) {
@@ -43,6 +45,11 @@ export function forkPoints(events: readonly StoredEvent[], provider: ProviderId 
       case "linked":
       case "auto-settled":
       case "worktree-removed":
+        break;
+      case "provider-switched":
+        // The earlier replies are in the other provider's sessions, which this one can't fork.
+        [points, before] = event.resumed ? [before, []] : [[], points];
+        reply = null;
         break;
       case "new-session":
       case "handoff":

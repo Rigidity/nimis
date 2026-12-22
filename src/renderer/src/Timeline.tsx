@@ -1,6 +1,6 @@
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
-import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
+import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
 import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
@@ -848,7 +848,7 @@ const ItemList = memo(function ItemList({
         const updates = !item.attachments && !item.restored && !item.fromUser && !item.directEdit && !item.scheduled && (item.watchUpdates ?? parseThreadNews(item.text));
         if (updates) return <ThreadNews key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} updates={updates} text={item.text} />;
         const card = describeInput(item);
-        const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue after restart</div>;
+        const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue</div>;
         const attachments = item.attachments && (ctx.remote
           ? <span className="text-xs text-muted-foreground">Attachments on paired Mac · {item.attachments.length}</span>
           : <AttachmentList threadId={ctx.threadId} attachments={item.attachments} large className="ml-auto justify-end" />);
@@ -933,12 +933,14 @@ const ItemList = memo(function ItemList({
           </TimedRow>
         );
       case "new-session":
+      case "provider-switched":
         return (
           <div key={item.key} className="flex items-center gap-3 text-xs text-muted-foreground">
             <div className="h-px flex-1 bg-border" />
             <span className="flex items-center gap-1.5">
-              <RotateCcw className="size-3.25" />
-              {item.toolsRefreshed ? "New session for updated tools · Limited history" : "New session"} · {providerLabel(item.provider)}
+              {item.kind === "provider-switched" ? <ArrowRightLeft className="size-3.25" /> : <RotateCcw className="size-3.25" />}
+              {item.kind === "provider-switched" ? (item.back ? "Back on " : "Continued in ") : item.toolsRefreshed ? "New session for updated tools · Limited history · " : "New session · "}
+              {providerLabel(item.provider)}
               {item.model ? ` · ${modelLabel(item.model, codexModels)}` : ""}
               <DividerTime at={item.at} />
             </span>

@@ -160,7 +160,7 @@ import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
 import { PhoneDigest, checkHours, quietNow } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
-import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
+import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, providerSeed, workState, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
 import { changePreference, preferenceContext, profileValue, readPreferences, type SettingsChange } from "./assistantPreferences";
 import type { SettingsToolChange } from "./settingsTool";
@@ -189,7 +189,7 @@ import { Themes } from "./themes";
 import { THEME_IMAGES_DIR, ThemeImages } from "./themeImages";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
-import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
+import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrStatus, ProviderStatus, ProviderSwitch, ProviderSwitchPreview, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, TurnChanges, WorktreeSize } from "@shared/types";
 import { findCodex } from "./codex/rpc";
 import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
 import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
@@ -1215,7 +1215,7 @@ export class Backend {
   private rotationDue = new Map<string, { sessionId: string; tokens: number; capacity: number; since: number; deferred?: string; timer?: NodeJS.Timeout }>();
   private rotationPoke = false;
   /** Holds queued input while the assistant changes sessions. */
-  private handoffs = new Map<string, { provider: ProviderId; model: string; instructions?: string; presetVersion?: number; noteUuid: string | null; verify?: (thread: Thread) => void }>();
+  private handoffs = new Map<string, { provider: ProviderId; model: string; instructions?: string; presetVersion?: number; noteUuid: string | null; verify?: (thread: Thread) => void } | null>();
   /** Code following the events appended to threads, such as askAssistant waiting for a reply. */
   private eventFollowers = new Set<(threadId: string, event: ThreadEvent) => void>();
   /** Pending news in first-seen thread order for each watcher. */
@@ -2276,17 +2276,19 @@ export class Backend {
    */
   workerModel(request: WorkerRequest, overrideUsageStop = false): WorkerDecision {
     const settings = this.getSettings();
-    const status = this.providerStatus();
     return chooseWorkerModel(settings.workerModels, request, {
       usage: this.usage,
       now: this.now(),
       stopPercent: settings.usageStopPercent,
-      unavailable: (provider) =>
-        providerUnavailable(provider, {
-          providers: settings.providers,
-          stopped: (p) => !overrideUsageStop && this.stopped(p) !== null,
-          installed: (p) => status.some((s) => s.provider === p && s.installed),
-        }),
+      unavailable: (provider) => this.providerUnavailable(provider, overrideUsageStop),
+    });
+  }
+
+  private providerUnavailable(provider: ProviderId, overrideUsageStop = false): string | null {
+    return providerUnavailable(provider, {
+      providers: this.getSettings().providers,
+      stopped: (p) => !overrideUsageStop && this.stopped(p) !== null,
+      installed: (p) => this.providerStatus().some((s) => s.provider === p && s.installed),
     });
   }
 
@@ -4344,6 +4346,134 @@ export class Backend {
     }
   }
 
+  // Switching provider
+
+  /** How often each thread has changed provider in this run, so a session it left can't report into the next one. */
+  private switches = new Map<string, number>();
+
+  /** Why the thread can't leave its session now, or null. Queued messages are kept, so they don't stop it. */
+  private switchBlocked(thread: Thread, to: ProviderId, switching = false): string | null {
+    const id = thread.id;
+    if (!switching && this.handoffs.has(id)) return "This thread is already switching.";
+    if (thread.assistant) return "Switch an assistant's provider in Settings → Assistant.";
+    if (thread.settledAt !== null) return "Unsettle this thread first.";
+    try {
+      this.checkCanSend(thread);
+    } catch (err) {
+      return errorMessage(err);
+    }
+    if (this.hasPendingApproval(id)) return "Answer the pending approval or question first.";
+    if (this.resumes.has(id)) return "This thread is resuming after a restart. Wait for its turn to finish.";
+    if (isBusy(thread.status) || this.inTurn(id) || this.compacting.has(id) || this.pendingStops.has(id) || this.forcing.has(id)) {
+      return "Wait for the turn to finish, or stop it.";
+    }
+    if (this.hasActiveTasks(id)) return "Background work is still running. Stop it or wait for it to finish.";
+    if (this.changingPermissions.has(id)) return "A permission change is in progress.";
+    const unavailable = this.providerUnavailable(to);
+    return unavailable && `${unavailable}.`;
+  }
+
+  /** What the thread would run with on another provider. Throws if it can't use that provider at all. */
+  private switchTarget(thread: Thread, to: ProviderSwitch): { provider: ProviderId; model: string; effort: EffortLevel } {
+    if (to.provider === thread.provider) throw new Error(`This thread already runs on ${providerLabel(to.provider)}.`);
+    const last = this.store.lastModelOn(thread.id, to.provider);
+    const { provider, model } = threadModel({ provider: to.provider, model: to.model?.trim() || last || undefined }, this.newThreadDefaults(thread.projectId), undefined, this.getSettings().defaultModel);
+    const effort = to.effort ?? thread.effort;
+    if (!EFFORT_LEVELS.some(e => e.value === effort)) throw new Error("Invalid reasoning effort.");
+    return { provider, model, effort };
+  }
+
+  previewProviderSwitch(threadId: string, provider: ProviderId): ProviderSwitchPreview {
+    const thread = this.mustThread(threadId);
+    const { model } = this.switchTarget(thread, { provider });
+    return { model, blocked: this.switchBlocked(thread, provider) };
+  }
+
+  /**
+   * Continues an idle thread on another provider. Nothing of the thread changes but its session,
+   * provider, model and effort: its permission mode, links, watches, schedules and queue are its own.
+   * The new session starts with the next message, after a handoff (see providerSeed). Until it gets to
+   * work, the old one is kept to go back to (see checkSwitch), which switching back does too.
+   */
+  async switchProvider(threadId: string, to: ProviderSwitch): Promise<void> {
+    const target = this.switchTarget(this.mustThread(threadId), to);
+    const check = (switching = false) => {
+      const reason = this.switchBlocked(this.mustThread(threadId), target.provider, switching);
+      if (reason) throw new Error(reason);
+    };
+    check();
+    await this.duringSwitch(threadId, async () => {
+      // Git failing doesn't stop the switch: the agent can look for itself.
+      const [changes, commits] = await Promise.all([this.changes.getChanges(threadId).catch(() => null), this.changes.history(threadId).catch(() => [])]);
+      check(true);
+      const old = this.mustThread(threadId);
+      const from = this.store.switchedFrom(threadId);
+      if (from?.provider === target.provider && !this.store.workedSince(threadId, from.seq)) this.returnTo(threadId, "", target);
+      else {
+        const { recent, earlier } = this.handoffHistory(threadId, this.store.lastEventSequence(threadId));
+        const event = this.store.switchProvider(threadId, target, providerSeed(old.provider, target.provider, workState(old, changes, commits.map(c => c.title)), recent, earlier));
+        this.publishEvent(event);
+      }
+      // The old provider's limit no longer explains it, and the user decides when these go to the new one.
+      if (this.queuePaused.get(threadId) === usagePaused(old.provider)) this.repauseQueue(threadId, `The thread moved to ${providerLabel(target.provider)}. Resume to send these.`);
+      this.update(threadId, { status: "idle", error: null });
+    });
+  }
+
+  /** Stops the thread's session, then changes its provider with `change`. Messages sent meanwhile wait in the queue. */
+  private async duringSwitch(threadId: string, change: () => void | Promise<void>): Promise<void> {
+    this.handoffs.set(threadId, null);
+    try {
+      await this.stopForHandoff(threadId);
+      if (this.quitting) throw new Error("Nimis is closing.");
+      await change();
+      this.switches.set(threadId, (this.switches.get(threadId) ?? 0) + 1);
+    } finally {
+      this.handoffs.delete(threadId);
+      if (!this.quitting) this.drainQueue(threadId);
+    }
+  }
+
+  /**
+   * A turn or session ended on a thread that may have just switched provider. Once its session has
+   * done something, it stays. One that failed before that never really started, so the thread goes back
+   * to the provider and session it had, with the messages it was sent since in its queue.
+   */
+  private async checkSwitch(threadId: string): Promise<void> {
+    const from = this.store.switchedFrom(threadId);
+    if (!from) return;
+    if (this.store.workedSince(threadId, from.seq)) return this.store.keepSwitch(threadId);
+    if (this.quitting || this.handoffs.has(threadId)) return;
+    const failed = this.mustThread(threadId).provider;
+    try {
+      await this.duringSwitch(threadId, () =>
+        this.returnTo(threadId, `${providerLabel(failed)} failed before doing any work, so this thread is back on ${providerLabel(from.provider)}.`));
+    } catch (err) {
+      console.warn(`[nimis] Couldn't return thread ${threadId} to ${from.provider}: ${errorMessage(err)}`);
+    }
+  }
+
+  /** Gives the thread back the session it switched from, with the messages sent since held in its queue. `why` says so if the user didn't ask. */
+  private returnTo(threadId: string, why: string, to?: { model: string; effort: EffortLevel }): void {
+    const back = this.store.goBack(threadId, to);
+    if (!back) return;
+    this.publishEvent(back.event);
+    const { restored } = back;
+    for (const { id, delegatedBy } of restored) if (delegatedBy) this.queueAuthors.set(id, { sender: delegatedBy, correction: false, agentMessage: true });
+    if (restored.length) this.repauseQueue(threadId, "The other session didn't answer these. Resume to send them.");
+    const text = [why, restored.length && "The unanswered messages are back in the queue.",
+      back.skipped && "Check the watch updates above. Nimis couldn't revalidate them for replay."].filter(Boolean).join(" ");
+    if (text) this.appendEvent(threadId, { kind: "error", text, closes: back.closes, ...(restored.length && { restoredSeqs: restored.map(m => m.seq) }) });
+    // For the user to notice, though the failure wasn't this session's.
+    if (why) this.update(threadId, { status: "error", error: why });
+  }
+
+  /** Pauses the queue for this reason, over any it was paused for. */
+  private repauseQueue(threadId: string, reason: string): void {
+    this.clearQueuePause(threadId);
+    this.pauseQueue(threadId, reason);
+  }
+
   private managingAssistant: string | null = null;
 
   async manageAssistant(id: string, action: "enable" | "disable" | "reset" | "delete"): Promise<void> {
@@ -5112,7 +5242,7 @@ export class Backend {
 
   /** Why the thread isn't idle with an empty queue, for the agent asking. */
   private workerBusy({ id, status }: Thread) {
-    return status !== "idle" ? `The worker's status is ${status}.` : this.inTurn(id) ? "The worker is in a turn."
+    return status !== "idle" ? `The worker's status is ${status}.` : this.handoffs.has(id) ? "The worker is switching sessions." : this.inTurn(id) ? "The worker is in a turn."
       : this.store.listQueue(id).length ? "The worker's queue has messages." : null;
   }
 
@@ -5125,7 +5255,7 @@ export class Backend {
     if (local && delivery === "idleOnly") this.checkIdleSender(self, threadId);
     if (!this.activeWatcher(target)) throw new Error("Not sent. The worker is about to settle.");
     const held = target.snoozedUntil !== null ? "The worker is snoozed." : this.forcing.has(threadId) ? "The worker is switching to a queued message."
-      : this.interrupted.has(threadId) ? "The worker is stopping." : this.resumes.has(threadId) ? "The worker is resuming after a restart."
+      : this.handoffs.has(threadId) ? "The worker is switching sessions." : this.interrupted.has(threadId) ? "The worker is stopping." : this.resumes.has(threadId) ? "The worker is resuming after a restart."
       : target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)) ? "The worker's last turn was stopped."
       // A steer into running work waits behind a paused queue without being asked to.
       : this.queuePaused.has(threadId) && (userRequested || delivery === "idleOnly" || !isBusy(target.status)) ? "The worker's queue is paused." : null;
@@ -5741,9 +5871,10 @@ export class Backend {
       // A home set up before nimis told the assistant how to work has the old briefing, which said less.
       if (thread.assistant) refreshBriefing(thread.cwd);
       const access = this.options.browser && browserAccess(this.store, thread);
+      const switches = this.switches.get(threadId);
       const hooks: RunnerHooks = {
         onEvent: (event) => {
-          if (!thread.assistant || this.runners.get(threadId) === created) this.onAgentEvent(threadId, event);
+          if (this.switches.get(threadId) === switches && (!thread.assistant || this.runners.get(threadId) === created)) this.onAgentEvent(threadId, event);
         },
         nimis: nimisMcp(this, threadId),
         lookupModel: thread.assistant ? this.lookupModel() : undefined,
@@ -5774,6 +5905,7 @@ export class Backend {
           if (defer) this.deferredCatalogs.add(created);
           return defer;
         }) : undefined,
+        freshSession: !!this.store.continuity(threadId),
         sessionInstructions: { given: this.store.sessionInstructions(threadId), record: (fingerprint) => this.store.setSessionInstructions(threadId, fingerprint) },
         requestApproval: (toolName, input, toolUseId, reason, signal, agentId, safetyCheck, userOnly) =>
           // The relaunch tool asks the user itself, once it knows what it would relaunch into (see relaunchApp).
@@ -5791,8 +5923,9 @@ export class Backend {
         track: (child) => this.processes.track(child, threadId, thread.provider),
         onExit: (error) => {
           // A session stopped earlier can finish exiting after a new one has started; leave that one be.
-          if ((this.runners.has(threadId) || this.handoffs.has(threadId)) && this.runners.get(threadId) !== created) return;
+          if ((this.runners.has(threadId) || this.handoffs.has(threadId) || this.switches.get(threadId) !== switches) && this.runners.get(threadId) !== created) return;
           const onPlan = this.reportingSessions.has(threadId);
+          if (this.interrupted.has(threadId)) this.store.keepSwitch(threadId); // It ended because the user stopped it.
           this.endSession(threadId);
           const current = this.store.getThread(threadId);
           if (!current || this.quitting) return;
@@ -5802,6 +5935,7 @@ export class Backend {
             this.endTurnWithError(threadId, error.message);
             this.update(threadId, { status: "error", error: error.message });
             this.pauseQueue(threadId, QUEUE_PAUSED.crashed);
+            void this.checkSwitch(threadId);
             return;
           }
           // Ended mid-turn without a result (stopped for a delete that then failed, for example):
@@ -5818,9 +5952,15 @@ export class Backend {
         },
       };
       // An earlier nimis's session for the thread may still be running until the startup sweep has stopped it.
-      const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId)
-        ? deferredRunner(this.leftovers, () => this.createRunner(thread, hooks), hooks.onExit)
-        : this.createRunner(thread, hooks));
+      const create = () => {
+        try {
+          return this.createRunner(thread, hooks);
+        } catch (err) {
+          void this.checkSwitch(threadId);
+          throw err;
+        }
+      };
+      const created: AgentRunner = (runner = this.processes.awaitingSweep(threadId) ? deferredRunner(this.leftovers, create, hooks.onExit) : create());
       this.runners.set(threadId, created);
     }
     // Whether the message holds PR work, from the user's own words, before Nimis adds anything to them.
@@ -6070,6 +6210,10 @@ export class Backend {
     if (continuity && own && record.kind === "turn-end" && (record.answers?.includes(continuity) ?? true)) {
       this.continuityMessage.delete(threadId);
       if (record.ok) this.store.acknowledgeContinuity(threadId);
+    } else if (continuity && own && record.kind === "tool-results" && !this.store.getThread(threadId)?.assistant) {
+      // It has read the handoff and got to work, so a stopped or failed turn doesn't bring it again.
+      this.continuityMessage.delete(threadId);
+      this.store.acknowledgeContinuity(threadId);
     }
     const rotating = record.kind === "turn-end" && own && record.ok && record.context
       && !this.compacting.has(threadId) && !this.handoffs.has(threadId);
@@ -6146,6 +6290,8 @@ export class Backend {
     if (record.kind === "turn-end") {
       // Before the queue moves on, so input waiting for the next turn waits for the new session instead.
       if (rotating && stored && record.context) this.noteRotationDue(threadId, record.context.tokens, record.context.capacity, record.answers ?? []);
+      // First, so what's queued waits for the session the thread goes back to if this one never got to work.
+      if (own) void this.checkSwitch(threadId);
       this.afterResult(threadId, !record.ok);
     }
   }
@@ -6714,8 +6860,8 @@ export class Backend {
     const trimmed = model.trim();
     if (!trimmed) throw new Error("Choose a model.");
     const thread = this.mustThread(threadId);
-    // A thread's provider is fixed: its session can't move to another's model.
-    if (!modelFits(trimmed, thread.provider)) throw new Error(`${modelLabel(trimmed)} isn't one of ${providerLabel(thread.provider)}'s models, and a thread keeps the provider it started with.`);
+    // A session can't move to another provider's model: that takes a new one (see switchProvider).
+    if (!modelFits(trimmed, thread.provider)) throw new Error(`${modelLabel(trimmed)} isn't one of ${providerLabel(thread.provider)}'s models. Switch the thread's provider to use it.`);
     // Like effort: a model the live session refused isn't shown as the thread's.
     await this.changeSetting(threadId, "model", runner => runner.setModel(trimmed), { model: trimmed });
   }

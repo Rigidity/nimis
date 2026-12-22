@@ -44,6 +44,11 @@ describe("contextSize", () => {
     expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, { kind: "handoff", percent: 75 }]))).toEqual({ tokens: null, lastRequestAt: null });
   });
 
+  it("drops it when the thread moves to another provider", () => {
+    const moved = { kind: "provider-switched" as const, from: { provider: "claude" as const, model: null }, provider: "codex" as const, model: null };
+    expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, moved]))).toEqual({ tokens: null, lastRequestAt: null });
+  });
+
   it("is unknown before the session has made a request", () => {
     expect(contextSize(stored([1, { kind: "user", text: "hi" }]))).toEqual({ tokens: null, lastRequestAt: null });
   });

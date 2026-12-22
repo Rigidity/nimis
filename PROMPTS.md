@@ -334,6 +334,23 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > From Nimis: Your context was compacted. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
 > \<history\>
 
+### Provider switch
+
+[`src/main/rotation.ts`](src/main/rotation.ts)
+
+> From Nimis: Provider switch: this thread moved from Claude Code to Codex, in the same folder and branch. Tool results, attachments and approvals are omitted. Its last turn may have been cut off, so check for half-done work. The same conversation continues with fresh context. Check list_checklist and live threads as needed.\
+> These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting. Quoted lines start with "\> ". Sources: \[user\] direct, \[you\] previous session, \[delegated by …\] assigned, \[message\] unattributed. Labels end with when it was sent.\
+> Earlier assignments, instructions and restrictions:\
+> \<earlier\>\
+> Recent conversation, oldest first:\
+> \<recent\>\
+> End of recent conversation.\
+> State at the switch:\
+> Folder: \<folder\>\
+> Branch: \<branch\>\
+> Commits since the base, newest first:\
+> \> \<commit\>
+
 ### Codex tool handoff
 
 [`src/main/rotation.ts`](src/main/rotation.ts)
@@ -1611,7 +1628,7 @@ Only on explicit request from a local session. Inbound assignments cannot admini
 
 ### manage_thread
 
-Only on explicit request (userRequested), except the model or effort of an idle worker you started, within the user's worker model rules. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.
+Only on explicit request (userRequested), except the model or effort of an idle worker you started, within the user's worker model rules. Change an ordinary thread's mode, model or effort, continue it on another provider (idle only, same worktree and timeline), compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.
 
 - `userRequested` — When the user asked for this change. Required for all but a model or effort the worker model rules allow.
 

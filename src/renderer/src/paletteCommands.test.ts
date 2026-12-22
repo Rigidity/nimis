@@ -24,7 +24,7 @@ function thread(id: string, patch: Partial<Thread> = {}): Thread {
 const projects = [{ id: "p1", name: "web" } as Project, { id: "p2", name: "api" } as Project];
 
 function view(threadId: string, browserAction: ThreadCommands["browserAction"] = "show"): ThreadCommands {
-  return { threadId, rename: vi.fn(), browserAction, toggleBrowser: vi.fn() };
+  return { threadId, rename: vi.fn(), switchProvider: vi.fn(), browserAction, toggleBrowser: vi.fn() };
 }
 
 function input(patch: Partial<PaletteInput> = {}): PaletteInput {
@@ -159,8 +159,18 @@ describe("the thread on screen's commands", () => {
     expect(i.view!.toggleBrowser).toHaveBeenCalled();
     expect(item(input({ currentThread: thread("a"), view: view("a", "go to tab") }), "browser")?.label).toBe("Go to the browser tab");
   });
+  it("offers the other provider while it's on, for a thread that isn't settled or an assistant", () => {
+    const label = (over: Partial<Thread>, providers: string[] | null = ["claude", "codex"], on = view("a", "show")) =>
+      item(input({ currentThread: thread("a", over), view: on, settings: providers && { providers } as PaletteInput["settings"] }), "provider")?.label;
+    expect(label({})).toBe("Continue in Codex…");
+    expect(label({ provider: "codex" })).toBe("Continue in Claude Code…");
+    expect([label({}, ["claude"]), label({}, null), label({ settledAt: 1 }), label({ assistant: true })]).toEqual([undefined, undefined, undefined, undefined]);
+    const shown = view("a", "show");
+    item(input({ currentThread: thread("a"), view: shown, settings: { providers: ["claude", "codex"] } as PaletteInput["settings"] }), "provider")!.run!();
+    expect(shown.switchProvider).toHaveBeenCalledWith("codex");
+  });
   it("open the thread's folder in the editor and terminal chosen in Settings, or Finder", () => {
-    const settings = { editor: "cursor", terminal: "ghostty" } as PaletteInput["settings"];
+    const settings = { editor: "cursor", terminal: "ghostty", providers: ["claude"] } as unknown as PaletteInput["settings"];
     const i = input({ currentThread: thread("a"), settings });
     expect(["open-editor", "open-terminal", "open-finder"].map((id) => item(i, id)?.label)).toEqual(["Open in Cursor", "Open in Ghostty", "Show in Finder"]);
   });

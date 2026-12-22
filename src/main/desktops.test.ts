@@ -712,6 +712,22 @@ it("defaults to decisions only and enforces off, view, interaction, renewed gran
   expect((await x.ui({ op: "view", device: target.device, trustId: target.trustId })).view?.threads[0].id).toBe(id);
 });
 
+it("shows a provider switch to an older Nimis as a new session, which it knows", async () => {
+  const { x, y, a } = await setup(true);
+  const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });
+  const { call } = await share(x, y, "control");
+  a.store.appendEvent(id, { kind: "provider-switched", from: { provider: "claude", model: null }, provider: "codex", model: "gpt-6-luna" });
+  const read = async () => (await call({ kind: "read", id, after: 0 })).events!;
+  const peer = [...(x as unknown as { peers: Map<string, { features: string[] }> }).peers.values()][0];
+  const features = peer.features;
+  peer.features = [...new Set([...features, "agent-provider/1"])];
+  expect(await read()).toEqual(a.backend.getEvents(id));
+  peer.features = features.filter((f) => f !== "agent-provider/1");
+  const older = await read();
+  expect(older.map((e) => e.seq)).toEqual(a.backend.getEvents(id).map((e) => e.seq));
+  expect(older.at(-1)!.event).toEqual({ kind: "new-session", provider: "codex", model: "gpt-6-luna" });
+});
+
 it("pages history and streams in the other direction, steering, queuing and refusing stale delivery", async () => {
   const { x, y, a, b, sessions } = await setup(true);
   const { id } = await a.backend.createThread({ projectId: a.project.id, prompt: "first", workspace: "local" });

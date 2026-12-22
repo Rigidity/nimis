@@ -5,7 +5,7 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import type { addProject } from "./mcp";
 import { WATCH_EVENTS, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
@@ -204,7 +204,14 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_REQUEST_BYTES = 360_000;
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROJECT_FEATURE];
+/** An older Nimis can't show a provider switch, and its window fails on an event it doesn't know. A new session is the closest it has. */
+function withoutSwitches(response: DesktopResponse): DesktopResponse {
+  if (!response.events) return response;
+  return { ...response, events: response.events.map((e) => e.event.kind === "provider-switched"
+    ? { ...e, event: { kind: "new-session", provider: e.event.provider, model: e.event.model } } : e) };
+}
+
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)
@@ -1236,7 +1243,7 @@ export class Desktops {
           check();
           const result = await host.handle(body.request, check);
           check();
-          return result;
+          return p.features.includes(PROVIDER_FEATURE) ? result : withoutSwitches(result);
         }
         if (body.grant !== undefined) requireThat(body.grant === p.host?.grant, "Thread access changed.");
         requireThat(p.sharing !== "off", "Thread sharing is disabled on the owning Mac.");
@@ -2049,6 +2056,7 @@ export class Desktops {
   async managePaired(self: string, target: PairedTarget, change: Extract<AgentCall, { kind: "manage" }>["change"], userRequested: boolean) {
     requireThat(target.p.features.includes(WORKER_MODEL_FEATURE) || (userRequested && !(change.action === "model" && change.effort)),
       this.olderOwner(target, "change a thread without the user's request, or its model and effort together,"));
+    requireThat(change.action !== "provider" || target.p.features.includes(PROVIDER_FEATURE), this.olderOwner(target, "switch a thread's provider"));
     return (await this.agent(self, target, { kind: "manage", change, userRequested })).result;
   }
   /** The queue tools for a paired thread, once this Mac has checked the caller (see Backend.checkControlCaller). */

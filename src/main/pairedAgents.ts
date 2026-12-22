@@ -157,6 +157,8 @@ export const CREATE_FEATURE = "agent-create/1";
 export const PROJECT_FEATURE = "agent-projects/1";
 /** manage_thread without userRequested, or with a model and effort together. Earlier owners refuse both. */
 export const WORKER_MODEL_FEATURE = "agent-worker-model/1";
+/** manage_thread's provider change. Earlier owners refuse it. */
+export const PROVIDER_FEATURE = "agent-provider/1";
 /** Agent requests that change nothing, so a lost reply can be retried and replayed. */
 export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
 /** The tool that shows whether a change whose reply was lost landed, where get_thread doesn't. */

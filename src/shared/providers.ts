@@ -1,7 +1,7 @@
 // The coding agents nimis can run threads with, and what each can do. The backend and the UI both
 // decide by this, so a control a provider has no equivalent for is hidden or refused the same way.
 
-/** Which coding agent runs a thread. A thread's provider is fixed when it's created. */
+/** Which coding agent runs a thread. Only a provider switch changes a thread's (see Backend.switchProvider). */
 export type ProviderId = "claude" | "codex";
 
 export interface ModelChoice {
@@ -133,6 +133,11 @@ export function agentName(id: ProviderId): string {
 
 export function capabilities(id: ProviderId): ProviderCapabilities {
   return PROVIDERS[id].capabilities;
+}
+
+/** The provider a thread on `id` can continue on. */
+export function otherProvider(id: ProviderId): ProviderId {
+  return id === "claude" ? "codex" : "claude";
 }
 
 /** Every provider's listed models. */

@@ -13,7 +13,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, LockKeyhole, Pin, ListChecks, MessageSquare, MessagesSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowRightLeft, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, LockKeyhole, Pin, ListChecks, MessageSquare, MessagesSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -131,6 +131,7 @@ import { AutosaveStatus } from "./AutosaveStatus";
 import { addSnoozeLength } from "./snoozeLengths";
 import { EffortSelect, FormPage, IconButton, ModelSelect, PermissionSelect, SettingRow, SettingWarning } from "./FormParts";
 import { SchedulesView } from "./Schedules";
+import { SwitchProviderDialog } from "./SwitchProvider";
 import { ProjectStorageCard, StorageSettings, ThreadStorageDialog } from "./Storage";
 import { QuestionDrafts } from "./Question";
 import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
@@ -168,6 +169,7 @@ import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./fork
 import {
   autoSettleDefault,
   setModel,
+  switchChoice,
   interruptThread,
   onSettleRequest,
   regenerateTitle,
@@ -2093,6 +2095,8 @@ const ThreadView = memo(function ThreadView({
   const [deleting, setDeleting] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
   const [commitPrOpen, setCommitPrOpen] = useState(false);
+  const [switchingTo, setSwitchingTo] = useState<ProviderId | null>(null);
+  useEffect(() => setSwitchingTo(null), [thread.provider]);
   /** The header's More button, where the focus goes back to when Delete's confirmation closes. */
   const moreButton = useRef<HTMLButtonElement>(null);
   const [removeWorktree, setRemoveWorktree] = useState(true);
@@ -2164,7 +2168,7 @@ const ThreadView = memo(function ThreadView({
   }, []);
   // What the command palette can do here, kept current as the browser panel opens and closes.
   useEffect(() => {
-    commands.current = { threadId: thread.id, rename: () => setRenaming(true), browserAction: togglePanel(panelState, "browser").action, toggleBrowser: () => toggle("browser") };
+    commands.current = { threadId: thread.id, rename: () => setRenaming(true), switchProvider: setSwitchingTo, browserAction: togglePanel(panelState, "browser").action, toggleBrowser: () => toggle("browser") };
   });
   useEffect(
     () => () => {
@@ -2296,6 +2300,7 @@ const ThreadView = memo(function ThreadView({
           fork={capabilities(thread.provider).fork && !thread.assistant && thread.projectId !== NO_PROJECT ? (latestForkPoint === null ? null : () => forkAt(latestForkPoint)) : undefined}
           onRename={() => setRenaming(true)}
           onDelete={() => setDeleting(true)}
+          onSwitch={setSwitchingTo}
           onStorage={() => setStorageOpen(true)}
           triggerRef={moreButton}
         />
@@ -2404,6 +2409,7 @@ const ThreadView = memo(function ThreadView({
       )}
 
       {commitPrOpen && <CommitPrDialog thread={thread} onClose={() => setCommitPrOpen(false)} />}
+      {switchingTo && settings && <SwitchProviderDialog thread={thread} to={switchingTo} settings={settings} onClose={() => setSwitchingTo(null)} />}
       <ThreadStorageDialog thread={thread} open={storageOpen} onOpenChange={setStorageOpen} onOpenStorage={onOpenStorage} />
       <AlertDialog open={deleting} onOpenChange={setDeleting}>
         <AlertDialogContent
@@ -2498,6 +2504,7 @@ export function ThreadMenu({
   fork,
   onRename,
   onDelete,
+  onSwitch,
   onStorage,
   triggerRef,
 }: {
@@ -2508,11 +2515,14 @@ export function ThreadMenu({
   fork: (() => void) | null | undefined;
   onRename: () => void;
   onDelete: () => void;
+  /** Asks to continue the thread on this provider. */
+  onSwitch: (to: ProviderId) => void;
   /** Shows what the thread keeps on disk. */
   onStorage: () => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
 }) {
   const editLengths = useContext(EditLengths);
+  const switchTo = switchChoice(thread, settings);
   // Rename and Delete put the focus in a field or a dialog, so they wait until the menu has handed
   // the focus back to its button; otherwise the menu would take it back from them as it closed.
   const afterClose = useRef<(() => void) | null>(null);
@@ -2555,6 +2565,11 @@ export function ThreadMenu({
             <GitFork /> {thread.provider === "codex"
               ? (fork === null ? "Fork (needs a recorded final answer)" : "Fork from the latest eligible reply")
               : (fork === null ? "Fork (once a turn has finished)" : "Fork from the latest reply")}
+          </DropdownMenuItem>
+        )}
+        {switchTo && (
+          <DropdownMenuItem onSelect={away(() => onSwitch(switchTo))} disabled={removing}>
+            <ArrowRightLeft /> Continue in {providerLabel(switchTo)}…
           </DropdownMenuItem>
         )}
         {/* A settled thread is already out of the way. */}

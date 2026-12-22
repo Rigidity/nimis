@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { EFFORT_LEVELS, PERMISSION_VALUES, permissionWithin, type PermissionMode } from "@shared/types";
+import { PROVIDER_IDS } from "@shared/providers";
 import { withSenderNote } from "@shared/threadRefs";
 import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
@@ -11,6 +12,7 @@ export const threadChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("permission"), permissionMode: mode }),
   z.strictObject({ action: z.literal("model"), model: text, effort: effort.optional() }),
   z.strictObject({ action: z.literal("effort"), effort }),
+  z.strictObject({ action: z.literal("provider"), provider: z.enum(PROVIDER_IDS), model: text.optional(), effort: effort.optional() }),
   z.strictObject({ action: z.literal("delete"), removeWorktree: z.boolean() }),
   z.strictObject({ action: z.literal("compact") }),
   z.strictObject({ action: z.literal("fork"), seq: z.number().int().positive(), prompt: text }),
@@ -46,6 +48,13 @@ export async function applyThreadChange(b: Backend, self: string, id: string, ch
       break;
     }
     case "effort": await b.setEffort(id, change.effort); break;
+    case "provider": {
+      if (self === id) throw new Error("A thread can't switch its own provider while its turn runs. The user can use Continue in the thread's More actions menu, or ask from another thread.");
+      const { action: _, ...to } = change;
+      await b.switchProvider(id, to);
+      const { provider, model, effort, permissionMode } = b.getThread(id)!;
+      return { threadId: id, provider, model, effort, permissionMode };
+    }
     case "delete": return { deleted: id, ...await b.deleteThread(id, change.removeWorktree) };
     case "compact":
       b.sendMessage(id, "/compact", self);
@@ -76,7 +85,7 @@ const projectChange = z.discriminatedUnion("action", [
 export function managementTools(def: DefineTool) {
   return {
     manage_thread: def({
-      description: "Only on explicit request (userRequested), except the model or effort of an idle worker you started, within the user's worker model rules. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.",
+      description: "Only on explicit request (userRequested), except the model or effort of an idle worker you started, within the user's worker model rules. Change an ordinary thread's mode, model or effort, continue it on another provider (idle only, same worktree and timeline), compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.",
       destructive: true,
       shape: { threadId: text, change: threadChange, userRequested: z.boolean().optional()
         .describe("When the user asked for this change. Required for all but a model or effort the worker model rules allow.") },

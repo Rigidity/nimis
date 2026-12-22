@@ -16,7 +16,7 @@ import { nimisMcp } from "../src/main/mcp";
 import { memoryContext } from "../src/main/memory";
 import { deliveryLines, observeRepo } from "../src/main/proactive";
 import { LEFTOVER_NOTE, lostTasksNote, relaunchedNote, RESUME_NUDGE } from "../src/main/resume";
-import { compactionSeed, continueConversation, handoffSeed, toolHistory, upgradeSeed } from "../src/main/rotation";
+import { compactionSeed, continueConversation, handoffSeed, providerSeed, toolHistory, upgradeSeed, workState } from "../src/main/rotation";
 import { sessionPrompt, type AgentTool } from "../src/main/runner";
 import { SLOTS_RESUME_NOTE } from "../src/main/slots";
 import { renderTitlePrompt, threadSections, titleSystemPrompt } from "../src/main/titler";
@@ -169,6 +169,8 @@ export function renderPrompts(): string {
     handoffInNote([{ id: "<id>", title: "<title>", project: "<project>", status: "<status>" }])));
   sessions.push(entry("Rotation and compaction", "main/rotation",
     continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>", true), handoffSeed(75, ""), compactionSeed("<history>")));
+  const moved = { cwd: "<folder>", branch: "<branch>" };
+  sessions.push(entry("Provider switch", "main/rotation", providerSeed("claude", "codex", workState(moved, null, ["<commit>"]), "<recent>", "<earlier>")));
   sessions.push(entry("Codex tool handoff", "main/rotation",
     toolHistory("<recent>", "<earlier>", false), toolHistory("<recent>", "<earlier>", true)));
   sessions.push(entry("Restart and surviving process", "main/resume", RESUME_NUDGE, LEFTOVER_NOTE));

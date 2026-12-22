@@ -6,6 +6,7 @@ import {
   Activity,
   AlarmClock,
   AlarmClockOff,
+  ArrowRightLeft,
   BellDot,
   ChartColumn,
   Brain,
@@ -44,7 +45,7 @@ import {
   type Thread,
   type Workspace,
 } from "@shared/types";
-import { capabilities } from "@shared/providers";
+import { capabilities, type ProviderId, providerLabel } from "@shared/providers";
 import { openLabel, type OpenTarget } from "@shared/openIn";
 import type { PromptTemplate } from "@shared/templates";
 import { rankBy, rankThreads, type ThreadTier } from "./paletteSearch";
@@ -65,6 +66,7 @@ import {
   snoozeChoices,
   snoozeThread,
   startNewSession,
+  switchChoice,
   threadAutoSettles,
   unsettleThread,
   unsnoozeThread,
@@ -74,6 +76,8 @@ import {
 export interface ThreadCommands {
   threadId: string;
   rename: () => void;
+  /** Asks to continue the thread on another provider. */
+  switchProvider: (to: ProviderId) => void;
   /** What toggling the browser does (see togglePanel). */
   browserAction: PanelAction;
   toggleBrowser: () => void;
@@ -254,6 +258,10 @@ function threadItems(t: Thread, { view, titling, compacting, settings, codexMode
     { id: "effort", label: "Change reasoning effort…", icon: Brain, hint: effortLabel(t.effort), page: "effort" },
     { id: "model", label: "Change model…", icon: Cpu, hint: t.model ? modelLabel(t.model, codexModels) : undefined, page: "model" },
   );
+  const switchTo = switchChoice(t, settings);
+  if (view && switchTo) {
+    items.push({ id: "provider", label: `Continue in ${providerLabel(switchTo)}…`, keywords: ["switch", "move", "provider"], icon: ArrowRightLeft, focuses: true, run: () => view.switchProvider(switchTo) });
+  }
   if (view) {
     items.push({
       id: "browser",
@@ -382,7 +390,7 @@ function pageGroup(page: ThreadPage, t: Thread, settings: Settings | null, codex
       case "effort":
         return EFFORT_LEVELS.map((e) => ({ id: `effort:${e.value}`, label: e.label, checked: e.value === t.effort, run: () => void setEffort(t.id, e.value) }));
       case "model":
-        // A thread keeps its provider, so only that provider's models.
+        // Only its provider's models: see "Continue in" for the other's.
         return modelOptions(t.model, [t.provider], codexModels).map((m) => ({ id: `model:${m.value}`, label: m.label, checked: m.value === t.model, run: () => void setModel(t.id, m.value) }));
     }
   };

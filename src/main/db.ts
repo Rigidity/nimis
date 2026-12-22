@@ -968,6 +968,8 @@ export const MIGRATIONS = [
      snapshot TEXT NOT NULL,
      PRIMARY KEY (thread_id, seq)
    );`,
+  // What a thread goes back to if the provider it just switched to can't start (see Store.switchProvider).
+  `ALTER TABLE threads ADD COLUMN switched_from TEXT;`,
 ];
 
 /**
@@ -1388,7 +1390,7 @@ function toQueued(r: Row): StoredQueuedMessage {
   };
 }
 
-// A thread's provider is fixed when it's created, so it isn't one of the columns an update can change.
+// A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
 const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
   title: "title",
   beadId: "bead_id",
@@ -2032,6 +2034,97 @@ export class Store {
   }
 
   /**
+   * Moves the thread from the session it has to another provider, with `seed` ahead of its next message.
+   * What it had is kept until the new session gets to work, for goBack. The running cost starts again,
+   * since it's the session's.
+   */
+  switchProvider(id: string, to: { provider: ProviderId; model: string; effort: EffortLevel }, seed: string): StoredEvent {
+    this.db.exec("BEGIN");
+    try {
+      const { provider, model } = this.getThread(id)!;
+      const event = this.appendEvent(id, { kind: "provider-switched", from: { provider, model }, provider: to.provider, model: to.model });
+      this.db.prepare(`UPDATE threads SET switched_from = json_object('seq', ?1, 'provider', provider, 'model', model, 'effort', effort,
+          'sessionId', session_id, 'costUsd', cost_usd, 'continuity', assistant_continuity),
+        provider = ?2, model = ?3, effort = ?4, session_id = NULL, cost_usd = 0, assistant_continuity = ?5, updated_at = ?6 WHERE id = ?7`)
+        .run(event.seq, to.provider, to.model, to.effort, JSON.stringify({ seq: event.seq, summary: seed, pending: true }), Date.now(), id);
+      this.db.exec("COMMIT");
+      this.invalidateProposals(id);
+      return event;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** What the thread switched from, while the session it switched to hasn't got to work, and where it switched. */
+  switchedFrom(id: string): { seq: number; provider: ProviderId; model: string | null } | null {
+    const json = this.db.prepare("SELECT switched_from FROM threads WHERE id = ?").get(id)?.switched_from;
+    return typeof json === "string" ? JSON.parse(json) : null;
+  }
+
+  /** The provider the thread ran on when it had this event. */
+  private providerAt(id: string, seq: number): ProviderId | undefined {
+    const next = this.db.prepare(`SELECT json_extract(json, '$.from.provider') AS provider FROM events WHERE thread_id = ? AND seq > ?
+      AND json_extract(json, '$.kind') = 'provider-switched' ORDER BY seq LIMIT 1`).get(id, seq);
+    return (next?.provider as ProviderId | undefined) ?? this.getThread(id)?.provider;
+  }
+
+  /** The session the thread switched to has got to work, so it no longer goes back by itself. */
+  keepSwitch(id: string): void {
+    this.db.prepare("UPDATE threads SET switched_from = NULL WHERE id = ?").run(id);
+  }
+
+  /** The model the thread last worked with on a provider it has left. */
+  lastModelOn(id: string, provider: ProviderId): string | null {
+    const row = this.db.prepare(`SELECT json_extract(json, '$.from.model') AS model FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.kind') = 'provider-switched' AND json_extract(json, '$.from.provider') = ? AND json_extract(json, '$.resumed') IS NULL ORDER BY seq DESC LIMIT 1`).get(id, provider);
+    return typeof row?.model === "string" ? row.model : null;
+  }
+
+  /**
+   * Whether the session used after `seq` is one to keep: it called a tool, finished a turn, or the user
+   * stopped it, which an earlier session wouldn't know. Words alone don't count, since a failed request can have some.
+   */
+  workedSince(id: string, seq: number): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM events WHERE thread_id = ? AND seq > ? AND (json_extract(json, '$.kind') IN ('tool-results', 'task', 'interrupted')
+      OR (json_extract(json, '$.kind') = 'turn-end' AND json_extract(json, '$.ok') = 1)
+      OR (json_extract(json, '$.kind') = 'reply' AND EXISTS (SELECT 1 FROM json_each(events.json, '$.blocks') b WHERE json_extract(b.value, '$.type') = 'tool'))) LIMIT 1`).get(id, seq);
+  }
+
+  /**
+   * Undoes the last switch: the thread has the provider, model, effort and session it had. The messages
+   * sent since, which that session never got, go to the front of the queue, except `skipped` watch
+   * reports, whose live routing is gone. Null if there's nothing to go back to.
+   */
+  goBack(id: string, to?: { model: string; effort: EffortLevel }): { event: StoredEvent; restored: { id: string; seq: number; delegatedBy?: string }[]; closes: string[]; skipped: boolean } | null {
+    const was = this.getThread(id);
+    const from = this.switchedFrom(id);
+    if (!was || !from) return null;
+    this.db.exec("BEGIN");
+    try {
+      const sent = (this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND json_extract(json, '$.kind') = 'user'
+        AND json_extract(json, '$.requeued') IS NULL ORDER BY seq`).all(id, from.seq) as Row[]).flatMap((row) => {
+        const { seq, event } = storedEvent(id, row);
+        return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
+          origin: { ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }) } }] : [];
+      });
+      const restored = this.requeue(id, sent);
+      this.db.prepare(`UPDATE threads SET provider = switched_from ->> '$.provider', model = COALESCE(?1, switched_from ->> '$.model'),
+        effort = COALESCE(?2, switched_from ->> '$.effort'), session_id = switched_from ->> '$.sessionId', cost_usd = switched_from ->> '$.costUsd',
+        assistant_continuity = switched_from ->> '$.continuity', switched_from = NULL, updated_at = ?3 WHERE id = ?4`)
+        .run(to?.model ?? null, to?.effort ?? null, Date.now(), id);
+      const event = this.appendEvent(id, { kind: "provider-switched", from: { provider: was.provider, model: was.model },
+        provider: from.provider, model: to?.model ?? from.model, resumed: true });
+      this.db.exec("COMMIT");
+      this.invalidateProposals(id);
+      return { event, restored, closes: sent.flatMap((m) => m.uuid ?? []), skipped: restored.length < sent.length };
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /**
    * A fingerprint of the instructions nimis last gave the thread's Codex session, which keeps those it
    * was started with when it's resumed (see CodexRunner). Null for one started before nimis kept them.
    */
@@ -2587,7 +2680,7 @@ export class Store {
     if (last?.event.kind !== "reply" || !end || last.seq >= end || last.event.blocks.some(b => b.type === "tool")) return;
     // Codex may end successfully after commentary alone. Missing or unfamiliar
     // phases cannot prove completion. Claude replies have no phase.
-    if (last.event.phase !== "final_answer" && (last.event.phase !== undefined || this.getThread(id)?.provider !== "claude")) return;
+    if (last.event.phase !== "final_answer" && (last.event.phase !== undefined || this.providerAt(id, last.seq) !== "claude")) return;
     return eventReplyText(last.event).trim() && this.onlyUsageBetween(id, last.seq, end) ? last.seq : undefined;
   }
 
@@ -2756,22 +2849,8 @@ export class Store {
   holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
     this.db.exec("BEGIN");
     try {
-      const first = Number(this.db.prepare("SELECT COALESCE(MIN(position), 1) AS pos FROM queued_messages WHERE thread_id = ?").get(threadId)!.pos);
-      const insert = this.db.prepare(`INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at, from_user, direct_edit)
-        VALUES (?, ?, ?, ?, ?, ?, 0, ?)`);
-      // Keep the timeline intact but never quote these inputs ahead of queue delivery.
-      const mark = this.db.prepare("UPDATE events SET json = json_set(json, '$.requeued', json('true')) WHERE thread_id = ? AND seq = ? RETURNING at, json");
-      messages.forEach((m, i) => {
-        const row = mark.get(threadId, m.seq) as Row | undefined;
-        if (m.report) return;
-        const id = randomUUID();
-        insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.direct ? 1 : 0);
-        // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
-        const sentAt = row && eventSentAt({ at: row.at as number, event: JSON.parse(row.json as string) as ThreadEvent });
-        const origin = { ...(!m.direct && m.origin), ...(sentAt !== undefined && { sentAt }) };
-        if (Object.keys(origin).length) this.setQueuedOrigin(id, origin);
-      });
-      const restoredSeqs = messages.filter(m => !m.report).map(m => m.seq);
+      const restored = this.requeue(threadId, messages.map(m => ({ ...m, directEdit: m.direct, origin: m.direct ? undefined : m.origin })));
+      const restoredSeqs = restored.map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs });
       this.db.exec("COMMIT");
       return event;
@@ -2779,6 +2858,26 @@ export class Store {
       this.db.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  /** Puts sent messages at the front of the queue, in order, and returns them with their queue ids. Watch reports are only marked. */
+  private requeue<T extends { seq: number; report: boolean; text: string; attachments?: MessageAttachment[]; fromUser?: boolean; directEdit?: boolean; origin?: QueuedOrigin }>(threadId: string, messages: T[]): (T & { id: string })[] {
+    const first = Number(this.db.prepare("SELECT COALESCE(MIN(position), 1) AS pos FROM queued_messages WHERE thread_id = ?").get(threadId)!.pos);
+    const insert = this.db.prepare(`INSERT INTO queued_messages (id, thread_id, text, attachments, position, created_at, from_user, direct_edit)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    // Keep the timeline intact but never quote these inputs ahead of queue delivery.
+    const mark = this.db.prepare("UPDATE events SET json = json_set(json, '$.requeued', json('true')) WHERE thread_id = ? AND seq = ? RETURNING at, json");
+    return messages.flatMap((m, i) => {
+      const row = mark.get(threadId, m.seq) as Row | undefined;
+      if (m.report) return [];
+      const id = randomUUID();
+      insert.run(id, threadId, m.text, JSON.stringify(m.attachments ?? []), first - messages.length + i, Date.now(), m.fromUser ? 1 : 0, m.directEdit ? 1 : 0);
+      // It keeps when it was first sent, for the agent and the timeline, without moving its place in the queue.
+      const sentAt = row && eventSentAt({ at: row.at as number, event: JSON.parse(row.json as string) as ThreadEvent });
+      const origin = { ...m.origin, ...(sentAt !== undefined && { sentAt }) };
+      if (Object.keys(origin).length) this.setQueuedOrigin(id, origin);
+      return [{ ...m, id }];
+    });
   }
 
   /** Adds a message at the end of its thread's queue. */

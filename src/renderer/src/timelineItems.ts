@@ -54,6 +54,8 @@ export type Item = { at?: number } & (
   | { kind: "worktree-removed"; key: string; path: string; branch: string | null; branchKept: boolean }
   /** The assistant started a new session here, on this provider and model. */
   | { kind: "new-session"; key: string; toolsRefreshed?: boolean; provider: ProviderId; model: string | null }
+  /** The thread continues on this provider from here. `back`: on the session it had there before. */
+  | { kind: "provider-switched"; key: string; provider: ProviderId; model: string | null; back: boolean }
   /**
    * Something that isn't a message but changes what the agent works from: an automatic handoff to a
    * fresh session, or a turn that began with no message of its own before it (the session carried on
@@ -269,6 +271,12 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         // The old conversation, and whatever it hadn't answered, is gone.
         awaiting.length = 0;
         items.push({ kind: "new-session", key, provider: event.provider, model: event.model });
+        break;
+      case "provider-switched":
+        // Neither session has what the other left unanswered.
+        awaiting.length = 0;
+        between = null;
+        items.push({ kind: "provider-switched", key, provider: event.provider, model: event.model, back: !!event.resumed });
         break;
       case "handoff":
         // The fresh session gets only notes and recent messages, so it answers none of these.

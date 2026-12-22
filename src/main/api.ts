@@ -233,6 +233,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     setPermissionMode: (threadId: string, mode: PermissionMode) => backend.setPermissionMode(threadId, mode),
     setEffort: (threadId: string, effort: EffortLevel) => backend.setEffort(threadId, effort),
     setModel: (threadId: string, model: string) => backend.setModel(threadId, model),
+    previewProviderSwitch: async (threadId, provider) => backend.previewProviderSwitch(threadId, provider),
+    switchProvider: (threadId, to) => backend.switchProvider(threadId, to),
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
     regenerateOpenTitles: () => backend.regenerateOpenTitles(),

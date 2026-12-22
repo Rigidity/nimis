@@ -162,7 +162,7 @@ export class FakeRunner implements AgentRunner {
   ) {
     this.codex = thread.provider === "codex";
     this.sessionId = thread.sessionId ?? randomUUID();
-    this.forkedFrom = thread.sessionId ? null : thread.forkedFrom;
+    this.forkedFrom = thread.sessionId || hooks.freshSession ? null : thread.forkedFrom;
     this.worktree = thread.worktreePath;
     this.mode = thread.permissionMode;
     this.effort = thread.effort;

@@ -148,6 +148,8 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   setPermissionMode: "id",
   setEffort: "id",
   setModel: "id",
+  previewProviderSwitch: "id",
+  switchProvider: "id",
   renameThread: "id",
   regenerateTitle: "id",
   regenerateOpenTitles: true,

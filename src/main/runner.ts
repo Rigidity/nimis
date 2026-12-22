@@ -118,6 +118,8 @@ export interface RunnerHooks {
    * when that's a Claude model. Runners that can't run it as a sub-agent ignore it.
    */
   lookupModel?: string;
+  /** Starts a new session even for a fork without one: the thread moved here from another provider, with a handoff. */
+  freshSession?: boolean;
   onEvent(event: AgentEvent): void;
   /** Asks the user to approve a tool call; resolves with their decision. */
   requestApproval(

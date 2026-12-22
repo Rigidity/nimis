@@ -215,9 +215,10 @@ export class CodexRunner implements AgentRunner {
     const tools = [...dynamicTools(this.servers), inputTool];
     const catalog = createHash("sha256").update(JSON.stringify(tools)).digest("hex");
     const saved = this.hooks.sessionTools;
-    const refresh = !!(this.thread.sessionId || this.thread.forkedFrom) && !!saved && saved.given !== catalog && !saved.deferRefresh();
+    const forkedFrom = this.hooks.freshSession ? null : this.thread.forkedFrom;
+    const refresh = !!(this.thread.sessionId || forkedFrom) && !!saved && saved.given !== catalog && !saved.deferRefresh();
     const resume = this.thread.sessionId && !refresh;
-    const fork = this.thread.sessionId || refresh ? null : this.thread.forkedFrom;
+    const fork = this.thread.sessionId || refresh ? null : forkedFrom;
     let result: Json;
     if (resume) {
       result = await conn.request<Json>("thread/resume", { threadId: this.thread.sessionId, ...common });
