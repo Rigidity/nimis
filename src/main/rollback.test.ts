@@ -1,0 +1,451 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { rollbackPoints } from "@shared/rollback";
+import type { ProviderId } from "@shared/providers";
+import type { Thread } from "@shared/types";
+import { FakeRunner, type FakeRunnerOptions, forkFakeSession } from "../sandbox/fakeRunner";
+import { commit, makeBackend, makeProject, sh, waitFor } from "../test/helpers";
+import type { BackendOptions } from "./backend";
+import type { AgentInput, RunnerHooks } from "./runner";
+
+const MODELS: Record<ProviderId, string> = { claude: "claude-sonnet-5-6", codex: "gpt-6-luna" };
+
+/** A project whose sessions make scripted edits, and record what they're sent. `dir` opens the backend another test left. */
+async function setup({ dir, fake: fakeOptions, backend: over }: { dir?: string; fake?: FakeRunnerOptions; backend?: BackendOptions } = {}) {
+  /** What each next turn does before the agent gets its message, so at the turn's start. */
+  const edits: (() => void | Promise<void>)[] = [];
+  const sent: string[] = [];
+  const sessions: (string | null)[] = [];
+  const forkSession = vi.fn<NonNullable<BackendOptions["forkSession"]>>(() => forkFakeSession());
+  let recorded = async () => {};
+  const runner = (thread: Thread, hooks: RunnerHooks) => {
+    sessions.push(thread.sessionId);
+    const fake = new FakeRunner(thread, hooks, { timeScale: 0.02, ...fakeOptions });
+    const send = fake.send.bind(fake);
+    fake.send = (input: AgentInput, ...rest) => {
+      sent.push(typeof input === "string" ? input : input.text);
+      const edit = edits.shift();
+      if (!edit) return send(input, ...rest);
+      void recorded().then(edit).then(() => send(input, ...rest));
+    };
+    return fake;
+  };
+  const backendOptions = { findAgent: () => "/fake/agent", forkSession, ...over };
+  const t = dir ? { ...(await makeBackend(dir, { runner, backend: backendOptions })), dir } : await makeProject({ runner, backend: backendOptions });
+  onTestFinished(() => t.backend.shutdown());
+  recorded = () => t.backend.turnsRecorded();
+  const { backend, store } = t;
+  await backend.updateSettings({ providers: ["claude", "codex"] });
+  const [project] = backend.listProjects();
+  const idle = async (id: string, turns: number) => {
+    await waitFor(() => t.results(id).length >= turns && ["idle", "error"].includes(t.statusOf(id)!), `turn ${turns}`, 20_000);
+    await recorded();
+  };
+  const cwd = (id: string) => t.thread(id)!.cwd;
+  const rolledBack = (id: string) => backend.getEvents(id).flatMap((e) => (e.event.kind === "rolled-back" ? [{ seq: e.seq, ...e.event }] : []));
+  return {
+    ...t, edits, sent, sessions, forkSession, idle, cwd, rolledBack,
+    /** Starts a thread whose first turn makes `edit`. */
+    async start(edit: (cwd: string) => void = () => {}, { workspace = "local", provider = "claude", prompt = "first" }: { workspace?: "local" | "worktree"; provider?: ProviderId; prompt?: string } = {}) {
+      let id = "";
+      edits.push(() => edit(cwd(id)));
+      ({ id } = await backend.createThread({ projectId: project.id, prompt, workspace, provider, model: MODELS[provider], permissionMode: "bypassPermissions" }));
+      await idle(id, 1);
+      // The fake reports its own name as the model.
+      store.updateThread(id, { model: MODELS[provider] });
+      return id;
+    },
+    async turn(id: string, edit: (cwd: string) => void = () => {}, text = "next") {
+      const { length } = t.results(id);
+      edits.push(() => edit(cwd(id)));
+      backend.sendMessage(id, text);
+      await idle(id, length + 1);
+    },
+    /** The replies the thread can go back to, oldest first. */
+    points: (id: string) => rollbackPoints(backend.getEvents(id), t.thread(id)!.provider),
+    preview: (id: string, seq: number) => backend.rollbacks.preview(id, seq),
+    rollBack: (id: string, seq: number) => backend.rollbacks.run(id, seq),
+    undo: (id: string) => backend.rollbacks.run(id, rolledBack(id).at(-1)!.seq),
+    refs: (id: string) => sh(cwd(id), "for-each-ref", "--format=%(refname)", `refs/nimis/checkpoints/${id}`).split("\n").filter(Boolean),
+    /** All that a refused rollback must leave alone. */
+    state: (id: string) => ({
+      thread: { ...t.thread(id)!, updatedAt: 0 }, events: backend.getEvents(id).length, queue: t.queued(id),
+      git: [sh(cwd(id), "status", "--porcelain=v2", "--branch", "--untracked-files=all"), sh(cwd(id), "ls-files", "--stage"), sh(cwd(id), "for-each-ref")],
+    }),
+  };
+}
+
+type Test = Awaited<ReturnType<typeof setup>>;
+const write = (file: string, text: string) => (cwd: string) => writeFileSync(join(cwd, file), text);
+const read = (cwd: string, file: string) => (existsSync(join(cwd, file)) ? readFileSync(join(cwd, file), "utf8") : null);
+
+/** Expects both the preview and the rollback to refuse, with nothing changed. */
+async function refused(t: Test, id: string, seq: number, reason: RegExp) {
+  const before = t.state(id);
+  expect((await t.preview(id, seq)).blocked).toMatch(reason);
+  await expect(t.rollBack(id, seq)).rejects.toThrow(reason);
+  expect(t.state(id)).toEqual(before);
+}
+
+describe("rolling a thread back", { timeout: 90_000 }, () => {
+  it.each([["claude", "worktree"], ["codex", "local"]] as const)("puts its files and conversation back together (%s, %s)", async (provider, workspace) => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"), { provider, workspace });
+    const cwd = t.cwd(id);
+    await t.turn(id, (dir) => {
+      write("a.txt", "two\n")(dir);
+      commit(dir, "b.txt", "b\n", "Add b");
+    }, "second");
+    writeFileSync(join(cwd, "a.txt"), "two, edited by the user\n");
+    const [point] = t.points(id);
+    const before = t.thread(id)!;
+    const head = sh(cwd, "rev-parse", "HEAD");
+
+    expect(await t.preview(id, point.seq)).toMatchObject({
+      blocked: null, between: ["a.txt"], left: [], commits: ["Add b"], commitCount: 1, staged: false, returnsTo: null,
+      files: [{ path: "a.txt", status: "modified" }, { path: "b.txt", status: "deleted" }],
+    });
+    expect(t.forkSession).not.toHaveBeenCalled();
+    await t.rollBack(id, point.seq);
+
+    expect([read(cwd, "a.txt"), read(cwd, "b.txt")]).toEqual(["one\n", null]);
+    expect(sh(cwd, "rev-parse", "HEAD")).toBe(head);
+    expect(t.forkSession).toHaveBeenCalledExactlyOnceWith(provider, cwd, expect.objectContaining({ sessionId: before.sessionId, uuid: point.uuid }));
+    const after = t.thread(id)!;
+    expect(after).toMatchObject({ provider, model: before.model, status: "idle", costUsd: 0, title: before.title, branch: before.branch });
+    expect(after.sessionId).toBe(await t.forkSession.mock.results[0].value);
+    expect(t.rolledBack(id)).toEqual([{ seq: expect.any(Number), kind: "rolled-back", to: point.resultSeq, prompt: "first" }]);
+    // What it changed can be read, as a turn's can.
+    expect(t.backend.turnChanges(id)[0]).toMatchObject({ seq: t.rolledBack(id)[0].seq, since: "rollback", files: 2, problem: null });
+    expect(t.refs(id)).toHaveLength(3);
+
+    // The session goes on from there, told once of what it doesn't know.
+    await t.turn(id, write("c.txt", "c\n"), "third");
+    expect(t.sessions.at(-1)).toBe(after.sessionId);
+    expect(t.sent.at(-1)).toMatch(/rolled this thread back to here[\s\S]*Add b[\s\S]*third$/);
+    expect(t.backend.turnChanges(id)[0]).toMatchObject({ files: 1, since: null, prompt: "third" });
+    await t.turn(id, undefined, "fourth");
+    expect(t.sent.at(-1)).toBe("fourth");
+  });
+
+  it("can be undone until the thread moves on, and again after a restart", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    const cwd = t.cwd(id);
+    await t.turn(id, write("a.txt", "two\n"));
+    write("staged.txt", "staged\n")(cwd);
+    sh(cwd, "add", "staged.txt");
+    write("staged.txt", "and edited\n")(cwd);
+    const before = t.state(id);
+    const [point] = t.points(id);
+    expect(await t.preview(id, point.seq)).toMatchObject({ staged: true, between: ["staged.txt"] });
+    await t.rollBack(id, point.seq);
+    expect([read(cwd, "a.txt"), read(cwd, "staged.txt")]).toEqual(["one\n", null]);
+    await t.backend.shutdown();
+
+    const u = await setup({ dir: t.dir });
+    expect(await u.preview(id, u.rolledBack(id)[0].seq)).toMatchObject({ blocked: null, files: [{ path: "a.txt" }, { path: "staged.txt" }] });
+    await u.undo(id);
+    const after = u.state(id);
+    expect(after.thread).toEqual(before.thread);
+    expect(after.git.slice(0, 2)).toEqual(before.git.slice(0, 2));
+    expect([read(cwd, "a.txt"), read(cwd, "staged.txt")]).toEqual(["two\n", "and edited\n"]);
+    // Its own rollback isn't one to undo, but the thread can go back again.
+    await refused(u, id, u.rolledBack(id)[1].seq, /can't be undone/);
+    await u.turn(id, undefined, "after the undo");
+    expect(u.sent).toEqual(["after the undo"]);
+    await u.rollBack(id, point.seq);
+    expect(read(cwd, "a.txt")).toBe("one\n");
+    await u.turn(id);
+    await refused(u, id, u.rolledBack(id)[2].seq, /can't be undone/);
+  });
+
+  it("can go forward again to a turn that was undone", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const second = t.thread(id)!.sessionId;
+    await t.turn(id, write("a.txt", "three\n"));
+    const [first, middle] = t.points(id);
+    await t.rollBack(id, first.seq);
+    expect(t.points(id).map((p) => p.seq)).toContain(middle.seq);
+    await t.rollBack(id, middle.seq);
+    expect(read(t.cwd(id), "a.txt")).toBe("two\n");
+    expect(t.forkSession).toHaveBeenLastCalledWith("claude", expect.anything(), expect.objectContaining({ sessionId: second }));
+  });
+
+  it("changes nothing if the conversation can't go back", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const [point] = t.points(id);
+    const before = t.state(id);
+    t.forkSession.mockRejectedValueOnce(new Error("Session not found."));
+    await expect(t.rollBack(id, point.seq)).rejects.toThrow(/nothing was changed. Session not found/);
+    expect(t.state(id)).toEqual(before);
+    // Nor if a file is edited meanwhile.
+    t.forkSession.mockImplementationOnce(async () => {
+      write("a.txt", "typed meanwhile\n")(t.cwd(id));
+      return "copy";
+    });
+    await expect(t.rollBack(id, point.seq)).rejects.toThrow(/changed while this was being prepared/);
+    expect(read(t.cwd(id), "a.txt")).toBe("typed meanwhile\n");
+    expect(t.state(id)).toMatchObject({ thread: before.thread, events: before.events });
+    expect(t.refs(id)).toHaveLength(2);
+  });
+
+  it("goes back over a provider switch, to the session of the provider that ran the turn", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    const claude = t.thread(id)!;
+    await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
+    await t.turn(id, write("a.txt", "two\n"));
+    t.store.updateThread(id, { model: MODELS.codex });
+    const codex = { ...t.thread(id)!, updatedAt: 0 };
+    const [point] = t.points(id);
+    expect(point.provider).toBe("claude");
+
+    await t.backend.updateSettings({ providers: ["codex"] });
+    await refused(t, id, point.seq, /Claude.* ran that turn, and only it can carry on from there/);
+    await t.backend.updateSettings({ providers: ["claude", "codex"] });
+    expect((await t.preview(id, point.seq)).returnsTo).toEqual({ provider: "claude", model: MODELS.claude });
+    await t.rollBack(id, point.seq);
+    expect(t.thread(id)).toMatchObject({ provider: "claude", model: MODELS.claude });
+    expect(t.forkSession).toHaveBeenCalledWith("claude", expect.anything(), expect.objectContaining({ sessionId: claude.sessionId }));
+    expect(t.rolledBack(id)[0]).toMatchObject({ from: { provider: "codex", model: MODELS.codex }, provider: "claude", model: MODELS.claude });
+
+    await t.undo(id);
+    expect({ ...t.thread(id)!, updatedAt: 0 }).toEqual(codex);
+    await t.rollBack(id, point.seq);
+    await t.turn(id, undefined, "carry on");
+    expect(t.sent.at(-1)).toMatch(/rolled this thread back[\s\S]*carry on$/);
+    expect(t.thread(id)?.provider).toBe("claude");
+  });
+
+  it("leaves what was undone out of a later handoff", async () => {
+    const t = await setup();
+    const id = await t.start(undefined, { prompt: "Build the red one" });
+    await t.turn(id, undefined, "Make it blue instead");
+    await t.rollBack(id, t.points(id)[0].seq);
+    await t.turn(id, undefined, "Make it green instead");
+    await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
+    await t.turn(id, undefined, "go on");
+    expect(t.sent.at(-1)).toMatch(/Build the red one[\s\S]*Make it green instead/);
+    expect(t.sent.at(-1)).not.toContain("blue");
+  });
+});
+
+describe("a rollback is refused", { timeout: 90_000 }, () => {
+  it("for anything but an earlier turn that finished and was recorded", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"), "please fail");
+    const [first] = t.points(id);
+    expect(t.points(id)).toHaveLength(1);
+    await refused(t, id, first.seq + 1, /earlier turn that finished with a reply/);
+    await t.turn(id);
+    const latest = t.backend.getEvents(id).findLast((e) => e.event.kind === "reply")!;
+    await refused(t, id, latest.seq, /earlier turn that finished with a reply/);
+    t.store.deleteTurnSnapshots([{ threadId: id, seq: first.resultSeq }]);
+    await refused(t, id, first.seq, /weren't recorded then, or are no longer kept/);
+  });
+
+  it("while the thread is working or waiting, or something it started is", async () => {
+    let finish = () => {};
+    const t = await setup({ fake: { backgroundRuns: () => new Promise((resolve) => (finish = resolve)) } });
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const [point] = t.points(id);
+    const refuse = async (reason: RegExp) => {
+      expect((await t.preview(id, point.seq)).blocked).toMatch(reason);
+      await expect(t.rollBack(id, point.seq)).rejects.toThrow(reason);
+      expect(read(t.cwd(id), "a.txt")).toBe("two\n");
+      expect(t.rolledBack(id)).toEqual([]);
+    };
+    t.backend.sendMessage(id, "slow report");
+    await refuse(/Wait for the turn to finish/);
+    await t.backend.interruptThread(id);
+    await waitFor(() => t.statusOf(id) === "idle", "the stop");
+    await t.turn(id, undefined, "background");
+    await refuse(/Background work is still running/);
+    finish();
+    await waitFor(() => t.results(id).length === 5 && t.statusOf(id) === "idle", "the background work's turn");
+    await t.backend.settleThread(id);
+    await refuse(/Unsettle this thread/);
+    await t.backend.unsettleThread(id);
+    await t.rollBack(id, point.seq);
+    expect(read(t.cwd(id), "a.txt")).toBe("one\n");
+  });
+
+  it("if another thread is at work in the folder, or was since the turn", async () => {
+    const t = await setup();
+    const earlier = await t.start(undefined, { prompt: "earlier" });
+    const id = await t.start(write("a.txt", "one\n"));
+    const elsewhere = await t.start(undefined, { workspace: "worktree" });
+    await t.turn(id, write("a.txt", "two\n"));
+    const [point] = t.points(id);
+    expect((await t.preview(id, point.seq)).blocked).toBeNull();
+    let release = () => {};
+    t.edits.push(() => new Promise((resolve) => (release = resolve)));
+    t.backend.sendMessage(earlier, "slow");
+    await waitFor(() => !t.edits.length, "the other thread's turn");
+    await refused(t, id, point.seq, /^The thread “.*” is working in this folder. You can use Fork from here instead/);
+    release();
+    await t.idle(earlier, 2);
+    await refused(t, id, point.seq, /has worked in this folder since then.*Fork from here/);
+    // Its own folder is only its own.
+    await t.turn(elsewhere, write("w.txt", "one\n"));
+    await t.turn(elsewhere, write("w.txt", "two\n"));
+    await t.rollBack(elsewhere, t.points(elsewhere)[0].seq);
+    expect(read(t.cwd(elsewhere), "w.txt")).toBeNull();
+  });
+
+  it("if another thread starts in the folder while the session is copied", async () => {
+    const t = await setup();
+    const other = await t.start();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    t.forkSession.mockImplementationOnce(async () => {
+      t.backend.sendMessage(other, "slow");
+      return "copy";
+    });
+    await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow(/is working in this folder/);
+    expect(read(t.cwd(id), "a.txt")).toBe("two\n");
+    expect(t.rolledBack(id)).toEqual([]);
+  });
+
+  it("if the branch moved elsewhere, a merge is unfinished, or the thread is on another desktop", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"), { workspace: "worktree" });
+    await t.turn(id, write("a.txt", "two\n"));
+    const cwd = t.cwd(id);
+    const [point] = t.points(id);
+    writeFileSync(sh(cwd, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"), sh(cwd, "rev-parse", "HEAD") + "\n");
+    await refused(t, id, point.seq, /merge, rebase or similar/);
+    rmSync(sh(cwd, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"));
+    sh(cwd, "commit", "-q", "--amend", "-m", "Rewritten");
+    await refused(t, id, point.seq, /switched, rebased or reset.*Fork from here/);
+    vi.spyOn(t.backend["desktops"], "threadDevice").mockReturnValue("Studio");
+    await expect(t.preview(id, point.seq)).rejects.toThrow(/on Studio, and rolling back works only/);
+    await expect(t.rollBack(id, point.seq)).rejects.toThrow(/on Studio/);
+    expect(read(cwd, "a.txt")).toBe("two\n");
+  });
+});
+
+describe("around a rollback", { timeout: 90_000 }, () => {
+  it("keeps queued messages, and those sent meanwhile, until the user resumes them", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    t.forkSession.mockImplementationOnce(() => {
+      t.backend.sendMessage(id, "sent meanwhile");
+      return forkFakeSession();
+    });
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(t.queued(id)).toEqual(["sent meanwhile"]);
+    expect(t.backend.getQueue(id).paused).toMatch(/rolled back. Resume/);
+    expect(t.statusOf(id)).toBe("idle");
+    await t.undo(id);
+    expect(t.queued(id)).toEqual(["sent meanwhile"]);
+    t.backend.resumeQueue(id);
+    await t.idle(id, 3);
+    expect(t.sent.at(-1)).toBe("sent meanwhile");
+  });
+
+  it("puts everything back if it fails partway", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    write("staged.txt", "x\n")(t.cwd(id));
+    sh(t.cwd(id), "add", "staged.txt");
+    const before = t.state(id);
+    vi.spyOn(t.store, "rollBack").mockImplementationOnce(() => {
+      expect(read(t.cwd(id), "a.txt")).toBe("one\n");
+      throw new Error("The disk is full.");
+    });
+    await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow("Rolling back failed, and everything is as it was. The disk is full.");
+    expect(t.state(id)).toEqual(before);
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(read(t.cwd(id), "a.txt")).toBe("one\n");
+  });
+
+  it("says so in the timeline, and can be undone, if it can't put everything back", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, (cwd) => ["a.txt", "b.txt"].forEach((f) => write(f, "two\n")(cwd)));
+    const { sessionId } = t.thread(id)!;
+    vi.spyOn(t.store, "rollBack").mockImplementationOnce(() => {
+      write("a.txt", "half wri")(t.cwd(id));
+      throw new Error("The disk is full.");
+    });
+    await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow(/stopped partway.*The disk is full. You can undo it/);
+    expect(t.rolledBack(id)).toMatchObject([{ cutShort: expect.stringContaining("The disk is full.") }]);
+    expect(t.thread(id)?.sessionId).toBe(sessionId);
+    await t.undo(id);
+    expect([read(t.cwd(id), "a.txt"), read(t.cwd(id), "b.txt")]).toEqual(["two\n", "two\n"]);
+    await t.turn(id, undefined, "on we go");
+    expect(t.sent.at(-1)).toBe("on we go");
+  });
+
+  it("says so and can be undone if Nimis closed partway through, whether or not it had finished", async () => {
+    const t = await setup();
+    const [partway, finished] = [await t.start(write("a.txt", "one\n"), { workspace: "worktree" }), await t.start(write("a.txt", "one\n"), { workspace: "worktree" })];
+    for (const id of [partway, finished]) await t.turn(id, write("a.txt", "two\n"));
+    const { sessionId } = t.thread(partway)!;
+    const worked = t.thread(finished)!.sessionId;
+    vi.spyOn(t.backend["turns"], "rolledBack").mockResolvedValue();
+    await t.rollBack(finished, t.points(finished)[0].seq);
+    // Nothing after the first file is written, as when the process is killed.
+    vi.spyOn(t.store, "rollBack").mockImplementationOnce(() => {
+      throw new Error("Killed.");
+    });
+    vi.spyOn(t.backend["turns"], "release").mockResolvedValue();
+    await expect(t.rollBack(partway, t.points(partway)[0].seq)).rejects.toThrow();
+    write("a.txt", "one\n")(t.cwd(partway));
+    await t.backend.shutdown();
+
+    const u = await setup({ dir: t.dir });
+    await u.backend.turnsRecorded();
+    expect(u.rolledBack(partway)).toMatchObject([{ cutShort: expect.stringContaining("Nimis closed while") }]);
+    expect(u.thread(partway)?.sessionId).toBe(sessionId);
+    expect(u.rolledBack(finished)).toHaveLength(1);
+    expect(u.rolledBack(finished)[0].cutShort).toBeUndefined();
+    for (const id of [partway, finished]) {
+      await u.undo(id);
+      expect(read(u.cwd(id), "a.txt")).toBe("two\n");
+      expect(u.store.brokenRollbacks()).toEqual([]);
+    }
+    expect(u.thread(finished)?.sessionId).toBe(worked);
+  });
+
+  it("removes what it kept when the thread is deleted", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    await t.rollBack(id, t.points(id)[0].seq);
+    const cwd = t.cwd(id);
+    expect(t.refs(id)).toHaveLength(3);
+    await t.backend.deleteThread(id, false);
+    await t.backend.turnsRecorded();
+    expect(sh(cwd, "for-each-ref", "refs/nimis")).toBe("");
+    expect(read(cwd, "a.txt")).toBe("one\n");
+  });
+
+  it("only takes in a thread in a folder of the checkout, not one around it", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    mkdirSync(join(t.cwd(id), "packages"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const [point] = t.points(id);
+    const free = t.backend.rollbacks["checkFree"].bind(t.backend.rollbacks);
+    const target = t.backend.rollbacks["target"](id, point.seq);
+    const other = { ...t.thread(id)!, id: "other", title: "Inner", cwd: join(t.cwd(id), "packages") };
+    vi.spyOn(t.store, "listThreads").mockReturnValue([other]);
+    vi.spyOn(t.store, "workedAfter").mockReturnValue(true);
+    vi.spyOn(t.backend["rollbacks"]["host"], "working").mockReturnValue(false);
+    expect(() => free(target, t.cwd(id), false)).toThrow(/“Inner” has worked/);
+    vi.spyOn(t.store, "listThreads").mockReturnValue([{ ...other, cwd: join(t.cwd(id), "..") }]);
+    expect(() => free(target, t.cwd(id), false)).not.toThrow();
+  });
+});

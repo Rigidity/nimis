@@ -178,6 +178,17 @@ export function workState(thread: Pick<Thread, "cwd" | "branch">, changes: Threa
   return `State at the switch:\n${lines.join("\n")}`;
 }
 
+/**
+ * What a thread hears ahead of its next message after it was rolled back (see rollback.ts): its session
+ * knows nothing of the turns that were undone. `commits` are the titles of those made in them, of `count`.
+ */
+export function rollbackNote(commits: string[], count: number, left: string[]): string {
+  const lines = [`${NIMIS_NOTE} The user rolled this thread back to here. Later turns were undone, and the folder's files were put back to how they were. What was done outside the folder, such as pushes, PRs and comments, still stands. Files may have been edited since.`];
+  if (count) lines.push(`${count === 1 ? "A commit" : `${count} commits`} made since stay${count === 1 ? "s" : ""} on the branch, so the files undo ${count === 1 ? "it" : "them"} as uncommitted changes. Committing everything reverts ${count === 1 ? "it" : "them"}:${some(commits)}`);
+  if (left.length) lines.push(`Not put back, so check before relying on them:${some(left)}`);
+  return lines.join("\n");
+}
+
 export const HISTORY_RULE = "These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.";
 const HISTORY_SOURCES = 'Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed. Labels end with when it was sent.';
 

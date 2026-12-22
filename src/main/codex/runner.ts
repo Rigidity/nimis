@@ -234,13 +234,7 @@ export class CodexRunner implements AgentRunner {
     }
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
     if (fork) {
-      // Older servers can silently ignore lastTurnId. Never send the prompt or save
-      // a session until Codex confirms it cut the right history in our worktree.
-      const last = Array.isArray(thread.turns) ? thread.turns.at(-1) : null;
-      if (thread.id === fork.sessionId || thread.forkedFromId !== fork.sessionId || result.cwd !== common.cwd ||
-          !isObj(last) || last.id !== fork.codexTurnId || last.status !== "completed") {
-        throw new Error("Codex did not confirm the selected fork point and worktree. Update Codex and try again.");
-      }
+      checkFork(result, fork, common.cwd);
     }
     const threadId = typeof thread.id === "string" ? thread.id : resume ? this.thread.sessionId : null;
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
@@ -876,6 +870,41 @@ async function codexHistory(conn: CodexConnection, threadId: string): Promise<Tr
     seen.add(cursor);
   } while (cursor);
   return { received, compactedAt: null, codex };
+}
+
+/**
+ * Throws unless Codex's reply to thread/fork is a new session with the history up to the turn asked for,
+ * working in `cwd`. Older servers can silently ignore lastTurnId, so nothing is sent to a session, or
+ * saved, before this.
+ */
+function checkFork(result: Json, fork: { sessionId: string; codexTurnId?: string }, cwd: string): void {
+  const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
+  const last = Array.isArray(thread.turns) ? thread.turns.at(-1) : null;
+  if (thread.id === fork.sessionId || thread.forkedFromId !== fork.sessionId || result.cwd !== cwd ||
+      !isObj(last) || last.id !== fork.codexTurnId || last.status !== "completed") {
+    throw new Error("Codex did not confirm the selected fork point and worktree. Update Codex and try again.");
+  }
+}
+
+/** Copies a session, up to the end of one of its turns, into a new one to resume later. Returns its id. */
+export async function forkCodexSession(cwd: string, fork: { sessionId: string; codexTurnId?: string }, transport: TransportFactory = processTransport, timeoutMs = 60_000): Promise<string> {
+  if (!fork.codexTurnId) throw new Error("This reply has no recorded Codex turn.");
+  const conn = new CodexConnection(transport(cwd));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timedOut = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("Codex took too long.")), timeoutMs)));
+    const result = await Promise.race([
+      conn.initialize().then(() => conn.request<Json>("thread/fork", { threadId: fork.sessionId, lastTurnId: fork.codexTurnId, cwd })),
+      timedOut,
+    ]);
+    checkFork(result, fork, cwd);
+    const { id } = result.thread as Json;
+    if (typeof id !== "string") throw new Error("Codex started a session without an id.");
+    return id;
+  } finally {
+    clearTimeout(timer);
+    await conn.close().catch(() => {});
+  }
 }
 
 /** Read from a short-lived app server, bounding the entire scan including initialization. */

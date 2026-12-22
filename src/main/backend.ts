@@ -98,6 +98,8 @@ import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./sc
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
+import { Rollbacks, type RollbackHost } from "./rollback";
+import { liveEvents } from "@shared/rollback";
 import type { PullReview } from "./github";
 import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -196,7 +198,7 @@ import { findCodex } from "./codex/rpc";
 import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
 import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader, type UserOnly } from "./runner";
-import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
+import { createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { DesktopView, othersWorking } from "./desktopView";
@@ -548,6 +550,8 @@ export interface BackendOptions {
   partialIntervalMs?: number;
   /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
   readTranscript?: TranscriptReader;
+  /** Copies part of a session for a rollback (see forkSessionAt); the sandbox and tests copy the fake agent's. */
+  forkSession?: typeof forkSessionAt;
   /** The host's embedded browser. Without one, sessions get no browser tools and the browser calls fail. */
   browser?: BrowserHost;
   /** Finds a provider's agent where it isn't bundled (Codex's CLI); the sandbox's fake agent stands in for all of them. */
@@ -1336,6 +1340,7 @@ export class Backend {
   private sizes: SizeCache;
   private changes: ChangeTracker;
   private turns: TurnSnapshots;
+  readonly rollbacks: Rollbacks;
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
@@ -1389,6 +1394,7 @@ export class Backend {
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());
+    this.rollbacks = new Rollbacks(store, this.turns, this.rollbackHost());
     for (const provider of PROVIDER_IDS) {
       const usage = store.getValue<PlanUsage>(usageKey(provider));
       if (usage) this.usage[provider] = usage;
@@ -1483,6 +1489,7 @@ export class Backend {
     const freshCodex = new Set(store.getValue<string[]>(FRESH_CODEX_KEY) ?? []);
     // Read before any setup drops the ones no longer being created.
     const halfMade = store.getValue<PendingWorktrees>(PENDING_WORKTREES_KEY) ?? {};
+    this.rollbacks.recover();
     // Turns that had ended go first, before their threads are resumed or cut off below.
     for (const id of store.runningTurns()) this.recordLeftTurn(id, lost[id]?.turnEnded);
     for (const t of startupThreads) {
@@ -4414,11 +4421,18 @@ export class Backend {
   /** How often each thread has changed provider in this run, so a session it left can't report into the next one. */
   private switches = new Map<string, number>();
 
-  /** Why the thread can't leave its session now, or null. Queued messages are kept, so they don't stop it. */
   private switchBlocked(thread: Thread, to: ProviderId, switching = false): string | null {
+    if (thread.assistant) return "Switch an assistant's provider in Settings → Assistant.";
+    const blocked = this.sessionBlocked(thread, switching);
+    if (blocked) return blocked;
+    const unavailable = this.providerUnavailable(to);
+    return unavailable && `${unavailable}.`;
+  }
+
+  /** Why the thread can't leave its session now, or null. Queued messages are kept, so they don't stop it. */
+  private sessionBlocked(thread: Thread, switching: boolean): string | null {
     const id = thread.id;
     if (!switching && this.handoffs.has(id)) return "This thread is already switching.";
-    if (thread.assistant) return "Switch an assistant's provider in Settings → Assistant.";
     if (thread.settledAt !== null) return "Unsettle this thread first.";
     try {
       this.checkCanSend(thread);
@@ -4432,8 +4446,40 @@ export class Backend {
     }
     if (this.hasActiveTasks(id)) return "Background work is still running. Stop it or wait for it to finish.";
     if (this.changingPermissions.has(id)) return "A permission change is in progress.";
-    const unavailable = this.providerUnavailable(to);
-    return unavailable && `${unavailable}.`;
+    return null;
+  }
+
+  private rollbackHost(): RollbackHost {
+    return {
+      thread: (id) => {
+        const device = this.desktops.threadDevice(id);
+        if (device) throw new Error(`That thread is on ${device}, and rolling back works only with threads on this desktop.`);
+        return this.mustThread(id);
+      },
+      blocked: (thread, switching) => this.sessionBlocked(thread, switching),
+      unavailable: (provider) => this.providerUnavailable(provider),
+      working: (id) => isBusy(this.mustThread(id).status) || this.inTurn(id) || this.hasActiveTasks(id) || this.handoffs.has(id),
+      duringSwitch: (id, change) => this.duringSwitch(id, change),
+      forkSession: this.options.forkSession ?? forkSessionAt,
+      compactionNote: (id, at) => {
+        const events = liveEvents(this.store.listEvents(id).filter((e) => e.seq <= at.resultSeq));
+        const last = events.findLast(({ event }) => event.kind === "user" || (event.kind === "compacted" && !event.agent));
+        const history = last?.event.kind === "compacted" && this.assignmentHistory(id, this.store.lastAssistantReset(id, 0), last.seq);
+        return history ? "\n" + compactionSeed(history) : "";
+      },
+      holdQueue: (id, why) => {
+        if (this.store.listQueue(id).length) this.repauseQueue(id, why);
+      },
+      published: (id, stored, headline) => {
+        this.publishEvent(stored);
+        const reply = headline === undefined ? undefined : this.store.listEvents(id).find((e) => e.seq === headline)?.event;
+        if (headline !== undefined && reply?.kind === "reply") {
+          this.store.setHeadline(id, { seq: headline, text: replyHeadline(parseReply(replyText(reply, "\n\n"))), source: "rule" });
+        }
+        this.update(id, { status: "idle", error: null });
+        this.changes.schedule(id);
+      },
+    };
   }
 
   /** What the thread would run with on another provider. Throws if it can't use that provider at all. */

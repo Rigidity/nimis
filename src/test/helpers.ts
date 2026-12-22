@@ -9,7 +9,7 @@ import { vi } from "vitest";
 import { NO_PROJECT, type BackendEvent, type Thread } from "@shared/types";
 import { Backend, type BackendOptions } from "../main/backend";
 import { MIGRATIONS, Store } from "../main/db";
-import { FakeRunner, type FakeRunnerOptions, readFakeTranscript } from "../sandbox/fakeRunner";
+import { FakeRunner, type FakeRunnerOptions, readFakeTranscript, forkFakeSession } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
@@ -187,7 +187,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);
     return runner;
-  }, titler, github, { readTranscript: readFakeTranscript, resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, countChangesOnStart: false, changesDelayMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
+  }, titler, github, { readTranscript: readFakeTranscript, forkSession: forkFakeSession, resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, countChangesOnStart: false, changesDelayMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
     store,

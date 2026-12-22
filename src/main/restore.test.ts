@@ -1,0 +1,322 @@
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { commit, makeRepo, sh, tempDir } from "../test/helpers";
+import { privateIndex } from "./git";
+import { apply, checkSettled, commitsSince, planRestore, putBack, Refused, type RestorePlan, setStaged, type Snapshot } from "./restore";
+import { commitTree, MAX_FILE_BYTES, writeTree } from "./turnSnapshots";
+
+/** A checkout, with what a rollback does to it. */
+function checkout(path = makeRepo(join(tempDir(), "repo"))) {
+  const at = (file: string) => join(path, file);
+  const write = (file: string, text: string | Buffer) => {
+    mkdirSync(join(path, file, ".."), { recursive: true });
+    writeFileSync(at(file), text);
+  };
+  const head = () => {
+    try {
+      return sh(path, "rev-parse", "--verify", "-q", "HEAD");
+    } catch {
+      return null;
+    }
+  };
+  const snapshot = async (): Promise<Snapshot> => {
+    const { tree, skipped } = await writeTree(path);
+    const repo = sh(path, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    return { repo, commit: await commitTree(repo, tree, [head()], "snapshot"), head: head(), skipped };
+  };
+  const plan = <T,>(to: Snapshot, use: (plan: RestorePlan, env: Record<string, string>) => Promise<T>) =>
+    privateIndex(path, async (env) => use(await planRestore(path, env, to, head()), env));
+  const restore = (to: Snapshot) => plan(to, async (p, env) => {
+    await apply(path, env, p, true);
+    await apply(path, env, p);
+    await setStaged(path, null);
+    return p;
+  });
+  const read = (file: string) => readFileSync(at(file), "utf8");
+  return { path, at, write, head, snapshot, plan, restore, read, status: () => sh(path, "status", "--porcelain", "--untracked-files=all") };
+}
+
+const names = (plan: RestorePlan) => plan.files.map((f) => `${f.status} ${f.path}`).sort();
+
+describe("putting a checkout back", { timeout: 60_000 }, () => {
+  it("restores edited, deleted, new and untracked files, links and modes, and nothing else", async () => {
+    const t = checkout();
+    commit(t.path, "kept.txt", "kept\n");
+    commit(t.path, "removed.txt", "there\n");
+    t.write("README.md", "uncommitted edit\n");
+    t.write("untracked/é file.txt", "never added\n");
+    t.write("run.sh", "#!/bin/sh\n");
+    chmodSync(t.at("run.sh"), 0o755);
+    symlinkSync("README.md", t.at("link"));
+    const then = await t.snapshot();
+    const untouched = statSync(t.at("kept.txt")).mtimeMs;
+
+    t.write("README.md", "later\n");
+    rmSync(t.at("removed.txt"));
+    rmSync(t.at("untracked"), { recursive: true });
+    chmodSync(t.at("run.sh"), 0o644);
+    rmSync(t.at("link"));
+    t.write("link", "a file now\n");
+    t.write("new/deep.txt", "new\n");
+
+    const plan = await t.restore(then);
+    expect(names(plan)).toEqual(["added removed.txt", "added untracked/é file.txt", "deleted new/deep.txt", "modified README.md", "modified link", "modified run.sh"]);
+    expect(plan).toMatchObject({ left: [], staged: null });
+    expect(t.read("README.md")).toBe("uncommitted edit\n");
+    expect(t.read("removed.txt")).toBe("there\n");
+    expect(t.read("untracked/é file.txt")).toBe("never added\n");
+    expect(statSync(t.at("run.sh")).mode & 0o111).not.toBe(0);
+    expect(lstatSync(t.at("link")).isSymbolicLink()).toBe(true);
+    expect(existsSync(t.at("new"))).toBe(false);
+    expect(statSync(t.at("kept.txt")).mtimeMs).toBe(untouched);
+    expect((await writeTree(t.path)).tree).toBe(sh(t.path, "rev-parse", `${then.commit}^{tree}`));
+  });
+
+  it("only looks, for a plan", async () => {
+    const t = checkout();
+    const then = await t.snapshot();
+    t.write("README.md", "later\n");
+    t.write("staged.txt", "x\n");
+    sh(t.path, "add", "staged.txt");
+    const state = () => [t.status(), sh(t.path, "ls-files", "--stage"), sh(t.path, "for-each-ref"), t.read("README.md")];
+    const before = state();
+    const plan = await t.plan(then, async (p, env) => {
+      await apply(t.path, env, p, true);
+      return p;
+    });
+    expect(names(plan)).toEqual(["deleted staged.txt", "modified README.md"]);
+    expect(state()).toEqual(before);
+  });
+
+  it("leaves commits on the branch and undoes them as uncommitted changes", async () => {
+    const t = checkout();
+    const then = await t.snapshot();
+    commit(t.path, "one.txt", "1\n", "Add one");
+    commit(t.path, "README.md", "changed\n", "Change the readme");
+    const head = t.head();
+    expect(await commitsSince(t.path, head, then)).toEqual({ titles: ["Change the readme", "Add one"], count: 2 });
+    await t.restore(then);
+    expect(t.head()).toBe(head);
+    expect(t.status().split("\n").map((l) => l.trim())).toEqual(["M README.md", "D one.txt"]);
+  });
+
+  it("unstages what's staged, and can stage it again", async () => {
+    const t = checkout();
+    const then = await t.snapshot();
+    t.write("a.txt", "staged\n");
+    sh(t.path, "add", "a.txt");
+    t.write("a.txt", "edited since\n");
+    const { staged, before } = await t.restore(then);
+    expect(staged).not.toBeNull();
+    expect(t.status()).toBe("");
+    // As Undo does.
+    await t.restore({ ...then, commit: await commitTree(then.repo, before, [], "before") });
+    await setStaged(t.path, staged);
+    expect(t.read("a.txt")).toBe("edited since\n");
+    expect(sh(t.path, "show", ":a.txt")).toBe("staged");
+  });
+
+  it("works in a worktree, and before the first commit", async () => {
+    const main = checkout();
+    const path = join(tempDir(), "worktree");
+    sh(main.path, "worktree", "add", "-q", "-b", "side", path);
+    const t = checkout(path);
+    const then = await t.snapshot();
+    t.write("README.md", "later\n");
+    t.write("new.txt", "x\n");
+    await checkSettled(t.path);
+    await t.restore(then);
+    expect(t.status()).toBe("");
+    expect(main.status()).toBe("");
+
+    const empty = join(tempDir(), "empty");
+    mkdirSync(empty);
+    sh(empty, "init", "-q");
+    const e = checkout(empty);
+    e.write("a.txt", "a\n");
+    const first = await e.snapshot();
+    e.write("a.txt", "b\n");
+    e.write("b.txt", "b\n");
+    sh(empty, "add", ".");
+    expect((await e.restore(first)).staged).not.toBeNull();
+    expect(e.read("a.txt")).toBe("a\n");
+    expect(e.status()).toBe("?? a.txt");
+  });
+});
+
+describe("files a snapshot doesn't hold", { timeout: 60_000 }, () => {
+  it("never touches an ignored file, or one that was ignored then", async () => {
+    const t = checkout();
+    commit(t.path, ".gitignore", "*.env\n");
+    t.write("secret.env", "then\n");
+    const then = await t.snapshot();
+    t.write("secret.env", "now\n");
+    t.write(".gitignore", "other\n");
+    t.write("new.env", "made since, though ignored then\n");
+    const plan = await t.restore(then);
+    expect(names(plan)).toEqual(["modified .gitignore"]);
+    // Which it was isn't known, so it's told of.
+    expect(plan.left).toEqual(["new.env", "secret.env"]);
+    expect(t.read("secret.env")).toBe("now\n");
+    expect(t.read("new.env")).toBe("made since, though ignored then\n");
+  });
+
+  it("doesn't overwrite an ignored file or folder that's where a file was", async () => {
+    const t = checkout();
+    commit(t.path, "config", "tracked\n");
+    commit(t.path, "out", "tracked\n");
+    t.write("dir/inner.txt", "tracked\n");
+    sh(t.path, "add", "dir");
+    commit(t.path, "same", "tracked\n");
+    const then = await t.snapshot();
+    sh(t.path, "rm", "-rq", "config", "out", "dir", "same");
+    t.write(".gitignore", "config\nout\ndir\nsame\n");
+    t.write("config", "the user's keys\n");
+    t.write("out/build.bin", "built\n");
+    t.write("dir", "a file\n");
+    t.write("same", "tracked\n");
+    const plan = await t.restore(then);
+    expect(plan.left).toEqual(["config", "dir/inner.txt", "out"]);
+    expect(names(plan)).toEqual(["deleted .gitignore"]);
+    expect([t.read("config"), t.read("out/build.bin"), t.read("dir"), t.read("same")]).toEqual(["the user's keys\n", "built\n", "a file\n", "tracked\n"]);
+  });
+
+  it("leaves large files alone, telling of those that changed", async () => {
+    const t = checkout();
+    const large = Buffer.alloc(MAX_FILE_BYTES + 1);
+    for (const name of ["same.bin", "changed.bin", "gone.bin"]) t.write(name, large);
+    commit(t.path, "grew.txt", "small\n");
+    const then = await t.snapshot();
+    truncateSync(t.at("changed.bin"), MAX_FILE_BYTES + 2);
+    rmSync(t.at("gone.bin"));
+    t.write("new.bin", large);
+    truncateSync(t.at("grew.txt"), MAX_FILE_BYTES + 1);
+    t.write("README.md", "later\n");
+    const plan = await t.restore(then);
+    expect(plan.left).toEqual(["changed.bin", "gone.bin", "grew.txt", "new.bin"]);
+    expect(names(plan)).toEqual(["modified README.md"]);
+    expect(statSync(t.at("changed.bin")).size).toBe(MAX_FILE_BYTES + 2);
+    expect(statSync(t.at("grew.txt")).size).toBe(MAX_FILE_BYTES + 1);
+    expect(existsSync(t.at("new.bin"))).toBe(true);
+  });
+
+  it("leaves submodules and nested repositories alone, telling of a submodule that moved", async () => {
+    const t = checkout();
+    const inner = makeRepo(t.at("sub"));
+    sh(t.path, "add", "sub");
+    sh(t.path, "commit", "-qm", "Add a submodule");
+    const then = await t.snapshot();
+    commit(inner, "more.txt", "more\n");
+    const moved = sh(inner, "rev-parse", "HEAD");
+    makeRepo(t.at("nested"));
+    t.write("README.md", "later\n");
+    const plan = await t.restore(then);
+    expect(plan.left).toEqual(["sub"]);
+    expect(names(plan)).toEqual(["modified README.md"]);
+    expect(sh(inner, "rev-parse", "HEAD")).toBe(moved);
+    expect(existsSync(t.at("nested/README.md"))).toBe(true);
+  });
+
+  it("copes with files and folders that swapped places, and a name that changed only in case", async () => {
+    const t = checkout();
+    t.write("thing", "file\n");
+    t.write("folder/a", "a\n");
+    commit(t.path, "Name.txt", "x\n");
+    const then = await t.snapshot();
+    rmSync(t.at("thing"));
+    t.write("thing/inside", "now a folder\n");
+    rmSync(t.at("folder"), { recursive: true });
+    t.write("folder", "now a file\n");
+    sh(t.path, "mv", "-f", "Name.txt", "name.txt");
+    const plan = await t.restore(then);
+    expect(plan.left).toEqual([]);
+    expect([t.read("thing"), t.read("folder/a"), t.read("Name.txt")]).toEqual(["file\n", "a\n", "x\n"]);
+    expect((await writeTree(t.path)).tree).toBe(sh(t.path, "rev-parse", `${then.commit}^{tree}`));
+  });
+});
+
+describe("refusing", { timeout: 60_000 }, () => {
+  it("won't write over an edit made after the plan, and then changes nothing", async () => {
+    const t = checkout();
+    commit(t.path, "a.txt", "then\n");
+    const then = await t.snapshot();
+    t.write("a.txt", "later\n");
+    t.write("README.md", "later\n");
+    await t.plan(then, async (p, env) => {
+      t.write("a.txt", "typed just now\n");
+      await expect(apply(t.path, env, p)).rejects.toThrow(Refused);
+    });
+    expect([t.read("a.txt"), t.read("README.md")]).toEqual(["typed just now\n", "later\n"]);
+  });
+
+  it("won't in the middle of a merge, or while git is busy", async () => {
+    const t = checkout();
+    await checkSettled(t.path);
+    writeFileSync(t.at(".git/index.lock"), "");
+    await expect(checkSettled(t.path)).rejects.toThrow(/busy/);
+    rmSync(t.at(".git/index.lock"));
+    sh(t.path, "checkout", "-qb", "other");
+    commit(t.path, "README.md", "theirs\n");
+    sh(t.path, "checkout", "-q", "main");
+    commit(t.path, "README.md", "ours\n");
+    expect(() => sh(t.path, "merge", "other")).toThrow();
+    await expect(checkSettled(t.path)).rejects.toThrow(/merge, rebase/);
+  });
+
+  it("won't undo work the branch took in from elsewhere, or once it was rewritten", async () => {
+    const t = checkout();
+    commit(t.path, "a.txt", "1\n");
+    const then = await t.snapshot();
+    const refused = (reason: RegExp) => expect(commitsSince(t.path, t.head(), then)).rejects.toThrow(reason);
+
+    sh(t.path, "checkout", "-qb", "other", "HEAD~1");
+    commit(t.path, "b.txt", "1\n");
+    await refused(/switched, rebased or reset/);
+    sh(t.path, "checkout", "-q", "main");
+    sh(t.path, "merge", "-q", "--no-edit", "other");
+    await refused(/merged in/);
+
+    sh(t.path, "reset", "-q", "--hard", "HEAD~1");
+    commit(t.path, "c.txt", "1\n");
+    expect(await commitsSince(t.path, t.head(), then)).toMatchObject({ count: 1 });
+    const origin = join(tempDir(), "origin.git");
+    sh(t.path, "init", "-q", "--bare", "-b", "main", origin);
+    sh(t.path, "remote", "add", "origin", origin);
+    sh(t.path, "push", "-q", "origin", "main");
+    sh(t.path, "remote", "set-head", "origin", "main");
+    await refused(/are on origin\/main/);
+    await expect(commitsSince(t.path, t.head(), { ...then, commit: "0".repeat(40) })).rejects.toThrow(/no longer kept/);
+  });
+});
+
+describe("after writing the files failed partway", { timeout: 60_000 }, () => {
+  /** Restores, but fails with only some of the files written. */
+  async function broken() {
+    const t = checkout();
+    commit(t.path, "a.txt", "then\n");
+    commit(t.path, "b.txt", "then\n");
+    const then = await t.snapshot();
+    t.write("a.txt", "later\n");
+    t.write("b.txt", "later\n");
+    t.write("staged.txt", "staged\n");
+    sh(t.path, "add", "staged.txt");
+    const plan = await t.plan(then, async (p) => p);
+    t.write("a.txt", "then\n");
+    return { ...t, plan };
+  }
+
+  it("puts back what was written and what was staged", async () => {
+    const t = await broken();
+    expect(await putBack(t.path, t.plan)).toBe(true);
+    expect([t.read("a.txt"), t.read("b.txt"), t.read("staged.txt")]).toEqual(["later\n", "later\n", "staged\n"]);
+    expect(sh(t.path, "diff", "--cached", "--name-only")).toBe("staged.txt");
+  });
+
+  it("touches nothing if a file is neither as it was nor as it would become", async () => {
+    const t = await broken();
+    t.write("b.txt", "half wri");
+    expect(await putBack(t.path, t.plan)).toBe(false);
+    expect([t.read("a.txt"), t.read("b.txt")]).toEqual(["then\n", "half wri"]);
+  });
+});

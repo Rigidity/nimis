@@ -375,6 +375,7 @@ export class VoiceConversation {
       case "worktree-removed":
       case "new-session":
       case "provider-switched":
+      case "rolled-back":
       case "handoff":
       case "user-answer":
         return;

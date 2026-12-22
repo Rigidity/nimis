@@ -2,6 +2,7 @@
 // the session message to cut it at, and the timeline, which offers Fork on those replies.
 
 import type { ProviderId } from "./providers";
+import { liveEvents } from "./rollback";
 import { replyText, type StoredEvent } from "./types";
 
 /** The end of a turn a thread can be forked from. */
@@ -18,16 +19,39 @@ export interface ForkPoint {
 }
 
 /**
- * The turns a thread can be forked from, oldest first: each that finished successfully with a reply
+ * The turns a thread can be forked from, oldest first (see finishedTurns). Not one before the last
+ * provider switch, unless the thread went back, nor one that was rolled back.
+ */
+export function forkPoints(events: readonly StoredEvent[], provider: ProviderId = "claude"): ForkPoint[] {
+  const live = liveEvents(events);
+  /** Where each provider switch that still stands was. */
+  const switches: number[] = [];
+  for (const { seq, event } of live) {
+    if (event.kind !== "provider-switched") continue;
+    // Back on the session it had, whose replies can be forked again.
+    if (event.resumed) switches.pop();
+    else switches.push(seq);
+  }
+  // The earlier replies are in the other provider's sessions, which this one can't fork.
+  const since = switches.at(-1) ?? 0;
+  return finishedTurns(live, provider).flatMap(({ provider: _, ...point }) => (point.seq > since ? [point] : []));
+}
+
+/**
+ * Every turn whose end a session can be cut off at, oldest first: each that finished successfully with a reply
  * of the agent's own (text, and no tool call) as its last message. A fork's session is cut off just after
  * that reply, so it has the whole turn and nothing after. A turn that failed, was stopped or was cut
  * off by a restart isn't one, nor one whose last message is a tool call, since cutting there would
- * leave the call without its result.
+ * leave the call without its result. `current` is the provider the thread runs on now.
  */
-export function forkPoints(events: readonly StoredEvent[], provider: ProviderId = "claude"): ForkPoint[] {
-  let points: ForkPoint[] = [];
-  /** The points before the last provider switch: its session's again if the thread goes back to it. */
-  let before: ForkPoint[] = [];
+export function finishedTurns(events: readonly StoredEvent[], current: ProviderId): (ForkPoint & { provider: ProviderId })[] {
+  const points: (ForkPoint & { provider: ProviderId })[] = [];
+  let provider = current;
+  for (const { event } of events) {
+    if ((event.kind !== "provider-switched" && event.kind !== "rolled-back") || !event.from) continue;
+    provider = event.from.provider;
+    break;
+  }
   let reply: Omit<ForkPoint, "resultSeq"> | null = null;
   for (const { seq, event } of events) {
     switch (event.kind) {
@@ -47,8 +71,8 @@ export function forkPoints(events: readonly StoredEvent[], provider: ProviderId 
       case "worktree-removed":
         break;
       case "provider-switched":
-        // The earlier replies are in the other provider's sessions, which this one can't fork.
-        [points, before] = event.resumed ? [before, []] : [[], points];
+      case "rolled-back":
+        provider = event.provider ?? provider;
         reply = null;
         break;
       case "new-session":
@@ -73,7 +97,7 @@ export function forkPoints(events: readonly StoredEvent[], provider: ProviderId 
         break;
       case "turn-end":
         if (event.agent) break;
-        if (reply && event.ok && (provider !== "codex" || reply.codexTurnId === event.codexTurnId)) points.push({ ...reply, resultSeq: seq });
+        if (reply && event.ok && (provider !== "codex" || reply.codexTurnId === event.codexTurnId)) points.push({ ...reply, resultSeq: seq, provider });
         reply = null;
         break;
       case "user-answer":

@@ -1,12 +1,14 @@
 // Picks each provider's implementation of what the backend needs: a thread's session, reading a
 // session's transcript, and one-shot calls such as naming threads.
 
+import { forkSession } from "@anthropic-ai/claude-agent-sdk";
 import type { Thread } from "@shared/types";
+import type { ForkPoint } from "@shared/forks";
 import type { ProviderId } from "@shared/providers";
 import { ClaudeRunner, readClaudeTranscript } from "./claude/runner";
 import { ClaudeTitler } from "./claude/titler";
 import { readClaudeUsage } from "./claude/usageReader";
-import { CodexRunner, readCodexTranscript } from "./codex/runner";
+import { CodexRunner, forkCodexSession, readCodexTranscript } from "./codex/runner";
 import { CodexTitler } from "./codex/titler";
 import { readCodexUsage } from "./codex/usageReader";
 import type { Transcript } from "./resume";
@@ -30,6 +32,19 @@ export async function readTranscript(thread: Pick<Thread, "provider" | "sessionI
       return readClaudeTranscript(thread.sessionId, thread.cwd);
     case "codex":
       return readCodexTranscript(thread.sessionId, thread.cwd);
+  }
+}
+
+/**
+ * Copies a session, up to the end of the turn that ended with the reply `uuid`, into a new one that a
+ * thread can resume. Nothing runs, and the original stays as it is. Returns the new session's id.
+ */
+export async function forkSessionAt(provider: ProviderId, cwd: string, at: Pick<ForkPoint, "sessionId" | "uuid" | "codexTurnId">): Promise<string> {
+  switch (provider) {
+    case "claude":
+      return (await forkSession(at.sessionId, { dir: cwd, upToMessageId: at.uuid })).sessionId;
+    case "codex":
+      return forkCodexSession(cwd, at);
   }
 }
 

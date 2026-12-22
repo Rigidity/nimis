@@ -32,7 +32,7 @@ const CONFIG = ["-c", "core.hooksPath=/dev/null", "-c", "core.safecrlf=false", "
 const IDENTITY = { GIT_AUTHOR_NAME: "Nimis", GIT_AUTHOR_EMAIL: "nimis@localhost", GIT_COMMITTER_NAME: "Nimis", GIT_COMMITTER_EMAIL: "nimis@localhost" };
 
 /** A file too large to snapshot (or unreadable), with what tells whether it changed later. */
-interface SkippedFile {
+export interface SkippedFile {
   path: string;
   size: number;
   mtimeMs: number;
@@ -73,15 +73,20 @@ export interface TurnSnapshot {
   prompt: string | null;
   /** Why the turn can't be shown. */
   problem: string | null;
+  /**
+   * Only for a rollback (see rollback.ts), kept as a turn whose start is what it undid: what was staged,
+   * as a commit, or null if nothing was, and what the start left out.
+   */
+  rollback?: { index: string | null; skipped: SkippedFile[] };
 }
 
 const GIT_FAILED = "Git couldn't record the folder.";
 
 /** Why a snapshot wasn't taken, in words for the user. */
-class NoSnapshot extends Error {}
+export class NoSnapshot extends Error {}
 
 /** Runs one git command within the time limit, with `input` on its standard input; returns its output, or throws. */
-async function run(cwd: string, args: string[], env?: Record<string, string>, input?: string): Promise<string> {
+export async function run(cwd: string, args: string[], env?: Record<string, string>, input?: string): Promise<string> {
   const out = await gitBounded(cwd, [...CONFIG, ...args], { timeoutMs: LIMITS.gitMs, maxChars: 64 * 1024 * 1024, env, input });
   if (out.timedOut) throw new SlowCheckout();
   if (out.code !== 0) throw new Error(out.stderr.trim() || `git ${args[0]} failed`);
@@ -100,65 +105,68 @@ class SlowCheckout extends NoSnapshot {
  * branch and their files stay as they are. Only files that differ from the index are read; `read` is
  * called once they have been. `index` is where the checkout's index is, for a caller that knows.
  */
-export async function writeTree(cwd: string, read?: () => void, index?: string): Promise<{ tree: string; skipped: SkippedFile[] }> {
-  return privateIndex(cwd, async (env) => {
-    const [differs, untracked] = (await Promise.all([
-      run(cwd, ["diff", "--no-ext-diff", "--no-relative", "--no-renames", "--ignore-submodules=dirty", "--name-status", "-z", "--"], env),
-      run(cwd, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"], env),
-    ])).map((out) => out.split("\0"));
-    const gone: string[] = [];
-    const present = new Set<string>();
-    const unmerged = new Set<string>();
-    for (let i = 0; i + 1 < differs.length; i += 2) {
-      if (differs[i] === "U") unmerged.add(differs[i + 1]);
-      if (differs[i] === "D") gone.push(differs[i + 1]);
-      else present.add(differs[i + 1]);
-    }
-    // A nested repository is listed as a folder. Its files are its own.
-    for (const path of untracked) if (path && !path.endsWith("/")) present.add(path);
-    if (present.size > LIMITS.files) throw new NoSnapshot(`${present.size.toLocaleString("en-US")} files are new or changed and not committed or ignored, too many to record.`);
-    const skipped: SkippedFile[] = [];
-    const paths = [...present];
-    let bytes = 0;
-    for (let i = 0; i < paths.length; i += 64) {
-      await Promise.all(
-        paths.slice(i, i + 64).map(async (path) => {
-          const full = join(cwd, path);
-          const info = await lstat(full).catch(() => null);
-          if (!info?.isFile()) return; // Gone since (--remove below), a symlink or a submodule.
-          const readable = info.size <= MAX_FILE_BYTES && (await access(full, constants.R_OK).then(() => true, () => false));
-          if (readable) bytes += info.size;
-          else {
-            skipped.push({ path, size: info.size, mtimeMs: info.mtimeMs });
-            present.delete(path);
-            // Git writes no tree while a conflict is unresolved.
-            if (unmerged.has(path)) gone.push(path);
-          }
-        }),
-      );
-    }
-    if (bytes > LIMITS.totalBytes) throw new NoSnapshot(`${Math.round(bytes / 1024 / 1024)} MB of files are new or changed and not committed or ignored, too much to record.`);
-    // Removed first: a folder can have taken a file's place, or a link a folder's.
-    if (gone.length) await run(cwd, ["update-index", "--force-remove", "-z", "--stdin"], env, gone.join("\0") + "\0");
-    if (present.size) await run(cwd, ["update-index", "--add", "--remove", "-z", "--stdin"], env, [...present].join("\0") + "\0");
-    read?.();
-    return { tree: (await run(cwd, ["write-tree"], env)).trim(), skipped };
-  }, index);
+export function writeTree(cwd: string, read?: () => void, index?: string): Promise<{ tree: string; skipped: SkippedFile[] }> {
+  return privateIndex(cwd, (env) => fillIndex(cwd, env, read), index);
 }
 
-async function commitTree(repo: string, tree: string, parents: (string | null)[], message: string): Promise<string> {
+/** writeTree's work on an index of the caller's own (`env`, from privateIndex), left holding the tree. */
+export async function fillIndex(cwd: string, env: Record<string, string>, read?: () => void): Promise<{ tree: string; skipped: SkippedFile[] }> {
+  const [differs, untracked] = (await Promise.all([
+    run(cwd, ["diff", "--no-ext-diff", "--no-relative", "--no-renames", "--ignore-submodules=dirty", "--name-status", "-z", "--"], env),
+    run(cwd, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z"], env),
+  ])).map((out) => out.split("\0"));
+  const gone: string[] = [];
+  const present = new Set<string>();
+  const unmerged = new Set<string>();
+  for (let i = 0; i + 1 < differs.length; i += 2) {
+    if (differs[i] === "U") unmerged.add(differs[i + 1]);
+    if (differs[i] === "D") gone.push(differs[i + 1]);
+    else present.add(differs[i + 1]);
+  }
+  // A nested repository is listed as a folder. Its files are its own.
+  for (const path of untracked) if (path && !path.endsWith("/")) present.add(path);
+  if (present.size > LIMITS.files) throw new NoSnapshot(`${present.size.toLocaleString("en-US")} files are new or changed and not committed or ignored, too many to record.`);
+  const skipped: SkippedFile[] = [];
+  const paths = [...present];
+  let bytes = 0;
+  for (let i = 0; i < paths.length; i += 64) {
+    await Promise.all(
+      paths.slice(i, i + 64).map(async (path) => {
+        const full = join(cwd, path);
+        const info = await lstat(full).catch(() => null);
+        if (!info?.isFile()) return; // Gone since (--remove below), a symlink or a submodule.
+        const readable = info.size <= MAX_FILE_BYTES && (await access(full, constants.R_OK).then(() => true, () => false));
+        if (readable) bytes += info.size;
+        else {
+          skipped.push({ path, size: info.size, mtimeMs: info.mtimeMs });
+          present.delete(path);
+          // Git writes no tree while a conflict is unresolved.
+          if (unmerged.has(path)) gone.push(path);
+        }
+      }),
+    );
+  }
+  if (bytes > LIMITS.totalBytes) throw new NoSnapshot(`${Math.round(bytes / 1024 / 1024)} MB of files are new or changed and not committed or ignored, too much to record.`);
+  // Removed first: a folder can have taken a file's place, or a link a folder's.
+  if (gone.length) await run(cwd, ["update-index", "--force-remove", "-z", "--stdin"], env, gone.join("\0") + "\0");
+  if (present.size) await run(cwd, ["update-index", "--add", "--remove", "-z", "--stdin"], env, [...present].join("\0") + "\0");
+  read?.();
+  return { tree: (await run(cwd, ["write-tree"], env)).trim(), skipped };
+}
+
+export async function commitTree(repo: string, tree: string, parents: (string | null)[], message: string): Promise<string> {
   const args = parents.flatMap((p) => (p ? ["-p", p] : []));
   return (await run(repo, ["commit-tree", tree, ...args, "-m", message], IDENTITY)).trim();
 }
 
-const refOf = (t: Pick<TurnSnapshot, "threadId" | "seq">) => `${REFS}/${t.threadId}/${t.seq || "start"}`;
+export const refOf = (t: Pick<TurnSnapshot, "threadId" | "seq">) => `${REFS}/${t.threadId}/${t.seq || "start"}`;
 
 type SnapshotStore = Pick<
   Store,
   "hasThread" | "turnSnapshots" | "turnSnapshot" | "saveTurnSnapshot" | "deleteTurnSnapshots" | "staleTurnSnapshots" | "turnPrompt"
 >;
 
-async function hasCommit(repo: string, commit: string): Promise<boolean> {
+export async function hasCommit(repo: string, commit: string): Promise<boolean> {
   const found = await gitBounded(repo, ["cat-file", "-e", `${commit}^{commit}`], { timeoutMs: LIMITS.gitMs, maxChars: 1024 });
   return found.timedOut || found.code === 0;
 }
@@ -201,20 +209,39 @@ export class TurnSnapshots {
     this.work.set(threadId, next);
   }
 
+  /** Runs `step` once what's being recorded for the thread is done, before anything later is; returns what it does. */
+  after<T>(threadId: string, step: () => Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const closing = () => reject(new Error("Nimis is closing."));
+      if (this.stopped) return closing();
+      this.enqueue(threadId, () => step().then(resolve, reject));
+      // Skipped if Nimis closed first; otherwise this comes too late to matter.
+      void this.work.get(threadId)!.then(closing);
+    });
+  }
+
+  /** The folder's checkout: its top folder, git folder, index and HEAD, or null if it isn't one. */
+  async checkout(threadId: string): Promise<{ cwd: string; repo: string; index: string; head: string | null } | null> {
+    const folder = this.folder(threadId);
+    if (!folder) return null;
+    const [where, head] = await Promise.all([
+      gitBounded(folder, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-path", "index"], { timeoutMs: LIMITS.gitMs, maxChars: 64 * 1024 }),
+      gitBounded(folder, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { timeoutMs: LIMITS.gitMs, maxChars: 1024 }),
+    ]);
+    if (where.timedOut || head.timedOut) throw new SlowCheckout();
+    if (where.code !== 0) return null; // Not a repository.
+    const [cwd, repo, index] = where.stdout.split("\n");
+    return { cwd, repo, index, head: head.stdout.trim() || null };
+  }
+
   /** Records what the thread's checkout holds, or null if it has none (see writeTree for `read`). */
   private async capture(threadId: string, read?: () => void) {
     const folder = this.folder(threadId);
     if (!folder) return null;
     if ((this.slow.get(folder) ?? 0) > this.now()) throw new SlowCheckout();
     try {
-      const [where, head] = await Promise.all([
-        gitBounded(folder, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-path", "index"], { timeoutMs: LIMITS.gitMs, maxChars: 64 * 1024 }),
-        gitBounded(folder, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { timeoutMs: LIMITS.gitMs, maxChars: 1024 }),
-      ]);
-      if (where.timedOut || head.timedOut) throw new SlowCheckout();
-      if (where.code !== 0) return null; // Not a repository.
-      const [cwd, repo, index] = where.stdout.split("\n");
-      return { cwd, repo, head: head.stdout.trim() || null, ...(await writeTree(cwd, read, index)) };
+      const at = await this.checkout(threadId);
+      return at && { cwd: at.cwd, repo: at.repo, head: at.head, ...(await writeTree(at.cwd, read, at.index)) };
     } catch (err) {
       if (err instanceof SlowCheckout) this.slow.set(folder, this.now() + SLOW_PAUSE_MS);
       throw err;
@@ -353,6 +380,45 @@ export class TurnSnapshots {
       await this.remove(stale);
       updated();
     });
+  }
+
+  /**
+   * Keeps what the checkout holds, as the start of the turn in progress, before a rollback changes its
+   * files. If Nimis closes during that, Store.brokenRollbacks finds it.
+   */
+  async hold(threadId: string, from: { repo: string; head: string | null; start: string; skipped: SkippedFile[]; index: string | null }): Promise<void> {
+    this.saveStart(threadId, { repo: from.repo, start: from.start, head: from.head, skipped: from.skipped, running: false, rollback: { index: from.index, skipped: from.skipped } });
+    await run(from.repo, ["update-ref", refOf({ threadId, seq: 0 }), from.start]);
+  }
+
+  /** A rollback stopped before it changed anything, or put it all back: what `hold` kept isn't needed. */
+  async release(threadId: string): Promise<void> {
+    const held = this.store.turnSnapshot(threadId, 0);
+    if (held) await this.remove([held]);
+  }
+
+  /** Records what the rollback at `seq` changed, from what `hold` kept to what the checkout holds now. */
+  async rolledBack(threadId: string, seq: number): Promise<void> {
+    const held = this.store.turnSnapshot(threadId, 0);
+    if (!held?.start) return;
+    const turn: TurnSnapshot = { ...held, seq, at: this.now(), running: false, skipped: [], since: "rollback", problem: "Nimis closed before it could record what this changed." };
+    // First of all, so it can be undone whatever happens next.
+    this.store.saveTurnSnapshot(turn);
+    await run(turn.repo, ["update-ref", refOf(turn), held.start]);
+    try {
+      const now = await this.capture(threadId);
+      if (!now || now.repo !== turn.repo) throw new NoSnapshot("The folder was gone when this was recorded.");
+      const end = await commitTree(now.repo, now.tree, [now.head, held.start], `Nimis snapshot: thread ${threadId}, after rolling back`);
+      Object.assign(turn, { end, head: now.head, problem: null });
+      await this.compare(turn, held.skipped, now);
+      await run(now.repo, ["update-ref", refOf(turn), end]);
+    } catch (err) {
+      turn.end = null;
+      turn.problem = err instanceof NoSnapshot ? err.message : GIT_FAILED;
+    }
+    if (this.store.hasThread(threadId)) this.store.saveTurnSnapshot(turn);
+    await this.remove([held]);
+    this.emit({ type: "turn-changes-updated", threadId });
   }
 
   /** Fills in what changed between a turn's start and its end, which `now` is. */

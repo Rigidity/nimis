@@ -62,6 +62,7 @@ export function turnReplies(events: readonly StoredEvent[]): TurnReply[] {
       case "worktree-removed":
       case "new-session":
       case "provider-switched":
+      case "rolled-back":
       case "handoff":
         break;
       case "user-answer":

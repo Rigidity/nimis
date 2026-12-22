@@ -1235,6 +1235,13 @@ export async function readFakeTranscript(thread: { sessionId: string | null }): 
   return { received: new Set((thread.sessionId && transcripts.get(thread.sessionId)) || []), compactedAt: null };
 }
 
+/** Copies a fake session, as forkSessionAt does a real one. */
+export async function forkFakeSession(): Promise<string> {
+  const id = randomUUID();
+  recordTranscript(id, []);
+  return id;
+}
+
 /** Keeps the fake sessions' transcripts in this file, loading what's there. */
 export function useFakeTranscriptFile(file: string): void {
   transcriptFile = file;
