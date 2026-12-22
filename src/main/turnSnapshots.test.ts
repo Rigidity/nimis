@@ -277,6 +277,8 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     t.backend.sendMessage(id, "slow apierror");
     await waitFor(() => existsSync(join(path, "one.txt")), "the edit");
     await t.steer(id, "slow steered");
+    // Its turn goes on until it's stopped below.
+    t.runners[0]["timeScale"] = 10;
     await waitFor(() => t.results(id).length === 2, "the failed turn");
     await t.backend.turnsRecorded();
     writeFileSync(join(path, "two.txt"), "2\n");
@@ -337,10 +339,13 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
 
   it("leave a folder alone for a while once git was too slow in it", async () => {
     const t = await project();
-    const id = await t.start(() => {});
-    LIMITS.gitMs = 1;
-    await t.turn(id, () => {});
+    const [{ path }] = t.backend.listProjects();
+    const id = await t.start(() => writeFileSync(join(path, ".gitattributes"), "*.slow filter=slow\n"));
+    sh(path, "config", "filter.slow.clean", "sleep 20; cat");
+    LIMITS.gitMs = 2000;
+    await t.turn(id, () => writeFileSync(join(path, "a.slow"), "a\n"));
     expect(t.turns(id)[0].problem).toContain("took too long");
+    sh(path, "config", "filter.slow.clean", "cat");
     LIMITS.gitMs = limits.gitMs;
     await t.turn(id, () => {});
     expect(t.turns(id)[0].problem).toContain("took too long");
