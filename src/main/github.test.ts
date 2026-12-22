@@ -35,6 +35,11 @@ describe("buildQuery", () => {
     expect(query).toContain("n3: issueOrPullRequest(number: 3)");
     expect(query).toContain("h1: pullRequests(headRefName: $h1,");
     expect(query).toContain("headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid mergeable");
+    // Without these, checks a newer run replaced count again (see currentChecks).
+    expect(query).toContain("pageInfo { hasNextPage }");
+    expect(query).toContain("on CheckRun { databaseId name");
+    expect(query).toContain("checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } }");
+    expect(query).toContain("targetUrl createdAt }");
     expect(query).not.toContain("evil");
     expect(query).toMatch(/^query\(\$owner: String!, \$name: String!, \$h0: String!, \$h1: String!\) \{ rateLimit \{ remaining resetAt \} viewer \{ login \} repository\(owner: \$owner, name: \$name\)/);
   });
