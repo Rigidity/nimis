@@ -6,6 +6,7 @@ import { githubLink } from "@shared/links";
 import { NO_PROJECT, type Thread } from "@shared/types";
 import { makeProject, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
+import { THREAD_UNAVAILABLE } from "./mcpInspection";
 import { PairedThreads } from "./pairedThreads";
 
 describe("private threads", () => {
@@ -54,7 +55,7 @@ describe("private threads", () => {
       const args = name === "send_message" ? { text: "x" } : name === "watch_thread" ? { events: ["finished"] }
         : { text: "x", title: "x", events: ["finished"], approvalId: "a", allow: true, answers: {} };
       expect(await other.call(name, { threadId: hidden.id, ...args }))
-        .toMatchObject({ isError: true, content: [{ text: "Thread unavailable." }] });
+        .toMatchObject({ isError: true, content: [{ text: name === "get_events" ? THREAD_UNAVAILABLE : "Thread unavailable." }] });
     }
     await backend.shutdown();
   });

@@ -67,7 +67,8 @@ function messages(backend: Backend, id: string, before = Number.MAX_SAFE_INTEGER
 }
 
 export const INSPECTION_UNAVAILABLE = "Inspection unavailable for this thread or selection.";
-export const CHANGES_UNAVAILABLE = "Inspection unavailable. Check thread access, Git checkout and diff size (1 MiB limit).";
+/** The same for missing, private and assistant threads, so it never tells which one an ID names. */
+export const THREAD_UNAVAILABLE = "Inspection unavailable. No thread with that ID can be inspected from here. Check list_threads.";
 
 type Inspection<S extends z.ZodRawShape> = { description: string; shape: S; run: (backend: Backend, args: z.infer<z.ZodObject<S>>) => unknown };
 function inspection<S extends z.ZodRawShape & { threadId: typeof threadId }>(description: string, shape: S, run: Inspection<S>["run"]): Inspection<S> {
@@ -122,18 +123,21 @@ export async function inspect(backend: Backend, name: InspectionName, input: unk
     // newer Nimis, so refuse it rather than ignore an argument.
     const args = (self === undefined ? z.strictObject(shape) : z.object(shape)).parse(input);
     const target = backend.getThread(args.threadId);
-    if ((self !== undefined && !backend.getThread(self)) || !target || (target.assistant && self !== target.id)) throw new Error();
+    if (self !== undefined && !backend.getThread(self)) throw new Error();
+    if (!target || (target.assistant && self !== target.id)) throw new InspectionError(THREAD_UNAVAILABLE);
     return await run(backend, args);
   } catch (error) {
     if (error instanceof InspectionError) throw error;
-    throw new Error(CHANGES.includes(name) ? CHANGES_UNAVAILABLE : INSPECTION_UNAVAILABLE);
+    // As NimisMcp.call reports them, before a call gets here.
+    if (error instanceof z.ZodError) throw new Error(z.prettifyError(error));
+    throw new Error(INSPECTION_UNAVAILABLE);
   }
 }
 
 export function inspectionTools(def: DefineTool) {
   // Keep validation and errors identical across provider and direct calls.
   const tool = <N extends InspectionName>(name: N) => def<(typeof INSPECTIONS)[N]["shape"]>({
-    description: INSPECTIONS[name].description, shape: INSPECTIONS[name].shape, readOnly: true,
+    description: INSPECTIONS[name].description, shape: INSPECTIONS[name].shape, readOnly: true, unavailable: THREAD_UNAVAILABLE,
     run: async ({ backend, self }, input) => {
       const args = input as Record<string, unknown> & { threadId: string };
       const paired = backend.desktops.pairedTarget(args.threadId);

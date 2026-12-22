@@ -77,6 +77,8 @@ interface ToolDef<S extends z.ZodRawShape> {
   /** Reads only. Sets the MCP readOnlyHint; otherwise it may change things (destructive if `destructive`). */
   readOnly?: boolean;
   destructive?: boolean;
+  /** The refusal for a private thread's ID, matching what the tool says for a missing one. "Thread unavailable." by default. */
+  unavailable?: string;
   /** Returns text, or anything else to send as JSON. Throws to report an error to the agent. */
   run(caller: Caller, args: z.infer<z.ZodObject<S>>): unknown;
 }
@@ -219,7 +221,11 @@ const TOOLS = {
       text: z.string().optional(),
       id: z.string().uuid().optional(),
     },
-    run: ({ backend, self }, args) => ({ assignment: backend.desktops.submit(self, args) }),
+    run: ({ backend, self }, args) => {
+      const assignment = backend.desktops.submit(self, args);
+      // A requested start only ever takes over (see Desktops.submit).
+      return { assignment, ...(args.userRequested && args.action === "start" && { note: "On the user's request, this made your thread the active assignment's lead if it wasn't already. No second worker started." }) };
+    },
   }),
   ...beads,
   ...schedules,
@@ -420,7 +426,7 @@ const TOOLS = {
       text: z.string().describe("The message."),
       overrideUsageStop: userAsked("Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr."),
       pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message."),
-      userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours."),
+      userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming."),
       delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. Use interrupt_thread for urgent stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
     },
     run: async ({ backend, self, call }, args) => {
@@ -473,16 +479,16 @@ const TOOLS = {
       if (args.maxTurns !== undefined && !args.followPr) throw new Error("Choose followPr first.");
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
-        await backend.desktops.watchPaired(self, paired, args.events, args, call.signal);
-        if (args.followPr) return `Watching it for: ${args.events.join(", ")}. Following ${args.followPr} until cancelled or exhausted.`;
+        const tookOver = await backend.desktops.watchPaired(self, paired, args.events, args, call.signal);
+        if (args.followPr) return `Watching it for: ${args.events.join(", ")}.${following(args.followPr, tookOver)}`;
         const watching = `Watching it for: ${args.events.join(", ")}.`;
         // Needs-input and PR news are the same as locally.
         return args.events.some((e) => e === "finished" || e === "failed" || e === "stopped") ? `${watching} ${PAIRED_TURN_NEWS}` : watching;
       }
       const target = mustThread(backend, args.threadId);
-      await backend.watchWhenIdle(self, target.id, args.events, args, call.signal);
+      const tookOver = await backend.watchWhenIdle(self, target.id, args.events, args, call.signal);
       const events = backend.watchesOf(self).watching.find((w) => w.threadId === target.id)?.events ?? [];
-      return `Watching it for: ${events.join(", ")}.${args.followPr ? " Following " + args.followPr + " until cancelled or exhausted." : ""}`;
+      return `Watching it for: ${events.join(", ")}.${args.followPr ? following(args.followPr, tookOver) : ""}`;
     },
   }),
 
@@ -628,9 +634,9 @@ const TOOLS = {
     run: async ({ backend, self, call }, args) => {
       if (call.signal?.aborted || args.fullyResolved !== true) throw new Error("Completion cancelled.");
       const paired = backend.desktops.pairedTarget(args.threadId);
-      if (paired) await backend.desktops.confirmWorker(self, paired, args.completionToken, args.userRequested);
-      else backend.confirmWorker(self, args.threadId, args.completionToken, args.userRequested);
-      return "Recorded for automatic checks after your report. The worker is still active.";
+      const overrode = paired ? await backend.desktops.confirmWorker(self, paired, args.completionToken, args.userRequested)
+        : backend.confirmWorker(self, args.threadId, args.completionToken, args.userRequested);
+      return `Recorded for automatic checks after your report. The worker is still active.${overrode ? " " + overrode : ""}`;
     },
   }),
 
@@ -927,9 +933,8 @@ async function runTool(d: ToolDef<z.ZodRawShape>, caller: Caller, args: Record<s
     // Covers provider dispatch and cached calls, including tools that read events
     // or mutate state directly without first resolving a Thread.
     const { backend, self } = caller;
-    if (backend.isLocalOnly(self) || (typeof args.threadId === "string" && backend.isLocalOnly(args.threadId))) {
-      throw new Error("Thread unavailable.");
-    }
+    if (backend.isLocalOnly(self)) throw new Error("Thread unavailable.");
+    if (typeof args.threadId === "string" && backend.isLocalOnly(args.threadId)) throw new Error(d.unavailable ?? "Thread unavailable.");
     const schedule = scheduleDefinitions.get(d);
     const out = await (schedule ? scheduleCall(schedule, d, caller, args) : d.run(caller, args));
     return { content: [{ type: "text", text: typeof out === "string" ? out : JSON.stringify(out) }] };
@@ -1050,6 +1055,11 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
     recentMessages: cursors ? recentMessages(events, compact)
       : recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),
   };
+}
+
+/** What watch_thread adds for a followed PR. */
+function following(pr: string, tookOver?: boolean) {
+  return ` Following ${pr} until cancelled or exhausted.${tookOver ? " On the user's request, you now own this worker's PR follow-up ahead of any other thread." : ""}`;
 }
 
 /** settle_thread for another thread on this Mac, from `from` here or on a paired desktop. */
@@ -1265,8 +1275,12 @@ async function workerModel(
   if (!backend.getSettings().workerModels.enabled) return { provider: requested.provider, model: requested.model, effort: requested.effort };
   if (!args.complexity || !args.reason?.trim()) throw new Error("The user's worker model rules are on: pass complexity (simple or complex) and a one-sentence reason.");
   await backend.freshUsage();
-  const choice = backend.workerModel({ complexity: args.complexity, model: requested.model, effort: requested.effort, provider: requested.provider, from: requested.from }, args.overrideUsageStop === true);
-  if (!choice.ok) throw new Error(choice.fixable ? choice.why : `${choice.why} Don't work around the rules: end your turn and tell the user.`);
+  const request = { complexity: args.complexity, model: requested.model, effort: requested.effort, provider: requested.provider, from: requested.from };
+  const choice = backend.workerModel(request, args.overrideUsageStop === true);
+  if (!choice.ok) {
+    const override = !args.overrideUsageStop && backend.workerModel(request, true).ok ? " If the user asks to start one turn anyway, pass overrideUsageStop." : "";
+    throw new Error(choice.fixable ? choice.why : `${choice.why} Don't work around the rules: end your turn and tell the user.${override}`);
+  }
   const which = choice.rank === null ? "an override" : `${args.complexity} choice ${choice.rank} of ${backend.getSettings().workerModels[args.complexity].length}`;
   return { provider: choice.provider, model: choice.model, effort: choice.effort, modelChoice: { complexity: args.complexity, reason: args.reason, choice: which, decision: choice.why } };
 }

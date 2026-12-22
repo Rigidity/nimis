@@ -766,7 +766,7 @@ const prompt = first?.kind === "user" && first.uuid ? {
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.`);
+throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.${override ? ` If the user asks to start one turn anyway, pass ${override}.` : ""}`);
 ~~~~
 
 ### Another assistant settings proposal pending
@@ -857,7 +857,15 @@ throw new Error("Not sent. Instructions changed. Use the latest instructions nex
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-throw new Error("Not sent. The worker must be idle with an empty queue.");
+if (busy) throw new Error(`Not sent. ${busy} idleOnly needs an idle worker with an empty queue and no background tasks.`);
+~~~~
+
+### Requested delivery above the sender's permissions
+
+[`src/main/backend.ts`](src/main/backend.ts)
+
+~~~~ts
+const note = above && "On the user's request, this went to a worker with higher permissions than your thread.";
 ~~~~
 
 ### Immediate delivery
@@ -881,7 +889,8 @@ fromThread: self, delegated: true, unsnooze: false, steer: true, source: `Steeri
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work." };
+return { status: "Steering requested", fallback: "Delivery may be next. Verify with get_thread and get_queue before retrying unsent work.",
+  ...(note && { note }) };
 ~~~~
 
 ### Queued delivery
@@ -1756,7 +1765,7 @@ Send as yourself, to a thread on this or a paired desktop. Reopens settled threa
 - `text` — The message.
 - `overrideUsageStop` — When the user asked for this. Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr.
 - `pr` — For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message.
-- `userRequested` — When the user asked for this. With delivery, steers or delivers even to a thread with higher permissions than yours.
+- `userRequested` — When the user asked for this. With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming.
 - `delivery` — Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. Use interrupt_thread for urgent stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups.
 
 ### set_link_role

@@ -54,7 +54,7 @@ it("routes each verified home independently and keeps ordinary project ids out o
   }
   await waitFor(() => !!t.thread(second.id)?.attentionAt, "inbox");
   expect(t.thread(first.id)?.attentionAt).toBeNull();
-  expect((await nimisMcp(t.backend, first.id).call("notify_user", { message: "now", routine: true, userRequested: true })).content[0].text).toBe("Sent.");
+  expect((await nimisMcp(t.backend, first.id).call("notify_user", { message: "now", routine: true, userRequested: true })).content[0].text).toBe("Sent now despite focus mode. Settings unchanged.");
   expect(fetch).toHaveBeenCalledTimes(1);
   fetch.mockClear();
   await t.backend.updateSettings({ attentionMode: "normal", alertPreview: false });
@@ -78,8 +78,16 @@ it("recovers one desktop catch-up and one phone recap across restart and overlap
   const b = await t.backend.createAssistant({ profile: { name: "Second", instructions: "" } });
   const hours = { enabled: true, start: "22:00", end: "08:00" };
   await t.backend.updateSettings({ attentionMode: "focus", ntfyTopic: "test", phoneQuietHours: hours });
-  expect(await t.backend.notifyUser(a.id, { message: "now" }, true, true)).toBe("Sent.");
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(await t.backend.notifyUser(a.id, { message: "now" }, true, true)).toBe("Sent now despite focus mode and quiet hours. Settings unchanged.");
+  // A decision goes out in both anyway, so there's nothing to report.
+  expect(await t.backend.notifyUser(a.id, { message: "now" }, false, true)).toBe("Sent.");
+  await t.backend.updateSettings({ attentionMode: "normal" });
+  expect(await t.backend.notifyUser(a.id, { message: "now" }, true, true)).toBe("Sent now despite quiet hours. Settings unchanged.");
+  const digest = { normal: { routine: "digest" as const, decision: "immediate" as const }, focus: defaultAttentionRules.focus };
+  await t.backend.updateSettings({ attentionRules: { [a.projectId]: digest }, phoneQuietHours: { ...hours, enabled: false } });
+  expect(await t.backend.notifyUser(a.id, { message: "now" }, true, true)).toBe("Sent now despite the catch-up digest. Settings unchanged.");
+  await t.backend.updateSettings({ attentionMode: "focus", attentionRules: {}, phoneQuietHours: hours });
+  expect(fetch).toHaveBeenCalledTimes(4);
   fetch.mockClear();
   for (const thread of [a, b]) {
     t.backend.sendUserMessage(thread.id, "hello");

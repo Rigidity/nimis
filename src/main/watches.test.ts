@@ -874,10 +874,12 @@ describe("delegated PR follow-up", () => {
     const other = await t.start();
     const result = await t.call("watch_thread", { threadId: t.worker, events, followPr: ref, userRequested: true }, other);
     expect(result.error, result.text).toBe(false);
+    expect(result.text).toMatch(/you now own this worker's PR follow-up/);
     expect(t.backend.prFollowUp(t.worker)).toMatchObject({ parent: other, remaining: 3 });
     // It manages its route afterwards without asserting the request again.
     const again = await t.call("watch_thread", { threadId: t.worker, events, followPr: ref, continueOnPass: true }, other);
     expect(again.error, again.text).toBe(false);
+    expect(again.text).not.toMatch(/you now own/);
     expect(t.backend.prFollowUp(t.worker)).toMatchObject({ parent: other, remaining: 3, continueOnPass: true });
     // The original parent's own watch, without followPr, leaves the requested route alone.
     expect((await t.watch({ followPr: undefined })).error).toBe(false);
@@ -890,6 +892,10 @@ describe("delegated PR follow-up", () => {
     await waitFor(() => t.userTexts(t.worker).length === 2, "follow-up turn");
     expect(t.userTexts(t.worker).at(-1)).toContain("new review feedback");
     expect(t.backend.prFollowUp(t.worker)).toMatchObject({ parent: other, remaining: 2 });
+    await waitFor(() => t.idle(t.worker), "follow-up done");
+    // Its parent takes it back only on the user's request, and says so.
+    expect((await t.call("watch_thread", { threadId: t.worker, events, followPr: ref, userRequested: true }, t.parent)).text).toMatch(/you now own this worker's PR follow-up/);
+    expect((await t.call("watch_thread", { threadId: t.worker, events, followPr: ref, userRequested: true }, other)).error).toBe(false);
     // Unwatching ends it.
     expect(t.backend.unwatchThread(other, t.worker)).toBe(true);
     expect(t.backend.prFollowUp(t.worker)).toBeUndefined();
