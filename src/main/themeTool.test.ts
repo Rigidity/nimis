@@ -2,7 +2,7 @@ import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { MAX_THEME_IMAGE_BYTES } from "@shared/theme";
-import { makeProject, waitFor } from "../test/helpers";
+import { makeProject, tempDir, waitFor } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 
 // A real 1×1 PNG, and the same one claiming a size too big to show.
@@ -36,7 +36,7 @@ it("makes a theme from a prompt, shows it everywhere at once and says what it ad
   const made = await t.change({ action: "create", name: "Sand", light, dark });
   expect(made).toMatchObject({ showing: { name: "Sand" }, on: "the computer and every paired device" });
   expect(made.adjusted).toContainEqual(expect.objectContaining({ palette: "light", color: "accent as text", from: "#c2703d" }));
-  expect(made.lowestTextContrast.light).toBeGreaterThanOrEqual(4.5);
+  expect(t.events).toContainEqual({ type: "themes-changed" });
   expect(t.backend.themes.state("d1")).toMatchObject({ shared: made.showing.id, own: null });
   expect(await t.use("get_themes")).toMatchObject({
     showing: { name: "Sand" }, builtIn: ["system", "light", "dark"], themes: [{ name: "Sand", light, dark }],
@@ -108,11 +108,13 @@ it("takes an image from the project, by path, and only a safe one", async () => 
   expect(image).toMatchObject({ width: 1, height: 1 });
   expect(t.backend.themes.image(image!.file)).toBe(`data:image/png;base64,${PIXEL.toString("base64")}`);
   expect((await t.use("get_themes")).themes[0].image).toBe("1×1");
+  const outside = join(realpathSync(tempDir()), "outside.png");
+  writeFileSync(outside, PIXEL);
   symlinkSync(join(repo, "bg.png"), join(repo, "link.png"));
   for (const [path, why] of [
     [file("a.svg", "<svg/>"), /SVG/], [file("fake.png", "<svg/>"), /SVG/], [file("notes.txt"), /Give a PNG/], [file(".hidden/a.png"), /not hidden/],
     [join(repo, "link.png"), /linked/], [file("huge.png", HUGE), /5000×1/], [file("big.png", Buffer.concat([PIXEL, Buffer.alloc(9e6)])), /9\.0 MB/],
-    [join(repo, "gone.png"), /find/], ["bg.png", /absolute/], ["/etc/hosts.png", /find/],
+    [join(repo, "gone.png"), /find/], ["bg.png", /absolute/], [outside, /Put a copy/],
   ] as const) await expect(t.change({ action: "update", theme: made.showing.id, image: path }), path).rejects.toThrow(why);
   expect(t.backend.themes.must(made.showing.id).image).toEqual(image);
   await t.change({ action: "update", theme: made.showing.id, image: null });
@@ -139,6 +141,9 @@ it("takes the newest image the user attached, and names its file when it must be
   await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow(/5000×1.*The file is \/.*\.png\. Save a changed copy/);
   await attach(Buffer.concat([PIXEL, Buffer.alloc(MAX_THEME_IMAGE_BYTES)]));
   await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow(/1\.5 MB.*The file is/);
+  // A photo this big is kept as a file rather than an image.
+  await attach(Buffer.concat([PIXEL, Buffer.alloc(4_500_000)]));
+  await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow(/4\.5 MB.*The file is/);
   expect(t.backend.themes.list()).toHaveLength(1);
 });
 

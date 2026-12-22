@@ -2,9 +2,9 @@ import { constants, type Stats } from "node:fs";
 import { access, lstat, open, realpath } from "node:fs/promises";
 import { relative, sep } from "node:path";
 import { sniffImageType } from "./attachments";
+import { checkThemeImageSize } from "./themeImages";
 import { foldPath } from "./insideFolder";
 import { canPreviewLocalImage, localLinkPath, localImageSource } from "@shared/localLink";
-import { MAX_THEME_IMAGE_BYTES } from "@shared/theme";
 import { canPreviewLocalText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
 
 /** Only the primary renderer on the `required` platform has its local link capability,
@@ -131,7 +131,7 @@ export async function readThemeImage(path: string, places: Places): Promise<Buff
   try {
     const { real, check } = await checkedPreview(full, places, () => true);
     return await readPreview(real, ({ size }) => {
-      if (size > MAX_PREVIEW_IMAGE) throw new Error(`The image is ${(size / 1e6).toFixed(1)} MB. Scale it down to ${MAX_THEME_IMAGE_BYTES / 1e6} MB or less.`);
+      checkThemeImageSize(size);
       return size;
     }, check);
   } catch (err) {

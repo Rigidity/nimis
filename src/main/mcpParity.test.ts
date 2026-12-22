@@ -1322,6 +1322,11 @@ for (const path of ["server", "direct"] as const) {
     expect(backend.themes.list()).toEqual([]);
     const theme = JSON.parse(await invoke("change_theme", { action: "create", name: "Dusk", dark: palette, userRequested: true })).showing.id;
     expect(backend.themes.state()).toMatchObject({ shared: theme, themes: [{ name: "Dusk" }] });
+    await invoke("change_theme", { action: "update", theme, light: { ...palette, background: "#f4f6f8", text: "#101418" }, userRequested: true });
+    await invoke("change_theme", { action: "update", theme, image: "https://example.com/a.png", userRequested: true }, /not an address/);
+    await invoke("change_theme", { action: "update", theme, image: "attached", userRequested: true }, /hasn't attached/);
+    await invoke("change_theme", { action: "apply", theme: "dark", device: "Phone", userRequested: true }, /No device is paired/);
+    expect(backend.themes.must(theme)).not.toHaveProperty("image");
     await invoke("change_theme", { action: "apply", theme: "light" }, /userRequested/);
     await invoke("change_theme", { action: "delete", theme }, /userRequested/);
     expect(backend.themes.state().shared).toBe(theme);

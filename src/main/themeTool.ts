@@ -4,11 +4,11 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { z } from "zod";
-import { BUILT_IN_CHOICES, derivePalette, isBuiltInChoice, MAX_THEME_IMAGE_BYTES, MAX_THEME_IMAGE_SIDE, type Theme, type ThemeChoice, themeCorrections } from "@shared/theme";
+import { BUILT_IN_CHOICES, derivedPalettes, isBuiltInChoice, MAX_THEME_IMAGE_BYTES, MAX_THEME_IMAGE_SIDE, type Theme, type ThemeChoice } from "@shared/theme";
 import type { Backend } from "./backend";
 import { readThemeImage } from "./localLink";
 import type { DefineTool } from "./mcp";
-import { checkThemeImage } from "./themeImages";
+import { checkThemeImage, checkThemeImageSize } from "./themeImages";
 import { paletteShape, themeName, type ThemeEdit } from "./themes";
 
 const palette = (what: string) => paletteShape.nullish().describe(what);
@@ -32,8 +32,8 @@ const TAKES: Record<ThemeChange["action"], (keyof ThemeChange)[]> = {
   delete: ["theme"],
 };
 
-const describeChoice = (backend: Backend, choice: ThemeChoice | null) =>
-  choice === null ? null : isBuiltInChoice(choice) ? choice : { id: choice, name: backend.themes.must(choice).name };
+const describeChoice = (backend: Backend, choice: ThemeChoice) =>
+  isBuiltInChoice(choice) ? choice : { id: choice, name: backend.themes.must(choice).name };
 
 /** A device by id, or by a name only one has. */
 function pairedDevice(backend: Backend, given: string): string {
@@ -51,8 +51,7 @@ async function imageFor(backend: Backend, self: string, image: string): Promise<
   const path = backend.attachedImage(self);
   if (!path) throw new Error("The user hasn't attached an image in this thread.");
   try {
-    const { size } = statSync(path);
-    if (size > MAX_THEME_IMAGE_BYTES) throw new Error(`The image is ${(size / 1e6).toFixed(1)} MB. Scale it down to ${MAX_THEME_IMAGE_BYTES / 1e6} MB or less.`);
+    checkThemeImageSize(statSync(path).size);
     const data = readFileSync(path);
     checkThemeImage(data);
     return data;
@@ -62,16 +61,12 @@ async function imageFor(backend: Backend, self: string, image: string): Promise<
   }
 }
 
-/** What a theme looks like once corrected, for the agent to tell the user or to choose again. */
-function report(theme: Theme) {
-  const lowest = (["light", "dark"] as const).flatMap((mode) => (theme[mode] ? [[mode, Number(derivePalette(theme[mode], mode, !!theme.image).lowestTextContrast.toFixed(2))]] : []));
-  return {
-    adjusted: themeCorrections(theme).map((c) => ({
-      palette: c.palette, color: c.color, from: c.from, to: c.to,
-      ...(c.contrast && { contrast: `${c.contrast.before.toFixed(1)} to ${c.contrast.after.toFixed(1)}` }),
-    })),
-    lowestTextContrast: Object.fromEntries(lowest),
-  };
+/** What was moved so it can be read, for the agent to tell the user or to choose again. */
+function adjusted(theme: Theme) {
+  return derivedPalettes(theme).flatMap(({ corrections }) => corrections).map((c) => ({
+    palette: c.palette, color: c.color, from: c.from, to: c.to,
+    ...(c.contrast && { contrast: `${c.contrast.before.toFixed(1)} to ${c.contrast.after.toFixed(1)}` }),
+  }));
 }
 
 export async function changeTheme(backend: Backend, self: string, change: ThemeChange, userRequested = false, signal?: AbortSignal) {
@@ -106,7 +101,7 @@ export async function changeTheme(backend: Backend, self: string, change: ThemeC
   return {
     showing: describeChoice(backend, choice),
     on: device === undefined ? "the computer and every paired device" : themes.devices().find((d) => d.id === device)!.name,
-    ...(theme && report(theme)),
+    ...(theme && { adjusted: adjusted(theme) }),
   };
 }
 

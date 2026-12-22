@@ -24,7 +24,7 @@ In bypass mode, **Safety and sandbox checks** defaults to **Ask**. You or a watc
 - `image` is `"attached"` for the newest image you attached in the thread, or the absolute path of one where file previews may read: in a project or your home folder, never hidden, linked or in `~/Library`. Images are checked by their contents.
 - `create` never replaces a saved theme. A name already in use gets a number.
 - A theme applies to the computer and every paired device, ending any choice a device had of its own. `device` shows it on that one only.
-- The reply lists the colors Nimis moved to keep text readable, for the agent to pass on, and the lowest text contrast in each palette.
+- The reply lists the colors Nimis moved to keep text readable, for the agent to pass on.
 
 Linked Macs keep their own themes, so these tools change only the Mac the thread runs on.
 
