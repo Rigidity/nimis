@@ -39,11 +39,12 @@ export const CLONE_TO_HINT = "Nothing was changed. To clone it elsewhere, pass c
 
 /**
  * Whether no clone may go to `path`, a full one. In a .git folder, or as one, the repository's own
- * files would configure git. One named like a partial clone would be deleted as a leftover. On a Mac
- * /System/Volumes/Data is every folder under a second name, which the checks on folders don't see.
+ * files would configure git. One named like a partial clone would be deleted as a leftover. On a Mac,
+ * /System/Volumes/Data and the likes of /.nofollow hold every folder under a second name (also with a
+ * long s), which the checks on folders don't see.
  */
 export function isReserved(path: string): boolean {
-  return /^\/System\//i.test(path) || path.split(sep).some((name) => /^\.git$/i.test(name) || name.toLowerCase().startsWith(PARTIAL));
+  return /^\/(\.(nofollow|resolve|vol)|[s\u017f]ystem)\//i.test(path) || path.split(sep).some((name) => /^\.git$/i.test(name) || name.toLowerCase().startsWith(PARTIAL));
 }
 
 export interface CloneOptions {

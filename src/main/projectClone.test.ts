@@ -377,7 +377,7 @@ it("saves only a clones folder Nimis can use, without making it", async () => {
   const hidden = legacyPrivateAssistant(t.store, "Private").cwd!;
   for (const [input, error] of [
     ["", /clones folder's full path/], ["clones", /clones folder's full path/], ["./clones", /full path/],
-    [join(t.dir, "file"), /can't make folders/], [join(t.dir, "file/below"), /can't make folders/], [join(locked, "below"), /can't make folders/], [join(t.dir, "dangling"), /can't make folders/],
+    [join(t.dir, "file"), /can't make folders/], [join(t.dir, "file/below"), /can't make folders/], [join(locked, "below"), /can't make folders/], [join(t.dir, "dangling"), /can't make folders/], [join(t.dir, ".git/clones"), /can't make folders/],
     [t.repo, /the folder of the project/], [join(t.repo, "below"), /in the project/], [join(t.dir, "alias/below"), /in the project/],
     [hidden, /^Folder unavailable\.$/], [join(hidden, "below"), /^Folder unavailable\.$/],
     [join(t.dir, "worktrees"), /worktrees folder/], [join(t.dir, "worktrees/below"), /worktrees folder/],
@@ -446,15 +446,21 @@ it("clones beside the projects in the clones folder, and to another name or full
   // Nor through a link into .git or below many missing folders, or by a Mac's second name for a folder.
   mkdirSync(join(dir, "x/.git"), { recursive: true });
   symlinkSync(join(dir, "x/.git"), join(desktop, "git"));
+  writeFileSync(join(dir, "plain"), "mine");
   const deep = Array.from({ length: 45 }, (_, i) => `d${i}`).join("/");
   for (const [cloneTo, error] of [
-    [join(desktop, "git/hooks"), /can't be used/], [join(desktop, "linked", deep), /in the project/], ["/System/Volumes/Data" + join(repo, "below"), /can't be used/], ["n".repeat(300), /can't be used/],
+    [join(desktop, "git/hooks"), /can't be used/], [join(desktop, "linked", deep), /in the project/], ["/System/Volumes/Data" + join(repo, "below"), /can't be used/], ["/.nofollow" + join(repo, "below"), /can't be used/], [join(dir, "plain/below"), /can't be used/], ["n".repeat(300), /can't be used/],
   ] as const) await expect(add("third/app", cloneTo), cloneTo).rejects.toThrow(error);
 
   // Folders that are gone or not made yet inside it, but not in the clones folder.
   const inner = await backend.addProject(makeRepo(join(desktop, "mono/pkg")));
   rmSync(join(desktop, "mono"), { recursive: true });
   await expect(add("third/app", "mono")).rejects.toThrow(/mono is where Nimis keeps .*mono\/pkg\. .*cloneTo/);
+  // An existing clone there is still registered.
+  sh(makeRepo(join(desktop, "mono")), "remote", "add", "origin", "https://github.com/third/app");
+  const mono = await add("third/app", "mono");
+  expect(mono.path).toBe(join(desktop, "mono"));
+  await backend.removeProject(mono.id);
   await backend.updateSettings({ worktreesDir: join(dir, "later/worktrees"), clonesDir: desktop });
   await expect(add("third/app", join(dir, "later"))).rejects.toThrow(/later is where Nimis keeps .*later\/worktrees/);
   await backend.removeProject(inner.id);

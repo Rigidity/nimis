@@ -743,23 +743,23 @@ function diskPathKey(path: string): string {
   return join(realPath(dirname(path)), basename(path));
 }
 
-/** What is at `path` itself, a link included, or nothing, also below a file. */
-function entryAt(path: string) {
-  try {
-    return lstatSync(path, { throwIfNoEntry: false });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
-    throw error;
-  }
-}
-
 /** Git retains the physical checkout path even after a saved symlink starts dangling. */
 function protectedPath(path: string, remaining = 40): string {
   if (existsSync(path) || dirname(path) === path || !remaining) return realPath(path);
-  if (entryAt(path)?.isSymbolicLink()) {
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
     return protectedPath(resolve(realPath(dirname(path)), readlinkSync(path)), remaining - 1);
   }
   return join(protectedPath(dirname(path), remaining), basename(path));
+}
+
+/** protectedPath for a clone's checks, or undefined if it can't be followed: it's below a file, say, so no clone can be there. */
+function cloneTarget(path: string): string | undefined {
+  try {
+    const target = protectedPath(path);
+    return isReserved(path) || isReserved(target) ? undefined : target;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -3274,7 +3274,8 @@ export class Backend {
   /** The clones folder as its full path, once it's one Nimis can use. Projects can be inside it. */
   private checkClonesFolder(input: string): string {
     const root = projectPath(input, "Give the clones folder's full path, like ~/Projects.");
-    const target = protectedPath(root);
+    const target = cloneTarget(root);
+    if (!target) throw new Error(`Nimis can't make folders in ${root}. Choose another folder for clones.`);
     this.checkProtectedFolder(target, true);
     this.checkCloneTarget(root, target, root, "Choose another folder for clones.");
     return root;
@@ -3287,33 +3288,35 @@ export class Backend {
     const usage = "Give cloneTo as a folder name, or a full path like ~/code/app.";
     if (/[\0-\x1f\x7f]/.test(to)) throw new Error(usage);
     const folder = to && !to.includes("/") && !["~", ".", ".."].includes(to) ? join(root, to) : projectPath(to, usage);
-    let target: string | undefined;
-    try {
-      // An existing folder can be a link elsewhere.
-      target = protectedPath(folder);
-    } catch { /* Too long a name, say, or a folder Nimis can't read. */ }
-    if (!target || isReserved(folder) || isReserved(target)) throw new Error(`${folder} can't be used for a clone. ${CLONE_TO_HINT}`);
+    const target = cloneTarget(folder);
+    if (!target) throw new Error(`${folder} can't be used for a clone. ${CLONE_TO_HINT}`);
     this.checkProtectedFolder(target);
     if (insideFolder(protectedPath(root), target)) throw new Error(`cloneTo is the clone's own folder, but ${folder} holds the clones folder. Give a folder inside it.`);
     this.checkCloneTarget(folder, target, dirname(folder), CLONE_TO_HINT);
-    // Folders that are gone, or not made yet, would become the clone's own.
-    for (const path of [this.getSettings().worktreesDir, ...this.store.listProjects().map((p) => p.path)]) {
-      if (!existsSync(path) && insideFolder(protectedPath(projectPath(path)), target)) throw new Error(`${folder} is where Nimis keeps ${path}. ${CLONE_TO_HINT}`);
+    let free = !existsSync(target);
+    try {
+      free ||= !readdirSync(target).length;
+    } catch { /* Not a folder, or not one Nimis can read: refused once it's looked at. */ }
+    // Folders that are gone, or not made yet, would become a new clone's own.
+    if (free) for (const path of [this.getSettings().worktreesDir, ...this.store.listProjects().map((p) => p.path)]) {
+      const inner = existsSync(path) ? undefined : cloneTarget(projectPath(path));
+      if (inner && insideFolder(inner, target)) throw new Error(`${folder} is where Nimis keeps ${path}. ${CLONE_TO_HINT}`);
     }
     return { folder, target };
   }
 
   private checkCloneTarget(folder: string, target: string, parent: string, hint: string) {
     // Checkouts in there count as threads' worktrees, which cleanup can delete.
-    if (insideFolder(target, protectedPath(projectPath(this.getSettings().worktreesDir)))) throw new Error(`${folder} is in the worktrees folder. ${hint}`);
+    const worktrees = cloneTarget(projectPath(this.getSettings().worktreesDir));
+    if (worktrees && insideFolder(target, worktrees)) throw new Error(`${folder} is in the worktrees folder. ${hint}`);
     // Also a project whose folder is gone: it needn't have been the same repository.
     for (const { name, path } of this.store.listProjects()) {
-      const project = protectedPath(path);
-      if (insideFolder(target, project)) throw new Error(`${folder} is ${insideFolder(project, target) ? "the folder of" : "in"} the project ${name}. ${hint}`);
+      const project = cloneTarget(path);
+      if (project && insideFolder(target, project)) throw new Error(`${folder} is ${insideFolder(project, target) ? "the folder of" : "in"} the project ${name}. ${hint}`);
     }
     // Missing folders are made by the clone, so until then the closest one there counts.
     let existing = parent;
-    while (!entryAt(existing) && dirname(existing) !== existing) existing = dirname(existing);
+    while (!lstatSync(existing, { throwIfNoEntry: false }) && dirname(existing) !== existing) existing = dirname(existing);
     try {
       if (!statSync(existing).isDirectory()) throw new Error();
       accessSync(existing, constants.W_OK | constants.X_OK);
