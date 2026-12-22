@@ -2294,9 +2294,11 @@ export interface NimisApi {
   themeImage(file: string): Promise<string | null>;
   /**
    * Puts an image (base64, within MAX_THEME_IMAGE_BYTES and MAX_THEME_IMAGE_SIDE) behind a saved theme, or
-   * takes it away with null. For a built-in it makes a new theme with its colors. Answers with the theme's id.
+   * takes it away with null. For a built-in it makes a new theme with its colors, and so it does for a paired
+   * device's own theme that's shown elsewhere too. Answers with the theme's id, to be picked if it's new.
+   * Remote access fills in `device`.
    */
-  setThemeImage(choice: ThemeChoice, data: string | null): Promise<string>;
+  setThemeImage(choice: ThemeChoice, data: string | null, device?: string): Promise<string>;
 
   /** Every template and snippet, global and per project. */
   listTemplates(): Promise<PromptTemplate[]>;

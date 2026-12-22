@@ -3,10 +3,11 @@
 
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { imageTypeFromHeader } from "@shared/imageType";
 import { MAX_THEME_IMAGE_BYTES, MAX_THEME_IMAGE_SIDE, type ThemeImage } from "@shared/theme";
 import { IMAGE_EXTENSIONS } from "@shared/types";
+import { MEDIA_TYPES } from "./images";
 
 /** The folder they're in, in Nimis's data folder. */
 export const THEME_IMAGES_DIR = "theme-images";
@@ -105,8 +106,7 @@ export class ThemeImages {
   read(file: unknown): string | null {
     if (typeof file !== "string" || !NAME.test(file)) return null;
     try {
-      const type = Object.entries(IMAGE_EXTENSIONS).find(([, extension]) => file.endsWith(`.${extension}`))![0];
-      return `data:${type};base64,${readFileSync(join(this.dir, file), "base64")}`;
+      return `data:${MEDIA_TYPES.get(extname(file).slice(1))};base64,${readFileSync(join(this.dir, file), "base64")}`;
     } catch {
       return null;
     }

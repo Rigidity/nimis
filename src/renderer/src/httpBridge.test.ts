@@ -191,3 +191,20 @@ it("prompts for browser projects, forwards every other call by its own name and 
     vi.unstubAllGlobals();
   }
 });
+
+it("drops its background image and pairs again when nimis says it's unpaired", async () => {
+  const assign = vi.fn();
+  const deleteDatabase = vi.fn();
+  vi.stubGlobal("window", { location: { assign } });
+  vi.stubGlobal("indexedDB", { deleteDatabase });
+  vi.stubGlobal("EventSource", FakeStream);
+  vi.stubGlobal("fetch", async () => Response.json({ error: "Pair this device.", unpaired: true }, { status: 401 }));
+  try {
+    installHttpBridge();
+    await expect(window.nimis.getSettings()).rejects.toThrow("Pair this device.");
+    expect(deleteDatabase).toHaveBeenCalledWith("nimis-theme-images");
+    expect(assign).toHaveBeenCalledWith("/pair");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

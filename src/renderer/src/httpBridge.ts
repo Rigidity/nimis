@@ -94,7 +94,7 @@ function post(name: string, args: unknown[]): Promise<Response> {
   return fetch(`/api/call/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(args) });
 }
 
-/** This device isn't paired any more: it keeps none of the user's images, and asks to pair again. */
+/** An open page finds its device isn't paired any more: it drops the background image it kept, and asks to pair again. */
 function pairAgain(): void {
   forgetThemeImages();
   window.location.assign("/pair");

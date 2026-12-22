@@ -2,6 +2,7 @@
 // once and without a connection, and scaled down before one picked here is sent.
 
 import { MAX_THEME_IMAGE_BYTES, MAX_THEME_IMAGE_SIDE } from "@shared/theme";
+import { base64Blob } from "./attachmentFiles";
 
 const DATABASE = "nimis-theme-images";
 const STORE = "images";
@@ -31,7 +32,9 @@ export async function loadThemeImage(file: string, wanted: () => boolean): Promi
   if (saved) return URL.createObjectURL(saved);
   const data = await window.nimis.themeImage(file);
   if (!data || !wanted()) return null;
-  const blob = dataBlob(data);
+  // Not by fetching the data: URL, which the page's Content-Security-Policy refuses.
+  const [, type, base64] = /^data:([^;]+);base64,(.*)$/.exec(data)!;
+  const blob = base64Blob(base64, type);
   // Only the one shown is kept, so switching themes doesn't fill the device.
   await images("readwrite", (store) => (store.clear(), store.put(blob, file))).catch(() => {});
   return URL.createObjectURL(blob);
@@ -44,15 +47,6 @@ export function forgetThemeImages(): void {
   } catch {
     // It never had storage to forget.
   }
-}
-
-/** A base64 data: URL's contents. Not by fetching it, which the page's Content-Security-Policy refuses. */
-function dataBlob(url: string): Blob {
-  const [head, data] = url.split(",", 2);
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: head.slice("data:".length).split(";")[0] });
 }
 
 /**

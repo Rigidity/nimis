@@ -79,6 +79,11 @@ export class Themes {
     this.changed();
   }
 
+  /** Whether anything but the paired device `device` shows this theme: whatever follows the shared one, or another device's own. */
+  private shownBeyond(id: string, device: string): boolean {
+    return this.state().shared === id || this.devices().some((d) => d.id !== device && d.own === id);
+  }
+
   /** A theme's background image as a data: URL, or null if nimis has none by that name. */
   image(file: unknown): string | null {
     return this.images?.read(file) ?? null;
@@ -86,10 +91,12 @@ export class Themes {
 
   /**
    * Puts an image behind a saved theme, or takes it away with null. A built-in can't change, so an image
-   * for one makes a new theme with its colors. Returns the theme.
+   * for one makes a new theme with its colors. So does one from a paired device whose own theme is shown
+   * elsewhere too: that's a change for `device` alone. Returns the theme, for the caller to pick if it's new.
    */
-  setImage(choice: ThemeChoice, data: Buffer | null): Theme {
-    if (!isBuiltInChoice(choice)) return this.update(choice, {}, data);
+  setImage(choice: ThemeChoice, data: Buffer | null, device?: string): Theme {
+    // A device that follows the shared theme changes it for all, as picking one there does.
+    if (!isBuiltInChoice(choice)) return this.update(choice, {}, data, device !== undefined && this.state(device).own === choice ? device : undefined);
     if (!data) throw new Error("The built-in themes have no image.");
     const { light, dark } = BUILT_IN_PALETTES;
     return this.create({ name: "My background", ...(choice !== "dark" && { light }), ...(choice !== "light" && { dark }) }, data);
@@ -99,20 +106,24 @@ export class Themes {
   create(input: ThemeEdit, image?: Buffer | null): Theme {
     const { name, light, dark } = themeEdit.parse(input);
     if (name === undefined) throw new Error("Give the theme a name.");
-    const themes = this.list();
-    if (themes.length >= MAX_THEMES) throw new Error(`Nimis keeps up to ${MAX_THEMES} themes. Delete one first.`);
+    this.checkRoom();
     if (!light && !dark) throw new Error(NO_PALETTE);
     const theme: Theme = { id: randomUUID(), name: this.freeName(name), ...(light && { light }), ...(dark && { dark }), ...(image && { image: this.keep(image) }) };
-    this.save([...themes, theme]);
+    this.save([...this.list(), theme]);
     return theme;
   }
 
-  /** Changes a saved theme, keeping what `input` leaves out. */
-  update(id: string, input: ThemeEdit, image?: Buffer | null): Theme {
+  /**
+   * Changes a saved theme, keeping what `input` leaves out. With `device`, the change is for that paired
+   * device alone: if anything else shows the theme, it's left as it is and a changed copy is saved instead.
+   */
+  update(id: string, input: ThemeEdit, image?: Buffer | null, device?: string): Theme {
     const { name, light, dark } = themeEdit.parse(input);
     const before = this.must(id);
-    const next: Theme = { ...before };
-    if (name !== undefined) next.name = this.freeName(name, id);
+    const copy = device !== undefined && this.shownBeyond(id, device);
+    if (copy) this.checkRoom();
+    const next: Theme = { ...before, ...(copy && { id: randomUUID() }) };
+    if (copy || name !== undefined) next.name = this.freeName(name ?? before.name, next.id);
     for (const [mode, palette] of [["light", light], ["dark", dark]] as const) {
       if (palette === null) delete next[mode];
       else if (palette) next[mode] = palette;
@@ -120,7 +131,7 @@ export class Themes {
     if (!next.light && !next.dark) throw new Error(NO_PALETTE);
     if (image) next.image = this.keep(image);
     else if (image === null) delete next.image;
-    this.save(this.list().map((t) => (t.id === id ? next : t)));
+    this.save(copy ? [...this.list(), next] : this.list().map((t) => (t.id === id ? next : t)));
     return next;
   }
 
@@ -140,6 +151,10 @@ export class Themes {
     this.store.setSetting(THEMES_KEY, themes);
     this.keepImages();
     this.changed();
+  }
+
+  private checkRoom(): void {
+    if (this.list().length >= MAX_THEMES) throw new Error(`Nimis keeps up to ${MAX_THEMES} themes. Delete one first.`);
   }
 
   private keep(image: Buffer) {

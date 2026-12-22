@@ -74,7 +74,8 @@ function show(next: ThemeState): void {
   for (const listener of listeners) listener();
 }
 
-let drawn: { file: string; url: string } | null = null;
+/** The blob: URL of the image on the page. */
+let drawn: string | null = null;
 /** The image the theme shown has, which may still be on its way. */
 let wanted: string | null = null;
 
@@ -87,7 +88,7 @@ async function showImage(file: string | null): Promise<void> {
   if (drawn) {
     delete root.dataset.themeImage;
     root.style.removeProperty("--theme-image");
-    URL.revokeObjectURL(drawn.url);
+    URL.revokeObjectURL(drawn);
     drawn = null;
   }
   // Whoever took an image away doesn't expect their phone to keep it.
@@ -97,7 +98,7 @@ async function showImage(file: string | null): Promise<void> {
   if (wanted !== file || drawn) return void (url && URL.revokeObjectURL(url));
   // Without it, the theme's plain colors stay, and nimis's next answer tries again.
   if (!url) return void (wanted = null);
-  drawn = { file, url };
+  drawn = url;
   root.style.setProperty("--theme-image", `url("${url}")`);
   root.dataset.themeImage = "";
 }

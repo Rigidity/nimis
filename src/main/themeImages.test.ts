@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { MAX_THEME_IMAGE_BYTES } from "@shared/theme";
-import { tempDir } from "../test/helpers";
+import { FakeSpeech } from "../sandbox/fakeSpeech";
+import { makeProject, tempDir } from "../test/helpers";
+import { createHandlers } from "./api";
 import { Store } from "./db";
 import { Themes } from "./themes";
 import { checkThemeImage, ThemeImages } from "./themeImages";
@@ -72,7 +74,7 @@ function fixture() {
   const folder = join(dir, "theme-images");
   const store = new Store(join(dir, "nimis.db"));
   const make = () => new Themes(store, () => {}, new ThemeImages(folder));
-  return { folder, make, themes: make(), files: () => (existsSync(folder) ? readdirSync(folder) : []) };
+  return { store, folder, make, themes: make(), files: () => (existsSync(folder) ? readdirSync(folder) : []) };
 }
 const dark = { background: "#1f1410", text: "#f5e6d8", accent: "#ff7a3d" };
 
@@ -101,6 +103,44 @@ it("makes a new theme when a built-in gets an image", () => {
   expect(night.name).toBe("My background 2");
   expect(night).not.toHaveProperty("light");
   expect(() => themes.setImage("light", null)).toThrow("no image");
+});
+
+it("changes the image for one device alone when others show its theme too", () => {
+  const { store, themes } = fixture();
+  store.setSetting("remoteDevices", [{ id: "phone", name: "Phone" }, { id: "tablet", name: "Tablet" }]);
+  const { id, image } = themes.create({ name: "A", dark }, png());
+  themes.choose(id, { device: "phone" });
+  // Only the phone shows it, so it's changed in place.
+  expect(themes.setImage(id, jpeg(), "phone").id).toBe(id);
+  for (const elsewhere of [{ device: "tablet" }, {}]) {
+    themes.choose(id, elsewhere);
+    themes.setImage(id, png());
+    const copy = themes.setImage(id, null, "phone");
+    expect(copy).toMatchObject({ name: expect.stringMatching(/^A \d$/), dark });
+    expect([copy.id === id, "image" in copy, themes.must(id).image]).toEqual([false, false, image]);
+    // Its colors too, and the copy keeps the image.
+    expect(themes.update(id, { name: "Mine", dark: { ...dark, accent: "#00ff00" } }, undefined, "phone")).toMatchObject({ name: expect.stringMatching(/^Mine/), dark: { accent: "#00ff00" }, image });
+    expect(themes.must(id)).toMatchObject({ name: "A", dark });
+    themes.choose("light");
+    themes.choose(null, { device: "tablet" });
+  }
+  // A phone that follows the shared theme changes it for all, as picking one there does.
+  themes.choose(id);
+  themes.choose(null, { device: "phone" });
+  expect(themes.setImage(id, null, "phone").id).toBe(id);
+});
+
+it("takes and gives images through nimis's calls", async () => {
+  const t = await makeProject();
+  onTestFinished(() => t.backend.shutdown());
+  const calls = createHandlers(t.backend, { pickDirectory: async () => null, openPath: async () => {}, launch: async () => {}, speech: new FakeSpeech(() => {}) }) as unknown as {
+    setThemeImage(choice: string, data: string | null, device?: string): string; themeImage(file: string): string | null;
+  };
+  const base64 = png().toString("base64");
+  const id = calls.setThemeImage("dark", base64);
+  expect(calls.themeImage(t.backend.themes.must(id).image!.file)).toBe(`data:image/png;base64,${base64}`);
+  expect(calls.setThemeImage(id, null)).toBe(id);
+  expect(t.backend.themes.must(id)).not.toHaveProperty("image");
 });
 
 it("saves nothing when the image or the theme is refused", () => {

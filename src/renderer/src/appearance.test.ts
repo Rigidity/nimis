@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { bundledThemes } from "shiki";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { contrast, type Hex, resolveTheme, type Theme, type ThemeState } from "@shared/theme";
-import { forgetThemeImages, loadThemeImage } from "./themeImage";
+import { fitThemeImage, forgetThemeImages, loadThemeImage } from "./themeImage";
 import { type Appearance, appearanceOf, applyAppearance, readCache, type ThemeRoot } from "./appearance";
 import { codeColors, SHIKI_COLORS } from "./codeColors";
 import { highlightCode } from "./components/ai-elements/code-block";
@@ -317,4 +317,40 @@ it("starts with the app, has a page in Settings, and colors code and toasts", ()
   expect(source("components/ai-elements/code-block.tsx")).toContain("if (live) setHtml(next);");
   expect(source("ReviewDiff.tsx")).toContain("if (live) setTokens(");
   expect(source("components/ui/sonner.tsx")).toContain("theme={mode}");
+});
+
+describe("an image picked in Settings", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A browser whose JPEGs come out at `sizes` bytes, one after the other. */
+  function browser(...sizes: number[]) {
+    const drawn: number[][] = [];
+    const close = vi.fn();
+    vi.stubGlobal("createImageBitmap", async () => ({ width: 5000, height: 2500, close }));
+    vi.stubGlobal("document", {
+      createElement: () => {
+        const canvas = {
+          width: 0, height: 0,
+          getContext: () => ({ fillRect: () => {}, drawImage: (...[, , , w, h]: number[]) => drawn.push([w, h]) }),
+          toBlob: (done: (blob: Blob) => void, type: string) => done(new Blob([new Uint8Array(sizes.shift()!)], { type })),
+        };
+        return canvas;
+      },
+    });
+    return { drawn, close };
+  }
+  const photo = new Blob(["photo"], { type: "image/png" });
+
+  it("is scaled down until it's small enough, as a JPEG", async () => {
+    const { drawn, close } = browser(3e6, 2e6, 1e6);
+    expect(await fitThemeImage(photo, "#000000")).toMatchObject({ type: "image/jpeg", size: 1e6 });
+    expect(drawn).toEqual([[2560, 1280], [2560, 1280], [1920, 960]]);
+    expect(close).toHaveBeenCalled();
+  });
+
+  it("is refused when it isn't a still picture or stays too big", async () => {
+    browser(...Array<number>(5).fill(2e6));
+    await expect(fitThemeImage(photo, "#000000")).rejects.toThrow("small enough");
+    await expect(fitThemeImage(new Blob([], { type: "image/svg+xml" }), "#000000")).rejects.toThrow("PNG, JPEG or WebP");
+  });
 });

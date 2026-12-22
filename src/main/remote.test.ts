@@ -397,9 +397,12 @@ describe("RemoteAccess", () => {
     const calls = env.calls as Record<string, unknown>;
     const themeState = (calls.themeState = vi.fn(() => ({})));
     const chooseTheme = (calls.chooseTheme = vi.fn(() => ({})));
+    const setThemeImage = (calls.setThemeImage = vi.fn(() => "t"));
     await call(env, "themeState", [b], cookies[0]);
+    await call(env, "setThemeImage", ["t", null, b], cookies[0]);
     await call(env, "chooseTheme", ["dark", "device", a], cookies[1]);
     expect(themeState).toHaveBeenCalledWith(a);
+    expect(setThemeImage).toHaveBeenCalledWith("t", null, a);
     expect(chooseTheme).toHaveBeenCalledWith("dark", "device", b);
   });
 
