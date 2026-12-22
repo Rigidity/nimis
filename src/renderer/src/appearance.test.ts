@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { contrast, type Hex, resolveTheme, type Theme, type ThemeState } from "@shared/theme";
 import { type Appearance, appearanceOf, applyAppearance, readCache, type ThemeRoot } from "./appearance";
 import { codeColors, SHIKI_COLORS } from "./codeColors";
+import { highlightCode } from "./components/ai-elements/code-block";
 
 const dark = { background: "#1f1410", text: "#f5e6d8", accent: "#ff7a3d", code: { comment: "#7a5c4a" as Hex } } satisfies Theme["dark"];
 const light = { background: "#f6efe2", text: "#3b2f22", accent: "#8c3f00" } satisfies Theme["light"];
@@ -75,6 +76,16 @@ describe("codeColors", () => {
       for (const comment of SHIKI_COLORS[mode].comment) if (mode === "dark") expect(colorReplacements![comment]).toBe(appearance.derived!.code.comment);
     }
   });
+
+  it("colors a code block once, in the theme shown", async () => {
+    const drawn = (palette: Theme["dark"] | null) => highlightCode("// note\nconst a = 1;", "typescript", false, codeColors(appearanceOf({ mode: "dark", theme: null, palette: palette ?? null })));
+    const [builtIn, custom] = [await drawn(null), await drawn(dark)];
+    const comment = appearanceOf({ mode: "dark", theme: null, palette: dark }).derived!.code.comment!;
+    for (const html of [builtIn, custom]) expect(html.match(/<pre/g)).toHaveLength(1);
+    expect(builtIn.toLowerCase()).toContain(SHIKI_COLORS.dark.comment[0]);
+    expect(custom.toLowerCase()).toContain(comment);
+    for (const color of SHIKI_COLORS.dark.comment) expect(custom.toLowerCase()).not.toContain(color);
+  });
 });
 
 describe("a window", () => {
@@ -112,7 +123,8 @@ describe("a window", () => {
     expect(JSON.parse(p.storage.get("nimis.themeState")!)).toMatchObject({ shared: "t" });
     p.tell("thread-updated");
     p.tell("resync");
-    expect(p.nimis.themeState).toHaveBeenCalledTimes(3);
+    p.tell("events-connected");
+    expect(p.nimis.themeState).toHaveBeenCalledTimes(4);
   });
 
   it("follows the system's light or dark setting as it changes, unless one is held", async () => {
@@ -143,6 +155,8 @@ describe("a window", () => {
     expect(drawn()).toEqual({ own: undefined, picked: ["light"] });
     expect(drawn(null)).toEqual({ own: "false", picked: ["light"] });
     expect(drawn("t")).toEqual({ own: "true", picked: ["t"] });
+    // The comment color given is too dark for its background, and the page says that it was moved.
+    expect(renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AppearanceSettings)))).toMatch(/Always dark\. \d+ colors? (?:was|were) adjusted to stay readable\./);
   });
 
   it("changes everyone's theme, or this device's alone once it has its own", async () => {

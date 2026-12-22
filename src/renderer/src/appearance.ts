@@ -104,7 +104,8 @@ export function startAppearance(): void {
   show(readCache(localStorage));
   system().addEventListener("change", () => show(state));
   window.nimis.onEvent((e) => {
-    if (e.type === "themes-changed" || e.type === "resync") void load().catch(showError);
+    // The stream may connect after the first answer, with a change in between.
+    if (e.type === "themes-changed" || e.type === "resync" || e.type === "events-connected") void load().catch(showError);
   });
   // The theme from last time stays if nimis can't answer; coming back online resyncs.
   void load().catch(() => {});
