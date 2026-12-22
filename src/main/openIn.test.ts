@@ -37,7 +37,7 @@ describe("openCommand", () => {
   });
 
   it("says to choose a custom command for a macOS-only terminal elsewhere", async () => {
-    await expect(openCommand("terminal", settings({ terminal: "iterm" }), "/w", "linux")).rejects.toThrow(/iTerm is only on macOS\. Choose another terminal/);
+    await expect(openCommand("terminal", settings({ terminal: "iterm" }), "/w", "linux")).rejects.toThrow(/iTerm is only on macOS\. Choose a custom terminal command/);
   });
 
   it("runs a custom command in the login shell on any platform, and asks for one when it's empty", async () => {

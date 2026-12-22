@@ -75,9 +75,8 @@ export async function linuxTerminalCommand(choice: string, folder: string): Prom
   const preset = presets.find((p) => p.id === choice) ?? presets[0]!;
   const terminal = await installed(preset);
   if (!terminal) {
-    let missing = `${preset.label} isn't installed.`;
-    if (!preset.linux) missing = `${preset.label} is only on macOS.`;
-    if (preset.linux === "default") missing = "Nimis couldn't find the default terminal.";
+    if (!preset.linux) throw new Error(`${preset.label} is only on macOS. Choose a custom terminal command in Settings.`);
+    const missing = preset.linux === "default" ? "Nimis couldn't find the default terminal." : `${preset.label} isn't installed.`;
     throw new Error(`${missing} Choose another terminal, or a custom terminal command, in Settings.`);
   }
   return { ...terminal, args: folderArgs(terminal.file, folder) ?? terminal.args, cwd: folder, label: preset.label };
