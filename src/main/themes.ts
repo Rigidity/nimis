@@ -15,7 +15,7 @@ const MAX_NAME = 40;
 
 const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Use a solid color as #rrggbb.").transform((v) => v.toLowerCase() as Hex);
 const colors = <K extends string>(keys: readonly K[]) => z.strictObject(Object.fromEntries(keys.map((k) => [k, hex])) as Record<K, typeof hex>);
-/** One appearance of a theme, as an agent or a saved theme gives it. Anything but its colors is refused. */
+/** One appearance of a theme, as an agent gives it. Anything but its colors is refused. */
 export const paletteShape = z.strictObject({
   ...colors(REQUIRED_COLORS).shape,
   ...colors(OPTIONAL_COLORS).partial().shape,

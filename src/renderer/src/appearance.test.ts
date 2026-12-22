@@ -175,6 +175,20 @@ describe("a window", () => {
     expect(asks("dark", () => void p.setOwnTheme(false))).toEqual([null, "device"]);
   });
 
+  it("tells what draws with it about each change, even one with the same colors", async () => {
+    // Enough of React to hear what it would draw again for.
+    const heard = vi.fn();
+    const react = await vi.importActual<typeof import("react")>("react");
+    vi.doMock("react", () => ({ ...react, useSyncExternalStore: (subscribe: (listener: () => void) => unknown, get: () => unknown) => (subscribe(heard), get()) }));
+    const p = await page();
+    vi.doUnmock("react");
+    p.useThemeState();
+    p.setThemeState(state("light"));
+    expect(heard).toHaveBeenCalledTimes(1);
+    p.setThemeState(state("light", [], "light"));
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps a newer choice when an older answer comes late", async () => {
     const p = await page();
     const chosen = p.pickTheme("t");
