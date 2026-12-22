@@ -281,7 +281,7 @@ it("stops a linked desktop's schedules, PR news and assignments for a thread onc
   await b.backend.addLink(id, "acme/app#1", "implementing");
   await b.backend.refreshLinks(id);
   expect((await tool("watch_thread", { threadId: id, events: ["pr-ci"] })).error).toBe(false);
-  // News that's waiting for the other desktop when the thread is hidden.
+  // News of it goes to the other desktop until it's hidden.
   b.github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
   await b.backend.refreshLinks(id);
   const owner = (y as unknown as { data: { prWatches?: Record<string, unknown[]>; prNews?: Record<string, unknown[]> } }).data;
@@ -295,11 +295,16 @@ it("stops a linked desktop's schedules, PR news and assignments for a thread onc
   await x.poll();
   expect(await jobs()).toContain(worker.id);
 
+  b.github.setStatus("acme/app", 1, { checks: "passing" });
+  await b.backend.refreshLinks(id);
+  expect(owner.prNews?.[x.state().id]).toHaveLength(1);
   for (const t of [id, worker.id]) b.backend.setHideFromComputers(t, true);
   wire.length = 0;
+  // News that was waiting isn't sent, even for a request that's overtaken by one that watched it.
+  expect(y["prNewsFor"](x.state().id, { op: "prNews", device: y.state().id, gen: 1, watches: [], ack: [] } as never).items).toEqual([]);
   // News that comes before the watch ends isn't kept for it.
   expect(owner.prWatches?.[x.state().id]).toHaveLength(1);
-  b.github.setStatus("acme/app", 1, { checks: "passing" });
+  b.github.setStatus("acme/app", 1, { checks: "failing" });
   await b.backend.refreshLinks(id);
   expect(owner.prNews?.[x.state().id] ?? []).toEqual([]);
   // Watching it again before the directory catches up keeps nothing either.

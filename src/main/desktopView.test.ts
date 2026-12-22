@@ -134,4 +134,8 @@ it("takes thread counts out while a thread is hidden", async () => {
   expect(store.hasHiddenThreads()).toBe(false);
   expect(shown()).toMatchObject({ results: [{ text }] });
   expect(view.approvals(all)).toEqual(all);
+  // What was counted before a hidden thread was deleted can still be read.
+  backend.setHideFromComputers(secret.id, true);
+  await backend.deleteThread(secret.id, false);
+  expect(shown()).toMatchObject({ results: [{ text: uncounted }] });
 });
