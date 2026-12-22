@@ -37,6 +37,11 @@ describe("the UI's colors", () => {
     expect(faded.length).toBeGreaterThan(20);
     const uncovered = faded.filter(({ match }) => !customRules.includes(`.${match[0].replace("/", "\\/")}`) && !customRules.includes(`"${match[0]}"`));
     expect(uncovered.map((f) => f.where)).toEqual([]);
+    // Streamdown draws replies with classes of its own.
+    const streamdown = join(root, "../../../node_modules/streamdown/dist");
+    const theirs = readdirSync(streamdown).filter((f) => f.endsWith(".js")).flatMap((f) => readFileSync(join(streamdown, f), "utf8").match(/[\w:-]*\btext-[a-z-]+\/\d+/g) ?? []);
+    expect(theirs).toContain("before:text-muted-foreground/50");
+    expect(theirs.filter((name) => !customRules.includes(`.${name.replace(/[:/]/g, "\\$&")}`))).toEqual([]);
     const seeThrough = found(/(?<![\w:-])(?:hover:)?opacity-(\d+)\b/g).filter(({ match }) => Number(match[1]) > 50 && Number(match[1]) < 100);
     expect(seeThrough.filter(({ match }) => !customRules.includes(`.${match[0].replace(":", "\\:")}`)).map((f) => f.where)).toEqual([]);
   });

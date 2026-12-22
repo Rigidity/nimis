@@ -269,6 +269,10 @@ body[inert] * {
   :where(:root[data-theme]) :is(.text-muted-foreground\/45, .text-muted-foreground\/50, .text-muted-foreground\/60, .text-muted-foreground\/70, .text-muted-foreground\/80) {
     color: var(--muted-foreground);
   }
+  /* Streamdown's line numbers. */
+  :where(:root[data-theme]) .before\:text-muted-foreground\/50::before {
+    color: var(--muted-foreground);
+  }
   :where(:root[data-theme]) :is(.text-foreground\/75, .text-foreground\/80, .text-foreground\/85) {
     color: var(--foreground-soft);
   }
