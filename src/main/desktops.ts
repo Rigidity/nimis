@@ -1259,7 +1259,7 @@ export class Desktops {
       }
       case "sync":
         return {
-          projects: this.catalog(),
+          projects: this.catalog(this.backend.desktopView.threads(this.backend.listThreads())),
           jobs: z
             .array(uuid)
             .parse(body.ids)
@@ -1286,7 +1286,7 @@ export class Desktops {
     switch (a.method) {
       case "getEvents": {
         const threadId = z.string().parse(id);
-        requireThat(!view.hidden(threadId), "Thread unavailable.");
+        requireThat(!view.hidden(threadId) && b.getThread(threadId), "Thread unavailable.");
         return {
           events: view.events(this.store.listMessageEvents(
             threadId,
@@ -1460,8 +1460,8 @@ export class Desktops {
     }
     return false;
   }
-  private catalog(): DesktopState["projects"] {
-    const live = this.backend.desktopView.threads(this.backend.listThreads()).filter((t) => !t.assistant && t.settledAt === null);
+  private catalog(threads = this.backend.listThreads()): DesktopState["projects"] {
+    const live = threads.filter((t) => !t.assistant && t.settledAt === null);
     return this.backend
       .listProjects()
       .filter((t) => !t.assistant)

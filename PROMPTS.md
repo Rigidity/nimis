@@ -966,9 +966,9 @@ const message = safetyCheck === "sandbox"
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-  Object.entries(answered).map(([key, value]) => [key, `Answer from watching thread ${fromThread}: ${value}`]),
+  Object.entries(answered).map(([key, value]) => [key, `${WATCHER_ANSWER}${fromThread}: ${value}`]),
 ) };
-const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `Denied by the thread watching this one (${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
+const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `${WATCHER_DENIAL}${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
 ~~~~
 
 ### User-only approval refusal

@@ -3503,7 +3503,7 @@ function SettingsView({
                 id="hide-from-computers"
                 title="Hide threads from other computers"
                 description="Linked desktops can't see or reach threads on this one. Your phone still can."
-                details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts begin hidden too. Assistants are never hidden. A computer that's offline may show old titles until it reconnects. A browser paired through remote access counts as a phone, even on another computer."
+                details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts begin hidden too. A thread started from another computer stays visible there. Assistants are never hidden. A browser paired through remote access counts as a phone, even on another computer."
                 compact
               >
                 <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />

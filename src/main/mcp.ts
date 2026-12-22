@@ -173,7 +173,7 @@ export function receiveSchedule(backend: Backend, self: string, name: string, ar
   const input = (parsed.input ?? parsed) as Record<string, unknown>;
   if (typeof input.projectId === "string") input.projectId = pairedDestination(backend, input.projectId).id;
   for (const id of [input.threadId, input.primaryId])
-    if (typeof id === "string" && backend.desktopView.hidden(id)) throw new Error("Thread unavailable.");
+    if (typeof id === "string" && backend.desktopView.hidden(id)) throw new Error("Choose an active non-assistant thread in this project.");
   // A schedule tied to a thread hidden from that computer looks like none at all.
   const known = new Map(backend.listSchedules().map(s => [s.id, s]));
   const target = typeof parsed.id === "string" ? known.get(parsed.id) : undefined;

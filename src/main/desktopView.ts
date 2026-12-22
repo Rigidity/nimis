@@ -6,15 +6,15 @@
 //
 // Text an agent or the user wrote is left alone: only what Nimis supplies is covered.
 
-import type { ApprovalRequest, ReplyBlock, Schedule, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult } from "@shared/types";
+import type { ApprovalRequest, Schedule, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult } from "@shared/types";
 import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
-import { parseSenderNote } from "@shared/threadRefs";
+import { FOLLOW_UP_FOR, FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL } from "@shared/threadRefs";
 import { BRIEFING_CONTEXT_START } from "./briefing";
 import type { Store } from "./db";
 import { frameWatchNote, isNimisNote, watchNoteLines } from "@shared/watchNote";
 
-type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "toolCallInput">;
+type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "getValue" | "toolCallInput" | "toolCallResult">;
 export type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
 
 const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -22,6 +22,10 @@ const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 export const HIDDEN_NOTE = "About a thread hidden from this computer.";
 const HIDDEN_UPDATE = `From Nimis: ${HIDDEN_NOTE}`;
 const NIMIS_TOOL = "mcp__nimis__";
+const literal = (s: string) => s.replace(/[(]/g, "\\$&");
+const FOLLOW_UP = new RegExp(`(\\n\\n${FOLLOW_UP_FOR})thread ([0-9a-f-]{36})(?=\\.)`, "g");
+const WATCHER = new RegExp(`(${literal(WATCHER_ANSWER)}|${literal(WATCHER_DENIAL)})([0-9a-f-]{36})`, "g");
+const FORK = new RegExp(`^${FORKED_FROM}[\\s\\S]*”\\.`);
 
 export class DesktopView {
   constructor(private readonly store: DesktopStore) {}
@@ -62,7 +66,7 @@ export class DesktopView {
   }
 
   approval(r: ApprovalRequest): ApprovalRequest {
-    return r.toolName.startsWith(NIMIS_TOOL) && this.mentions(r.input) ? { ...r, input: { note: HIDDEN_NOTE } } : r;
+    return this.hidesCall(r.toolName, r.input) ? { ...r, input: { note: HIDDEN_NOTE } } : r;
   }
 
   queue(q: ThreadQueue): ThreadQueue {
@@ -70,11 +74,12 @@ export class DesktopView {
   }
 
   events(all: StoredEvent[]): StoredEvent[] {
-    return this.store.hasHiddenThreads() ? all.map((e) => this.event(e)) : all;
+    return all.map((e) => this.event(e));
   }
 
   event<T extends EventContent>(e: T): T {
-    if (!this.store.hasHiddenThreads()) return e;
+    // A call starting the first hidden thread comes before there is one.
+    if (e.event.kind !== "reply" && !this.store.hasHiddenThreads()) return e;
     const event = this.content(e);
     return event === e.event ? e : { ...e, event };
   }
@@ -83,7 +88,7 @@ export class DesktopView {
   messageText(text: string): string {
     if (!this.mentions(text)) return text;
     // What a scheduled follow-up adds to its prompt (see Scheduler.checkReady).
-    text = text.replace(/(\n\nScheduled follow-up for )thread ([0-9a-f-]{36})(?=\.)/g, (all, lead: string, id: string) =>
+    text = text.replace(FOLLOW_UP, (all, lead: string, id: string) =>
       this.hidden(id) ? `${lead}a thread hidden from this computer` : all);
     const note = parseSenderNote(text);
     if (note && this.hidden(note.senderId)) return this.messageText(note.text);
@@ -116,16 +121,17 @@ export class DesktopView {
       }
       case "auto-answered":
         return this.hidden(event.byThread) ? { ...event, byThread: "hidden" } : event;
-      case "reply":
-        return event.blocks.some((b) => this.hidesCall(b))
-          ? { ...event, blocks: event.blocks.map((b) => (this.hidesCall(b) ? { ...b, input: { note: HIDDEN_NOTE } } : b)) } : event;
+      case "reply": {
+        const blocks = event.blocks.map((b) => (b.type === "tool" && this.hidesCall(b.name, b.input, () => this.store.toolCallResult(threadId, b.id, seq)) ? { ...b, input: { note: HIDDEN_NOTE } } : b));
+        return blocks.some((b, i) => b !== event.blocks[i]) ? { ...event, blocks } : event;
+      }
       case "tool-results": {
         const results = event.results.map((r) => this.toolResult(threadId, seq, r));
         return results.some((r, i) => r !== event.results[i]) ? { ...event, results } : event;
       }
       case "setup": {
         const text = this.hidden(this.store.getThread(threadId)?.forkedFrom?.threadId)
-          ? event.text.replace(/^Forked from “[\s\S]*”\./, "Forked from a thread hidden from this computer.") : event.text;
+          ? event.text.replace(FORK, "Forked from a thread hidden from this computer.") : event.text;
         return text === event.text ? event : { ...event, text };
       }
       case "error":
@@ -135,16 +141,25 @@ export class DesktopView {
     }
   }
 
-  private hidesCall(block: ReplyBlock): boolean {
-    return block.type === "tool" && block.name.startsWith(NIMIS_TOOL) && this.mentions(block.input);
+  /** Whether a Nimis tool's input is about a hidden thread: one it names, or one it starts, by what the call answered or else asks for. */
+  private hidesCall(name: string, input: unknown, answer: () => string | undefined = () => undefined): boolean {
+    if (!name.startsWith(NIMIS_TOOL)) return false;
+    if (this.mentions(input)) return true;
+    const tool = name.slice(NIMIS_TOOL.length);
+    if (tool !== "create_thread" && tool !== "manage_thread") return false;
+    const { hideFromComputers, device } = (input ?? {}) as { hideFromComputers?: unknown; device?: unknown };
+    const byDefault = tool === "create_thread" && device === undefined && this.store.getValue<boolean>("hideFromComputers") === true;
+    if (hideFromComputers !== true && !this.store.hasHiddenThreads() && !byDefault) return false;
+    const text = answer();
+    if (text?.match(ID)) return this.mentions(text);
+    return hideFromComputers === true || (byDefault && text === undefined);
   }
 
   /** A Nimis tool's answer, when it names a hidden thread or the call asked about one (whose answer may not repeat its id). */
   private toolResult(threadId: string, seq: number, r: ToolResult): ToolResult {
     const call = this.store.toolCallInput(threadId, r.toolId, seq);
     if (call && !call.name.startsWith(NIMIS_TOOL)) {
-      const text = r.text.replace(/(Answer from watching thread |Denied by the thread watching this one \()([0-9a-f-]{36})/g,
-        (all, lead: string, id: string) => (this.hidden(id) ? `${lead}hidden` : all));
+      const text = r.text.replace(WATCHER, (all, lead: string, id: string) => (this.hidden(id) ? `${lead}hidden` : all));
       return text === r.text ? r : { ...r, text };
     }
     if (!call || (!this.mentions(r.text) && !this.mentions(call.input))) return r;

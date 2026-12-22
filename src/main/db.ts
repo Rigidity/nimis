@@ -975,7 +975,7 @@ export const MIGRATIONS = [
   `ALTER TABLE threads ADD COLUMN hide_from_computers INTEGER CHECK (hide_from_computers IN (0, 1));
    CREATE TABLE hidden_deleted_threads (id TEXT PRIMARY KEY);
    CREATE TRIGGER keep_hidden_thread AFTER DELETE ON threads
-   WHEN OLD.assistant = 0 AND coalesce(OLD.hide_from_computers, (SELECT value = 'true' FROM settings WHERE key = 'hideFromComputers'), 0) = 1
+   WHEN OLD.assistant = 0 AND OLD.privacy IS 'ordinary' AND coalesce(OLD.hide_from_computers, (SELECT value = 'true' FROM settings WHERE key = 'hideFromComputers'), 0) = 1
    BEGIN
      INSERT OR IGNORE INTO hidden_deleted_threads (id) VALUES (OLD.id);
    END;`,
@@ -1511,6 +1511,14 @@ export class Store {
     if (!row) return undefined;
     const event = JSON.parse(String(row.json)) as ThreadEvent;
     return event.kind === "reply" ? event.blocks.find(b => b.type === "tool" && b.id === toolId) as { name: string; input: unknown } | undefined : undefined;
+  }
+
+  /** What the tool call at `after` was answered, once it has been. */
+  toolCallResult(threadId: string, toolId: string, after: number): string | undefined {
+    const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ? AND json LIKE '{"kind":"tool-results"%' AND instr(json, ?) > 0
+      ORDER BY seq LIMIT 1`).get(threadId, after, JSON.stringify(toolId));
+    const event = row && JSON.parse(String(row.json)) as ThreadEvent;
+    return event?.kind === "tool-results" ? event.results.find(r => r.toolId === toolId)?.text : undefined;
   }
 
   /** Whether this process has seen a private thread, including one deleted since. */

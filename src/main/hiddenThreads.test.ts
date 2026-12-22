@@ -13,26 +13,34 @@ import { makeProject, waitFor } from "../test/helpers";
 import { call as httpCall, events as httpEvents, freePort, pair } from "../test/pairedClient";
 import { setup } from "../test/pairedDesktops";
 import { createHandlers } from "./api";
+import { handleAgentRequest } from "./pairedAgents";
 import type { NimisToolName } from "./mcp";
 import { RemoteAccess, type CallTable } from "./remote";
 
 const TITLE = "Sentinel heron plans";
 const WORDS = "sentinelHeronPrompt";
 
-/** Two linked desktops: x (on a) looks at y (on b). `wire` is everything b sent to a. */
+/** Two linked desktops: x (on a) looks at y (on b). `wire` is everything b sent to a, before it's sealed. */
 async function linked() {
   const t = await setup();
   const { a, b, x, y } = t;
   const wire: string[] = [];
-  const [toY, toX] = [x.transport!, y.transport!];
-  x.transport = async (...args) => {
-    const reply = await toY(...args);
-    wire.push(JSON.stringify(reply) ?? "");
-    return reply;
+  type Dispatch = { dispatch(peer: unknown, channel: string, body: unknown): Promise<unknown> };
+  const [owner, viewer] = [y, x] as unknown as [Dispatch, Dispatch];
+  const [answer, take] = [owner.dispatch.bind(y), viewer.dispatch.bind(x)];
+  owner.dispatch = async (...args) => {
+    try {
+      const reply = await answer(...args);
+      wire.push(JSON.stringify(reply) ?? "");
+      return reply;
+    } catch (error) {
+      wire.push(String(error));
+      throw error;
+    }
   };
-  y.transport = (...args) => {
-    wire.push(JSON.stringify(args.slice(1)));
-    return toX(...args);
+  viewer.dispatch = (peer, channel, body) => {
+    wire.push(JSON.stringify(body));
+    return take(peer, channel, body);
   };
   t.hold.a = true;
   const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
@@ -78,6 +86,7 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   const schedules = await tool("list_schedules", { device, projectId: b.project.id });
   expect(schedules.error, schedules.text).toBe(false);
   expect(schedules.text).toContain(shown.id);
+  expect(wire.join("\n")).toContain("Visible work");
   const passive = [...wire, JSON.stringify(x.state()), listed.text, schedules.text].join("\n");
   for (const word of [secret, TITLE, WORDS, "Heron schedule"]) expect(passive).not.toContain(word);
 
@@ -97,7 +106,9 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
     };
     expect(await refusal(secret), request.kind).toBe(await refusal(missing));
   }
-  await expect(human("getEvents", [secret, null])).rejects.toThrow(/unavailable/);
+  const events = (id: string) => human("getEvents", [id, null]).then(() => null, (e: Error) => e.message);
+  expect(await events(secret)).toMatch(/unavailable/);
+  expect(await events(missing)).toBe(await events(secret));
   await expect(human("resolveApproval", [b.backend.pendingApprovals()[0].id, true])).rejects.toThrow(/expired/);
   const named = (text: string, id: string) => text.replaceAll(id, "ID");
   const calls: [NimisToolName, Record<string, unknown>][] = [
@@ -111,7 +122,8 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
     expect(named(there.text, secret), name).toBe(named(nowhere.text, missing));
   }
   const schedule = (threadId: string) => tool("create_schedule", { device, requestId: threadId, userRequested: true, input: { ...scheduleFor(b.project.id), threadId } });
-  expect(await schedule(secret)).toEqual({ error: true, text: expect.stringContaining("Thread unavailable") });
+  expect(await schedule(secret)).toEqual({ error: true, text: expect.stringContaining("Choose an active non-assistant thread") });
+  expect((await schedule(missing)).text).toBe((await schedule(secret)).text);
   const own = b.backend.listSchedules().find(s => s.threadId === secret)!;
   for (const [name, args] of [["update_schedule", { input: scheduleFor(b.project.id) }], ["set_schedule_paused", { paused: true }], ["run_schedule_now", {}], ["delete_schedule", {}]] as const)
     expect(await tool(name, { device, id: own.id, expectedUpdatedAt: own.updatedAt, userRequested: true, ...args }), name).toEqual({ error: true, text: expect.stringContaining("No schedule with that id") });
@@ -149,6 +161,7 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
     expect(JSON.stringify(events)).toContain("please continue");
     expect(JSON.stringify(events)).toContain("All done here.");
     await human("getEvents", [child, null]);
+    expect(wire.join("\n")).toContain("please continue");
     expect((await tool("get_thread", { threadId: child })).error).toBe(false);
     expect((await tool("get_events", { threadId: child })).text).toContain("All done here.");
     expect((await tool("search_thread", { threadId: child, query: TITLE })).text).not.toContain(TITLE);
@@ -199,6 +212,20 @@ it("takes a thread off a linked desktop when hidden, ends its watches and brings
   expect(made.error, made.text).toBe(false);
   await x.poll();
   expect(ids()).toEqual(expect.arrayContaining([id, created, JSON.parse(made.text).id]));
+  // An assignment and a scheduled run, too.
+  a.store.appendEvent(lead, { kind: "user", fromUser: true, text: "Delegate it." });
+  const known = new Set(b.backend.listThreads().map(t => t.id));
+  const fresh = () => b.backend.listThreads().filter(t => !known.has(t.id));
+  expect((await tool("manage_desktop_work", { action: "start", device: y.state().id, request: randomUUID(), project: b.project.id, text: "hello", reason: "Only there" })).error).toBe(false);
+  await x.poll();
+  await waitFor(() => fresh().length === 1, "assignment");
+  const { device } = x.pairedThreads()[0];
+  const planned = await tool("create_schedule", { device, requestId: "new", input: { ...scheduleFor(b.project.id), when: { kind: "cron", cron: "@hourly" } } });
+  expect(planned.error, planned.text).toBe(false);
+  b.store.saveSchedule({ ...b.store.getSchedule(JSON.parse(planned.text).id)!, nextRunAt: Date.now() - 60_000 });
+  await b.backend.runDueSchedules();
+  await waitFor(() => fresh().length === 2, "scheduled thread");
+  expect(fresh().map(t => t.hideFromComputers)).toEqual([false, false]);
 });
 
 it("stops a linked desktop's schedules, PR news and assignments for a thread once it's hidden", async () => {
@@ -242,6 +269,16 @@ it("stops a linked desktop's schedules, PR news and assignments for a thread onc
   await x.poll();
   await x.poll();
   expect(await jobs()).toContain("unavailable");
+  const steer = vi.spyOn(b.backend, "steerDesktopWorker");
+  const [job] = x.state().jobs;
+  // As from a desktop that hasn't heard yet.
+  for (const action of ["steer", "stop"] as const)
+    expect(await y["execute"]({ action, id: job.id, owner: job.owner, project: job.project, reason: "Only there", operation: randomUUID(), text: "keep going", ceiling: "auto" }, y["peers"].get(x.state().id)!))
+      .toEqual({ error: "Assignment unavailable." });
+  expect(steer).not.toHaveBeenCalled();
+  // Agents on its own computer still see who has the PR.
+  const local = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "lead", hideFromComputers: true });
+  expect(JSON.stringify(y.inspect(local.id, { project: b.project.name, ref: "acme/app#1" }).route)).toContain(id);
   b.github.setStatus("acme/app", 1, { checks: "passing" });
   await b.backend.refreshLinks(id);
   expect(owner.prNews?.[x.state().id]).toBeUndefined();
@@ -254,6 +291,96 @@ it("stops a linked desktop's schedules, PR news and assignments for a thread onc
   b.backend.setHideFromComputers(id, false);
   await due();
   await waitFor(() => prompts() === before + 1, "scheduled turn");
+});
+
+it("refuses hidden threads on their own computer, whatever the other one asks, and leaves them out of its counts", async () => {
+  const { b, x, y, wire, start, idle } = await linked();
+  const [visible, secret] = [await start("hello", "Visible work"), await start("hello", TITLE, undefined, { hideFromComputers: true })];
+  await Promise.all([idle(visible), idle(secret)]);
+  // As from a desktop whose list is out of date, or that doesn't check.
+  const sender = { thread: randomUUID(), permissionMode: "auto" as const };
+  const requests = (id: string) => [
+    { kind: "read", id, sender }, { kind: "send", id, sender, text: "hi" }, { kind: "interrupt", id, sender }, { kind: "settle", id, sender, userRequested: true },
+    { kind: "snooze", id, sender, minutes: 5 }, { kind: "rename", id, sender, title: "Mine" }, { kind: "changes", id, sender },
+    { kind: "manage", id, sender, change: { action: "delete", removeWorktree: false }, userRequested: true },
+    { kind: "inspect", id, sender, tool: "get_events", args: { threadId: id } },
+  ];
+  const missing = randomUUID();
+  for (const [i, request] of requests(secret).entries()) {
+    const refusal = (r: unknown) => handleAgentRequest(b.backend, r).then(() => "", (e: Error) => e.message);
+    const text = await refusal(request);
+    expect(text, request.kind).toMatch(/No thread has the id|unavailable/);
+    expect(text.replace(secret, "ID"), request.kind).toBe((await refusal(requests(missing)[i])).replace(missing, "ID"));
+  }
+  expect(b.thread(secret)).toMatchObject({ title: TITLE, settledAt: null, snoozedUntil: null });
+  expect(b.queued(secret)).toEqual([]);
+
+  const count = { taskIds: ["t"], subagents: 1, otherTasks: 0 };
+  vi.spyOn(b.backend, "liveTasks").mockReturnValue({ [visible]: count, [secret]: count });
+  vi.spyOn(b.backend, "pendingFormIds").mockReturnValue({ [visible]: ["f"], [secret]: ["f"] });
+  vi.spyOn(b.backend, "changeTotals").mockReturnValue({ [visible]: { files: 1 }, [secret]: { files: 1 } } as never);
+  vi.spyOn(b.backend, "titlingThreads").mockReturnValue([visible, secret]);
+  const work = (id: string, ownerId: string, threadIds: string[]) => ({ id, ownerId, assistant: false, pr: "acme/app#1", threadIds, updatedAt: 1 });
+  vi.spyOn(b.backend, "listPrAssignments").mockReturnValue([work("a", secret, [visible]), work("b", visible, [secret]), work("c", visible, [secret, visible])]);
+  const respond = vi.spyOn(b.backend, "respondDecision").mockReturnValue();
+  wire.length = 0;
+  await x.poll();
+  const { tasks, forms, sidebar } = x.state().directory!;
+  for (const ids of [Object.keys(tasks), Object.keys(forms!), Object.keys(sidebar!.totals), sidebar!.titling, Object.keys(sidebar!.revisions!)]) expect(ids).toEqual([visible]);
+  const at = { device: y.state().id, trustId: x.state().trustId! };
+  expect((await x.ui({ op: "view", ...at })).view!.work).toEqual([work("c", visible, [visible])]);
+  for (const target of [{ id: "a", worker: visible }, { id: "b", worker: visible }, { id: "c", worker: secret }])
+    await expect(x.ui({ op: "human", ...at, method: "respondDecision", args: [{ kind: "changes", text: "Do it", target }] } as never)).rejects.toThrow(/unavailable/);
+  expect(respond).not.toHaveBeenCalled();
+  expect(wire.join("\n")).not.toContain(secret);
+});
+
+it("hides the call that starts a hidden thread, before and after it's answered", async () => {
+  const { b, x, wire, remote, hold, ask } = await linked();
+  hold.b = true;
+  const { id } = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "lead", title: "Visible lead", permissionMode: "auto" });
+  await waitFor(() => remote.has(id), "lead active");
+  await x.poll();
+  const read = async () => JSON.stringify((await ask({ kind: "read", id, after: 0 })).events);
+  const input = { prompt: WORDS, title: TITLE, workspace: "local", watch: [] };
+  const say = (toolId: string, args: Record<string, unknown>) =>
+    b.store.appendEvent(id, { kind: "reply", blocks: [{ type: "tool", id: toolId, name: "mcp__nimis__create_thread", input: args }] });
+  const run = async (toolId: string, args: Record<string, unknown>) => {
+    const result = await remote.get(id)!.nimis.call("create_thread", args);
+    const { text } = result.content[0] as { text: string };
+    expect(result.isError, text).toBeFalsy();
+    b.store.appendEvent(id, { kind: "tool-results", results: [{ toolId, text, isError: false }] });
+    return JSON.parse(text).id as string;
+  };
+  // The first hidden thread: nothing else is hidden when the call is seen.
+  say("one", { ...input, hideFromComputers: true });
+  expect(await read()).not.toContain(TITLE);
+  const first = await run("one", { ...input, hideFromComputers: true });
+  expect(await read()).not.toMatch(new RegExp(`${TITLE}|${WORDS}|${first}`));
+  // Hidden by the setting, then shown.
+  b.backend.setHideFromComputers(id, false);
+  await b.backend.updateSettings({ hideFromComputers: true });
+  say("two", input);
+  expect(await read()).not.toContain(TITLE);
+  const second = await run("two", input);
+  expect(await read()).not.toMatch(new RegExp(`${TITLE}|${WORDS}|${second}`));
+  expect(wire.join("\n")).not.toContain(TITLE);
+  b.backend.setHideFromComputers(second, false);
+  expect(await read()).toContain(TITLE);
+  // While it waits for approval.
+  const request = { id: "r", threadId: id, toolName: "mcp__nimis__create_thread", input: { ...input, hideFromComputers: true } };
+  expect(JSON.stringify(b.backend.desktopView.approvals([request] as never))).not.toContain(TITLE);
+});
+
+it("answers about a hidden schedule creator only for schedules it made on the other desktop", async () => {
+  const { b, x, y, start, idle } = await linked();
+  const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
+  await idle(secret);
+  const ask = (thread: string) => y["dispatch"](y["peers"].get(x.state().id)!, "human", { op: "scheduleCreator", device: y.state().id, thread });
+  expect(await ask(secret)).toEqual(await ask(randomUUID()));
+  vi.spyOn(y, "scheduleDependsOn").mockReturnValue(true);
+  expect(await ask(secret)).toMatchObject({ permissionMode: "auto" });
+  expect(b.thread(secret)).toBeDefined();
 });
 
 it("refuses a diff when the thread is hidden while it's read, and names no hidden worker in a settle report", async () => {
@@ -312,6 +439,14 @@ it("starts a hidden thread's children and forks hidden, leaves assistants out, a
   backend.setHideFromComputers(secret.id, true);
   await backend.updateSettings({ hideFromComputers: false });
   expect([plain, secret].map(s => t.store.isHiddenFromComputers(s.id))).toEqual([false, true]);
+
+  // What only the setting hides goes back to being visible with it, threads it started included.
+  await backend.updateSettings({ hideFromComputers: true });
+  const parent = await start();
+  const worker = await start(parent.id);
+  expect([parent, worker].map(s => t.store.isHiddenFromComputers(s.id))).toEqual([true, true]);
+  await backend.updateSettings({ hideFromComputers: false });
+  expect([parent, worker].map(s => t.store.isHiddenFromComputers(s.id))).toEqual([false, false]);
 
   const assistant = await backend.createAssistant({ permissionMode: "auto" });
   expect(() => backend.setHideFromComputers(assistant.id, true)).toThrow(/assistant/);

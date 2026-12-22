@@ -20,7 +20,7 @@ import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, m
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseSenderNote, withSenderNote } from "@shared/threadRefs";
+import { FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL, withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
 import {
   type ApprovalRequest,
@@ -3721,8 +3721,7 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       parentId: fromThread ?? null,
-      // A thread that a hidden one started, or a fork of one, starts hidden.
-      hideFromComputers: [fromThread, fork?.origin.threadId].some(from => from && this.store.isHiddenFromComputers(from)) || (input.hideFromComputers ?? null),
+      hideFromComputers: this.startsHidden(input.hideFromComputers, [fromThread, fork?.origin.threadId]),
       ...(local && { privacy: "private" as const }),
     });
     // Watched from the start, so no news is missed.
@@ -3768,6 +3767,16 @@ export class Backend {
       void this.autoRetitle(id);
     }
     return thread;
+  }
+
+  /**
+   * A new thread's own choice. One that a hidden thread started, or a fork of one, starts hidden: for
+   * good when that's hidden by its own choice, else for as long as the setting hides them both.
+   */
+  private startsHidden(own: boolean | undefined, from: (string | undefined)[]): boolean | null {
+    const hidden = from.filter(id => id !== undefined && this.store.isHiddenFromComputers(id));
+    if (!hidden.length) return own ?? null;
+    return own === true || hidden.some(id => this.store.getThread(id!)?.hideFromComputers) || null;
   }
 
   async wakeUser(threadId: string, requestId: string, message: string, workers: string[], spokenReason?: WakeRequest["spokenReason"]) {
@@ -4720,7 +4729,7 @@ export class Backend {
         throw new Error("Claude Code no longer has this thread's session (it deletes old ones after a while), so there's nothing for a fork to carry on from.");
       }
     }
-    const from = `Forked from “${parent.title}”.`;
+    const from = `${FORKED_FROM}${parent.title}”.`;
     const recorded = this.store.turnCommit(threadId, point.resultSeq);
     let commit: string;
     let note: string;
@@ -7582,8 +7591,8 @@ export class Backend {
     if (prConflicts !== undefined && pr === undefined) throw new Error("Give pr for prConflicts.");
     const target = threadId === undefined ? undefined
       : autoSettle !== undefined || hideFromComputers !== undefined || prConflicts !== undefined ? this.controlTarget(self, threadId, true, { anyPermission: true, settledTarget: true }) : this.mustThread(threadId);
-    // Only PRs it implements have conflict resolution: checked here so nothing is saved before a refusal.
     if (hideFromComputers !== undefined && target?.assistant) throw new Error(ASSISTANT_NOT_HIDDEN);
+    // Only PRs it implements have conflict resolution: checked here so nothing is saved before a refusal.
     const link = pr === undefined ? undefined : target?.links.find(l => l.kind === "github-pr" && l.role === "implementing" && l.ref.toLowerCase() === pr.toLowerCase());
     if (pr !== undefined && !link) throw new Error("Choose a PR that thread implements, by owner/repo#number.");
     const current = this.getSettings();
@@ -8521,9 +8530,9 @@ export class Backend {
     }
     const updatedInput = pending.form ? { answers: decision.answers } : answered && { ...request.input, answers: Object.fromEntries(
       // @prompt Answers and denials from a watcher
-      Object.entries(answered).map(([key, value]) => [key, `Answer from watching thread ${fromThread}: ${value}`]),
+      Object.entries(answered).map(([key, value]) => [key, `${WATCHER_ANSWER}${fromThread}: ${value}`]),
     ) };
-    const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `Denied by the thread watching this one (${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
+    const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `${WATCHER_DENIAL}${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
       // @endprompt
     this.settleApproval(approvalId, decision.allow, message, fromThread, updatedInput);
     return request;

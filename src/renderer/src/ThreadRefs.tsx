@@ -84,7 +84,7 @@ export function ThreadChip({ threadId, className }: { threadId: string; classNam
   if (!found) {
     return (
       <span className={cn("inline-flex items-center gap-1 text-muted-foreground italic", className)} title={`Thread ${threadId}`}>
-        a deleted thread
+        {threadId === "hidden" ? "a hidden thread" : "a deleted thread"}
       </span>
     );
   }

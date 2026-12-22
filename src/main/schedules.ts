@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
 import { checkCommand, NO_PROJECT, needsAttention } from "@shared/types";
-import { withSenderNote } from "@shared/threadRefs";
+import { FOLLOW_UP_FOR, withSenderNote } from "@shared/threadRefs";
 import { upgradePermissionMode, parsePermissionMode, isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
 import { randomUUID } from "node:crypto";
 import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from "@shared/schedule";
@@ -647,7 +647,7 @@ export class Scheduler {
       if (binding && binding.route.delivery !== "thread") {
         recipient = binding.owner;
         const context = target ? `thread ${target.id}` : `project ${s.projectId}`;
-        prompt += `\n\nScheduled follow-up for ${context}.`;
+        prompt += `\n\n${FOLLOW_UP_FOR}${context}.`;
         if (s.briefing) prompt += "\n\n" + this.host.briefingContext(s.projectId, s.briefedAt);
       } else if (target) {
         recipient = target;
