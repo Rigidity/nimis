@@ -295,6 +295,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     reviewFile: (id, request) => backend.reviewFile(id, request),
     viewedPaths: (id) => backend.viewedPaths(id),
     setViewed: (id, key, text, mode) => backend.setViewed(id, key, text, mode),
+    turnChanges: (threadId) => backend.turnChanges(threadId),
     getChanges: (threadId: string) => backend.getChanges(threadId),
     getFileDiff: (threadId: string, section: ChangeSection, path: string, untracked: boolean) => backend.getFileDiff(threadId, section, path, untracked),
     changeTotals: async () => backend.changeTotals(await showPrivate()),

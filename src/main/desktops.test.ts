@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { legacyPair } from "../test/legacyPair";
 import { feedSdk } from "../test/sdkEvents";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -6,8 +6,8 @@ import { EventEmitter } from "node:events";
 import type Bonjour from "bonjour-service";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { makeBackend, makeProject, makeRepo, sh, waitFor, githubRemotes } from "../test/helpers";
-import { Store, MIGRATIONS } from "./db";
+import { makeBackend, makeProject, makeRepo, sh, waitFor, githubRemotes, rewindToPermissionUpgrade } from "../test/helpers";
+import { Store } from "./db";
 import { approve, setup, unpaired } from "../test/pairedDesktops";
 import { handleAgentRequest } from "./pairedAgents";
 import { replyCursor } from "./replyPage";
@@ -208,7 +208,7 @@ it.each(["default", "acceptEdits", "auto"])("rechecks queued work against the or
   x.shutdown();
   // Reopen the persisted assignment with the lead's pre-upgrade mode.
   a.store["db"].prepare("UPDATE threads SET permission_mode=? WHERE id=?").run(mode, lead.id);
-  a.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+  rewindToPermissionUpgrade(a.store);
   const store = new Store(a.store.file);
   const restored = new Desktops(a.backend, store);
   onTestFinished(() => { restored.shutdown(); store["db"].close(); });
@@ -250,7 +250,7 @@ it.each([
   Object.assign(journal.jobs[0].queue[0], { ceiling: mode });
   a.store.setSetting("pairedDesktops.v1", journal);
   a.store["db"].prepare("UPDATE threads SET permission_mode=? WHERE id=?").run(mode, lead.id);
-  a.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+  rewindToPermissionUpgrade(a.store);
   const store = new Store(a.store.file);
   const restored = new Desktops(a.backend, store);
   onTestFinished(() => { restored.shutdown(); store["db"].close(); });
@@ -282,7 +282,7 @@ it("rechecks the original receipt on the receiving Mac before accepting a queued
   const journal = y["data"];
   Object.assign(Object.values(journal.receipts)[0], { ceiling: "default" });
   b.store.setSetting("pairedDesktops.v1", journal);
-  b.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+  rewindToPermissionUpgrade(b.store);
   const store = new Store(b.store.file);
   const restored = new Desktops(b.backend, store);
   onTestFinished(() => { restored.shutdown(); store["db"].close(); });
@@ -759,6 +759,19 @@ it("creates a host worktree, reads tools and diffs, and answers a question over 
   const diff = { kind: "diff", id, path: file.path, section: "uncommitted", untracked: false } as const;
   expect((await call(diff)).diff).toContain("README.md");
   await expect(call({ ...diff, path: "../outside" })).rejects.toThrow();
+  // What one turn changed, listed with the conversation.
+  await b.backend.turnsRecorded();
+  const [turn] = (await call({ kind: "read", id, after: 0 })).conversation!.turns!;
+  expect(turn.files).toBeGreaterThan(0);
+  const { files } = (await call({ kind: "changes", id, turn: turn.seq })).turn!;
+  expect(files).toHaveLength(turn.files);
+  appendFileSync(join(b.store.getThread(id)!.worktreePath!, files[0].path), "since the turn\n");
+  const since = { ...diff, path: files[0].path };
+  expect((await call(since)).diff).toContain("since the turn");
+  const { diff: during } = await call({ ...since, turn: turn.seq });
+  expect(during).toContain(files[0].path);
+  expect(during).not.toContain("since the turn");
+  await expect(call({ ...diff, path: "../outside", turn: turn.seq })).rejects.toThrow();
   await call({ kind: "send", id, revision: (await read(id)).revision, operation: randomUUID(), text: "question" });
   await waitFor(() => !!b.backend.pendingApprovals().length, "question");
   const q = (await read(id)).approvals[0];

@@ -4,7 +4,8 @@ import { AlertCircle, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVert
 import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
-import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent } from "@shared/types";
+import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent, type TurnChanges } from "@shared/types";
+import { TurnLink } from "./turnChanges";
 import { AssistantSettingsReview } from "./AssistantSettingsReview";
 import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
@@ -390,6 +391,8 @@ export const Timeline = memo(function Timeline({
   forkSeqs,
   forks,
   onFork,
+  turns,
+  onOpenTurn,
   onDraftReply,
   onOpenThread,
   onOpenLocal,
@@ -432,6 +435,9 @@ export const Timeline = memo(function Timeline({
   forks: ForkRef[];
   /** Starts a fork after the reply at `seq`. */
   onFork: (seq: number) => void;
+  /** What the thread's turns changed, and showing one's changes by the seq of the event that ended it. */
+  turns?: TurnChanges[];
+  onOpenTurn?: (seq: number) => void;
   onDraftReply?: (text: string) => void;
   onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
@@ -518,11 +524,12 @@ export const Timeline = memo(function Timeline({
       title,
       forksAt: forksByReply(forks),
       onFork,
+      turnLink: (key) => <TurnLink turn={turns?.find((t) => t.seq === Number(key))} onOpen={onOpenTurn} />,
       onDraftReply,
       onOpenThread,
       onOpenLocal,
     };
-  }, [assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, turns, onOpenTurn, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -735,6 +742,8 @@ type Ctx = {
   /** The forks started after each reply, by its seq. */
   forksAt: Map<number, ForkRef[]>;
   onFork: (seq: number) => void;
+  /** The link to what the turn changed that the row with this key ended. */
+  turnLink: (key: string) => ReactNode;
   onDraftReply?: (text: string) => void;
   onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
@@ -943,7 +952,12 @@ const ItemList = memo(function ItemList({
           </NoticeCard>
         );
       case "error":
-        return <ErrorRow key={item.key} at={item.at} text={item.text} />;
+        return (
+          <div key={item.key} className="flex flex-col items-start gap-1">
+            <ErrorRow at={item.at} text={item.text} />
+            {ctx.turnLink(item.key)}
+          </div>
+        );
       case "resumed": {
         const lost = item.lostTasks?.map((t) => t.description).join(" · ");
         return (
@@ -988,6 +1002,7 @@ const ItemList = memo(function ItemList({
               {item.label} · {formatDuration(item.durationMs)}
               <DividerTime at={item.at} />
             </span>
+            {ctx.turnLink(item.key)}
             {item.ok && ctx.assistantId &&
               <ReplyMemoryButton key={ctx.threadId} assistantId={ctx.assistantId} threadId={ctx.threadId} seq={Number(item.key)} />}
             <Separator className="flex-1" />
@@ -1008,7 +1023,7 @@ function NoticeRows({ rows }: { rows: string[] }) {
 
 function ErrorRow({ text, at }: { text: string; at?: number }) {
   return (
-    <div className="flex items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">
+    <div className="flex w-full items-start gap-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm whitespace-pre-wrap break-words">
       <AlertCircle className="mt-0.5 size-4 shrink-0 text-destructive" />
       <span className="min-w-0 flex-1">{text}</span>
       <Timestamp at={at} className="mt-0.5" />

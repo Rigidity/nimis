@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDERS } from "@shared/providers";
 import type { PlanUsage, ScheduleInput } from "@shared/types";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
-import { makeBackend, makeProject, waitFor, legacyPrivateAssistant } from "../test/helpers";
+import { makeBackend, makeProject, waitFor, legacyPrivateAssistant, rewindToPermissionUpgrade } from "../test/helpers";
 import { MAX_TIMER_MS, Scheduler } from "./schedules";
-import { MIGRATIONS, Store } from "./db";
+import { Store } from "./db";
 import { readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 
 const MINUTE = 60_000;
@@ -477,7 +477,7 @@ describe("schedules", () => {
     if (paused) tools.pauseFor(id, task.id, task.updatedAt, true);
     // Reopen the same database as an installation where the owner lowered its limit.
     t.store["db"].prepare("UPDATE threads SET permission_mode='default' WHERE id=?").run(id);
-    t.store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex(m => m.includes("askNimisTools")));
+    rewindToPermissionUpgrade(t.store);
     new Store(t.store.file)["db"].close();
     const [saved] = tools.listFor(id, t.project.id);
     expect(saved).toMatchObject({ paused: true, managed: false, user: true });

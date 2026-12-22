@@ -101,6 +101,7 @@ const methods = {
   setViewed: true,
   getChanges: true,
   getFileDiff: true,
+  turnChanges: true,
   changeTotals: true,
   draftCommitPr: true,
   commitAndPr: true,

@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { constants, existsSync, realpathSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, open, readlink, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -12,8 +12,13 @@ const execFileAsync = promisify(execFile);
 type GitOptions = { env?: NodeJS.ProcessEnv; maxBuffer?: number; signal?: AbortSignal; timeout?: number };
 
 /** Runs git by its absolute path (see `command`): spawning it by name blocks the main thread for far longer. */
-function run(args: string[], options: GitOptions & { cwd?: string } = {}) {
-  return execFileAsync(command("git"), args, options).catch((err: unknown) => {
+function run(args: string[], options: GitOptions & { cwd?: string } = {}, input?: string) {
+  const running = execFileAsync(command("git"), args, options);
+  if (input !== undefined) {
+    running.child.stdin?.on("error", () => {}); // It exited without reading it all; its exit code says why.
+    running.child.stdin?.end(input);
+  }
+  return running.catch((err: unknown) => {
     forgetCommand("git", err);
     throw err;
   });
@@ -176,9 +181,9 @@ export interface BoundedOutput {
  * at either, and resolves with whatever exit code it gave rather than rejecting. Rejects if `signal`
  * aborts it or git can't be started.
  */
-export async function gitBounded(cwd: string, args: string[], options: { timeoutMs: number; maxChars: number; env?: Record<string, string>; signal?: AbortSignal }): Promise<BoundedOutput> {
+export async function gitBounded(cwd: string, args: string[], options: { timeoutMs: number; maxChars: number; env?: Record<string, string>; signal?: AbortSignal; input?: string }): Promise<BoundedOutput> {
   try {
-    const { stdout, stderr } = await run(args, { cwd, env: options.env && { ...process.env, ...options.env }, maxBuffer: options.maxChars, signal: options.signal, timeout: options.timeoutMs });
+    const { stdout, stderr } = await run(args, { cwd, env: options.env && { ...process.env, ...options.env }, maxBuffer: options.maxChars, signal: options.signal, timeout: options.timeoutMs }, options.input);
     return { code: 0, stdout, stderr, cut: false, timedOut: false };
   } catch (err) {
     if (options.signal?.aborted) throw options.signal.reason;
@@ -195,19 +200,26 @@ export async function gitBounded(cwd: string, args: string[], options: { timeout
  * Runs `use` with an environment pointing git at a copy of the checkout's index. Comparing the files on
  * disk with the index (`git diff HEAD`) refreshes the index's stat cache, writing it under index.lock, even
  * with --no-optional-locks; on the copy, the user's (and Claude's) own `git add` or `commit` can't collide.
+ * `index` is where the checkout's index is, for a caller that knows.
  */
-async function privateIndex<T>(cwd: string, use: (env: Record<string, string>) => Promise<T>): Promise<T> {
-  const index = await git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "index");
+export async function privateIndex<T>(cwd: string, use: (env: Record<string, string>) => Promise<T>, index?: string): Promise<T> {
+  index ??= await git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "index");
   const dir = await mkdtemp(join(tmpdir(), "nimis-index-"));
   try {
     const copy = join(dir, "index");
     // git replaces the index by renaming a new one over it, so the copy is never half written. A
-    // checkout with no index yet (nothing ever staged) has nothing to copy.
-    const copied = await copyFile(index, copy).then(
-      () => true,
-      () => false,
-    );
-    return await use(copied ? { GIT_INDEX_FILE: copy } : {});
+    // checkout with no index yet (nothing ever staged) has nothing to copy, and git takes a missing
+    // index as an empty one. Any other failure mustn't pass for that.
+    try {
+      // The copy keeps the index's time, which git compares files' with to know which it must read again:
+      // one rewritten at the same length just after it was staged looks unchanged otherwise.
+      const { mtimeMs } = await stat(index);
+      await copyFile(index, copy);
+      await utimes(copy, Math.floor(mtimeMs) / 1000, Math.floor(mtimeMs) / 1000);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    return await use({ GIT_INDEX_FILE: copy });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -237,7 +249,7 @@ function changeStatus(letter: string): FileChangeStatus {
 }
 
 /** The files `git diff <range>` changes, with their line counts. A range against the files on disk needs `env` from privateIndex. */
-async function diffFiles(cwd: string, range: string[], env?: Record<string, string>): Promise<FileChange[]> {
+export async function diffFiles(cwd: string, range: string[], env?: Record<string, string>): Promise<FileChange[]> {
   const [names, counts] = await Promise.all([
     gitOutput(cwd, [...DIFF, "--name-status", "-z", ...range, "--"], { env }),
     gitOutput(cwd, [...DIFF, "--numstat", "-z", ...range, "--"], { env }),
@@ -306,7 +318,7 @@ async function untrackedFiles(cwd: string): Promise<{ files: FileChange[]; omitt
 }
 
 /** Adds up line counts (binary files count as none), and how many distinct files changed. */
-function sumChanges(...lists: FileChange[][]): ChangeTotals {
+export function sumChanges(...lists: FileChange[][]): ChangeTotals {
   const paths = new Set<string>();
   let added = 0;
   let removed = 0;
@@ -363,11 +375,12 @@ export async function findChange(cwd: string, base: string | null, section: Chan
 /**
  * The unified diff of one file `listChanges` listed: in `section` "committed", from `base` to HEAD;
  * in "uncommitted", from HEAD to the file as it is now (for an untracked file, the whole file as added).
+ * `to` is another commit to compare "committed" with than HEAD.
  */
-export async function fileDiff(cwd: string, base: string | null, section: ChangeSection, file: FileChange): Promise<string> {
+export async function fileDiff(cwd: string, base: string | null, section: ChangeSection, file: FileChange, to = "HEAD"): Promise<string> {
   const paths = file.oldPath ? [file.oldPath, file.path] : [file.path];
   const maxChars = MAX_DIFF_CHARS;
-  if (section === "committed") return base ? gitOutput(cwd, [...DIFF, base, "HEAD", "--", ...paths], { maxChars }) : "";
+  if (section === "committed") return base ? gitOutput(cwd, [...DIFF, base, to, "--", ...paths], { maxChars }) : "";
   // Exits 1 when the files differ, which they always do here.
   if (file.untracked) return gitOutput(cwd, ["diff", "--no-ext-diff", "--no-color", "--no-index", "--", "/dev/null", file.path], { ok: [1], maxChars });
   return privateIndex(cwd, (env) => gitOutput(cwd, [...DIFF, "HEAD", "--", ...paths], { env, maxChars }));
@@ -421,7 +434,8 @@ export async function workAtRisk(path: string): Promise<string | null> {
     () => true,
     () => false,
   );
-  if (!onBranch && (await git(path, "for-each-ref", "--contains", "HEAD", "--count=1")) === "") {
+  // Not just any ref: Nimis's own snapshots of turns (see turnSnapshots.ts) have HEAD as a parent, and go with the thread.
+  if (!onBranch && (await git(path, "for-each-ref", "--contains", "HEAD", "--count=1", "refs/heads", "refs/tags", "refs/remotes")) === "") {
     return "it has commits on a detached HEAD that no branch contains";
   }
   return null;

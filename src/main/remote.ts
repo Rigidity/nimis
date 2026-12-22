@@ -190,6 +190,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   setViewed: "id",
   getChanges: "id",
   getFileDiff: "id",
+  turnChanges: "id",
   changeTotals: true,
   draftCommitPr: "id",
   commitAndPr: "id",

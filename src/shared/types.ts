@@ -1806,6 +1806,38 @@ export interface ThreadChanges {
   totals: ChangeTotals;
 }
 
+/** What one of a thread's turns changed in its checkout, whoever changed it (see main/turnSnapshots.ts). */
+export interface TurnChanges {
+  /** The event that ended the turn: its result, or the error that cut it off. */
+  seq: number;
+  at: number;
+  files: number;
+  added: number;
+  removed: number;
+  /** The start of the message that began the turn; null when none did. */
+  prompt: string | null;
+  /** Why the turn's changes weren't recorded, or null. */
+  problem: string | null;
+  /**
+   * Where the changes are counted from, when not from the turn's own start: an earlier turn (the end of
+   * the one before if it left work running in the background or this one's start was missed, or the start
+   * of the first one since that couldn't be recorded), before a quit that it was resumed after, or for a
+   * first turn whose start was missed, the commit the thread was on.
+   */
+  since: "last-turn" | "resumed" | "commit" | null;
+  /** Nimis closed during the turn, so its end is what the folder held when Nimis opened again. */
+  reopened: boolean;
+  /** Changed files too large to show. */
+  skipped: number;
+}
+
+/** A turn's changes as a review source (see ReviewRequest.source), and the turn of one, or null for another source. */
+export const turnSource = (seq: number) => `turn:${seq}`;
+export function turnOf(source: string): number | null {
+  const m = /^turn:([1-9]\d*)$/.exec(source);
+  return m ? Number(m[1]) : null;
+}
+
 export type AlertMembers = { threadId: string; stamp: string }[];
 
 /** Pushed from main to renderer. */
@@ -1844,6 +1876,8 @@ export type BackendEvent =
   | { type: "viewed-changed"; threadId: string; key: string; marked: boolean }
   /** A thread's change totals were counted again (and differ), or it no longer has any to show (null). Not persisted. */
   | { type: "changes-updated"; threadId: string; totals: ChangeTotals | null }
+  /** Another of the thread's turns was recorded (see NimisApi.turnChanges). Not persisted. */
+  | { type: "turn-changes-updated"; threadId: string }
   /**
    * The thread just started needing the user (see needsAttention): its turn finished or failed, a
    * tool call wants approval, or its snooze ended. For alerts (a sound, a bounce); the thread's state arrives as thread-updated.
@@ -2206,6 +2240,8 @@ export interface NimisApi {
   getChanges(threadId: string): Promise<ThreadChanges | null>;
   /** The unified diff of one file listed by getChanges, in that section (`untracked` as listed: a path can be both a tracked change and an untracked file). */
   getFileDiff(threadId: string, section: ChangeSection, path: string, untracked: boolean): Promise<string>;
+  /** What each of the thread's recent turns changed, newest first. reviewList and reviewFile read one's files (see turnSource). */
+  turnChanges(threadId: string): Promise<TurnChanges[]>;
   /** The last counted change totals of each worktree thread, by thread id; threads not yet counted are left out. */
   changeTotals(): Promise<Record<string, ChangeTotals>>;
   /**

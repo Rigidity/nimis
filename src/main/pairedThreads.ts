@@ -1,19 +1,20 @@
 import { completedAssistant } from "@shared/attention";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { checkCommand, generalTasks, isBusy, NO_PROJECT, providerOfModel } from "@shared/types";
+import { checkCommand, generalTasks, isBusy, NO_PROJECT, providerOfModel, turnSource } from "@shared/types";
 import { newThreadDefaults } from "@shared/projectDefaults";
 import type { DesktopDirectory, DesktopRequest, DesktopResponse } from "@shared/desktop";
 import type { Backend } from "./backend";
 import type { Store } from "./db";
 
 const id = z.string().min(1);
+const turn = z.number().int().positive();
 const change = { id, operation: z.string().uuid(), revision: z.string() };
 const text = z.string().trim().min(1).max(32000);
 const request = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read"), id, after: z.number().int().nonnegative() }),
-  z.strictObject({ kind: z.literal("changes"), id }),
-  z.strictObject({ kind: z.literal("diff"), id, section: z.enum(["committed", "uncommitted"]), path: id, untracked: z.boolean() }),
+  z.strictObject({ kind: z.literal("changes"), id, turn: turn.optional() }),
+  z.strictObject({ kind: z.literal("diff"), id, section: z.enum(["committed", "uncommitted"]), path: id, untracked: z.boolean(), turn: turn.optional() }),
   z.strictObject({ kind: z.literal("dismiss"), id, approval: id, wake: id.optional() }),
   z.strictObject({ kind: z.literal("seen"), id, at: z.union([z.number(), id]), wake: id.optional() }),
   z.strictObject({ kind: z.literal("sidebar"), ...change, command: z.discriminatedUnion("action", [
@@ -134,6 +135,8 @@ export class PairedThreads {
       }
       return {};
     }
+    if (a.kind === "changes" && a.turn) return { turn: await b.reviewList(id, turnSource(a.turn)) };
+    if (a.kind === "diff" && a.turn) return { diff: await b.turnDiff(id, a.turn, a.path) };
     if (a.kind === "changes") return { changes: await b.getChanges(id) };
     if (a.kind === "diff") return { diff: await b.getFileDiff(id, a.section, a.path, a.untracked) };
     // Silent replies have no inbox timestamp. Bind their acknowledgement to
@@ -174,7 +177,7 @@ export class PairedThreads {
     if (a.kind === "read") {
       const events = this.store.desktopEvents(id, a.after);
       const more = (events.at(-1)?.seq ?? a.after) < this.store.lastEventSequence(id);
-      return { events, conversation: { thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more } };
+      return { events, conversation: { thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more, turns: b.turnChanges(id) } };
     }
     if (!delivery || a.revision !== stamp) throw new Error(changed);
     if ("text" in a) checkCommand(a.text, thread.provider, !!thread.sessionId, false);

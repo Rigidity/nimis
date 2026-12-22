@@ -78,6 +78,7 @@ export interface DesktopResponse {
   directory?: DesktopDirectory;
   conversation?: DesktopConversation;
   changes?: import("./types").ThreadChanges | null;
+  turn?: import("./types").ReviewList;
   diff?: string;
   created?: string;
   state?: DesktopState;
@@ -163,11 +164,14 @@ export interface DesktopConversation {
   canSteer: boolean;
   revision: string;
   more: boolean;
+  /** What its recent turns changed (see NimisApi.turnChanges). A Mac on an older version doesn't say, and can't be asked for one's changes. */
+  turns?: import("./types").TurnChanges[];
 }
 export type DesktopRequest =
   | { kind: "read"; id: string; after: number }
-  | { kind: "changes"; id: string }
-  | { kind: "diff"; id: string; section: import("./types").ChangeSection; path: string; untracked: boolean }
+  /** With `turn` (one of DesktopConversation.turns), what that turn changed instead. */
+  | { kind: "changes"; id: string; turn?: number }
+  | { kind: "diff"; id: string; section: import("./types").ChangeSection; path: string; untracked: boolean; turn?: number }
   | { kind: "dismiss"; id: string; approval: string; wake?: string }
   | { kind: "seen"; id: string; at: number | string; wake?: string }
   | ({ operation: string; revision: string; id: string } & (

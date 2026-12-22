@@ -8,12 +8,19 @@ import { basename, dirname, join } from "node:path";
 import { vi } from "vitest";
 import { NO_PROJECT, type BackendEvent, type Thread } from "@shared/types";
 import { Backend, type BackendOptions } from "../main/backend";
-import { Store } from "../main/db";
+import { MIGRATIONS, Store } from "../main/db";
 import { FakeRunner, type FakeRunnerOptions, readFakeTranscript } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
+
+/** Takes a database back to before the permission upgrade, so that opening it again upgrades it again. */
+export function rewindToPermissionUpgrade(store: Store): void {
+  // Tables from later migrations can't be created twice.
+  store["db"].exec("DROP TABLE turn_snapshots");
+  store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex((m) => m.includes("askNimisTools")));
+}
 
 /** Keep the backend in its running turn until the test lets the fake agent answer. */
 export function holdNextTurn(runner: FakeRunner): () => void {
