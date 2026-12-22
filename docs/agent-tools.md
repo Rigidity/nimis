@@ -21,10 +21,10 @@ In bypass mode, **Safety and sandbox checks** defaults to **Ask**. You or a watc
 `get_themes` lists the saved themes with their colors, and what the computer and each paired device show. `change_theme` makes, changes, shows or deletes one when you ask, passing `userRequested`. It works in every permission mode except plan. There's no preview step: a theme shows at once, and you can pick another in **Settings → Appearance**.
 
 - `create` and `update` take a `name`, a `light` and a `dark` palette of solid `#rrggbb` colors, and an `image`. A palette needs `background`, `text` and `accent`; Nimis works out the rest. Anything else, such as CSS or a web address, is refused.
-- `image` is `"attached"` for the newest image you attached in the thread, or before it was forked, or the absolute path of one where file previews may read: in a project or your home folder, never hidden, linked or in `~/Library`. The thread's own working folder counts even if it's hidden, as the assistant's is. Images are checked by their contents.
+- `image` is `"attached"` for the newest image you attached in the thread, or before it was forked, or the absolute path of one where file previews may read: in a project or your home folder, never hidden, linked or in `~/Library`. The thread's own working folder counts even if it's hidden, as the assistant's is, or in `~/Library`. Images are checked by their contents.
 - `create` never replaces a saved theme. A name already in use gets a number.
-- A theme applies to the computer and every paired device, ending any choice a device had of its own. `device` shows it on that one only. Changing a theme with `device` leaves it as it is when something else shows it too, and saves a changed copy for that device.
-- The reply lists the colors Nimis moved to keep text readable, for the agent to pass on.
+- A theme applies to the computer and every paired device, ending any choice a device had of its own. A new name alone doesn't show it. `device` shows it on that one only. Changing a theme with `device` leaves it as it is when something else shows it too, and saves a changed copy for that device.
+- When a theme's colors or image are saved, the reply lists the colors Nimis moved to keep text readable, for the agent to pass on.
 
 Linked Macs keep their own themes, so these tools change only the Mac the thread runs on.
 

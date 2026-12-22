@@ -52,8 +52,15 @@ it("never replaces a saved theme by its name, and changes only the one it names 
   const second = await t.change({ action: "create", name: "Ember", light });
   expect(second.showing.name).toBe("Ember 2");
   expect(t.backend.themes.must(first.showing.id)).toMatchObject({ name: "Ember", dark });
-  await t.change({ action: "update", theme: first.showing.id, name: "Glow" });
-  expect(t.backend.themes.state()).toMatchObject({ shared: first.showing.id, themes: [{ name: "Glow", dark }, { name: "Ember 2", light }] });
+  // A new name alone shows it nowhere, and ends no device's own choice.
+  t.backend.themes.choose("dark", { device: "d1" });
+  expect(await t.change({ action: "update", theme: first.showing.id, name: "Glow" })).toEqual({ renamed: { id: first.showing.id, name: "Glow" }, showing: second.showing });
+  expect(t.backend.themes.state("d1")).toMatchObject({ shared: second.showing.id, own: "dark", themes: [{ name: "Glow", dark }, { name: "Ember 2", light }] });
+  const again = await t.change({ action: "update", theme: first.showing.id, dark: { ...dark, accent: "#00ff00" } });
+  expect(again).toMatchObject({ showing: { name: "Glow" }, adjusted: expect.any(Array) });
+  expect(t.backend.themes.state("d1")).toMatchObject({ shared: first.showing.id, own: null });
+  // Nothing is adjusted by showing what's saved.
+  expect(await t.change({ action: "apply", theme: second.showing.id })).toEqual({ showing: second.showing, on: "the computer and every paired device" });
   await expect(t.change({ action: "update", theme: "Ember 2", name: "x" })).rejects.toThrow("No saved theme");
   await expect(t.change({ action: "update", theme: first.showing.id })).rejects.toThrow("what to change");
   await t.change({ action: "apply", theme: "system" });
@@ -162,16 +169,18 @@ it("takes one from the home folder, or from the thread's own folder where that's
   await expect(t.change({ action: "update", theme: id, image: join(home, ".nimis/assistant/small.png") })).rejects.toThrow("Put a copy");
 });
 
-it("opens a thread's own hidden folder for an image, and nothing around or hidden in it", async () => {
+it("opens a thread's own folder, hidden or in Library, for an image, and nothing around or hidden in it", async () => {
   const home = realpathSync(tempDir());
   const own = join(home, ".nimis/assistant");
+  const library = join(home, "Library/Workspaces/a");
   const places = { home, worktrees: join(home, ".nimis/worktrees"), roots: () => [] };
-  for (const path of [join(own, "a.png"), join(own, ".git/a.png"), join(home, ".nimis/a.png"), join(home, "Library/a.png")]) {
+  for (const path of [join(own, "a.png"), join(own, ".git/a.png"), join(home, ".nimis/a.png"), join(home, "Library/a.png"), join(library, "a.png")]) {
     mkdirSync(join(path, ".."), { recursive: true });
     writeFileSync(path, PIXEL);
   }
   expect(await readThemeImage(join(own, "a.png"), { ...places, own })).toEqual(PIXEL);
-  for (const [path, folder] of [[join(own, ".git/a.png"), own], [join(home, ".nimis/a.png"), own], [join(home, "Library/a.png"), home], [join(home, "Library/a.png"), join(home, "..")]]) {
+  expect(await readThemeImage(join(library, "a.png"), { ...places, own: library })).toEqual(PIXEL);
+  for (const [path, folder] of [[join(own, ".git/a.png"), own], [join(home, ".nimis/a.png"), own], [join(library, "a.png"), own], [join(home, "Library/a.png"), library], [join(home, "Library/a.png"), home], [join(home, "Library/a.png"), join(home, "..")]]) {
     await expect(readThemeImage(path, { ...places, own: folder }), path).rejects.toThrow("Put a copy");
   }
 });

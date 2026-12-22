@@ -1369,9 +1369,9 @@ Show Nimis settings, or change them when the user asked (userRequested): attenti
 
 ### change_theme
 
-Make, change, show or delete a theme for Nimis when the user asks (userRequested). It applies at once and stays in Settings → Appearance. Choose colors that suit the request, then tell the user what adjusted says changed: Nimis moves colors that would be hard to read. Create a new theme unless the user means one they have.
+Make, change, show or delete a theme for Nimis when the user asks (userRequested). It applies at once and stays in Settings → Appearance. Choose colors that suit the request, then tell the user what adjusted says changed: Nimis moves colors that would be hard to read, or to read text on (as a fill, as a button). Create a new theme unless the user means one they have.
 
-- `action` — create and update also show the theme at once.
+- `action` — create and update also show the theme at once, unless only its name changes.
 - `theme` — A saved theme's id from get_themes, for update, apply and delete. apply also takes "system", "light" or "dark".
 - `name` — Required to create. A name in use gets a number.
 - `light` — Colors when the device is light, as solid #rrggbb. Give both palettes unless the user wants one appearance. In update, a palette replaces the old one and null removes it.

@@ -14,7 +14,7 @@ import { paletteShape, themeName, type ThemeEdit } from "./themes";
 const palette = (what: string) => paletteShape.nullish().describe(what);
 
 export const themeChangeShape = {
-  action: z.enum(["create", "update", "apply", "delete"]).describe("create and update also show the theme at once."),
+  action: z.enum(["create", "update", "apply", "delete"]).describe("create and update also show the theme at once, unless only its name changes."),
   theme: z.string().optional().describe('A saved theme\'s id from get_themes, for update, apply and delete. apply also takes "system", "light" or "dark".'),
   name: themeName.optional().describe("Required to create. A name in use gets a number."),
   light: palette("Colors when the device is light, as solid #rrggbb. Give both palettes unless the user wants one appearance. In update, a palette replaces the old one and null removes it."),
@@ -96,12 +96,15 @@ export async function changeTheme(backend: Backend, self: string, change: ThemeC
     saved = action === "create" ? themes.create(edit, data) : themes.update(id!, edit, data, device?.id);
     choice = saved.id;
   }
+  // A new name alone is no wish to see it, or to end a device's own choice.
+  if (action === "update" && !device && [light, dark, image].every((v) => v === undefined)) {
+    return { renamed: describeChoice(backend, choice), showing: describeChoice(backend, themes.state().shared) };
+  }
   themes.choose(choice, device ? { device: device.id } : { everywhere: true });
-  const theme = saved ?? (isBuiltInChoice(choice) ? undefined : themes.must(choice));
   return {
     showing: describeChoice(backend, choice),
     on: device?.name ?? "the computer and every paired device",
-    ...(theme && { adjusted: adjusted(theme) }),
+    ...(saved && { adjusted: adjusted(saved) }),
   };
 }
 
@@ -124,7 +127,7 @@ export const themeTools = (define: DefineTool, userAsked: (what: string) => z.Zo
   change_theme: define({
     description:
       "Make, change, show or delete a theme for Nimis when the user asks (userRequested). It applies at once and stays in Settings → Appearance. " +
-      "Choose colors that suit the request, then tell the user what adjusted says changed: Nimis moves colors that would be hard to read. Create a new theme unless the user means one they have.",
+      "Choose colors that suit the request, then tell the user what adjusted says changed: Nimis moves colors that would be hard to read, or to read text on (as a fill, as a button). Create a new theme unless the user means one they have.",
     shape: { ...themeChangeShape, userRequested: userAsked("Required.") },
     destructive: true,
     run: ({ backend, self, call }, { userRequested, ...change }) => changeTheme(backend, self, change, userRequested, call.signal),
