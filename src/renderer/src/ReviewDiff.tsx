@@ -119,8 +119,8 @@ const Chunk = memo(function Chunk({
           split && !wrap && "overflow-x-auto",
           row.change &&
             (removed
-              ? "bg-destructive/10 [--mark:color-mix(in_srgb,var(--destructive)_25%,transparent)]"
-              : "bg-success/10 [--mark:color-mix(in_srgb,var(--success)_25%,transparent)]"),
+              ? "bg-destructive/10 [--mark:color-mix(in_srgb,var(--destructive-fill)_var(--diff-word),transparent)]"
+              : "bg-success/10 [--mark:color-mix(in_srgb,var(--success-fill)_var(--diff-word),transparent)]"),
         )}
       >
         <button

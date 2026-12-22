@@ -24,20 +24,19 @@ import { bucketShares, buildLabel, largestThreads, measuredLabel, projectTotals,
 import { useMinuteTick } from "./time";
 
 /**
- * Each bucket's color in the bar and its key. Tailwind's palette rather than theme variables: the theme
- * has no set of nine series colors, and these read on bg-muted in both themes. Every bucket is labeled
+ * Each bucket's color in the bar and its key: the theme's nine series colors. Every bucket is labeled
  * too, so color is never the only cue.
  */
 const BUCKET_COLORS: Record<StorageBucketId, string> = {
-  worktrees: "bg-sky-500",
-  orphans: "bg-amber-500",
-  images: "bg-violet-500",
-  database: "bg-emerald-500",
-  voice: "bg-rose-500",
-  "read-aloud": "bg-pink-400",
-  relaunch: "bg-indigo-400",
-  assistant: "bg-teal-400",
-  app: "bg-zinc-400",
+  worktrees: "bg-chart-1",
+  orphans: "bg-chart-2",
+  images: "bg-chart-3",
+  database: "bg-chart-4",
+  voice: "bg-chart-5",
+  "read-aloud": "bg-chart-6",
+  relaunch: "bg-chart-7",
+  assistant: "bg-chart-8",
+  app: "bg-chart-9",
 };
 
 /** How many threads the lists show. */

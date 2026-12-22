@@ -1,0 +1,196 @@
+// Keeps the UI's colors within what themes check (src/shared/theme.ts): a color a theme can't change, text
+// faded past what was corrected, or a stronger tint than was allowed for would be unreadable in some theme.
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { CHART_DEFAULTS, contrast, derivePalette, type Hex, STATUS_DEFAULTS, TINTS } from "@shared/theme";
+
+const root = import.meta.dirname;
+const files = readdirSync(root, { recursive: true, encoding: "utf8" })
+  .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.startsWith("incognito") && !f.startsWith("Incognito"));
+const sources = files.map((file) => ({ file, text: readFileSync(join(root, file), "utf8") }));
+const css = readFileSync(join(root, "styles.css"), "utf8");
+const customRules = css.slice(css.indexOf("/* Custom themes only."));
+
+/** Each match in the UI's sources, as "file: match". */
+function found(pattern: RegExp): { where: string; match: RegExpMatchArray }[] {
+  return sources.flatMap(({ file, text }) => [...text.matchAll(pattern)].map((match) => ({ where: `${file}: ${match[0]}`, match })));
+}
+const COLOR_CLASS = "(?:text|bg|border(?:-[lrtbxyse])?|ring|fill|stroke|from|via|to|outline|decoration|divide|caret|shadow|accent|placeholder)";
+
+/** The classes the rules for custom themes replace, whole: `text-foreground/4` isn't covered by a rule for /45. */
+const ruled = new Set([...customRules.matchAll(/\.((?:[\w-]|\\.)+)/g)].map(([, name]) => name.replaceAll("\\", "")));
+const covered = (name: string) => ruled.has(name);
+
+describe("the UI's colors", () => {
+  it("come from the theme", () => {
+    const palette = found(new RegExp(`\\b${COLOR_CLASS}-(?:white|black|(?:red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|slate|gray|zinc|neutral|stone)-\\d+)(?:/\\d+)?`, "g"));
+    const arbitrary = found(new RegExp(`\\b${COLOR_CLASS}-\\[(?:#|rgb|hsl|okl)[^\\]]*\\]`, "g"));
+    // The Shiki themes' own colors are listed to be replaced.
+    const literal = found(/#(?:[0-9a-f]{3}|[0-9a-f]{6})\b|\b(?:rgba?|hsla?|oklch|oklab)\(/gi).filter(({ where }) => !where.startsWith("codeColors.ts"));
+    expect([...palette, ...arbitrary, ...literal].map((f) => f.where).sort()).toEqual([
+      // A web page's own white, a video's surround and the shade behind dialogs carry no text.
+      "BrowserPanel.tsx: bg-white",
+      "FilePreview.tsx: bg-black",
+      "components/ui/alert-dialog.tsx: bg-black/50",
+      "components/ui/dialog.tsx: bg-black/50",
+      "components/ui/sheet.tsx: bg-black/50",
+    ]);
+  });
+
+  it("don't fade text in a custom theme", () => {
+    // With whatever comes before it, like hover:, since a rule covers only the class it names.
+    const faded = found(/(?<![\w-])(?:[^\s"'`:]+:)*text-[a-z-]+\/\d+/g);
+    expect(faded.length).toBeGreaterThan(20);
+    const uncovered = faded.filter(({ match }) => !covered(match[0]) && !match[0].endsWith(":text-destructive/90"));
+    expect(uncovered.map((f) => f.where)).toEqual([]);
+    // Streamdown draws replies with classes of its own.
+    const streamdown = join(root, "../../../node_modules/streamdown/dist");
+    const theirs = readdirSync(streamdown).filter((f) => f.endsWith(".js")).flatMap((f) => readFileSync(join(streamdown, f), "utf8").match(/[\w:-]*\btext-[a-z-]+\/\d+/g) ?? []);
+    expect(theirs).toContain("before:text-muted-foreground/50");
+    expect(theirs.filter((name) => !covered(name))).toEqual([]);
+    const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !covered(match[0]));
+    expect([...new Set(seeThrough.map((f) => f.where))].sort()).toEqual([
+      // Rows being dragged, and icons that only repeat what's beside them.
+      "App.tsx: opacity-50", "QueuePanel.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
+    ]);
+    const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:(?:ring|outline)-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]));
+    expect(rings.map((f) => f.where)).toEqual([]);
+    // Plain controls have only defaults: a half see-through outline and placeholder, and a divider for a border.
+    const defaults = customRules.slice(customRules.indexOf("\n@layer base {"), customRules.indexOf("\n}\n:root[data-theme]"));
+    expect([...defaults.matchAll(/([^{}]+)\{\s*([\w-]+: [^{}]+;)\s*\}/g)].map(([, selector, rule]) => [selector.trim(), rule])).toEqual([
+      [":where(:root[data-theme]) *", "outline-color: var(--ring);"],
+      [":where(:root[data-theme]) :is(input, textarea, select)", "border-color: var(--input-border);"],
+      [":where(:root[data-theme]) ::placeholder", "color: var(--muted-foreground);"],
+    ]);
+  });
+
+  it("get a solid, checked color where a class would fade them", () => {
+    const rules = [...customRules.slice(0, customRules.indexOf("\n}\n")).replace(/\/\*.*?\*\//gs, "").matchAll(/([^{}]+)\{\s*([^{}]+?)\s*\}/g)];
+    const color = (name: string) => rules.filter(([, selector]) => new RegExp(name).test(selector)).map(([, , declaration]) => declaration);
+    expect(color(String.raw`\.text-muted-foreground\\/|\.before`)).toEqual(["color: var(--muted-foreground);", "color: var(--muted-foreground);"]);
+    expect(color(String.raw`\.text-(?:sidebar-)?foreground\\/`)).toEqual(["color: var(--foreground-soft);", "color: var(--foreground-soft);"]);
+    expect(color("text-destructive/90")).toEqual(["color: var(--destructive);"]);
+    expect(color(String.raw`\.bg-foreground\\/`)).toEqual(["background-color: var(--foreground-bar);"]);
+    expect(color(String.raw`ring-ring\\/`)).toEqual(["--tw-ring-color: var(--ring);"]);
+    expect(color(String.raw`ring-destructive\\/`)).toEqual(["--tw-ring-color: var(--destructive-fill);"]);
+    expect(color(String.raw`\.opacity-`)).toEqual(["opacity: 1;"]);
+    expect(color(String.raw`\.group\\/resize:focus-visible > \*`)).toEqual(["background-color: var(--ring);"]);
+    expect(color(String.raw`\.focus-visible\\:bg-accent:focus-visible`)).toEqual(["box-shadow: inset 0 0 0 2px var(--ring);"]);
+    expect(rules).toHaveLength(11);
+    // The system's own controls and selected text.
+    expect(css).toMatch(/\n}\n:root\[data-theme\] \{\n  color-scheme: light;[^}]*}\n  & ::selection \{\n    background-color: var\(--primary(?:-fill)?\);\n    color: var\(--primary-foreground\);/);
+    expect(css).toMatch(/\n  & :is\(\[data-sonner-toast\], \[data-sonner-toast\] :is\(\[data-button\], \[data-close-button\]\)\):focus-visible \{\n    box-shadow: 0 0 0 2px var\(--ring\);/);
+    // The only controls outside the shared components that turn the browser's outline off, which have rules above.
+    expect(found(/outline-(?:none|hidden)/g).map((f) => f.where).filter((where) => !where.startsWith("components/")).sort()).toEqual([
+      "AssistantTracking.tsx: outline-hidden", "SidebarResizeHandle.tsx: outline-none",
+    ]);
+    expect(css.slice(css.indexOf("@layer utilities")).match(/color-scheme:|::selection/g)).toHaveLength(3);
+    for (const [, selector] of rules) expect(selector.trim()).toMatch(/^:where\(:root\[data-theme\]\) /);
+  });
+
+  it("tint no more strongly than themes allow for", () => {
+    const strongest = TINTS.hover * 100;
+    const notice = TINTS.notice * 100;
+    const over = found(/((?:[\w-]+:|\[[^\]]*\]:)*)bg-(?:primary|success|warning|info|merged|destructive|added|ring|(?:muted-)?foreground)\/(\d+)/g)
+      .filter(({ match }) => /bg-(?:primary|ring|(?:muted-)?foreground)/.test(match[0]) ? !covered(match[0]) : Number(match[2]) > (/hover:|focus:/.test(match[1]) ? strongest : notice));
+    // Code in a diff is fitted to fainter rows than that, with the changed words tinted again.
+    const diff = sources.find(({ file }) => file === "ReviewDiff.tsx")!.text;
+    for (const status of ["destructive", "success"]) expect(diff).toContain(`"bg-${status}/${TINTS.row * 100} [--mark:color-mix(in_srgb,var(--${status}-fill)_var(--diff-word),transparent)]"`);
+    expect(derivePalette({ background: "#101010", text: "#eeeeee", accent: "#33aaff" }, "dark").vars["diff-word"]).toBe(`${TINTS.word * 100}%`);
+    // No text is checked on a tint of the accent or of the text's own color, so there may be none behind any. An accent button under the pointer is still a button's fill, whose label is checked on it.
+    expect(over.map((f) => f.where).filter((where) => !where.endsWith("hover:bg-primary/90")).sort()).toEqual([
+      "ActivitySummary.tsx: bg-muted-foreground/40", // An idle dot, beside its label.
+      "ComposerSend.tsx: hover:bg-foreground/85", // The stop button under the pointer: an icon on nearly the text's color.
+      "Search.tsx: bg-warning/25", // A search's mark, which plain text is checked on.
+      "SidePanel.tsx: bg-ring/40", // A panel's edge while it's dragged.
+      "SidePanel.tsx: hover:bg-ring/30",
+      "SidebarResizeHandle.tsx: bg-primary/50", // A line and a bar's track, with no text.
+      "UsageHistoryView.tsx: group-hover:bg-foreground/80", // A chart's bar, stronger than when it isn't pointed at.
+      "UsageMeter.tsx: bg-destructive/45", // Parts of a bar, with the numbers beside it.
+      "UsageMeter.tsx: bg-success/35",
+      "VoiceInput.tsx: bg-destructive/20", // The microphone's level, behind its icon.
+      "components/ui/progress.tsx: bg-primary/20",
+    ]);
+  });
+
+  it("are used as text or behind it only where they were checked as that", () => {
+    const tokens = new Set([...css.matchAll(/--(?:background-)?color-([\w-]+):/g)].map((m) => m[1]));
+    const used = (kind: string) => found(new RegExp(`(?<![\\w-])${kind}-([a-z][a-z0-9-]*)(?![\\w/-])`, "g")).filter(({ match }) => tokens.has(match[1]));
+    // The labels are checked on their buttons, and the page's color as text on the text's own color.
+    const texts = ["foreground", "card-foreground", "popover-foreground", "secondary-foreground", "accent-foreground", "sidebar-foreground", "sidebar-accent-foreground", "muted-foreground",
+      "primary", "success", "warning", "warning-strong", "destructive", "destructive-strong", "info", "merged", "primary-foreground", "destructive-foreground", "background"];
+    expect(used("text").filter(({ match }) => !texts.includes(match[1])).map((f) => f.where)).toEqual([]);
+    const surfaces = ["background", "card", "popover", "muted", "accent", "secondary", "input", "sidebar", "sidebar-accent", "primary", "destructive-button"];
+    expect([...new Set(used("bg").filter(({ match }) => !surfaces.includes(match[1])).map((f) => f.where))].sort()).toEqual([
+      // Dots, bars and dividers with no text on them, and the page's color on the text's: a tooltip and the stop button.
+      "ActivitySummary.tsx: bg-info", "CodexHistoryView.tsx: bg-info", "ComposerSend.tsx: bg-foreground",
+      ...Array.from({ length: 9 }, (_, i) => `Storage.tsx: bg-chart-${i + 1}`),
+      "Timeline.tsx: bg-border", "UsageMeter.tsx: bg-destructive", "UsageMeter.tsx: bg-foreground", "UsageMeter.tsx: bg-warning",
+      "components/ui/command.tsx: bg-border", "components/ui/context-menu.tsx: bg-border", "components/ui/dropdown-menu.tsx: bg-border",
+      "components/ui/select.tsx: bg-border", "components/ui/separator.tsx: bg-border", "components/ui/tooltip.tsx: bg-foreground",
+    ]);
+  });
+
+  it("put a destructive button's label on the red it's checked on", () => {
+    for (const file of ["components/ui/button.tsx", "components/ui/badge.tsx"]) {
+      const { text } = sources.find((s) => s.file === file)!;
+      expect(text, file).toMatch(/"bg-destructive-button text-destructive-foreground [^"]*dark:bg-destructive-button /);
+    }
+  });
+
+  it("each have a variable a theme sets, and no theme sets one that isn't used", () => {
+    const { vars } = derivePalette({ background: "#101010", text: "#eeeeee", accent: "#33aaff" }, "dark");
+    const used = new Set([...css.matchAll(/var\(--([\w-]+)/g)].map((m) => m[1]));
+    for (const { match } of found(/var\(--([\w-]+)/g)) used.add(match[1]);
+    expect(Object.keys(vars).filter((name) => !used.has(name))).toEqual([]);
+    const declared = [...css.slice(css.indexOf(":root {"), css.indexOf("@theme inline")).matchAll(/^ {2}--([\w-]+):/gm)].map((m) => m[1]);
+    expect([...new Set(declared)].filter((name) => name !== "radius" && !(name in vars))).toEqual([]);
+  });
+});
+
+/** A built-in palette's solid colors as sRGB hex, read from styles.css. */
+function builtIn(block: ":root" | ".dark"): Record<string, Hex> {
+  const start = css.indexOf(`\n${block} {`);
+  const body = css.slice(start, css.indexOf("\n}", start));
+  return Object.fromEntries([...body.matchAll(/--([\w-]+): oklch\(([\d.]+) ([\d.]+) ([\d.]+)\);/g)].map(([, name, L, C, h]) => {
+    const [l, c, angle] = [Number(L), Number(C), (Number(h) * Math.PI) / 180];
+    const [a, b] = [c * Math.cos(angle), c * Math.sin(angle)];
+    const [x, y, z] = [l + 0.3963377774 * a + 0.2158037573 * b, l - 0.1055613458 * a - 0.0638541728 * b, l - 0.0894841775 * a - 1.291485548 * b].map((v) => v ** 3);
+    const rgb = [4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z, -1.2684380046 * x + 2.6097574011 * y - 0.3413193965 * z, -0.0041960863 * x - 0.7034186147 * y + 1.707614701 * z];
+    const channel = (v: number) => Math.round(255 * Math.min(1, Math.max(0, v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055)));
+    return [name, `#${rgb.map((v) => channel(v).toString(16).padStart(2, "0")).join("")}` as Hex];
+  }));
+}
+
+// The built-ins aren't corrected, and Light misses AA in places. These are its lowest contrasts, so an edit
+// can raise them but never lower them, or lower anything that passes today.
+it.each([
+  [":root", { primary: 3.07, success: 3.07, warning: 2.68, destructive: 3.99, "muted-foreground": 4.05, info: 4.41, "primary-foreground": 3.5 }],
+  [".dark", {}],
+] as const)("built-in contrast doesn't get worse: %s", (block, misses: Record<string, number>) => {
+  const colors = { ...builtIn(":root"), ...builtIn(block) };
+  const surfaces = ["background", "card", "popover", "muted", "accent", "sidebar", "sidebar-accent"];
+  for (const text of ["foreground", "muted-foreground", "primary", "success", "warning", "destructive", "info", "merged"]) {
+    const lowest = Math.min(...surfaces.map((s) => contrast(colors[text], colors[s])));
+    expect(lowest, text).toBeGreaterThanOrEqual((misses[text] ?? 4.5) - 0.01);
+  }
+  expect(contrast(colors["primary-foreground"], colors.primary)).toBeGreaterThanOrEqual((misses["primary-foreground"] ?? 4.5) - 0.01);
+});
+
+it("knows the built-ins' own colors for what a theme leaves out", () => {
+  for (const [mode, block] of [["light", ":root"], ["dark", ".dark"]] as const) {
+    const { success, warning, destructive, info, merged } = { ...builtIn(":root"), ...builtIn(block) };
+    expect({ success, warning, error: destructive, info, merged }).toEqual(STATUS_DEFAULTS[mode]);
+  }
+  expect(CHART_DEFAULTS.map((_, i) => builtIn(":root")[`chart-${i + 1}`])).toEqual(CHART_DEFAULTS);
+});
+
+// Light and Dark are to look as they did before there were themes. Changing one on purpose changes this too.
+it("keeps every color of the built-ins", () => {
+  // Tailwind's names for them too, which say what bg-success and the like draw.
+  const declared = [":root", ".dark", "@theme inline"].flatMap((block) => css.slice(css.indexOf(`\n${block} {`), css.indexOf("\n}", css.indexOf(`\n${block} {`))).match(/--[\w-]+: [^;]+;/g) ?? []);
+  expect(declared.length).toBeGreaterThan(80);
+  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("bf1f5f2ca5c89137");
+});
