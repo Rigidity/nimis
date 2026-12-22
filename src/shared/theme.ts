@@ -262,3 +262,55 @@ export function derivePalette(palette: Palette, mode: PaletteMode): DerivedPalet
   };
   return { mode, vars, code, codeSurface, corrections };
 }
+
+/** The built-in appearances as palettes, for previews and for a theme that only changes something else. */
+export const BUILT_IN_PALETTES: Record<PaletteMode, Palette> = {
+  light: { background: "#ffffff", sidebar: "#fafafa", panel: "#ffffff", text: "#09090b", mutedText: "#71717b", accent: "#009767" },
+  dark: { background: "#0c0c0e", sidebar: "#111113", panel: "#141417", text: "#ececee", mutedText: "#8f8f98", accent: "#00bb7c" },
+};
+
+/** A saved theme. One with a single palette keeps that appearance whatever the system's is. */
+export interface Theme {
+  id: string;
+  name: string;
+  light?: Palette;
+  dark?: Palette;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** What's picked in Settings → Appearance: a built-in, or a saved theme's id. */
+export const BUILT_IN_CHOICES = ["system", "light", "dark"] as const;
+export type ThemeChoice = string;
+export const isBuiltInChoice = (choice: unknown): choice is (typeof BUILT_IN_CHOICES)[number] => (BUILT_IN_CHOICES as readonly unknown[]).includes(choice);
+
+/** The saved themes and what's picked, as one window or paired device sees them. */
+export interface ThemeState {
+  themes: Theme[];
+  /** What every device uses unless it has its own. */
+  shared: ThemeChoice;
+  /** What this paired device uses instead, or null to follow the others. The Mac's own window has no such choice (undefined). */
+  own?: ThemeChoice | null;
+}
+
+/** The theme a window draws: a palette of a saved theme, or a built-in (no palette). */
+export interface ResolvedTheme {
+  mode: PaletteMode;
+  theme: Theme | null;
+  palette: Palette | null;
+}
+
+export function resolveTheme(state: ThemeState, systemDark: boolean): ResolvedTheme {
+  const choice = state.own ?? state.shared;
+  const system = systemDark ? "dark" : "light";
+  if (choice === "light" || choice === "dark") return { mode: choice, theme: null, palette: null };
+  const theme = state.themes.find((t) => t.id === choice);
+  if (!theme) return { mode: system, theme: null, palette: null };
+  const mode = theme[system] ? system : theme.dark ? "dark" : "light";
+  return { mode, theme, palette: theme[mode] ?? null };
+}
+
+/** Every correction a theme's palettes need, for telling whoever made it. */
+export function themeCorrections(theme: Pick<Theme, "light" | "dark">): Correction[] {
+  return (["light", "dark"] as const).flatMap((mode) => (theme[mode] ? derivePalette(theme[mode], mode).corrections : []));
+}

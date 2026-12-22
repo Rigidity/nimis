@@ -1,0 +1,76 @@
+import { bundledThemes } from "shiki";
+import { describe, expect, it } from "vitest";
+import { contrast, type Hex, resolveTheme, type Theme, type ThemeState } from "@shared/theme";
+import { type Appearance, appearanceOf, applyAppearance, readCache, type ThemeRoot } from "./appearance";
+import { codeColors, SHIKI_COLORS } from "./codeColors";
+
+const dark = { background: "#1f1410", text: "#f5e6d8", accent: "#ff7a3d", code: { comment: "#7a5c4a" as Hex } } satisfies Theme["dark"];
+const light = { background: "#f6efe2", text: "#3b2f22", accent: "#8c3f00" } satisfies Theme["light"];
+const theme = (palettes: Pick<Theme, "light" | "dark">, id = "t"): Theme => ({ id, name: id, createdAt: 0, updatedAt: 0, ...palettes });
+const state = (shared: string, themes: Theme[] = [], own?: string | null): ThemeState => ({ themes, shared, ...(own !== undefined && { own }) });
+
+describe("resolveTheme", () => {
+  it("follows the system for System and for a theme with both palettes, and holds the rest", () => {
+    const both = theme({ light, dark }), night = theme({ dark }, "n");
+    const mode = (s: ThemeState) => [true, false].map((system) => resolveTheme(s, system).mode);
+    expect(mode(state("system"))).toEqual(["dark", "light"]);
+    expect(mode(state("light"))).toEqual(["light", "light"]);
+    expect(mode(state("dark"))).toEqual(["dark", "dark"]);
+    expect(mode(state("t", [both]))).toEqual(["dark", "light"]);
+    expect(mode(state("n", [night]))).toEqual(["dark", "dark"]);
+    expect(resolveTheme(state("t", [both]), false).palette).toBe(light);
+  });
+  it("prefers this device's own choice, and survives a theme that's gone", () => {
+    expect(resolveTheme(state("dark", [], "light"), true).mode).toBe("light");
+    expect(resolveTheme(state("dark", [], null), false).mode).toBe("dark");
+    expect(resolveTheme(state("gone"), false)).toEqual({ mode: "light", theme: null, palette: null });
+  });
+});
+
+function root() {
+  const vars = new Map<string, string>(), classes = new Set<string>();
+  const el: ThemeRoot = {
+    classList: { toggle: (name: string, on?: boolean) => (on ? classes.add(name) : classes.delete(name), !!on) },
+    dataset: {},
+    style: { setProperty: (name: string, value: string | null) => void vars.set(name, value ?? ""), removeProperty: (name: string) => (vars.delete(name), "") },
+  };
+  return { el, vars, classes };
+}
+
+it("puts a theme on the page and leaves nothing of it behind for a built-in", () => {
+  const { el, vars, classes } = root();
+  const custom = appearanceOf({ mode: "dark", theme: null, palette: dark });
+  const builtIn: Appearance = { mode: "light", derived: null };
+  applyAppearance(el, null, custom);
+  expect([vars.get("--background"), el.dataset.theme, classes.has("dark")]).toEqual(["#1f1410", "custom", true]);
+  applyAppearance(el, custom, builtIn);
+  expect([vars.size, "theme" in el.dataset, classes.has("dark")]).toEqual([0, false, false]);
+});
+
+it("opens in the theme this device last had, or the built-ins when that can't be read", () => {
+  const saved = state("t", [theme({ dark })]);
+  const read = (value: string | null) => readCache({ getItem: () => value });
+  expect(read(JSON.stringify(saved))).toEqual(saved);
+  for (const bad of [null, "", "{", "[]", '{"themes":1}', '{"themes":[{"id":"t","dark":{}}],"shared":"t"}']) expect(read(bad)).toEqual({ themes: [], shared: "system" });
+});
+
+describe("codeColors", () => {
+  it("leaves the built-ins' highlighting alone", () => {
+    expect(codeColors({ mode: "light", derived: null })).toEqual({ theme: "one-light" });
+    expect(codeColors({ mode: "dark", derived: null })).toEqual({ theme: "one-dark-pro" });
+  });
+
+  it("replaces every color Shiki can use with one that reads", async () => {
+    for (const [mode, palette] of [["light", light], ["dark", dark]] as const) {
+      const appearance = appearanceOf({ mode, theme: null, palette });
+      const { theme: name, colorReplacements } = codeColors(appearance);
+      expect(codeColors(appearance)).toBe(codeColors(appearance));
+      const shiki = (await bundledThemes[name]()).default;
+      const used = new Set((shiki.tokenColors ?? shiki.settings ?? []).flatMap((s) => (s.settings?.foreground?.startsWith("#") ? [s.settings.foreground.toLowerCase()] : [])));
+      expect(used.size).toBeGreaterThan(8);
+      expect([...used].filter((c) => !colorReplacements![c])).toEqual([]);
+      for (const color of Object.values(colorReplacements!)) expect(contrast(color as Hex, appearance.derived!.codeSurface)).toBeGreaterThanOrEqual(4.5);
+      for (const comment of SHIKI_COLORS[mode].comment) if (mode === "dark") expect(colorReplacements![comment]).toBe(appearance.derived!.code.comment);
+    }
+  });
+});

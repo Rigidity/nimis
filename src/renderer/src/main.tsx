@@ -5,6 +5,7 @@ import { ServerForms } from "./ServerForms";
 import { App } from "./App";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { syncAnimationPhases } from "./animationSync";
+import { startAppearance } from "./appearance";
 import { installHttpBridge } from "./httpBridge";
 import { installPerfMonitor, onProfilerRender } from "./perfMonitor";
 import { Toaster } from "@/components/ui/sonner";
@@ -14,11 +15,8 @@ import "./styles.css";
 // In Electron the preload script provides window.nimis; in the browser sandbox it goes over HTTP.
 if (!window.nimis) installHttpBridge();
 
-// Follow the system appearance: shadcn's dark theme hangs off a `.dark` class on <html>.
-const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
-const applyTheme = () => document.documentElement.classList.toggle("dark", darkQuery.matches);
-applyTheme();
-darkQuery.addEventListener("change", applyTheme);
+// Before the first paint, in the theme this device last showed.
+startAppearance();
 
 // A file dropped anywhere but a composer would otherwise open in place of the app. The composers
 // take drops themselves, and say so by handling the event first.

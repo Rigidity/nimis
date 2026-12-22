@@ -297,6 +297,8 @@ export function useBackendState() {
           });
           void loadSettings().catch(showError);
           break;
+        case "themes-changed":
+          break; // Handled by appearance.ts, outside React.
         case "remote-images-enabled":
           void loadSettings().catch(showError);
           setSettings((current) => current && { ...current, loadRemoteImages: e.enabled });

@@ -13,7 +13,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, LockKeyhole, Pin, ListChecks, MessageSquare, MessagesSquare, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, LockKeyhole, Pin, ListChecks, MessageSquare, MessagesSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -140,6 +140,7 @@ import { useBackendState, useThreadEvents } from "./state";
 import { touchScreen, useNarrow } from "./narrow";
 import { useSwipeBack } from "./swipeBack";
 import { phoneBack } from "./phoneBack";
+import { AppearanceSettings } from "./AppearanceSettings";
 import { RemoteAccessCard } from "./RemoteAccess";
 import { insertAt, presetPatch, type ComposerChoices, rolePrompt, ROLE_CONTEXT, roleSummary, type PromptTemplate, templatesFor } from "@shared/templates";
 import { RoleReviewProviders, SnippetMenu, TemplateMenu, TemplatesSettings, useTemplateFill } from "./Templates";
@@ -3123,7 +3124,8 @@ function ProjectSettings({
 /** The parts of the Settings page, in the order its side menu lists them. */
 const SETTINGS_SECTIONS = [
   { id: "general", label: "General", icon: SlidersHorizontal, description: "Startup, worktrees, apps, storage and maintenance." },
-  { id: "threads", label: "Threads", icon: MessagesSquare, description: "Defaults, appearance, naming, cleanup and templates." },
+  { id: "appearance", label: "Appearance", icon: Palette, description: "Light, dark and your own themes." },
+  { id: "threads", label: "Threads", icon: MessagesSquare, description: "Defaults, timeline, naming, cleanup and templates." },
   { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
   { id: "voice", label: "Voice", icon: Mic, description: "Dictation, read aloud, Siri and Even G2 glasses." },
   { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
@@ -3769,6 +3771,8 @@ function SettingsView({
             )}
           </>
         );
+      case "appearance":
+        return <AppearanceSettings />;
       case "remote-access":
         return <><DesktopSettings pair={desktops} threads={threads} openThread={onOpenThread} openPeer={onOpenPeer} /><RemoteAccessCard /></>;
       case "assistant": {

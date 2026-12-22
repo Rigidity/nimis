@@ -1,0 +1,91 @@
+import { Trash2 } from "lucide-react";
+import { useState } from "react";
+import { BUILT_IN_PALETTES, derivePalette, type Palette, type PaletteMode, type Theme, type ThemeChoice, themeCorrections } from "@shared/theme";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { chooseTheme, useThemeState } from "./appearance";
+import { showError } from "./errors";
+import { IconButton, SettingRow } from "./FormParts";
+
+const BUILT_INS: { choice: ThemeChoice; name: string; description: string; modes: PaletteMode[] }[] = [
+  { choice: "system", name: "System", description: "Light or Dark, as the device is set.", modes: ["light", "dark"] },
+  { choice: "light", name: "Light", description: "Always light.", modes: ["light"] },
+  { choice: "dark", name: "Dark", description: "Always dark.", modes: ["dark"] },
+];
+
+/** A palette in miniature: its page, a panel with text on it and its accent. */
+function Swatch({ palette, mode }: { palette: Palette; mode: PaletteMode }) {
+  const { vars } = derivePalette(palette, mode);
+  return (
+    <span className="flex h-9 min-w-0 flex-1 items-center gap-1 px-1.5" style={{ background: vars.background }}>
+      <span className="flex h-5 flex-1 items-center rounded-sm px-1 text-[10px] leading-none font-semibold" style={{ background: vars.card, color: vars.foreground }}>Aa</span>
+      <span className="size-2.5 shrink-0 rounded-full" style={{ background: vars.primary }} />
+    </span>
+  );
+}
+
+function describe(theme: Theme): string {
+  const modes = theme.light && theme.dark ? "Follows the device’s light or dark setting." : theme.dark ? "Always dark." : "Always light.";
+  const moved = themeCorrections(theme).length;
+  return moved ? `${modes} ${moved} ${moved === 1 ? "color was" : "colors were"} adjusted to stay readable.` : modes;
+}
+
+/** Settings → Appearance: the built-ins, then the saved themes. A paired device can have a choice of its own. */
+export function AppearanceSettings() {
+  const state = useThemeState();
+  const [deleting, setDeleting] = useState<Theme | null>(null);
+  const choice = state.own ?? state.shared;
+  const paired = state.own !== undefined;
+  const pick = (next: ThemeChoice | null, where: "shared" | "device") => void chooseTheme(next, where).catch(showError);
+  const options = [
+    ...BUILT_INS.map((b) => ({ ...b, palettes: b.modes.map((mode) => [mode, BUILT_IN_PALETTES[mode]] as const), theme: null })),
+    ...state.themes.map((theme) => ({
+      choice: theme.id, name: theme.name, description: describe(theme), theme,
+      palettes: (["light", "dark"] as const).flatMap((mode) => (theme[mode] ? [[mode, theme[mode]] as const] : [])),
+    })),
+  ];
+  return (
+    <>
+      {paired && (
+        <Card className="gap-0 py-0">
+          <SettingRow id="own-theme" title="Use a different theme on this device" description="Off, this device shows the same theme as the computer." compact>
+            <Checkbox id="own-theme" checked={state.own !== null} onCheckedChange={(on) => pick(on === true ? state.shared : null, "device")} />
+          </SettingRow>
+        </Card>
+      )}
+      <Card className="gap-0 py-0">
+        <RadioGroup aria-label="Theme" value={choice} onValueChange={(next) => pick(next, state.own ? "device" : "shared")} className="gap-0">
+          {options.map(({ choice: value, name, description, palettes, theme }) => (
+            <div key={value} className="flex items-center gap-3 px-4.5 py-3 not-first:border-t">
+              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                <RadioGroupItem value={value} aria-describedby={`theme-${value}`} />
+                <span aria-hidden className="flex w-28 shrink-0 overflow-hidden rounded-md border max-md:w-20">
+                  {palettes.map(([mode, palette]) => <Swatch key={mode} palette={palette} mode={mode} />)}
+                </span>
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-medium">{name}</span>
+                  <span id={`theme-${value}`} className="block text-xs text-muted-foreground">{description}</span>
+                </span>
+              </label>
+              {theme && <IconButton label={`Delete ${name}`} onClick={() => setDeleting(theme)}><Trash2 /></IconButton>}
+            </div>
+          ))}
+        </RadioGroup>
+      </Card>
+      <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{deleting?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>Devices that use it go back to the computer’s theme, or to System.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => deleting && void window.nimis.deleteTheme(deleting.id).catch(showError)}>Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}

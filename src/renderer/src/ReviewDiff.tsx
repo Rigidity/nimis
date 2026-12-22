@@ -1,6 +1,7 @@
 import { useNearby } from "./useNearby";
 import { memo, useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { codeToTokens, type ThemedToken } from "shiki";
+import type { CodeColors } from "./codeColors";
 import { codeLanguage as language } from "./codeLanguage";
 import { cn } from "@/lib/utils";
 import { contextRanges, type Model, type ModelInput, type Row, wordRanges } from "./reviewModel";
@@ -9,7 +10,7 @@ import { diffQuotes, type DiffQuote } from "./diffQuotes";
 export interface Display {
   split: boolean;
   wrap: boolean;
-  dark: boolean;
+  code: CodeColors;
 }
 type Side = "old" | "next";
 type PickLine = (side: Side, line: number, extend: boolean, contextLine?: number) => void;
@@ -57,7 +58,7 @@ const Chunk = memo(function Chunk({
   pick: PickLine;
 }) {
   const { ref, near } = useNearby();
-  const { split, wrap, dark } = display;
+  const { split, wrap, code: colors } = display;
   const [tokens, setTokens] = useState<Partial<Record<Side, Map<number, ThemedToken[]>>>>({});
   const height = useRef(0);
   useEffect(() => {
@@ -71,7 +72,7 @@ const Chunk = memo(function Chunk({
         const indices = model.rows.slice(start, end).flatMap((row) => (row[side] ? [row[side]!] : []));
         if (!indices.length) continue;
         const code = indices.map((n) => text(model[side][n - 1])).join("\n");
-        void codeToTokens(code, { lang: language(path), theme: dark ? "one-dark-pro" : "one-light", tokenizeMaxLineLength: 4000 })
+        void codeToTokens(code, { lang: language(path), ...colors, tokenizeMaxLineLength: 4000 })
           .then(({ tokens }) => {
             if (live) setTokens((t) => ({ ...t, [side]: new Map(indices.map((n, i) => [n, tokens[i]])) }));
           })
@@ -82,7 +83,7 @@ const Chunk = memo(function Chunk({
       live = false;
       clearTimeout(handle);
     };
-  }, [model, near, start, end, path, dark]);
+  }, [model, near, start, end, path, colors]);
   useEffect(() => {
     if (!near) return;
     const observer = new ResizeObserver(([entry]) => (height.current = entry.contentRect.height));

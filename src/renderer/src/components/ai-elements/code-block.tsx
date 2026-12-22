@@ -1,6 +1,8 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { useAppearance } from "@/appearance";
+import { type CodeColors, codeColors } from "@/codeColors";
 import { cn } from "@/lib/utils";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import {
@@ -54,7 +56,9 @@ const lineNumberTransformer: ShikiTransformer = {
 export async function highlightCode(
   code: string,
   language: BundledLanguage,
-  showLineNumbers = false
+  showLineNumbers = false,
+  // nimis: a custom theme's colors, for the one of the two it's shown in.
+  colors?: CodeColors
 ) {
   const transformers: ShikiTransformer[] = showLineNumbers
     ? [lineNumberTransformer]
@@ -64,11 +68,13 @@ export async function highlightCode(
     codeToHtml(code, {
       lang: language,
       theme: "one-light",
+      ...(colors?.theme === "one-light" && colors),
       transformers,
     }),
     codeToHtml(code, {
       lang: language,
       theme: "one-dark-pro",
+      ...(colors?.theme === "one-dark-pro" && colors),
       transformers,
     }),
   ]);
@@ -91,9 +97,12 @@ export const CodeBlock = ({
   const [html, setHtml] = useState<string>("");
   const [darkHtml, setDarkHtml] = useState<string>("");
   const mounted = useRef(false);
+  const appearance = useAppearance();
+  // Both built-ins are highlighted at once, so changing between them needs nothing new.
+  const colors = appearance.derived ? codeColors(appearance) : undefined;
 
   useEffect(() => {
-    highlightCode(code, language, showLineNumbers).then(([light, dark]) => {
+    highlightCode(code, language, showLineNumbers, colors).then(([light, dark]) => {
       if (!mounted.current) {
         setHtml(light);
         setDarkHtml(dark);
@@ -104,7 +113,7 @@ export const CodeBlock = ({
     return () => {
       mounted.current = false;
     };
-  }, [code, language, showLineNumbers]);
+  }, [code, language, showLineNumbers, colors]);
 
   return (
     <CodeBlockContext.Provider value={{ code }}>

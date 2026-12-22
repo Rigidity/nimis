@@ -184,6 +184,7 @@ import { browserProfileOptions, type AssistantBrowserProfile } from "@shared/ass
 import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./assistantBrowser";
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
+import { Themes } from "./themes";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
 import type { AttentionReason, BranchPr, ChangeSection, ChangeTotals, CommitPrDraft, CommitPrRequest, CommitPrResult, DiskWorktree, PresetUpdate, PrStatus, ProviderStatus, PruneResult, StorageBucket, StorageReport, StorageScope, StorageSize, ThreadChanges, ThreadStorage, WorktreeSize } from "@shared/types";
@@ -1317,6 +1318,8 @@ export class Backend {
   private queuesAwaitingReport = new Set<string>();
 
   private images: ImageFiles | null;
+  /** The user's themes, and which each device shows. */
+  readonly themes: Themes;
   /** Sizes getStorage has measured (see storage.ts). */
   private sizes: SizeCache;
   private changes: ChangeTracker;
@@ -1364,6 +1367,7 @@ export class Backend {
       return { stopped: new Set<string>(), uncleared: new Set<string>() };
     });
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
+    this.themes = new Themes(store, () => emit({ type: "themes-changed" }), () => this.now());
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     for (const provider of PROVIDER_IDS) {

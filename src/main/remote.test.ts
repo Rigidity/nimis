@@ -389,6 +389,20 @@ describe("RemoteAccess", () => {
     expect(env.calls.addProject).toHaveBeenCalledWith("~/code/app");
   });
 
+  it("gives themes the device that's asking, whatever its page says", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookies = [await paired(env, "A"), await paired(env, "B")];
+    const [a, b] = env.remote.state().devices.map((d) => d.id);
+    const calls = env.calls as Record<string, unknown>;
+    const themeState = (calls.themeState = vi.fn(() => ({})));
+    const chooseTheme = (calls.chooseTheme = vi.fn(() => ({})));
+    await call(env, "themeState", [b], cookies[0]);
+    await call(env, "chooseTheme", ["dark", "device", a], cookies[1]);
+    expect(themeState).toHaveBeenCalledWith(a);
+    expect(chooseTheme).toHaveBeenCalledWith("dark", "device", b);
+  });
+
   it("tells a paired device which device it is in remote access's state, and only that device", async () => {
     const env = await setup();
     await env.enable();

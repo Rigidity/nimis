@@ -3,6 +3,7 @@
 import type { OpenTarget } from "./openIn";
 import { type ModelChoice, type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
+import type { ThemeChoice, ThemeState } from "./theme";
 import type { PromptTemplate, TemplateInput } from "./templates";
 import type { PrAssignment } from "./workDecision";
 import type { MainPerfStats } from "./perf";
@@ -1853,6 +1854,8 @@ export type BackendEvent =
   | { type: "thread-attention"; threadId: string; reason: AttentionReason; recap?: string; members?: AlertMembers }
   /** The voice input model started or finished downloading or loading, or failed. Not persisted. */
   | { type: "speech-updated"; state: SpeechState }
+  /** A theme was added, changed, deleted or picked. Each window asks for what it shows (themeState). */
+  | { type: "themes-changed" }
   | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "attentionRules">; hidePreview?: boolean }
   /** Automatic loading of HTTPS images in chat changed on this or another device. */
   | { type: "remote-images-enabled"; enabled: boolean }
@@ -2278,6 +2281,15 @@ export interface NimisApi {
   /** Whether each provider's agent is installed on the machine running nimis. */
   providerStatus(includeModels?: boolean): Promise<ProviderStatus[]>;
   updateSettings(patch: Partial<Settings>, base?: Partial<Settings>): Promise<Settings>;
+  /** The saved themes and what's picked. Remote access fills in `device`, the paired device asking. */
+  themeState(device?: string): Promise<ThemeState>;
+  /**
+   * Picks the theme for every device without its own ("shared"), or for this paired device alone
+   * ("device"; null follows the others again). Remote access fills in `device`.
+   */
+  chooseTheme(choice: ThemeChoice | null, where: "shared" | "device", device?: string): Promise<ThemeState>;
+  /** Deletes a saved theme; what showed it goes back to the shared theme or the system's appearance. */
+  deleteTheme(id: string): Promise<void>;
 
   /** Every template and snippet, global and per project. */
   listTemplates(): Promise<PromptTemplate[]>;
