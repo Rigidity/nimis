@@ -284,6 +284,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     reviewCommits: (id) => backend.reviewCommits(id),
     reviewList: (id, source) => backend.reviewList(id, source),
     reviewFile: (id, request) => backend.reviewFile(id, request),
+    prDiscussion: (id, ref) => backend.prDiscussion(id, ref),
+    prCheckLog: (id, ref, check) => backend.prCheckLog(id, ref, check),
     viewedPaths: (id) => backend.viewedPaths(id),
     setViewed: (id, key, text, mode) => backend.setViewed(id, key, text, mode),
     turnChanges: (threadId) => backend.turnChanges(threadId),

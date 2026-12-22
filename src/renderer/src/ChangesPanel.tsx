@@ -21,6 +21,9 @@ import { useNearby } from "./useNearby";
 import { useAppearance } from "./appearance";
 import { codeColors } from "./codeColors";
 import { ReviewDiff, type Display } from "./ReviewDiff";
+import type { PrThread } from "@shared/prDiscussion";
+import { PrDraftKey, PrOverview, SendFeedback, ThreadCount, Threads, usePrDiscussion } from "./PrDiscussion";
+import { pushedSince, threadsByFile } from "./prThreads";
 import { generated } from "./reviewModel";
 import { useMemo, useSyncExternalStore } from "react";
 import { ChevronsDownUp, ChevronsUpDown, Columns2, WrapText, Space, ArrowUp, ArrowDown } from "lucide-react";
@@ -71,6 +74,7 @@ function updateBatch(id: string, pending: Pending[], busy = false, error = "") {
   else drafts.delete(id);
   for (const listener of listeners) listener();
 }
+const NO_THREADS: PrThread[] = [];
 type Snapshot = ReviewFile & { viewed: string | null; viewedMode?: string };
 
 export function ChangesPanel({
@@ -108,6 +112,14 @@ export function ChangesPanel({
   const remote = result?.source === source ? result : undefined;
   const pr = source.includes("#");
   const [retry, reload] = useState(0);
+  const link = thread.links.find((l) => l.kind === "github-pr" && l.ref === source);
+  const discussed = usePrDiscussion(id, link, retry);
+  const discussion = discussed?.discussion;
+  const threads = discussion?.threads ?? NO_THREADS;
+  // The files are from when the PR was picked or refreshed; a push since then moves the comments' lines.
+  const pushed = !!discussion && !!remote && pushedSince(remote.revision, discussion.head);
+  const { byFile, stray } = useMemo(() => threadsByFile(remote?.files ?? [], threads), [remote?.files, threads]);
+  const [commented, showCommented] = useState(false);
   const [problem, report] = useState("");
   const [unchanged, setUnchanged] = useState<Set<string>>(new Set());
   const comparison = useCallback(
@@ -155,7 +167,7 @@ export function ChangesPanel({
       (list.current.firstElementChild as HTMLElement).style.minHeight = "";
       list.current.scrollTop = 0;
     }
-  }, [filter, source, only, id]);
+  }, [filter, source, only, commented, id]);
   function toggleAll(value: boolean) {
     restore.current = reviewAnchor(list.current!);
     expand(value);
@@ -191,6 +203,7 @@ export function ChangesPanel({
   useEffect(() => {
     setRemote(undefined);
     select([]);
+    showCommented(false);
   }, [source]);
   useEffect(() => {
     select([]);
@@ -242,7 +255,7 @@ export function ChangesPanel({
       : [];
   const rows = sections.map((s) => ({
     ...s,
-    files: s.files.filter((f) => f.path.toLowerCase().includes(filter.toLowerCase()) && (!only || viewed.has(reviewKey({ ...f, source: s.source })))),
+    files: s.files.filter((f) => f.path.toLowerCase().includes(filter.toLowerCase()) && (!only || viewed.has(reviewKey({ ...f, source: s.source }))) && (!commented || byFile.has(f.path))),
   }));
   const emptyTitle =
     (source && !remote) || (!source && loading)
@@ -253,7 +266,7 @@ export function ChangesPanel({
           : thread.workspace === "local"
             ? "Project folder unavailable"
             : "Worktree unavailable"
-        : filter || only
+        : filter || only || commented
           ? "No matching files"
           : turn
             ? "No files changed in this turn"
@@ -305,7 +318,7 @@ export function ChangesPanel({
             ))}
           </select>
           <PanelButton label="Refresh" onClick={() => watcher.current?.refresh()}>
-            {(source ? remote?.retry !== retry && !problem : loading) ? <Loader2 className="animate-spin" /> : <RotateCw />}
+            {(source ? (remote?.retry !== retry && !problem) || (link && discussed?.retry !== retry) : loading) ? <Loader2 className="animate-spin" /> : <RotateCw />}
           </PanelButton>
           <PlacementButtons tab={tab} name="changes" onPlacement={onPlacement} onHide={onHide} />
         </div>
@@ -348,6 +361,11 @@ export function ChangesPanel({
           <label>
             <input type="checkbox" checked={only} onChange={() => restrict(!only)} /> Changed since viewed only
           </label>
+          {(threads.length > 0 || commented) && (
+            <label>
+              <input type="checkbox" checked={commented} onChange={() => showCommented(!commented)} /> With comments
+            </label>
+          )}
           {pendingCount > 0 && (
             <button className="ml-auto font-medium text-info" onClick={() => editor(!edit)}>
               Pending ({pendingCount})
@@ -355,6 +373,8 @@ export function ChangesPanel({
           )}
         </div>
         <ReviewComments {...{ id, selection, select, edit, editor, onQuote }} source={turn ? `Changes in the turn that ended ${timeOnDay(turn.at)}` : source} />
+        <PrDraftKey.Provider value={`${id} ${source}`}>
+        {link && discussion && <SendFeedback threadId={id} prRef={source} discussion={discussion} />}
         <div
           ref={list}
           className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none"
@@ -366,6 +386,13 @@ export function ChangesPanel({
           }}
         >
           <div>
+            {link && <PrOverview key={source} link={link} result={discussed} stray={remote || problem ? stray : NO_THREADS} />}
+            {pushed && (
+              <p className="flex items-center gap-2 border-b p-3 text-warning">
+                <span className="min-w-0 flex-1">New commits were pushed to this PR. Refresh to see comments on their lines.</span>
+                <Button size="xs" variant="outline" onClick={() => watcher.current?.refresh()}>Refresh</Button>
+              </p>
+            )}
             {(problem || (!source && error)) && <p className="break-all p-3 text-destructive">{problem || error}</p>}
             {remote?.warning && <p className="p-2 text-warning">{remote.warning}</p>}
             {turn && !turn.problem && <p className="px-3 pt-2 text-muted-foreground">{turnScope(turn, thread.workspace === "local")}</p>}
@@ -398,6 +425,8 @@ export function ChangesPanel({
                           key={JSON.stringify([key, request.revision, !!file.untracked, file.status, file.oldPath])}
                           {...{ file, request, id, ignore, since, only, display, select }}
                           comparison={comparison}
+                          threads={byFile.get(file.path) ?? NO_THREADS}
+                          placeable={!pushed}
                           marked={viewed.has(key)}
                           version={fileVersion(section.source, changes, listing, remote?.retry ?? retry, baselines.get(key))}
                           open={overrides[key]?.open ?? all ?? !generated(file.path)}
@@ -417,6 +446,7 @@ export function ChangesPanel({
             {!source && !!changes?.untrackedOmitted && <p className="p-2">{changes.untrackedOmitted} more untracked files omitted.</p>}
           </div>
         </div>
+        </PrDraftKey.Provider>
       </div>
     </SidePanel>
   );
@@ -436,8 +466,12 @@ function FileRow({
   only,
   display,
   select,
+  threads,
+  placeable,
 }: {
   file: FileChange;
+  threads: PrThread[];
+  placeable: boolean;
   comparison: (key: string, same: boolean) => void;
   request: ReviewRequest;
   id: string;
@@ -549,6 +583,7 @@ function FileRow({
             <span className="truncate text-muted-foreground">{file.path.slice(0, slash + 1)}</span>
             <span className="max-w-full truncate">{file.path.slice(slash + 1)}</span>
           </span>
+          <ThreadCount threads={threads} />
           {file.added !== null && <ChangeCounts totals={{ added: file.added, removed: file.removed ?? 0 }} />}
         </button>
         {data?.binary && <span>Binary</span>}
@@ -572,6 +607,7 @@ function FileRow({
           Mode {oldMode} → {data.mode}
         </p>
       )}
+      {open && (error || visible?.binary) && <Threads threads={threads} under="file" />}
       {error ? (
         <p className="break-all p-2 text-destructive">{error}</p>
       ) : (
@@ -581,7 +617,7 @@ function FileRow({
         (!visible ? (
           <p className="p-2">Loading…</p>
         ) : visible.binary ? null : (
-          <ReviewDiff input={visible} path={file.path} previousPath={file.oldPath} display={display} select={select} />
+          <ReviewDiff input={visible} path={file.path} previousPath={file.oldPath} display={display} select={select} threads={threads} placeable={placeable} />
         ))
       )}
     </article>

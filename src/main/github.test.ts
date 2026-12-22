@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
 import { buildQuery, GhCli, type GitHub, type GitHubAnswer, GitHubAsker, type GitHubQuery, GitHubUnavailable, parseAnswer } from "./github";
+import type { PrCheck } from "@shared/prDiscussion";
 
 /** What gh printed for a query like buildQuery's against cli/cli (numbers 1 and 99999999, branch "trunk"), shortened. */
 const CLI_OUTPUT = JSON.stringify({
@@ -279,6 +280,8 @@ case "$*" in
 esac`);
     const review = await gh.review("a/b", 7);
     expect(review.warning).toContain("first 3");
+    // The Changes panel compares the first part with the commit a PR's comments are on (pushedSince).
+    expect(review.revision).toBe("tip.fork");
     expect(await review.read(review.files[0])).toEqual({ before: "original", after: "updated", oldMode: "100644", mode: "100755" });
     expect(await review.read(review.files[1])).toEqual({ before: "original", after: "", oldMode: "100644", mode: "000000" });
     await expect(review.read(review.files[2])).rejects.toThrow("complete file");
@@ -306,6 +309,36 @@ esac`);
     expect(bad.args()).not.toContain("--draft");
     const loggedOut = fakeGh("", 4, "To get started with GitHub CLI, please run: gh auth login");
     await expect(loggedOut.gh.createPr(loggedOut.dir, { head: "fix", base: "main", title: "t", body: "", draft: false }, signal)).rejects.toThrow("gh isn't logged in. Run `gh auth login`");
+  });
+
+  it("reads a PR's discussion, asking for every field its parser needs", async () => {
+    const { gh, args } = fakeGh(JSON.stringify({ data: { repository: { pullRequest: { __typename: "PullRequest", title: "Fees", state: "OPEN", isDraft: false, headRefOid: "abc", reviewDecision: "APPROVED" } } } }), 0);
+    expect(await gh.discussion("a/b", 7)).toMatchObject({ title: "Fees", state: "open", head: "abc", review: "approved", threads: [], checks: [] });
+    const query = args().join("\n");
+    // Without a comment's state, the user's unsent review comments would show.
+    expect(query).toMatch(/reviewThreads\(.*\{ id path line startLine originalLine diffSide startDiffSide subjectType isOutdated isResolved/);
+    expect(query).toMatch(/written: comments\(first: 1\) \{ nodes \{ diffHunk/);
+    expect(query).toMatch(/comments\(last: 50\) \{ totalCount nodes \{ .*isMinimized minimizedReason .*createdAt state/);
+    expect(query).toMatch(/reviews\(.*submittedAt state/);
+    expect(query).toMatch(/databaseId name status conclusion .*detailsUrl/);
+  });
+
+  it("reads a job's log or another check's report, and says why it can't", async () => {
+    const check: PrCheck = { id: "42", name: "test", source: "CI", state: "failed", url: null, summary: null, ms: 1, detail: "log" };
+    const log = fakeGh("2026-12-22T17:36:34.1Z boom\n", 0);
+    expect(await log.gh.checkLog("a/b", check)).toEqual({ kind: "log", text: "boom", cut: false });
+    expect(log.args()).toEqual(["api", "--hostname", "github.com", "repos/a/b/actions/jobs/42/logs"]);
+    const report = fakeGh(JSON.stringify({ output: { title: "2 failed", summary: "**a**", text: null } }), 0);
+    expect(await report.gh.checkLog("a/b", { ...check, detail: "output" })).toEqual({ kind: "output", text: "2 failed\n\n**a**", cut: false });
+    expect(report.args().at(-1)).toBe("repos/a/b/check-runs/42");
+    await expect(fakeGh("", 1, "gh: Not Found (HTTP 404)").gh.checkLog("a/b", check)).rejects.toThrow("doesn’t have this log any more");
+    const big = fakeGh("", 0);
+    const print = (mb: number) => writeFileSync(join(big.dir, "gh"), `#!/bin/sh\nyes xxxxxxxx | head -c ${mb * 1024 * 1024}\n`);
+    print(9);
+    expect(await big.gh.checkLog("a/b", check)).toMatchObject({ cut: true });
+    print(65);
+    await expect(big.gh.checkLog("a/b", check)).rejects.toThrow("too big to show here");
+    await expect(fakeGh("", 1, "error connecting to api.github.com").gh.checkLog("a/b", check)).rejects.toThrow("error connecting");
   });
 
   it("runs gh api graphql with each value as a plain string, and reads its answer even when it exits with an error", async () => {
