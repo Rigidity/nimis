@@ -31,10 +31,20 @@ export async function applyThreadChange(b: Backend, self: string, id: string, ch
   }
   switch (change.action) {
     case "permission": await b.setPermissionMode(id, change.permissionMode); break;
-    case "model":
+    case "model": {
+      const { model } = t;
       await b.setModel(id, change.model);
-      if (change.effort) await b.setEffort(id, change.effort);
+      if (!change.effort) break;
+      try {
+        await b.setEffort(id, change.effort);
+      } catch (error) {
+        // The two were checked together, so don't leave half of them.
+        if (model) await b.setModel(id, model).catch(() => {});
+        const now = b.getThread(id);
+        throw new Error(`${error instanceof Error ? error.message : error} The thread is on ${now?.model ?? "its default model"} at ${now?.effort} effort.`);
+      }
       break;
+    }
     case "effort": await b.setEffort(id, change.effort); break;
     case "delete": return { deleted: id, ...await b.deleteThread(id, change.removeWorktree) };
     case "compact":

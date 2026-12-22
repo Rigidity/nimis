@@ -140,7 +140,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B26** If that is another provider's, use the first choice with room on the worker's provider, or start a new thread.
 
-**B27** Change neither for corrections, answers or CI and review follow-ups, or when the user picked them.
+**B27** Change neither for corrections, answers or CI and review follow-ups, or when the user or its role picked them.
 
 **B28** Watch finished, failed, stopped and needs-input, adding pr for PR work.
 

@@ -618,10 +618,14 @@ for (const path of ["server", "direct"] as const)
       // A worker from before the rules. Whatever changes, the pair it ends up with must fit them.
       store.updateThread(worker, { model: "claude-opus-5-5", effort: "max" });
       await change(model("claude-opus-5-6"), /low to high effort, not max.*userRequested/);
-      await change(effort("high"), /Opus 5.5 isn't one of the models workers may use.*userRequested/);
+      await change(effort("high"), /claude-opus-5-5 isn't one of the models workers may use.*userRequested/);
       await change(model("claude-opus-5-6", "xhigh"), /not extra high/);
       await change(model("claude-haiku-5-5", "high"), /Haiku 5.5 isn't one of the models/);
       await change(model("gpt-6-luna", "high"), /keeps the provider it started with/);
+      // Both or neither: a session that refuses the effort gets its model back.
+      const refusing = vi.spyOn(backend, "setEffort").mockRejectedValueOnce(new Error("Effort refused."));
+      await change(model("claude-opus-5-6", "high"), /Effort refused\. The thread is on claude-opus-5-5 at max effort\./);
+      refusing.mockRestore();
       await change(model("claude-opus-5-6", "high"));
       expect(backend.getThread(worker)).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
       // Only an idle worker the lead started, with nothing waiting.

@@ -82,7 +82,7 @@ describe("assistant guidance", () => {
     expect(guidance).toContain("Native review subagents cannot replace that worker");
     expect(guidance).toContain("Reuse a compatible worker with send_message or use create_thread in the target project");
     expect(guidance).toContain("use manage_thread to set its model and effort together to the current choice for the task's complexity");
-    expect(guidance).toContain("Change neither for corrections, answers or CI and review follow-ups, or when the user picked them");
+    expect(guidance).toContain("Change neither for corrections, answers or CI and review follow-ups, or when the user or its role picked them");
     expect(guidance).toContain("Watch finished, failed, stopped and needs-input, adding pr for PR work");
   });
 
