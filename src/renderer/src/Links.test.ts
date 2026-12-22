@@ -47,6 +47,9 @@ describe("local links in saved and streaming replies", () => {
       const html = render("[image](file:///tmp/caf%C3%A9%20%231%3F%2520.jpg)");
       expect(html).toContain('<button type="button"');
       expect(html).toContain('title="/tmp/café #1?%20.jpg"');
+      // Quick Look, not the in-app dialog.
+      expect(html).toContain("↗ Mac");
+      expect(html).not.toContain("aria-haspopup");
       expect(html).not.toContain("href=");
       expect(viewLocalLink).not.toHaveBeenCalled();
     } finally {

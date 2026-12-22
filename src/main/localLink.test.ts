@@ -36,18 +36,26 @@ describe("Mac local links", () => {
     expect(localLinkSender("linux", contents, { ...event, senderFrame: {} }, "linux")).toBe(false);
   });
 
-  it("selects any existing item on Linux with its literal path, and never follows a link", async () => {
+  it("selects readable files and folders on Linux with their literal paths, and nothing else", async () => {
     const reveal = vi.fn();
     const show = (file: string) => revealLocalLink(pathToFileURL(join(dir, file)).href, reveal);
     await mkdir(join(dir, "Full-10"));
-    await writeFile(join(dir, "résumé #1? %20 + $(echo).pdf"), "fixture");
-    await symlink(join(dir, "gone"), join(dir, "alias"));
-    for (const [file, path] of [["Full-10/", "Full-10"], ["résumé #1? %20 + $(echo).pdf"], ["alias"]]) {
-      await show(file);
-      expect(reveal).toHaveBeenLastCalledWith(join(dir, path ?? file));
-    }
+    const file = "résumé #1? %20 + $(echo).pdf";
+    await writeFile(join(dir, file), "fixture");
+    await show("Full-10/");
+    expect(reveal).toHaveBeenLastCalledWith(join(dir, "Full-10"));
+    await show(file);
+    expect(reveal).toHaveBeenLastCalledWith(join(dir, file));
     reveal.mockClear();
+    await symlink(join(dir, file), join(dir, "alias"));
+    await symlink(join(dir, "gone"), join(dir, "dangling"));
+    execFileSync("mkfifo", [join(dir, "pipe")]);
+    for (const other of ["alias", "dangling", "pipe"]) await expect(show(other)).rejects.toThrow("Only files and folders");
     await expect(show("missing.pdf")).rejects.toThrow("Can't find");
+    if (process.getuid?.() !== 0) {
+      await chmod(join(dir, file), 0o000);
+      await expect(show(file)).rejects.toThrow("permission");
+    }
     for (const input of [null, "https://example.org", "file://host/share", "file:///", "file:///a/../b"]) {
       await expect(revealLocalLink(input, reveal)).rejects.toThrow("Invalid local link");
     }

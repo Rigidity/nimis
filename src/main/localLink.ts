@@ -1,20 +1,20 @@
 import { constants, type Stats } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { access, lstat, open, realpath } from "node:fs/promises";
 import { relative, sep } from "node:path";
 import { sniffImageType } from "./attachments";
 import { foldPath } from "./insideFolder";
 import { canPreviewLocalImage, localLinkPath, localImageSource } from "@shared/localLink";
 import { canPreviewLocalText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
 
-/** Only the primary renderer has the Mac preview capability (or, with `only`,
- * Linux's), never its subframes or a page running alongside it in the browser panel. */
+/** Only the primary renderer on the `required` platform has its local link capability,
+ * never its subframes or a page running alongside it in the browser panel. */
 export function localLinkSender(
   platform: NodeJS.Platform,
   contents: { mainFrame: object },
   event: { sender: object; senderFrame: object | null },
-  only: "darwin" | "linux" = "darwin",
+  required: "darwin" | "linux" = "darwin",
 ): boolean {
-  return platform === only && event.sender === contents && event.senderFrame === contents.mainFrame;
+  return platform === required && event.sender === contents && event.senderFrame === contents.mainFrame;
 }
 
 /** Keep ordinary external links separate from local previews. Electron
@@ -29,10 +29,19 @@ const localItemPath = (url: unknown): string => {
   return path;
 };
 
-/** On Linux: selects the item in the file manager. Nothing is opened or followed, so any existing item will do. */
+/**
+ * On Linux: selects a file or folder in the file manager, without opening it. Electron's request to the
+ * desktop portal opens the item for reading, which follows a link, waits on a pipe, and shows the wrong
+ * folder when it fails. So only regular files and folders the user can read get that far.
+ */
 export async function revealLocalLink(url: unknown, reveal: (path: string) => void): Promise<void> {
   const path = localItemPath(url);
-  if (!(await lstat(path).catch(() => null))) throw new Error("Can't find or access this item.");
+  const info = await lstat(path).catch(() => null);
+  if (!info) throw new Error("Can't find or access this item.");
+  if (!info.isFile() && !info.isDirectory()) throw new Error("Only files and folders can be shown, not symbolic links or devices.");
+  await access(path, constants.R_OK).catch(() => {
+    throw new Error("You don't have permission to read this item.");
+  });
   reveal(path);
 }
 

@@ -20,7 +20,8 @@ import { count } from "./activity";
 import { watchLocalImage } from "./localImages";
 import { useNearby } from "./useNearby";
 import { ImageLightbox, sizeChatImage } from "./ToolImages";
-import { FilePreviewDialog } from "./FilePreview";
+import { base64Blob } from "./attachmentFiles";
+import { type FilePreview, FilePreviewDialog } from "./FilePreview";
 import { showError } from "./errors";
 import {
   CHECKS_LABEL,
@@ -551,8 +552,16 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   const local = localLinkTarget(props.href);
   if (local) {
     if (paired) return <span title={local.path}>{props.children} (on paired Mac)</span>;
-    if (canPreviewLocalText(local.path)) return <LocalTextLink url={local.url} path={local.path}>{props.children}</LocalTextLink>;
-    if (globalThis.window?.revealLocalLink) return <RevealableLink url={local.url} path={local.path}>{props.children}</RevealableLink>;
+    const reveal = revealer(local.url);
+    if (canPreviewLocalText(local.path) || (reveal && canPreviewLocalImage(local.path))) return <LocalFileLink url={local.url} path={local.path}>{props.children}</LocalFileLink>;
+    if (reveal) {
+      return (
+        <button type="button" className="cursor-pointer text-left" title={`Show ${local.path} in its folder`} onClick={(event) => event.isTrusted && reveal()}>
+          <span className="underline underline-offset-2">{props.children}</span>
+          <FolderOpen className="ml-0.5 inline size-3.5 align-[-0.15em] text-muted-foreground" aria-hidden />
+        </button>
+      );
+    }
     const view = globalThis.window?.viewLocalLink;
     if (!view) return <span>{props.children} <span className="text-muted-foreground">(Mac app only)</span></span>;
     return (
@@ -575,47 +584,39 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
 }
 
 /**
- * A link to a local text file: opens its start in a dialog, on the Mac and on a paired device alike,
- * formatted by its kind (Markdown, a table, code). The backend decides which files may open (see
- * previewLocalFile); canPreviewLocalText only lets text kinds this far.
+ * A link to a local text file or, in the Linux app, an image: opens it (the start of a text file) in a
+ * dialog, text formatted by its kind (Markdown, a table, code). The backend decides which files may open
+ * (see previewLocalFile and previewLocalImage).
  */
-function LocalTextLink({ url, path, children }: { url: string; path: string; children: ReactNode }) {
-  const name = path.slice(path.lastIndexOf("/") + 1);
+function LocalFileLink({ url, path, children }: { url: string; path: string; children: ReactNode }) {
+  const { threadId = "" } = useContext(LinksContext);
+  const reveal = revealer(url);
+  const image = canPreviewLocalImage(path);
+  const Icon = image ? ImageIcon : FileText;
+  const preview: FilePreview = image
+    ? { kind: "image", read: () => readLocalImage(url, threadId), reveal }
+    : { kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url), renderMarkdown: renderPreviewMarkdown, reveal };
   return (
-    <FilePreviewDialog title={name} detail={path} preview={{ kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url), renderMarkdown: renderPreviewMarkdown, reveal: revealer(url) }}>
+    <FilePreviewDialog title={path.slice(path.lastIndexOf("/") + 1)} detail={path} preview={preview}>
       <button type="button" className="cursor-pointer text-left" title={path}>
         <span className="underline underline-offset-2">{children}</span>
-        <FileText className="ml-0.5 inline size-3.5 align-[-0.15em] text-muted-foreground" aria-hidden />
+        <Icon className="ml-0.5 inline size-3.5 align-[-0.15em] text-muted-foreground" aria-hidden />
       </button>
     </FilePreviewDialog>
   );
 }
 
-/** Shows a linked local item in the file manager: only in the Linux app, whose window has no Quick Look. */
+async function readLocalImage(url: string, threadId: string): Promise<Blob> {
+  const data = await window.nimis.previewLocalImage(url, threadId);
+  const [, type, base64] = /^data:([^;]+);base64,(.*)$/.exec(data ?? "") ?? [];
+  if (!base64) throw new Error("This image is missing or can't be previewed. Only images up to 8 MB in your home folder or your projects open, never hidden, executable or linked ones.");
+  return base64Blob(base64, type!);
+}
+
+/** Shows a linked local item in the file manager; undefined outside the Linux app. */
 function revealer(url: string): (() => void) | undefined {
   const reveal = globalThis.window?.revealLocalLink;
   return reveal && (() => void reveal(url).catch(showError));
-}
-
-/** On Linux, a link to a local image, which opens in a dialog, or to anything else but text, which is shown in the file manager. */
-function RevealableLink({ url, path, children }: { url: string; path: string; children: ReactNode }) {
-  const { threadId = "" } = useContext(LinksContext);
-  const reveal = revealer(url);
-  const image = canPreviewLocalImage(path);
-  const Icon = image ? ImageIcon : FolderOpen;
-  const link = (
-    <button type="button" className="cursor-pointer text-left" title={image ? path : `Show ${path} in its folder`} onClick={image ? undefined : (event) => event.isTrusted && reveal?.()}>
-      <span className="underline underline-offset-2">{children}</span>
-      <Icon className="ml-0.5 inline size-3.5 align-[-0.15em] text-muted-foreground" aria-hidden />
-    </button>
-  );
-  if (!image) return link;
-  const read = async () => {
-    const data = await window.nimis.previewLocalImage(url, threadId);
-    if (!data) throw new Error("This image can't be previewed. Only images up to 8 MB in your home folder or your projects open, never hidden, executable or linked ones.");
-    return new Blob([Uint8Array.from(atob(data.slice(data.indexOf(",") + 1)), (c) => c.charCodeAt(0))], { type: data.slice(5, data.indexOf(";")) });
-  };
-  return <FilePreviewDialog title={path.slice(path.lastIndexOf("/") + 1)} detail={path} preview={{ kind: "image", read, reveal }}>{link}</FilePreviewDialog>;
 }
 
 /**

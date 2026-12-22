@@ -4,7 +4,7 @@ import { useState } from "react";
 import { type AttachmentInput, base64Bytes, checkRemoteDownload, isShownImageType, MAX_REMOTE_DOWNLOAD_BYTES, type ToolImage } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { fileSize } from "./attachmentFiles";
+import { base64Blob, fileSize } from "./attachmentFiles";
 import { showError } from "./errors";
 import { type FilePreview, FilePreviewDialog } from "./FilePreview";
 import { renderPreviewMarkdown } from "./Links";
@@ -139,13 +139,6 @@ export function composerFilePreview(name: string, file: Blob): FilePreview | und
   // Typed by its name: never a type the browser would run as a page.
   if (media) return { kind, read: async () => new Blob([file], { type: media }) };
   return { kind, renderMarkdown: renderPreviewMarkdown, read: async () => decodePreview(new Uint8Array(await file.slice(0, PREVIEW_BYTES + 1).arrayBuffer())) };
-}
-
-function base64Blob(data: string, type: string): Blob {
-  const text = atob(data);
-  const bytes = new Uint8Array(text.length);
-  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
-  return new Blob([bytes], { type });
 }
 
 /**
