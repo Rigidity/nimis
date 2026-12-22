@@ -234,5 +234,8 @@ it("starts with the app, has a page in Settings, and colors code and toasts", ()
   // Open code is highlighted again when they change.
   expect(source("components/ai-elements/code-block.tsx")).toContain("}, [code, language, showLineNumbers, colors]);");
   expect(source("ReviewDiff.tsx")).toContain("path, colors]);");
+  // And a slow highlight for the theme before isn't drawn over it.
+  expect(source("components/ai-elements/code-block.tsx")).toContain("if (live) setHtml(next);");
+  expect(source("ReviewDiff.tsx")).toContain("if (live) setTokens(");
   expect(source("components/ui/sonner.tsx")).toContain("theme={mode}");
 });

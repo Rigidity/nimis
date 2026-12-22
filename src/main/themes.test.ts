@@ -40,6 +40,7 @@ it("never replaces a saved theme with a new one", () => {
   themes.create({ name: long, dark });
   expect(themes.create({ name: long, dark }).name).toBe(`${"x".repeat(38)} 2`);
   expect(themes.update(first.id, { name: "EMBER" }).name).toBe("EMBER");
+  expect(themes.update(second.id, { name: "Ember" }).name).toBe("Ember 2");
   expect(themes.update(second.id, { name: "ember 2" }).name).toBe("ember 2");
 });
 
