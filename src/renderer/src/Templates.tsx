@@ -406,7 +406,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
             {review.previous && <p>Current permission mode · {previousMode ? permissionModeLabel(previousMode) : "Default"}</p>}
             {previousMode && !draft.permissionMode && <p className="font-medium text-destructive">Default removes the saved permission mode. Future workers can run up to the caller’s permissions.</p>}
             {previousMode && draft.permissionMode && !permissionWithin(draft.permissionMode, previousMode) && <p className="font-medium text-destructive">This raises the role’s permission limit.</p>}
-            {draft.permissionMode === "bypassPermissions" && <p className="font-medium text-destructive">Bypass can run tools without asking.</p>}
+            {draft.permissionMode === "bypassPermissions" && <p className="font-medium text-destructive">Bypass lets workers run tools without asking.</p>}
             {review.previous && <details className="break-words">
               <summary className="cursor-pointer">Replacing {review.previous.name} · Show current settings</summary>
               <p>{projects.find(p => p.id === review.previous?.projectId)?.path ?? "All projects"}</p>

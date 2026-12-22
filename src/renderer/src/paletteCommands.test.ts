@@ -189,7 +189,9 @@ describe("pages", () => {
     const modes = permissionModes();
     expect(modes.map(m => m.label)).toEqual(["Auto", "Plan", "Bypass"]);
     for (const m of modes.slice(0, 2)) expect(m.description).toMatch(/^Claude .* Codex: /);
-    expect(modes[2].description).toContain("Skips normal permission prompts");
+    expect(modes[2].description).toMatch(/^Skips normal permission prompts.*Codex gets full system and network access/);
+    expect(permissionModes("codex")[2].description).toContain("Full system and network access");
+    expect(permissionModes("claude")[2].description).not.toContain("Codex");
   });
 
   it("list the choices with the current one checked, filtered by what's typed", () => {

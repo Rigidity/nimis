@@ -34,7 +34,10 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
 
 /** What a mode does. It differs by provider, so without one this covers both. */
 export function permissionModeDescription(mode: PermissionMode, provider?: ProviderId): string {
-  if (mode === "bypassPermissions") return "Skips normal permission prompts. Safety and sandbox checks follow Settings.";
+  if (mode === "bypassPermissions") {
+    if (provider === "codex") return "Full system and network access. Sandbox requests follow Settings.";
+    return "Skips normal permission prompts. Safety and sandbox checks follow Settings." + (provider ? "" : " Codex gets full system and network access.");
+  }
   const claude = mode === "plan" ? "Claude can explore in read-only mode." : "Claude uses its classifier to decide which actions need approval.";
   const codex = mode === "plan" ? "Read-only sandbox with network access. Codex can ask to go beyond it."
     : "Workspace writes and network access without asking. Codex asks before escalation.";
