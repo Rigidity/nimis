@@ -84,9 +84,6 @@ describe("presetSummary", () => {
     expect(presetSummary({ workspace: null, permissionMode: null, model: null, effort: null })).toBe("");
     expect(presetSummary({ workspace: "local", permissionMode: "plan", model: "claude-haiku-5-5", effort: "high" })).toBe("Local · Plan · Haiku 5.5 · High");
     expect(presetSummary({ workspace: null, permissionMode: "auto", model: "gpt-6-sol", effort: null })).toBe("Auto · gpt-6-sol");
-    expect(presetSummary({ workspace: null, permissionMode: "plan", model: "gpt-6-sol", effort: null })).toContain("read-only + network");
-    expect(presetSummary({ workspace: null, permissionMode: "plan", model: null, effort: null })).toContain("Codex has network");
-    expect(presetSummary({ workspace: null, permissionMode: "auto", model: null, effort: null })).toContain("Claude classifier or Codex");
     expect(presetSummary({ workspace: null, permissionMode: "auto", model: null, effort: "max" })).toBe("Auto · Max");
   });
 });

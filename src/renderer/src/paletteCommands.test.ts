@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PromptTemplate } from "@shared/templates";
-import type { Project, Settings, Thread } from "@shared/types";
+import { permissionModes, type Project, type Settings, type Thread } from "@shared/types";
 import { type PaletteInput, pageTitle, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
 
 function thread(id: string, patch: Partial<Thread> = {}): Thread {
@@ -185,6 +185,13 @@ describe("the thread on screen's commands", () => {
 });
 
 describe("pages", () => {
+  it("explains both providers' modes when none is chosen, under the same one-word names", () => {
+    const modes = permissionModes();
+    expect(modes.map(m => m.label)).toEqual(["Auto", "Plan", "Bypass"]);
+    for (const m of modes.slice(0, 2)) expect(m.description).toMatch(/^Claude .* Codex: /);
+    expect(modes[2].description).toContain("Skips normal permission prompts");
+  });
+
   it("list the choices with the current one checked, filtered by what's typed", () => {
     const t = thread("a", { permissionMode: "plan" });
     const modes = group(input({ currentThread: t, page: "mode" }), "Permission mode");
