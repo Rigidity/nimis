@@ -422,7 +422,7 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     expect(t.queued(id)).toEqual([]);
   });
 
-  it("gives the handoff once to a session that got to work, even if its turn was stopped", async () => {
+  it("gives the handoff once to a session that got to work, even if its turn failed", async () => {
     const t = await setup();
     const id = await t.start("hello", { permissionMode: "auto" });
     await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
@@ -436,6 +436,23 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     await waitFor(() => t.sent.length === 3 && t.statusOf(id) === "idle", "the next turn");
     expect(t.sent[1].text).toMatch(/history only/);
     expect(last(t.sent)).toEqual({ provider: "codex", text: "go on" });
+  });
+
+  it("gives a note again if the steered message carrying it may not have been read", async () => {
+    const t = await setup();
+    const id = await t.start("hello", { permissionMode: "auto" });
+    await t.hold(id);
+    t.store.noteAfterCompaction(id, 1, "Never push", true);
+    t.steer(id, "also this");
+    expect(last(t.sent).text).toMatch(/Never push[\s\S]*also this$/);
+    last(t.hooksOf).onEvent({ type: "record", event: { kind: "tool-results", results: [] } } as never);
+    last(t.hooksOf).onExit(new Error("Died."));
+    await waitFor(() => t.statusOf(id) === "error", "the failure");
+    t.state.held = false;
+    t.backend.resumeQueue(id);
+    t.backend.sendMessage(id, "go on");
+    await waitFor(() => t.sent.length === 4 && t.statusOf(id) === "idle", "the next turn");
+    expect(last(t.sent).text).toMatch(/Never push[\s\S]*go on$/);
   });
 
   it("changes nothing if Nimis quits during the switch", async () => {

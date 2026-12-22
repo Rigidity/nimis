@@ -6210,8 +6210,9 @@ export class Backend {
     if (continuity && own && record.kind === "turn-end" && (record.answers?.includes(continuity) ?? true)) {
       this.continuityMessage.delete(threadId);
       if (record.ok) this.store.acknowledgeContinuity(threadId);
-    } else if (continuity && own && record.kind === "tool-results" && !this.store.getThread(threadId)?.assistant) {
-      // It has read the handoff and got to work, so a stopped or failed turn doesn't bring it again.
+    } else if (continuity && own && record.kind === "tool-results" && this.pending.get(threadId)?.[0]?.uuid === continuity && !this.store.getThread(threadId)?.assistant) {
+      // It has read the handoff that started this turn and got to work, so a stopped or failed turn doesn't
+      // bring it again. A steered message may not have been read yet.
       this.continuityMessage.delete(threadId);
       this.store.acknowledgeContinuity(threadId);
     }
