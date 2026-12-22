@@ -14,7 +14,7 @@ import { applyThreadChange, threadChange } from "./mcpManagement";
 import { changeQuery, type ChangeQuery } from "./mcpChanges";
 import { receiveSchedule, answerResult, pairedDestination, pairedThreadDetails, rename, settleOther, startWorker, unsettle, workerShape, type WorkerArgs } from "./mcp";
 import { snoozeTiming } from "./snoozeTiming";
-import { CHANGES_UNAVAILABLE, inspect, INSPECTION_UNAVAILABLE, PAIRED_INSPECTIONS } from "./mcpInspection";
+import { inspect, PAIRED_INSPECTIONS, THREAD_UNAVAILABLE } from "./mcpInspection";
 import type { Backend } from "./backend";
 
 /** The PR news a watch of a paired thread hears from the owning Mac. */
@@ -211,7 +211,7 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
     return { result: await startWorker(b, { ...a.sender, paired: true, device }, project, b.sharedRoles(project.id), a.args, []), repo: project.githubRepo };
   }
   const thread = reachable(b, a.id);
-  if (!thread) throw new Error(a.kind === "inspect" ? INSPECTION_UNAVAILABLE : a.kind === "changes" ? CHANGES_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
+  if (!thread) throw new Error(a.kind === "inspect" || a.kind === "changes" ? THREAD_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
   switch (a.kind) {
     case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.userRequested, { device, permissionMode: a.sender.permissionMode }) };
     case "changes": {
@@ -223,8 +223,8 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
     case "finish": {
       if (!device) throw new Error("Sender unavailable.");
       const lead = { device, permissionMode: a.sender.permissionMode };
-      if (a.kind === "confirm") b.confirmWorker(a.sender.thread, a.id, a.token, a.userRequested, { ...lead, turn: a.turn });
-      else await b.finishPairedReview(a.sender.thread, a.id, lead, a.token, a.report);
+      if (a.kind === "confirm") return { result: b.confirmWorker(a.sender.thread, a.id, a.token, a.userRequested, { ...lead, turn: a.turn }) };
+      await b.finishPairedReview(a.sender.thread, a.id, lead, a.token, a.report);
       return {};
     }
     case "read":

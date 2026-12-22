@@ -766,7 +766,7 @@ const prompt = first?.kind === "user" && first.uuid ? {
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.`);
+throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues. If the user asks to start one turn anyway, pass overrideUsageStop to create_thread or send_message.`);
 ~~~~
 
 ### Another assistant settings proposal pending
@@ -1756,7 +1756,7 @@ Send as yourself, to a thread on this or a paired desktop. Reopens settled threa
 - `text` — The message.
 - `overrideUsageStop` — When the user asked for this. Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr.
 - `pr` — For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message.
-- `userRequested` — When the user asked for this. With delivery, steers or delivers even to a thread with higher permissions than yours.
+- `userRequested` — When the user asked for this. With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming.
 - `delivery` — Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. Use interrupt_thread for urgent stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups.
 
 ### set_link_role

@@ -291,7 +291,7 @@ for (const delivery of ["idleOnly", "steer"] as const) {
     feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
     t.backend.snoozeThread(t.threadId, 60);
     const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery, userRequested: true });
-    expect(result.content[0].text).toContain("Queued");
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ status: "Queued", reason: expect.stringMatching(/^Not (steered|sent now)\. The worker is snoozed\./) });
     expect(t.queue().items).toHaveLength(1);
     expect(t.dispatch).not.toHaveBeenCalled();
     t.backend.unsnoozeThread(t.threadId);
@@ -311,6 +311,9 @@ it("holds a requested fallback after a stop with an empty queue", async () => {
   const t = await steeringFixture();
   feedSdk(t.backend, t.threadId, { type: "result", subtype: "success", is_error: false });
   t.backend["lastTurnStopped"].add(t.threadId);
+  const refused = await t.send("requested", "steer");
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toMatch(/last turn was stopped.*pass userRequested/);
   const result = await t.tools.call("send_message", { threadId: t.threadId, text: "requested", delivery: "steer", userRequested: true });
   expect(JSON.parse(result.content[0].text)).toMatchObject({ status: "Queued", reason: expect.stringContaining("Not steered") });
   expect(t.queue().paused).toBeTruthy();
@@ -320,7 +323,9 @@ it("holds a requested fallback after a stop with an empty queue", async () => {
 it("keeps steering out of a snoozed worker", async () => {
   const t = await steeringFixture();
   t.backend.snoozeThread(t.threadId, 60);
-  expect((await t.send("Use a stable merge sort", "steer")).isError).toBe(true);
+  const refused = await t.send("Use a stable merge sort", "steer");
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toMatch(/The worker is snoozed\. If the user asked/);
   expect(t.dispatch).not.toHaveBeenCalled();
   expect(t.queue().items).toEqual([]);
 });

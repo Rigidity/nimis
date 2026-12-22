@@ -219,7 +219,9 @@ const TOOLS = {
       text: z.string().optional(),
       id: z.string().uuid().optional(),
     },
-    run: ({ backend, self }, args) => ({ assignment: backend.desktops.submit(self, args) }),
+    run: ({ backend, self }, args) => ({ assignment: backend.desktops.submit(self, args),
+      // A requested start never starts a worker (see Desktops.submit).
+      ...(args.userRequested && args.action === "start" && { note: "On the user's request you now control this active assignment, whichever thread led it. No second worker started." }) }),
   }),
   ...beads,
   ...schedules,
@@ -420,7 +422,7 @@ const TOOLS = {
       text: z.string().describe("The message."),
       overrideUsageStop: userAsked("Only for an explicit request to start one turn despite the usage stop. Omit delivery and pr."),
       pr: z.string().optional().describe("For idleOnly on a shared worker, specify the single assigned owner/repo#number to scope the message."),
-      userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours."),
+      userRequested: userAsked("With delivery, steers or delivers even to a thread with higher permissions than yours. Queues it if the thread is snoozed, stopped, paused or resuming."),
       delivery: z.enum(["steer", "idleOnly"]).optional().describe("Main agent outside plan mode to equal or lower permissions across local projects. steer corrects running work in scope and may queue or start a paid turn if idle. It never interrupts or resumes a paused queue. Avoid duplicate sends. Use interrupt_thread for urgent stops. idleOnly requires idle and both queues empty. Omit for independent follow-ups."),
     },
     run: async ({ backend, self, call }, args) => {
@@ -473,16 +475,16 @@ const TOOLS = {
       if (args.maxTurns !== undefined && !args.followPr) throw new Error("Choose followPr first.");
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) {
-        await backend.desktops.watchPaired(self, paired, args.events, args, call.signal);
-        if (args.followPr) return `Watching it for: ${args.events.join(", ")}. Following ${args.followPr} until cancelled or exhausted.`;
+        const tookOver = await backend.desktops.watchPaired(self, paired, args.events, args, call.signal);
+        if (args.followPr) return `Watching it for: ${args.events.join(", ")}.${following(args.followPr, tookOver)}`;
         const watching = `Watching it for: ${args.events.join(", ")}.`;
         // Needs-input and PR news are the same as locally.
         return args.events.some((e) => e === "finished" || e === "failed" || e === "stopped") ? `${watching} ${PAIRED_TURN_NEWS}` : watching;
       }
       const target = mustThread(backend, args.threadId);
-      await backend.watchWhenIdle(self, target.id, args.events, args, call.signal);
+      const tookOver = await backend.watchWhenIdle(self, target.id, args.events, args, call.signal);
       const events = backend.watchesOf(self).watching.find((w) => w.threadId === target.id)?.events ?? [];
-      return `Watching it for: ${events.join(", ")}.${args.followPr ? " Following " + args.followPr + " until cancelled or exhausted." : ""}`;
+      return `Watching it for: ${events.join(", ")}.${args.followPr ? following(args.followPr, tookOver) : ""}`;
     },
   }),
 
@@ -628,9 +630,9 @@ const TOOLS = {
     run: async ({ backend, self, call }, args) => {
       if (call.signal?.aborted || args.fullyResolved !== true) throw new Error("Completion cancelled.");
       const paired = backend.desktops.pairedTarget(args.threadId);
-      if (paired) await backend.desktops.confirmWorker(self, paired, args.completionToken, args.userRequested);
-      else backend.confirmWorker(self, args.threadId, args.completionToken, args.userRequested);
-      return "Recorded for automatic checks after your report. The worker is still active.";
+      const overrode = paired ? await backend.desktops.confirmWorker(self, paired, args.completionToken, args.userRequested)
+        : backend.confirmWorker(self, args.threadId, args.completionToken, args.userRequested);
+      return `Recorded for automatic checks after your report. The worker is still active.${overrode ? " " + overrode : ""}`;
     },
   }),
 
@@ -1050,6 +1052,11 @@ export function pairedThreadDetails(backend: Backend, t: Thread, compact = false
     recentMessages: cursors ? recentMessages(events, compact)
       : recentMessages(events, compact).map(({ read_message: _, ...m }: { read_message?: unknown } & Record<string, unknown>) => m),
   };
+}
+
+/** What watch_thread adds for a followed PR. */
+function following(pr: string, tookOver?: boolean) {
+  return ` Following ${pr} until cancelled or exhausted.${tookOver ? " Took over from another thread on the user's request." : ""}`;
 }
 
 /** settle_thread for another thread on this Mac, from `from` here or on a paired desktop. */

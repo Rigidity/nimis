@@ -155,7 +155,7 @@ import { compactReports, frameWatchNote, isNimisNote, NIMIS_NOTE, watchNoteLines
 import { parseWatchLine, type WorkerUpdate } from "@shared/watchUpdate";
 import { parsePrReport } from "@shared/notices";
 import { ciChanged, reviewChanged, withPreviousCI, prActivity, prActivityMessage, reviewPushMessage, withKnownConflicts } from "./prActivity";
-import { PhoneDigest, checkHours } from "./quietHours";
+import { PhoneDigest, checkHours, quietNow } from "./quietHours";
 import { INVALID_TOKEN, type Notification, normalizeNtfyTopic, sendNtfy, validNtfyToken } from "./ntfy";
 import { omittedAssignments, CLAUDE_COMPACT_WINDOW, compactionSeed, continueConversation, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, MAX_HANDOFF_PERCENT, handoffSeed, recentMessages, toolHistory, upgradeSeed, userMessagesSince } from "./rotation";
 import { automaticNoteUpdates, changeMemory, clearAssistantMemory, getMemory, inspectMemory, memoryContext, type MemoryReceipt, savedHolds } from "./memory";
@@ -2245,7 +2245,7 @@ export class Backend {
     if (!stop) return;
     const why = describeUsageStop(stop);
     // @prompt Usage stop
-    throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues.`);
+    throw new Error(fromThread === undefined ? why : `${why} Report the blocked work. After usage resets, check delivery and retry unsent work. The user can resume paused queues. If the user asks to start one turn anyway, pass overrideUsageStop to create_thread or send_message.`);
     // @endprompt
   }
 
@@ -3666,7 +3666,8 @@ export class Backend {
     if (!thread || !eligible(this.store, thread) || this.deleting.has(fromThread) || this.managingAssistant === fromThread) throw new Error("Thread unavailable.");
     const kind = routine && n.priority !== "high" ? "routine" : "decision";
     const immediate = userRequested && thread.snoozedUntil === null;
-    const delivery = immediate && attentionMode === "focus" ? "immediate" : rulesFor(settings, thread)[attentionMode][kind];
+    const rule = rulesFor(settings, thread)[attentionMode][kind];
+    const delivery = immediate && attentionMode === "focus" ? "immediate" : rule;
     // @prompt Missing, suppressed or deferred phone delivery
     if (delivery === "silent" || delivery === "inbox") return "Phone alert suppressed by attention settings. Do not resend.";
     if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
@@ -3677,8 +3678,12 @@ export class Backend {
       return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
     }
     // @endprompt
+    const overrode = immediate ? [
+      ...(rule !== "immediate" ? [attentionMode === "focus" ? "focus mode" : "the catch-up digest"] : []),
+      ...(kind === "routine" && quietNow(settings.phoneQuietHours, this.now()) ? ["quiet hours"] : []),
+    ] : [];
     await sendNtfy(ntfyTopic, ntfyToken, n, this.options.fetch);
-    return "Sent.";
+    return overrode.length ? `Sent now despite ${overrode.join(" and ")}. Settings unchanged.` : "Sent.";
   }
 
   /**
@@ -4867,9 +4872,10 @@ export class Backend {
   sendDespiteStop(threadId: string, text: string, self: string, paired?: PermissionMode) {
     if (paired === undefined) this.activeCaller(self, true);
     const target = this.controlTarget(self, threadId, false, {}, paired);
-    if (target.status !== "idle" || this.inTurn(threadId) || this.resumes.has(threadId)
-        || this.store.listQueue(threadId).length || target.snoozedUntil !== null)
-      throw new Error("A one-turn usage override needs an idle, awake thread with an empty queue.");
+    const blocked = target.snoozedUntil !== null ? "it's snoozed" : this.resumes.has(threadId) ? "it's resuming after a restart"
+      : target.status !== "idle" ? `its status is ${target.status}` : this.inTurn(threadId) ? "it's in a turn"
+      : this.store.listQueue(threadId).length ? "messages are queued" : null;
+    if (blocked) throw new Error(`Not sent: ${blocked}. A one-turn usage override needs an idle, awake thread with an empty queue.`);
     this.checkCanSend(target);
     this.prInput(threadId, text, {});
     this.cancelSettleAfterTurn(threadId);
@@ -4934,22 +4940,26 @@ export class Backend {
     }
   }
 
+  /** Where a steer or idleOnly message goes, or why it can only be queued, once the user asked for that. */
   private deliveryTarget(threadId: string, self: string, delivery: "steer" | "idleOnly", userRequested = false, paired?: PermissionMode) {
     const local = paired === undefined;
     if (self === threadId) throw new Error("Delivery requires an active sender and another worker.");
     if (local) this.checkActiveSender(self);
     const target = this.controlTarget(self, threadId, delivery === "steer", { anyPermission: userRequested }, paired);
     if (local && delivery === "idleOnly") this.checkIdleSender(self, threadId);
-    if (!this.activeWatcher(target)) throw new Error("Worker unavailable. Check its state before sending.");
-    if (target.snoozedUntil !== null || this.interrupted.has(threadId) || this.forcing.has(threadId) || this.resumes.has(threadId)
-        || (target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))) {
-      if (userRequested) return null;
-      throw new Error("Worker unavailable. Check its state before sending.");
+    if (!this.activeWatcher(target)) throw new Error("Not sent. The worker is about to settle.");
+    const held = target.snoozedUntil !== null ? "The worker is snoozed." : this.interrupted.has(threadId) ? "The worker is stopping."
+      : this.forcing.has(threadId) ? "The worker is switching to a queued message." : this.resumes.has(threadId) ? "The worker is resuming after a restart."
+      : target.status === "idle" && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)) ? "The worker's last turn was stopped." : null;
+    if (held) {
+      if (userRequested) return held;
+      throw new Error(`Not sent. ${held} If the user asked you to send it, pass userRequested to queue it.`);
     }
-    if (userRequested && this.queuePaused.has(threadId)) return null;
+    if (userRequested && this.queuePaused.has(threadId)) return "The worker's queue is paused.";
     const queue = this.getQueue(threadId);
-    if (delivery === "steer" && !isBusy(target.status) && (queue.paused || target.status !== "idle")) {
-      throw new Error("Worker stopped or paused. Check its state before sending.");
+    if (delivery === "steer" && !isBusy(target.status)) {
+      if (queue.paused) throw new Error("Not sent. The worker's queue is paused. If the user asked you to send it, pass userRequested to queue it.");
+      if (target.status !== "idle") throw new Error(`Not sent. The worker's status is ${target.status}. Check get_thread.`);
     }
     if (delivery === "idleOnly") {
       if (target.status !== "idle" || this.inTurn(threadId) || queue.paused || queue.items.length || this.hasActiveTasks(threadId)) {
@@ -4971,13 +4981,11 @@ export class Backend {
     }
     const ready = this.deliveryTarget(threadId, self, delivery, userRequested, paired);
     signal?.throwIfAborted();
-    if (!ready) {
+    if (typeof ready === "string") {
       // Queue source metadata is transient. Keep the validated PR in the durable message.
       if (pr) text = withSenderNote("Target PR: " + pr + "\n" + (parseSenderNote(text)?.text ?? text), self);
       const queued = this.sendAgentMessage(threadId, text, self, { enqueue: true, targetPr: pr });
-      return queued && delivery === "steer"
-        ? { ...queued, reason: "Not steered. Worker unavailable or queue paused. Check get_thread and get_queue before acting." }
-        : queued;
+      return queued && { ...queued, reason: `Not ${delivery === "steer" ? "steered" : "sent now"}. ${ready} Check get_thread and get_queue before acting.` };
     }
     const { target, queue } = ready;
     if (delivery === "steer") text = checkedCorrection(text);
@@ -7007,7 +7015,8 @@ export class Backend {
       confirmedAfter: this.store.listMessageEvents(owner, 1)[0].seq });
   }
 
-  confirmWorker(owner: string, id: string, token: string, userRequested = false, remote?: RemoteLead & { turn: string }): void {
+  /** Returns what the user's request overrode, if anything. */
+  confirmWorker(owner: string, id: string, token: string, userRequested = false, remote?: RemoteLead & { turn: string }): string | undefined {
     const review = this.workerReviews.get(id);
     const turn = remote?.turn ?? this.reviewTurn(owner);
     if (!turn || !review || review.device !== remote?.device || review.owner !== owner || review.token !== token || (!userRequested && turn !== review.turn)
@@ -7015,9 +7024,11 @@ export class Backend {
       throw new Error("No current review of this completed assignment. Get a fresh completionToken from get_thread in this turn, or leave the worker active. If the user wants it dropped, settle it with settle_thread instead.");
     }
     if (!review.child && !userRequested) throw new Error("Another thread delegated this worker. If the user asked you to complete it, pass userRequested; otherwise leave it to its parent.");
+    const overrode = [...(review.child ? [] : ["another thread delegated it"]), ...(turn === review.turn ? [] : ["your review is from an earlier turn"])];
     review.turn = turn;
-    if (remote) { review.confirmed = true; return; }
-    review.confirmedAfter = this.store.listMessageEvents(owner, 1)[0].seq;
+    if (remote) review.confirmed = true;
+    else review.confirmedAfter = this.store.listMessageEvents(owner, 1)[0].seq;
+    return overrode.length ? `Accepted on the user's request although ${overrode.join(" and ")}.` : undefined;
   }
 
   private finishWorkerReviews(owner: string, turn: string | undefined, end: number | undefined): void {
@@ -10411,13 +10422,12 @@ export class Backend {
         recheck();
         try {
           // Validate the watch and wait for an idle worker before reading other desktops.
-          const exits = this.watchThread(owner, id, events, options, true);
-          if (!exits) return;
+          const { exits, tookOver } = this.watchThread(owner, id, events, options, true);
+          if (!exits) return tookOver;
           if (options?.followPr) reserve();
           if (await this.desktops.watchCircle(owner, exits)) throw new Error(WATCH_CIRCLE);
           recheck();
-          this.watchThread(owner, id, events, options);
-          return;
+          return this.watchThread(owner, id, events, options).tookOver;
         } catch (error) {
           if (!(error instanceof WorkerBusy)) throw error;
           reserve();
@@ -10460,7 +10470,7 @@ export class Backend {
 
   watchThread(watcherId: string, watchedId: string, events: WatchEvent[],
     options: { verbosePr?: string; maxTurns?: number; followPr?: string; continueOnPass?: boolean; userRequested?: boolean } = {},
-    deferPaired = false, paired?: RemoteLead & { key: string; stale: boolean }): string[] | void {
+    deferPaired = false, paired?: RemoteLead & { key: string; stale: boolean }): { exits?: string[]; tookOver?: boolean } {
     const parent = paired ? undefined : this.mustThread(watcherId);
     const worker = this.mustThread(watchedId);
     if (worker.assistant) throw new Error("The assistant conversation is private.");
@@ -10497,7 +10507,7 @@ export class Backend {
       if (worker.status !== "idle" || this.hasActiveTasks(watchedId)) throw new WorkerBusy("Waiting for the worker to finish.");
     }
     if (parent && deferPaired && paths.exits.length && !parent.assistant && !this.store.watching(watcherId).some(w => w.threadId === watchedId))
-      return paths.exits;
+      return { exits: paths.exits };
     if (!paired) this.store.setWatch(watcherId, watchedId, events, this.now(), verbose);
     if (follow || this.pendingFollows.get(watchedId)?.owner === watcherId) this.pendingFollows.delete(watchedId);
     if (follow) {
@@ -10516,9 +10526,12 @@ export class Backend {
       this.pauseConflict(previous.ref);
       this.removePrRoute(watchedId);
     }
-    if (paired) return;
+    // The user's request reached past the thread that delegated the worker, or the one they'd handed its follow-up to.
+    const tookOver = !!follow && !!options.userRequested && !same && (requested || !!previous?.requested);
+    if (paired) return { tookOver };
     this.refreshAssistantWatches(watcherId);
     this.filterWatchNews(watcherId, watchedId, (item) => events.includes(item.event) && (!item.status || !verbose || item.status.ref === verbose));
+    return { tookOver };
   }
 
   /** Stops `watcherId` watching `watchedId`; whether it was. */

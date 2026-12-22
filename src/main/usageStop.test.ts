@@ -65,7 +65,7 @@ describe("stopping all work at a weekly usage threshold", () => {
     await expect(t.backend.createThread({ projectId: t.project.id, prompt: "new", workspace: "local" })).rejects.toThrow(STOPPED);
     const agent = nimisMcp(t.backend, burner.id);
     const sent = await agent.call("send_message", { threadId: held.id, text: "go on" });
-    expect(sent).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/After usage resets, check delivery and retry unsent work/) }] });
+    expect(sent).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/After usage resets, check delivery and retry unsent work.*overrideUsageStop/) }] });
     expect((await agent.call("create_thread", { watch: [], prompt: "new", workspace: "local" })).isError).toBe(true);
     await expect(t.backend.regenerateTitle(held.id)).rejects.toThrow(STOPPED);
     await expect(t.backend.regenerateOpenTitles()).rejects.toThrow(STOPPED);
@@ -112,7 +112,9 @@ describe("stopping all work at a weekly usage threshold", () => {
         expect((await call("send_message", send)).content[0]).toMatchObject({ text: expect.stringContaining("one-turn") });
         await waitFor(() => t.results(id).length === 2 && t.statusOf(id) === "idle", "second turn");
         t.store.enqueue({ threadId: id, text: "waiting", attachments: [], id: "pending", createdAt: Date.now() });
-        expect((await call("send_message", send)).isError).toBe(true);
+        expect((await call("send_message", send)).content[0]).toMatchObject({ text: expect.stringMatching(/^Not sent: messages are queued\./) });
+        t.backend.snoozeThread(id, 60);
+        expect((await call("send_message", send)).content[0]).toMatchObject({ text: expect.stringMatching(/^Not sent: it's snoozed\./) });
         expect(t.backend.getQueue(id).items).toHaveLength(1);
         expect(() => t.backend.sendMessage(id, "another")).toThrow(STOPPED);
         expect(t.results(id)).toHaveLength(2);

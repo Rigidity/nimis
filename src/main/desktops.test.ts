@@ -1476,7 +1476,7 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   await expect(handleAgentRequest(b.backend, { kind: "read", id: worker.id, sender, extra: 1 })).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "send", id: worker.id, sender, text: " " })).rejects.toThrow();
   // Inspections stay on the thread the host checked, and take only the arguments a local call does.
-  const unavailable = "Inspection unavailable for this thread or selection.";
+  const unavailable = "Inspection unavailable. No thread with that ID can be inspected from here.";
   const inspect = (id: string, tool: string, args: Record<string, unknown>, extra = {}) =>
     handleAgentRequest(b.backend, { kind: "inspect", id, sender, tool, args, ...extra });
   await expect(inspect(hidden.id, "get_events", {})).rejects.toThrow(unavailable);
@@ -1484,16 +1484,17 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   expect(events).toContain("work");
   expect(events).not.toContain("secret");
   const [hiddenReply] = b.backend.getEvents(hidden.id).filter((e) => e.event.kind === "reply");
-  await expect(inspect(worker.id, "read_message", { threadId: hidden.id, ...replyCursor(hidden.id, hiddenReply.seq, 0) })).rejects.toThrow(unavailable);
-  for (const args of [{ limit: 0 }, { limit: 1, after: 2 }]) await expect(inspect(worker.id, "get_events", args)).rejects.toThrow(unavailable);
+  await expect(inspect(worker.id, "read_message", { threadId: hidden.id, ...replyCursor(hidden.id, hiddenReply.seq, 0) })).rejects.toThrow("Inspection unavailable for this thread or selection.");
+  for (const [args, field] of [[{ limit: 0 }, "limit"], [{ limit: 1, after: 2 }, "after"]] as const)
+    await expect(inspect(worker.id, "get_events", args)).rejects.toThrow(`Invalid or missing: ${field}.`);
   await expect(inspect(worker.id, "read_code", {})).rejects.toThrow();
   await expect(inspect(worker.id, "get_events", {}, { extra: 1 })).rejects.toThrow();
   // get_changes and get_diff have their own request, run as for a local caller too.
   const changes = (id: string, query: Record<string, unknown>) => handleAgentRequest(b.backend, { kind: "changes", id, sender, ...query });
-  const changesUnavailable = "Inspection unavailable. Check thread access, Git checkout and diff size (1 MiB limit).";
   await expect(changes(worker.id, {})).resolves.toMatchObject({ result: { items: [] } });
-  for (const query of [{ path: "README.md" }, { section: "staged" }, { section: "staged", path: "README.md", limit: 1 }])
-    await expect(changes(worker.id, query)).rejects.toThrow(changesUnavailable);
+  for (const [query, field] of [[{ path: "README.md" }, "section"], [{ section: "staged" }, "path"], [{ section: "staged", path: "README.md", limit: 1 }, "limit"]] as const)
+    await expect(changes(worker.id, query)).rejects.toThrow(`Invalid or missing: ${field}.`);
+  await expect(changes(hidden.id, {})).rejects.toThrow(unavailable);
   await expect(inspect(worker.id, "get_changes", {})).rejects.toThrow();
   await expect(handleAgentRequest(b.backend, { kind: "inspect", id: worker.id, sender: { ...sender, thread: hidden.id }, tool: "get_events", args: {} }))
     .rejects.toThrow(/Sender unavailable/);
@@ -1505,7 +1506,7 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   expect(JSON.stringify(read)).not.toContain("private words");
   await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/assistant conversation is private/);
   await expect(inspect(assistant.id, "get_events", {})).rejects.toThrow(unavailable);
-  await expect(changes(assistant.id, {})).rejects.toThrow(changesUnavailable);
+  await expect(changes(assistant.id, {})).rejects.toThrow(unavailable);
   await expect(handleAgentRequest(b.backend, { kind: "settle", id: assistant.id, sender, userRequested: true })).rejects.toThrow(/assistant doesn't settle/);
   await expect(handleAgentRequest(b.backend, { kind: "snooze", id: assistant.id, sender, minutes: 5, userRequested: true })).rejects.toThrow(/assistant conversation is private/);
   // Any thread may name the assistant, as locally, and a blank name gives it back its own.

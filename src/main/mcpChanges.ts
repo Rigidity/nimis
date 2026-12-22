@@ -30,6 +30,9 @@ function eligible(path: string) {
 // Only compare Git objects. Working files can trigger clean filters and untracked files can
 // contain unrelated user data. Never run external diff drivers.
 async function inspectChanges(backend: Backend, id: string, selection?: Selection) {
+  // Judged by the name alone, so the refusal says nothing about whether the file exists or changed.
+  if (selection && !eligible(selection.path))
+    throw new InspectionError("Inspection unavailable. The path is withheld because its name looks sensitive or has unsupported characters.");
   const thread = backend.getThread(id);
   const cwd = thread?.cwd;
   const project = backend.listProjects().find((p) => p.id === thread?.projectId);
@@ -51,6 +54,8 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
 
   const base = (await changesBase(project.path, cwd))?.commit ?? null;
   const files: (Selection & { added: number; removed: number })[] = [];
+  let missing = "No change at that path and section";
+  if (selection?.section === "committed" && !base) missing = "No merge base with the default branch to compare commits with";
   for (const section of ["committed", "staged"] as const) {
     if (selection && selection.section !== section) continue;
     if (section === "committed" && !base) continue;
@@ -58,6 +63,7 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
     const diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=all"];
     const stats = await git(cwd, ...diff, "--numstat", "-z", ...range, "--");
     for (const record of stats.split("\0")) {
+      if (selection && record === `-\t-\t${selection.path}`) missing = "Binary change without a text patch";
       const match = /^(\d+)\t(\d+)\t([^\t\r\n]+)$/.exec(record);
       if (!match || !eligible(match[3])) continue;
       const [, added, removed, path] = match;
@@ -81,7 +87,7 @@ async function inspectChanges(backend: Backend, id: string, selection?: Selectio
       }
     }
   }
-  if (selection) throw new InspectionError("Inspection unavailable. No eligible text change at that path and section. Refresh get_changes.");
+  if (selection) throw new InspectionError(`Inspection unavailable. ${missing}. Refresh get_changes.`);
   return { files, base };
 }
 
@@ -94,6 +100,12 @@ export async function changeResult(backend: Backend, id: string, args: ChangeQue
     return diff ?? { base, items: files.slice(start, end), nextOffset: files.length > end ? end : null };
   } catch (error) {
     if (error instanceof InspectionError) throw error;
-    throw new InspectionError("Inspection unavailable. Check thread access, Git checkout and diff size (1 MiB limit).");
+    // Never pass on Git's own message, which can quote paths and configuration.
+    const { code, killed } = error as { code?: unknown; killed?: boolean };
+    const why = code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "The changes exceed the 1 MiB limit"
+      : killed ? "Git took too long"
+      : code === "ENOENT" ? "The thread's folder or its Git data is missing"
+      : "Git could not read the thread's checkout";
+    throw new InspectionError(`Inspection unavailable. ${why}.`);
   }
 }

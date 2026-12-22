@@ -276,14 +276,13 @@ for (const path of ["server", "direct"] as const)
 
       // Missing threads and another thread's assistant read as unavailable, wherever they'd be. An
       // assistant lead may read its own history, which only exists locally.
-      const unavailable = (name: string) => ({ error: true, text: name === "get_diff"
-        ? "Inspection unavailable. Check thread access, Git checkout and diff size (1 MiB limit)." : "Inspection unavailable for this thread or selection." });
+      const unavailable = { error: true, text: "Inspection unavailable. No thread with that ID can be inspected from here. Check list_threads." };
       const assistant = store.getAssistantThread() ?? await backend.createAssistant({});
       await sync();
       for (const name of ["get_events", "read_message", "get_diff"] as const) {
         const args = { ...cursors[0], section: "staged", path: "code.ts" };
         await record(name, args, "missing");
-        if (assistant.id !== lead) expect(await call(name, { ...args, threadId: assistant.id })).toEqual(unavailable(name));
+        if (assistant.id !== lead) expect(await call(name, { ...args, threadId: assistant.id })).toEqual(unavailable);
       }
       transcripts.push(normalize(log, ids));
     }
@@ -1085,7 +1084,8 @@ for (const path of ["server", "direct"] as const)
       };
       expect((await watch(id, { events: ["pr"] })).error).toBe(true);
       expect((await watch(idle)).error).toBe(true);
-      expect((await watch(idle, { userRequested: true })).error).toBe(false);
+      expect(await watch(idle, { userRequested: true })).toMatchObject({ error: false, text: expect.stringMatching(/Took over from another thread/) });
+      expect((await watch(idle, { userRequested: true })).text).not.toMatch(/Took over/);
       expect((await call("watch_thread", { threadId: idle, events: ["finished"] })).error).toBe(false);
       expect(backend.getThread(idle)?.links[0].conflictResolution?.paused).toBe(true);
       store.pauseConflict(ref, false);
@@ -1148,7 +1148,7 @@ for (const path of ["server", "direct"] as const)
         const denied = await call("complete_worker", args);
         expect(denied).toMatchObject({ error: true, text: expect.stringMatching(/Another thread delegated/) });
         const allowed = await call("complete_worker", { ...args, userRequested: true });
-        expect(allowed.error).toBe(false);
+        expect(allowed).toMatchObject({ error: false, text: expect.stringMatching(/user's request although another thread delegated it\./) });
         log.push(denied, allowed);
         return t.id;
       };
