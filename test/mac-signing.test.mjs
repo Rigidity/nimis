@@ -99,7 +99,7 @@ test("staging seals the package without looking up or using a persistent key", {
   mkdirSync(join(cwd, "node_modules/electron"));
   writeFileSync(join(cwd, "node_modules/electron/package.json"), '{"version":"1"}');
   writeFileSync(join(cwd, "mac-signing.sha1"), pin);
-  for (const file of ["package-mac.mjs", "mac-app.mjs", "mac-signing.mjs"])
+  for (const file of ["package-mac.mjs", "package-app.mjs", "mac-app.mjs", "mac-signing.mjs"])
     copyFileSync(new URL("../scripts/" + file, import.meta.url), join(cwd, file));
   writeFileSync(join(packager, "index.js"), `
     import { mkdirSync, writeFileSync } from "node:fs";

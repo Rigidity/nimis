@@ -1,8 +1,9 @@
 // Previews of files in a dialog: attachments (see Attachments.tsx) and linked local text files (see
-// Links.tsx), on the Mac and on paired devices alike. Text is capped at PREVIEW_BYTES and tables at
-// MAX_TABLE_ROWS; PDFs, audio and video play from a blob: URL of the whole file.
+// Links.tsx), on the Mac and on paired devices alike, and linked local images in the Linux app. Text is
+// capped at PREVIEW_BYTES and tables at MAX_TABLE_ROWS; PDFs, audio, video and images show from a blob:
+// URL of the whole file.
 
-import { Download, ExternalLink } from "lucide-react";
+import { Download, ExternalLink, FolderOpen } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { MAX_TABLE_ROWS, parseTable, PREVIEW_BYTES, type PreviewKind, type TextPreview } from "@shared/textPreview";
 import { Button } from "@/components/ui/button";
@@ -12,11 +13,13 @@ import { cn } from "@/lib/utils";
 import { codeLanguage } from "./codeLanguage";
 import { errorText } from "./errors";
 import { viaHttp } from "./httpBridge";
+import { sizeChatImage } from "./ToolImages";
 
 /**
  * A file's preview: its kind, how to read it (text for text kinds, the whole file for players), how
  * Markdown renders (Links.tsx's renderPreviewMarkdown), the name its language goes by when that isn't
- * the title, and how to get the whole file: in its app on the Mac, as a download from afar.
+ * the title, how to get the whole file: in its app on the Mac, as a download from afar, and how to show
+ * it in the file manager.
  */
 export interface FilePreview {
   kind: PreviewKind;
@@ -24,10 +27,10 @@ export interface FilePreview {
   renderMarkdown?: (text: string) => ReactNode;
   path?: string;
   open?: () => void;
+  reveal?: () => void;
 }
 
-export const MEDIA_KINDS: PreviewKind[] = ["pdf", "audio", "video"];
-const LABEL: Record<PreviewKind, string> = { markdown: "Markdown", csv: "CSV", tsv: "TSV", code: "Code", text: "Plain text", pdf: "PDF", audio: "Audio", video: "Video" };
+const LABEL: Record<PreviewKind, string> = { markdown: "Markdown", csv: "CSV", tsv: "TSV", code: "Code", text: "Plain text", pdf: "PDF", audio: "Audio", video: "Video", image: "Image" };
 
 /** A dialog, opened by its child, previewing a file, read each time it opens. */
 export function FilePreviewDialog({ title, detail, preview, children }: { title: string; detail?: string; preview: FilePreview; children: ReactNode }) {
@@ -49,6 +52,7 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
 
   const { kind } = preview;
   const text = result && !(result instanceof Error) && !(result instanceof Blob) ? result : undefined;
+  const unplayableText = kind === "image" ? "This image can't be shown here." : "This file can't play here.";
   const wide = kind !== "markdown" && kind !== "text" && kind !== "audio";
   return (
     <Dialog onOpenChange={onOpenChange}>
@@ -57,7 +61,7 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
         <DialogTitle className="truncate pr-6">{title}</DialogTitle>
         {detail && <p className="-mt-1.5 truncate font-mono text-xs text-muted-foreground" title={detail}>{detail}</p>}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <DialogDescription role="status">{unplayable ? "This file can't play here." : previewStatus(kind, result)}</DialogDescription>
+          <DialogDescription role="status">{unplayable ? unplayableText : previewStatus(kind, result)}</DialogDescription>
           <div className="flex shrink-0 gap-1.5">
             {kind === "markdown" && preview.renderMarkdown && text?.text && (
               <Button type="button" size="xs" variant="outline" onClick={() => setSource(!source)}>
@@ -69,10 +73,15 @@ export function FilePreviewDialog({ title, detail, preview, children }: { title:
                 {viaHttp() ? <><Download /> Download</> : <><ExternalLink /> Open in default app</>}
               </Button>
             )}
+            {preview.reveal && (
+              <Button type="button" size="xs" variant="outline" onClick={preview.reveal}>
+                <FolderOpen /> Show in folder
+              </Button>
+            )}
           </div>
         </div>
         {text?.text && <TextBody kind={kind} name={preview.path ?? title} text={text.text} renderMarkdown={source ? undefined : preview.renderMarkdown} />}
-        {result instanceof Blob && MEDIA_KINDS.includes(kind) && <MediaBody kind={kind} name={title} blob={result} onError={() => setUnplayable(true)} />}
+        {result instanceof Blob && !(unplayable && kind === "image") && <MediaBody kind={kind} name={title} blob={result} onError={() => setUnplayable(true)} />}
       </DialogContent>
     </Dialog>
   );
@@ -131,6 +140,7 @@ function MediaBody({ kind, name, blob, onError }: { kind: PreviewKind; name: str
     return () => URL.revokeObjectURL(u);
   }, [blob]);
   if (!url) return null;
+  if (kind === "image") return <img src={url} alt={name} className="max-h-[70dvh] max-w-full justify-self-center rounded-md object-contain" onLoad={(e) => sizeChatImage(e.currentTarget, 512)} onError={onError} />;
   if (kind === "audio") return <audio controls src={url} className="w-full" aria-label={name} onError={onError} />;
   if (kind === "video") return <video controls playsInline src={url} className="max-h-[70dvh] w-full rounded-md bg-black" aria-label={name} onError={onError} />;
   return (

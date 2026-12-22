@@ -240,6 +240,14 @@ export async function prepareUploads(files: PendingFile[], { api, resize, onProg
   }
 }
 
+/** The blob that base64 stands for (see blobBase64). */
+export function base64Blob(data: string, type: string): Blob {
+  const text = atob(data);
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
 /** A blob's contents as base64. */
 export async function blobBase64(blob: Blob, name?: string): Promise<string> {
   let bytes: Uint8Array;

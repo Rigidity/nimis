@@ -1,5 +1,6 @@
-# Lets Electron run from a Nimis checkout or relaunch slot on systems that restrict unprivileged
-# user namespaces (Ubuntu 23.10+ and derivatives), so its Chromium sandbox can start.
+# Lets Nimis run on systems that restrict unprivileged user namespaces (Ubuntu 23.10+ and
+# derivatives), so its Chromium sandbox can start: Electron from a checkout or relaunch slot, and the
+# app `npm run install:linux` installs.
 # Install: sudo cp scripts/linux/nimis-electron.apparmor /etc/apparmor.d/nimis-electron
 #          sudo apparmor_parser -r /etc/apparmor.d/nimis-electron
 # See docs/linux.md.
@@ -10,4 +11,11 @@ profile nimis-electron @{HOME}/**/node_modules/electron/dist/electron flags=(unc
   userns,
 
   include if exists <local/nimis-electron>
+}
+
+# What the AppImage mounts and starts stays in its profile.
+profile nimis @{HOME}/.local/opt/nimis/app/Nimis.AppImage flags=(unconfined) {
+  userns,
+
+  include if exists <local/nimis>
 }

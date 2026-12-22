@@ -11,6 +11,6 @@ Start with the [README](../README.md) for what Nimis is and how to get going. Th
 | [Linked Macs](linked-devices.md) | Linking Macs, trust and removal, continuing threads across Macs |
 | [Beads tasks](beads.md) | Setting up Beads, access levels and manual sync |
 | [Installing on macOS](install-macos.md) | Signing identity, installing, upgrading and rollback |
-| [Run on Linux from a checkout](linux.md) | Prerequisites, Electron's sandbox, relaunch slots and linking with Macs |
+| [Nimis on Linux](linux.md) | Prerequisites, installing the AppImage, updates and rollback, running from a checkout and linking with Macs |
 | [Nimis MCP tools for agents](agent-tools.md) | Thread permissions, schedules, build slots, thread inspection, snoozing and the embedded browser tools |
 | [Development](development.md) | Commands, the browser sandbox, prompts and local usage measurement |
