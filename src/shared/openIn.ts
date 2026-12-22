@@ -22,7 +22,7 @@ export const EDITORS: readonly OpenAppPreset[] = [
 export const TERMINALS: readonly OpenAppPreset[] = [
   { id: "terminal", label: "Terminal", macApp: "Terminal", cli: null, linux: "default" },
   { id: "iterm", label: "iTerm", macApp: "iTerm", cli: null },
-  { id: "ghostty", label: "Ghostty", macApp: "Ghostty", cli: null, linux: { command: "ghostty", folderArgs: (folder) => [`--working-directory=${folder}`] } },
+  { id: "ghostty", label: "Ghostty", macApp: "Ghostty", cli: null, linux: { command: "ghostty", folderArgs: (folder) => ["--gtk-single-instance=false", `--working-directory=${folder}`] } },
   { id: "gnome-terminal", label: "GNOME Terminal", macApp: null, cli: null, linux: { command: "gnome-terminal", folderArgs: (folder) => [`--working-directory=${folder}`] } },
   { id: "konsole", label: "Konsole", macApp: null, cli: null, linux: { command: "konsole", folderArgs: (folder) => ["--workdir", folder] } },
 ];

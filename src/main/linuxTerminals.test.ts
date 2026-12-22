@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "../test/helpers";
@@ -16,11 +16,10 @@ describe("terminals on Linux", () => {
   };
   const cinnamon = (exec: string) => {
     vi.stubEnv("XDG_CURRENT_DESKTOP", "X-Cinnamon");
-    install("gsettings", `[ "$*" = "get org.cinnamon.desktop.default-applications.terminal exec" ] && cat <<'EOF'\n${exec}\nEOF`);
-    // The only command here from outside, so PATH can stay bare.
-    if (!existsSync(join(bin, "cat"))) symlinkSync("/bin/cat", join(bin, "cat"));
+    writeFileSync(join(bin, "gsettings.answer"), `${exec}\n`);
+    // Only builtins, so it's quick on a busy machine.
+    install("gsettings", `[ "$*" = "get org.cinnamon.desktop.default-applications.terminal exec" ] && read -r line < "$0.answer" && printf '%s\\n' "$line"`);
   };
-  const ids = installedTerminals;
 
   beforeEach(() => {
     bin = realpathSync(tempDir());
@@ -30,14 +29,14 @@ describe("terminals on Linux", () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it("offers only installed terminals, and never the macOS ones", async () => {
-    expect(await ids()).toEqual([]);
+    expect(await installedTerminals()).toEqual([]);
     install("konsole");
     writeFileSync(join(bin, "ghostty"), "not executable");
-    expect(await ids()).toEqual(["konsole"]);
+    expect(await installedTerminals()).toEqual(["konsole"]);
     install("gnome-terminal");
     install("ghostty");
     install("x-terminal-emulator");
-    expect(await ids()).toEqual(["terminal", "ghostty", "gnome-terminal", "konsole"]);
+    expect(await installedTerminals()).toEqual(["terminal", "ghostty", "gnome-terminal", "konsole"]);
   });
 
   it("starts each terminal in the folder with its own option, without a shell", async () => {
@@ -45,7 +44,7 @@ describe("terminals on Linux", () => {
     for (const [id, args] of [
       ["gnome-terminal", [`--working-directory=${folder}`]],
       ["konsole", ["--workdir", folder]],
-      ["ghostty", [`--working-directory=${folder}`]],
+      ["ghostty", ["--gtk-single-instance=false", `--working-directory=${folder}`]],
     ] as const) {
       const file = install(id);
       expect(await linuxTerminalCommand(id, folder)).toMatchObject({ file, args, cwd: folder });
@@ -81,17 +80,27 @@ describe("terminals on Linux", () => {
   it("takes the arguments Cinnamon's default is saved with, but opens a terminal it knows its own way", async () => {
     const [ghostty, wezterm] = [install("ghostty"), install("wezterm")];
     cinnamon(`'${ghostty} --gtk-single-instance=true'`);
-    expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: ghostty, args: ["--working-directory=/w"] });
+    expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: ghostty, args: ["--gtk-single-instance=false", "--working-directory=/w"] });
     cinnamon("'wezterm start --cwd . %U'");
     expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: wezterm, args: ["start", "--cwd", "."], cwd: "/w" });
-    cinnamon(`"wezterm --title \\"it's \\$(touch pwned)\\" start"`);
+    cinnamon(`'env HINT=/a/b.desktop X= ${ghostty} --gtk-single-instance=true'`);
+    expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: ghostty, args: ["--gtk-single-instance=false", "--working-directory=/w"], env: { HINT: "/a/b.desktop", X: "" } });
+    cinnamon("'env HINT=1 gone'");
+    await expect(linuxTerminalCommand("terminal", "/w")).rejects.toThrow(/default terminal/);
+    cinnamon(`"wezterm --title \\"it's \\\\$(touch pwned)\\" start"`);
     expect((await linuxTerminalCommand("terminal", "/w")).args).toEqual(["--title", "it's $(touch pwned)", "start"]);
   });
 
   it("gives the terminal behind x-terminal-emulator its option", async () => {
     install("ghostty");
     symlinkSync(join(bin, "ghostty"), join(bin, "x-terminal-emulator"));
-    expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: join(bin, "x-terminal-emulator"), args: ["--working-directory=/w"] });
+    expect(await linuxTerminalCommand("terminal", "/w")).toMatchObject({ file: join(bin, "x-terminal-emulator"), args: ["--gtk-single-instance=false", "--working-directory=/w"] });
+  });
+
+  it("knows a snap's terminal by its own name, though it links to snap's launcher", async () => {
+    install("snap");
+    symlinkSync(join(bin, "snap"), join(bin, "konsole"));
+    expect(await linuxTerminalCommand("konsole", "/w")).toMatchObject({ file: join(bin, "konsole"), args: ["--workdir", "/w"] });
   });
 
   it("says what to do when the choice isn't there", async () => {
@@ -106,6 +115,5 @@ describe("terminals on Linux", () => {
     const file = install("konsole");
     await launch(await linuxTerminalCommand("konsole", folder), 15_000);
     expect(readFileSync(`${file}.out`, "utf8")).toBe(`${folder}\n--workdir\n${folder}\n`);
-    expect(existsSync(join(folder, "pwned"))).toBe(false);
   });
 });

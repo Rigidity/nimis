@@ -8,11 +8,8 @@ import type { OpenCommand } from "./openIn";
 
 const run = promisify(execFile);
 
-/** An installed terminal: its file, and the arguments the desktop starts it with. */
-interface Terminal {
-  file: string;
-  args: string[];
-}
+/** An installed terminal: its file, and the arguments and environment the desktop starts it with. */
+type Terminal = Pick<OpenCommand, "file" | "args" | "env">;
 
 function find(command: string, args: string[] = []): Terminal | null {
   const file = isAbsolute(command) ? findOnPath(basename(command), dirname(command)) : findOnPath(command);
@@ -32,8 +29,16 @@ async function cinnamonTerminal(): Promise<Terminal | null> {
   const { stdout } = await get.catch(() => ({ stdout: "" }));
   // Printed as a quoted string, like 'gnome-terminal'.
   const exec = /^(['"])(.*)\1$/.exec(stdout.trim())?.[2]?.replace(/\\(.)/g, "$1") ?? "";
-  const [command, ...args] = execWords(exec);
-  return command ? find(command, args) : null;
+  const words = execWords(exec);
+  // Snap and hand-made entries may start the terminal as `env NAME=value terminal`.
+  const env: Record<string, string> = {};
+  if (words[0] && basename(words[0]) === "env") {
+    words.shift();
+    for (let set; (set = /^(\w+)=(.*)$/.exec(words[0] ?? "")); words.shift()) env[set[1]!] = set[2]!;
+  }
+  const [command, ...args] = words;
+  const terminal = command ? find(command, args) : null;
+  return terminal && { ...terminal, env };
 }
 
 /** The desktop's default terminal: Cinnamon's, else Debian's and Ubuntu's x-terminal-emulator. */
@@ -62,7 +67,8 @@ function folderArgs(file: string, folder: string): string[] | undefined {
 /**
  * How to open `folder` in the terminal chosen in Settings on Linux. No shell is involved. Every terminal
  * starts in the folder. One nimis knows gets it as an argument too, instead of the desktop's arguments:
- * an already running terminal may open the window, and Ghostty otherwise starts in the home folder.
+ * an already running terminal may open the window, and Ghostty otherwise starts in the home folder or
+ * hands over to a running one, which ignores the folder.
  */
 export async function linuxTerminalCommand(choice: string, folder: string): Promise<OpenCommand> {
   const presets = openPresets("terminal");
@@ -74,5 +80,5 @@ export async function linuxTerminalCommand(choice: string, folder: string): Prom
     if (preset.linux === "default") missing = "Nimis couldn't find the default terminal.";
     throw new Error(`${missing} Choose another terminal, or a custom terminal command, in Settings.`);
   }
-  return { file: terminal.file, args: folderArgs(terminal.file, folder) ?? terminal.args, cwd: folder, label: preset.label };
+  return { ...terminal, args: folderArgs(terminal.file, folder) ?? terminal.args, cwd: folder, label: preset.label };
 }

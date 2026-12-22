@@ -45,7 +45,7 @@ Settings and threads live in `~/.config/nimis` (or `$XDG_CONFIG_HOME/nimis`). Th
 
 ## Open in Terminal
 
-**Terminal** in Settings opens the desktop's default: the one chosen in Cinnamon's Preferred Applications, else `x-terminal-emulator`. GNOME Terminal, Konsole and Ghostty are offered when they're installed. For any other, make it the default or use a custom command.
+**Terminal** in Settings opens the desktop's default: the one chosen in Cinnamon's Preferred Applications, else `x-terminal-emulator`. GNOME Terminal, Konsole and Ghostty are offered when they're installed. They open with their default profile. For any other terminal, make it the default or use a custom command.
 
 ## First run and graphics
 
