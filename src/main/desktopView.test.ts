@@ -38,6 +38,14 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   const row = (id: string, title: string) => ({ id, title, status: "finished", body: "done" });
   expect(seen({ kind: "user", text: "Updates", watchUpdates: [row(secret.id, TITLE), row(open.id, open.title)] }))
     .toMatchObject({ watchUpdates: [{ id: open.id }] });
+  expect(seen({ kind: "user", fromNimis: true, text: `From Nimis: ${secret.id.toUpperCase()} is done.` })).toMatchObject({ text: `From Nimis: ${HIDDEN_NOTE}` });
+  expect(seen({ kind: "user", fromNimis: true, text: `Continue ${secret.id}.` })).toMatchObject({ text: `From Nimis: ${HIDDEN_NOTE}` });
+  // News of a visible thread's call quotes no input of Nimis's own tools, which can be about a thread not hidden yet.
+  const request = { id: open.id, title: open.title, status: "Needs approval", approvalId: "a", body: ` is waiting for approval a to use Nimis · create_thread: "${TITLE} \\"x\\"" Settled.`, request: `Nimis · create_thread: "${TITLE}"` };
+  expect(seen({ kind: "user", text: "Updates", watchUpdates: [request] })).toMatchObject({ watchUpdates: [
+    { body: " is waiting for approval a to use Nimis · create_thread. Settled.", request: "Nimis · create_thread." }] });
+  const bash = frameWatchNote([`Thread "Open work" (${open.id}) is waiting for approval a to use Bash: "npm test"`]);
+  expect(seen({ kind: "user", fromNimis: true, text: bash })).toMatchObject({ text: bash });
   // A scheduled follow-up's note, alone and under its sender's.
   const follow = `Check on it.\n\nScheduled follow-up for thread ${secret.id}.`;
   const shown = "Check on it.\n\nScheduled follow-up for a thread hidden from this computer.";
@@ -62,6 +70,12 @@ it("takes a hidden thread out of tool calls, answers, errors and references", as
   call("b", "mcp__nimis__list_threads", {});
   expect(result("b", `[{"id":"${secret.id}","title":"${TITLE}"}]`)).toBe(HIDDEN_NOTE);
   expect(result("b", `[{"id":"${open.id}"}]`)).toContain(open.id);
+  expect(seen({ kind: "tool-results", results: [{ toolId: "b", text: secret.id, isError: false, images: [{ mediaType: "image/png", data: "" }] }] } as never)).toEqual({ kind: "tool-results", results: [{ toolId: "b", text: HIDDEN_NOTE, isError: false }] });
+  // A schedule it set up names it only as its creator.
+  const plan = backend.createSchedule({ projectId: secret.projectId, prompt: "report", name: TITLE, workspace: "local", model: "claude-haiku-5-5", permissionMode: "auto", effort: "low", threadId: null, when: { kind: "cron", cron: "@daily" } });
+  store.delegateSchedule(plan.id, secret.id, "auto", "plan");
+  call("d", "mcp__nimis__list_schedules", { projectId: secret.projectId });
+  expect(result("d", JSON.stringify(backend.scheduleTools.listFor(open.id, secret.projectId)))).toBe(HIDDEN_NOTE);
   call("c", "Bash", { command: "ls" });
   expect(result("c", `Denied by the thread watching this one (${secret.id}): no`)).toBe("Denied by the thread watching this one (hidden): no");
   expect(seen({ kind: "auto-answered", toolUseId: "c", allowed: true, byThread: secret.id })).toMatchObject({ byThread: "hidden" });

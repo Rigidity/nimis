@@ -175,13 +175,12 @@ export function receiveSchedule(backend: Backend, self: string, name: string, ar
   for (const id of [input.threadId, input.primaryId])
     if (typeof id === "string" && backend.desktopView.hidden(id)) throw new Error("Choose an active non-assistant thread in this project.");
   // A schedule tied to a thread hidden from that computer looks like none at all.
-  const known = new Map(backend.listSchedules().map(s => [s.id, s]));
-  const target = typeof parsed.id === "string" ? known.get(parsed.id) : undefined;
-  if (target && backend.desktopView.hidesSchedule(target)) throw new Error("No schedule with that id. Refresh list_schedules.");
+  const hidden = new Set(backend.listSchedules().filter(s => backend.desktopView.hidesSchedule(s)).map(s => s.id));
+  if (typeof parsed.id === "string" && hidden.has(parsed.id)) throw new Error("No schedule with that id. Refresh list_schedules.");
   const result = d.run({ backend, self, call: {} }, parsed);
   if (name !== "list_schedules") return result;
   const listed = result as { schedules: { id: string; lastThreadId: string | null }[] };
-  return { ...listed, schedules: listed.schedules.filter(s => known.has(s.id) && !backend.desktopView.hidesSchedule(known.get(s.id)!))
+  return { ...listed, schedules: listed.schedules.filter(s => !hidden.has(s.id))
     .map(s => backend.desktopView.hidden(s.lastThreadId) ? { ...s, lastThreadId: null } : s) };
 }
 

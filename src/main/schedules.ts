@@ -217,6 +217,8 @@ export class Scheduler {
         id: s.id, projectId, managed, user: !d || !!d.edited, name: s.name, prompt: s.prompt, when: s.when,
         paused: s.paused, nextRunAt: s.nextRunAt, lastRunAt: s.lastRunAt, failed: s.lastError !== null, lastError: s.lastError,
         updatedAt: s.updatedAt, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
+        // Also how a stored list is recognized as naming a hidden thread's schedule (see DesktopView).
+        ...(s.creatorId && s.creatorId !== owner && !s.creatorId.startsWith("paired:") && { creatorId: s.creatorId }),
         // An assistant follow-up runs with its assistant's current model and effort, so its stored ones would mislead.
         workspace: s.workspace, ...(!s.route && { model: s.model, effort: s.effort }),
         ...(s.route && { primaryId: s.route.primaryId, delivery: s.route.delivery, condition: s.route.condition,

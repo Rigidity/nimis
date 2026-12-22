@@ -2661,7 +2661,7 @@ export class Backend {
     if (!this.inTurn(id)) throw new Error("Request this change during a turn.");
     // The agent asking for it on the user's behalf decides it.
     if (userRequested || caller.permissionMode === "bypassPermissions") return;
-    const decision = await this.requestApproval(id, action, input, randomUUID(), reason, signal, undefined, null, true);
+    const decision = await this.requestApproval(id, `mcp__nimis__${action}`, input, randomUUID(), reason, signal, undefined, null, true);
     signal.throwIfAborted();
     this.activeCaller(id, true);
     if (!decision.allow) throw new Error(`Change not approved. ${decision.message}`);

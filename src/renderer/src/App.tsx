@@ -639,7 +639,8 @@ function AutoSettleMenuItem({ actions, thread, fallback }: { actions: RowActions
 }
 
 /** A sidebar row's toggle for hiding the thread from linked desktops. Only offered where the thread lives (its own computer, or a phone connected to it). */
-function HideMenuItem({ thread, fallback }: { thread: Thread; fallback: boolean }) {
+function HideMenuItem({ thread }: { thread: Thread }) {
+  const fallback = useContext(HideDefault);
   return (
     <ContextMenuCheckboxItem checked={threadHidden(thread, fallback)} onCheckedChange={(v) => void setHideFromComputers(thread.id, v === true)}>
       Hide from other computers
@@ -682,7 +683,6 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   dropPlace,
   snoozeChoices: choices,
   autoSettle,
-  hideDefault,
   openApps,
   actions,
   depth,
@@ -711,7 +711,6 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
   /** Whether threads settle on their own once their PRs are done, unless one says otherwise (Settings.autoSettleMerged). */
   autoSettle: boolean;
   /** Whether threads are hidden from other computers unless one says otherwise (Settings.hideFromComputers). */
-  hideDefault: boolean;
   /** The editor and terminal its menu opens the folder in. */
   openApps: OpenApps | null;
   actions: RowActions;
@@ -751,7 +750,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
                 <CircleCheck /> Settle
               </ContextMenuItem>
               <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
-              {!actions.host && <HideMenuItem thread={t} fallback={hideDefault} />}
+              {!actions.host && <HideMenuItem thread={t} />}
             </>
           )}
           {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
@@ -786,7 +785,6 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   wakeLong,
   snoozeChoices: choices,
   autoSettle,
-  hideDefault,
   openApps,
   actions,
 }: {
@@ -802,7 +800,6 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
   snoozeChoices: readonly number[];
   autoSettle: boolean;
   /** Whether threads are hidden from other computers unless one says otherwise (Settings.hideFromComputers). */
-  hideDefault: boolean;
   openApps: OpenApps | null;
   actions: RowActions;
 }) {
@@ -833,7 +830,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
               <CircleCheck /> Settle
             </ContextMenuItem>
             <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
-            {!actions.host && <HideMenuItem thread={t} fallback={hideDefault} />}
+            {!actions.host && <HideMenuItem thread={t} />}
           </>}
           {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
@@ -854,7 +851,6 @@ const SettledThreadRow = memo(function SettledThreadRow({
   blocked,
   cleanup,
   cleanupLong,
-  hideDefault,
   openApps,
   actions,
 }: {
@@ -869,7 +865,6 @@ const SettledThreadRow = memo(function SettledThreadRow({
   /** When it will be cleaned up, briefly and in full; null if it won't be. */
   cleanup: string | null;
   cleanupLong: string | null;
-  hideDefault: boolean;
   openApps: OpenApps | null;
   actions: RowActions;
 }) {
@@ -894,7 +889,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
             <Pencil /> Rename
           </ContextMenuItem>
-          {!actions.host && !t.assistant && <HideMenuItem thread={t} fallback={hideDefault} />}
+          {!actions.host && !t.assistant && <HideMenuItem thread={t} />}
           {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
@@ -909,6 +904,8 @@ function Logo({ className }: { className?: string }) {
 }
 
 const EditLengths = createContext(() => {});
+/** The hideFromComputers setting, for HideMenuItem. */
+const HideDefault = createContext(false);
 const preferences = new Autosave<Settings>(showError);
 type Destination = Pick<Settings, "ntfyTopic" | "ntfyToken">;
 const destinations = new Autosave<{ pair: Destination }>(showError);
@@ -963,7 +960,6 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const [settling, ask] = useState<{ host: DesktopState; thread: Thread; children: Thread[] } | null>(null);
   const owner = host?.directory?.sidebar;
   const cleanupSettings = host ? owner?.settings ?? null : settings;
-  const hideDefault = settings?.hideFromComputers ?? false;
   const autoSettle = host ? owner?.settings.autoSettleMerged ?? false : autoSettleDefault(settings);
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -1098,7 +1094,6 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
               dropPlace={acceptsDrop && dropTarget?.id === t.id ? dropTarget.place : null}
               snoozeChoices={snoozeChoices(settings)}
               autoSettle={autoSettle}
-              hideDefault={hideDefault}
               openApps={openApps}
               actions={rowActions}
               depth={depth}
@@ -1170,7 +1165,6 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
                   wakeLong={wakeText(t, true)}
                   snoozeChoices={snoozeChoices(settings)}
                   autoSettle={autoSettle}
-                  hideDefault={hideDefault}
                   openApps={openApps}
                   actions={rowActions}
                 />
@@ -1192,7 +1186,6 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
                   blocked={cleanupBlocked(t, cleanupSettings)}
                   cleanup={cleanupText(t, cleanupSettings)}
                   cleanupLong={cleanupText(t, cleanupSettings, true)}
-                  hideDefault={hideDefault}
                   openApps={openApps}
                   actions={rowActions}
                 />
@@ -1208,13 +1201,13 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
       {assistant.snoozedUntil !== null ? (
         <SnoozedThreadRow thread={assistant} repo={null} titling={false} active={openThreadId === assistant.id}
           renaming={editingId === assistant.id} wake={wakeText(assistant)} wakeLong={wakeText(assistant, true)}
-          snoozeChoices={snoozeChoices(settings)} autoSettle={false} hideDefault={false} openApps={openApps} actions={rowActions} />
+          snoozeChoices={snoozeChoices(settings)} autoSettle={false} openApps={openApps} actions={rowActions} />
       ) : (
         <ActiveThreadRow recentFirst={recentFirst} thread={assistant} repo={null} titling={false}
           active={openThreadId === assistant.id} renaming={editingId === assistant.id} trailing={timeAgo(assistant.updatedAt)}
           attention={waitingOnUser(assistant, isSeen, tasks[assistant.id])} tasks={tasks[assistant.id]}
           dragging={false} anyDragging={dragging !== null} acceptsDrop={false} dropPlace={null}
-          snoozeChoices={snoozeChoices(settings)} autoSettle={false} hideDefault={false} openApps={openApps} actions={rowActions} depth={0} />
+          snoozeChoices={snoozeChoices(settings)} autoSettle={false} openApps={openApps} actions={rowActions} depth={0} />
       )}
     </div>)}
 
@@ -1494,6 +1487,7 @@ export function App() {
   return (
     <div className="flex h-full">
       <EditLengths.Provider value={editLengths}>
+      <HideDefault.Provider value={settings?.hideFromComputers ?? false}>
       {editingLengths && settings && <LengthsDialog settings={settings} syncSettings={syncSettings} close={() => setEditingLengths(false)} />}
       <Profiler id="sidebar" onRender={onProfilerRender}>
       <aside
@@ -1812,6 +1806,7 @@ export function App() {
       />
       </Profiler>
       </CodexModels.Provider>
+      </HideDefault.Provider>
       </EditLengths.Provider>
     </div>
   );

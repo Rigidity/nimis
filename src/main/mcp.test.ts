@@ -396,7 +396,7 @@ describe("steering threads", () => {
     expect(await t.fails("create_thread", { watch: [], prompt: "  " })).toMatch(/empty/);
   });
 
-  it("starts a thread hidden from other computers, and a hidden thread's workers with it", async () => {
+  it("starts a thread hidden from other computers when asked", async () => {
     const t = await setUp();
     const input = { watch: [], prompt: "Quiet work", workspace: "local" };
     const plain = await t.json("create_thread", input);
