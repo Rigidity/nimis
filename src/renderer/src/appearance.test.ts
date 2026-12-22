@@ -126,6 +126,8 @@ describe("a window", () => {
     return { ...appearance, files, images, arrive, el, vars, classes, turn, storage, nimis, reply, tell: (type: string) => tell({ type }) };
   }
 
+  const pictured = (id: string) => state(id, ["a", "b"].map((file) => ({ ...theme({ dark }, file), image: { file, width: 1, height: 1 } })));
+
   it("opens in its last theme, then follows each change nimis tells it about", async () => {
     const p = await page(state("t", [theme({ dark })]));
     expect(p.vars.get("--background")).toBe("#1f1410");
@@ -173,6 +175,21 @@ describe("a window", () => {
     // The comment color given is too dark for its background, and the page says that it was moved.
     expect(renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AppearanceSettings)))).toMatch(/Always dark\. \d+ colors? (?:was|were) adjusted to stay readable\./);
   }, 60_000); // Loads the whole Settings page, slow the first time on a busy machine.
+
+  it("offers to take an image away only from a theme that has one", async () => {
+    const p = await page();
+    const { AppearanceSettings } = await import("./AppearanceSettings");
+    const { TooltipProvider } = await import("./components/ui/tooltip");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const buttons = (next: ThemeState) => {
+      p.setThemeState(next);
+      return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(AppearanceSettings))).match(/Remove|C\w+ image/g);
+    };
+    expect(buttons(pictured("a"))).toEqual(["Remove", "Change image"]);
+    expect(buttons({ ...pictured("a"), shared: "dark" })).toEqual(["Choose image"]);
+    expect(buttons(state("t", [theme({ dark })]))).toEqual(["Choose image"]);
+  });
 
   it("changes everyone's theme, or this device's alone once it has its own", async () => {
     const p = await page();
@@ -237,8 +254,6 @@ describe("a window", () => {
     expect(p.vars.get("--background")).toBe("#1f1410");
   });
 
-  const pictured = (id: string) => state(id, ["a", "b"].map((file) => ({ ...theme({ dark }, file), image: { file, width: 1, height: 1 } })));
-
   it("shows only the picked theme's image, whatever order they arrive in", async () => {
     const p = await page();
     p.setThemeState(pictured("a"));
@@ -265,7 +280,7 @@ describe("a window", () => {
     await p.reply(1, pictured("a"));
     await set;
     expect(p.images.load).toHaveBeenCalledWith("a", expect.any(Function));
-      });
+  });
 
   it("draws an image asked for again even when the first try fails", async () => {
     const p = await page();
@@ -301,15 +316,20 @@ describe("a device's own copy of an image", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   /** As much of IndexedDB as the copy needs: one store, whose requests succeed a moment later. */
-  function device() {
+  function device(refuses?: "get" | "put" | "open") {
     const kept = new Map<string, Blob>();
     const request = <T,>(result: T) => {
       const req: { result: T; onsuccess?: () => void } = { result };
       queueMicrotask(() => req.onsuccess?.());
       return req;
     };
-    const store = { get: (k: string) => request(kept.get(k)), clear: () => request(kept.clear()), put: (v: Blob, k: string) => request(kept.set(k, v)) };
-    vi.stubGlobal("indexedDB", { open: () => request({ transaction: () => ({ objectStore: () => store }), close: () => {} }), deleteDatabase: () => kept.clear() });
+    const refuse = () => {
+      const req: { error: Error; onerror?: () => void } = { error: new Error("refused") };
+      queueMicrotask(() => req.onerror?.());
+      return req;
+    };
+    const store = { get: (k: string) => (refuses === "get" ? refuse() : request(kept.get(k))), clear: () => request(kept.clear()), put: (v: Blob, k: string) => (refuses === "put" ? refuse() : request(kept.set(k, v))) };
+    vi.stubGlobal("indexedDB", { open: () => (refuses === "open" ? refuse() : request({ transaction: () => ({ objectStore: () => store }), close: () => {} })), deleteDatabase: () => kept.clear() });
     const themeImage = vi.fn(async () => `data:image/png;base64,${btoa("png")}`);
     vi.stubGlobal("window", { nimis: { themeImage } });
     return { kept, themeImage };
@@ -327,6 +347,14 @@ describe("a device's own copy of an image", () => {
     expect([...kept.keys()]).toEqual(["b"]);
     forgetThemeImages();
     expect(kept.size).toBe(0);
+  });
+
+  it.each(["open", "get", "put"] as const)("isn't needed to show it: storage that refuses to %s", async (refuses) => {
+    const { themeImage } = device(refuses);
+    for (let i = 1; i <= 2; i++) {
+      expect(await loadThemeImage("a", () => true)).toMatch(/^blob:/);
+      expect(themeImage).toHaveBeenCalledTimes(i);
+    }
   });
 });
 

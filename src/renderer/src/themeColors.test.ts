@@ -184,6 +184,11 @@ it("lets an image through panels only as far as its theme allows", () => {
     const rule = css.slice(css.indexOf(` .${name} {`), css.indexOf("}", css.indexOf(` .${name} {`)));
     expect(rule, name).toContain(`color-mix(in srgb, var(--${color}) var(--${panel}), transparent)`);
   }
+  // Only once an image is there: a built-in, or a theme without one, is left alone.
+  for (const name of ["page-panel", "sidebar-panel", "page-strip", "sidebar-strip", "page-card"]) {
+    const blocks = [...css.matchAll(new RegExp(`\\.${name} \\{\\s*([^{;]*[{;])`, "g"))].map((m) => m[1]);
+    expect(blocks, name).toEqual([":root[data-theme-image] & {"]);
+  }
   // Drawn behind everything, with a solid card under what the panels don't hold.
   expect(css).toMatch(/:root\[data-theme-image\] body::before \{[^}]*z-index: -1;[^}]*background: var\(--theme-image\) center \/ cover/);
   expect(css).toMatch(/\.page-card \{\s*:root\[data-theme-image\] & \{\s*background-color: var\(--card\);/);
@@ -204,5 +209,5 @@ it("keeps every color of the built-ins", () => {
   // Tailwind's names for them too, which say what bg-success and the like draw.
   const declared = [":root", ".dark", "@theme inline"].flatMap((block) => css.slice(css.indexOf(`\n${block} {`), css.indexOf("\n}", css.indexOf(`\n${block} {`))).match(/--[\w-]+: [^;]+;/g) ?? []);
   expect(declared.length).toBeGreaterThan(80);
-  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("bf1f5f2ca5c89137");
+  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("e3c5d7ffe020800d");
 });

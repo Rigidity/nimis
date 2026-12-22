@@ -180,7 +180,7 @@ export function derivePalette(palette: Palette, mode: PaletteMode, image = false
   const surface = (color: Hex, ok = allowed) => shift(color, !dark, ok);
   /** `panel` over the image's worst pixel, with `shows` of the image coming through. */
   const over = (panel: Hex, shows: number, pixel: Hex = dark ? "#ffffff" : "#000000") => mix(panel, pixel, 1 - shows);
-  const page = (c: Hex) => (image ? allowed(c) && allowed(over(c, IMAGE_SHOWS.least)) : allowed(c));
+  const page = (c: Hex) => allowed(image ? over(c, IMAGE_SHOWS.least) : c);
   const background = surface(palette.background, page);
   const sidebar = surface(palette.sidebar ?? mix(dark ? "#ffffff" : "#000000", background, dark ? 0.02 : 0.015), page);
   const card = surface(palette.panel ?? (dark ? mix("#ffffff", background, 0.04) : background));

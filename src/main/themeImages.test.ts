@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { MAX_THEME_IMAGE_BYTES, type ThemeState } from "@shared/theme";
+import { MAX_THEME_IMAGE_BYTES, MAX_THEME_IMAGE_SIDE, type ThemeState } from "@shared/theme";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { makeProject, tempDir } from "../test/helpers";
 import { createHandlers } from "./api";
 import { Store } from "./db";
-import { Themes } from "./themes";
+import { MAX_THEMES, Themes } from "./themes";
 import { checkThemeImage, ThemeImages } from "./themeImages";
 
 const chunk = (type: string, data = Buffer.alloc(0)) => {
@@ -22,6 +22,8 @@ function png(width = 40, height = 30, extra: Buffer[] = []): Buffer {
   size.writeUInt32BE(height, 4);
   return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", size), ...extra, chunk("IDAT", Buffer.from([1, 2, 3])), chunk("IEND")]);
 }
+/** A PNG of `bytes` bytes. */
+const padded = (bytes: number) => Buffer.concat([png(), Buffer.alloc(bytes - png().length)]);
 function jpeg(width = 40, height = 30): Buffer {
   const frame = Buffer.from([0xff, 0xc2, 0, 17, 8, height >> 8, height & 255, width >> 8, width & 255, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   // An EXIF segment whose thumbnail has a frame of its own, a table and padding come first.
@@ -63,9 +65,16 @@ describe("checkThemeImage", () => {
     ["a cut-off WebP", webp("VP8 ").subarray(0, 32), /damaged/],
     ["a PNG with no size", png(0, 30), /damaged/],
     ["one with too many pixels", png(60000, 60000), /60000×60000.*2560/],
-    ["one that's too big", Buffer.concat([png(), Buffer.alloc(MAX_THEME_IMAGE_BYTES)]), /1\.5 MB/],
+    ["one a pixel too wide", png(MAX_THEME_IMAGE_SIDE + 1, 30), /2561×30.*2560/],
+    ["one a pixel too tall", png(40, MAX_THEME_IMAGE_SIDE + 1), /40×2561.*2560/],
+    ["one a byte too big", padded(MAX_THEME_IMAGE_BYTES + 1), /1\.5 MB/],
   ])("refuses %s, saying what to do", (_, data, why) => {
     expect(() => checkThemeImage(data)).toThrow(why);
+  });
+
+  it("takes one as large as it says it does", () => {
+    expect(checkThemeImage(png(MAX_THEME_IMAGE_SIDE, MAX_THEME_IMAGE_SIDE))).toMatchObject({ width: 2560, height: 2560 });
+    expect(checkThemeImage(padded(MAX_THEME_IMAGE_BYTES))).toMatchObject({ width: 40, height: 30 });
   });
 });
 
@@ -132,6 +141,19 @@ it("changes the image for one device alone when others show its theme too", () =
   themes.choose(id);
   themes.choose(null, { device: "phone" });
   expect(themes.setImage(id, null, "phone").id).toBe(id);
+});
+
+it("makes no copy for a device when there's no room for one", () => {
+  const { store, themes, files } = fixture();
+  store.setSetting("remoteDevices", [{ id: "phone", name: "Phone" }]);
+  const { id } = themes.create({ name: "A", dark });
+  for (let i = 1; i < MAX_THEMES; i++) themes.create({ name: `T${i}`, dark });
+  themes.choose(id);
+  themes.choose(id, { device: "phone" });
+  expect(() => themes.setImage(id, png(), "phone")).toThrow(`up to ${MAX_THEMES}`);
+  expect([themes.list().length, themes.state("phone").own, files()]).toEqual([MAX_THEMES, id, []]);
+  // Changing it for everyone needs no more room.
+  expect(themes.setImage(id, png()).id).toBe(id);
 });
 
 it("takes and gives images through nimis's calls", async () => {
