@@ -1489,12 +1489,13 @@ export class Backend {
         // Withheld until the user keeps it, so nothing in it starts again by itself.
         const { tasks = [], turnEnded = false } = lost[t.id] ?? {};
         // A worktree it was still creating, or that an earlier version gave up on, is its own from here on,
-        // so it stays protected, and the user is told of it.
+        // so it stays protected, and the user is told of it. Not what deleting one left, which is no worktree any more.
         const pending = halfMade[t.id];
-        const left = pending && !t.worktreePath && existsSync(pending.worktreePath);
+        const left = pending && !t.worktreePath && t.cleanupBlocked === null && existsSync(pending.worktreePath);
         if (left) this.store.updateThread(t.id, { worktreePath: pending.worktreePath, branch: pending.branch, cwd: pending.worktreePath });
-        if (isSettingUp(t.status)) {
-          this.setupCutOff(t.id, left ? `${QUIT_MID_SETUP} Its worktree may be incomplete. Delete the thread and start a new one.` : QUIT_MID_SETUP);
+        if (left || isSettingUp(t.status)) {
+          const why = (!isSettingUp(t.status) && t.error) || QUIT_MID_SETUP;
+          this.setupCutOff(t.id, left ? `${why} Its worktree may be incomplete. Delete the thread and start a new one.` : why);
         } else if (isBusy(t.status) && !(turnEnded && t.status === "running")) {
           this.turnCutOff(t.provider);
           this.cutOff(t.id, QUIT_MID_TURN);

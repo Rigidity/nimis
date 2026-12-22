@@ -149,7 +149,7 @@ describe("a withheld private thread", () => {
     const path = join(realpathSync(dir), "half-made");
     sh(repo, "worktree", "add", "-q", "-b", "test/half-made", path);
     const db = new Store(store.file);
-    db.updateThread(id, { status, ...(status === "error" && { error: "Its worktree may be incomplete." }) });
+    db.updateThread(id, { status, ...(status === "error" && { error: "Setting it up again failed: disk full." }) });
     db.setSetting("pendingWorktrees", { [id]: { branch: "test/half-made", worktreePath: path } });
     db["db"].close();
 
@@ -158,7 +158,7 @@ describe("a withheld private thread", () => {
     // Nobody else may use or clean it up, and the prompt says it's there.
     expect(u.store.protectedFolders()).toContain(path);
     expect((await u.backend.listPrivateThreads()).threads).toMatchObject([{ id, worktree: { path, atRisk: null } }]);
-    expect(u.store.getThread(id)!.error).toMatch(/may be incomplete/);
+    expect(u.store.getThread(id)!.error).toMatch(status === "error" ? /disk full\. Its worktree may be incomplete/ : /may be incomplete/);
     // Git won't remove a locked one. The thread stays until it's deleted without it.
     sh(repo, "worktree", "lock", path);
     await expect(u.backend.deleteThread(id, true)).rejects.toThrow(/locked/);
@@ -166,6 +166,21 @@ describe("a withheld private thread", () => {
     sh(repo, "worktree", "unlock", path);
     await u.backend.deleteThread(id, true);
     expect([existsSync(path), sh(repo, "branch", "--list", "test/half-made").trim()]).toEqual([false, ""]);
+    await u.backend.shutdown();
+  });
+
+  it("doesn't take back a worktree that deleting it left in part", async () => {
+    const t = await makeProject();
+    const { id } = await finished(t, { prompt: "hello" });
+    await t.backend.shutdown();
+    const left = "The worktree was only partly removed: some files are left.";
+    const db = new Store(t.store.file);
+    db.updateThread(id, { status: "error", error: left, cleanupBlocked: left });
+    db.setSetting("pendingWorktrees", { [id]: { branch: "test/half-made", worktreePath: realpathSync(t.dir) } });
+    db["db"].close();
+    const u = await makeBackend(t.dir);
+    expect((await u.backend.listPrivateThreads()).threads).toMatchObject([{ id, leftover: left, worktree: null }]);
+    expect(u.store.getThread(id)!.error).toBe(left);
     await u.backend.shutdown();
   });
 
