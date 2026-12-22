@@ -127,7 +127,7 @@ export async function previewLocalFile(url: unknown, places: Places): Promise<Te
 export async function readThemeImage(path: string, places: Places): Promise<Buffer> {
   const full = path.startsWith("~/") ? places.home + path.slice(1) : path;
   if (!full.startsWith("/")) throw new Error("Give the image's absolute path.");
-  if (!/\.(?:png|jpe?g|webp|gif|svg)$/i.test(full)) throw new Error("Give a PNG, JPEG or WebP file.");
+  if (!canPreviewLocalImage(full)) throw new Error("Give a PNG, JPEG or WebP file.");
   try {
     const { real, check } = await checkedPreview(full, places, () => true);
     return await readPreview(real, ({ size }) => {

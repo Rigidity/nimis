@@ -71,6 +71,18 @@ it("changes one device by id or name when asked to", async () => {
   expect(t.backend.themes.list()).toEqual([]);
 });
 
+it("changes a theme for one device by saving a copy when others show it too", async () => {
+  const t = await setUp();
+  const { id } = (await t.change({ action: "create", name: "Ember", dark })).showing;
+  const mine = await t.change({ action: "update", theme: id, dark: { ...dark, accent: "#00ff00" }, device: "Phone" });
+  expect(mine).toMatchObject({ showing: { name: "Ember 2" }, on: "Phone" });
+  expect(t.backend.themes.must(id)).toMatchObject({ name: "Ember", dark });
+  expect(t.backend.themes.state("d1")).toMatchObject({ shared: id, own: mine.showing.id });
+  // Now only the phone shows the copy, so it's changed in place.
+  expect((await t.change({ action: "update", theme: mine.showing.id, name: "Mine", device: "Phone" })).showing).toEqual({ id: mine.showing.id, name: "Mine" });
+  expect(t.backend.themes.list()).toHaveLength(2);
+});
+
 it("does nothing the user didn't ask for, and refuses what a theme can't hold", async () => {
   const t = await setUp();
   const refused: [Record<string, unknown>, RegExp][] = [
@@ -112,7 +124,7 @@ it("takes an image from the project, by path, and only a safe one", async () => 
   writeFileSync(outside, PIXEL);
   symlinkSync(join(repo, "bg.png"), join(repo, "link.png"));
   for (const [path, why] of [
-    [file("a.svg", "<svg/>"), /SVG/], [file("fake.png", "<svg/>"), /SVG/], [file("notes.txt"), /Give a PNG/], [file(".hidden/a.png"), /not hidden/],
+    [file("a.svg", "<svg/>"), /Give a PNG/], [file("fake.png", "<svg/>"), /SVG/], [file("notes.txt"), /Give a PNG/], [file(".hidden/a.png"), /not hidden/],
     [join(repo, "link.png"), /linked/], [file("huge.png", HUGE), /5000×1/], [file("big.png", Buffer.concat([PIXEL, Buffer.alloc(9e6)])), /9\.0 MB/],
     [join(repo, "gone.png"), /find/], ["bg.png", /absolute/], [outside, /Put a copy/],
   ] as const) await expect(t.change({ action: "update", theme: made.showing.id, image: path }), path).rejects.toThrow(why);
@@ -125,12 +137,12 @@ it("takes the newest image the user attached, and names its file when it must be
   const t = await setUp();
   await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow("hasn't attached");
   // The turn the change is made in is only pretended, so it can't hold these messages back.
-  const attach = async (data: Buffer) => {
+  const attach = async (data: Buffer, name = "photo.png", mediaType = "image/png") => {
     t.inTurn.mockRestore();
     await waitFor(() => t.statusOf(t.self) === "idle", "idle");
     const sent = () => t.backend.getEvents(t.self).filter((e) => e.event.kind === "user").length;
     const before = sent();
-    t.backend.sendMessage(t.self, "use this", undefined, [{ kind: "upload", name: "photo.png", mediaType: "image/png", data: data.toString("base64") }]);
+    t.backend.sendMessage(t.self, "use this", undefined, [{ kind: "upload", name, mediaType, data: data.toString("base64") }]);
     await waitFor(() => sent() > before && t.statusOf(t.self) === "idle", "sent");
     t.inTurn = vi.spyOn(t.backend as unknown as { inTurn(id: string): boolean }, "inTurn").mockReturnValue(true);
   };
@@ -144,6 +156,9 @@ it("takes the newest image the user attached, and names its file when it must be
   // A photo this big is kept as a file rather than an image.
   await attach(Buffer.concat([PIXEL, Buffer.alloc(4_500_000)]));
   await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow(/4\.5 MB.*The file is/);
+  // The newest one is meant even in a format that can't be used, rather than an older one that can.
+  await attach(Buffer.from("....ftypheic"), "IMG_1.HEIC", "image/heic");
+  await expect(t.change({ action: "create", name: "Pic", dark, image: "attached" })).rejects.toThrow(/still PNG.*The file is .*\.HEIC/i);
   expect(t.backend.themes.list()).toHaveLength(1);
 });
 

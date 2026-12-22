@@ -20,7 +20,7 @@ export const themeChangeShape = {
   light: palette("Colors when the device is light, as solid #rrggbb. Give both palettes unless the user wants one appearance. In update, a palette replaces the old one and null removes it."),
   dark: palette("Colors when the device is dark."),
   image: z.string().nullish().describe(`Background image: "attached" for the newest image the user attached in this thread, or the absolute path of one in a project or the home folder. Still PNG, JPEG or WebP, up to ${MAX_THEME_IMAGE_SIDE} px and ${MAX_THEME_IMAGE_BYTES / 1e6} MB. null removes it.`),
-  device: z.string().optional().describe("Show it only on this paired device (id or name from get_themes). Omit to show it on the computer and every paired device."),
+  device: z.string().optional().describe("Show it only on this paired device (id or name from get_themes). If others show the theme too, update leaves it alone and saves a changed copy for this one. Omit to show it on the computer and every paired device."),
 };
 type ThemeChange = z.infer<z.ZodObject<typeof themeChangeShape>>;
 
@@ -36,11 +36,11 @@ const describeChoice = (backend: Backend, choice: ThemeChoice) =>
   isBuiltInChoice(choice) ? choice : { id: choice, name: backend.themes.must(choice).name };
 
 /** A device by id, or by a name only one has. */
-function pairedDevice(backend: Backend, given: string): string {
+function pairedDevice(backend: Backend, given: string) {
   const devices = backend.themes.devices();
   const named = devices.filter((d) => d.name.toLowerCase() === given.trim().toLowerCase());
   const device = devices.find((d) => d.id === given) ?? (named.length === 1 ? named[0] : undefined);
-  if (device) return device.id;
+  if (device) return device;
   if (named.length) throw new Error(`Several paired devices are named ${given}. Use an id from get_themes.`);
   throw new Error(devices.length ? `No paired device is named that. There's ${devices.map((d) => d.name).join(", ")}.` : "No device is paired with Nimis.");
 }
@@ -76,10 +76,13 @@ export async function changeTheme(backend: Backend, self: string, change: ThemeC
   const extra = Object.entries(change).filter(([key, value]) => value !== undefined && key !== "action" && !TAKES[action].includes(key as keyof ThemeChange)).map(([key]) => key);
   if (extra.length) throw new Error(`${action} doesn't take ${extra.join(" or ")}.`);
   if (action !== "create" && !id) throw new Error("Give theme.");
-  // In a turn and not cancelled, as for other shared changes; the user's request is the decision.
-  await backend.confirmSharedChange(self, "change_theme", change, signal, undefined, true);
+  if (action === "update" && [name, light, dark, image].every((v) => v === undefined)) throw new Error("Give what to change, or use apply to show it.");
   const { themes } = backend;
   const device = change.device === undefined ? undefined : pairedDevice(backend, change.device);
+  const data = image == null ? image : await imageFor(backend, self, image);
+  // Last before anything changes: still in a turn and not stopped, as for other shared changes. The user's
+  // request is the decision.
+  await backend.confirmSharedChange(self, "change_theme", change, signal, undefined, true);
   if (action === "delete") {
     themes.delete(id!);
     return { deleted: id, showing: describeChoice(backend, themes.state().shared) };
@@ -87,20 +90,15 @@ export async function changeTheme(backend: Backend, self: string, change: ThemeC
   let choice = id!;
   let saved: Theme | undefined;
   if (action !== "apply") {
-    const data = image ? await imageFor(backend, self, image) : image === null ? null : undefined;
-    // Reading took a moment, in which the user may have stopped the turn.
-    signal?.throwIfAborted();
-    backend.activeCaller(self, true);
     const edit: ThemeEdit = { name, light, dark };
-    if (action === "update" && [name, light, dark, image].every((v) => v === undefined)) throw new Error("Give what to change, or use apply to show it.");
-    saved = action === "create" ? themes.create(edit, data) : themes.update(id!, edit, data);
+    saved = action === "create" ? themes.create(edit, data) : themes.update(id!, edit, data, device?.id);
     choice = saved.id;
   }
-  themes.choose(choice, device === undefined ? { everywhere: true } : { device });
+  themes.choose(choice, device ? { device: device.id } : { everywhere: true });
   const theme = saved ?? (isBuiltInChoice(choice) ? undefined : themes.must(choice));
   return {
     showing: describeChoice(backend, choice),
-    on: device === undefined ? "the computer and every paired device" : themes.devices().find((d) => d.id === device)!.name,
+    on: device?.name ?? "the computer and every paired device",
     ...(theme && { adjusted: adjusted(theme) }),
   };
 }

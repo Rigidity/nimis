@@ -23,7 +23,7 @@ In bypass mode, **Safety and sandbox checks** defaults to **Ask**. You or a watc
 - `create` and `update` take a `name`, a `light` and a `dark` palette of solid `#rrggbb` colors, and an `image`. A palette needs `background`, `text` and `accent`; Nimis works out the rest. Anything else, such as CSS or a web address, is refused.
 - `image` is `"attached"` for the newest image you attached in the thread, or the absolute path of one where file previews may read: in a project or your home folder, never hidden, linked or in `~/Library`. Images are checked by their contents.
 - `create` never replaces a saved theme. A name already in use gets a number.
-- A theme applies to the computer and every paired device, ending any choice a device had of its own. `device` shows it on that one only.
+- A theme applies to the computer and every paired device, ending any choice a device had of its own. `device` shows it on that one only. Changing a theme with `device` leaves it as it is when something else shows it too, and saves a changed copy for that device.
 - The reply lists the colors Nimis moved to keep text readable, for the agent to pass on.
 
 Linked Macs keep their own themes, so these tools change only the Mac the thread runs on.
