@@ -20,12 +20,10 @@ const out = resolve("dist/mac");
 rmSync(out, { recursive: true, force: true });
 const icons = join(out, "nimis.iconset");
 mkdirSync(icons, { recursive: true });
-for (const size of [16, 32, 128, 256, 512]) {
-  for (const scale of [1, 2]) {
-    run("sips", "-Z", String(size * scale), "assets/icon-512.png", "--out",
-      join(icons, `icon_${size}x${size}${scale === 2 ? "@2x" : ""}.png`));
-  }
-}
+// macOS 26 puts a gray tile behind any 16 and 32 pixel images here. Without them it scales down a larger one.
+for (const [name, pixels] of [["32x32@2x", 64], ["128x128", 128], ["128x128@2x", 256], ["256x256", 256],
+  ["256x256@2x", 512], ["512x512", 512], ["512x512@2x", 1024]])
+  run("sips", "-Z", String(pixels), "assets/icon-512.png", "--out", join(icons, `icon_${name}.png`));
 run("iconutil", "-c", "icns", icons);
 const [folder] = await packager({
   dir: process.cwd(), out, asar: false, name: "Nimis", executableName: "nimis", appBundleId: bundleId,
