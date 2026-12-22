@@ -27,7 +27,7 @@ export interface ThemeRoot {
 /** Puts `next` on the page, taking off the variables `before` set. */
 export function applyAppearance(root: ThemeRoot, before: Appearance, next: Appearance): void {
   root.classList.toggle("dark", next.mode === "dark");
-  for (const name of Object.keys(before.derived?.vars ?? {})) if (!next.derived || !(name in next.derived.vars)) root.style.removeProperty(`--${name}`);
+  for (const name of Object.keys(before.derived?.vars ?? {})) root.style.removeProperty(`--${name}`);
   for (const [name, value] of Object.entries(next.derived?.vars ?? {})) root.style.setProperty(`--${name}`, value);
   if (next.derived) root.dataset.theme = "custom";
   else delete root.dataset.theme;

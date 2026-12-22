@@ -55,7 +55,7 @@ const lineNumberTransformer: ShikiTransformer = {
 export async function highlightCode(
   code: string,
   language: BundledLanguage,
-  showLineNumbers = false,
+  showLineNumbers: boolean,
   // nimis: only the theme shown, rather than a light copy and a dark one to pick from with CSS.
   colors: CodeColors
 ) {
