@@ -184,6 +184,9 @@ it("lets an image through panels only as far as its theme allows", () => {
     const rule = css.slice(css.indexOf(` .${name} {`), css.indexOf("}", css.indexOf(` .${name} {`)));
     expect(rule, name).toContain(`color-mix(in srgb, var(--${color}) var(--${panel}), transparent)`);
   }
+  // Drawn behind everything, with a solid card under what the panels don't hold.
+  expect(css).toMatch(/:root\[data-theme-image\] body::before \{[^}]*z-index: -1;[^}]*background: var\(--theme-image\) center \/ cover/);
+  expect(css).toMatch(/\.page-card \{\s*:root\[data-theme-image\] & \{\s*background-color: var\(--card\);/);
 });
 
 it("knows the built-ins' own colors for what a theme leaves out", () => {

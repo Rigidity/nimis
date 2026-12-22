@@ -36,14 +36,15 @@ function describe(theme: Theme, palettes: DerivedPalette[]): string {
 }
 
 /** Puts an image behind the theme shown, or takes it away. */
-function BackgroundImage({ theme }: { theme: Theme | undefined }) {
+function BackgroundImage({ choice, theme }: { choice: ThemeChoice; theme: Theme | undefined }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const { mode, derived } = useAppearance();
   const set = async (file: File | null) => {
     setBusy(true);
     try {
-      await setThemeImage(file && await blobBase64(await fitThemeImage(file, derived?.vars.background ?? BUILT_IN_PALETTES[mode].background), file.name));
+      // For the theme it was picked for, even if another is shown by the time it's scaled down.
+      await setThemeImage(choice, file && await blobBase64(await fitThemeImage(file, derived?.vars.background ?? BUILT_IN_PALETTES[mode].background), file.name));
     } catch (err) {
       showError(err);
     } finally {
@@ -124,7 +125,7 @@ export function AppearanceSettings() {
           ))}
         </RadioGroup>
       </Card>
-      <BackgroundImage theme={state.themes.find((t) => t.id === choice)} />
+      <BackgroundImage choice={choice} theme={state.themes.find((t) => t.id === choice)} />
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>

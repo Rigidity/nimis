@@ -78,12 +78,15 @@ function show(next: ThemeState): void {
 let drawn: string | null = null;
 /** The image the theme shown has, which may still be on its way; undefined once it couldn't be got. */
 let wanted: string | null | undefined = null;
+/** Counts the images asked for, so only the last one is drawn. */
+let turn = 0;
 
 /** Draws the theme's image once it's here, behind the colors already on the page, or takes the last one off. */
 async function showImage(file: string | null): Promise<void> {
   // Each answer from nimis comes here, mostly with the image that's drawn or being fetched.
   if (file === wanted) return;
   wanted = file;
+  const mine = ++turn;
   const root = document.documentElement;
   if (drawn) {
     delete root.dataset.themeImage;
@@ -93,9 +96,9 @@ async function showImage(file: string | null): Promise<void> {
   }
   // Whoever took an image away doesn't expect their phone to keep it.
   if (!file) return forgetThemeImages();
-  const url = await loadThemeImage(file, () => wanted === file).catch(() => null);
+  const url = await loadThemeImage(file, () => mine === turn).catch(() => null);
   // Another theme was picked meanwhile, or this one again, which has asked for it itself.
-  if (wanted !== file || drawn) return void (url && URL.revokeObjectURL(url));
+  if (mine !== turn) return void (url && URL.revokeObjectURL(url));
   // Without it, the theme's plain colors stay, and nimis's next answer tries again.
   if (!url) return void (wanted = undefined);
   drawn = url;
@@ -131,8 +134,8 @@ export const pickTheme = (choice: ThemeChoice): Promise<void> => ask(window.nimi
 /** Gives this device a theme of its own, the shared one to begin with, or takes it back to that. */
 export const setOwnTheme = (on: boolean): Promise<void> => ask(window.nimis.chooseTheme(on ? state.shared : null, "device"));
 
-/** Puts an image (base64) behind the theme shown here, or takes it away. */
-export const setThemeImage = (data: string | null): Promise<void> => ask(window.nimis.setThemeImage(state.own ?? state.shared, data));
+/** Puts an image (base64) behind a theme shown here, or takes it away. */
+export const setThemeImage = (choice: ThemeChoice, data: string | null): Promise<void> => ask(window.nimis.setThemeImage(choice, data));
 
 /** Shows the saved theme now, then follows nimis and the system. Call once, after window.nimis is set. */
 export function startAppearance(): void {

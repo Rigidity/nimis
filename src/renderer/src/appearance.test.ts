@@ -123,7 +123,7 @@ describe("a window", () => {
     appearance.startAppearance();
     const reply = async (n: number, next: ThemeState | Promise<never>) => (asked[n](next), new Promise((r) => setTimeout(r)));
     const arrive = async (file: string, url: string | null = `blob:${file}`) => (files[file](url), new Promise((r) => setTimeout(r)));
-    return { ...appearance, images, arrive, el, vars, classes, turn, storage, nimis, reply, tell: (type: string) => tell({ type }) };
+    return { ...appearance, files, images, arrive, el, vars, classes, turn, storage, nimis, reply, tell: (type: string) => tell({ type }) };
   }
 
   it("opens in its last theme, then follows each change nimis tells it about", async () => {
@@ -257,16 +257,25 @@ describe("a window", () => {
     expect(p.vars.get("--theme-image")).toBe('url("blob:a")');
   });
 
-  it("sets the image of the theme shown here, and shows what comes of it", async () => {
+  it("sets a theme's image, and shows what comes of it", async () => {
     const p = await page();
     p.setThemeState(state("light", [theme({ dark })], "t"));
-    const set = p.setThemeImage("base64");
+    const set = p.setThemeImage("t", "base64");
     expect(p.nimis.setThemeImage).toHaveBeenCalledWith("t", "base64");
     await p.reply(1, pictured("a"));
     await set;
     expect(p.images.load).toHaveBeenCalledWith("a", expect.any(Function));
-    void p.setThemeImage(null);
-    expect(p.nimis.setThemeImage).toHaveBeenLastCalledWith("a", null);
+      });
+
+  it("draws an image asked for again even when the first try fails", async () => {
+    const p = await page();
+    p.setThemeState(pictured("a"));
+    const first = p.files.a;
+    p.setThemeState(pictured("b"));
+    p.setThemeState(pictured("a"));
+    first(null);
+    await p.arrive("a");
+    expect(p.vars.get("--theme-image")).toBe('url("blob:a")');
   });
 
   it("asks again for an image it couldn't get, and forgets one that's taken away", async () => {
@@ -345,14 +354,14 @@ describe("an image picked in Settings", () => {
 
   /** A browser whose JPEGs come out at `sizes` bytes, one after the other. */
   function browser(sizes: number[], width = 5000, height = 2500) {
-    const drawn: number[][] = [], filled: number[][] = [];
+    const drawn: number[][] = [], filled: (string | number)[][] = [];
     const close = vi.fn();
     vi.stubGlobal("createImageBitmap", async () => ({ width, height, close }));
     vi.stubGlobal("document", {
       createElement: () => {
         const canvas = {
           width: 0, height: 0,
-          getContext: () => ({ fillRect: (...[, , w, h]: number[]) => filled.push([w, h]), drawImage: (...[, , , w, h]: number[]) => drawn.push([w, h]) }),
+          getContext: () => ({ fillStyle: "", fillRect(...[, , w, h]: number[]) { filled.push([this.fillStyle, w, h]); }, drawImage: (...[, , , w, h]: number[]) => drawn.push([w, h]) }),
           toBlob: (done: (blob: Blob) => void, type: string) => done(new Blob([new Uint8Array(sizes.shift()!)], { type })),
         };
         return canvas;
@@ -364,10 +373,10 @@ describe("an image picked in Settings", () => {
 
   it("is scaled down until it's small enough, as a JPEG", async () => {
     const { drawn, filled, close } = browser([3e6, 2e6, 1e6]);
-    expect(await fitThemeImage(photo, "#000000")).toMatchObject({ type: "image/jpeg", size: 1e6 });
+    expect(await fitThemeImage(photo, "#abcdef")).toMatchObject({ type: "image/jpeg", size: 1e6 });
     expect(drawn).toEqual([[2560, 1280], [2560, 1280], [1920, 960]]);
     // On the backdrop, for what's see-through.
-    expect(filled).toEqual(drawn);
+    expect(filled).toEqual(drawn.map((size) => ["#abcdef", ...size]));
     expect(close).toHaveBeenCalled();
   });
 
