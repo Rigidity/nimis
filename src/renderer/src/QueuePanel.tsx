@@ -319,7 +319,11 @@ function QueueEditor({
     setProgress(adding.current.size ? totalProgress(adding.current.values()) : null);
   };
   // The editor grows as it fills, which would push Save past the end of the queue's list.
-  useEffect(() => buttons.current?.scrollIntoView({ block: "nearest" }), [text, attachments, progress]);
+  const copying = !!progress;
+  useEffect(() => {
+    // Braces, because newer browsers return a promise here, which React would call as the effect's cleanup.
+    buttons.current?.scrollIntoView({ block: "nearest" });
+  }, [text, attachments, copying]);
   const canSave = !progress && (!!text.trim() || attachments.length > 0);
   /** Files still being added, so files added meanwhile count them against MAX_ATTACHMENTS. */
   const addingFiles = useRef(0);
