@@ -1994,6 +1994,15 @@ Publish safe images on the orphan branch `<branch>-screenshots`. Keep it after m
 ![Caption](https://github.com/Rigidity/nimis/blob/<commit>/<file>.png?raw=true)
 ```
 
+## Linked desktops
+
+New features ship for threads on this computer first. Linked-desktop support comes when a feature needs it, as its own issue.
+
+- Say in the PR and the feature's docs whether it supports linked desktops.
+- One that doesn't must refuse clearly there or not be offered, never fail oddly or act on this computer instead. Give an MCP tool with a `threadId` a `thisDesktopOnly` reason in main/mcp.ts, which refuses for it. `mcpParityPaired.test.ts` fails until a new tool that names a thread or device declares this or is listed there as supported, or as exempt with a reason. It can't tell whether a listed tool has probes, so check in review.
+- One that does works the same as for local threads, with paired probes there. Name any difference in the PR.
+- What already works on linked desktops keeps working, with its tests. Paired phones and [MCP parity](MCP-PARITY.md) between assistants and ordinary threads are separate and unchanged.
+
 ## Conventions
 
 - Add each call to NimisApi, main/api, shared/apiCalls (bindings for both preload and httpBridge) and the separate REMOTE_CALLS policy in main/remote. Keep Electron imports out of the backend. Append SQLite migrations.
@@ -2013,7 +2022,7 @@ An assistant is a thread with specialized instructions and UX. Equivalent owners
 `npm test` discovers `src/main/mcpParity*.test.ts`. For a focused run use `npm test -- src/main/mcpParity src/main/workerSettlement.test.ts`. Typecheck also checks the tool names used by the probes.
 
 - Compare the complete registry with the tools delivered to both sessions, including descriptions, input schemas and safety hints. Exercise slots on and off and Beads off, read and write. Supplying equal Beads access for registration is a test fixture. Real assistant homes have no repository, so disabled tools are also exercised through cached calls.
-- Invoke every registered name with the real backend for both roles. Cover provider dispatch and direct calls, including stale tools. Check expected results and protected effects. A new tool fails until exercised. Add valid successful and denied cases for each authority boundary, including any new settings, with a direct user decision where required. Keep existing checks intact. Never refresh a snapshot to make parity pass.
+- Invoke every registered name with the real backend for both roles. Cover provider dispatch and direct calls, including stale tools. Check expected results and protected effects. A new tool fails until exercised. One that names a thread or device also states whether it supports linked desktops (see [CLAUDE.md](CLAUDE.md#linked-desktops)). Add valid successful and denied cases for each authority boundary, including any new settings, with a direct user decision where required. Keep existing checks intact. Never refresh a snapshot to make parity pass.
 - Check worker completion with real temporary worktrees in `workerSettlement.test.ts`. Other suites cover restart, handoff, schedules, provider behavior and edited messages. A probe reaching one rejection path doesn't prove every branch. Inspect new authorization logic independently.
 - Check both delivery options in `mcpQueue.test.ts`. Exercise cross-project steering and idle-only delivery to reused local workers without a separate delivery prompt for either role. Keep provider permissions, private targets and queue ownership intact. Recheck queue and turn state.
 

@@ -1,6 +1,7 @@
-// Linked desktops act as one device for agents (see pairedAgents.ts). Each probe here runs the same
-// calls against a thread on the caller's own Mac and one on a paired desktop, and expects the same
+// Tools that support linked desktops treat them as one device (see pairedAgents.ts). Each probe here runs
+// the same calls against a thread on the caller's own Mac and one on a paired desktop, and expects the same
 // results, errors and effects. Private and Incognito threads are the exception, covered in desktops.test.ts.
+// New tools can stay on this desktop instead, by declaring thisDesktopOnly (see CLAUDE.md, Linked desktops).
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { Desktops } from "./desktops";
@@ -8,7 +9,7 @@ import { createHandlers } from "./api";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import type { Backend } from "./backend";
 import type { RunnerHooks } from "./runner";
-import type { NimisToolName } from "./mcp";
+import { NIMIS_TOOL_NAMES, thisDesktopOnly, type NimisToolName } from "./mcp";
 import { parseForm } from "@shared/elicitation";
 import type { Store } from "./db";
 import { writeFileSync } from "node:fs";
@@ -1251,3 +1252,72 @@ for (const path of ["server", "direct"] as const)
     }
     for (const [backend, id] of held) expect(backend.getThread(id)?.settledAt).toBeNull();
   }, 60_000);
+
+/** Tools that take a linked desktop's threads or name one, each probed above, in desktops.test.ts or in mcpParity.test.ts. */
+const LINKED = [
+  "add_project", "answer_approval", "answer_question", "complete_worker", "create_schedule", "create_thread", "delete_schedule",
+  "desktop_work", "edit_queued", "get_changes", "get_diff", "get_events", "get_queue", "get_thread", "interrupt_thread",
+  "list_schedules", "list_tasks", "manage_desktop_work", "manage_thread", "move_queued", "preview_schedule", "read_message",
+  "remove_queued", "rename_thread", "resume_queue", "run_schedule_now", "search_thread", "send_message", "set_schedule_paused",
+  "settle_thread", "snooze_thread", "stop_task", "unsettle_thread", "unsnooze_thread", "unwatch_thread", "update_schedule", "watch_thread",
+] as const satisfies readonly NimisToolName[];
+/**
+ * Tools thisDesktopOnly can't cover, each with its reason. The device change_theme takes is a paired phone
+ * or browser. The other two name threads in other arguments and refuse a linked desktop's as unknown. A new
+ * tool belongs here only if it takes no linked desktop's thread as `threadId`, and must refuse one clearly itself.
+ */
+const EXEMPT = ["change_theme", "wake_user", "propose_assistant_settings"] as const satisfies readonly NimisToolName[];
+
+it("has every tool that names a thread or device support linked desktops or refuse them", async () => {
+  const { a, sessions } = await setup();
+  await a.backend.updateSettings({ buildSlots: 1 });
+  vi.spyOn(a.backend, "beadAccess").mockReturnValue({ beads: "write" } as never);
+  const lead = await a.backend.createThread({ projectId: a.project.id, workspace: "local", prompt: "lead" });
+  await waitFor(() => sessions.has(lead.id), "lead active");
+  const { tools } = sessions.get(lead.id)!.nimis.server();
+  expect(tools.map(t => t.name).sort()).toEqual([...NIMIS_TOOL_NAMES].sort());
+  const names = (schema: unknown): string[] => !schema || typeof schema !== "object" ? []
+    : Object.entries(schema).flatMap(([key, value]) => [...key === "properties" ? Object.keys(value as object) : [], ...names(value)]);
+  const targeting = tools.filter(t => names(z.toJSONSchema(z.object(t.shape), { io: "input", unrepresentable: "any" })).some(n => /thread|device|desktop|primaryId/i.test(n)))
+    .map(t => t.name as NimisToolName);
+  const declared = NIMIS_TOOL_NAMES.filter(name => thisDesktopOnly(name) !== undefined);
+  expect([...LINKED, ...EXEMPT, ...declared].sort(), "Probe a new tool on linked desktops and list it in LINKED, or give it a thisDesktopOnly reason").toEqual(targeting.sort());
+  for (const name of declared) {
+    expect(thisDesktopOnly(name), name).toMatch(/\w.*\.$/);
+    // The shared refusal reads this argument.
+    expect(Object.keys(tools.find(t => t.name === name)!.shape), name).toContain("threadId");
+  }
+});
+
+for (const path of ["server", "direct"] as const)
+  it.each(["ordinary", "assistant"] as const)(`${path}: refuses a %s lead's tools that work only on this desktop for a paired thread`, async role => {
+    const { a, b, call, sides: [local, paired] } = await pairedFixture(role, path);
+    const args: Partial<Record<NimisToolName, Record<string, unknown>>> = {
+      link: { target: "ABC-1" }, unlink: { link: "ABC-1" }, set_link_role: { link: "ABC-1", role: "reviewing" },
+      change_settings: { autoSettle: false, attentionMode: "focus", userRequested: true },
+    };
+    const declared = NIMIS_TOOL_NAMES.filter(name => thisDesktopOnly(name) !== undefined);
+    expect(Object.keys(args).sort(), "Add arguments for the new tool").toEqual([...declared].sort());
+    await b.backend.addLink(paired.idle, "ABC-1", "implementing");
+    const device = a.backend.desktops.pairedTarget(paired.idle)!.device;
+    const state = () => [a.backend.getSettings(), b.backend.getSettings(), b.backend.getThread(paired.idle)];
+    const before = structuredClone(state());
+    const refused = async () => {
+      for (const name of declared)
+        expect(await call(name, { ...args[name], threadId: paired.idle }), name).toEqual({ error: true,
+          text: `That thread is on ${device}, and this tool works only with threads on this desktop. ${thisDesktopOnly(name)}` });
+    };
+    await refused();
+    // Reconnecting wouldn't help, so an unreachable desktop gets the same refusal.
+    a.backend.desktops.transport = async () => { throw Object.assign(new Error("Offline"), { code: "ECONNREFUSED" }); };
+    await paired.sync();
+    expect(() => a.backend.desktops.pairedTarget(paired.idle)).toThrow(/offline/);
+    await refused();
+    expect(state()).toEqual(before);
+    // Threads here still work, and an unknown ID says nothing about other desktops.
+    for (const name of ["link", "set_link_role", "unlink", "change_settings"] as const) {
+      const result = await call(name, { ...args[name], threadId: local.idle });
+      expect(result.error, result.text).toBe(false);
+      expect(await call(name, { ...args[name], threadId: "missing" })).toMatchObject({ error: true, text: expect.not.stringContaining(device) });
+    }
+  });
