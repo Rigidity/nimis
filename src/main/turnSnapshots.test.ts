@@ -402,6 +402,36 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     expect(again.turns(second)[0]).toMatchObject({ files: 1, since: "last-turn", reopened: false });
   });
 
+  it("are recorded at the next launch before a thread is resumed for background work it lost", async () => {
+    const fake = { backgroundRuns: () => new Promise<void>(() => {}) };
+    for (const resumeOnLaunch of [true, false]) {
+      const t = await project({ fake });
+      const [{ path }] = t.backend.listProjects();
+      await t.backend.updateSettings({ resumeOnLaunch });
+      const end = vi.spyOn(t.backend["turns"], "end").mockImplementation(() => {});
+      const id = await t.start(() => writeFileSync(join(path, "a.txt"), "a\n"), "background");
+      await t.backend.shutdown();
+      const again = await project({ dir: t.dir, fake });
+      await again.backend.turnsRecorded();
+      expect(again.turns(id).at(-1)).toMatchObject({ seq: end.mock.calls[0][1], files: 1, prompt: "background", since: null, reopened: true });
+      if (!resumeOnLaunch) expect(again.turns(id)).toHaveLength(1);
+      await again.backend.shutdown();
+    }
+  });
+
+  it("go on being recorded after the repository was made anew during one", async () => {
+    const t = await project();
+    const [{ path }] = t.backend.listProjects();
+    const id = await t.start(() => {
+      rmSync(join(path, ".git"), { recursive: true });
+      sh(path, "init", "-q");
+    });
+    expect(t.turns(id)).toMatchObject([{ problem: "The folder was in another repository when this turn started." }]);
+    await t.turn(id, () => writeFileSync(join(path, "a.txt"), "a\n"));
+    expect(await t.files(id, t.turns(id)[0].seq)).toEqual(["added a.txt"]);
+    expect(t.turns(id)[0]).toMatchObject({ problem: null, since: null });
+  });
+
   it("don't take an error for a turn once the wait for a report was given up", async () => {
     let finish = () => {};
     const t = await project({ fake: { backgroundRuns: () => new Promise((resolve) => (finish = resolve)), reportsBackground: () => false }, backend: { ownTurnWaitMs: 50 } });
@@ -470,6 +500,12 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     const own = t.store.appendEvent(id, end);
     const next = t.store.appendEvent(id, { ...end, answers: ["u"] });
     expect([own, next].map((e) => t.store.turnPrompt(id, e.seq))).toEqual([null, "steered"]);
+    // An event nested too deeply for SQLite's JSON functions is passed over.
+    let deep: unknown = "z";
+    for (let i = 0; i < 1100; i++) deep = [deep];
+    t.store.appendEvent(id, { kind: "user", text: "deep", deep } as never);
+    expect(t.store.turnPrompt(id, next.seq + 2)).toBeNull();
+    expect(t.store.lastTurnEnd(id)).toBe(next.seq);
   });
 
   it("carry on from the same start when a restart cuts the turn off", async () => {

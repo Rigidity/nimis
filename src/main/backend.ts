@@ -1460,6 +1460,8 @@ export class Backend {
     // when it can't be resumed, it's idle and resumes on the next message.
     const interruptedConflicts = store.recoverConflicts();
     const freshCodex = new Set(store.getValue<string[]>(FRESH_CODEX_KEY) ?? []);
+    // Turns that had ended go first, before their threads are resumed or cut off below.
+    for (const id of store.runningTurns()) this.recordLeftTurn(id, lost[id]?.turnEnded);
     for (const t of startupThreads) {
       if (interruptedConflicts.has(t.id) && isBusy(t.status)) {
         this.cutOff(t.id, "Automatic conflict resolution was interrupted. Check the worktree before resuming from the PR menu.");
@@ -1847,10 +1849,10 @@ export class Backend {
     }
   }
 
-  /** Records the turn a quit cut off, if it's over (not resumed, or its result came just before the quit). */
-  private recordLeftTurn(threadId: string): void {
+  /** Records the turn a quit cut off, if it's over: not resumed, or its result came just before the quit (`ended`, if its thread was busy with something else). */
+  private recordLeftTurn(threadId: string, ended = false): void {
     const thread = this.store.getThread(threadId);
-    const seq = thread && !isBusy(thread.status) && this.store.lastTurnEnd(threadId);
+    const seq = thread && (ended || !isBusy(thread.status)) && this.store.lastTurnEnd(threadId);
     if (seq) this.turns.end(threadId, seq);
   }
 

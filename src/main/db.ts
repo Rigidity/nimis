@@ -1459,6 +1459,9 @@ const privateMemoryKey = (id: string) => `privateAssistantMemory:${id}`;
 const LEGACY_PRIVATE = `privacy = 'private' AND ((assistant = 0 AND project_id = '${NO_PROJECT}' AND cwd = '')
   OR (assistant = 1 AND project_id IN (SELECT id FROM projects WHERE private_home = 1)))`;
 
+/** The events, with null for JSON that SQLite's JSON functions refuse (see neutralizeEvents). */
+const READABLE_EVENTS = "(SELECT thread_id, seq, CASE WHEN json_valid(json) THEN json END AS json FROM events)";
+
 export class Store {
   private db: DatabaseSync;
 
@@ -2252,14 +2255,14 @@ export class Store {
 
   /** The last event before `seq` that ended one of the thread's turns: a result, or an error with `closes`. */
   lastTurnEnd(threadId: string, seq = Number.MAX_SAFE_INTEGER): number | undefined {
-    return this.db.prepare(`SELECT seq FROM events WHERE thread_id = ? AND seq < ? AND json ->> '$.agent' IS NULL
+    return this.db.prepare(`SELECT seq FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq < ? AND json ->> '$.agent' IS NULL
       AND (json ->> '$.kind' = 'turn-end' OR json ->> '$.closes' IS NOT NULL) ORDER BY seq DESC LIMIT 1`).get(threadId, seq)?.seq as number | undefined;
   }
 
   /** The start of the message that began the turn the event `seq` ended, or null if none did. */
   turnPrompt(threadId: string, seq: number): string | null {
-    const text = (sql: string, ...args: (string | number)[]) => this.db.prepare(`SELECT json ->> '$.text' AS text FROM events WHERE thread_id = ? AND seq < ? AND ${sql} LIMIT 1`).get(threadId, seq, ...args)?.text;
-    const end = this.db.prepare("SELECT json ->> '$.kind' AS kind, coalesce(json ->> '$.answers[0]', json ->> '$.closes[0]') AS uuid FROM events WHERE thread_id = ? AND seq = ?").get(threadId, seq);
+    const text = (sql: string, ...args: (string | number)[]) => this.db.prepare(`SELECT json ->> '$.text' AS text FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq < ? AND ${sql} LIMIT 1`).get(threadId, seq, ...args)?.text;
+    const end = this.db.prepare(`SELECT json ->> '$.kind' AS kind, coalesce(json ->> '$.answers[0]', json ->> '$.closes[0]') AS uuid FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq = ?`).get(threadId, seq);
     // The message it answered, or gave up on, may have been sent during the turn before.
     let prompt = end?.uuid && text("json ->> '$.uuid' = ? ORDER BY seq DESC", end.uuid as string);
     // A result that answered nothing, from a session that says what its results answer, is of a turn it began by itself.

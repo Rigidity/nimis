@@ -164,6 +164,11 @@ type SnapshotStore = Pick<
  * everything that changed in the checkout meanwhile, whoever changed it. Work is done in the
  * background, one step at a time per thread; a turn never waits for it.
  */
+async function hasCommit(repo: string, commit: string): Promise<boolean> {
+  const found = await gitBounded(repo, ["cat-file", "-e", `${commit}^{commit}`], { timeoutMs: LIMITS.gitMs, maxChars: 1024 });
+  return found.timedOut || found.code === 0;
+}
+
 export class TurnSnapshots {
   private work = new Map<string, Promise<void>>();
   /** Turns whose start is still to be recorded. */
@@ -314,7 +319,8 @@ export class TurnSnapshots {
           }
           return await this.remove([open]);
         }
-        if (turn.repo !== now.repo) turn.start = null;
+        // Another repository can be at the same path too, if it was made anew.
+        if (turn.repo !== now.repo || (turn.start && !(await hasCommit(now.repo, turn.start)))) turn.start = null;
         turn.repo = now.repo;
         turn.head = now.head;
         // Kept even if the turn can't be shown: the next one may have to count from here.
