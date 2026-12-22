@@ -102,6 +102,8 @@ await until("the checkout to start", () => readPidFile(runRoot)?.pid === checkou
 const db = new DatabaseSync(database);
 db.exec("CREATE TABLE ci_marker (value TEXT); INSERT INTO ci_marker VALUES ('from the checkout')");
 db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('relaunchPolicy', '\"approve\"')").run();
+// Gives Nimis something to run git for once it's open.
+db.prepare("INSERT INTO projects (id, name, path, created_at) VALUES ('ci', 'nimis', ?, 1)").run(process.cwd());
 db.close();
 checkout.kill("SIGTERM");
 await until("the checkout to quit", () => checkout.exitCode !== null || checkout.signalCode !== null);
