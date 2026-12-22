@@ -2164,6 +2164,8 @@ export interface NimisApi {
    * in Settings, or in Finder. Rejects if the folder is gone or the app couldn't be started.
    */
   openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
+  /** The terminals Settings offers for `terminal`: on Linux, only installed ones. */
+  listTerminals(): Promise<{ id: string; label: string }[]>;
   /** Opens a file attached to one of the thread's messages (its `path`) in its app. Refuses any other path. */
   openAttachment(threadId: string, path: string): Promise<void>;
   /** A file attached to one of the thread's messages (its `path`), as base64, for a device that can't open it on the Mac. Refuses any other path. */

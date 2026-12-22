@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename } from "node:path";
 import { canPreviewText } from "@shared/textPreview";
 import { previewLocalFile, previewLocalImage, readTextPreview } from "./localLink";
-import type { OpenTarget } from "@shared/openIn";
+import { CUSTOM_APP, openPresets, type OpenTarget } from "@shared/openIn";
 import type { TemplateInput } from "@shared/templates";
 import type {
   AttachmentUpload,
@@ -34,6 +34,7 @@ import { checkRemoteDownload } from "@shared/types";
 import { cachedCodexModels } from "./codex/models";
 import type { Backend } from "./backend";
 import { decodePcm16 } from "@shared/pcm";
+import { installedTerminals, linuxTerminalCommand } from "./linuxTerminals";
 import { openCommand, type OpenCommand } from "./openIn";
 import type { Relauncher } from "./relaunch";
 import type { SpeechEngine } from "./speech";
@@ -269,8 +270,11 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       // A worktree removed by hand has no folder to open.
       if (!existsSync(thread.cwd)) throw new Error(`${thread.cwd} doesn't exist.`);
       if (target === "finder") return host.openPath(thread.cwd);
-      return host.launch(openCommand(target, backend.getSettings(), thread.cwd));
+      const settings = backend.getSettings();
+      if (target === "terminal" && process.platform === "linux" && settings.terminal !== CUSTOM_APP) return host.launch(await linuxTerminalCommand(settings.terminal, thread.cwd));
+      return host.launch(openCommand(target, settings, thread.cwd));
     },
+    listTerminals: async () => (process.platform === "linux" ? await installedTerminals() : openPresets("terminal", process.platform)).map(({ id, label }) => ({ id, label })),
     openAttachment: (threadId: string, path: string) => host.openPath(backend.attachmentPath(threadId, path)),
     readAttachment: (threadId: string, path: string) => {
       const file = backend.attachmentPath(threadId, path);

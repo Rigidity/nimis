@@ -2476,7 +2476,7 @@ export class Backend {
     const merged = { ...current, ...patch };
     for (const key of ["editor", "terminal"] as const) {
       const choice = patch[key];
-      if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s Nimis offers.`);
+      if (choice !== undefined && choice !== CUSTOM_APP && !openPresets(key, process.platform).some((p) => p.id === choice)) throw new Error(`"${choice}" isn't one of the ${key}s Nimis offers.`);
       if (merged[key] === CUSTOM_APP && !merged[`${key}Command`].trim()) throw new Error(`Enter the ${key} command to use, or choose one of the ${key}s offered.`);
     }
     if (patch.phoneQuietHours !== undefined) patch = { ...patch, phoneQuietHours: checkHours(patch.phoneQuietHours) };

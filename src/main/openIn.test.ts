@@ -50,6 +50,7 @@ describe("openCommand", () => {
 
   it("falls back to the first preset for a choice it doesn't know", () => {
     expect(openCommand("editor", settings({ editor: "emacs" }), "/w", "darwin").label).toBe("VS Code");
+    expect(openCommand("terminal", settings({ terminal: "konsole" }), "/w", "darwin").args).toEqual(["-a", "Terminal", "/w"]);
   });
 });
 
@@ -57,6 +58,7 @@ describe("openLabel", () => {
   it("names the chosen app, or the kind of app for a custom command", () => {
     expect(openLabel("editor", { editor: "zed", terminal: "custom" })).toBe("Open in Zed");
     expect(openLabel("terminal", { editor: "zed", terminal: "custom" })).toBe("Open in your terminal");
+    expect(openLabel("terminal", { editor: "zed", terminal: "gnome-terminal" })).toBe("Open in GNOME Terminal");
     expect(openLabel("editor", null)).toBe("Open in your editor");
     expect(openLabel("finder", null)).toBe("Show in Finder");
   });
@@ -130,6 +132,32 @@ describe("openThreadIn", () => {
       [cwd, 'wezterm start --cwd "$NIMIS_FOLDER"'],
     ]);
     expect(t.host.openPath).toHaveBeenCalledWith(cwd);
+  });
+
+  it.runIf(process.platform === "darwin")("offers the same terminals as ever on macOS, and refuses Linux's", async () => {
+    const t = await setup();
+    expect(await t.handlers.listTerminals()).toEqual([
+      { id: "terminal", label: "Terminal" },
+      { id: "iterm", label: "iTerm" },
+      { id: "ghostty", label: "Ghostty" },
+    ]);
+    await expect(t.backend.updateSettings({ terminal: "konsole" })).rejects.toThrow(/isn't one of the terminals/);
+  });
+
+  it.runIf(process.platform === "linux")("lists and opens an installed terminal on Linux", async () => {
+    const t = await setup();
+    const bin = tempDir();
+    writeFileSync(join(bin, "konsole"), "#!/bin/sh\n", { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    try {
+      expect(await t.handlers.listTerminals()).toContainEqual({ id: "konsole", label: "Konsole" });
+      expect((await t.handlers.listTerminals()).map((p) => p.id)).not.toContain("iterm");
+      await t.backend.updateSettings({ terminal: "konsole" });
+      await t.handlers.openThreadIn(t.thread.id, "terminal");
+      expect(t.host.launch).toHaveBeenCalledWith({ file: join(bin, "konsole"), args: ["--workdir", t.thread.cwd], cwd: t.thread.cwd, label: "Konsole" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("says so when the folder is gone, without starting anything", async () => {

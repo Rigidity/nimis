@@ -86,6 +86,7 @@ const methods = {
   stopTask: true,
   backgroundTask: true,
   openThreadIn: true,
+  listTerminals: true,
   openAttachment: true,
   readAttachment: true,
   previewAttachment: true,

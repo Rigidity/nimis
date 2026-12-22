@@ -43,6 +43,10 @@ Nimis started outside a terminal (a launcher or desktop entry) takes PATH from y
 
 Settings and threads live in `~/.config/nimis` (or `$XDG_CONFIG_HOME/nimis`). The window uses the desktop's own title bar and controls. The menu bar appears when you press Alt.
 
+## Open in Terminal
+
+**Terminal** in Settings opens the desktop's default: the one chosen in Cinnamon's Preferred Applications, else `x-terminal-emulator`. GNOME Terminal, Konsole and Ghostty are offered when they're installed. For any other, set it as the default or use a custom command.
+
 ## First run and graphics
 
 The first `npm run dev` pre-bundles the UI's dependencies. It may print `Failed to run dependency scan` and open a blank window. If it does, quit Nimis and run `npm run dev` again; later runs reuse the bundle.
@@ -89,6 +93,5 @@ Read aloud pauses whatever is playing through MPRIS (Spotify, Rhythmbox, VLC, a 
 These are macOS-only for now:
 
 - Quick Look previews
-- Open in Terminal presets (use a custom command)
 
 Some text still says "Mac".

@@ -4033,7 +4033,14 @@ function ProvidersCard({ draft, set }: { draft: Settings; set: <K extends keyof 
 function OpenAppSetting({ target, draft, set }: { target: "editor" | "terminal"; draft: Settings; set: <K extends keyof Settings>(key: K, value: Settings[K]) => void }) {
   const { title, commandKey, example } = OPEN_APP_SETTINGS[target];
   const custom = draft[target] === CUSTOM_APP;
-  const options = [...openPresets(target).map((p) => ({ value: p.id, label: p.label })), { value: CUSTOM_APP, label: "Custom command" }];
+  const [offered, setOffered] = useState<readonly { id: string; label: string }[] | null>(target === "editor" ? openPresets(target) : null);
+  useEffect(() => {
+    if (target === "terminal") window.nimis.listTerminals().then(setOffered, showError);
+  }, [target]);
+  const chosen = openPresets(target).find((p) => p.id === draft[target]);
+  const options = [...(offered ?? []).map((p) => ({ value: p.id, label: p.label })), { value: CUSTOM_APP, label: "Custom command" }];
+  // The choice stays listed until the terminals load, and when it isn't one of them.
+  if (chosen && !offered?.some((p) => p.id === chosen.id)) options.unshift({ value: chosen.id, label: offered ? `${chosen.label} (not installed)` : chosen.label });
   return (
     <SettingRow
       id={`${target}-command`}
