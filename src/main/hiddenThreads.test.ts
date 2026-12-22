@@ -7,6 +7,7 @@ import type { DesktopRequest } from "@shared/desktop";
 import type { StoredEvent, Thread } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import { frameWatchNote } from "@shared/watchNote";
+import { STALE_DECISION } from "@shared/workDecision";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { makeProject, waitFor } from "../test/helpers";
@@ -140,8 +141,13 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
       expect(there.text).toBe(nowhere.text);
     }
   const own = b.backend.listSchedules().find(s => s.threadId === secret)!;
-  for (const target of [own, planned]) for (const [name, args] of [["update_schedule", { input: scheduleFor(b.project.id) }], ["set_schedule_paused", { paused: true }], ["run_schedule_now", {}], ["delete_schedule", {}]] as const)
-    expect(await tool(name, { device, id: target.id, expectedUpdatedAt: target.updatedAt, userRequested: true, ...args }), name).toEqual({ error: true, text: expect.stringContaining("No schedule with that id") });
+  for (const target of [own, planned]) for (const [name, args] of [["update_schedule", { input: scheduleFor(b.project.id) }], ["set_schedule_paused", { paused: true }], ["set_schedule_paused", { paused: false }], ["run_schedule_now", {}], ["delete_schedule", {}]] as const)
+    for (const asked of name === "run_schedule_now" ? [{}] : [{}, { userRequested: true }]) {
+      const attempt = (id: string) => tool(name, { device, id, expectedUpdatedAt: target.updatedAt, ...asked, ...args });
+      const there = await attempt(target.id);
+      expect(there.error, name).toBe(true);
+      expect(there, name).toEqual(await attempt(missing));
+    }
   expect(b.backend.listSchedules()).toHaveLength(3);
   // Its alert stays for this computer and the phone.
   const cleared = b.events.length;
@@ -380,7 +386,7 @@ it("refuses hidden threads on their own computer, whatever the other one asks, a
   const at = { device: y.state().id, trustId: x.state().trustId! };
   expect((await x.ui({ op: "view", ...at })).view!.work).toEqual([work("c", visible, [visible])]);
   for (const target of [{ id: "a", worker: visible }, { id: "b", worker: visible }, { id: "c", worker: secret }])
-    await expect(x.ui({ op: "human", ...at, method: "respondDecision", args: [{ kind: "changes", text: "Do it", target }] } as never)).rejects.toThrow(/unavailable/);
+    await expect(x.ui({ op: "human", ...at, method: "respondDecision", args: [{ kind: "changes", text: "Do it", target }] } as never)).rejects.toThrow(STALE_DECISION);
   expect(respond).not.toHaveBeenCalled();
   expect(wire.join("\n")).not.toContain(secret);
 });

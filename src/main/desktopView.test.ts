@@ -97,9 +97,10 @@ it("lists a turn by its message as a linked desktop sees it, even when the start
   const none = { ...own, prompt: null };
   const resumed = turn({ kind: "user", fromUser: true, text: "Long job" }, true);
   expect(resumed.prompt).toBe("Long job");
-  // Events are numbered in each thread by itself.
-  const elsewhere = turn({ kind: "user", fromUser: true, text: "Elsewhere" }, false, secret.id);
-  expect(elsewhere.seq).toBe(news.seq);
+  // Events are numbered in each thread by itself, so another's turn can have the same number and begin somewhere else.
+  store.appendEvent(secret.id, { kind: "error", text: "Offset." });
+  const elsewhere = turn({ kind: "user", fromUser: true, text: "Elsewhere" }, true, secret.id);
+  expect(elsewhere.seq).toBe(own.seq);
   const all = [resumed, none, own, news];
   const shown = [resumed, none, own, { ...news, prompt: `From Nimis: ${HIDDEN_NOTE}` }];
   expect(view.turns(open.id, all)).toEqual(shown);

@@ -12,7 +12,7 @@ import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
 import type { AssistantTracking, ChecklistItem } from "@shared/checklist";
-import { prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
+import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
 import { createHash, randomUUID } from "node:crypto";
@@ -256,6 +256,7 @@ type RecordedTasks = { tasks: RecordedTask[]; turnEnded?: true };
  * setup left by these; they also keep two setups from picking the same name.
  */
 const PENDING_WORKTREES_KEY = "pendingWorktrees";
+
 /**
  * Where a relaunch a thread asked for (relaunchApp) is kept from just before nimis quits until the
  * next start reads it, so the resumed thread can be told how it went.
@@ -4991,7 +4992,7 @@ export class Backend {
   }
 
   respondDecision(response: DecisionResponse): void {
-    const stale = new Error("This assignment changed or feedback was already sent. Review the thread.");
+    const stale = new Error(STALE_DECISION);
     if (response.kind !== "changes") throw stale;
     const text = response.text.trim();
     if (!text) throw new Error("Write a response first.");

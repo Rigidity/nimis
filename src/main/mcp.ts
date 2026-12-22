@@ -175,8 +175,8 @@ export function receiveSchedule(backend: Backend, self: string, name: string, ar
   const view = backend.desktopView;
   // A thread hidden from that computer is refused as one that doesn't exist, in whatever words that takes.
   for (const key of ["threadId", "primaryId"]) if (view.hidden(input[key])) input[key] = randomUUID();
-  // A schedule tied to one looks like none at all.
-  if (backend.listSchedules().some(s => s.id === parsed.id && view.hidesSchedule(s))) throw new Error("No schedule with that id. Refresh list_schedules.");
+  // So is a schedule tied to one.
+  if (backend.listSchedules().some(s => s.id === parsed.id && view.hidesSchedule(s))) parsed.id = randomUUID();
   const result = d.run({ backend, self, call: {} }, parsed);
   if (name !== "list_schedules") return result;
   const listed = result as { schedules: ReturnType<Backend["scheduleTools"]["listFor"]> };

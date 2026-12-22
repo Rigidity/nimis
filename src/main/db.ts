@@ -2417,7 +2417,7 @@ export class Store {
     const find = (sql: string, ...args: (string | number)[]) =>
       this.db.prepare(`SELECT seq FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq < ? AND ${sql} LIMIT 1`).get(threadId, seq, ...args)?.seq as number | undefined;
     const end = this.db.prepare(`SELECT json ->> '$.kind' AS kind, coalesce(json ->> '$.answers[0]', json ->> '$.closes[0]') AS uuid FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq = ?`).get(threadId, seq);
-    // The message it answered, or gave up on, may have been sent during the turn before. A turn resumed after a restart answers no message.
+    // The message it answered, or gave up on, may have been sent during the turn before. A turn resumed after a restart answers a `resumed` event instead of a message.
     const answered = end?.uuid ? find("json ->> '$.kind' = 'user' AND json ->> '$.uuid' = ? ORDER BY seq DESC", end.uuid as string) : undefined;
     // A result that answered nothing, from a session that says what its results answer, is of a turn it began by itself.
     if (end?.kind === "turn-end" && !end.uuid && find("json ->> '$.answers[0]' IS NOT NULL") !== undefined) return undefined;

@@ -59,7 +59,7 @@ export class DesktopView {
       parentId: this.hidden(t.parentId) ? null : t.parentId,
       // Its folders include earlier ancestors', which can be hidden, and only a session here needs them.
       forkedFrom: !t.forkedFrom || this.hidden(t.forkedFrom.threadId) ? null : { ...t.forkedFrom, cwds: [] },
-      error: this.mentions(t.error ?? undefined) ? HIDDEN_NOTE : t.error,
+      error: this.mentions(t.error) ? HIDDEN_NOTE : t.error,
       ...(t.watchedThreadIds && { watchedThreadIds: t.watchedThreadIds.filter((id) => !this.hidden(id)) }),
     };
   }

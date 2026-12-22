@@ -1,5 +1,6 @@
 import { attentionStamp } from "./attentionDelivery";
 import { isOrdinary } from "@shared/privacy";
+import { STALE_DECISION } from "@shared/workDecision";
 import { createHash, randomBytes, randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, type ThreadAccess } from "@shared/desktop";
 import { PairedThreads } from "./pairedThreads";
@@ -1297,7 +1298,7 @@ export class Desktops {
       }
       case "respondDecision": {
         const response = id as Parameters<Backend["respondDecision"]>[0];
-        requireThat(!view.hidden(response?.target?.worker) && view.assignments(b.listPrAssignments()).some(w => w.id === response?.target?.id), "Thread unavailable.");
+        requireThat(!view.hidden(response?.target?.worker) && view.assignments(b.listPrAssignments()).some(w => w.id === response?.target?.id), STALE_DECISION);
         b.respondDecision(response);
         break;
       }
