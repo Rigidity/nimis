@@ -18,6 +18,8 @@ import { reviewKey, type ReviewRequest, type ReviewList, type ReviewFile } from 
 import { quoteBlock, quoteLabel, type DiffQuote } from "./diffQuotes";
 import { viaHttp } from "./httpBridge";
 import { useNearby } from "./useNearby";
+import { useAppearance } from "./appearance";
+import { codeColors } from "./codeColors";
 import { ReviewDiff, type Display } from "./ReviewDiff";
 import { generated } from "./reviewModel";
 import { useMemo, useSyncExternalStore } from "react";
@@ -129,7 +131,7 @@ export function ChangesPanel({
   const [only, restrict] = useState(false);
   const [all, expand] = useState<boolean>();
   const [overrides, override] = useState<Record<string, { open: boolean } | undefined>>({});
-  const [dark, theme] = useState(document.documentElement.classList.contains("dark"));
+  const code = codeColors(useAppearance());
   const [selection, select] = useState<DiffQuote[]>([]);
   const pendingCount = useSyncExternalStore(subscribe, () => drafts.get(id)?.pending.length ?? 0);
   const [edit, editor] = useState(false);
@@ -160,13 +162,8 @@ export function ChangesPanel({
     override({});
   }
   const mobile = !onPlacement || (viaHttp() && !["localhost", "127.0.0.1"].includes(location.hostname));
-  const display = useMemo(() => ({ split: split && !mobile, wrap, dark }), [split, mobile, wrap, dark]);
+  const display = useMemo(() => ({ split: split && !mobile, wrap, code }), [split, mobile, wrap, code]);
 
-  useEffect(() => {
-    const observer = new MutationObserver(() => theme(document.documentElement.classList.contains("dark")));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => observer.disconnect();
-  }, []);
   useEffect(() => {
     const current = watchChanges(window.nimis, id, {
       changes: (value) => {

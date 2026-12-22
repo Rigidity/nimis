@@ -1,6 +1,8 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { useAppearance } from "@/appearance";
+import { type CodeColors, codeColors } from "@/codeColors";
 import { cn } from "@/lib/utils";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import {
@@ -9,7 +11,6 @@ import {
   type HTMLAttributes,
   useContext,
   useEffect,
-  useRef,
   useState,
 } from "react";
 import { type BundledLanguage, codeToHtml, type ShikiTransformer } from "shiki";
@@ -54,24 +55,15 @@ const lineNumberTransformer: ShikiTransformer = {
 export async function highlightCode(
   code: string,
   language: BundledLanguage,
-  showLineNumbers = false
+  showLineNumbers: boolean,
+  // nimis: only the theme shown, rather than a light copy and a dark one to pick from with CSS.
+  colors: CodeColors
 ) {
   const transformers: ShikiTransformer[] = showLineNumbers
     ? [lineNumberTransformer]
     : [];
 
-  return await Promise.all([
-    codeToHtml(code, {
-      lang: language,
-      theme: "one-light",
-      transformers,
-    }),
-    codeToHtml(code, {
-      lang: language,
-      theme: "one-dark-pro",
-      transformers,
-    }),
-  ]);
+  return await codeToHtml(code, { lang: language, ...colors, transformers });
 }
 
 // nimis: compact, wrapped and (unless unbounded) height-limited, since tool output can be long.
@@ -89,22 +81,18 @@ export const CodeBlock = ({
 }: CodeBlockProps) => {
   const height = unbounded ? "" : "max-h-80";
   const [html, setHtml] = useState<string>("");
-  const [darkHtml, setDarkHtml] = useState<string>("");
-  const mounted = useRef(false);
+  const colors = codeColors(useAppearance());
 
   useEffect(() => {
-    highlightCode(code, language, showLineNumbers).then(([light, dark]) => {
-      if (!mounted.current) {
-        setHtml(light);
-        setDarkHtml(dark);
-        mounted.current = true;
-      }
+    // Only the last one asked for counts: another code or theme may have come while this was worked out.
+    let live = true;
+    highlightCode(code, language, showLineNumbers, colors).then((next) => {
+      if (live) setHtml(next);
     });
-
     return () => {
-      mounted.current = false;
+      live = false;
     };
-  }, [code, language, showLineNumbers]);
+  }, [code, language, showLineNumbers, colors]);
 
   return (
     <CodeBlockContext.Provider value={{ code }}>
@@ -119,14 +107,9 @@ export const CodeBlock = ({
           {/* Plain text until shiki has highlighted it, so the block never flashes empty. */}
           {!html && <pre className={cn(height, "overflow-auto p-3 font-mono text-xs whitespace-pre-wrap break-words")}>{code}</pre>}
           <div
-            className={cn(highlighted, height, "dark:hidden")}
+            className={cn(highlighted, height)}
             // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
             dangerouslySetInnerHTML={{ __html: html }}
-          />
-          <div
-            className={cn(highlighted, height, "hidden dark:block")}
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
-            dangerouslySetInnerHTML={{ __html: darkHtml }}
           />
           {children && (
             <div className="absolute top-2 right-2 flex items-center gap-2">

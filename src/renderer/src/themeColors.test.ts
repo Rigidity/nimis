@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CHART_DEFAULTS, contrast, derivePalette, type Hex, STATUS_DEFAULTS, TINTS } from "@shared/theme";
+import { BUILT_IN_PALETTES, CHART_DEFAULTS, contrast, derivePalette, type Hex, STATUS_DEFAULTS, TINTS } from "@shared/theme";
 
 const root = import.meta.dirname;
 const files = readdirSync(root, { recursive: true, encoding: "utf8" })
@@ -183,6 +183,8 @@ it("knows the built-ins' own colors for what a theme leaves out", () => {
   for (const [mode, block] of [["light", ":root"], ["dark", ".dark"]] as const) {
     const { success, warning, destructive, info, merged } = { ...builtIn(":root"), ...builtIn(block) };
     expect({ success, warning, error: destructive, info, merged }).toEqual(STATUS_DEFAULTS[mode]);
+    const { background, sidebar, card, foreground, "muted-foreground": mutedText, primary } = { ...builtIn(":root"), ...builtIn(block) };
+    expect({ background, sidebar, panel: card, text: foreground, mutedText, accent: primary }).toEqual(BUILT_IN_PALETTES[mode]);
   }
   expect(CHART_DEFAULTS.map((_, i) => builtIn(":root")[`chart-${i + 1}`])).toEqual(CHART_DEFAULTS);
 });

@@ -31,6 +31,7 @@ import type {
   StorageScope,
 } from "@shared/types";
 import { checkRemoteDownload } from "@shared/types";
+import type { ThemeChoice } from "@shared/theme";
 import { cachedCodexModels } from "./codex/models";
 import type { Backend } from "./backend";
 import { decodePcm16 } from "@shared/pcm";
@@ -341,6 +342,15 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
       if (patch.readAloud === false && !backend.getSettings().readAloud) host.readAloud?.reset();
       return settings;
     },
+
+    themeState: (device?: string) => backend.themes.state(device),
+    chooseTheme: (choice: ThemeChoice | null, where: "shared" | "device", device?: string) => {
+      if (where !== "shared" && where !== "device") throw new Error("Pick a theme for every device or for this one.");
+      if (where === "device" && device === undefined) throw new Error("Only a paired device can have a theme of its own.");
+      backend.themes.choose(choice, where === "device" ? { device } : {});
+      return backend.themes.state(device);
+    },
+    deleteTheme: (id: string) => backend.themes.delete(id),
 
     listTemplates: () => backend.listTemplates(),
     reviewAssistantSettings: (id: string) => backend.reviewAssistantSettings(id),

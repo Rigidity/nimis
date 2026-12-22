@@ -26,11 +26,11 @@ import type { BackendEvent, NimisApi, RemoteAccessPatch, RemoteAccessState, Remo
 import { glassesReply } from "./assistant";
 import { serveDesktop } from "./desktopLan";
 import { BodyTooLarge, eventData, openEventStream, readBody, sendJson, serveCall } from "./httpApi";
+import { DEVICES_KEY } from "./remoteDevices";
 
 export const DEFAULT_REMOTE_PORT = 4780;
 /** Where the settings table keeps remote access's own values, outside the user's Settings. */
 const CONFIG_KEY = "remoteAccess";
-const DEVICES_KEY = "remoteDevices";
 const VOICE_KEY = "remoteVoice";
 /** Dictation is a few sentences; a voice request is refused past this. */
 const MAX_VOICE_BODY = 16 * 1024;
@@ -204,6 +204,10 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   getSettings: true,
   providerStatus: true,
   updateSettings: true,
+  // The device asking is filled in below, so each can have a theme of its own.
+  themeState: true,
+  chooseTheme: true,
+  deleteTheme: true,
   listSchedules: true,
   createSchedule: true,
   updateSchedule: true,
@@ -751,6 +755,9 @@ export class RemoteAccess {
             : fn;
         return serveCall(req, res, async (...args) => ({ ...((await answer(...args)) as RemoteAccessState), thisDevice: device.id }), MAX_CALL_BODY);
       }
+      // Which device is asking comes from its cookie, never from the page.
+      if (call[1] === "themeState") return serveCall(req, res, async () => fn(device.id), MAX_CALL_BODY);
+      if (call[1] === "chooseTheme") return serveCall(req, res, async (choice, where) => fn(choice, where, device.id), MAX_CALL_BODY);
       // A paired phone keeps the original decision flow. Only the desktop
       // window can grant or use full thread sharing with another Mac, or
       // see the thread titles an offline one last shared (`known`).
