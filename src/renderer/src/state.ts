@@ -284,7 +284,7 @@ export function useBackendState() {
         case "changes-updated":
           break; // Handled by useChangeTotals (changeTotals.ts).
         case "turn-changes-updated":
-          break; // Per-thread; handled by useTurnChanges (turnChanges.ts).
+          break; // Per-thread; handled by useTurnChanges (turnChanges.tsx).
         case "tasks-changed":
           // The tasks themselves are per-thread, handled by useThreadEvents and useLiveTasks; this keeps the counts.
           taskSync.change(({ [e.threadId]: old, ...rest }) => (taskCount(e) ? { ...rest, [e.threadId]: taskCounts(e, old) } : rest));

@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reviewKey, turnSource } from "@shared/types";
+import type { BackendOptions } from "./backend";
 import type { AgentRunner, RunnerHooks } from "./runner";
 import { FakeRunner, type FakeRunnerOptions } from "../sandbox/fakeRunner";
 import { commit, makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
@@ -140,7 +141,7 @@ describe("writeTree", { timeout: 60_000 }, () => {
 });
 
 /** A project whose agent, once a turn's start is recorded, does what `work` was given before it answers. */
-async function project({ provider = "claude", dir, fake: options }: { provider?: "claude" | "codex"; dir?: string; fake?: FakeRunnerOptions } = {}) {
+async function project({ provider = "claude", dir, fake: options, backend: backendOptions }: { provider?: "claude" | "codex"; dir?: string; fake?: FakeRunnerOptions; backend?: BackendOptions } = {}) {
   const edits: (() => void | Promise<void>)[] = [];
   let backend: Awaited<ReturnType<typeof makeBackend>>["backend"];
   const runner = (thread: ConstructorParameters<typeof FakeRunner>[0], hooks: RunnerHooks): AgentRunner => {
@@ -156,7 +157,7 @@ async function project({ provider = "claude", dir, fake: options }: { provider?:
     };
     return fake;
   };
-  const t = dir ? { ...(await makeBackend(dir, { runner })), dir } : await makeProject({ runner });
+  const t = dir ? { ...(await makeBackend(dir, { runner, backend: backendOptions })), dir } : await makeProject({ runner });
   backend = t.backend;
   await backend.updateSettings({ providers: ["claude", "codex"] });
   const ended = (id: string) => t.backend.getEvents(id).filter((e) => e.event.kind === "turn-end" || e.event.kind === "error").length;
@@ -369,6 +370,42 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     expect(refs(path)).toHaveLength(2);
   });
 
+  it("don't take an error between turns for a turn, whatever background work was left running", async () => {
+    const t = await project({ fake: { backgroundRuns: () => new Promise(() => {}) } });
+    const [{ path }] = t.backend.listProjects();
+    await t.backend.updateSettings({ resumeOnLaunch: false });
+    const id = await t.start(() => {}, "background");
+    t.runners[0]["hooks"].onExit(new Error("The session died."));
+    await t.backend.turnsRecorded();
+    expect(t.eventKinds(id).at(-1)).toBe("error");
+    expect(t.turns(id)).toHaveLength(1);
+
+    const second = await t.start(() => {}, "background");
+    await t.backend.shutdown();
+    writeFileSync(join(path, "while-closed.txt"), "the user's\n");
+    const again = await project({ dir: t.dir });
+    await again.backend.turnsRecorded();
+    expect(again.eventKinds(second).at(-1)).toBe("error");
+    expect(again.turns(second)).toHaveLength(1);
+    // The next one takes in what changed meanwhile.
+    await again.turn(second, () => {});
+    expect(again.turns(second)[0]).toMatchObject({ files: 1, since: "last-turn", reopened: false });
+  });
+
+  it("say so when the folder went away during the turn", async () => {
+    const t = await project();
+    const id = await t.start(() => rmSync(t.thread(t.backend.listThreads()[0].id)!.worktreePath!, { recursive: true }), "first", "worktree");
+    expect(t.turns(id)).toMatchObject([{ files: 0, problem: expect.stringContaining("The folder was gone") }]);
+    expect(refs(t.backend.listProjects()[0].path)).toEqual([]);
+  });
+
+  it("are named after an attachment sent without words", async () => {
+    const t = await project();
+    const id = await t.start(() => {});
+    const { seq } = t.store.appendEvent(id, { kind: "user", text: "", uuid: "u" });
+    expect(t.store.turnPrompt(id, seq + 1)).toBe("Attachment");
+  });
+
   it("carry on from the same start when a restart cuts the turn off", async () => {
     const t = await project();
     const [{ path }] = t.backend.listProjects();
@@ -461,6 +498,20 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     expect(t.turns(id)).toHaveLength(KEEP_TURNS - 1);
   });
 
+  it("are cleaned up as turns end, and on a timer", async () => {
+    const t = await project();
+    const id = await t.start(() => {});
+    const [row] = t.store.turnSnapshots(id);
+    for (let i = 1; i <= KEEP_TURNS; i++) t.store.saveTurnSnapshot({ ...row, seq: row.seq - i / 100 });
+    await t.turn(id, () => {});
+    expect(t.turns(id)).toHaveLength(KEEP_TURNS);
+
+    t.store.saveTurnSnapshot({ ...row, at: Date.now() - KEEP_MS - 1000 });
+    await t.backend.shutdown();
+    const again = await project({ dir: t.dir, backend: { sweepIntervalMs: 20 } });
+    await waitFor(() => again.turns(id).length === KEEP_TURNS - 1, "the cleanup");
+  });
+
   it("leave out files too large to hold or newly ignored, naming the ones that changed", async () => {
     const t = await project();
     const [{ path }] = t.backend.listProjects();
@@ -479,6 +530,13 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     expect(files.map((f) => f.path)).toEqual([".gitignore"]);
     expect(warning).toMatch(/grows\.bin, new\.bin|new\.bin, grows\.bin/);
     expect(warning).not.toContain("same.bin");
+    // Committing one, or ignoring it, doesn't change it.
+    await t.turn(id, () => {
+      sh(path, "add", "same.bin");
+      sh(path, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "Large");
+      writeFileSync(join(path, ".gitignore"), "build.txt\ngrows.bin\n");
+    });
+    expect(t.turns(id)[0]).toMatchObject({ files: 1, skipped: 0 });
     // A late start takes up from there, without naming again what was already gone.
     rmSync(join(path, "new.bin"));
     await t.turn(id, () => {});
@@ -543,9 +601,14 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     expect(t.turns(id)[0]).toMatchObject({ files: 1, since: "commit", problem: null });
   });
 
-  it("aren't recorded in a folder that isn't a repository, or for an assistant", async () => {
+  it("aren't recorded in a folder that isn't a repository, for an assistant or for a private thread", async () => {
     const t = await project();
-    const [{ path }] = t.backend.listProjects();
+    const [{ id: projectId, path }] = t.backend.listProjects();
+    t.edits.push(() => writeFileSync(join(path, "secret.txt"), "s\n"));
+    const hidden = await t.backend.createThread({ projectId, prompt: "first", workspace: "worktree", privacy: "private", fromUser: true });
+    await waitFor(() => t.results(hidden.id).length === 1, "the private turn");
+    await t.backend.turnsRecorded();
+    expect([t.store.turnSnapshot(hidden.id, 0), ...t.store.turnSnapshots(hidden.id), ...refs(path)]).toEqual([undefined]);
     renameSync(join(path, ".git"), join(path, "not-git"));
     const id = await t.start(() => writeFileSync(join(path, "a.txt"), "a\n"));
     expect(t.turns(id)).toEqual([]);

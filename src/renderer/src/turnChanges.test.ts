@@ -15,8 +15,8 @@ it("names a turn by when it ended, how many files it changed and what it was ask
 
 it("says whose edits it can't tell apart, and when it counts from before the turn", () => {
   expect(turnScope(turn, true)).toContain("project folder while this turn ran. Nimis can’t tell the agent’s edits from yours or another thread’s.");
-  expect(turnScope({ ...turn, since: "last-turn" }, false)).toMatch(/worktree since the turn before: from its end if/);
-  expect(turnScope({ ...turn, since: "commit" }, true)).toMatch(/since the commit this turn started from/);
+  expect(turnScope({ ...turn, since: "last-turn" }, false)).toContain("worktree since the turn before. This can include some of that turn’s changes");
+  expect(turnScope({ ...turn, since: "commit" }, true)).toContain("since the last commit before this turn. This includes uncommitted work");
   expect(turnScope({ ...turn, reopened: true }, true)).toContain("while this turn ran, up to when Nimis opened again.");
 });
 
@@ -27,7 +27,7 @@ it("offers the turns worth looking at, and follows the last one", () => {
   expect(options("", [quiet, failed, turn]).match(/value="[^"]*"/g)).toEqual([LAST_TURN, "turn:8", "turn:7"].map((v) => `value="${v}"`));
   expect(options("", [quiet, failed, turn])).toContain("not recorded · Fix the parser");
   expect(options("turn:9", [quiet])).toContain('value="turn:9"');
-  expect(options("", [])).toContain("none recorded yet");
+  expect(options("", [])).toContain("none recorded");
   expect(pickedTurn(LAST_TURN, [quiet, turn])).toBe(quiet);
   expect(pickedTurn("turn:7", [quiet, turn])).toBe(turn);
   for (const other of ["", "turn:1", "acme/app#7"]) expect(pickedTurn(other, [quiet, turn])).toBeUndefined();

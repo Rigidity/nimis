@@ -36,7 +36,7 @@ export function useTurnChanges(threadId: string): TurnChanges[] | undefined {
   return turns;
 }
 
-export const changedAnything = (turn: TurnChanges) => turn.files > 0 || turn.skipped > 0;
+const changedAnything = (turn: TurnChanges) => turn.files > 0 || turn.skipped > 0;
 
 const fileCount = (turn: TurnChanges) => {
   const n = turn.files + turn.skipped;
@@ -61,7 +61,7 @@ export function TurnOptions({ turns, picked }: { turns: TurnChanges[] | undefine
   return (
     <>
       <option value={LAST_TURN} disabled={!turns?.length}>
-        {turns && !turns.length ? "Last turn · none recorded yet" : "Last turn"}
+        {turns && !turns.length ? "Last turn · none recorded" : "Last turn"}
       </option>
       {listed.length > 0 && (
         <optgroup label="Turns">
@@ -78,15 +78,13 @@ export function TurnOptions({ turns, picked }: { turns: TurnChanges[] | undefine
 
 /** What a turn's changes take in, since Nimis compares the folder before and after. */
 export function turnScope(turn: Pick<TurnChanges, "since" | "reopened">, local: boolean): string {
-  const from = turn.since === "last-turn"
-    ? "since the turn before: from its end if it left background work running or this turn’s start was missed, or from its start if it was cut off or not recorded"
+  const from = turn.since === "last-turn" ? "since the turn before" : turn.since === "commit" ? "since the last commit before this turn" : "while this turn ran";
+  const more = turn.since === "last-turn"
+    ? " This can include some of that turn’s changes, and any made between the two."
     : turn.since === "commit"
-      ? "since the commit this turn started from, uncommitted work from before it included (its start was missed)"
-      : "while this turn ran";
-  const when = turn.reopened ? `${from}, up to when Nimis opened again` : from;
-  return local
-    ? `Everything that changed in the project folder ${when}. Nimis can’t tell the agent’s edits from yours or another thread’s.`
-    : `Everything that changed in the worktree ${when}. Nimis can’t tell the agent’s edits from yours.`;
+      ? " This includes uncommitted work from before it."
+      : "";
+  return `Everything that changed in the ${local ? "project folder" : "worktree"} ${from}${turn.reopened ? ", up to when Nimis opened again" : ""}.${more} Nimis can’t tell the agent’s edits from yours${local ? " or another thread’s" : ""}.`;
 }
 
 /** Opens what a turn changed; nothing for a turn that changed no files. */

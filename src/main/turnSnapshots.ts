@@ -59,6 +59,8 @@ export interface TurnSnapshot {
   since: TurnChanges["since"];
   /** See TurnChanges.reopened. */
   reopened: boolean;
+  /** At seq 0, whether a turn has begun from the start, which may also be waiting for one. */
+  running: boolean;
   /**
    * At seq 0, what the start left out; after that, what either end left out, whether it changed
    * between them, and whether it was `gone` (or ignored) by the end.
@@ -214,15 +216,18 @@ export class TurnSnapshots {
     }
   }
 
-  private async open(threadId: string, from: Pick<TurnSnapshot, "repo" | "head" | "skipped"> & { tree: string }, since: TurnSnapshot["since"] = null): Promise<void> {
+  private async open(threadId: string, from: Pick<TurnSnapshot, "repo" | "head" | "skipped"> & { tree: string }, { since = null, running = true }: Partial<Pick<TurnSnapshot, "since" | "running">> = {}): Promise<void> {
     const start = await commitTree(from.repo, from.tree, [from.head], `Nimis snapshot: thread ${threadId}, start of a turn`);
-    this.saveStart(threadId, { repo: from.repo, start, head: from.head, skipped: from.skipped, since });
+    this.saveStart(threadId, { repo: from.repo, start, head: from.head, skipped: from.skipped, since, running });
     // Held by a ref while the turn runs, however long: git may clear out unreferenced commits.
     await run(from.repo, ["update-ref", refOf({ threadId, seq: 0 }), start]);
   }
 
-  private saveStart(threadId: string, start: Pick<TurnSnapshot, "repo" | "start" | "head" | "skipped" | "since"> & { problem?: string }): void {
-    this.store.saveTurnSnapshot({ threadId, seq: 0, at: this.now(), end: null, files: 0, added: 0, removed: 0, prompt: null, problem: null, reopened: false, ...start });
+  private saveStart(threadId: string, start: Partial<TurnSnapshot>): void {
+    this.store.saveTurnSnapshot({
+      threadId, seq: 0, at: this.now(), repo: "", start: null, end: null, head: null, since: null, reopened: false, running: true,
+      skipped: [], files: 0, added: 0, removed: 0, prompt: null, problem: null, ...start,
+    });
   }
 
   /** A turn is starting. */
@@ -235,7 +240,7 @@ export class TurnSnapshots {
         const open = this.store.turnSnapshot(threadId, 0);
         if (open?.start) {
           // Left open: the turn before was cut off, or left work running that may have changed files since.
-          if (!turn.opened) this.store.saveTurnSnapshot({ ...open, since: open.since ?? "last-turn" });
+          if (!turn.opened) this.store.saveTurnSnapshot({ ...open, since: open.since ?? "last-turn", running: true });
           return;
         }
         let problem: string | undefined;
@@ -244,13 +249,13 @@ export class TurnSnapshots {
         try {
           now = await this.capture(threadId, () => (late = turn.touched));
           if (!now) {
-            if (this.folder(threadId)) this.saveStart(threadId, { repo: "", start: null, head: null, skipped: [], since: null, problem: "The folder wasn’t a Git repository when this turn started." });
+            if (this.folder(threadId)) this.saveStart(threadId, { problem: "The folder wasn’t a Git repository when this turn started." });
             return;
           }
           if (!late) return await this.open(threadId, now);
         } catch (err) {
           if (!(err instanceof NoSnapshot)) {
-            this.saveStart(threadId, { repo: "", start: null, head: null, skipped: [], since: null, problem: GIT_FAILED });
+            this.saveStart(threadId, { problem: GIT_FAILED });
             throw err;
           }
           problem = err.message;
@@ -258,9 +263,9 @@ export class TurnSnapshots {
         // Too slow: the agent may have changed files already. Where the last turn ended is the next
         // best, or the commit the thread's first turn started from.
         const last = this.store.turnSnapshots(threadId)[0];
-        if (last?.end && existsSync(last.repo)) await this.open(threadId, { ...last, skipped: last.skipped.filter((f) => !f.gone), tree: `${last.end}^{tree}` }, "last-turn");
-        else if (now?.head) await this.open(threadId, { ...now, tree: `${now.head}^{tree}` }, "commit");
-        else this.saveStart(threadId, { repo: "", start: null, head: null, skipped: [], since: null, problem: problem ?? "The agent was already working before Nimis could record how the folder started." });
+        if (last?.end && existsSync(last.repo)) await this.open(threadId, { ...last, skipped: last.skipped.filter((f) => !f.gone), tree: `${last.end}^{tree}` }, { since: "last-turn" });
+        else if (now?.head) await this.open(threadId, { ...now, tree: `${now.head}^{tree}` }, { since: "commit" });
+        else this.saveStart(threadId, { problem: problem ?? "The agent was already working before Nimis could record how the folder started." });
       } finally {
         if (this.starting.get(threadId) === turn) this.starting.delete(threadId);
       }
@@ -281,9 +286,9 @@ export class TurnSnapshots {
     const reopened = !this.begun.has(threadId);
     this.enqueue(threadId, async () => {
       const open = this.store.turnSnapshot(threadId, 0);
-      if (!open) return; // No turn was running: a session can fail while it's idle.
+      if (!open?.running) return; // A session can fail while it's idle.
       const turn: TurnSnapshot = {
-        ...open, seq, at: this.now(), reopened, skipped: [], prompt: this.store.turnPrompt(threadId, seq), problem: null,
+        ...open, seq, at: this.now(), reopened, running: false, skipped: [], prompt: this.store.turnPrompt(threadId, seq), problem: null,
       };
       const updated = () => this.emit({ type: "turn-changes-updated", threadId });
       let now;
@@ -291,7 +296,13 @@ export class TurnSnapshots {
         now = await this.capture(threadId, () => {
           if (this.starting.get(threadId)?.touched) throw new NoSnapshot("The next turn was already changing files before Nimis could record how this one ended.");
         });
-        if (!now) return await this.remove([open]);
+        if (!now) {
+          if (open.start && this.store.hasThread(threadId)) {
+            this.store.saveTurnSnapshot({ ...turn, problem: "The folder was gone, or no longer a Git repository, when this turn ended." });
+            updated();
+          }
+          return await this.remove([open]);
+        }
         if (turn.repo !== now.repo) turn.start = null;
         turn.repo = now.repo;
         turn.head = now.head;
@@ -308,6 +319,7 @@ export class TurnSnapshots {
         // The start stays open, so the next turn covers this one's changes too.
         Object.assign(turn, { end: null, skipped: [], problem: err instanceof NoSnapshot ? err.message : GIT_FAILED });
         this.store.saveTurnSnapshot(turn);
+        this.store.saveTurnSnapshot({ ...open, running: false });
         updated();
         if (err instanceof NoSnapshot) return;
         throw err;
@@ -315,10 +327,13 @@ export class TurnSnapshots {
       const next = this.starting.get(threadId);
       if (next || working) {
         // The next turn starts from here: at once, or once the background work reports.
-        await this.open(threadId, now);
+        await this.open(threadId, now, { running: !!next });
         if (next) next.opened = true;
       } else await this.remove([open]);
-      await this.remove(this.store.staleTurnSnapshots(KEEP_TURNS, 0, threadId));
+      const stale = this.stale(threadId);
+      if (!stale.length) return;
+      await this.remove(stale);
+      updated();
     });
   }
 
@@ -327,8 +342,10 @@ export class TurnSnapshots {
     const before = new Map(skippedBefore.map((f) => [f.path, f]));
     const after = new Map(now.skipped.map((f) => [f.path, f]));
     for (const path of new Set([...before.keys(), ...after.keys()])) {
-      const [a, b] = [before.get(path), after.get(path)];
-      turn.skipped.push({ ...(b ?? a)!, changed: a?.size !== b?.size || a?.mtimeMs !== b?.mtimeMs, gone: !b });
+      const a = before.get(path);
+      // One missing from the end was deleted, or only committed or ignored since.
+      const b = after.get(path) ?? (await lstat(join(now.cwd, path)).then(({ size, mtimeMs }) => ({ path, size, mtimeMs }), () => undefined));
+      turn.skipped.push({ ...(b ?? a)!, changed: a?.size !== b?.size || a?.mtimeMs !== b?.mtimeMs, gone: !after.has(path) });
     }
     // A file that became ignored is missing from the end, though nobody deleted it.
     const files = await turnFiles(turn);
@@ -355,14 +372,18 @@ export class TurnSnapshots {
     }
   }
 
-  /** Deletes the snapshots of deleted threads, of turns past KEEP_TURNS and of ones older than KEEP_MS. */
+  /** The snapshots of deleted threads, of turns past KEEP_TURNS and of ones older than KEEP_MS. */
+  private stale(threadId?: string): TurnSnapshot[] {
+    return this.store.staleTurnSnapshots(KEEP_TURNS, this.now() - KEEP_MS, threadId);
+  }
+
   clean(): void {
     // Behind whatever a deleted thread's last turn is still recording.
-    for (const id of new Set(this.store.staleTurnSnapshots(KEEP_TURNS, this.now() - KEEP_MS).map((t) => t.threadId))) this.cleanThread(id);
+    for (const id of new Set(this.stale().map((t) => t.threadId))) this.cleanThread(id);
   }
 
   cleanThread(threadId: string): void {
-    this.enqueue(threadId, async () => this.remove(this.store.staleTurnSnapshots(KEEP_TURNS, this.now() - KEEP_MS, threadId)));
+    this.enqueue(threadId, async () => this.remove(this.stale(threadId)));
   }
 
   /** The thread's finished turns, newest first. */

@@ -2253,8 +2253,8 @@ export class Store {
     const answered = uuid && this.db.prepare(`SELECT json ->> '$.text' AS text ${before} AND json ->> '$.uuid' = ? ORDER BY seq DESC LIMIT 1`).get(threadId, seq, uuid)?.text;
     // An error with `closes` ended a turn too.
     const since = this.db.prepare(`SELECT seq ${before} AND json ->> '$.agent' IS NULL AND (json ->> '$.kind' = 'turn-end' OR json ->> '$.closes' IS NOT NULL) ORDER BY seq DESC LIMIT 1`).get(threadId, seq)?.seq ?? 0;
-    const text = answered || this.db.prepare("SELECT json ->> '$.text' AS text FROM events WHERE thread_id = ? AND seq > ? AND seq < ? AND json ->> '$.kind' = 'user' ORDER BY seq LIMIT 1").get(threadId, since, seq)?.text;
-    return typeof text === "string" ? text.trim().split("\n", 1)[0].slice(0, 80) || null : null;
+    const text = answered ?? this.db.prepare("SELECT json ->> '$.text' AS text FROM events WHERE thread_id = ? AND seq > ? AND seq < ? AND json ->> '$.kind' = 'user' ORDER BY seq LIMIT 1").get(threadId, since, seq)?.text;
+    return typeof text === "string" ? text.trim().split("\n", 1)[0].slice(0, 80) || "Attachment" : null;
   }
 
   descendants(id: string): { id: string; parentId: string }[] {

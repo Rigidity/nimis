@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { legacyPair } from "../test/legacyPair";
 import { feedSdk } from "../test/sdkEvents";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -765,7 +765,12 @@ it("creates a host worktree, reads tools and diffs, and answers a question over 
   expect(turn.files).toBeGreaterThan(0);
   const { files } = (await call({ kind: "changes", id, turn: turn.seq })).turn!;
   expect(files).toHaveLength(turn.files);
-  expect((await call({ ...diff, path: files[0].path, turn: turn.seq })).diff).toContain(files[0].path);
+  appendFileSync(join(b.store.getThread(id)!.worktreePath!, files[0].path), "since the turn\n");
+  const since = { ...diff, path: files[0].path };
+  expect((await call(since)).diff).toContain("since the turn");
+  const { diff: during } = await call({ ...since, turn: turn.seq });
+  expect(during).toContain(files[0].path);
+  expect(during).not.toContain("since the turn");
   await expect(call({ ...diff, path: "../outside", turn: turn.seq })).rejects.toThrow();
   await call({ kind: "send", id, revision: (await read(id)).revision, operation: randomUUID(), text: "question" });
   await waitFor(() => !!b.backend.pendingApprovals().length, "question");
