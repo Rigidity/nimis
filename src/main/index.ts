@@ -20,6 +20,7 @@ import type { WakeRequest } from "./wake";
 import { INCOGNITO_ENABLED } from "@shared/incognito";
 import { installIncognito } from "./incognitoView";
 import { ElectronBrowserHost } from "./electronBrowser";
+import { controlPlayers } from "./mpris";
 import { ReadAloudMusic } from "./readAloudMusic";
 import { externalLinkAllowed, localLinkSender, viewLocalLink } from "./localLink";
 import { PrivateTraceGuard, type TraceStep } from "./privateTrace";
@@ -268,7 +269,7 @@ ipcMain.handle("nimis:alarm-test", (event, start: boolean) => {
   return wakeAlarm.test();
 });
 
-const music = new ReadAloudMusic();
+const music = process.platform === "linux" ? new ReadAloudMusic((_id, resume) => controlPlayers(resume), ["mpris"]) : new ReadAloudMusic();
 ipcMain.handle("nimis:reading-music", (event, active: boolean) => {
   if (event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame && !quitting) {
     return music.setActive(active === true);
