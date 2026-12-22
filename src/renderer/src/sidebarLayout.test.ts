@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { generalTasks, type Project, type Thread } from "@shared/types";
 import type { DesktopState } from "@shared/desktop";
-import { machines, organize, searchMacs } from "./sidebarLayout";
+import { defaultAssistantHome } from "./assistantHome";
+import { ASSISTANT_ORDER, machines, ordered, organize, searchMacs, withAssistantOrder } from "./sidebarLayout";
 
 const projects = [{ id: "repo", name: "demo" } as Project, generalTasks];
 const threads = ["one", "two"].map(id => ({ id, projectId: "repo", settledAt: null, snoozedUntil: null, createdAt: 10 } as Thread));
@@ -15,6 +16,28 @@ it("retains per-Mac order and pins inactive destinations independently of Recent
   const b = organize(layout, "b", projects, threads, false);
   expect(b.more[0].project?.id).toBe(generalTasks.id);
   expect(b.main[0].activeThreads).toEqual(threads);
+});
+it("orders assistants apart from projects and threads, without changing the default one", () => {
+  const homes = ["a", "b", "c"].map(id => ({ id, name: id, assistant: true, ...(id === "b" && { defaultAssistant: true }) } as Project));
+  const repos = ["repo", "other"].map(id => ({ id, name: id } as Project));
+  const source = [homes[0], repos[0], homes[1], homes[2], repos[1]];
+  const primaries = homes.map(p => ({ ...threads[0], id: p.id + "-thread", projectId: p.id, assistant: true } as Thread));
+  const rows = [primaries[0], threads[0], primaries[1], threads[1], primaries[2]];
+  const show = (orders: Record<string, string[]>) => {
+    const { projects, threads: listed } = organize({ orders, flags: {} }, "local", source, withAssistantOrder(rows, orders[ASSISTANT_ORDER]), false);
+    return { projects: projects.map(p => p.id), assistants: listed.filter(t => t.assistant).map(t => t.projectId),
+      threads: listed.filter(t => !t.assistant).map(t => t.id) };
+  };
+  const plain = { projects: ["repo", "other"], assistants: ["a", "b", "c"], threads: ["one", "two"] };
+  expect(show({})).toEqual(plain);
+  const order = ["c", "a", "b"];
+  expect(show({ [ASSISTANT_ORDER]: order })).toEqual({ ...plain, assistants: order });
+  expect(show({ local: ["other", "repo"] })).toEqual({ ...plain, projects: ["other", "repo"] });
+  // A removed assistant is skipped and one the order doesn't know goes last.
+  expect(show({ [ASSISTANT_ORDER]: ["gone", "c", "a"] })).toEqual({ ...plain, assistants: ["c", "a", "b"] });
+  for (const ids of [["a", "b", "c"], ["c", "b", "a"], ["c"]]) {
+    expect(defaultAssistantHome(ordered(source, ids), { assistantProfiles: true })).toBe("b");
+  }
 });
 it("restores reconnecting Macs in saved order and disambiguates only duplicate names", () => {
   const peer = (id: string) => ({ device: id, trustId: id, online: true, name: "Studio", directory: { projects, threads } } as DesktopState);
