@@ -4,7 +4,7 @@ import { isOrdinary } from "@shared/privacy";
 import type { Thread } from "@shared/types";
 import type { LinkedAccount } from "@shared/assistantIntegrations";
 import type { ToolServer } from "./runner";
-import { linkedRequest, toolsAfter, type LinkedRequest } from "./managedMcp";
+import { linkedRequest, type LinkedRequest } from "./managedMcp";
 
 export function eligiblePrimary(thread: Thread | undefined, home: string): thread is Thread {
   return !!home && thread?.assistant === true && thread.assistantId === home && thread.projectId === home && isOrdinary(thread);
@@ -83,13 +83,14 @@ export class ManagedAccounts {
           name: "list_tools", description: "List the selected account’s tools and input schemas. Pass nextCursor as cursor for another page.",
           shape: { connection, cursor: z.string().optional().describe("nextCursor from the previous page") }, readOnly: true, openWorld: true,
           run: async (args, call) => {
-            let after;
-            try {
-              after = toolsAfter(z.string().optional().parse(args.cursor));
-            } catch {
-              return { isError: true, content: [{ type: "text", text: "Unknown cursor. List again without one." }] };
+            const id = connection.parse(args.connection);
+            const cursor = z.string().optional().parse(args.cursor);
+            // Another connection's cursor, or a server's own from an older Nimis, would skip tools.
+            const prefix = id + "/";
+            if (cursor !== undefined && !cursor.startsWith(prefix)) {
+              return { isError: true, content: [{ type: "text", text: "Unknown cursor for this connection. List again without one." }] };
             }
-            return request(connection.parse(args.connection), { after }, call?.signal);
+            return request(id, { prefix, after: cursor?.slice(prefix.length) }, call?.signal);
           },
         },
         {

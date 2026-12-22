@@ -5717,14 +5717,12 @@ export class Backend {
     const fork = this.store.getThread(id)?.forkedFrom;
     if (!fork) return { recent, earlier };
     const source = this.handoffHistory(fork.threadId, fork.seq);
-    // Event numbers in the quotes are each thread's own.
     // @prompt Fork source history
-    const from = `Before the fork, in thread ${fork.threadId}:`;
-    const own = `After the fork, in thread ${id}:`;
+    const divider = this.store.getThread(fork.threadId)
+      ? `The messages above are from thread ${fork.threadId}, forked here into thread ${id}. Event numbers are each thread's own.`
+      : `Thread ${fork.threadId}, forked here into thread ${id}, was deleted. Its conversation is unavailable.`;
     // @endprompt
-    if (!recent && !earlier) return { recent: source.recent, earlier: source.earlier && `${from}\n${source.earlier}` };
-    const inherited = [source.earlier, source.recent].filter(Boolean).join("\n\n");
-    return { recent, earlier: [inherited && `${from}\n${inherited}`, earlier && `${own}\n${earlier}`].filter(Boolean).join("\n\n") };
+    return { recent, earlier: [source.earlier, source.recent, divider, earlier].filter(Boolean).join("\n\n") };
   }
 
   private codexTools(thread: Thread, uuid: string, defer: (pending: boolean) => boolean): RunnerHooks["sessionTools"] {
@@ -5732,10 +5730,10 @@ export class Backend {
     const saved = this.store.codexTools(id);
     // A new fork gets its source session's tools, known only while that's still the source's session.
     const source = !sessionId && forkedFrom ? this.store.codexTools(forkedFrom.threadId) : null;
-    const inherited = source?.sessionId === forkedFrom?.sessionId ? source?.fingerprint : undefined;
+    const known = source?.sessionId === forkedFrom?.sessionId ? source : null;
     let end = saved?.end;
     return {
-      given: saved?.fingerprint ?? inherited ?? null,
+      given: (saved ?? known)?.fingerprint ?? null,
       // Interrupted work needs its original transcript. Never replace a pending handoff.
       deferRefresh: () => defer(end !== undefined),
       started: (next, fingerprint, refresh) => {

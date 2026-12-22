@@ -183,9 +183,13 @@ it("keeps its place when the server's tools change between pages", async () => {
   expect(seen).toBeGreaterThan(20);
   expect(seen).toBeLessThan(50);
   state.pages = [["another", ...toolNames(1, seen - 1)], toolNames(seen, 61)];
-  const second = await list(first.nextCursor);
-  expect(second.tools!.map(t => t.name)).toEqual(toolNames(seen, 61));
-  expect(second.nextCursor).toBeUndefined();
+  const rest: string[] = [];
+  for (let cursor = first.nextCursor; cursor !== undefined && rest.length < 61;) {
+    const page = await list(cursor);
+    rest.push(...page.tools!.map(t => t.name));
+    cursor = page.nextCursor;
+  }
+  expect(rest).toEqual(toolNames(seen, 61));
 });
 
 it.each([["endless", 100], ["repeats", 2], ["fails", 2]] as const)("fails instead of returning part of a tool list that %s", async (broken, requests) => {
@@ -216,8 +220,8 @@ it("stops listing when the account is disconnected, and never returns its token"
   expect(result.text).not.toContain("test-a");
 });
 
-it("refuses a cursor it didn't issue, such as a server's from before an update", async () => {
+it("refuses a cursor from the server or another connection", async () => {
   const { list, calls } = pagedServer([["edit"]]);
-  for (const cursor of ["session-1/1", ""]) expect(await list(cursor)).toMatchObject({ isError: true, text: expect.stringContaining("without one") });
+  for (const cursor of ["session-1/1", "", crypto.randomUUID() + "/edit"]) expect(await list(cursor)).toMatchObject({ isError: true, text: expect.stringContaining("without one") });
   expect(calls).toEqual([]);
 });
