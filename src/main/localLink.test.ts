@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { guardsTellCaseApart, tempDir } from "../test/helpers";
-import { externalLinkAllowed, followedLink, localLinkSender, previewLocalFile, previewLocalImage, viewLocalLink } from "./localLink";
+import { externalLinkAllowed, followedLink, localLinkSender, previewLocalFile, previewLocalImage, revealLocalLink, viewLocalLink } from "./localLink";
 import { PREVIEW_BYTES } from "@shared/textPreview";
 
 describe("Mac local links", () => {
@@ -25,6 +25,33 @@ describe("Mac local links", () => {
     expect(localLinkSender("darwin", contents, { ...event, sender: {} })).toBe(false);
     expect(localLinkSender("darwin", contents, { ...event, senderFrame: {} })).toBe(false);
     expect(localLinkSender("darwin", contents, { ...event, senderFrame: null })).toBe(false);
+  });
+
+  it("shows items in the file manager only from the Linux desktop main frame", () => {
+    const contents = { mainFrame: {} };
+    const event = { sender: contents, senderFrame: contents.mainFrame };
+    expect(localLinkSender("linux", contents, event, "linux")).toBe(true);
+    expect(localLinkSender("darwin", contents, event, "linux")).toBe(false);
+    expect(localLinkSender("linux", contents, { ...event, sender: {} }, "linux")).toBe(false);
+    expect(localLinkSender("linux", contents, { ...event, senderFrame: {} }, "linux")).toBe(false);
+  });
+
+  it("selects any existing item on Linux with its literal path, and never follows a link", async () => {
+    const reveal = vi.fn();
+    const show = (file: string) => revealLocalLink(pathToFileURL(join(dir, file)).href, reveal);
+    await mkdir(join(dir, "Full-10"));
+    await writeFile(join(dir, "résumé #1? %20 + $(echo).pdf"), "fixture");
+    await symlink(join(dir, "gone"), join(dir, "alias"));
+    for (const [file, path] of [["Full-10/", "Full-10"], ["résumé #1? %20 + $(echo).pdf"], ["alias"]]) {
+      await show(file);
+      expect(reveal).toHaveBeenLastCalledWith(join(dir, path ?? file));
+    }
+    reveal.mockClear();
+    await expect(show("missing.pdf")).rejects.toThrow("Can't find");
+    for (const input of [null, "https://example.org", "file://host/share", "file:///", "file:///a/../b"]) {
+      await expect(revealLocalLink(input, reveal)).rejects.toThrow("Invalid local link");
+    }
+    expect(reveal).not.toHaveBeenCalled();
   });
 
   it("keeps normal URLs working and never forwards files or arbitrary schemes to the OS", () => {

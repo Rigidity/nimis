@@ -6,14 +6,15 @@ import { foldPath } from "./insideFolder";
 import { canPreviewLocalImage, localLinkPath, localImageSource } from "@shared/localLink";
 import { canPreviewLocalText, decodePreview, PREVIEW_BYTES, type TextPreview } from "@shared/textPreview";
 
-/** Only the primary renderer has the Mac preview capability, never its
- * subframes or a page running alongside it in the browser panel. */
+/** Only the primary renderer has the Mac preview capability (or, with `only`,
+ * Linux's), never its subframes or a page running alongside it in the browser panel. */
 export function localLinkSender(
   platform: NodeJS.Platform,
   contents: { mainFrame: object },
   event: { sender: object; senderFrame: object | null },
+  only: "darwin" | "linux" = "darwin",
 ): boolean {
-  return platform === "darwin" && event.sender === contents && event.senderFrame === contents.mainFrame;
+  return platform === only && event.sender === contents && event.senderFrame === contents.mainFrame;
 }
 
 /** Keep ordinary external links separate from local previews. Electron
@@ -22,11 +23,23 @@ export function externalLinkAllowed(url: string): boolean {
   return /^(?:https?|mailto|tel|ircs?|xmpp):/i.test(url);
 }
 
+const localItemPath = (url: unknown): string => {
+  const path = localLinkPath(url)?.replace(/\/+$/, "");
+  if (!path) throw new Error("Invalid local link.");
+  return path;
+};
+
+/** On Linux: selects the item in the file manager. Nothing is opened or followed, so any existing item will do. */
+export async function revealLocalLink(url: unknown, reveal: (path: string) => void): Promise<void> {
+  const path = localItemPath(url);
+  if (!(await lstat(path).catch(() => null))) throw new Error("Can't find or access this item.");
+  reveal(path);
+}
+
 /** No path is ever dispatched to its associated application. Quick Look
  * previews the file and Finder selects the directory in its parent. */
 export async function viewLocalLink(url: unknown, actions: { preview(path: string): void; reveal(path: string): void }): Promise<void> {
-  const path = localLinkPath(url)?.replace(/\/+$/, "");
-  if (!path) throw new Error("Invalid local link.");
+  const path = localItemPath(url);
   const info = await lstat(path).catch(() => null);
   if (!info) throw new Error("Can't find or access this item on your Mac.");
   if (info.isDirectory() && !/\.app$/i.test(path)) return actions.reveal(path);

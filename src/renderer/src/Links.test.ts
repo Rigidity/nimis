@@ -54,6 +54,28 @@ describe("local links in saved and streaming replies", () => {
     }
   });
 
+  it("previews images in the app on Linux and shows folders and other files in the file manager", () => {
+    const revealLocalLink = vi.fn();
+    vi.stubGlobal("window", { revealLocalLink });
+    try {
+      const html = render("[image](file:///tmp/a.png) [folder](file:///tmp/out) [doc](file:///tmp/a.pdf) [notes](file:///tmp/a.md)");
+      expect(html.match(/<button/g)).toHaveLength(4);
+      // The image and the text open dialogs.
+      expect(html.match(/aria-haspopup="dialog"/g)).toHaveLength(2);
+      expect(html).toContain('title="/tmp/a.png"');
+      expect(html).toContain('title="Show /tmp/out in its folder"');
+      expect(html).toContain('title="Show /tmp/a.pdf in its folder"');
+      expect(html).not.toMatch(/Mac|href=|file:/);
+      expect(revealLocalLink).not.toHaveBeenCalled();
+      // A paired device's links stay text: the files are on the other machine.
+      const paired = renderToStaticMarkup(createElement(LinksContext.Provider, { value: { repo: null, links: [], jiraSites: [], paired: true } },
+        createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, "[image](file:///tmp/a.png)")));
+      expect(paired).not.toContain("<button");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("leaves unsafe URLs, embedded files and HTML to the sanitizer", () => {
     const html = render('[bad](file://host/a.jpg) [run](javascript:alert) ![image](file:///private.png) <a href="file:///secret">html</a>');
     expect(html).not.toMatch(/Mac app only|file:|javascript:|<img/);

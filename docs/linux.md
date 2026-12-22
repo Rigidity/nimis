@@ -49,6 +49,10 @@ The first `npm run dev` pre-bundles the UI's dependencies. It may print `Failed 
 
 A line like `MESA-LOADER: failed to open dri ... dri_gbm.so ... permission denied` in the terminal is harmless. Chromium's GPU sandbox stops a newer Mesa's GBM loader, and rendering carries on (with NVIDIA's driver too). If the window stays blank on every run, check whether `npm run dev -- -- --disable-gpu` renders and report it.
 
+## Local file links
+
+Links to local text files and images in replies open in Nimis, with **Show in folder** to select the file in your file manager (Nemo on Cinnamon). Links to folders and other files go straight to the file manager. Only text files and images in your home folder or projects preview, and never hidden ones.
+
 ## Linking with your Macs
 
 [Linked devices](linked-devices.md) work as between Macs, over LAN or Tailscale. With a firewall on (`ufw`), allow the LAN port and Bonjour from your network:
@@ -88,7 +92,6 @@ Read aloud pauses whatever is playing through MPRIS (Spotify, Rhythmbox, VLC, a 
 
 These are macOS-only for now:
 
-- Quick Look previews
 - Open in Terminal presets (use a custom command)
 
 Some text still says "Mac".

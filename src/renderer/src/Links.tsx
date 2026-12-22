@@ -1,7 +1,7 @@
 // The issues, PRs and tickets linked to a thread: chips in its header, pills on its sidebar
 // row, rows in its timeline, and chips for such URLs in messages. linkView.ts holds the logic.
 
-import { Check, ChevronDown, CircleCheck, CircleCheckBig, CircleDashed, CircleDot, Copy, ExternalLink, Eye, FileText, GitMerge, GitMergeConflict, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, MessageSquare, Plus, Ticket, UserRoundCheck, UserRoundX, X, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, CircleCheck, CircleCheckBig, CircleDashed, CircleDot, Copy, ExternalLink, Eye, FileText, FolderOpen, GitMerge, GitMergeConflict, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Hammer, Image as ImageIcon, MessageSquare, Plus, Ticket, UserRoundCheck, UserRoundX, X, type LucideIcon } from "lucide-react";
 import { type ComponentProps, createContext, isValidElement, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { defaultComponents, type ExtraProps } from "streamdown";
@@ -12,6 +12,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { localLinkTarget } from "@/lib/markdownPlugins";
+import { canPreviewLocalImage } from "@shared/localLink";
 import { canPreviewLocalText, previewKind } from "@shared/textPreview";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
@@ -551,6 +552,7 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
   if (local) {
     if (paired) return <span title={local.path}>{props.children} (on paired Mac)</span>;
     if (canPreviewLocalText(local.path)) return <LocalTextLink url={local.url} path={local.path}>{props.children}</LocalTextLink>;
+    if (globalThis.window?.revealLocalLink) return <RevealableLink url={local.url} path={local.path}>{props.children}</RevealableLink>;
     const view = globalThis.window?.viewLocalLink;
     if (!view) return <span>{props.children} <span className="text-muted-foreground">(Mac app only)</span></span>;
     return (
@@ -580,13 +582,40 @@ function ResponseLink(props: ComponentProps<"a"> & ExtraProps) {
 function LocalTextLink({ url, path, children }: { url: string; path: string; children: ReactNode }) {
   const name = path.slice(path.lastIndexOf("/") + 1);
   return (
-    <FilePreviewDialog title={name} detail={path} preview={{ kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url), renderMarkdown: renderPreviewMarkdown }}>
+    <FilePreviewDialog title={name} detail={path} preview={{ kind: previewKind(path) ?? "text", read: () => window.nimis.previewLocalFile(url), renderMarkdown: renderPreviewMarkdown, reveal: revealer(url) }}>
       <button type="button" className="cursor-pointer text-left" title={path}>
         <span className="underline underline-offset-2">{children}</span>
         <FileText className="ml-0.5 inline size-3.5 align-[-0.15em] text-muted-foreground" aria-hidden />
       </button>
     </FilePreviewDialog>
   );
+}
+
+/** Shows a linked local item in the file manager: only in the Linux app, whose window has no Quick Look. */
+function revealer(url: string): (() => void) | undefined {
+  const reveal = globalThis.window?.revealLocalLink;
+  return reveal && (() => void reveal(url).catch(showError));
+}
+
+/** On Linux, a link to a local image, which opens in a dialog, or to anything else but text, which is shown in the file manager. */
+function RevealableLink({ url, path, children }: { url: string; path: string; children: ReactNode }) {
+  const { threadId = "" } = useContext(LinksContext);
+  const reveal = revealer(url);
+  const image = canPreviewLocalImage(path);
+  const Icon = image ? ImageIcon : FolderOpen;
+  const link = (
+    <button type="button" className="cursor-pointer text-left" title={image ? path : `Show ${path} in its folder`} onClick={image ? undefined : (event) => event.isTrusted && reveal?.()}>
+      <span className="underline underline-offset-2">{children}</span>
+      <Icon className="ml-0.5 inline size-3.5 align-[-0.15em] text-muted-foreground" aria-hidden />
+    </button>
+  );
+  if (!image) return link;
+  const read = async () => {
+    const data = await window.nimis.previewLocalImage(url, threadId);
+    if (!data) throw new Error("This image can't be previewed. Only images up to 8 MB in your home folder or your projects open, never hidden, executable or linked ones.");
+    return new Blob([Uint8Array.from(atob(data.slice(data.indexOf(",") + 1)), (c) => c.charCodeAt(0))], { type: data.slice(5, data.indexOf(";")) });
+  };
+  return <FilePreviewDialog title={path.slice(path.lastIndexOf("/") + 1)} detail={path} preview={{ kind: "image", read, reveal }}>{link}</FilePreviewDialog>;
 }
 
 /**
