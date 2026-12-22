@@ -357,12 +357,17 @@ it("keeps a hidden thread hidden when it moves to the other provider and back", 
   vi.spyOn(b.backend, "providerStatus").mockReturnValue((["claude", "codex"] as const).map((provider) => ({ provider, installed: true, path: null })));
   for (const provider of ["codex", "claude"] as const) {
     for (const id of [visible, secret]) await b.backend.switchProvider(id, { provider });
+    // From the hidden thread's schedule. Unanswered, it goes back in the queue on the way back.
+    if (provider === "codex") b.store.appendEvent(visible, { kind: "user", text: "Weekly report", uuid: randomUUID(), scheduled: { id: "heron", name: TITLE } });
     expect(b.thread(secret)).toMatchObject({ provider, hideFromComputers: true });
     await x.poll();
     expect(x.state().directory!.threads.map((t) => [t.id, t.provider])).toEqual([[visible, provider]]);
   }
   // One that's visible shows both moves there.
-  expect((await ask({ kind: "read", id: visible, after: 0 })).events!.filter((e) => e.event.kind === "provider-switched")).toHaveLength(2);
+  const read = await ask({ kind: "read", id: visible, after: 0 });
+  expect(read.events!.filter((e) => e.event.kind === "provider-switched")).toHaveLength(2);
+  expect(b.store.listQueue(visible)[0].origin?.scheduled?.name).toBe(TITLE);
+  expect(read.conversation!.queue.items).toMatchObject([{ text: "Weekly report" }]);
   expect(await ask({ kind: "read", id: secret, after: 0 })).toEqual({ missingThread: true });
   for (const word of [TITLE, secret]) expect(wire.join("\n")).not.toContain(word);
 });

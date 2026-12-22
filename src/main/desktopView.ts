@@ -85,7 +85,9 @@ export class DesktopView {
   }
 
   queue(q: ThreadQueue): ThreadQueue {
-    return { ...q, items: q.items.map((item) => ({ ...item, text: this.messageText(item.text) })) };
+    // Only these fields: a stored item also has where it came from, which can be a hidden thread's schedule.
+    return { ...q, items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending }) =>
+      ({ id, threadId, text: this.messageText(text), attachments, position, createdAt, editor, sending })) };
   }
 
   events(all: StoredEvent[]): StoredEvent[] {
