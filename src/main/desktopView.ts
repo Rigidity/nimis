@@ -32,9 +32,9 @@ const WAITING_CALL = /( is waiting for approval \S+ to use Nimis · [\w ]+): "(?
 export const othersWorking = (n: number): string => (n === 0 ? "No other thread is working" : `${n} other ${n === 1 ? "thread is" : "threads are"} working`);
 /** How many threads there are, as a relaunch's approval and list_projects give it, which tells of hidden ones. */
 const WORKING = / (?:No other thread is|\d+ other threads? (?:is|are)) working(?=[;.])/;
+const ACTIVE = /("activeThreads":\s*)\d+/g;
 /** What a briefing says of the threads past the ones it lists. */
 const UNLISTED = /^- … and \d+ more\.$/gm;
-const ACTIVE = /("activeThreads":\s*)\d+/g;
 const REQUEST = /^(Nimis · [\w ]+): "[\s\S]*"$/;
 const FORK = new RegExp(`^${FORKED_FROM}[\\s\\S]*”\\.`);
 

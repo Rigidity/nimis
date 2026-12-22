@@ -472,7 +472,7 @@ describe("Store", () => {
     for (const [id, project] of [["t", "p"], ["u", "p"], ["v", "q"], ["w", "p"], ["x", "p"]])
       old.exec(`INSERT INTO threads (id, project_id, title, status, cwd, permission_mode, created_at, updated_at) VALUES ('${id}', '${project}', 't', 'idle', '/tmp', 'auto', 0, 0)`);
     old.exec(`INSERT INTO settings (key, value) VALUES ('pairedLead:w', '{"device":"other","owner":"lead"}'),
-      ('pairedDesktops.v1', '{"receipts":{"other/job":{"thread":"x","owner":"lead"}}}')`);
+      ('pairedDesktops.v1', '{"receipts":{"other/job":{"thread":"x","owner":"lead"},"other/odd":"y","other/none":null}}')`);
     old.close();
 
     let store = new Store(file);

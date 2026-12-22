@@ -975,8 +975,9 @@ export const MIGRATIONS = [
   `ALTER TABLE threads ADD COLUMN hide_from_computers INTEGER CHECK (hide_from_computers IN (0, 1));
    -- One a thread on another computer started stays visible there, as those started from now on do.
    UPDATE threads SET hide_from_computers = 0 WHERE id IN (SELECT substr(key, 12) FROM settings WHERE key GLOB 'pairedLead:*'
-     UNION SELECT json_extract(r.value, '$.thread') FROM settings s,
-       json_each(CASE WHEN json_valid(s.value) THEN s.value ELSE '{}' END, '$.receipts') r WHERE s.key = 'pairedDesktops.v1');
+     UNION SELECT CASE WHEN r.type = 'object' THEN json_extract(r.value, '$.thread') END FROM settings s,
+       json_each(CASE WHEN json_valid(s.value) THEN s.value ELSE '{}' END, '$.receipts') r
+       WHERE s.key = 'pairedDesktops.v1');
    CREATE TABLE hidden_deleted_threads (id TEXT PRIMARY KEY);
    CREATE TRIGGER keep_hidden_thread AFTER DELETE ON threads
    WHEN OLD.assistant = 0 AND OLD.privacy IS 'ordinary' AND coalesce(OLD.hide_from_computers, (SELECT value = 'true' FROM settings WHERE key = 'hideFromComputers'), 0) = 1

@@ -2426,7 +2426,7 @@ export class Desktops {
       }
       const thread = p.directory!.threads.find(t => t.id === w.thread);
       if (!thread || !isOrdinary(thread)) {
-        // Deleted, made private, or no longer shared.
+        // Deleted, hidden, made private, or no longer shared.
         // @prompt Paired watch ended
         const text = "Watched thread " + w.thread + " on " + desktopName(p) + " is no longer reachable. Stopped watching it.";
         // @endprompt

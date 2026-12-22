@@ -1213,7 +1213,7 @@ export interface CreateThreadInput {
   fork?: { threadId: string; seq: number };
   /**
    * Whether it starts hidden from the user's other computers (see Thread.hideFromComputers), whatever
-   * the setting. One asked for from another computer passes false, so whoever asked can reach it. A
+   * the setting. One asked for from another computer starts visible, so whoever asked can reach it. A
    * thread started by, or forked from, a hidden one starts hidden either way.
    */
   hideFromComputers?: boolean;
