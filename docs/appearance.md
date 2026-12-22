@@ -24,4 +24,4 @@ Choose one under **Background image** on the same page. It's shown behind the wh
 
 Panels over the image let only as much of it through as keeps text readable, whatever the picture. Code, changes, cards, menus and dialogs stay solid, and the page with no thread open shows the image in full.
 
-An image picked in Settings is scaled down to at most 2560 pixels and 1.5 MB. PNG, JPEG and still WebP work. SVG, GIF and animated images don't. Images are kept in Nimis's data folder and deleted once no theme uses them. A phone keeps a copy of the one it shows until it shows another theme or finds, while Nimis is open on it, that it was unpaired.
+Choose a PNG, JPEG or WebP. Settings saves it as a still JPEG of at most 2560 pixels and 1.5 MB, so an animated one stops moving. Images are kept in Nimis's data folder and deleted once no theme uses them. A phone keeps a copy of the one it shows until it shows another theme or finds, while Nimis is open on it, that it was unpaired.

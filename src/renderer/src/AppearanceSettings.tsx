@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { pickTheme, setOwnTheme, useAppearance, useThemeState } from "./appearance";
+import { pickTheme, setOwnTheme, setThemeImage, useAppearance, useThemeState } from "./appearance";
 import { blobBase64 } from "./attachmentFiles";
 import { showError } from "./errors";
 import { IconButton, SettingRow } from "./FormParts";
@@ -23,7 +23,7 @@ function Swatch({ vars }: { vars: DerivedPalette["vars"] }) {
   return (
     <span className="flex h-9 min-w-0 flex-1 items-center gap-1 px-1.5 max-md:px-1" style={{ background: vars.background }}>
       <span className="flex h-5 flex-1 items-center rounded-sm px-1 text-[10px] leading-none font-semibold" style={{ background: vars.card, color: vars.foreground }}>Aa</span>
-      <span className="size-2.5 shrink-0 rounded-full" style={{ background: vars.primary }} />
+      <span className="size-2.5 shrink-0 rounded-full" style={{ background: vars["primary-fill"] }} />
     </span>
   );
 }
@@ -36,16 +36,14 @@ function describe(theme: Theme, palettes: DerivedPalette[]): string {
 }
 
 /** Puts an image behind the theme shown, or takes it away. */
-function BackgroundImage({ theme, choice, pick }: { theme: Theme | undefined; choice: ThemeChoice; pick: (choice: ThemeChoice) => Promise<void> }) {
+function BackgroundImage({ theme }: { theme: Theme | undefined }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const { mode, derived } = useAppearance();
   const set = async (file: File | null) => {
     setBusy(true);
     try {
-      const data = file && await blobBase64(await fitThemeImage(file, derived?.vars.background ?? BUILT_IN_PALETTES[mode].background), file.name);
-      const id = await window.nimis.setThemeImage(choice, data);
-      if (id !== choice) await pick(id);
+      await setThemeImage(file && await blobBase64(await fitThemeImage(file, derived?.vars.background ?? BUILT_IN_PALETTES[mode].background), file.name));
     } catch (err) {
       showError(err);
     } finally {
@@ -126,7 +124,7 @@ export function AppearanceSettings() {
           ))}
         </RadioGroup>
       </Card>
-      <BackgroundImage theme={state.themes.find((t) => t.id === choice)} choice={choice} pick={pickTheme} />
+      <BackgroundImage theme={state.themes.find((t) => t.id === choice)} />
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>

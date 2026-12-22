@@ -51,11 +51,11 @@ export function forgetThemeImages(): void {
 
 /**
  * A picked image as a JPEG small enough to be a background, on `backdrop` where it's see-through. Drawing
- * it again also leaves out what the file says about where and when it was taken.
+ * it again also leaves out what the file says about where and when it was taken, and stills one that moves.
  */
 export async function fitThemeImage(file: Blob, backdrop: string): Promise<Blob> {
   if (file.type && !file.type.startsWith("image/")) throw new Error("Choose an image.");
-  if (file.type === "image/svg+xml" || file.type === "image/gif") throw new Error("Choose a still PNG, JPEG or WebP image.");
+  if (file.type === "image/svg+xml") throw new Error("Choose a PNG, JPEG or WebP image.");
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file);

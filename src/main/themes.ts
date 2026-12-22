@@ -90,16 +90,22 @@ export class Themes {
   }
 
   /**
-   * Puts an image behind a saved theme, or takes it away with null. A built-in can't change, so an image
+   * Puts an image behind the theme shown, or takes it away with null. A built-in can't change, so an image
    * for one makes a new theme with its colors. So does one from a paired device whose own theme is shown
-   * elsewhere too: that's a change for `device` alone. Returns the theme, for the caller to pick if it's new.
+   * elsewhere too: that's a change for `device` alone. A new theme is picked in place of the one it's made from.
    */
   setImage(choice: ThemeChoice, data: Buffer | null, device?: string): Theme {
     // A device that follows the shared theme changes it for all, as picking one there does.
-    if (!isBuiltInChoice(choice)) return this.update(choice, {}, data, device !== undefined && this.state(device).own === choice ? device : undefined);
-    if (!data) throw new Error("The built-in themes have no image.");
-    const { light, dark } = BUILT_IN_PALETTES;
-    return this.create({ name: "My background", ...(choice !== "dark" && { light }), ...(choice !== "light" && { dark }) }, data);
+    const alone = device !== undefined && this.state(device).own ? device : undefined;
+    let theme: Theme;
+    if (!isBuiltInChoice(choice)) theme = this.update(choice, {}, data, alone);
+    else {
+      if (!data) throw new Error("The built-in themes have no image.");
+      const { light, dark } = BUILT_IN_PALETTES;
+      theme = this.create({ name: "My background", ...(choice !== "dark" && { light }), ...(choice !== "light" && { dark }) }, data);
+    }
+    if (theme.id !== choice) this.choose(theme.id, { device: alone });
+    return theme;
   }
 
   /** Saves a new theme. A name that's taken gets a number, so no saved theme is replaced. */

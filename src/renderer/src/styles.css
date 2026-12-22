@@ -375,7 +375,7 @@ body[inert] * {
       }
     }
   }
-  /* The empty page has little on it, so the image shows in full around a card. */
+  /* The empty page and the crash screen have little on them, so the image shows in full around a card. */
   .page-card {
     :root[data-theme-image] & {
       background-color: var(--card);

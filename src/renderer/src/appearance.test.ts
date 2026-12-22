@@ -109,7 +109,7 @@ describe("a window", () => {
     const answer = () => new Promise<ThemeState>((resolve) => asked.push(resolve));
     vi.stubGlobal("document", { documentElement: el });
     vi.stubGlobal("localStorage", { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => void storage.set(k, v) });
-    const nimis = { themeState: vi.fn(answer), chooseTheme: vi.fn(answer), onEvent: (listener: typeof tell) => ((tell = listener), () => {}) };
+    const nimis = { themeState: vi.fn(answer), chooseTheme: vi.fn(answer), setThemeImage: vi.fn(answer), onEvent: (listener: typeof tell) => ((tell = listener), () => {}) };
     const system = { matches: false, listener: () => {} };
     const media = { get matches() { return system.matches; }, addEventListener: (_: string, listener: () => void) => void (system.listener = listener) };
     vi.stubGlobal("window", { matchMedia: () => media, nimis });
@@ -249,11 +249,24 @@ describe("a window", () => {
     expect([p.vars.get("--theme-image"), p.el.dataset.themeImage]).toEqual(['url("blob:a")', ""]);
     p.setThemeState(pictured("b"));
     expect(p.vars.has("--theme-image")).toBe(false);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:a");
     p.setThemeState(pictured("a"));
     await p.arrive("b");
     expect(p.vars.has("--theme-image")).toBe(false);
     await p.arrive("a");
     expect(p.vars.get("--theme-image")).toBe('url("blob:a")');
+  });
+
+  it("sets the image of the theme shown here, and shows what comes of it", async () => {
+    const p = await page();
+    p.setThemeState(state("light", [theme({ dark })], "t"));
+    const set = p.setThemeImage("base64");
+    expect(p.nimis.setThemeImage).toHaveBeenCalledWith("t", "base64");
+    await p.reply(1, pictured("a"));
+    await set;
+    expect(p.images.load).toHaveBeenCalledWith("a", expect.any(Function));
+    void p.setThemeImage(null);
+    expect(p.nimis.setThemeImage).toHaveBeenLastCalledWith("a", null);
   });
 
   it("asks again for an image it couldn't get, and forgets one that's taken away", async () => {
@@ -267,6 +280,11 @@ describe("a window", () => {
     p.setThemeState(state("light"));
     expect([p.vars.size, "themeImage" in p.el.dataset]).toEqual([0, false]);
     expect(p.images.forget).toHaveBeenCalledTimes(1);
+    // The copy of one shown before goes too, when the last one asked for never came.
+    p.setThemeState(pictured("b"));
+    await p.arrive("b", null);
+    p.setThemeState(state("light"));
+    expect(p.images.forget).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -303,8 +321,11 @@ describe("a device's own copy of an image", () => {
   });
 });
 
-it("starts with the app, has a page in Settings, and colors code and toasts", () => {
+it("starts with the app, has a page in Settings, and is used by its panels, code and toasts", () => {
   const source = (file: string) => readFileSync(join(import.meta.dirname, file), "utf8");
+  // With an image behind the page, whatever has text on it needs a surface of its own.
+  for (const panel of ['view.kind !== "empty" && "page-panel"', "bg-sidebar sidebar-panel text-sidebar-foreground", "page-card m-auto"]) expect(source("App.tsx")).toContain(panel);
+  expect(source("ErrorBoundary.tsx")).toContain('<div className="page-card ');
   expect(source("main.tsx")).toMatch(/^startAppearance\(\);$/m);
   expect(source("components/ai-elements/code-block.tsx")).toContain("codeColors(useAppearance())");
   expect(source("App.tsx")).toContain("return <AppearanceSettings />;");
@@ -323,33 +344,42 @@ describe("an image picked in Settings", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   /** A browser whose JPEGs come out at `sizes` bytes, one after the other. */
-  function browser(...sizes: number[]) {
-    const drawn: number[][] = [];
+  function browser(sizes: number[], width = 5000, height = 2500) {
+    const drawn: number[][] = [], filled: number[][] = [];
     const close = vi.fn();
-    vi.stubGlobal("createImageBitmap", async () => ({ width: 5000, height: 2500, close }));
+    vi.stubGlobal("createImageBitmap", async () => ({ width, height, close }));
     vi.stubGlobal("document", {
       createElement: () => {
         const canvas = {
           width: 0, height: 0,
-          getContext: () => ({ fillRect: () => {}, drawImage: (...[, , , w, h]: number[]) => drawn.push([w, h]) }),
+          getContext: () => ({ fillRect: (...[, , w, h]: number[]) => filled.push([w, h]), drawImage: (...[, , , w, h]: number[]) => drawn.push([w, h]) }),
           toBlob: (done: (blob: Blob) => void, type: string) => done(new Blob([new Uint8Array(sizes.shift()!)], { type })),
         };
         return canvas;
       },
     });
-    return { drawn, close };
+    return { drawn, filled, close };
   }
   const photo = new Blob(["photo"], { type: "image/png" });
 
   it("is scaled down until it's small enough, as a JPEG", async () => {
-    const { drawn, close } = browser(3e6, 2e6, 1e6);
+    const { drawn, filled, close } = browser([3e6, 2e6, 1e6]);
     expect(await fitThemeImage(photo, "#000000")).toMatchObject({ type: "image/jpeg", size: 1e6 });
     expect(drawn).toEqual([[2560, 1280], [2560, 1280], [1920, 960]]);
+    // On the backdrop, for what's see-through.
+    expect(filled).toEqual(drawn);
     expect(close).toHaveBeenCalled();
   });
 
-  it("is refused when it isn't a still picture or stays too big", async () => {
-    browser(...Array<number>(5).fill(2e6));
+  it("is drawn again even when it's small, which leaves out where it was taken", async () => {
+    const { drawn } = browser([500], 800, 600);
+    const small = new Blob(["with a location"], { type: "image/jpeg" });
+    expect((await fitThemeImage(small, "#000000")).size).toBe(500);
+    expect(drawn).toEqual([[800, 600]]);
+  });
+
+  it("is refused when it isn't a picture or stays too big", async () => {
+    browser(Array<number>(5).fill(2e6));
     await expect(fitThemeImage(photo, "#000000")).rejects.toThrow("small enough");
     await expect(fitThemeImage(new Blob([], { type: "image/svg+xml" }), "#000000")).rejects.toThrow("PNG, JPEG or WebP");
   });

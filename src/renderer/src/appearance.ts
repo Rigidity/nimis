@@ -76,8 +76,8 @@ function show(next: ThemeState): void {
 
 /** The blob: URL of the image on the page. */
 let drawn: string | null = null;
-/** The image the theme shown has, which may still be on its way. */
-let wanted: string | null = null;
+/** The image the theme shown has, which may still be on its way; undefined once it couldn't be got. */
+let wanted: string | null | undefined = null;
 
 /** Draws the theme's image once it's here, behind the colors already on the page, or takes the last one off. */
 async function showImage(file: string | null): Promise<void> {
@@ -97,7 +97,7 @@ async function showImage(file: string | null): Promise<void> {
   // Another theme was picked meanwhile, or this one again, which has asked for it itself.
   if (wanted !== file || drawn) return void (url && URL.revokeObjectURL(url));
   // Without it, the theme's plain colors stay, and nimis's next answer tries again.
-  if (!url) return void (wanted = null);
+  if (!url) return void (wanted = undefined);
   drawn = url;
   root.style.setProperty("--theme-image", `url("${url}")`);
   root.dataset.themeImage = "";
@@ -123,7 +123,6 @@ async function ask(question: Promise<ThemeState>): Promise<void> {
   answered = mine;
   setThemeState(next);
 }
-
 const load = () => ask(window.nimis.themeState());
 
 /** Picks a theme and shows it at once: for this device alone once it has one of its own, or for all. */
@@ -131,6 +130,9 @@ export const pickTheme = (choice: ThemeChoice): Promise<void> => ask(window.nimi
 
 /** Gives this device a theme of its own, the shared one to begin with, or takes it back to that. */
 export const setOwnTheme = (on: boolean): Promise<void> => ask(window.nimis.chooseTheme(on ? state.shared : null, "device"));
+
+/** Puts an image (base64) behind the theme shown here, or takes it away. */
+export const setThemeImage = (data: string | null): Promise<void> => ask(window.nimis.setThemeImage(state.own ?? state.shared, data));
 
 /** Shows the saved theme now, then follows nimis and the system. Call once, after window.nimis is set. */
 export function startAppearance(): void {
