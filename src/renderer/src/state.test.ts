@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@shared/types";
 import { showError } from "./errors";
 import { drafts } from "./drafts";
-import { useBackendState, useLiveTasks, useThreadQueue } from "./state";
+import { useAssistantTracking, useBackendState, useLiveTasks, useThreadQueue } from "./state";
 
 // Run one mount and inspect state again after promise jobs drain. The actual
 // subscription, event handlers, snapshot reads and pruning run unchanged.
@@ -56,6 +56,7 @@ function mount() {
     compactingThreads: vi.fn(async (): Promise<unknown> => []),
     liveTasks: vi.fn(async (): Promise<unknown> => ({})),
     getQueue: vi.fn(async (): Promise<unknown> => null),
+    getAssistantTracking: vi.fn(async (): Promise<unknown> => ({ checklist: [], paired: [] })),
     getSettings: async () => ({}),
     updateProject: async () => {},
     reorderProjects: vi.fn(async () => {}),
@@ -65,7 +66,7 @@ function mount() {
   vi.stubGlobal("window", { nimis: api });
   function render() {
     hooks.index = 0;
-    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t") };
+    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t") };
     hooks.mounted = true;
     return state;
   }
@@ -222,6 +223,33 @@ it("drops stale queue and task reads even without a subsequent live update, and 
   await drain();
   expect(render().queue).toBeNull();
   expect(render().live.size).toBe(0);
+});
+
+it("reads an assistant's tracking again on its own changes and reconnects, keeps the newest read, and recovers from a failed one", async () => {
+  const { api, render, emit } = mount();
+  const stale = delayed<unknown>();
+  const list = (text: string) => ({ checklist: [{ id: 1, text, createdAt: 0 }], paired: [] });
+  api.getAssistantTracking.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(list("new"));
+  const { retry } = render().assistant;
+  expect(render().assistant).toMatchObject({ tracking: null, failed: false });
+  emit({ type: "assistant-tracking-changed", threadId: "other" });
+  expect(api.getAssistantTracking).toHaveBeenCalledTimes(1);
+  emit({ type: "assistant-tracking-changed", threadId: "t" });
+  await drain();
+  stale.resolve(list("old"));
+  await drain();
+  expect(render().assistant).toMatchObject({ tracking: list("new"), failed: false });
+  api.getAssistantTracking.mockRejectedValueOnce(new Error("offline"));
+  emit({ type: "assistant-tracking-changed", threadId: "t" });
+  await drain();
+  expect(render().assistant).toMatchObject({ tracking: null, failed: true });
+  api.getAssistantTracking.mockResolvedValueOnce(list("retried")).mockResolvedValueOnce(list("resynced"));
+  retry();
+  await drain();
+  expect(render().assistant).toMatchObject({ tracking: list("retried"), failed: false });
+  emit({ type: "resync" });
+  await drain();
+  expect(render().assistant).toMatchObject({ tracking: list("resynced"), failed: false });
 });
 
 it("ignores obsolete project rollback and preserves thread deletion during reorder recovery", async () => {

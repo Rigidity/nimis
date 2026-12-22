@@ -26,7 +26,7 @@ import { ThreadStatusIcon, threadIndicator } from "./ThreadStatusIcon";
  * titles it last listed are `known`, and nothing opens.
  */
 export type ElsewhereThreads = { where: string; trustId?: string } & (
-  { threads: readonly Thread[]; open: (threadId: string) => void } | { known: readonly { id: string; title: string }[] }
+  { threads: readonly Thread[]; tasks?: Readonly<Record<string, TaskCounts>>; open: (threadId: string) => void } | { known: readonly { id: string; title: string }[] }
 );
 
 /**
@@ -40,7 +40,7 @@ export const ThreadNavContext = createContext<{
 
 /** A thread by id, here first, else on a linked Mac (`where`), and how to open it. */
 export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>, "threads" | "open" | "elsewhere">, threadId: string):
-  { thread: Thread; open: (threadId: string) => void; where?: string } | { known: { id: string; title: string }; where: string } | undefined {
+  { thread: Thread; open: (threadId: string) => void; where?: string; tasks?: TaskCounts } | { known: { id: string; title: string }; where: string } | undefined {
   const local = nav.threads.find((t) => t.id === threadId);
   if (local) return { thread: local, open: nav.open };
   for (const e of nav.elsewhere ?? []) {
@@ -50,7 +50,7 @@ export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>,
       continue;
     }
     const thread = e.threads.find((t) => t.id === threadId);
-    if (thread) return { thread, open: e.open, where: e.where };
+    if (thread) return { thread, open: e.open, where: e.where, tasks: e.tasks?.[threadId] };
   }
   return undefined;
 }

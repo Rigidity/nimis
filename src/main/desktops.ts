@@ -2137,6 +2137,13 @@ export class Desktops {
     }
   }
 
+  /** Replaces the watches, telling the window which watchers' changed. The caller saves. */
+  private setPairedWatches(next: PairedWatch[]) {
+    const previous = this.data.pairedWatches ?? [];
+    this.data.pairedWatches = next;
+    const changed = [...previous.filter(w => !next.includes(w)), ...next.filter(w => !previous.includes(w))];
+    for (const watcher of new Set(changed.map(w => w.watcher))) this.backend.trackingChanged(watcher);
+  }
   private pairedWatch(watcher: string, thread: string) {
     return this.data.pairedWatches?.find(w => w.watcher === watcher && w.thread === thread);
   }
@@ -2263,7 +2270,7 @@ export class Desktops {
       if (watch.prKey !== prKey) delete watch.reopened;
       watch.prKey = prKey;
     }
-    this.data.pairedWatches = [...(this.data.pairedWatches ?? []).filter(w => w !== previous), watch];
+    this.setPairedWatches([...(this.data.pairedWatches ?? []).filter(w => w !== previous), watch]);
     this.save();
   }
   async watchPaired(watcher: string, target: PairedTarget, events: string[], options: { verbosePr?: string; seen?: typeof FROM_START; followPr?: string; continueOnPass?: boolean; userRequested?: boolean; maxTurns?: number } = {}, signal?: AbortSignal) {
@@ -2324,7 +2331,7 @@ export class Desktops {
     const watches = this.data.pairedWatches ?? [];
     const removed = watches.find(w => w.watcher === watcher && w.thread === id);
     if (!removed) return false;
-    this.data.pairedWatches = watches.filter(w => w !== removed);
+    this.setPairedWatches(watches.filter(w => w !== removed));
     this.save();
     const p = this.peers.get(removed.device);
     if (p && (removed.events.some(isPrEvent) || p.features.includes(LEAD_FEATURE))) void this.restatePr(p).catch(() => {});
@@ -2365,7 +2372,7 @@ export class Desktops {
       if (this.backend.pairedWatchNote(w.watcher, text) || !once) ended.add(w);
     }
     if (!ended.size) return;
-    this.data.pairedWatches = this.data.pairedWatches!.filter(w => !ended.has(w));
+    this.setPairedWatches(this.data.pairedWatches!.filter(w => !ended.has(w)));
     this.save();
   }
   private async pairedWatchNews(p: Peer) {
@@ -2375,7 +2382,7 @@ export class Desktops {
     const current = (w: PairedWatch) => this.data.pairedWatches?.includes(w);
     let changed = false;
     const drop = (w: PairedWatch) => {
-      this.data.pairedWatches = this.data.pairedWatches!.filter(other => other !== w);
+      this.setPairedWatches(this.data.pairedWatches!.filter(other => other !== w));
       changed = true;
     };
     for (const w of watches) {

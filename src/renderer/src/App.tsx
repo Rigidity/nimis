@@ -91,7 +91,7 @@ import { githubState, jiraSites, linksLine, reReviewRules } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
 import { DevServerChips } from "./DevServers";
 import { SubagentPanel, type SubagentPanelTargets, useOpenSubagent } from "./Subagents";
-import { activity, count as countOf, isWorking, waitingOnUser, watchedWork } from "./activity";
+import { activity, count as countOf, isWorking, waitingOnUser } from "./activity";
 import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
@@ -103,6 +103,7 @@ import { useChangeTotals } from "./changeTotals";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
 import { AssistantMemory } from "./AssistantMemory";
+import { AssistantTracking } from "./AssistantTracking";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { ActivitySummary } from "./ActivitySummary";
 import { silentReplySequence, useAttentionAlerts, useWindowFocused } from "./alerts";
@@ -1432,15 +1433,15 @@ export function App() {
 
   // Agents on linked Macs send messages and answers here, so chips name the threads of those
   // online now too. Kept while what chips show stays the same, as each pairing poll brings new objects.
-  // Those offline by the titles they last listed.
+  // Those offline by the titles they last listed. The assistant's watches also show what each is doing.
   const offline = peers.filter(p => !(p.online && p.directory) && p.known?.length);
   const linkedKey = useMemo(() => JSON.stringify([
-    connected.map(p => [p.trustId, desktopName(p), p.directory!.threads.map(t => [t.id, t.title, t.status])]),
+    connected.map(p => [p.trustId, desktopName(p), p.directory!.threads.map(t => [t.id, t.title, t.status, t.settledAt !== null, t.snoozedUntil !== null]), p.directory!.tasks]),
     offline.map(p => [p.trustId, desktopName(p), p.known]),
   ]), [peers]);
   const elsewhere = useMemo((): ElsewhereThreads[] => [
     ...connected.map(p => ({
-      threads: p.directory!.threads, trustId: p.trustId, where: desktopName(p),
+      threads: p.directory!.threads, tasks: p.directory!.tasks, trustId: p.trustId, where: desktopName(p),
       open: (id: string) => setView({ kind: "peer", id, trustId: p.trustId! }),
     })),
     ...offline.map(p => ({ known: p.known!, trustId: p.trustId, where: desktopName(p) })),
@@ -2249,7 +2250,7 @@ const ThreadView = memo(function ThreadView({
             {/* On a plan, usage is measured against limits rather than in dollars. */}
             {!usage[thread.provider] && thread.costUsd > 0 && <span className="tabular-nums">${thread.costUsd.toFixed(2)}</span>}
             {thread.assistantId && <AssistantMemory key={thread.id} assistantId={thread.assistantId} threadId={thread.id} openThread={onOpenThread} />}
-            {thread.assistant && !!thread.watchedThreadIds?.length && <WatchedMenu ids={thread.watchedThreadIds} />}
+            {thread.assistant && <AssistantTracking key={"tracking/" + thread.id} thread={thread} />}
             {family && <ForkLinks family={family} onOpenThread={onOpenThread} />}
             {beads && beads !== "off" && <Beads key={thread.id} thread={thread} />}
             {thread.projectId !== NO_PROJECT && isOrdinary(thread) && <LinkChips threadId={thread.id} links={thread.links} repo={repo} />}
@@ -2431,37 +2432,6 @@ const ThreadView = memo(function ThreadView({
     </div>
   );
 });
-
-function WatchedMenu({ ids }: { ids: string[] }) {
-  const { threads, tasks, projects, open } = useContext(ThreadNavContext);
-  const groups = watchedWork(ids, threads, tasks);
-  if (!groups.length) return null;
-  const count = groups.reduce((total, [, rows]) => total + rows.length, 0);
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button className="no-drag flex items-center gap-1.5 hover:text-foreground" title="Threads the assistant watches">
-          Watching {count}
-          <ChevronDown className="size-3!" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-80 max-w-[calc(100vw-1rem)]">
-        {groups.map(([label, rows]) => (
-          <Fragment key={label}>
-            <DropdownMenuLabel className="text-xs text-muted-foreground">{label}</DropdownMenuLabel>
-            {rows.map((t) => (
-              <DropdownMenuItem key={t.id} onSelect={() => open(t.id)} title={t.title}>
-                <ThreadStatusIcon indicator={threadIndicator(t.status, false, tasks[t.id])} />
-                <span className="flex-1 truncate">{t.title}</span>
-                <span className="max-w-28 truncate text-xs text-muted-foreground">{projects.find((p) => p.id === t.projectId)?.name}</span>
-              </DropdownMenuItem>
-            ))}
-          </Fragment>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
 
 const NO_FORKS: ForkRef[] = [];
 

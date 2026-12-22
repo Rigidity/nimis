@@ -56,6 +56,7 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     connectAssistantCalendar: vi.fn(),
     cancelAssistantCalendarConnection: vi.fn(),
     disconnectAssistantCalendar: vi.fn(),
+    getAssistantTracking: vi.fn(() => ({ checklist: [], paired: [] })),
     getAssistantIntegrationAccess: vi.fn(),
     reviewAssistantSettings: vi.fn(),
     cancelAssistantSettings: vi.fn(),
@@ -159,6 +160,7 @@ describe("RemoteAccess", () => {
         env.remote.broadcast({ type: "thread-partial", threadId: "hidden-assistant", text: thread.title });
       }
       env.remote.broadcast({ type: "assistant-settings-changed", threadId: "hidden-assistant" });
+      env.remote.broadcast({ type: "assistant-tracking-changed", threadId: "hidden-assistant" });
       env.remote.broadcast({ type: "thread-partial", threadId: "ordinary", text: marker });
       await waitFor(() => stream.text().includes(marker), "ordinary update");
       expect(stream.text()).not.toMatch(/hidden|sentinelPine495/);
@@ -176,6 +178,8 @@ describe("RemoteAccess", () => {
         await refused("disconnectAssistantCalendar", [home, primary, 0, "choice"], `${home} ${primary}`);
       }
       await refused("cancelAssistantCalendarConnection", ["hidden-assistant", crypto.randomUUID()]);
+      await refused("getAssistantTracking", ["hidden-assistant"]);
+      expect(env.calls.getAssistantTracking).not.toHaveBeenCalled();
       for (const name of ["connectAssistantCalendar", "disconnectAssistantCalendar", "cancelAssistantCalendarConnection"] as const) expect(env.calls[name]).not.toHaveBeenCalled();
       expect(env.calls.getAssistantBrowserProfile).not.toHaveBeenCalled();
       expect(env.calls.setAssistantBrowserProfile).not.toHaveBeenCalled();
@@ -193,6 +197,7 @@ describe("RemoteAccess", () => {
     for (const [name, hidden, ordinary] of [
       ["previewLocalImage", ["image", thread.id], ["image", "visible"]],
       ["reorderThreads", ["p", [thread.id]], ["p", ["visible"]]],
+      ["getAssistantTracking", ["hidden-assistant"], ["ordinary-assistant"]],
       ["reorderProjects", [["hidden-home"]], [["p"]]],
     ] as const) {
       expect((await call(env, name, [...hidden], cookie)).ok).toBe(false);

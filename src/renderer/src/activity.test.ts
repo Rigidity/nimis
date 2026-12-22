@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Thread, ThreadStatus } from "@shared/types";
+import type { TaskCounts, Thread, ThreadStatus } from "@shared/types";
 import { activity, count, watchedWork } from "./activity";
 
 const agents = (n: number) => ({ subagents: n, otherTasks: 0 });
@@ -64,17 +64,15 @@ describe("count", () => {
   });
 });
 
-it("groups direct watches by live state, preserving watch order and skipping missing threads", () => {
-  const threads = [
-    thread("a", "creating"), thread("b", "setting-up"), thread("c", "running"),
-    thread("d", "awaiting-approval"), thread("e", "error"), thread("f", "idle"),
-    thread("g", "idle", { settledAt: 1 }), thread("other", "running"),
+it("groups watched threads by live state, keeping watch order and leaving out settled ones", () => {
+  const row = (t: Thread, tasks?: TaskCounts) => ({ thread: t, tasks });
+  const rows = [
+    row(thread("c", "running")), row(thread("a", "creating")), row(thread("b", "setting-up")),
+    row(thread("d", "awaiting-approval"), agents(1)), row(thread("e", "error"), commands(1)), row(thread("f", "idle"), commands(1)),
+    row(thread("g", "idle", { settledAt: 1 })), row(thread("h", "error", { snoozedUntil: 1 })), row(thread("i", "idle")),
   ];
-  const ids = ["missing", "c", "a", "b", "d", "e", "f", "g"];
-  const groups = watchedWork(ids, threads, { d: agents(1), e: commands(1), f: commands(1) });
-  expect(groups.map(([label, rows]) => [label, rows.map((t) => t.id)])).toEqual([
-    ["Waiting for input", ["d"]], ["Failed", ["e"]], ["Running", ["c", "a", "b", "f"]],
+  expect(watchedWork(rows).map(([label, in_]) => [label, in_.map((r) => r.thread.id)])).toEqual([
+    ["Waiting for input", ["d"]], ["Failed", ["e"]], ["Running", ["c", "a", "b", "f"]], ["Finished", ["i"]], ["Snoozed", ["h"]],
   ]);
-  expect(watchedWork(["f"], threads, {})).toEqual([["Finished", [threads[5]]]]);
-  expect(watchedWork([], threads, {})).toEqual([]);
+  expect(watchedWork([])).toEqual([]);
 });
