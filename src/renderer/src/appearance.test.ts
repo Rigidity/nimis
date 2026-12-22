@@ -366,6 +366,12 @@ it("starts with the app, has a page in Settings, and is used by its panels, code
   // With an image behind the page, whatever has text on it needs a surface of its own.
   for (const panel of ['view.kind !== "empty" && "page-panel"', "bg-sidebar sidebar-panel text-sidebar-foreground", "page-card m-auto"]) expect(source("App.tsx")).toContain(panel);
   expect(source("ErrorBoundary.tsx")).toContain('<div className="page-card ');
+  // Code, changes and what floats stay solid: their colors were checked on these alone.
+  for (const [file, solid] of [
+    ["SidePanel.tsx", "relative flex flex-col bg-background"], ["components/ai-elements/code-block.tsx", "[&>pre]:bg-background!"],
+    ["components/ai-elements/code-block.tsx", "rounded-md border bg-background text-foreground"], ["components/ui/card.tsx", "border bg-card "],
+    ["components/ui/dialog.tsx", "border bg-background "], ["components/ui/popover.tsx", "border bg-popover "], ["components/ui/dropdown-menu.tsx", "border bg-popover "],
+  ]) expect(source(file), file).toContain(solid);
   expect(source("main.tsx")).toMatch(/^startAppearance\(\);$/m);
   expect(source("components/ai-elements/code-block.tsx")).toContain("codeColors(useAppearance())");
   expect(source("App.tsx")).toContain("return <AppearanceSettings />;");
