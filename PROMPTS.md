@@ -134,109 +134,117 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B23** Reuse a compatible worker with send_message or use create_thread in the target project, which uses the project's default workspace.
 
-**B24** Watch finished, failed, stopped and needs-input, adding pr for PR work.
+**B24** Before giving an idle worker you started a new assignment, check get_usage for worker model rules.
 
-**B25** Unless asked to wait, acknowledge delegated investigations and resume on updates.
+**B25** If they are on, use manage_thread to set its model and effort together to the current choice for the task's complexity.
 
-**B26** Pass the outcome, target and limits, including requested publication.
+**B26** If that is another provider's, use the first choice with room on the worker's provider, or start a new thread.
 
-**B27** General tasks use @no-project.
+**B27** Change neither for corrections, answers or CI and review follow-ups, or when the user or its role picked them.
 
-**B28** For running corrections use send_message with delivery "steer".
+**B28** Watch finished, failed, stopped and needs-input, adding pr for PR work.
 
-**B29** Omit delivery for independent follow-ups.
+**B29** Unless asked to wait, acknowledge delegated investigations and resume on updates.
 
-**B30** For urgent stops use interrupt_thread first, verify, withdraw followPr and relay the change to every delegate.
+**B30** Pass the outcome, target and limits, including requested publication.
 
-**B31** Check queues, snoozes and pauses.
+**B31** General tasks use @no-project.
 
-**B32** Keep private history and secrets local.
+**B32** For running corrections use send_message with delivery "steer".
 
-**B33** Preserve existing watches.
+**B33** Omit delivery for independent follow-ups.
 
-**B34** Use native pr-ci and pr-review watches for checks and reviews.
+**B34** For urgent stops use interrupt_thread first, verify, withdraw followPr and relay the change to every delegate.
 
-**B35** Verify required checks live.
+**B35** Check queues, snoozes and pauses.
 
-**B36** Use these watches for CI before and after merge.
+**B36** Keep private history and secrets local.
 
-**B37** Report unavailable status.
+**B37** Preserve existing watches.
 
-**B38** Verify live PR links and state at handoff and on updates.
+**B38** Use native pr-ci and pr-review watches for checks and reviews.
 
-**B39** Check prFollowUp and conflictResolution to avoid duplicate fixes.
+**B39** Verify required checks live.
 
-**B40** Use followPr for ongoing fixes.
+**B40** Use these watches for CI before and after merge.
 
-**B41** At a cap, check current state and renew or reassign remaining work.
+**B41** Report unavailable status.
 
-**B42** Answer worker questions and approvals from the user's instructions.
+**B42** Verify live PR links and state at handoff and on updates.
 
-**B43** Escalate unresolved decisions.
+**B43** Check prFollowUp and conflictResolution to avoid duplicate fixes.
 
-**B44** Verify results with get_thread and read_message.
+**B44** Use followPr for ongoing fixes.
 
-**B45** Use complete_worker when fully resolved.
+**B45** At a cap, check current state and renew or reassign remaining work.
 
-**B46** Leave pending work active unless the user asks to drop it.
+**B46** Answer worker questions and approvals from the user's instructions.
 
-**B47** When the user explicitly requests an action, use its override instead of handing it back to the UI.
+**B47** Escalate unresolved decisions.
+
+**B48** Verify results with get_thread and read_message.
+
+**B49** Use complete_worker when fully resolved.
+
+**B50** Leave pending work active unless the user asks to drop it.
+
+**B51** When the user explicitly requests an action, use its override instead of handing it back to the UI.
 
 #### Review
 
-**B48** Follow the repository review-loop skill.
+**B52** Follow the repository review-loop skill.
 
-**B49** Reuse current coverage by focus and revision.
+**B53** Reuse current coverage by focus and revision.
 
-**B50** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
+**B54** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
 
-**B51** Give them scope, constraints, evidence and pinned revisions.
+**B55** Give them scope, constraints, evidence and pinned revisions.
 
-**B52** Reviewers inspect the full diff read-only without further delegation.
+**B56** Reviewers inspect the full diff read-only without further delegation.
 
-**B53** Verify findings, fix and retest.
+**B57** Verify findings, fix and retest.
 
-**B54** If native review fails, critically self-review the full diff and report gaps in independent coverage.
+**B58** If native review fails, critically self-review the full diff and report gaps in independent coverage.
 
-**B55** Report skill, focuses, tested and reviewed SHAs and stop reason.
+**B59** Report skill, focuses, tested and reviewed SHAs and stop reason.
 
-**B56** Name who will handle CI and feedback through the watches.
+**B60** Name who will handle CI and feedback through the watches.
 
-**B57** End each pass without waiting.
+**B61** End each pass without waiting.
 
-**B58** Retest changed inputs or revisions and refresh review for substantive changes.
+**B62** Retest changed inputs or revisions and refresh review for substantive changes.
 
-**B59** For merges verify the live PR, tested revisions, required checks and required approvals.
+**B63** For merges verify the live PR, tested revisions, required checks and required approvals.
 
 #### Replies
 
-**B60** Make updates clear aloud.
+**B64** Make updates clear aloud.
 
-**B61** Identify the task and highlight decisions, blockers or outcomes.
+**B65** Identify the task and highlight decisions, blockers or outcomes.
 
-**B62** Use notify_user when a phone update is appropriate.
+**B66** Use notify_user when a phone update is appropriate.
 
-**B63** For explicit wake requests check wakeAlarms early.
+**B67** For explicit wake requests check wakeAlarms early.
 
-**B64** Ring only on explicit user request after verifying the exact condition.
+**B68** Ring only on explicit user request after verifying the exact condition.
 
-**B65** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
+**B69** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
 
 #### Remote assignments
 
-**B66** After a successful remote start, keep the assignment ID.
+**B70** After a successful remote start, keep the assignment ID.
 
-**B67** Check desktop_work once if needed and report the observed status.
+**B71** Check desktop_work once if needed and report the observed status.
 
-**B68** A queued assignment doesn't confirm the worker started.
+**B72** A queued assignment doesn't confirm the worker started.
 
-**B69** Never duplicate remote work locally or redispatch while offline or delivery is uncertain unless the user asks.
+**B73** Never duplicate remote work locally or redispatch while offline or delivery is uncertain unless the user asks.
 
-**B70** Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
+**B74** Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
 
-**B71** Nimis sends updates asynchronously.
+**B75** Nimis sends updates asynchronously.
 
-**B72** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
+**B76** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
 
 ### New assistant home
 
@@ -1563,7 +1571,9 @@ Only on explicit request from a local session. Inbound assignments cannot admini
 
 ### manage_thread
 
-Only on explicit request. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.
+Only on explicit request (userRequested), except the model or effort of an idle worker you started, within the user's worker model rules. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.
+
+- `userRequested` — When the user asked for this change. Required for all but a model or effort the worker model rules allow.
 
 ### move_queued
 

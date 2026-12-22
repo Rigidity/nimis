@@ -130,7 +130,7 @@ export function WorkerModelsCard({
           <>
             <p>
               Applies to threads the assistant or another thread starts directly, not ones you start, schedules or desktop delegation. A thread may ask for another allowed model or effort when you tell it to; anything outside these limits is
-              refused.
+              refused. Before giving new work to an idle thread it started, an agent can also move it to an allowed model and effort.
             </p>
             <p>
               Each task tries its choices in order and takes the first whose provider has room: weekly use less than 5 points ahead of the share of the week gone, and every limit for the model, the 5-hour one too, under the usage stop above, the only cap. Usage a provider hasn't reported (an API key never does), or reported hours ago, keeps

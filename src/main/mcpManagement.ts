@@ -9,7 +9,7 @@ const mode = z.enum(PERMISSION_VALUES);
 const text = z.string().trim().min(1);
 export const threadChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("permission"), permissionMode: mode }),
-  z.strictObject({ action: z.literal("model"), model: text }),
+  z.strictObject({ action: z.literal("model"), model: text, effort: effort.optional() }),
   z.strictObject({ action: z.literal("effort"), effort }),
   z.strictObject({ action: z.literal("delete"), removeWorktree: z.boolean() }),
   z.strictObject({ action: z.literal("compact") }),
@@ -17,15 +17,34 @@ export const threadChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("autoReview"), pr: text, enabled: z.boolean() }),
 ]);
 
-export async function applyThreadChange(b: Backend, self: string, id: string, change: z.infer<typeof threadChange>, paired?: PermissionMode, signal?: AbortSignal) {
+/** `remote` is a caller on a paired desktop, whose Mac checked it. */
+export async function applyThreadChange(b: Backend, self: string, id: string, change: z.infer<typeof threadChange>, userRequested: boolean, remote?: { device?: string; permissionMode: PermissionMode }, signal?: AbortSignal) {
+  const paired = remote?.permissionMode;
   const ceiling = paired ?? b.activeCaller(self, true).permissionMode;
   const t = b.getThread(id);
   if (!t || t.assistant || ceiling === "plan" || (self === id && change.action === "delete")) throw new Error("Thread unavailable.");
   if (!permissionWithin(change.action === "permission" ? change.permissionMode : t.permissionMode, ceiling))
     throw new Error("Exceeds the caller's permission mode.");
+  if (!userRequested) {
+    if (change.action !== "model" && change.action !== "effort") throw new Error("Only on the user's explicit request (userRequested).");
+    b.checkWorkerModelChange(self, id, change, remote);
+  }
   switch (change.action) {
     case "permission": await b.setPermissionMode(id, change.permissionMode); break;
-    case "model": await b.setModel(id, change.model); break;
+    case "model": {
+      const { model } = t;
+      await b.setModel(id, change.model);
+      if (!change.effort) break;
+      try {
+        await b.setEffort(id, change.effort);
+      } catch (error) {
+        // The two were checked together, so don't leave half of them.
+        if (model) await b.setModel(id, model).catch(() => {});
+        const now = b.getThread(id);
+        throw new Error(`${error instanceof Error ? error.message : error} The thread is on ${now?.model ?? "its default model"} at ${now?.effort} effort.`);
+      }
+      break;
+    }
     case "effort": await b.setEffort(id, change.effort); break;
     case "delete": return { deleted: id, ...await b.deleteThread(id, change.removeWorktree) };
     case "compact":
@@ -57,14 +76,15 @@ const projectChange = z.discriminatedUnion("action", [
 export function managementTools(def: DefineTool) {
   return {
     manage_thread: def({
-      description: "Only on explicit request. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.",
+      description: "Only on explicit request (userRequested), except the model or effort of an idle worker you started, within the user's worker model rules. Change an ordinary thread's mode, model or effort, compact it, toggle automatic re-review for owner/repo#number, fork a completed reply by get_events seq (paid worktree), or permanently delete it. Choose removeWorktree explicitly.",
       destructive: true,
-      shape: { threadId: text, change: threadChange, userRequested: z.literal(true) },
-      run: async ({ backend, self, call }, { threadId, change }) => {
+      shape: { threadId: text, change: threadChange, userRequested: z.boolean().optional()
+        .describe("When the user asked for this change. Required for all but a model or effort the worker model rules allow.") },
+      run: async ({ backend, self, call }, { threadId, change, userRequested = false }) => {
         backend.checkManagementCaller(self);
         const paired = backend.desktops.pairedTarget(threadId);
-        if (paired) return (await backend.desktops.agent(self, paired, { kind: "manage", change, userRequested: true })).result;
-        return applyThreadChange(backend, self, threadId, change, undefined, call.signal);
+        if (paired) return backend.desktops.managePaired(self, paired, change, userRequested);
+        return applyThreadChange(backend, self, threadId, change, userRequested, undefined, call.signal);
       },
     }),
     manage_project: def({
