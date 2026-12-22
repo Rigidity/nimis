@@ -345,26 +345,32 @@ describe("local-only conversations", () => {
     expect(existsSync(join(path, "README.md"))).toBe(true);
   });
 
-  it("cleans up after a worktree whose path can't be followed, unless a private folder could be there", async () => {
+  it("cleans up after worktrees whose paths can't be followed, unless a private folder could be there", async () => {
     const { backend, store, repo, project } = await makeProject();
     const { worktreesDir } = backend.getSettings();
-    const add = (name: string) => {
+    const add = (name: string, thread: boolean) => {
       const path = join(worktreesDir, name, "work");
       sh(repo, "worktree", "add", "-q", "-b", "test/" + name, path);
-      store.insertThread({ ...row, id: name, title: name, projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
+      if (thread) store.insertThread({ ...row, id: name, title: name, projectId: project.id, workspace: "worktree", cwd: path, worktreePath: path });
       // Its folder is now a file, so looking inside fails with more than "not found".
       rmSync(dirname(path), { recursive: true });
       writeFileSync(dirname(path), "");
     };
-    add("first");
-    expect((await backend.listDiskWorktrees()).map(w => w.branch)).toEqual(["test/first"]);
+    const branches = async () => (await backend.listDiskWorktrees()).map(w => w.branch).sort();
+    add("first", true);
+    add("loose", false);
+    expect(await branches()).toEqual(["test/first", "test/loose"]);
     await backend.deleteThread("first", true);
     expect(store.getThread("first")).toBeUndefined();
-    add("second");
-    const hidden = join(worktreesDir, "hidden");
-    store.insertThread({ ...row, id: "hidden", privacy: "private", projectId: project.id, cwd: hidden });
-    await expect(backend.listDiskWorktrees()).resolves.toBeInstanceOf(Array);
-    if (process.platform === "linux") await expect(backend.deleteThread("second", true)).rejects.toThrow(/in use/);
+    add("second", true);
+    add("other", false);
+    store.insertThread({ ...row, id: "hidden", privacy: "private", projectId: project.id, cwd: join(worktreesDir, "hidden") });
+    const linux = process.platform === "linux";
+    expect(await branches()).toEqual(linux ? ["test/second"] : ["test/other", "test/second"]);
+    if (!linux) return;
+    await expect(backend.deleteThread("second", true)).rejects.toThrow(/in use/);
+    expect(await backend.pruneMissingWorktrees()).toMatchObject({ pruned: 0 });
+    expect(sh(repo, "worktree", "list", "--porcelain")).toContain("refs/heads/test/other");
   });
 
   it("doesn't report checkouts inside a private folder as orphans", async () => {
