@@ -456,6 +456,8 @@ describe("a turn's changes", { timeout: 60_000 }, () => {
     });
     expect(t.turns(id)).toMatchObject([{ files: 0, problem: "Git couldn't record the folder." }]);
     writeFileSync(index, good);
+    // Wherever that turn was counted from, the next is counted from an earlier one.
+    t.store.saveTurnSnapshot({ ...t.store.turnSnapshot(id, 0)!, since: "resumed" });
     await t.turn(id, () => writeFileSync(join(path, "b.txt"), "b\n"));
     expect(await t.files(id, t.turns(id)[0].seq)).toEqual(["added a.txt", "added b.txt"]);
     expect(t.turns(id)[0].since).toBe("last-turn");

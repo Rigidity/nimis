@@ -158,17 +158,17 @@ type SnapshotStore = Pick<
   "hasThread" | "turnSnapshots" | "turnSnapshot" | "saveTurnSnapshot" | "deleteTurnSnapshots" | "staleTurnSnapshots" | "turnPrompt"
 >;
 
+async function hasCommit(repo: string, commit: string): Promise<boolean> {
+  const found = await gitBounded(repo, ["cat-file", "-e", `${commit}^{commit}`], { timeoutMs: LIMITS.gitMs, maxChars: 1024 });
+  return found.timedOut || found.code === 0;
+}
+
 /**
  * Records what each turn changed: the checkout's files as the turn starts and as it ends, as hidden
  * commits in the repository (see TurnSnapshot). A turn's changes are the difference, so they're
  * everything that changed in the checkout meanwhile, whoever changed it. Work is done in the
  * background, one step at a time per thread; a turn never waits for it.
  */
-async function hasCommit(repo: string, commit: string): Promise<boolean> {
-  const found = await gitBounded(repo, ["cat-file", "-e", `${commit}^{commit}`], { timeoutMs: LIMITS.gitMs, maxChars: 1024 });
-  return found.timedOut || found.code === 0;
-}
-
 export class TurnSnapshots {
   private work = new Map<string, Promise<void>>();
   /** Turns whose start is still to be recorded. */
@@ -246,7 +246,7 @@ export class TurnSnapshots {
         if (open?.start) {
           // Left open: this turn is being resumed, or the one before wasn't recorded or left work running
           // that may have changed files since.
-          if (!turn.opened) this.store.saveTurnSnapshot({ ...open, since: open.since ?? (open.running ? "resumed" : "last-turn"), running: true });
+          if (!turn.opened) this.store.saveTurnSnapshot({ ...open, since: open.running ? (open.since ?? "resumed") : "last-turn", running: true });
           return;
         }
         let problem: string | undefined;

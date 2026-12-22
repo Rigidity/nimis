@@ -1526,7 +1526,6 @@ export class Backend {
         else this.setupCutOff(t.id, QUIT_MID_SETUP);
       }
     }
-    for (const id of store.runningTurns()) this.recordLeftTurn(id);
     this.saveQueuePauses();
     this.recordBackgroundTasks();
     // Retired once: from now on they're ordinary threads.
