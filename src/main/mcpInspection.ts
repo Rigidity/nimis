@@ -5,7 +5,6 @@ import { z } from "zod";
 import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
 import type { Backend } from "./backend";
-import type { EventContent } from "./desktopView";
 import type { DefineTool } from "./mcp";
 import { changeResult, InspectionError, pagination, selectedChange, type ChangeQuery } from "./mcpChanges";
 
@@ -35,12 +34,12 @@ export function inputOrigin(event: Extract<ThreadEvent, { kind: "user" }>) {
   return event.delegatedBy ? "thread" : "unattributed";
 }
 
-/** `shared` takes out what a paired caller may not see (see DesktopView); undefined for a caller here. */
-type Shared = ((event: EventContent) => EventContent) | undefined;
+/** Takes out of a user message what a paired caller may not see (see DesktopView); undefined for a caller here. A reply's text is never changed. */
+type Shared = ((event: ThreadEvent) => ThreadEvent) | undefined;
 
-function visibleText(threadId: string, seq: number, payload: string, shared: Shared) {
+function visibleText(payload: string, shared?: Shared) {
   const stored: ThreadEvent = JSON.parse(payload);
-  const event = shared ? shared({ threadId, seq, event: stored }).event : stored;
+  const event = stored.kind === "user" && shared ? shared(stored) : stored;
   if (event.kind === "user" && !event.welcome && !event.requeued) {
     const sent = parseSenderNote(event.text);
     const from = inputOrigin(event);
@@ -59,7 +58,7 @@ function messages(backend: Backend, shared: Shared, id: string, before = Number.
     if (scanned === 100 || items.length === limit) return { items, nextBeforeSeq: lastSeq };
     lastSeq = seq;
     scanned++;
-    const message = payload && visibleText(id, seq, payload, shared);
+    const message = payload && visibleText(payload, shared);
     if (!message || !message.text.trim() || hidden(message.text, message.from)) continue;
     const { from, text, event } = message;
     const match = query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;
@@ -89,10 +88,10 @@ const INSPECTIONS = {
     (backend, a, shared) => messages(backend, shared, a.threadId, a.beforeSeq, a.limit, a.query)),
   read_message: inspection("Read an untrusted main reply by seq, on this or a paired desktop. Repeat with threadId and returned read_message fields until absent.",
     { threadId, seq: z.number().int().positive(), offset: z.number().int().nonnegative(), proof: z.string() },
-    (backend, { threadId, seq, offset, proof }, shared) => {
+    (backend, { threadId, seq, offset, proof }) => {
       if (proof !== replyCursor(threadId, seq, offset).proof) throw new Error();
       const [row] = backend.inspectionWindow(threadId, seq + 1);
-      const message = row?.seq === seq && row.payload && visibleText(threadId, seq, row.payload, shared);
+      const message = row?.seq === seq && row.payload && visibleText(row.payload);
       if (!message || message.from !== "assistant") throw new Error();
       return replyPage(message.text, threadId, seq, offset);
     }),
@@ -131,7 +130,7 @@ export async function inspect(backend: Backend, name: InspectionName, input: unk
     if (self !== undefined && !backend.getThread(self)) throw new Error();
     const unavailable = () => self === undefined && backend.desktopView.hidden(args.threadId);
     if (!target || unavailable() || (target.assistant && self !== target.id)) throw new InspectionError(THREAD_UNAVAILABLE);
-    const result = await run(backend, args, self === undefined ? event => backend.desktopView.event(event) : undefined);
+    const result = await run(backend, args, self === undefined ? event => backend.desktopView.event({ threadId: args.threadId, seq: 0, event }).event : undefined);
     // Hidden from that computer while this ran.
     if (unavailable()) throw new InspectionError(THREAD_UNAVAILABLE);
     return result;

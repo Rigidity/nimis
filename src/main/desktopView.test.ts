@@ -1,11 +1,12 @@
 // What a linked desktop is given instead of what Nimis wrote about a hidden thread, one case per kind.
 import { expect, it, onTestFinished } from "vitest";
-import type { ThreadEvent } from "@shared/types";
+import type { ApprovalRequest, ThreadEvent } from "@shared/types";
 import { WATCHER_ANSWER, withSenderNote } from "@shared/threadRefs";
 import { frameWatchNote } from "@shared/watchNote";
 import { makeProject, waitFor } from "../test/helpers";
 import { briefingContext } from "./briefing";
 import { HIDDEN_NOTE } from "./desktopView";
+import { nimisMcp, RELAUNCH_TOOL } from "./mcp";
 
 const TITLE = "Sentinel heron plans";
 
@@ -98,4 +99,24 @@ it("takes a hidden thread out of tool calls, answers, errors and references", as
   expect(JSON.stringify(backend.getEvents(id))).toContain(TITLE);
   expect(notes).toContain("Forked from a thread hidden from this computer.");
   expect(notes).not.toContain(TITLE);
+});
+
+it("takes thread counts out while a thread is hidden, and only then", async () => {
+  const { backend, view, seen, secret, open, store } = await fixture();
+  const list = await nimisMcp(backend, open.id).call("list_projects", {}) as { content: { text: string }[] };
+  const [{ text }] = list.content;
+  expect(text).toMatch(/"activeThreads":\s*2/);
+  const uncounted = text.replace(/("activeThreads":\s*)2/, "$1null");
+  const shown = () => {
+    seen({ kind: "reply", blocks: [{ type: "tool", id: "p", name: "mcp__nimis__list_projects", input: {} }] });
+    return seen({ kind: "tool-results", results: [{ toolId: "p", text, isError: false }] });
+  };
+  const relaunch = (working: string) => ({ id: "r", threadId: open.id, toolName: RELAUNCH_TOOL, input: { relaunchInto: "main", effect: `Every thread's session stops, this one's included.${working}; a turn that's cut off carries on.` } }) as unknown as ApprovalRequest;
+  const all = [" No other thread is working", " 1 other thread is working", " 12 other threads are working"].map(relaunch);
+  expect(shown()).toMatchObject({ results: [{ text: uncounted }] });
+  expect(view.approvals(all)).toEqual(all.map(() => relaunch(" Other threads may be working")));
+  backend.setHideFromComputers(secret.id, false);
+  expect(store.hasHiddenThreads()).toBe(false);
+  expect(shown()).toMatchObject({ results: [{ text }] });
+  expect(view.approvals(all)).toEqual(all);
 });

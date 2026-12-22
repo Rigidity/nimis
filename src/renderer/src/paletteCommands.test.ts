@@ -154,6 +154,7 @@ describe("the thread on screen's commands", () => {
     expect(hiding({}, true)).toBe("Show on other computers");
     expect(hiding({ settledAt: 1, hideFromComputers: true })).toBe("Show on other computers");
     expect(hiding({ hideFromComputers: false }, true)).toBe("Hide from other computers");
+    expect(hiding({ privacy: "private" })).toBeUndefined();
     expect(item(input({ currentThread: thread("a"), titling: new Set(["a"]) }), "regenerate")?.disabled).toBe(true);
   });
 

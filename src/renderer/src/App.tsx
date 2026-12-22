@@ -641,6 +641,8 @@ function AutoSettleMenuItem({ actions, thread, fallback }: { actions: RowActions
 /** A sidebar row's toggle for hiding the thread from linked desktops. Only offered where the thread lives (its own computer, or a phone connected to it). */
 function HideMenuItem({ thread }: { thread: Thread }) {
   const fallback = useContext(HideDefault);
+  // A private thread never leaves this Mac.
+  if (!isOrdinary(thread)) return null;
   return (
     <ContextMenuCheckboxItem checked={threadHidden(thread, fallback)} onCheckedChange={(v) => void setHideFromComputers(thread.id, v === true)}>
       Hide from other computers

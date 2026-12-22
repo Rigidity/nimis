@@ -973,6 +973,8 @@ export const MIGRATIONS = [
   // NULL follows the hideFromComputers setting. A deleted thread that was hidden leaves its id behind, since
   // other threads' notes about it outlive it and must stay hidden from other computers too.
   `ALTER TABLE threads ADD COLUMN hide_from_computers INTEGER CHECK (hide_from_computers IN (0, 1));
+   -- One a thread on another computer started stays visible there, as those started from now on do.
+   UPDATE threads SET hide_from_computers = 0 WHERE id IN (SELECT substr(key, 12) FROM settings WHERE key GLOB 'pairedLead:*');
    CREATE TABLE hidden_deleted_threads (id TEXT PRIMARY KEY);
    CREATE TRIGGER keep_hidden_thread AFTER DELETE ON threads
    WHEN OLD.assistant = 0 AND OLD.privacy IS 'ordinary' AND coalesce(OLD.hide_from_computers, (SELECT value = 'true' FROM settings WHERE key = 'hideFromComputers'), 0) = 1

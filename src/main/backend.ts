@@ -1570,8 +1570,6 @@ export class Backend {
           const pairedLead = owner?.startsWith("paired:") ? owner.split(":")[2] : undefined;
           const refreshSchedule = creator?.startsWith("paired:") && recheck
             ? () => this.scheduler.refreshCreator(creator, recheck, action) : undefined;
-          // Whoever scheduled it from another computer must be able to reach it.
-          if (pairedLead || creator?.startsWith("paired:")) input = { ...input, hideFromComputers: false };
           return this.createThread(input, pairedLead ? undefined : owner, [], recheck, undefined, { pairedLead, refreshSchedule, scheduled, creator });
         },
         workerRoles: (owner, project) => this.workerRoles(owner, project),
@@ -3720,7 +3718,8 @@ export class Backend {
       createdAt: now,
       updatedAt: now,
       parentId: fromThread ?? null,
-      hideFromComputers: this.startsHidden(input.hideFromComputers, [fromThread, fork?.origin.threadId, request?.creator]),
+      // Whoever asked for it or scheduled it from another computer must be able to reach it.
+      hideFromComputers: this.startsHidden(request?.pairedLead || request?.creator?.startsWith("paired:") ? false : input.hideFromComputers, [fromThread, fork?.origin.threadId, request?.creator]),
       ...(local && { privacy: "private" as const }),
     });
     // Watched from the start, so no news is missed.
@@ -9053,7 +9052,7 @@ export class Backend {
       ? `This signs commit ${prepared.built.commit.slice(0, 7)} with your local Nimis identity. Only approve code you trust with Nimis’s permissions.`
       : "";
     if (!automatic) {
-      // The approval is shared with paired devices and watching agents, so it doesn't count private threads.
+      // The approval is shared with paired devices and watching agents, so it doesn't count private threads (see DesktopView.approval for hidden ones).
       const working = this.listThreads().filter((t) => t.id !== threadId && isBusy(t.status)).length;
       const resumes = settings.resumeOnLaunch;
       const effect =

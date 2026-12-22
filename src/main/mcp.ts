@@ -1295,8 +1295,7 @@ export async function startWorker(backend: Backend, lead: { thread: string; perm
       effort: worker.effort,
       permissionMode,
       links: args.links,
-      // Whoever asked from a paired desktop must be able to reach it.
-      hideFromComputers: lead.paired ? false : hideFromComputers,
+      hideFromComputers,
     },
     lead.paired ? undefined : lead.thread,
     watch, undefined, undefined, { recheck, overrideUsageStop: args.overrideUsageStop === true, ...(lead.paired && { pairedLead: lead.thread, pairedDevice: lead.device }) },

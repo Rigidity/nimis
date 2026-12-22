@@ -15,7 +15,7 @@ import type { Store } from "./db";
 import { frameWatchNote, isNimisNote, watchNoteLines } from "@shared/watchNote";
 
 type DesktopStore = Pick<Store, "isHiddenFromComputers" | "isPrivateHome" | "hasHiddenThreads" | "getThread" | "getValue" | "toolCallInput" | "toolCallResult">;
-export type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
+type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
 
 const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** Stands for a hidden thread wherever something must be said. */
@@ -28,6 +28,9 @@ const FOLLOW_UP = new RegExp(`(\\n\\n${FOLLOW_UP_FOR})thread ([0-9a-f-]{36})(?=\
 const WATCHER = new RegExp(`(${literal(WATCHER_ANSWER)}|${literal(WATCHER_DENIAL)})([0-9a-f-]{36})`, "g");
 // A watch update quotes the call that waits for approval, which can be one that starts a hidden thread (see watchLine).
 const WAITING_CALL = /( is waiting for approval \S+ to use Nimis · [\w ]+): "(?:[^"\\]|\\.)*"/g;
+/** How many threads there are, as a relaunch's approval and list_projects give it, which tells of hidden ones. */
+const WORKING = / (?:No other thread is|\d+ other threads? (?:is|are)) working(?=[;.])/;
+const ACTIVE = /("activeThreads":\s*)\d+/g;
 const REQUEST = /^(Nimis · [\w ]+): "[\s\S]*"$/;
 const FORK = new RegExp(`^${FORKED_FROM}[\\s\\S]*”\\.`);
 
@@ -71,7 +74,10 @@ export class DesktopView {
   }
 
   approval(r: ApprovalRequest): ApprovalRequest {
-    return this.hidesCall(r.toolName, r.input) ? { ...r, input: { note: HIDDEN_NOTE } } : r;
+    if (this.hidesCall(r.toolName, r.input)) return { ...r, input: { note: HIDDEN_NOTE } };
+    const { effect } = r.input as { effect?: unknown };
+    return r.toolName === NIMIS_TOOL + "relaunch_nimis" && typeof effect === "string" && this.store.hasHiddenThreads()
+      ? { ...r, input: { ...r.input, effect: effect.replace(WORKING, " Other threads may be working") } } : r;
   }
 
   queue(q: ThreadQueue): ThreadQueue {
@@ -158,6 +164,7 @@ export class DesktopView {
       const { images: _images, ...rest } = r;
       return { ...rest, text: HIDDEN_NOTE };
     }
+    if (call?.name === NIMIS_TOOL + "list_projects") return { ...r, text: r.text.replace(ACTIVE, "$1null") };
     const text = r.text.replace(WATCHER, (all, lead: string, id: string) => (this.hidden(id) ? `${lead}hidden` : all));
     return text === r.text ? r : { ...r, text };
   }

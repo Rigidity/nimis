@@ -1381,7 +1381,7 @@ Show Nimis settings, or change them when the user asked (userRequested): attenti
 - `beads` — The project's Beads access for agents.
 - `threadId` — The thread for autoSettle, hideFromComputers or pr.
 - `autoSettle` — This thread's auto-settle, overriding the default.
-- `hideFromComputers` — Hide this thread from the user's other computers (true) or show it there (false), overriding the default. Threads it starts later begin hidden too.
+- `hideFromComputers` — Hide this thread from the user's other computers (true) or show it there (false), overriding the default. Threads a hidden thread starts begin hidden too.
 - `pr` — A PR the thread implements, as owner/repo#number, for prConflicts.
 - `prConflicts` — Pause (false) or resume (true) resolving this PR's merge conflicts; resuming also clears a block. Only applies while resolveConflicts is on.
 - `userRequested` — When the user asked for this. Required to change anything.
