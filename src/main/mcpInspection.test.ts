@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
 import { legacyPrivateAssistant, withhold, commit, makeProject, sh, waitFor } from "../test/helpers";
 import { claudeRecord } from "./claude/events";
@@ -9,6 +9,7 @@ import { watchLine } from "./watches";
 import { parseWatchLine } from "@shared/watchUpdate";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { agentTime } from "./agentTime";
+import { replyCursor } from "./replyPage";
 import { ASSISTANT_MESSAGES_ONLY, INSPECTION_UNAVAILABLE, MESSAGE_GUIDANCE } from "./mcpInspection";
 
 async function fixture(workspace: "local" | "worktree" = "local") {
@@ -51,6 +52,7 @@ it("only registers read-only inspections, shows only an assistant's messages and
     if (name === "get_events" || name === "search_thread") expect(result.isError).toBeFalsy();
     else expect(result).toMatchObject({ isError: true, content: [{ text: name === "read_message" ? INSPECTION_UNAVAILABLE : ASSISTANT_MESSAGES_ONLY }] });
   }
+  t.store.appendEvent(assistant.id, { kind: "user", text: "welcome back", welcome: true, fromNimis: true });
   t.store.appendEvent(assistant.id, { kind: "reply", blocks: [{ type: "text", text: "compost ".repeat(1000) }] });
   const target = { threadId: assistant.id };
   t.backend.sendUserMessage(assistant.id, "question");
@@ -58,10 +60,12 @@ it("only registers read-only inspections, shows only an assistant's messages and
   const [request] = t.backend.pendingApprovals();
   const own = await nimisMcp(t.backend, assistant.id).call("get_thread", target);
   expect(JSON.parse(own.content[0].text).waitingFor[0]).toMatchObject({ approvalId: request.id, canAllow: false, whyNot: expect.stringMatching(/its own/) });
-  t.store.appendEvent(assistant.id, { kind: "user", text: "welcome back", welcome: true, fromNimis: true });
+  vi.spyOn(t.backend, "reviewTurn").mockReturnValue("turn");
   const seen = await t.call("get_thread", target);
   expect(seen.recentMessages.map((m: { text: string }) => m.text)).toEqual([expect.stringContaining("compost"), "question", "Before I start, a couple of questions."]);
   expect(seen).not.toHaveProperty("waitingFor");
+  // Its reply is no worker's report to confirm.
+  expect(seen.recentMessages.at(-1).from).toBe("assistant");
   expect(seen).not.toHaveProperty("completionToken");
   t.backend.resolveApproval(request.id, false);
   for (const input of [{ limit: 0 }, { limit: 26 }, { limit: 1.5 }, { beforeSeq: -1 }, { query: " " }, { query: "x".repeat(129) }]) {
@@ -224,6 +228,13 @@ it("refuses unshown messages, nested replies and sensitive history by sequence",
   const target = store.appendEvent(other.id, { kind: "reply", blocks: [{ type: "text", text: report }] });
   expect(target.seq).toBe(read_message.seq);
   expect((await tools.call("read_message", { threadId: other.id, ...read_message })).isError).toBe(true);
+  // Nor with a valid cursor, for what get_events never shows.
+  const unshown = [nested,
+    store.appendEvent(id, { kind: "user", text: "hello again", welcome: true, fromNimis: true }),
+    store.appendEvent(id, { kind: "user", text: "withdrawn", requeued: true }),
+    store.appendEvent(id, { kind: "user", text: "row ".repeat(9000) }),
+    store.appendEvent(id, { kind: "error", text: "failed" })];
+  for (const { seq } of unshown) expect((await tools.call("read_message", { threadId: id, ...replyCursor(id, seq, 0) })).isError).toBe(true);
   for (const { seq } of [nested, hidden, user]) {
     expect((await tools.call("read_message", { threadId: id, ...read_message, seq })).isError).toBe(true);
   }

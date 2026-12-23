@@ -2207,7 +2207,7 @@ export class Desktops {
   }
   /** Continue across desktop boundaries, checking local paths each time we come back here. */
   async watchCircle(watcher: string, exits: string[]) {
-    // The private assistant can never be a watch target, so no path leads back to it.
+    // The assistant can never be a watch target, so no path leads back to it.
     if (this.backend.getThread(watcher)?.assistant) return false;
     const next = new Set(exits);
     for (const id of next) {

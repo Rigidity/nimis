@@ -267,7 +267,9 @@ describe("the assistant", () => {
     // Assistants read one another's messages, and nothing more.
     expect(await t.call(first.id, "read_message", request)).toEqual(await t.call(blank.id, "read_message", request));
     for (const name of ["get_events", "search_thread"] as const) {
-      expect((await t.call(first.id, name, { threadId: blank.id, query: "garden" })).text).toContain("plan the garden");
+      const args = { threadId: blank.id, query: "garden" };
+      const provider = await nimisMcp(t.backend, first.id).server().tools.find(d => d.name === name)!.run(args);
+      for (const text of [(await t.call(first.id, name, args)).text, JSON.stringify(provider)]) expect(text).toContain("plan the garden");
     }
     for (const name of ["get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
       expect(await t.call(first.id, name, { threadId: blank.id, section: "staged", path: "README.md" })).toMatchObject({ error: true, text: ASSISTANT_MESSAGES_ONLY });
@@ -517,6 +519,12 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.results(other.id).length > 0 && t.idle(other.id), "the other thread's turn");
     expect(await t.call(other.id, "settle_thread", { threadId: assistant.id })).toMatchObject({ error: true, text: expect.stringMatching(/doesn't settle/) });
+    // Nor can one watch it or follow its PRs, which would bring its messages to the watcher.
+    const second = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" }, permissionMode: "bypassPermissions" });
+    for (const watcher of [other.id, second.id]) for (const follow of [{}, { followPr: "octo/demo#1", userRequested: true }]) {
+      expect(await t.call(watcher, "watch_thread", { threadId: assistant.id, events: ["finished", "pr"], ...follow })).toMatchObject({ error: true, text: "Other threads can't watch the assistant." });
+      expect(t.store.watchersOf(assistant.id)).toEqual([]);
+    }
     // Nor by itself, idle or in the middle of a turn (where a thread settling itself waits for the turn to end).
     expect(await t.call(assistant.id, "settle_thread", { threadId: assistant.id })).toMatchObject({ error: true, text: expect.stringMatching(/doesn't settle/) });
     t.backend.sendMessage(assistant.id, "slow");

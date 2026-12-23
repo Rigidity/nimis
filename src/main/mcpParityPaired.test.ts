@@ -230,10 +230,11 @@ for (const path of ["server", "direct"] as const)
         return result.error ? result : JSON.parse(result.text);
       };
 
+      const request = store.appendEvent(worker, { kind: "user", text: "Plant the beds. ".repeat(600) + "Then water them.", fromUser: true });
       store.appendEvent(worker, { kind: "user", text: "needle question", fromUser: true });
       const long = "word ".repeat(1500) + "needle ending";
       hooks.onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text: long }] } });
-      await waitFor(() => backend.recentMessageEvents(worker, 5).length >= 3, "reply recorded");
+      await waitFor(() => backend.recentMessageEvents(worker, 5).length >= 4, "reply recorded");
       const events = await record("get_events", { limit: 2 });
       await record("get_events", { beforeSeq: events.nextBeforeSeq, limit: 1 });
       const found = await record("search_thread", { query: "NEEDLE" });
@@ -253,6 +254,11 @@ for (const path of ["server", "direct"] as const)
       // Arguments a direct call checks itself; the server's client checks them before calling.
       if (path === "direct") for (const input of [{ limit: 0 }, { query: " " }]) await record("search_thread", { query: "needle", ...input });
       await record("search_thread", { query: "  needle ending " });
+      // So is a long message from the user.
+      const [asked] = (await record("get_events", { beforeSeq: request.seq + 1, limit: 1 })).items;
+      let part = await record("read_message", asked.read_message);
+      while (part.read_message) part = await record("read_message", part.read_message);
+      expect(part.text).toMatch(/Then water them\.$/);
 
       store.enqueue({ threadId: worker, id: "first", text: "draft", createdAt: 1, attachments: [] });
       store.enqueue({ threadId: worker, id: "second", text: "draft", createdAt: 2, attachments: [] });
