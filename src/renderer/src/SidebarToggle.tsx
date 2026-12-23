@@ -86,7 +86,7 @@ export function SidebarToggle({ sidebar, linkedNeeds, mac = isMac }: {
           className={cn("relative mr-auto text-muted-foreground pointer-coarse:size-8", mac ? "ml-20" : "ml-2")}
           onClick={toggle}
         >
-          <PanelLeft />
+          <PanelLeft className="size-4" />
           {needs && <span className="absolute top-0 right-0 size-2 rounded-full bg-info ring-2 ring-background" />}
         </Button>
       </TooltipTrigger>
