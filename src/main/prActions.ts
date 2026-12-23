@@ -222,8 +222,8 @@ export function checkReview(review: PrReview): PrReview {
   return { event, head, body: plain(body), comments: comments.map((c) => ({ ...c, body: plain(c.body) })) };
 }
 
-/** What a review says. An approval is of its commit; anything else says the same wherever it's posted. */
-const saying = ({ event, head, body, comments }: PrReview) => JSON.stringify([event, event === "approve" && head, body, comments.map((c) => [c.path, c.start.side, c.start.line, c.end.side, c.end.line, c.body])]);
+/** What a review says. An approval and line comments are of their commit; a summary says the same on any. */
+const saying = ({ event, head, body, comments }: PrReview) => JSON.stringify([event, (event === "approve" || comments.length > 0) && head, body, comments.map((c) => [c.path, c.start.side, c.start.line, c.end.side, c.end.line, c.body])]);
 
 /** How often a PR GitHub is still working out is asked about again, and after how long. */
 const UNKNOWN_TRIES = 3;
@@ -267,7 +267,7 @@ export class PrActions {
         // An approval of an older commit doesn't approve this one.
         const outdated = e.event === "approve" && review.event === "approve" && e.head !== review.head && !e.comments.length;
         if (!posted || outdated) continue;
-        // GitHub doesn't say which side or first line a comment is on, so it may be another try that differs only there.
+        // What was found is matched without its comments' sides and first lines, so it may be another try that differs only there.
         const same = posted.stands && earlier.every((o) => saying(o) === saying(review) || findPosted(before.reviews, o)?.url !== posted.url);
         return { url: posted.url, was: same && saying(e) === saying(review) ? "already" : "older" };
       }

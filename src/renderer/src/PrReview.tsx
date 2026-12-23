@@ -12,7 +12,7 @@ import { count } from "./activity";
 import type { DiffQuote } from "./diffQuotes";
 import { errorText } from "./errors";
 import type { ShownPr } from "./prThreads";
-import { EMPTY, isEmpty, lineComment, notReady, PUSHED, reviewDrafts } from "./reviewDraft";
+import { isEmpty, lineComment, notReady, PUSHED, reviewDrafts } from "./reviewDraft";
 
 function useReviewDraft(threadId: string, ref: string) {
   const get = () => reviewDrafts.get(threadId, ref);
@@ -68,10 +68,9 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
     onPosted();
   }
   function discard() {
-    reviewDrafts.edit(threadId, ref, EMPTY);
+    const putBack = reviewDrafts.discard(threadId, ref);
     const undo = () => {
-      if (isEmpty(reviewDrafts.get(threadId, ref).draft)) reviewDrafts.edit(threadId, ref, draft);
-      else toast.error(`You’ve started another review of ${ref}, so the discarded one wasn’t put back.`);
+      if (!putBack()) toast.error(`You’ve started another review of ${ref}, so the discarded one wasn’t put back.`);
     };
     toast(`Discarded your review of ${ref}`, { description: draft.tried.length ? "If an earlier try reached GitHub, it’s still there." : undefined, action: { label: "Undo", onClick: undo } });
   }

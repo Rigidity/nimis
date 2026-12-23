@@ -8,7 +8,7 @@ import { ReviewComments } from "./ChangesPanel";
 import { CommentOnGitHub, MergePrompt, PrActionButtons, ReviewComposer } from "./PrReview";
 import type { ShownPr } from "./prThreads";
 import type { PrMergeStatus } from "@shared/prActions";
-import { type DraftComment, EMPTY, lineComment, notReady, type ReviewDraft, reviewDrafts, ReviewDrafts } from "./reviewDraft";
+import { type DraftComment, lineComment, notReady, type ReviewDraft, reviewDrafts, ReviewDrafts } from "./reviewDraft";
 
 const comment = (more: Partial<DraftComment> = {}): DraftComment => ({ path: "a.ts", start: { side: "next", line: 3 }, end: { side: "next", line: 3 }, body: "Why?", label: "a.ts:3-3", code: " x", ...more });
 const draft = (more: Partial<ReviewDraft> = {}): ReviewDraft => ({ event: "comment", body: "", head: null, comments: [], approves: null, tried: [], found: null, ...more });
@@ -85,6 +85,25 @@ describe("ReviewDrafts", () => {
     expect(send.mock.calls).toEqual([["t", "o/r#1", one, [one]]]);
   });
 
+  it("forgets earlier tries when discarded, and looks for them again once that's undone", async () => {
+    const drafts = new ReviewDrafts(new DraftStore(() => undefined));
+    const send = vi.fn(async (_id: string, _ref: string, _review: unknown, _tried: { body: string }[]) => Promise.reject(new Error("offline")));
+    const tried = () => send.mock.calls.at(-1)![3].map((r) => r.body);
+    drafts.edit("t", "o/r#1", { body: "One" });
+    await drafts.post("t", "o/r#1", "c1", send);
+    const undo = drafts.discard("t", "o/r#1");
+    expect(drafts.get("t", "o/r#1")).toEqual({ busy: false, error: "", draft: draft() });
+    expect(undo()).toBe(true);
+    await drafts.post("t", "o/r#1", "c1", send);
+    expect(tried()).toEqual(["One"]);
+    const late = drafts.discard("t", "o/r#1");
+    drafts.edit("t", "o/r#1", { body: "Two" });
+    expect(late()).toBe(false);
+    await drafts.post("t", "o/r#1", "c1", send);
+    expect(tried()).toEqual([]);
+    expect(drafts.get("t", "o/r#1").draft.body).toBe("Two");
+  });
+
   it("never sends a review that isn't ready", async () => {
     const drafts = new ReviewDrafts(new DraftStore(() => undefined));
     const send = vi.fn(async () => ({ url: "u", was: "posted" as const }));
@@ -92,7 +111,7 @@ describe("ReviewDrafts", () => {
     drafts.add("t", "o/r#1", "c1", comment());
     drafts.edit("t", "o/r#1", { event: "approve", approves: "c2" });
     expect(await drafts.post("t", "o/r#1", "c2", send)).toBeNull();
-    drafts.edit("t", "o/r#1", { ...EMPTY, event: "approve", approves: "c1" });
+    drafts.edit("t", "o/r#1", { comments: [], event: "approve", approves: "c1" });
     expect(await drafts.post("t", "o/r#1", "c2", send)).toBeNull();
     expect(send).not.toHaveBeenCalled();
     expect(await drafts.post("t", "o/r#1", "c1", send)).toMatchObject({ was: "posted" });

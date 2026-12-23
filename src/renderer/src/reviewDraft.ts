@@ -36,7 +36,7 @@ interface ReviewState {
   error: string;
 }
 
-export const EMPTY: ReviewDraft = { event: "comment", body: "", head: null, comments: [], approves: null, tried: [], found: null };
+const EMPTY: ReviewDraft = { event: "comment", body: "", head: null, comments: [], approves: null, tried: [], found: null };
 export const isEmpty = (d: ReviewDraft) => d.event === "comment" && !d.body && !d.comments.length && !d.tried.length;
 
 function read(raw: string): ReviewDraft {
@@ -86,6 +86,17 @@ export class ReviewDrafts {
 
   add(threadId: string, ref: string, head: string, comment: DraftComment) {
     this.edit(threadId, ref, { head, comments: [...this.get(threadId, ref).draft.comments, comment] });
+  }
+
+  /** Empties the draft, forgetting earlier tries too. Returns an undo, which won't replace a review written since. */
+  discard(threadId: string, ref: string): () => boolean {
+    const { draft } = this.get(threadId, ref);
+    this.edit(threadId, ref, EMPTY);
+    return () => {
+      if (!isEmpty(this.get(threadId, ref).draft)) return false;
+      this.edit(threadId, ref, draft);
+      return true;
+    };
   }
 
   /**

@@ -90,6 +90,7 @@ describe("whether a PR can merge", () => {
     expect(status({ mergeStateStatus: "BLOCKED", reviewDecision: "CHANGES_REQUESTED" })).toMatchObject({ blocked: "A reviewer requested changes.", warnings: [] });
     expect(status({ mergeStateStatus: "BLOCKED" }).blocked).toContain("GitHub didn’t say which");
     expect(status({ mergeStateStatus: "SOMETHING_NEW" }).blocked).toContain("GitHub didn’t say which");
+    expect(status({ mergeStateStatus: "HAS_HOOKS" }).blocked).toBeNull();
     // Whatever GitHub calls the PR as a whole.
     expect(status({ reviewDecision: "REVIEW_REQUIRED" }).blocked).toBe("It needs an approving review.");
     expect(status({ mergeStateStatus: "UNSTABLE" }, {}, [run("test", null)]).blocked).toContain("haven’t passed yet: test");
@@ -181,11 +182,12 @@ describe("PrActions", () => {
     expect(t.github.writes).toHaveLength(2);
   });
 
-  it("doesn't take a comment for one moved to another side or a longer range", async () => {
+  it("doesn't take a comment for one moved to another commit, side or range", async () => {
     const at = (start: ReturnType<typeof line>, end = start) => review({ comments: [{ path: "a.ts", start, end, body: "Why?" }] });
-    for (const moved of [at(line(4, "old")), at(line(2), line(4))]) {
+    for (const moved of [at(line(4, "old")), at(line(2), line(4)), { ...at(line(4)), head: "c2" }]) {
       const t = setup();
       const first = at(line(4));
+      t.github.setStatus("o/r", 1, { head: moved.head });
       await t.prs.submitReview("o/r", 1, first, []);
       expect(await t.prs.submitReview("o/r", 1, moved, [first])).toMatchObject({ was: "older" });
       // Nor once the moved one was tried as well, without getting there.
@@ -357,6 +359,9 @@ describe("PrActions", () => {
     read.mockResolvedValueOnce({ ...real, unknown: true, blocked: "working out" }).mockResolvedValueOnce(real);
     expect(await t.prs.mergeStatus("o/r", 1)).not.toHaveProperty("id");
     expect(read).toHaveBeenCalledTimes(5);
+    // Merging waits for it the same way.
+    read.mockResolvedValueOnce({ ...real, unknown: true, blocked: "working out" }).mockResolvedValueOnce(real);
+    expect(await t.prs.merge("o/r", 1, now)).toBe("merged");
   });
 });
 
