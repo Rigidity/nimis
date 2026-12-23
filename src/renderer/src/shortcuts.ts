@@ -1,13 +1,14 @@
 // The app's keyboard shortcuts. Kept free of React so they can be tested.
 
 /** What each shortcut does. */
-export type Shortcut = "palette" | "new-thread" | "settings";
+export type Shortcut = "palette" | "new-thread" | "settings" | "sidebar";
 
 /** Each shortcut's key, pressed with ⌘ on a Mac and Ctrl elsewhere. */
 const KEYS: Record<Shortcut, string> = {
   palette: "k",
   "new-thread": "n",
   settings: ",",
+  sidebar: "b",
 };
 
 /** The parts of a keydown event that pick a shortcut. */

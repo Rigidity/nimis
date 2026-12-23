@@ -9,12 +9,16 @@ describe("shortcutFor", () => {
     expect(shortcutFor(press("K", { metaKey: true }), true)).toBe("palette");
     expect(shortcutFor(press("n", { metaKey: true }), true)).toBe("new-thread");
     expect(shortcutFor(press(",", { metaKey: true }), true)).toBe("settings");
+    expect(shortcutFor(press("b", { metaKey: true }), true)).toBe("sidebar");
   });
 
   it("leaves Ctrl alone on a Mac, where text fields edit with it, and takes it elsewhere", () => {
     expect(shortcutFor(press("k", { ctrlKey: true }), true)).toBeNull();
     expect(shortcutFor(press("k", { ctrlKey: true }), false)).toBe("palette");
     expect(shortcutFor(press("k", { metaKey: true }), false)).toBeNull();
+    // Ctrl+B moves the cursor back in a Mac's text fields.
+    expect(shortcutFor(press("b", { ctrlKey: true }), true)).toBeNull();
+    expect(shortcutFor(press("b", { ctrlKey: true }), false)).toBe("sidebar");
   });
 
   it("ignores other modifiers, other keys, plain keys and composing", () => {

@@ -44,7 +44,7 @@ import { undoneRanges } from "@shared/rollback";
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { followCodingPreset, fromCodingPreset, textHash } from "./codingPreset";
-import { MAX_CHECKLIST, type ChecklistItem } from "@shared/checklist";
+import { MAX_CHECKLIST, type ChecklistChange, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
 import { type LinkRecord } from "./links";
 import { PrOutcomes } from "./prOutcomes";
@@ -3230,17 +3230,30 @@ export class Store {
       .map(r => ({ id: Number(r.id), text: String(r.text), createdAt: Number(r.created_at) }));
   }
 
-  /** Adds and removes in one transaction; ids not on the owner's list are left alone. */
-  editChecklist(owner: string | null, add: readonly string[], remove: readonly number[], now: number): void {
+  /** Adds, removes and updates in one transaction. An id not on the owner's list fails the whole edit, without saying whether it's on another's. */
+  editChecklist(owner: string | null, add: readonly string[], remove: readonly number[], now: number,
+    update: readonly Pick<ChecklistItem, "id" | "text">[] = []): ChecklistChange {
     this.db.exec("BEGIN");
     try {
-      const del = this.db.prepare("DELETE FROM checklist WHERE id = ? AND owner_id IS ?");
-      for (const id of remove) del.run(id, owner);
-      const count = Number(this.db.prepare("SELECT count(*) AS n FROM checklist WHERE owner_id IS ?").get(owner)?.n ?? 0);
-      if (count + add.length > MAX_CHECKLIST) throw new Error(`Your checklist holds at most ${MAX_CHECKLIST} items. Remove finished ones first.`);
+      const items = new Map(this.listChecklist(owner).map(item => [item.id, item]));
+      const removed = new Set(remove);
+      const updated = new Map(update.map(({ id, text }) => [id, text]));
+      for (const id of [...removed, ...updated.keys()]) {
+        if (!items.has(id)) throw new Error(`Nothing changed: item ${id} isn't on your checklist. Check list_checklist.`);
+        if (removed.has(id) && updated.has(id)) throw new Error(`Nothing changed: item ${id} is in both update and remove.`);
+      }
+      if (updated.size < update.length) throw new Error("Nothing changed: update names the same item twice.");
+      const total = items.size - removed.size + add.length;
+      if (add.length && total > MAX_CHECKLIST) throw new Error(`Your checklist holds at most ${MAX_CHECKLIST} items. Remove finished ones first.`);
+      const set = this.db.prepare("UPDATE checklist SET text = ? WHERE id = ?");
+      for (const [id, text] of updated) set.run(text, id);
+      // Before removing, since SQLite can give a new item the id of one just removed.
       const insert = this.db.prepare("INSERT INTO checklist (owner_id, text, created_at) VALUES (?, ?, ?)");
-      for (const text of add) insert.run(owner, text, now);
+      const added = add.map(text => ({ id: Number(insert.run(owner, text, now).lastInsertRowid), text, createdAt: now }));
+      const del = this.db.prepare("DELETE FROM checklist WHERE id = ?");
+      for (const id of removed) del.run(id);
       this.db.exec("COMMIT");
+      return { added, updated: [...updated].map(([id, text]) => ({ ...items.get(id)!, text })), removed: [...removed], total };
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
