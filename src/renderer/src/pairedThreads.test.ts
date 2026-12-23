@@ -330,9 +330,10 @@ it("uses two compact timeline selects with help for the current choices", async 
 });
 
 function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCalls: Settings["collapseToolCalls"] | undefined,
-  { control = false, running = false, intermediateText, approvals = [], partial = null, focus, turns }: {
+  { control = false, running = false, intermediateText, approvals = [], partial = null, focus, turns, ...rollback }: {
     control?: boolean; running?: boolean; intermediateText?: Settings["intermediateText"]; approvals?: ApprovalRequest[];
     partial?: string | null; focus?: { seq: number }; turns?: TurnChanges[];
+    rollbackSeqs?: ReadonlySet<number>; undoSeq?: number | null; onRollBack?: (seq: number) => void;
   } = {}) {
   const noop = () => {};
   return renderToStaticMarkup(createElement(Timeline, {
@@ -340,7 +341,7 @@ function renderPairedTimeline(event: ThreadEvent | ThreadEvent[], collapseToolCa
     readAloud: false, collapseToolCalls, intermediateText, focus, turns, onOpenTurn: noop, paired: { partial, tasks: new Set<string>() },
     events: [event].flat().map((event, i) => ({ threadId: "t", seq: i + 1, at: 1, event })),
     approvals, forks: [], forkSeqs: new Set<number>(), onFork: noop, onOpenLocal: noop, onOpenThread: noop, onError: noop,
-    openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined,
+    openAgent: null, onOpenAgent: noop, agentPanel: null, onDraftReply: control ? noop : undefined, ...rollback,
   }));
 }
 
@@ -350,7 +351,18 @@ it("links to what a turn changed under the event that ended it", () => {
   const html = renderPairedTimeline([done, done, { kind: "error", text: "It crashed." }], "routine", { turns: [turn(3, 3), turn(2, 0), turn(1, 2)] });
   expect(html.match(/\d files?(?= )/g)).toEqual(["2 files", "3 files"]);
   expect(html.indexOf("It crashed.")).toBeLessThan(html.indexOf("3 files"));
-  expect(renderPairedTimeline(done, "routine")).not.toContain("Show what changed during this turn");
+  expect(renderPairedTimeline(done, "routine")).not.toContain("Show what changed");
+});
+
+it("offers going back only at the replies it's given, and Undo at the rollback", () => {
+  const reply = (id: string): ThreadEvent[] => [{ kind: "user", text: id }, { kind: "reply", id, blocks: [{ type: "text", text: `Did ${id}.` }] }, { kind: "turn-end", ok: true, durationMs: 1, turns: 1, sessionCostUsd: null }];
+  const events = [...reply("a"), ...reply("b"), { kind: "rolled-back", to: 3, prompt: "a" } as ThreadEvent];
+  const html = renderPairedTimeline(events, "routine", { rollbackSeqs: new Set([5]), undoSeq: 7, onRollBack: () => {} });
+  expect(html.match(/Roll back to here/g)).toHaveLength(1);
+  expect(html.indexOf("Did b.")).toBeLessThan(html.indexOf("Roll back to here"));
+  expect(html).toMatch(/Rolled back to after[\s\S]*Undo<\/button>/);
+  expect(renderPairedTimeline(events, "routine", { rollbackSeqs: new Set([5]), undoSeq: null, onRollBack: () => {} })).not.toContain("Undo</button>");
+  expect(renderPairedTimeline(events, "routine", { rollbackSeqs: new Set([5]), undoSeq: 7 })).not.toMatch(/Roll back to here|Undo<\/button>/);
 });
 
 it("marks the turns that were rolled back", () => {

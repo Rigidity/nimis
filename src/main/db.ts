@@ -1411,6 +1411,17 @@ function toQueued(r: Row): StoredQueuedMessage {
 }
 
 /** What a rollback changes of a thread, and undoing it puts back. */
+/**
+ * The tools a thread's Codex session was started with, which it keeps: a fingerprint of them, the last
+ * event a new session's history is still to be sent up to, and the thread's earlier sessions with the same ones.
+ */
+interface CodexTools {
+  sessionId: string;
+  fingerprint: string;
+  end?: number;
+  alike?: string[];
+}
+
 const SESSION_COLUMNS = ["provider", "model", "session_id", "cost_usd", "assistant_continuity", "switched_from", "codex_tools", "session_instructions", "headline"];
 
 // A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
@@ -2190,12 +2201,11 @@ export class Store {
     try {
       const event = this.appendEvent(id, { kind: "rolled-back", ...rolled });
       if (!to) this.db.prepare("UPDATE threads SET rolled_back_from = COALESCE(rolled_back_from, '{}') WHERE id = ?").run(id);
-      // A Codex session keeps the tools it was started with, so the copy has those of the one it's from. What
-      // it was last told of Nimis's instructions isn't known, so it's told them again.
+      // What the copy was last told of Nimis's instructions isn't known, so it's told them again.
       else this.db.prepare(`UPDATE threads SET rolled_back_from = json_object('seq', ?1, ${SESSION_COLUMNS.map((c) => `'${c}', ${c}`).join(", ")}),
         provider = ?2, model = ?3, session_id = ?4, cost_usd = 0, assistant_continuity = ?5, switched_from = NULL, session_instructions = NULL, headline = NULL,
-        codex_tools = CASE WHEN codex_tools ->> '$.sessionId' = ?6 THEN json_remove(json_set(codex_tools, '$.sessionId', ?4), '$.end') END, updated_at = ?7 WHERE id = ?8`)
-        .run(event.seq, to.provider, to.model, to.sessionId, JSON.stringify({ seq: event.seq, summary: to.note, pending: true }), to.from, Date.now(), id);
+        codex_tools = ?6, updated_at = ?7 WHERE id = ?8`)
+        .run(event.seq, to.provider, to.model, to.sessionId, JSON.stringify({ seq: event.seq, summary: to.note, pending: true }), this.copiedCodexTools(id, to.from, to.sessionId), Date.now(), id);
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
       return event;
@@ -2272,15 +2282,27 @@ export class Store {
     return row?.session_instructions ?? null;
   }
 
-  codexTools(id: string): { sessionId: string; fingerprint: string; end?: number } | null {
+  codexTools(id: string): CodexTools | null {
     const row = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ? AND session_id = json_extract(codex_tools, '$.sessionId')").get(id);
     return typeof row?.codex_tools === "string" ? JSON.parse(row.codex_tools) : null;
   }
 
+  /** What codex_tools is to be for `copy`, a copy of the thread's session `from`, which has the same tools. Null if those aren't known. */
+  private copiedCodexTools(id: string, from: string, copy: string): string | null {
+    const json = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ?").get(id)?.codex_tools;
+    if (typeof json !== "string") return null;
+    const { sessionId, fingerprint, alike = [] } = JSON.parse(json) as CodexTools;
+    const sessions = [...alike, sessionId];
+    return sessions.includes(from) ? JSON.stringify({ sessionId: copy, fingerprint, alike: sessions } satisfies CodexTools) : null;
+  }
+
   /** Switch only once Codex started successfully. Keep the history boundary through failed sends. */
   startCodexSession(id: string, previous: string | null, sessionId: string, fingerprint: string, end?: number): void {
+    const json = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ?").get(id)?.codex_tools;
+    const last = typeof json === "string" ? (JSON.parse(json) as CodexTools) : null;
+    const alike = last?.fingerprint === fingerprint ? [...new Set([...(last.alike ?? []), last.sessionId])].filter((s) => s !== sessionId) : [];
     const result = this.db.prepare("UPDATE threads SET session_id = ?, codex_tools = ? WHERE id = ? AND session_id IS ? AND provider = 'codex'")
-      .run(sessionId, JSON.stringify({ sessionId, fingerprint, end }), id, previous);
+      .run(sessionId, JSON.stringify({ sessionId, fingerprint, end, ...(alike.length && { alike }) } satisfies CodexTools), id, previous);
     if (!result.changes) throw new Error("The Codex session changed during startup.");
   }
 

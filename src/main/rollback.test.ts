@@ -219,9 +219,9 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     const id = await t.start(write("a.txt", "one\n"));
     await t.turn(id, write("a.txt", "two\n"));
     const [point] = t.points(id);
-    const seen = await t.preview(id, point.seq);
-    if (seen.blocked !== null) throw new Error(seen.blocked);
     for (const change of [() => write("b.txt", "mine\n")(t.cwd(id)), () => void sh(t.cwd(id), "add", "b.txt"), () => void sh(t.cwd(id), "commit", "-qm", "Mine")]) {
+      const seen = await t.preview(id, point.seq);
+      if (seen.blocked !== null) throw new Error(seen.blocked);
       change();
       await expect(t.backend.rollbacks.run(id, point.seq, seen.state)).rejects.toThrow(/changed since you opened this/);
     }
@@ -288,18 +288,42 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(t.sent.at(-1)).toMatch(/rolled this thread back[\s\S]*Your context was compacted[\s\S]*Never touch the docs[\s\S]*go on$/);
   });
 
+  it("knows a Codex copy's tools however many rollbacks it took", async () => {
+    const t = await setup();
+    const id = await t.start(undefined, { provider: "codex" });
+    await t.turn(id);
+    await t.turn(id);
+    const [first, second] = t.points(id);
+    t.store.startCodexSession(id, t.thread(id)!.sessionId, first.sessionId, "tools");
+    const same = () => expect(t.store.codexTools(id)).toMatchObject({ sessionId: t.thread(id)!.sessionId, fingerprint: "tools" });
+    await t.rollBack(id, second.seq);
+    same();
+    // To a turn of the session the copy was made from, then forward to one that was undone.
+    await t.rollBack(id, first.seq);
+    same();
+    await t.rollBack(id, second.seq);
+    same();
+    // A new session with the same tools still knows of them, and one with others doesn't.
+    t.store.startCodexSession(id, t.thread(id)!.sessionId, "new", "tools");
+    await t.rollBack(id, first.seq);
+    same();
+    t.store.startCodexSession(id, t.thread(id)!.sessionId, "newer", "other tools");
+    await t.rollBack(id, second.seq);
+    expect(t.store.codexTools(id)).toBeNull();
+  });
+
   it("keeps a Codex session's own tools with its copy, and gives them back on undo", async () => {
     const t = await setup();
     const id = await t.start(undefined, { provider: "codex" });
     await t.turn(id);
     const { sessionId } = t.thread(id)!;
     const tools = () => t.store["db"].prepare("SELECT codex_tools FROM threads WHERE id = ?").get(id)!.codex_tools as string;
-    t.store["db"].prepare("UPDATE threads SET codex_tools = ? WHERE id = ?").run(JSON.stringify({ sessionId, names: ["link"] }), id);
+    t.store["db"].prepare("UPDATE threads SET codex_tools = ? WHERE id = ?").run(JSON.stringify({ sessionId, fingerprint: "tools" }), id);
     const before = tools();
     t.store.setSessionInstructions(id, "told");
     await t.rollBack(id, t.points(id)[0].seq);
     expect(t.store.sessionInstructions(id)).toBeNull();
-    expect(JSON.parse(tools())).toEqual({ sessionId: t.thread(id)!.sessionId, names: ["link"] });
+    expect(JSON.parse(tools())).toEqual({ sessionId: t.thread(id)!.sessionId, fingerprint: "tools", alike: [sessionId] });
     await t.undo(id);
     expect(tools()).toBe(before);
     expect(t.store.sessionInstructions(id)).toBe("told");
@@ -636,7 +660,8 @@ describe("a rollback is refused", { timeout: 90_000 }, () => {
     await expect(t.preview(id, point.seq)).rejects.toThrow(/on Studio, and rolling back works only/);
     await expect(t.rollBack(id, point.seq)).rejects.toThrow(/on Studio/);
     vi.mocked(t.backend["desktops"].threadDevice).mockRestore();
-    t.backend["committing"].add(realPath(cwd));
+    // It commits the whole checkout, whichever folder of it it's run in.
+    t.backend["committing"].add(join(realPath(cwd), "packages"));
     sh(cwd, "commit", "-q", "--allow-empty", "-m", "x");
     expect((await t.preview(id, point.seq)).blocked).toMatch(/Commit & PR is running/);
     expect(read(cwd, "a.txt")).toBe("two\n");
@@ -706,6 +731,41 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     expect(t.sent.at(-1)).toBe("sent meanwhile");
   });
 
+  it("has kept what it needs for Undo before it writes any file", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const turns = t.backend["turns"];
+    const hold = turns.hold.bind(turns);
+    const seen: unknown[] = [];
+    vi.spyOn(turns, "hold").mockImplementation(async (...args) => {
+      await hold(...args);
+      seen.push(read(t.cwd(id), "a.txt"), t.store.brokenRollbacks());
+    });
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(seen).toEqual(["two\n", [id]]);
+    expect([read(t.cwd(id), "a.txt"), t.store.brokenRollbacks()]).toEqual(["one\n", []]);
+  });
+
+  it("goes on from half-restored files if the user resumes the queue", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    vi.spyOn(t.store, "rollBack").mockImplementationOnce(() => {
+      write("a.txt", "half wri")(t.cwd(id));
+      throw new Error("The disk is full.");
+    });
+    await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow(/stopped partway/);
+    t.backend.sendMessage(id, "go on");
+    t.backend.sendMessage(id, "and then this");
+    expect(t.results(id)).toHaveLength(2);
+    t.backend.resumeQueue(id);
+    await t.idle(id, 4);
+    expect(t.sent.slice(-2)).toEqual(["go on", "and then this"]);
+    await expect(t.preview(id, t.rolledBack(id)[0].seq)).resolves.toMatchObject({ blocked: expect.stringMatching(/moved on/) });
+    expect((await t.preview(id, t.points(id)[0].seq)).blocked).toBeNull();
+  });
+
   it("lets nothing run on half-restored files, nor another rollback start from them", async () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));
@@ -721,6 +781,7 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     // Neither a new session nor a notice makes the files whole.
     expect(t.backend.previewProviderSwitch(id, "codex").blocked).toMatch(/stopped partway. Undo that first/);
     await expect(t.backend.switchProvider(id, { provider: "codex" })).rejects.toThrow(/Undo that first/);
+    await expect(t.backend.commitAndPr(id, { commitMessage: "x", title: "x", body: "", draft: false })).rejects.toThrow(/Undo that first/);
     t.store.appendEvent(id, { kind: "error", text: "acme/app#1 still conflicts after three attempts." });
     // Nothing was queued then, so there was no queue to pause.
     expect(t.backend.getQueue(id).paused).toBeNull();
@@ -748,7 +809,7 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     write("mine.txt", "edited since\n")(t.cwd(id));
     const { sessionId } = t.thread(id)!;
     await t.rollBack(id, t.points(id)[0].seq);
-    const copy = t.thread(id)!.sessionId;
+    await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
     vi.spyOn(t.store, "undoRollback").mockImplementationOnce(() => {
       throw new Error("Killed.");
     });
@@ -762,8 +823,11 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     const [first, stopped] = u.rolledBack(id);
     expect(stopped.cutShort).toMatch(/Nimis closed while/);
     await refused(u, id, first.seq, /stopped partway. Undo that first/);
+    // The thread stays where it was, on the provider it was switched to.
+    expect(await u.preview(id, stopped.seq)).toMatchObject({ blocked: null, returnsTo: null });
     await u.undo(id);
-    expect([read(u.cwd(id), "a.txt"), read(u.cwd(id), "mine.txt"), u.thread(id)?.sessionId]).toEqual(["one\n", null, copy]);
+    expect([read(u.cwd(id), "a.txt"), read(u.cwd(id), "mine.txt"), u.thread(id)?.provider]).toEqual(["one\n", null, "codex"]);
+    expect(await u.preview(id, first.seq)).toMatchObject({ blocked: null, returnsTo: "claude" });
     await u.rollBack(id, first.seq);
     expect([read(u.cwd(id), "a.txt"), read(u.cwd(id), "mine.txt"), u.thread(id)?.sessionId]).toEqual(["two\n", "edited since\n", sessionId]);
     await u.turn(id, undefined, "carry on");

@@ -34,7 +34,7 @@ describe("the rollback confirmation", () => {
       preview: { ...plain, files: [file("a.txt", "modified"), file("b.txt", "deleted")], between: ["a.txt"], left: ["big.bin"], commits: ["Add b", "2", "3", "4", "5", "6", "7"], staged: true, returnsTo: "codex" },
     }));
     for (const part of ["the project folder", "2 files change", "a.txt Edited outside a turn", "Delete b.txt", "1 file also changed outside this thread’s turns, probably by you. That edit is undone too.",
-      "1 file can’t be put back and stays as it is", "big.bin", "7 commits made since stay on the branch", "Add b 2 3 4 5 and 2 more", "Staged changes are unstaged", "goes back to Codex, which ran that turn.", "2 queued messages wait", "port 3000"]) {
+      "1 file can’t be put back and stays as it is", "big.bin", "7 commits made since stay on the branch", "Add b 2 3 4 5 6 7", "Staged changes are unstaged", "goes back to Codex, which ran that turn.", "2 queued messages wait", "port 3000"]) {
       expect(said).toContain(part);
     }
   });

@@ -98,7 +98,7 @@ import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./sc
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
-import { HALF_ROLLED_BACK, type RollbackHost, Rollbacks } from "./rollback";
+import { HALF_ROLLED_BACK, type RollbackHost, Rollbacks, UNDO_FIRST } from "./rollback";
 import { liveEvents } from "@shared/rollback";
 import type { PullReview } from "./github";
 import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
@@ -4425,7 +4425,7 @@ export class Backend {
     if (thread.assistant) return "Switch an assistant's provider in Settings → Assistant.";
     const blocked = this.sessionBlocked(thread, switching);
     if (blocked) return blocked;
-    if (this.rollbacks.stuck(thread.id)) return "The last rollback stopped partway. Undo that first.";
+    if (this.rollbacks.stuck(thread.id)) return UNDO_FIRST;
     const unavailable = this.providerUnavailable(to);
     return unavailable && `${unavailable}.`;
   }
@@ -4433,7 +4433,7 @@ export class Backend {
   /** Why the thread can't leave its session now, or null. Queued messages are kept, so they don't stop it. */
   private sessionBlocked(thread: Thread, switching: boolean): string | null {
     const id = thread.id;
-    if (!switching && this.handoffs.has(id)) return "This thread is already switching.";
+    if (!switching && this.handoffs.has(id)) return "This thread is already switching or being rolled back.";
     if (thread.settledAt !== null) return "Unsettle this thread first.";
     try {
       this.checkCanSend(thread);
@@ -4457,8 +4457,9 @@ export class Backend {
         if (device) throw new Error(`That thread is on ${device}, and rolling back works only with threads on this desktop.`);
         return this.mustThread(id);
       },
-      blocked: (thread, switching) => this.sessionBlocked(thread, switching) ??
-        (this.committing.has(realPath(thread.cwd)) ? "Commit & PR is running in this folder. Wait for it to finish." : null),
+      blocked: (thread, switching) => this.sessionBlocked(thread, switching),
+      // Its folder can be another project's in the same checkout, and it commits all of that.
+      committing: (folder) => [...this.committing].some((path) => withinFolder(path, folder)),
       unavailable: (provider) => this.providerUnavailable(provider),
       working: (id) => isBusy(this.mustThread(id).status) || this.inTurn(id) || this.hasActiveTasks(id) || this.handoffs.has(id),
       duringSwitch: (id, change) => this.duringSwitch(id, change),
@@ -8959,6 +8960,7 @@ export class Backend {
     const { cwd } = this.commitPrCwd(threadId);
     const key = realPath(cwd);
     if (this.handoffs.has(threadId)) throw new Error("This thread is switching or being rolled back. Try again in a moment.");
+    if (this.rollbacks.stuck(threadId)) throw new Error(UNDO_FIRST);
     if (this.committing.has(key)) throw new Error("Commit & PR is already running in this thread's folder.");
     this.committing.add(key);
     try {

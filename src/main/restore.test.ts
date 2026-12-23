@@ -407,6 +407,58 @@ describe("refusing", { timeout: 60_000 }, () => {
     expect([t.read("locked/new.txt"), t.read("README.md")]).toEqual(["new\n", "later\n"]);
   });
 
+  /** Puts the checkout back to `then` as a rollback does, and returns to how it was, as Undo does. */
+  const thereAndBack = async (t: ReturnType<typeof checkout>, then: Snapshot) => {
+    const now = await t.snapshot();
+    const { left } = await t.restore(then);
+    return { left, back: (await t.restore(now)).left };
+  };
+
+  it("can go back to rules that ignored less, if the files they show were recorded", async () => {
+    const t = checkout();
+    t.write(".gitignore", "*.log\nout/\nempty/\n");
+    t.write("app.log", "a\n");
+    t.write("out/deep/b.txt", "b\n");
+    mkdirSync(t.at("empty"));
+    const then = await t.snapshot();
+    t.write(".gitignore", "tmp\n");
+    expect(await thereAndBack(t, then)).toEqual({ left: ["app.log", "out/deep/b.txt"], back: [] });
+    expect([t.read(".gitignore"), t.read("app.log")]).toEqual(["tmp\n", "a\n"]);
+    // Not once there's one that wasn't.
+    const now = await t.snapshot();
+    await t.restore(then);
+    t.write("out/secret.env", "x\n");
+    expect((await t.restore(now)).left).toEqual([".gitignore"]);
+  });
+
+  it("isn't held up by an empty folder that's ignored", async () => {
+    const t = checkout();
+    t.write(".gitignore", "tmp\n");
+    const then = await t.snapshot();
+    t.write(".gitignore", "tmp\ndist/\n");
+    mkdirSync(t.at("dist"));
+    expect((await t.restore(then)).left).toEqual([]);
+    expect(t.read(".gitignore")).toBe("tmp\n");
+  });
+
+  it("leaves an ignored file alone that was only staged, since unstaging hides it from Undo", async () => {
+    const t = checkout();
+    t.write(".gitignore", "dist\n");
+    t.write("dist/app.js", "one\n");
+    sh(t.path, "add", "-f", ".gitignore", "dist/app.js");
+    const then = await t.snapshot();
+    t.write("dist/app.js", "two\n");
+    expect(await thereAndBack(t, then)).toEqual({ left: ["dist/app.js"], back: [] });
+    expect(t.read("dist/app.js")).toBe("two\n");
+    // Once it's committed, it's a file like any other.
+    sh(t.path, "add", "-f", "dist/app.js");
+    sh(t.path, "commit", "-qm", "Add it");
+    const committed = await t.snapshot();
+    t.write("dist/app.js", "three\n");
+    expect(await thereAndBack(t, committed)).toEqual({ left: [], back: [] });
+    expect(t.read("dist/app.js")).toBe("three\n");
+  });
+
   it("won't in the middle of a merge, or while git is busy", async () => {
     const t = checkout();
     await checkSettled(t.path);

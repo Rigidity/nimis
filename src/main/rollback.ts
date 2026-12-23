@@ -26,6 +26,8 @@ export interface RollbackHost {
   blocked(thread: Thread, switching: boolean): string | null;
   /** Why the provider can't run threads now, or null. */
   unavailable(provider: ProviderId): string | null;
+  /** Whether Commit & PR is running in the folder or one inside it. */
+  committing(folder: string): boolean;
   /** Whether the thread is at work, or something it started is. */
   working(id: string): boolean;
   /** Stops the thread's session, then runs `change`. Messages sent meanwhile wait in the queue. */
@@ -49,8 +51,10 @@ interface Target {
   returnsTo: { provider: ProviderId; model: string | null } | null;
 }
 
-/** Why messages wait after that. */
+/** Why messages wait after a rollback stopped partway. */
 export const HALF_ROLLED_BACK = "Rolling back stopped partway. Undo it first, then resume to send these.";
+/** Why it can't do something else until then. */
+export const UNDO_FIRST = "The last rollback stopped partway. Undo that first.";
 const MIXED = "Some files may be missing or from another turn, and the conversation didn't change.";
 const CLOSED = `Nimis closed while this thread was being rolled back. ${MIXED}`;
 const STUCK = `Rolling back stopped partway. ${MIXED}`;
@@ -120,7 +124,7 @@ export class Rollbacks {
     const events = this.store.listEvents(threadId);
     const stuck = stuckRollback(events);
     // Going back from there would make the half-restored files what Undo brings back.
-    if (stuck !== null && stuck !== seq) throw new Refused("The last rollback stopped partway. Undo that first.");
+    if (stuck !== null && stuck !== seq) throw new Refused(UNDO_FIRST);
     const event = events.find((e) => e.seq === seq)?.event;
     const undoing = event?.kind === "rolled-back" ? event : null;
     if (undoing && undoableRollback(events) !== seq) throw new Refused("The thread has moved on since that rollback, so it can't be undone.");
@@ -148,6 +152,7 @@ export class Rollbacks {
     // `target` made sure that it wasn't switching already.
     const blocked = this.host.blocked(this.host.thread(thread.id), true);
     if (blocked) throw new Refused(blocked);
+    if (this.host.committing(folder)) throw new Refused("Commit & PR is running in this folder. Wait for it to finish.");
     for (const other of this.store.listThreads(undefined, true)) {
       if (other.id === thread.id) continue;
       const path = realPath(other.worktreePath ?? other.cwd);
@@ -176,8 +181,7 @@ export class Rollbacks {
       }, at.index);
     } catch (err) {
       // A fork starts from the turn's commit in a worktree of its own, so nothing here is in its way.
-      const forkable = () => forkPoints(this.store.listEvents(thread.id), thread.provider).some((p) => p.seq === target.point?.seq);
-      if (err instanceof Refused && err.message !== CHANGED_MEANWHILE && forkable()) throw new Refused(`${err.message} You can use Fork from here instead.`);
+      if (err instanceof Refused && err.message !== CHANGED_MEANWHILE && forkPoints(this.store.listEvents(thread.id), thread.provider).some((p) => p.seq === target.point?.seq)) throw new Refused(`${err.message} You can use Fork from here instead.`);
       throw err;
     }
   }

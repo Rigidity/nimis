@@ -7,9 +7,9 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { FileChange } from "@shared/types";
-import { defaultRemote, diffFiles, gitBounded, privateIndex, remoteDefaultRef } from "./git";
+import { defaultRemote, diffFiles, gitBounded, hasCommit, privateIndex, remoteDefaultRef } from "./git";
 import { foldPath } from "./insideFolder";
-import { compareSkipped, fillIndex, hasCommit, LIMITS, MAX_FILE_BYTES, run, type SkippedFile, writeTree } from "./turnSnapshots";
+import { compareSkipped, fillIndex, LIMITS, MAX_FILE_BYTES, run, type SkippedFile, writeTree } from "./turnSnapshots";
 
 /** Writing the files can include a filter fetching them (Git LFS), and stopping it partway is worse than waiting. */
 const APPLY_MS = 10 * 60_000;
@@ -102,6 +102,8 @@ export async function commitsSince(cwd: string, head: string | null, snapshot: S
   return titles.map((title) => title || "(no title)");
 }
 
+const isIgnoreFile = (path: string) => path === ".gitignore" || path.endsWith("/.gitignore");
+
 /** Which of `paths` (a folder's ends in "/") the ignore rules in the snapshot cover. */
 async function ignoredThen(cwd: string, commit: string, paths: string[]): Promise<Set<string>> {
   if (!paths.length) return new Set();
@@ -109,7 +111,7 @@ async function ignoredThen(cwd: string, commit: string, paths: string[]): Promis
   return privateIndex(cwd, async (env) => {
     const folder = join(env.GIT_INDEX_FILE!, "..", "ignores");
     await run(cwd, ["read-tree", commit], env);
-    const rules = (await run(cwd, ["ls-files", "-z"], env)).split("\0").filter((p) => p === ".gitignore" || p.endsWith("/.gitignore"));
+    const rules = (await run(cwd, ["ls-files", "-z"], env)).split("\0").filter(isIgnoreFile);
     await run(cwd, ["checkout-index", "-z", "--stdin", `--prefix=${folder}/`], env, rules.map((p) => `${p}\0`).join(""));
     // A rule for folders matches only what is one.
     for (const path of ["", ...paths.filter((p) => p.endsWith("/"))]) await mkdir(join(folder, path), { recursive: true });
@@ -127,11 +129,18 @@ async function ignoredThen(cwd: string, commit: string, paths: string[]): Promis
  * ignored: a `.env` could then be committed, or installed packages be too much to snapshot, so that the
  * rollback couldn't be undone.
  */
-async function ignoresToKeep(cwd: string, env: Record<string, string>, commit: string, differs: Difference[]): Promise<string[]> {
-  const rules = differs.map((d) => d.path).filter((p) => p === ".gitignore" || p.endsWith("/.gitignore"));
+async function ignoresToKeep(cwd: string, env: Record<string, string>, { commit, skipped }: Snapshot, differs: Difference[]): Promise<string[]> {
+  const rules = differs.map((d) => d.path).filter(isIgnoreFile);
   if (!rules.length) return [];
-  const ignored = (await run(cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], env)).split("\0").filter(Boolean);
-  return (await ignoredThen(cwd, commit, ignored)).size === ignored.length ? [] : rules;
+  const ignored = async (...args: string[]) => (await run(cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", ...args, "-z"], env)).split("\0").filter(Boolean);
+  const entries = await ignored("--directory", "--no-empty-directory");
+  const then = await ignoredThen(cwd, commit, entries);
+  const shown = entries.filter((path) => !then.has(path));
+  if (!shown.length) return [];
+  // Those the snapshot has weren't ignored then either, so it shows nothing it didn't.
+  const held = new Set([...(await run(cwd, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit])).split("\0"), ...skipped.map((f) => f.path)]);
+  const isShown = (path: string) => shown.some((s) => path === s || (s.endsWith("/") && path.startsWith(s)));
+  return (await ignored()).some((path) => isShown(path) && !held.has(path)) ? rules : [];
 }
 
 const FILE_MODES = new Set(["100644", "100755"]);
@@ -160,7 +169,7 @@ export async function checkRecordable(cwd: string, head: string | null, tree: st
 }
 
 /** For `--stdin-paths`, which reads a path a line, quoted if need be. */
-const lines = (paths: string[]) => paths.map((p) => `${/^"|[\r\n\\]/.test(p) ? JSON.stringify(p) : p}\n`).join("");
+const pathLines = (paths: string[]) => paths.map((p) => `${/^"|[\r\n\\]/.test(p) ? JSON.stringify(p) : p}\n`).join("");
 
 /**
  * The files among `differs` that `before`, the snapshot of the files as they are, can't give back just so:
@@ -168,7 +177,7 @@ const lines = (paths: string[]) => paths.map((p) => `${/^"|[\r\n\\]/.test(p) ? J
  */
 async function lossy(cwd: string, env: Record<string, string>, differs: Difference[]): Promise<string[]> {
   const files = differs.filter((d) => FILE_MODES.has(d.oldMode));
-  const raw = async (paths: string[]) => (paths.length ? (await run(cwd, ["hash-object", "--no-filters", "--stdin-paths"], undefined, lines(paths))).split("\n") : []);
+  const raw = async (paths: string[]) => (paths.length ? (await run(cwd, ["hash-object", "--no-filters", "--stdin-paths"], undefined, pathLines(paths))).split("\n") : []);
   const ids = await raw(files.map((d) => d.path));
   const filtered = files.flatMap((d, i) => (ids[i] === d.oldId ? [] : [{ path: d.path, id: ids[i] }]));
   if (!filtered.length) return [];
@@ -218,7 +227,8 @@ async function inTheWay(cwd: string, { path, newId, newMode }: Difference, repla
  */
 export async function planRestore(cwd: string, env: Record<string, string>, snapshot: Snapshot, head: string | null): Promise<RestorePlan> {
   const index = (await run(cwd, ["write-tree"], env)).trim();
-  const staged = index !== (await headTree(cwd, head));
+  const committed = await headTree(cwd, head);
+  const staged = index !== committed;
   const { tree: before, skipped } = await fillIndex(cwd, env);
   const differs = await differences(cwd, before, snapshot.commit);
   /** Entries to leave as they are, and whether that's worth telling. */
@@ -231,11 +241,16 @@ export async function planRestore(cwd: string, env: Record<string, string>, snap
   // Files Git was told not to look at (assume-unchanged, skip-worktree) could have any content.
   const unseen = new Set((await run(cwd, ["ls-files", "-v", "-z"], env)).split("\0").flatMap((l) => (/^[a-zS]/.test(l) ? [l.slice(2)] : [])));
   for (const d of differs) if (unseen.has(d.path)) keep.set(d.path, true);
-  for (const path of await ignoresToKeep(cwd, env, snapshot.commit, differs)) keep.set(path, true);
+  const rules = await ignoresToKeep(cwd, env, snapshot, differs);
+  for (const path of rules) keep.set(path, true);
   for (const path of await lossy(cwd, env, differs.filter((d) => d.status !== "A" && !keep.has(d.path)))) keep.set(path, true);
   // A file that was ignored then may have been there already, so it isn't deleted.
   const going = differs.filter((d) => d.status === "D" && !keep.has(d.path));
   for (const path of await ignoredThen(cwd, snapshot.commit, going.map((d) => d.path))) keep.set(path, true);
+  // One that's ignored but staged is out of Undo's sight once it's unstaged, so it isn't changed.
+  const uncommitted = new Set((await differences(cwd, committed, before)).flatMap((d) => (d.status === "A" ? [d.path] : [])));
+  const edited = differs.flatMap((d) => (d.status !== "A" && d.status !== "D" && uncommitted.has(d.path) && !keep.has(d.path) ? [d.path] : []));
+  for (const path of await ignoredThen(cwd, rules.length ? before : snapshot.commit, edited)) keep.set(path, true);
   const deleted = going.map((d) => d.path).filter((path) => !keep.has(path));
   const replaced = new Map([...deleted.map((path) => [foldPath(path), path] as const), ...deleted.map((path) => [path, path] as const)]);
   for (const d of differs) {

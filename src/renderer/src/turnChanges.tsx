@@ -90,7 +90,7 @@ export function turnScope(turn: Pick<TurnChanges, "since" | "reopened">, local: 
 export function TurnLink({ turn, onOpen }: { turn: TurnChanges | undefined; onOpen: ((seq: number) => void) | undefined }) {
   if (!turn || !onOpen || !changedAnything(turn)) return null;
   return (
-    <Button variant="ghost" size="xs" className="text-muted-foreground" title="Show what changed during this turn" onClick={() => onOpen(turn.seq)}>
+    <Button variant="ghost" size="xs" className="text-muted-foreground" title="Show what changed" onClick={() => onOpen(turn.seq)}>
       <FileDiff /> {fileCount(turn)} {turn.files > 0 && <ChangeCounts totals={turn} />}
     </Button>
   );

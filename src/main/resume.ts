@@ -1,7 +1,6 @@
 // Works out how to pick up a turn that was cut off when nimis quit, from the thread's stored events
 // and the session's transcript. Kept free of the backend's state so it can be unit tested.
 
-import { liveEvents } from "@shared/rollback";
 import type { LostTask, MessageAttachment, StoredEvent, TaskType } from "@shared/types";
 import { withAttachments } from "./attachments";
 
@@ -170,11 +169,11 @@ export function inOwnTurn(events: StoredEvent[]): boolean {
  * result after it).
  *
  * A message counts as answered when a result lists it, or when a turn that ended without a result
- * gave it up. A thread is rolled back only while nothing waits for an answer, so nothing before that does. A nudge stands for the messages it covers: they aren't listed on their own, and they're
+ * gave it up. A nudge stands for the messages it covers: they aren't listed on their own, and they're
  * answered when the nudge is. A message sent again by a resume was last sent there, after its nudge.
+ * Nothing from before a rollback still waits, since a thread is rolled back only when nothing does.
  */
-export function unansweredMessages(all: StoredEvent[]): Unanswered[] | null {
-  const events = liveEvents(all);
+export function unansweredMessages(events: StoredEvent[]): Unanswered[] | null {
   const answered = new Set<string>();
   const covered = new Set<string>();
   const nudges = new Map<string, string[]>();

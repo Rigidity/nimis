@@ -178,7 +178,7 @@ type SnapshotStore = Pick<
   "hasThread" | "turnSnapshots" | "turnSnapshot" | "saveTurnSnapshot" | "deleteTurnSnapshots" | "staleTurnSnapshots" | "turnPrompt"
 >;
 
-export async function hasCommit(repo: string, commit: string): Promise<boolean> {
+async function hasCommit(repo: string, commit: string): Promise<boolean> {
   const found = await gitBounded(repo, ["cat-file", "-e", `${commit}^{commit}`], { timeoutMs: LIMITS.gitMs, maxChars: 1024 });
   return found.timedOut || found.code === 0;
 }

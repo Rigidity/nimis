@@ -52,8 +52,8 @@ export function rollbackPoints(events: readonly StoredEvent[], provider: Provide
 
 /**
  * The seq of the thread's last rollback, if it can still be undone: nothing has happened in the
- * conversation since, though the thread may have switched provider, which undoing it undoes too. One that stopped partway and was undone doesn't count, so if it was the Undo of
- * another that stopped, that one can be undone after all.
+ * conversation since but a provider switch, which undoing it takes back too. One that stopped partway
+ * and was undone doesn't count, so if it was the Undo of another that stopped, that one can be undone after all.
  */
 export function undoableRollback(events: readonly StoredEvent[]): number | null {
   for (let before = Infinity; ; ) {

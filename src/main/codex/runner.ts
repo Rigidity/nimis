@@ -233,9 +233,7 @@ export class CodexRunner implements AgentRunner {
       result = await conn.request<Json>("thread/start", { ...common, dynamicTools: tools });
     }
     const thread = isObj(result) && isObj(result.thread) ? result.thread : {};
-    if (fork) {
-      checkFork(result, fork, common.cwd);
-    }
+    if (fork) checkFork(result, fork, common.cwd);
     const threadId = typeof thread.id === "string" ? thread.id : resume ? this.thread.sessionId : null;
     if (!threadId) throw new Error("Codex's app server started a thread without an id.");
     if (this.stopped || this.exited) throw new Error("Codex stopped during startup.");

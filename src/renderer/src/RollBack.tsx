@@ -137,13 +137,10 @@ function Files({ files, between }: { files: FileChange[]; between: string[] }) {
   );
 }
 
-/** The first few names, and how many more there are. */
 function Names({ names, mono = false }: { names: string[]; mono?: boolean }) {
-  const shown = names.slice(0, 5);
   return (
-    <span className={`block text-xs break-all text-muted-foreground ${mono ? "font-mono" : ""}`}>
-      {shown.map((name, i) => <span key={i} className="block">{name}</span>)}
-      {names.length > shown.length && <span className="block font-sans">and {names.length - shown.length} more</span>}
+    <span className={`block max-h-24 overflow-y-auto text-xs break-all text-muted-foreground ${mono ? "font-mono" : ""}`}>
+      {names.map((name, i) => <span key={i} className="block">{name}</span>)}
     </span>
   );
 }
