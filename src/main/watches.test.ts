@@ -391,9 +391,12 @@ describe("direct turns on watched threads", () => {
     const t = await watchedWorker(undefined, "auto");
     const { worker, assistant } = t;
     const before = t.events.length;
+    // The fake watcher would approve it itself, so its turn on the news is held until the user has.
+    const release = holdNextTurn(t.runners[0]);
     t.backend.sendUserMessage(worker, "tool");
     await waitFor(() => t.notes(t.self).length === 1, "approval");
     t.backend.resolveApproval(t.backend.pendingApprovals().find(a => a.threadId === worker)!.id, true);
+    release();
     await waitFor(() => t.notes(t.self).length === 2, "completion");
     t.backend.sendUserMessage(worker, "slow");
     await t.backend.interruptThread(worker);
@@ -995,7 +998,8 @@ describe("delegated PR follow-up", () => {
 
   it.each(["slow work", "run a tool"])("keeps the coordinator active during a watched assignment (%s)", async prompt => {
     const t = await setUp();
-    const worker = await t.child(prompt, "auto");
+    // Not watched for approvals, so the fake coordinator leaves its approval waiting.
+    const worker = await t.child(prompt, "auto", ["finished", "failed", "stopped"]);
     await waitFor(() => t.statusOf(worker) === (prompt === "slow work" ? "running" : "awaiting-approval"), "child");
     await expect(t.backend.settleWhenTurnEnds(t.self)).rejects.toThrow(/Pending work/);
     expect(t.thread(t.self)?.settledAt).toBeNull();
@@ -1320,6 +1324,8 @@ describe("delegated PR follow-up", () => {
     github.setStatus("acme/app", 1, { checks: "failing", running: 0 });
     await t.refresh();
     await waitFor(() => t.results(worker).length === 2 && t.idle(worker), "first fix");
+    // Follow-up waits for a parent whose turn the restart cut off.
+    await waitFor(() => t.notes(parent).length === 1 && t.idle(parent), "the parent's report");
     expect(t.backend.prFollowUp(worker)?.remaining).toBe(2);
     if (cancel) t.backend.unwatchThread(parent, worker);
     t.backend.shutdown();
@@ -2279,7 +2285,9 @@ describe("thread watches", () => {
     const t = await setUp(5);
     const a = await t.start();
     const b = await t.start();
-    t.backend.sendMessage(t.self, "slow waiting");
+    // Held until both reports are queued behind it.
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendMessage(t.self, "waiting");
     for (const id of [a, b]) {
       t.backend.watchThread(t.self, id, ALL);
       t.backend.sendMessage(id, "mixed");
@@ -2292,6 +2300,7 @@ describe("thread watches", () => {
     expect(t.queued(t.self)).toContain("user work");
     t.backend.unwatchThread(t.self, a);
     t.backend.unsnoozeThread(a);
+    release();
     await waitFor(() => t.idle(t.self), "drain");
     expect(t.notes(t.self)).toHaveLength(1);
     expect(t.notes(t.self)[0]).not.toContain(a);
@@ -2302,6 +2311,8 @@ describe("thread watches", () => {
     const t = await setUp(5);
     const worker = await t.start();
     t.backend.watchThread(t.self, worker, ALL);
+    // Only Stop ends this turn.
+    t.runners[0]["timeScale"] = 1000;
     t.backend.sendMessage(t.self, "slow waiting");
     t.backend.sendMessage(worker, "hold me");
     await waitFor(() => t.queued(t.self).length === 1, "queued report");
@@ -2391,7 +2402,7 @@ describe("thread watches", () => {
   });
 
   it("protects background work from agent settlement and reports direct settlement to watchers", async () => {
-    const t = await setUp();
+    const t = await setUp(20, undefined, () => new Promise(() => {}));
     const other = await t.start("hello");
     const worker = await t.child("hello", "bypassPermissions");
     await t.call("watch_thread", { threadId: worker, events: ALL }, other);
@@ -2626,8 +2637,9 @@ describe("answering a watched thread's approvals and questions", () => {
 
   it("lets a watcher allow or deny a tool call, recording which thread answered", async () => {
     const t = await setUp();
-    // Watched for approvals by `other`, not the fake coordinator (which would answer itself).
     const other = await t.start("hello");
+    // The fake watcher would answer from the news itself, so its turn on it is held.
+    holdNextTurn(t.runners[1]);
     const worker = await t.start("hello", "auto");
     await t.call("watch_thread", { threadId: worker, events: ["needs-input"] }, other);
     // Another thread waiting too, which isn't the worker's.
@@ -2687,6 +2699,8 @@ describe("answering a watched thread's approvals and questions", () => {
   it("answers only for a thread watching for needs-input, never its own, and leaves wide removals outside bypass to the user", async () => {
     const t = await setUp();
     const other = await t.start("hello");
+    // The fake watcher would answer from the news itself, so its turn on it is held.
+    holdNextTurn(t.runners[1]);
     const worker = await t.start("hello", "auto");
     await t.call("watch_thread", { threadId: worker, events: ["finished"] }, other);
     t.backend.sendMessage(worker, "run a tool");
