@@ -52,9 +52,9 @@ describe("the UI's colors", () => {
     expect(theirs).toContain("before:text-muted-foreground/50");
     expect(theirs.filter((name) => !covered(name))).toEqual([]);
     const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !covered(match[0]));
-    expect([...new Set(seeThrough.map((f) => f.where))].sort()).toEqual([
+    expect(seeThrough.map((f) => f.where).sort()).toEqual([
       // Rows being dragged, and icons that only repeat what's beside them.
-      "App.tsx: opacity-50", "QueuePanel.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
+      "App.tsx: opacity-50", "App.tsx: opacity-50", "App.tsx: opacity-50", "QueuePanel.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
     ]);
     const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:(?:ring|outline)-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]));
     expect(rings.map((f) => f.where)).toEqual([]);
@@ -264,5 +264,5 @@ it("keeps every color of the built-ins", () => {
   // Tailwind's names for them too, which say what bg-success and the like draw.
   const declared = [":root", ".dark", "@theme inline"].flatMap((block) => css.slice(css.indexOf(`\n${block} {`), css.indexOf("\n}", css.indexOf(`\n${block} {`))).match(/--[\w-]+: [^;]+;/g) ?? []);
   expect(declared.length).toBeGreaterThan(80);
-  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("2e5fc51d3036c8aa");
+  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("af1f9543f7ea9ec5");
 });

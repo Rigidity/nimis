@@ -58,7 +58,7 @@
   --input-border: var(--input);
   /* Status text among the assistant's updates */
   --warning-strong: oklch(0.473 0.137 46.201);
-  --destructive-strong: var(--destructive);
+  --destructive-strong: oklch(0.505 0.213 27.518);
   /* Added lines in an assistant settings diff */
   --added: oklch(0.696 0.17 162.48);
   /* How strongly a diff's changed words are tinted */
@@ -112,6 +112,7 @@
   --destructive-fill: var(--destructive);
   --destructive-button: color-mix(in oklab, var(--destructive) 60%, transparent);
   --warning-strong: var(--warning);
+  --destructive-strong: var(--destructive);
 }
 
 @theme inline {
