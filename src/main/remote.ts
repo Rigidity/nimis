@@ -158,6 +158,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   settleThread: "id",
   unsettleThread: "id",
   setAutoSettle: "id",
+  setHideFromComputers: "id",
   snoozeThread: "id",
   unsnoozeThread: "id",
   deleteThread: "id",

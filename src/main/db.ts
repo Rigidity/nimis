@@ -970,6 +970,20 @@ export const MIGRATIONS = [
    );`,
   // What a thread goes back to if the provider it just switched to can't start (see Store.switchProvider).
   `ALTER TABLE threads ADD COLUMN switched_from TEXT;`,
+  // NULL follows the hideFromComputers setting. A deleted thread that was hidden leaves its id behind, since
+  // other threads' notes about it outlive it and must stay hidden from other computers too.
+  `ALTER TABLE threads ADD COLUMN hide_from_computers INTEGER CHECK (hide_from_computers IN (0, 1));
+   -- One a thread on another computer started stays visible there, as those started from now on do.
+   UPDATE threads SET hide_from_computers = 0 WHERE id IN (SELECT substr(key, 12) FROM settings WHERE key GLOB 'pairedLead:*'
+     UNION SELECT CASE WHEN r.type = 'object' THEN json_extract(r.value, '$.thread') END FROM settings s,
+       json_each(CASE WHEN json_valid(s.value) THEN s.value ELSE '{}' END, '$.receipts') r
+       WHERE s.key = 'pairedDesktops.v1');
+   CREATE TABLE hidden_deleted_threads (id TEXT PRIMARY KEY);
+   CREATE TRIGGER keep_hidden_thread AFTER DELETE ON threads
+   WHEN OLD.assistant = 0 AND OLD.privacy IS 'ordinary' AND coalesce(OLD.hide_from_computers, (SELECT value = 'true' FROM settings WHERE key = 'hideFromComputers'), 0) = 1
+   BEGIN
+     INSERT OR IGNORE INTO hidden_deleted_threads (id) VALUES (OLD.id);
+   END;`,
 ];
 
 /**
@@ -1350,6 +1364,7 @@ function toThread(r: Row, links: ThreadLink[]): Thread {
     forkedFrom: parseForkOrigin(r.forked_from),
     parentId: (r.parent_id as string | null) ?? null,
     autoSettle: r.auto_settle === 1 ? true : r.auto_settle === 0 ? false : null,
+    hideFromComputers: r.hide_from_computers === 1 ? true : r.hide_from_computers === 0 ? false : null,
     assistant: r.assistant === 1,
     headline: parseHeadline(r.headline),
   };
@@ -1413,6 +1428,7 @@ const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" |
   attentionAt: "attention_at",
   activityAt: "activity_at",
   autoSettle: "auto_settle",
+  hideFromComputers: "hide_from_computers",
 };
 
 function toSchedule(r: Row): Schedule {
@@ -1464,6 +1480,9 @@ const LEGACY_PRIVATE = `privacy = 'private' AND ((assistant = 0 AND project_id =
 /** The events, with null for JSON that SQLite's JSON functions refuse (see neutralizeEvents). */
 const READABLE_EVENTS = "(SELECT thread_id, seq, CASE WHEN json_valid(json) THEN json END AS json FROM events)";
 
+/** What a turn is listed by: the start of the message that began it. */
+export const promptStart = (text: string) => text.trim().split("\n", 1)[0].slice(0, 80) || "Attachment";
+
 export class Store {
   private db: DatabaseSync;
 
@@ -1474,6 +1493,40 @@ export class Store {
 
   isLocalOnly(id: string): boolean {
     return this.localIds.has(id);
+  }
+
+  /** Threads hidden from other computers, deleted ones included. Cleared when a change may alter it, then read again. */
+  private hiddenIds: Set<string> | undefined;
+
+  /** Whether linked desktops must not learn of this thread (see hiddenFromComputers in types.ts). */
+  isHiddenFromComputers(id: string): boolean {
+    return this.localIds.has(id) || this.hiddenThreads().has(id);
+  }
+
+  hasHiddenThreads(): boolean {
+    return this.localIds.size > 0 || this.hiddenThreads().size > 0;
+  }
+
+  private hiddenThreads(): ReadonlySet<string> {
+    return this.hiddenIds ??= new Set(this.db.prepare(`SELECT id FROM threads WHERE assistant = 0 AND coalesce(hide_from_computers, ?) = 1
+      UNION SELECT id FROM hidden_deleted_threads`).all(this.readSetting("hideFromComputers") === true ? 1 : 0).map(row => String(row.id)));
+  }
+
+  /** The tool call a result at `before` answers. */
+  toolCallInput(threadId: string, toolId: string, before: number): { name: string; input: unknown } | undefined {
+    const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq < ? AND json LIKE '{"kind":"reply"%' AND instr(json, ?) > 0
+      ORDER BY seq DESC LIMIT 1`).get(threadId, before, JSON.stringify(toolId));
+    if (!row) return undefined;
+    const event = JSON.parse(String(row.json)) as ThreadEvent;
+    return event.kind === "reply" ? event.blocks.find(b => b.type === "tool" && b.id === toolId) as { name: string; input: unknown } | undefined : undefined;
+  }
+
+  /** What the tool call at `after` was answered, once it has been. */
+  toolCallResult(threadId: string, toolId: string, after: number): string | undefined {
+    const row = this.db.prepare(`SELECT json FROM events WHERE thread_id = ? AND seq > ? AND json LIKE '{"kind":"tool-results"%' AND instr(json, ?) > 0
+      ORDER BY seq LIMIT 1`).get(threadId, after, JSON.stringify(toolId));
+    const event = row && JSON.parse(String(row.json)) as ThreadEvent;
+    return event?.kind === "tool-results" ? event.results.find(r => r.toolId === toolId)?.text : undefined;
   }
 
   /** Whether this process has seen a private thread, including one deleted since. */
@@ -1693,6 +1746,7 @@ export class Store {
     this.assertRemovable(id);
     if (id === NO_PROJECT) throw new Error("Unknown project.");
     this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
+    this.hiddenIds = undefined;
   }
 
   // Threads
@@ -1923,7 +1977,8 @@ export class Store {
   }
 
   /** Adds the thread above its project's other threads, not settled. Returns it as stored. */
-  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "assistant" | "headline"> & {
+  insertThread(t: Omit<Thread, "position" | "settledAt" | "cleanupBlocked" | "snoozedUntil" | "links" | "attentionAt" | "forkedFrom" | "parentId" | "autoSettle" | "hideFromComputers" | "assistant" | "headline"> & {
+    hideFromComputers?: boolean | null;
     forkedFrom?: ForkOrigin | null;
     parentId?: string | null;
     assistant?: boolean;
@@ -1950,11 +2005,13 @@ export class Store {
     const parent = t.parentId ? { column: ", parent_id", value: ", ?", params: [t.parentId] } : { column: "", value: "", params: [] };
     const provider = t.provider !== DEFAULT_PROVIDER ? { column: ", provider", value: ", ?", params: [t.provider] } : { column: "", value: "", params: [] };
     const assistant = t.assistant ? { column: ", assistant", value: ", 1", params: [] } : { column: "", value: "", params: [] };
+    const hide = typeof t.hideFromComputers === "boolean" && !t.assistant
+      ? { column: ", hide_from_computers", value: t.hideFromComputers ? ", 1" : ", 0" } : { column: "", value: "" };
     this.db
       .prepare(
         `INSERT INTO threads (id, project_id, title, title_source, titled_at_turn, status, workspace, cwd, worktree_path, branch, session_id, model,
-           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${local ? ", privacy" : ""}, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${local ? ", 'private'" : ""},
+           permission_mode, effort, cost_usd, error${fork.column}${parent.column}${provider.column}${assistant.column}${hide.column}${local ? ", privacy" : ""}, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${fork.value}${parent.value}${provider.value}${assistant.value}${hide.value}${local ? ", 'private'" : ""},
            (SELECT COALESCE(MIN(position), 1) - ${above} FROM threads WHERE project_id = ?${scope}), ?, ?)`,
       )
       .run(
@@ -1962,6 +2019,7 @@ export class Store {
         t.permissionMode, t.effort, t.costUsd, t.error, ...fork.params, ...parent.params, ...provider.params, t.projectId, t.createdAt, t.updatedAt,
       );
     this.belowTop(t.id);
+    this.hiddenIds = undefined;
     if (local) {
       this.localIds.add(t.id);
       if (t.assistant) this.privateHomes.add(t.projectId);
@@ -2172,6 +2230,7 @@ export class Store {
       }
     }
     this.db.prepare(`UPDATE threads SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+    if ("hideFromComputers" in patch) this.hiddenIds = undefined;
     return this.getThread(id);
   }
 
@@ -2277,6 +2336,7 @@ export class Store {
     this.invalidateProposals(id);
     if (!this.isLocalOnly(id)) {
       this.db.prepare("DELETE FROM threads WHERE id = ?").run(id);
+      this.hiddenIds = undefined;
       this.db.prepare("DELETE FROM settings WHERE key = ?").run("pairedLead:" + id);
       return;
     }
@@ -2352,16 +2412,23 @@ export class Store {
       AND (json ->> '$.kind' = 'turn-end' OR json ->> '$.closes' IS NOT NULL) ORDER BY seq DESC LIMIT 1`).get(threadId, seq)?.seq as number | undefined;
   }
 
+  /** Where the message is that began the turn the event `seq` ended, if one did. */
+  turnMessage(threadId: string, seq: number): number | undefined {
+    const find = (sql: string, ...args: (string | number)[]) =>
+      this.db.prepare(`SELECT seq FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq < ? AND ${sql} LIMIT 1`).get(threadId, seq, ...args)?.seq as number | undefined;
+    const end = this.db.prepare(`SELECT json ->> '$.kind' AS kind, coalesce(json ->> '$.answers[0]', json ->> '$.closes[0]') AS uuid FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq = ?`).get(threadId, seq);
+    // The message it answered, or gave up on, may have been sent during the turn before. A turn resumed after a restart answers a `resumed` event instead of a message.
+    const answered = end?.uuid ? find("json ->> '$.kind' = 'user' AND json ->> '$.uuid' = ? ORDER BY seq DESC", end.uuid as string) : undefined;
+    // A result that answered nothing, from a session that says what its results answer, is of a turn it began by itself.
+    if (end?.kind === "turn-end" && !end.uuid && find("json ->> '$.answers[0]' IS NOT NULL") !== undefined) return undefined;
+    return answered ?? find("seq > ? AND json ->> '$.kind' = 'user' ORDER BY seq", this.lastTurnEnd(threadId, seq) ?? 0);
+  }
+
   /** The start of the message that began the turn the event `seq` ended, or null if none did. */
   turnPrompt(threadId: string, seq: number): string | null {
-    const text = (sql: string, ...args: (string | number)[]) => this.db.prepare(`SELECT json ->> '$.text' AS text FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq < ? AND ${sql} LIMIT 1`).get(threadId, seq, ...args)?.text;
-    const end = this.db.prepare(`SELECT json ->> '$.kind' AS kind, coalesce(json ->> '$.answers[0]', json ->> '$.closes[0]') AS uuid FROM ${READABLE_EVENTS} WHERE thread_id = ? AND seq = ?`).get(threadId, seq);
-    // The message it answered, or gave up on, may have been sent during the turn before.
-    let prompt = end?.uuid && text("json ->> '$.uuid' = ? ORDER BY seq DESC", end.uuid as string);
-    // A result that answered nothing, from a session that says what its results answer, is of a turn it began by itself.
-    if (end?.kind === "turn-end" && !end.uuid && text("json ->> '$.answers[0]' IS NOT NULL") !== undefined) return null;
-    prompt ??= text("seq > ? AND json ->> '$.kind' = 'user' ORDER BY seq", this.lastTurnEnd(threadId, seq) ?? 0);
-    return typeof prompt === "string" ? prompt.trim().split("\n", 1)[0].slice(0, 80) || "Attachment" : null;
+    const message = this.turnMessage(threadId, seq);
+    const event = message === undefined ? undefined : this.getEvent(threadId, message)?.event;
+    return event?.kind === "user" ? promptStart(event.text) : null;
   }
 
   descendants(id: string): { id: string; parentId: string }[] {
@@ -2652,6 +2719,11 @@ export class Store {
       if (bytes >= 1024 * 1024) break;
     }
     return events;
+  }
+
+  getEvent(threadId: string, seq: number): StoredEvent | undefined {
+    const row = this.db.prepare("SELECT seq, at, json FROM events WHERE thread_id = ? AND seq = ?").get(threadId, seq);
+    return row && storedEvent(threadId, row as Row);
   }
 
   listEvents(threadId: string): StoredEvent[] {
@@ -3231,5 +3303,6 @@ export class Store {
     this.db
       .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(key, JSON.stringify(value));
+    if (key === "hideFromComputers") this.hiddenIds = undefined;
   }
 }

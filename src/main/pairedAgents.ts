@@ -3,7 +3,7 @@
 // unsettle_thread, snooze_thread, unsnooze_thread, rename_thread, the queue tools in mcpQueue.ts and
 // the inspection tools in mcpInspection.ts). Linked desktops act as one device for permissions:
 // the sender's Mac checks its own thread (see Backend.checkPairedSender), and this Mac checks the
-// target exactly as for a local sender. Private and Incognito threads stay unreachable.
+// target exactly as for a local sender. A thread hidden from other computers is unreachable (see desktopView.ts).
 
 import { z } from "zod";
 import { isOrdinary } from "@shared/privacy";
@@ -199,7 +199,7 @@ export function requestIds(approvals: { id: string; threadId: string }[], forms:
 /** The thread an agent on a paired desktop may reach here, if any. */
 function reachable(b: Backend, threadId: string) {
   const thread = b.getThread(threadId);
-  return thread && isOrdinary(thread) && !b.isLocalOnly(thread.id) ? thread : undefined;
+  return thread && isOrdinary(thread) && !b.desktopView.hidden(thread.id) ? thread : undefined;
 }
 
 export async function handleAgentRequest(b: Backend, input: unknown, trust?: string, device?: string): Promise<AgentReply> {
@@ -226,7 +226,8 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
     return { result: await startWorker(b, { ...a.sender, paired: true, device }, project, b.sharedRoles(project.id), a.args, []), repo: project.githubRepo };
   }
   const thread = reachable(b, a.id);
-  if (!thread) throw new Error(a.kind === "inspect" || a.kind === "changes" ? THREAD_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`);
+  const missing = a.kind === "inspect" || a.kind === "changes" ? THREAD_UNAVAILABLE : `No thread has the id "${a.id}" on that desktop.`;
+  if (!thread) throw new Error(missing);
   switch (a.kind) {
     case "manage": return { result: await applyThreadChange(b, a.sender.thread, thread.id, a.change, a.userRequested, { device, permissionMode: a.sender.permissionMode }) };
     case "changes": {
@@ -242,11 +243,15 @@ export async function handleAgentRequest(b: Backend, input: unknown, trust?: str
       await b.finishPairedReview(a.sender.thread, a.id, lead, a.token, a.report);
       return {};
     }
-    case "read":
-      return { thread: { ...pairedThreadDetails(b, thread, a.compact, a.reasons ? a.sender : undefined, a.cursors),
-        completionToken: device && a.reviewTurn && !a.compact ? await b.reviewForTool(a.sender.thread, a.id, { device, permissionMode: a.sender.permissionMode, turn: a.reviewTurn }) : undefined },
-        ...(a.paths && !thread.assistant && { exits: b.watchPaths(thread.id).exits }),
-        ...(a.inputs && !thread.assistant && { inputs: b.watchInputs(thread.id) }) };
+    case "read": {
+      const completionToken = device && a.reviewTurn && !a.compact ? await b.reviewForTool(a.sender.thread, a.id, { device, permissionMode: a.sender.permissionMode, turn: a.reviewTurn }) : undefined;
+      // It may have changed, or been hidden from that desktop, meanwhile.
+      const now = reachable(b, a.id);
+      if (!now) throw new Error(missing);
+      return { thread: { ...pairedThreadDetails(b, now, a.compact, a.reasons ? a.sender : undefined, a.cursors), completionToken },
+        ...(a.paths && !now.assistant && { exits: b.watchPaths(now.id).exits }),
+        ...(a.inputs && !now.assistant && { inputs: b.watchInputs(now.id) }) };
+    }
     case "send": {
       const text = withSenderNote(a.text, a.sender.thread);
       if (a.overrideUsageStop && !a.delivery) return { result: b.sendDespiteStop(thread.id, text, a.sender.thread, a.sender.permissionMode) };

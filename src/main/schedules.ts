@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
 import { checkCommand, NO_PROJECT, needsAttention } from "@shared/types";
-import { withSenderNote } from "@shared/threadRefs";
+import { FOLLOW_UP_FOR, withSenderNote } from "@shared/threadRefs";
 import { upgradePermissionMode, parsePermissionMode, isCompactCommand, permissionWithin, type PermissionMode } from "@shared/types";
 import { randomUUID } from "node:crypto";
 import { nextRun, nextRunOrError, pendingScheduleCheck, sameScheduleTask } from "@shared/schedule";
@@ -215,6 +215,8 @@ export class Scheduler {
         id: s.id, projectId, managed, user: !d || !!d.edited, name: s.name, prompt: s.prompt, when: s.when,
         paused: s.paused, nextRunAt: s.nextRunAt, lastRunAt: s.lastRunAt, failed: s.lastError !== null, lastError: s.lastError,
         updatedAt: s.updatedAt, threadId: s.threadId, lastThreadId: s.lastThreadId, permissionMode: s.permissionMode,
+        // Also how a stored list is recognized as naming a hidden thread's schedule (see DesktopView).
+        ...(s.creatorId && s.creatorId !== owner && !s.creatorId.startsWith("paired:") && { creatorId: s.creatorId }),
         // An assistant follow-up runs with its assistant's current model and effort, so its stored ones would mislead.
         workspace: s.workspace, ...(!s.route && { model: s.model, effort: s.effort }),
         ...(s.route && { primaryId: s.route.primaryId, delivery: s.route.delivery, condition: s.route.condition,
@@ -645,7 +647,7 @@ export class Scheduler {
       if (binding && binding.route.delivery !== "thread") {
         recipient = binding.owner;
         const context = target ? `thread ${target.id}` : `project ${s.projectId}`;
-        prompt += `\n\nScheduled follow-up for ${context}.`;
+        prompt += `\n\n${FOLLOW_UP_FOR}${context}.`;
         if (s.briefing) prompt += "\n\n" + this.host.briefingContext(s.projectId, s.briefedAt);
       } else if (target) {
         recipient = target;
@@ -718,6 +720,11 @@ export class Scheduler {
       if (!status || this.stopped || !current || current.updatedAt !== s.updatedAt ||
           current.paused || current.nextRunAt !== s.nextRunAt) return;
       const now = this.host.now();
+      // Its creator is on a computer the thread is now hidden from. Later runs go ahead if it's shown again.
+      if (s.threadId && this.store.isHiddenFromComputers(s.threadId)) {
+        this.record(s.id, { skippedAt: undefined, lastRunAt: now, nextRunAt: safeNextRun(s, now), lastError: "Skipped: its thread is hidden from the computer that scheduled this." });
+        return;
+      }
       if ("error" in status) {
         // As locally, a settled creator skips this occurrence. Unlinking ends the delegation.
         this.record(s.id, status.revoked || s.route

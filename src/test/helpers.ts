@@ -15,13 +15,6 @@ import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
 
-/** Takes a database back to before the permission upgrade, so that opening it again upgrades it again. */
-export function rewindToPermissionUpgrade(store: Store): void {
-  // What later migrations add can't be added twice.
-  store["db"].exec("DROP TABLE turn_snapshots; ALTER TABLE threads DROP COLUMN switched_from");
-  store["db"].exec("PRAGMA user_version=" + MIGRATIONS.findIndex((m) => m.includes("askNimisTools")));
-}
-
 /** Keep the backend in its running turn until the test lets the fake agent answer. */
 export function holdNextTurn(runner: FakeRunner): () => void {
   const send = runner.send.bind(runner);
@@ -133,6 +126,14 @@ export async function waitFor(check: () => boolean, what: string, timeoutMs = 10
     if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 20));
   }
+}
+
+/** Runs only the permission upgrade again on an up-to-date database, as if its threads predated it. */
+export function rerunPermissionUpgrade(store: Store): void {
+  const upgrade = MIGRATIONS.findIndex((m) => m.includes("askNimisTools"));
+  store["db"].exec(`PRAGMA user_version=${upgrade}`);
+  new Store(store.file, MIGRATIONS.slice(0, upgrade + 1))["db"].close();
+  store["db"].exec(`PRAGMA user_version=${MIGRATIONS.length}`);
 }
 
 /** A fresh backend (see makeBackend) with one project: a repository with one commit. */

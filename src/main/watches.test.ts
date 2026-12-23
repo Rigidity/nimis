@@ -1067,7 +1067,7 @@ describe("delegated PR follow-up", () => {
       "Settled.",
       "Cleared:",
       `- ${held} undelivered watch update${held === 1 ? "" : "s"} dropped.`,
-      `- ${t.thread(t.worker)!.title}'s follow-up on PR ${ref} for it was cancelled.`,
+      `- ${t.thread(t.worker)!.title} (${t.worker})'s follow-up on PR ${ref} for it was cancelled.`,
     ]);
     expect(t.thread(t.parent)?.settledAt).not.toBeNull();
     expect(t.store.getValue<unknown[]>("snoozedNews") ?? []).toEqual([]);

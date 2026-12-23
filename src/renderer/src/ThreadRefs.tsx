@@ -77,14 +77,14 @@ export function findThread(nav: Pick<React.ContextType<typeof ThreadNavContext>,
 
 /**
  * A thread by id, as a chip that opens it, here or on a linked Mac; on an offline Mac by its last
- * known title, which can't be opened; "a deleted thread" once it's gone.
+ * known title, which can't be opened; "a deleted thread" once it's gone, or "a hidden thread" where it's kept from this computer.
  */
 export function ThreadChip({ threadId, className }: { threadId: string; className?: string }) {
   const found = findThread(useContext(ThreadNavContext), threadId);
   if (!found) {
     return (
       <span className={cn("inline-flex items-center gap-1 text-muted-foreground italic", className)} title={`Thread ${threadId}`}>
-        a deleted thread
+        {threadId === "hidden" ? "a hidden thread" : "a deleted thread"}
       </span>
     );
   }

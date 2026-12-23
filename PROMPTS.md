@@ -966,9 +966,9 @@ const message = safetyCheck === "sandbox"
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-  Object.entries(answered).map(([key, value]) => [key, `Answer from watching thread ${fromThread}: ${value}`]),
+  Object.entries(answered).map(([key, value]) => [key, `${WATCHER_ANSWER}${fromThread}: ${value}`]),
 ) };
-const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `Denied by the thread watching this one (${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
+const message = decision.allow ? undefined : questions ? DISMISSED_BY_THREAD : `${WATCHER_DENIAL}${fromThread})${decision.message?.trim() ? `: ${decision.message.trim()}` : "."}`;
 ~~~~
 
 ### User-only approval refusal
@@ -1310,6 +1310,15 @@ return `${NIMIS_NOTE} ${post ? "Re-review to post" : "Read-only re-review"} (pre
   "Start with PRs, new and resolved findings and gaps in under 300 characters, then file, line and impact.";
 ~~~~
 
+### Watcher answer and denial openings
+
+[`src/shared/threadRefs.ts`](src/shared/threadRefs.ts)
+
+~~~~ts
+export const WATCHER_ANSWER = "Answer from watching thread ";
+export const WATCHER_DENIAL = "Denied by the thread watching this one (";
+~~~~
+
 ### Older watch footer (recognition only)
 
 [`src/shared/watchNote.ts`](src/shared/watchNote.ts)
@@ -1366,7 +1375,7 @@ Edit project Beads by full ID. Claim starts work and links atomically. id waits 
 
 ### change_settings
 
-Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle (the default or a thread's), conflict resolution (the default or a PR's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.
+Show Nimis settings, or change them when the user asked (userRequested): attention mode, phone quiet hours, wake alarms, auto-settle and hiding from other computers (the default or a thread's), conflict resolution (the default or a PR's), a project's Beads access and which providers are on. Call with no changes to read them. The usage stop and relaunch policy stay in Settings.
 
 - `attentionMode` — Attention mode: focus holds routine updates for a digest.
 - `quietHours` — Phone quiet hours. Omitted fields keep their values.
@@ -1374,12 +1383,14 @@ Show Nimis settings, or change them when the user asked (userRequested): attenti
 - `quietHours.end` — HH:MM, Mac local time.
 - `wakeAlarms` — Allow wake_user alarms.
 - `autoSettleMerged` — The default: settle a thread once every PR it implements is merged or closed.
+- `hideThreadsByDefault` — The default: hide threads from the user's other computers (paired desktops). Their phone still sees them.
 - `resolveConflicts` — The default: resolve merge conflicts on implemented PRs automatically.
 - `providers` — Turn providers on or off. At least one stays on. Running threads keep their provider.
 - `projectId` — The project for beads, by id or name from list_projects.
 - `beads` — The project's Beads access for agents.
-- `threadId` — The thread for autoSettle or pr.
+- `threadId` — The thread for autoSettle, hideFromComputers or pr.
 - `autoSettle` — This thread's auto-settle, overriding the default.
+- `hideFromComputers` — Hide this thread from the user's other computers (true) or show it there (false), overriding the default. Threads a hidden thread starts begin hidden too.
 - `pr` — A PR the thread implements, as owner/repo#number, for prConflicts.
 - `prConflicts` — Pause (false) or resume (true) resolving this PR's merge conflicts; resuming also clears a block. Only applies while resolveConflicts is on.
 - `userRequested` — When the user asked for this. Required to change anything.
@@ -1453,6 +1464,7 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `watch` — Events to receive after your turn. [] disables watching. Options: "finished" (it finished its turn (and any background work), with a short preview (get_thread for the report)), "failed" (its turn failed), "stopped" (its turn was stopped partway (by the user or another thread)), "needs-input" (it waits for a tool approval or an answer to a question), "pr-ci" (CI settled on a linked PR head or its outcome changed (rollup only, never proof of required checks)), "pr-review" (a linked PR's review decision changed or unresolved thread count increased or cleared), "pr" (a PR it's implementing was merged or closed, started to conflict, or delegated follow-up stalled).
 - `project` — Project ID or name, inherited by default. Use @no-project for isolated general work. With device, one of that desktop's projects, by default the one named as yours, which must be for the same GitHub repository when both have one. A name or ID there is used as given.
 - `device` — Start it on a paired desktop instead: its name or ID, as list_threads shows it.
+- `hideFromComputers` — Start it hidden from the user's other computers (paired desktops), though not from their phone. A hidden thread's workers always start hidden. Not with device.
 - `title` — Short initial name. Nimis can refresh it.
 - `links` — Exact implementation or review links. Defaults to first GitHub or Jira URL in prompt. Omit for @no-project.
 - `links.items.target` — A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123.

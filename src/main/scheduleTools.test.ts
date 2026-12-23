@@ -205,7 +205,7 @@ it("keeps schedules when the user asks to settle their owner or destination", as
   t.backend.sendUserMessage(t.owner, "slow");
   const settled = await t.tools.call("settle_thread", { threadId: target, userRequested: true });
   expect(settled.content[0].text.split("\n")).toEqual(["Settled.", "Left as is:",
-    `- Schedule "morning" (${s.id}) is kept. Its runs are skipped while this thread is settled.`,
+    `- Schedule "morning" (${s.id}, with thread ${t.owner}) is kept. Its runs are skipped while this thread is settled.`,
     `- Schedule "mine" (${own.id}) is kept. It reopens this thread when it next runs.`,
     `- Schedule "later" (${paused.id}) is kept. It's paused.`]);
   await t.backend.interruptThread(t.owner);
@@ -213,7 +213,7 @@ it("keeps schedules when the user asks to settle their owner or destination", as
   const other = await t.thread();
   t.backend.sendUserMessage(other, "slow");
   const owner = await nimisMcp(t.backend, other).call("settle_thread", { threadId: t.owner, userRequested: true });
-  expect(owner.content[0].text).toBe(`Settled.\nLeft as is:\n- Schedule "morning" (${s.id}) is kept. Its runs are skipped while its owner is settled.`);
+  expect(owner.content[0].text).toBe(`Settled.\nLeft as is:\n- Schedule "morning" (${s.id}, with thread ${target}) is kept. Its runs are skipped while its owner is settled.`);
   expect(t.backend.listSchedules().map(item => item.id).sort()).toEqual([s.id, own.id, paused.id].sort());
 });
 
@@ -336,6 +336,19 @@ it.each(["stopped", "private", "settled", "role", "deleted role", "missing deleg
     expect(backend.listThreads().every(item => item.id === primary.id || item.id === owner)).toBe(true);
     backend.shutdown();
   });
+
+it("starts what a hidden thread scheduled hidden, also when the assistant delivers it", async () => {
+  const t = await followUpFixture();
+  t.backend.setHideFromComputers(t.owner, true);
+  const ran = async (s: { id: string; nextRunAt: number }) => {
+    await t.due(s.nextRunAt);
+    const id = t.store.getSchedule(s.id)!.lastThreadId!;
+    return t.store.getThread(id)!;
+  };
+  const delivered = await ran(await t.schedule());
+  expect(delivered).toMatchObject({ parentId: t.primary.id, hideFromComputers: true });
+  t.backend.shutdown();
+});
 
 it("honors role and creator limits, locks local edits and never reuses a creation request", async () => {
   const t = await followUpFixture();

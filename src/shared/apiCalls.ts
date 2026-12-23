@@ -69,6 +69,7 @@ const methods = {
   settleThread: true,
   unsettleThread: true,
   setAutoSettle: true,
+  setHideFromComputers: true,
   snoozeThread: true,
   unsnoozeThread: true,
   deleteThread: true,

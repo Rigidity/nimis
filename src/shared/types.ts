@@ -348,6 +348,11 @@ export interface Thread {
    */
   autoSettle: boolean | null;
   /**
+   * Whether the thread is hidden from the user's other computers (linked desktops), or null to follow
+   * Settings.hideFromComputers (see hiddenFromComputers). A phone connected to this one still sees it.
+   */
+  hideFromComputers: boolean | null;
+  /**
    * Whether this is the user's long-lived assistant: one thread, in its own project (its home
    * folder), that hands work to other threads. It's pinned in the sidebar and never settles.
    */
@@ -392,6 +397,14 @@ export const DEFAULT_SETTLE_MERGED = true;
 /** Whether a thread settles on its own once the PRs it's implementing are done: its own choice, else the setting's. */
 export function autoSettles(thread: Pick<Thread, "autoSettle" | "assistant">, settings: Pick<Settings, "autoSettleMerged">): boolean {
   return !thread.assistant && (thread.autoSettle ?? settings.autoSettleMerged);
+}
+
+/**
+ * Whether a thread is hidden from the user's other computers: its own choice, else the setting's. An
+ * assistant never is: its conversation is already closed to agents there.
+ */
+export function hiddenFromComputers(thread: Pick<Thread, "hideFromComputers" | "assistant">, settings: Pick<Settings, "hideFromComputers">): boolean {
+  return !thread.assistant && (thread.hideFromComputers ?? settings.hideFromComputers);
 }
 
 /**
@@ -1040,6 +1053,8 @@ export interface Settings {
    * already so when linked). PRs it's only reviewing don't count. A thread can override this (Thread.autoSettle).
    */
   autoSettleMerged: boolean;
+  /** Hide threads from linked desktops, though not from phones connected to this one. A thread can override this (Thread.hideFromComputers). */
+  hideFromComputers: boolean;
   /**
    * Send a standalone thread a message when checks fail, or new review comments arrive on a PR it's implementing, so it can fix them. Off by default, since each
    * message starts a turn.
@@ -1196,6 +1211,12 @@ export interface CreateThreadInput {
    * forkPoints). The fork runs in a new worktree whatever `workspace` says, in the same project.
    */
   fork?: { threadId: string; seq: number };
+  /**
+   * Whether it starts hidden from the user's other computers (see Thread.hideFromComputers), whatever
+   * the setting. One asked for from another computer starts visible, so whoever asked can reach it. A
+   * thread started by, or forked from, a hidden one starts hidden either way.
+   */
+  hideFromComputers?: boolean;
   /**
    * "private" keeps the thread on this Mac: assistants, other threads, paired devices, notifications,
    * search and usage history don't see it. Only the user can start one, from this Mac's window,
@@ -2185,6 +2206,12 @@ export interface NimisApi {
    * Settings.autoSettleMerged has it follow the setting again (Thread.autoSettle null).
    */
   setAutoSettle(threadId: string, on: boolean): Promise<void>;
+  /**
+   * Hides the thread from the user's other computers, or shows it there. Refused for an assistant, and
+   * never offered to those computers. Hiding is always kept as the thread's own choice, so turning
+   * Settings.hideFromComputers off later never shows a thread the user hid.
+   */
+  setHideFromComputers(threadId: string, hide: boolean): Promise<void>;
   /**
    * Hides a thread from its project's threads for `minutes`, in the Snoozed section, then brings it
    * back to the top. It keeps running meanwhile. Snoozing a snoozed thread again sets a new time.

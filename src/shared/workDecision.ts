@@ -56,3 +56,6 @@ export function workDecision(item: PrAssignment, threads: readonly Thread[]) {
 }
 
 export type DecisionResponse = { kind: "changes"; target: NonNullable<ReturnType<typeof workDecision>["feedback"]>; text: string };
+
+/** What an answer to an assignment that's no longer waiting for one gets, here and from a linked desktop. */
+export const STALE_DECISION = "This assignment changed or feedback was already sent. Review the thread.";

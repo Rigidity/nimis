@@ -168,6 +168,8 @@ import { forkPoints } from "@shared/forks";
 import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./forkView";
 import {
   autoSettleDefault,
+  setHideFromComputers,
+  threadHidden,
   setModel,
   switchChoice,
   interruptThread,
@@ -507,7 +509,7 @@ function SidebarThreadRow(props: {
           </button>
         </ContextMenuTrigger>
         {/* Don't hand focus back to the row: Rename replaces it with a field that needs the focus. */}
-        <ContextMenuContent className="w-56" onCloseAutoFocus={(e) => e.preventDefault()}>
+        <ContextMenuContent className="w-60" onCloseAutoFocus={(e) => e.preventDefault()}>
           {readOnly ? <ContextMenuItem onSelect={() => props.actions.open(thread.id)}>Open thread</ContextMenuItem> : props.menu}
         </ContextMenuContent>
       </ContextMenu>
@@ -636,6 +638,18 @@ function AutoSettleMenuItem({ actions, thread, fallback }: { actions: RowActions
   );
 }
 
+/** A sidebar row's toggle for hiding the thread from linked desktops. Only offered where the thread lives (its own computer, or a phone connected to it). */
+function HideMenuItem({ thread }: { thread: Thread }) {
+  const fallback = useContext(HideDefault);
+  // A private thread never leaves this Mac.
+  if (!isOrdinary(thread)) return null;
+  return (
+    <ContextMenuCheckboxItem checked={threadHidden(thread, fallback)} onCheckedChange={(v) => void setHideFromComputers(thread.id, v === true)}>
+      Hide from other computers
+    </ContextMenuCheckboxItem>
+  );
+}
+
 /** What the sidebar's thread rows do, as one object that keeps its identity so the rows can be memoized. */
 interface RowActions {
   host?: DesktopState;
@@ -737,6 +751,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
                 <CircleCheck /> Settle
               </ContextMenuItem>
               <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
+              {!actions.host && <HideMenuItem thread={t} />}
             </>
           )}
           {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
@@ -815,6 +830,7 @@ const SnoozedThreadRow = memo(function SnoozedThreadRow({
               <CircleCheck /> Settle
             </ContextMenuItem>
             <AutoSettleMenuItem actions={actions} thread={t} fallback={autoSettle} />
+            {!actions.host && <HideMenuItem thread={t} />}
           </>}
           {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
@@ -873,6 +889,7 @@ const SettledThreadRow = memo(function SettledThreadRow({
           <ContextMenuItem onSelect={() => actions.rename(t.id)}>
             <Pencil /> Rename
           </ContextMenuItem>
+          {!actions.host && !t.assistant && <HideMenuItem thread={t} />}
           {!actions.host && <OpenInMenuItems threadId={t.id} apps={openApps} />}
         </>
       }
@@ -887,6 +904,8 @@ function Logo({ className }: { className?: string }) {
 }
 
 const EditLengths = createContext(() => {});
+/** The hideFromComputers setting, for HideMenuItem. */
+const HideDefault = createContext(false);
 const preferences = new Autosave<Settings>(showError);
 type Destination = Pick<Settings, "ntfyTopic" | "ntfyToken">;
 const destinations = new Autosave<{ pair: Destination }>(showError);
@@ -1468,6 +1487,7 @@ export function App() {
   return (
     <div className="flex h-full">
       <EditLengths.Provider value={editLengths}>
+      <HideDefault.Provider value={settings?.hideFromComputers ?? false}>
       {editingLengths && settings && <LengthsDialog settings={settings} syncSettings={syncSettings} close={() => setEditingLengths(false)} />}
       <Profiler id="sidebar" onRender={onProfilerRender}>
       <aside
@@ -1786,6 +1806,7 @@ export function App() {
       />
       </Profiler>
       </CodexModels.Provider>
+      </HideDefault.Provider>
       </EditLengths.Provider>
     </div>
   );
@@ -3469,6 +3490,18 @@ function SettingsView({
                 details="Branch names for new worktrees are shorter still. Applies the next time a thread is named."
               >
                 <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
+              </SettingRow>
+            </Card>
+            <Heading>Other computers</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="hide-from-computers"
+                title="Hide threads from other computers"
+                description="Linked desktops can't see or reach threads on this one. Your phone still can."
+                details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts or schedules, and forks of one, begin hidden too. A thread started from another computer stays visible there. Assistants are never hidden. A browser paired through remote access counts as a phone, even on another computer."
+                compact
+              >
+                <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
               </SettingRow>
             </Card>
             <Heading>Cleanup and build limits</Heading>

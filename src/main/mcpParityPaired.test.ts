@@ -1,6 +1,7 @@
 // Tools that support linked desktops treat them as one device (see pairedAgents.ts). Each probe here runs
 // the same calls against a thread on the caller's own Mac and one on a paired desktop, and expects the same
-// results, errors and effects. Private and Incognito threads are the exception, covered in desktops.test.ts.
+// results, errors and effects. Private and Incognito threads (covered in desktops.test.ts) and threads
+// hidden from other computers (in hiddenThreads.test.ts) are the exceptions.
 // New tools can stay on this desktop instead, by declaring thisDesktopOnly (see CLAUDE.md, Linked desktops).
 import { expect, it, vi } from "vitest";
 import { z } from "zod";

@@ -16,13 +16,15 @@ export const settingsChangeShape = {
   }).optional().describe("Phone quiet hours. Omitted fields keep their values."),
   wakeAlarms: onOff("Allow wake_user alarms."),
   autoSettleMerged: onOff("The default: settle a thread once every PR it implements is merged or closed."),
+  hideThreadsByDefault: onOff("The default: hide threads from the user's other computers (paired desktops). Their phone still sees them."),
   resolveConflicts: onOff("The default: resolve merge conflicts on implemented PRs automatically."),
   providers: z.strictObject(Object.fromEntries(PROVIDER_IDS.map(id => [id, z.boolean().optional()])) as Record<ProviderId, z.ZodOptional<z.ZodBoolean>>).optional()
     .describe("Turn providers on or off. At least one stays on. Running threads keep their provider."),
   projectId: z.string().optional().describe("The project for beads, by id or name from list_projects."),
   beads: z.enum(["off", "read", "write"]).optional().describe("The project's Beads access for agents."),
-  threadId: z.string().optional().describe("The thread for autoSettle or pr."),
+  threadId: z.string().optional().describe("The thread for autoSettle, hideFromComputers or pr."),
   autoSettle: onOff("This thread's auto-settle, overriding the default."),
+  hideFromComputers: onOff("Hide this thread from the user's other computers (true) or show it there (false), overriding the default. Threads a hidden thread starts begin hidden too."),
   pr: z.string().optional().describe("A PR the thread implements, as owner/repo#number, for prConflicts."),
   prConflicts: onOff("Pause (false) or resume (true) resolving this PR's merge conflicts; resuming also clears a block. Only applies while resolveConflicts is on."),
 };

@@ -28,6 +28,7 @@ const request = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.enum(["interrupt", "resume"]), ...change }),
 ]);
 const revision = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+const unavailable = "Thread unavailable on the owning Mac.";
 const changed = "State changed on the owning Mac. Refresh and review before continuing.";
 
 // One instance per grant and boot. Requests from an earlier instance cannot be
@@ -78,21 +79,28 @@ export class PairedThreads {
 
   directory(): DesktopDirectory {
     const projects = this.b.listProjects();
-    const threads = this.b.listThreads();
+    const view = this.b.desktopView;
+    const threads = view.threads(this.b.listThreads());
     const settings = this.sidebarSettings();
-    const approvals = this.b.pendingApprovals();
-    const tasks = this.b.liveTasks();
+    const approvals = view.approvals(this.b.pendingApprovals());
+    const tasks = view.byThread(this.b.liveTasks());
     return {
       grant: this.grant,
       control: this.control,
       defaults: this.defaults(projects),
       projects: [...projects, generalTasks],
-      threads, approvals, tasks, forms: this.b.pendingFormIds(),
+      threads, approvals, tasks, forms: view.byThread(this.b.pendingFormIds()),
       sidebar: {
-        settings, totals: this.b.changeTotals(), titling: this.b.titlingThreads(),
+        settings, totals: view.byThread(this.b.changeTotals()), titling: this.b.titlingThreads().filter(id => !view.hidden(id)),
         revisions: this.control ? Object.fromEntries(threads.map(t => [t.id, this.rowRevision(t, settings, tasks, approvals)])) : undefined,
       },
     };
+  }
+
+  /** The thread as the other computer may see it, or undefined when it's hidden from there. */
+  private shared(id: string) {
+    const thread = this.b.desktopView.hidden(id) ? undefined : this.b.getThread(id);
+    return thread && this.b.desktopView.thread(thread);
   }
 
   async handle(input: unknown, recheck: () => void): Promise<DesktopResponse> {
@@ -112,12 +120,12 @@ export class PairedThreads {
       check();
       checkCommand(a.text, providerOfModel(b.newThreadDefaults(id).defaultModel), false, false);
       if (id === NO_PROJECT && a.workspace !== "local") throw new Error("Choose a project for a worktree.");
-      const thread = await b.createThread({ projectId: id, prompt: a.text, workspace: a.workspace, fromUser: true }, undefined, [], check);
+      const thread = await b.createThread({ projectId: id, prompt: a.text, workspace: a.workspace, hideFromComputers: false, fromUser: true }, undefined, [], check);
       return { created: thread.id };
     }
-    const thread = b.getThread(id);
+    const thread = this.shared(id);
     if (!thread && a.kind === "read") return { missingThread: true };
-    if (!thread) throw new Error("Thread unavailable on the owning Mac.");
+    if (!thread) throw new Error(unavailable);
     if (a.kind === "sidebar") {
       recheck();
       if (a.revision !== this.rowRevision(thread, this.sidebarSettings(), b.liveTasks(), b.pendingApprovals())) throw new Error(changed);
@@ -135,10 +143,14 @@ export class PairedThreads {
       }
       return {};
     }
-    if (a.kind === "changes" && a.turn) return { turn: await b.reviewList(id, turnSource(a.turn)) };
-    if (a.kind === "diff" && a.turn) return { diff: await b.turnDiff(id, a.turn, a.path) };
-    if (a.kind === "changes") return { changes: await b.getChanges(id) };
-    if (a.kind === "diff") return { diff: await b.getFileDiff(id, a.section, a.path, a.untracked) };
+    if (a.kind === "changes" || a.kind === "diff") {
+      const response = a.kind === "changes"
+        ? a.turn ? { turn: await b.reviewList(id, turnSource(a.turn)) } : { changes: await b.getChanges(id) }
+        : { diff: await (a.turn ? b.turnDiff(id, a.turn, a.path) : b.getFileDiff(id, a.section, a.path, a.untracked)) };
+      // It may have been hidden meanwhile.
+      if (!this.shared(id)) throw new Error(unavailable);
+      return response;
+    }
     // Silent replies have no inbox timestamp. Bind their acknowledgement to
     // this grant and the exact turn, even if the mode has since changed.
     const replyReceipt = this.control && thread.attentionAt === null && completedAssistant(thread)
@@ -153,8 +165,8 @@ export class PairedThreads {
       return {};
     }
 
-    const queue = b.getQueue(id);
-    const approvals = b.pendingApprovals().filter((r) => r.threadId === id);
+    const queue = b.desktopView.queue(b.getQueue(id));
+    const approvals = b.desktopView.approvals(b.pendingApprovals()).filter((r) => r.threadId === id);
     const delivery = b.desktopDelivery(thread, queue);
     // Bind user intent to this turn and its delivery mode. Streaming tokens and
     // routine tool results shouldn't make Stop a moving target.
@@ -175,9 +187,9 @@ export class PairedThreads {
       approvals.map((r) => r.id),
     );
     if (a.kind === "read") {
-      const events = this.store.desktopEvents(id, a.after);
+      const events = b.desktopView.events(this.store.desktopEvents(id, a.after));
       const more = (events.at(-1)?.seq ?? a.after) < this.store.lastEventSequence(id);
-      return { events, conversation: { thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more, turns: b.turnChanges(id) } };
+      return { events, conversation: { thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more, turns: b.desktopView.turns(id, b.turnChanges(id)) } };
     }
     if (!delivery || a.revision !== stamp) throw new Error(changed);
     if ("text" in a) checkCommand(a.text, thread.provider, !!thread.sessionId, false);
