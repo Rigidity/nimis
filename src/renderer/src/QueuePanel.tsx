@@ -14,6 +14,8 @@ import { AttachmentList } from "./Attachments";
 import { editHold, type OpenEdit, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
 import { useThreadQueue } from "./state";
+import { joinReply, splitReply } from "@shared/messageRefs";
+import { ReplyQuote, TextWithRefs } from "./MessageRefs";
 
 /**
  * Messages sent while the thread was busy, above the composer. Each waits its turn, and can be
@@ -24,8 +26,8 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const queue = useThreadQueue(threadId);
   /** Names this panel's editor to the backend, so only it can let go of a message it holds. */
   const [editor] = useState(() => crypto.randomUUID());
-  /** The message open in this panel's editor, with its draft. */
-  const [editing, setEditing] = useState<(OpenEdit & { text: string; attachments: AttachmentInput[] }) | null>(null);
+  /** The message open in this panel's editor, with its draft. The message it replies to (`quote`) is kept apart from its text. */
+  const [editing, setEditing] = useState<(OpenEdit & { quote: string; text: string; attachments: AttachmentInput[] }) | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
   const items = queue?.items ?? [];
@@ -74,7 +76,8 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const startEditing = (m: QueuedMessage) => {
     // One editor at a time: opening another lets the first go as it was.
     if (editing && editing.id !== m.id) run(release(editing.id));
-    setEditing({ id: m.id, text: m.text, attachments: m.attachments, claimed: false, openedWith: queue });
+    const { block, text } = splitReply(m.text);
+    setEditing({ id: m.id, quote: block, text, attachments: m.attachments, claimed: false, openedWith: queue });
     window.nimis.updateQueuedMessage(m.id, { editor, editing: true }).catch((err: unknown) => {
       setEditing((e) => (e?.id === m.id ? null : e));
       onError(err);
@@ -89,7 +92,8 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const saveEditing = () => {
     if (!editing || (!editing.text.trim() && !editing.attachments.length)) return;
     const { id } = editing;
-    window.nimis.updateQueuedMessage(id, { editor, text: editing.text, attachments: editing.attachments }).then(
+    const text = joinReply(editing.quote, editing.text);
+    window.nimis.updateQueuedMessage(id, { editor, text, attachments: editing.attachments }).then(
       () => setEditing((e) => (e?.id === id ? null : e)),
       onError,
     );
@@ -181,6 +185,8 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
             {editing?.id === m.id ? (
               <QueueEditor
                 threadId={threadId}
+                quote={editing.quote}
+                onRemoveQuote={() => setEditing((e) => e && { ...e, quote: "" })}
                 text={editing.text}
                 attachments={editing.attachments}
                 onChange={(text) => setEditing((e) => e && { ...e, text })}
@@ -191,7 +197,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
             ) : (
               <>
                 <div className="min-w-0 flex-1 py-0.5">
-                  {m.text && <p className="line-clamp-3 break-words whitespace-pre-wrap">{m.text}</p>}
+                  <QueuedText text={m.text} />
                   <AttachmentList threadId={threadId} attachments={m.attachments} className={cn(m.text && "mt-1")} />
                   {m.sending && <Shimmer className="text-xs">Stopping the turn to send this…</Shimmer>}
                   {m.editor !== null && m.editor !== editor && !m.sending && (
@@ -226,6 +232,17 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
         ))}
       </ol>
     </div>
+  );
+}
+
+/** A queued message's text, with the message it replies to and the ones it references as they'll show once it's sent. */
+function QueuedText({ text: all }: { text: string }) {
+  const { reply, text } = splitReply(all);
+  return (
+    <>
+      {reply && <ReplyQuote reply={reply} className="mb-1" />}
+      {text && <p className="line-clamp-3 break-words whitespace-pre-wrap"><TextWithRefs text={text} /></p>}
+    </>
   );
 }
 
@@ -292,6 +309,8 @@ function SendMenu({ compact, codex, busy, disabled, onSend }: { compact: boolean
  */
 function QueueEditor({
   threadId,
+  quote,
+  onRemoveQuote,
   text,
   attachments,
   onChange,
@@ -300,6 +319,9 @@ function QueueEditor({
   onCancel,
 }: {
   threadId: string;
+  /** The reply block it starts with, or "". */
+  quote: string;
+  onRemoveQuote: () => void;
   text: string;
   attachments: AttachmentInput[];
   onChange: (text: string) => void;
@@ -307,6 +329,7 @@ function QueueEditor({
   onSave: () => void;
   onCancel: () => void;
 }) {
+  const { reply } = splitReply(quote);
   const fileInput = useRef<HTMLInputElement>(null);
   const buttons = useRef<HTMLDivElement>(null);
   /** How far each add whose files are still being read or copied has got; saving waits for them, so none is left out. */
@@ -415,6 +438,7 @@ function QueueEditor({
   };
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1.5" onDragOver={onDragOver} onDrop={onDrop}>
+      {reply && <ReplyQuote reply={reply} className="pt-1.5" onRemove={onRemoveQuote} />}
       <AttachmentList threadId={threadId} attachments={attachments} className="pt-1.5" onRemove={remove} />
       {progress && <UploadProgressLine progress={progress} />}
       <Textarea

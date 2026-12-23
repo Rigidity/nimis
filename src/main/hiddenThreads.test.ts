@@ -1,6 +1,7 @@
 // "Hide from other computers", checked from both sides. A linked desktop must find nothing of a hidden
 // thread: not in a list, by its id, through its agents, or in what Nimis writes about it in threads that
 // are visible. A phone connected to the computer that owns it sees and controls it as usual.
+import { referenceText } from "@shared/messageRefs";
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { DesktopRequest } from "@shared/desktop";
@@ -69,7 +70,11 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   await waitFor(() => b.backend.pendingApprovals().some(r => r.threadId === secret), "approval");
   await idle(visible);
   b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Heron schedule", threadId: secret });
-  const shown = b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Visible schedule", threadId: visible });
+  const quoted = referenceText({ threadId: secret, seq: 1, title: TITLE, author: "the user", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: WORDS });
+  const shown = b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Visible schedule", prompt: `Follow up on ${quoted}`, threadId: visible });
+  // Left without a name, it's named after its prompt.
+  const unnamed = b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "", prompt: `${quoted} each day`, threadId: visible });
+  expect(unnamed.name).toBe("[quoted message] each day");
   // One it set up for a visible thread, and one of the user's that last ran in it.
   const planned = { ...b.store.getSchedule(shown.id)!, id: randomUUID(), name: "Heron plan" };
   b.store.saveSchedule(planned);
@@ -92,6 +97,7 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   const schedules = await tool("list_schedules", { device, projectId: b.project.id });
   expect(schedules.error, schedules.text).toBe(false);
   expect(schedules.text).toContain(shown.id);
+  expect(schedules.text).toContain("Follow up on [Quoted a message from a thread hidden from this computer]");
   expect(wire.join("\n")).toContain("Visible work");
   const passive = [...wire, JSON.stringify(x.state()), listed.text, schedules.text].join("\n");
   for (const word of [secret, TITLE, WORDS, "Heron schedule", "Heron plan"]) expect(passive).not.toContain(word);
@@ -148,7 +154,7 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
       expect(there.error, name).toBe(true);
       expect(there, name).toEqual(await attempt(missing));
     }
-  expect(b.backend.listSchedules()).toHaveLength(3);
+  expect(b.backend.listSchedules()).toHaveLength(4);
   // Nor can an agent there hide one it sees, or learn that another is hidden.
   const hide = (threadId: string) => tool("change_settings", { threadId, hideFromComputers: false, userRequested: true });
   expect(await hide(visible)).toEqual({ error: true, text: expect.stringMatching(/^That thread is on .*only with threads on this desktop/) });

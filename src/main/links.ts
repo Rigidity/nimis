@@ -7,20 +7,23 @@ export { githubLink, parseGitHubRef } from "@shared/links";
 import { githubLink, parseGitHubRef, GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
 import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
+import { ownWords } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
 import type { Remote } from "./git";
 
+/** What a message itself asks for, without the note naming its sender or the messages it quotes. */
+export const ownRequest = (text: string) => ownWords(parseSenderNote(text)?.text ?? text, "").trim();
+
 // Match explicit requests to pause conflict resolution for a single PR.
 export function scopedConflictPause(text: string) {
-  const words = text.trim().replace(/\s+/g, " ").toLowerCase();
+  const words = ownWords(text, "").trim().replace(/\s+/g, " ").toLowerCase();
   const match = /^(?:please )?(?:pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)[.!]?$/.exec(words)
     ?? /^(?:please )?(?:stop|hold) \w+(?: on| for)? ([\w.-]+\/[\w.-]+#\d+) and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?[.!]?$/i.exec(words);
   if (match) return { pr: prIdentity(match[1])! };
 }
 
 export function holdsPrWork(text: string): boolean {
-  const words = (parseSenderNote(text)?.text ?? text).trim();
-  return /^(?:stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(words);
+  return /^(?:stop|hold|pause|do not push|don['’]t push|stop resolving conflicts|pause conflict resolution)[.!]?$/i.test(ownRequest(text));
 }
 
 /** A link as found in a prompt, tool call, branch name or target typed by hand, before it's stored. */
@@ -214,7 +217,8 @@ function sentenceAround(text: string, at: number): [number, number] {
  */
 export function linksInPrompt(text: string): Detection {
   const sent = parseSenderNote(text);
-  const body = sent ? sent.text : text;
+  // What a quoted message links to says nothing about what this one asks for.
+  const body = ownRequest(text);
   const jiraSite = findJiraSite(body);
   if (!sent) return { links: [], jiraSite };
   // Code is quoted material (an example URL, a log, a command), not what the message asks for.

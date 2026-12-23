@@ -2,7 +2,8 @@ import type { ProviderId } from "@shared/providers";
 import type { StoredEvent, Thread } from "@shared/types";
 import { wordSlug } from "./git";
 import { isNimisNote } from "@shared/watchNote";
-import { parseSenderNote } from "@shared/threadRefs";
+import { ownWords } from "@shared/messageRefs";
+import { ownRequest } from "./links";
 
 /**
  * Thread titles. nimis names a thread from its first message, then again once the first turn shows
@@ -100,7 +101,7 @@ export function fitTitle(raw: string): string | null {
 
 /** A prompt may be all we have. Prefer a sentence, then a clearly marked excerpt. */
 export function promptTitle(prompt: string): string {
-  const body = (parseSenderNote(prompt)?.text || prompt).trim();
+  const body = ownRequest(prompt) || (prompt.trim() && "Quoted message");
   const lines = body
     .replace(/^(?:hi|hello|hey|please help|can you help)[.!?]\s+(?=\S)/iu, "")
     .replace(/^\d+[.)]\s+(?=\S)/u, "")
@@ -208,8 +209,10 @@ export function buildTitleContext(
       endTurn();
       // nimis's own notes (PR activity, news of watched threads) say nothing of what the thread is about.
       if (ctx.firstMessage && isNimisNote(event.text)) continue;
-      if (!ctx.firstMessage) ctx.firstMessage = truncate(event.text, LIMITS.firstMessage);
-      else entries.push({ role: "user", text: truncate(event.text, LIMITS.userMessage) });
+      // What it quotes is in the thread already, or is about another (see ownWords).
+      const said = ownWords(event.text);
+      if (!ctx.firstMessage) ctx.firstMessage = truncate(said, LIMITS.firstMessage);
+      else entries.push({ role: "user", text: truncate(said, LIMITS.userMessage) });
       continue;
     }
     // Sub-agents' own steps are detail; the Task that started them is recorded below.
@@ -351,7 +354,7 @@ const SCOPE_MIN_WORDS = 4;
  */
 export function asksForWork(text: string): boolean {
   if (isNimisNote(text)) return false;
-  const body = (parseSenderNote(text)?.text ?? text).trim();
+  const body = ownRequest(text);
   if (body.startsWith("/")) return false;
   return body.split(/\s+/u).filter((w) => /[\p{L}\p{N}]/u.test(w)).length >= SCOPE_MIN_WORDS;
 }

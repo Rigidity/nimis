@@ -97,6 +97,8 @@ import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
+import { joinReply, type MessageRef, replyBlock, splitReply } from "@shared/messageRefs";
+import { ReplyQuote, useQuoteCheck } from "./MessageRefs";
 import { ChangeCounts } from "./ChangeCounts";
 import { ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { useTurnChanges } from "./turnChanges";
@@ -117,7 +119,7 @@ import { CUSTOM_APP, openAppOptions, type OpenApps } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { CommitPrDialog } from "./CommitPr";
 import { QueuePanel } from "./QueuePanel";
-import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { linkedThreads, SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
@@ -1452,7 +1454,7 @@ export function App() {
   // both name them. Kept while what's shown stays the same, as each pairing poll brings new objects.
   const linked = useMemo(() => linkedThreads(peers, pair.limited, (id, trustId) => setView({ kind: "peer", id, trustId })), [peers, pair.limited]);
   const elsewhere = useMemo(() => linked.elsewhere, [linked.key]);
-  const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }), elsewhere }), [threads, tasks, allProjects, elsewhere]);
+  const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: openThreadAt, elsewhere }), [threads, tasks, allProjects, openThreadAt, elsewhere]);
 
   const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });
 
@@ -1851,6 +1853,10 @@ const Composer = memo(function Composer({
   dropZone: RefObject<HTMLElement | null>;
 }) {
   const [draft, setDraft] = useDraft(threadDraftKey(threadId));
+  /** The message being replied to, as the block the message will start with. */
+  const [replyDraft, setReplyDraft] = useDraft(replyDraftKey(threadId));
+  const { block, reply } = useMemo(() => splitReply(replyDraft), [replyDraft]);
+  const quoteCheck = useQuoteCheck();
   const guard = useComposerSend(threadDraftKey(threadId));
   const open = useOpenRef();
   /** In a hands-free conversation with the assistant, which takes the microphone from dictation meanwhile. */
@@ -1878,8 +1884,11 @@ const Composer = memo(function Composer({
   // Rejects when it fails, so the composer keeps the attachments to try again.
   const send = async (files: PromptInputMessage["files"]) => {
     try {
-      const text = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
-      if (!text && !files.length) return;
+      const body = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
+      if (!body && !files.length) return;
+      const text = joinReply(block, body);
+      // Rejected, so the attachments stay too.
+      if (!(await quoteCheck.check(text))) throw new Error("Not sent.");
       const signal = guard.signal();
       try {
         checkCommand(text, provider, !!sessionId, files.length > 0);
@@ -1893,6 +1902,7 @@ const Composer = memo(function Composer({
       }
       // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose the text.
       if (drafts.get(threadDraftKey(threadId)) === draft) setDraft("");
+      if (drafts.get(replyDraftKey(threadId)) === replyDraft) setReplyDraft("");
       removeQuotes(quotes);
     } finally {
       guard.done();
@@ -1904,9 +1914,11 @@ const Composer = memo(function Composer({
   return (
     <>
       {fillDialog}
+      {quoteCheck.dialog}
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
         <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
+        {reply && <ReplyQuote reply={reply} className="px-3 pt-3 pb-1" onRemove={guard.sending ? undefined : () => setReplyDraft("")} />}
         {quotes.length > 0 && (
           <div className="flex max-h-28 w-full flex-wrap gap-2 overflow-y-auto px-3 pt-3 pb-1">
             {quotes.map((quote, index) => (
@@ -1922,7 +1934,7 @@ const Composer = memo(function Composer({
         <PromptInputBody>
           <CommandTextarea textareaRef={textareaRef} placeholder={placeholder} value={draft} setValue={setDraft}
             threadId={threadId} sessionId={sessionId} providers={[provider]} model={model} onModel={m => void setModel(threadId, m)}
-            canClear={assistant && !busy} quoted={quotes.length > 0} disabled={!canSend} readOnly={guard.sending} />
+            canClear={assistant && !busy} quoted={quotes.length > 0 || !!reply} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>
         <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
           <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
@@ -2146,6 +2158,10 @@ const ThreadView = memo(function ThreadView({
     drafts.set(key, [drafts.get(key), text].filter(Boolean).join("\n"));
     composer.current.focus();
   }, [thread.id]);
+  const replyTo = useCallback((ref: MessageRef) => {
+    drafts.set(replyDraftKey(thread.id), replyBlock(ref));
+    composer.current?.focus();
+  }, [thread.id]);
   const chat = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (canCompose && composer.current && !touchScreen() && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
@@ -2343,6 +2359,7 @@ const ThreadView = memo(function ThreadView({
             turns={turns}
             onOpenTurn={onOpenTurn}
             onDraftReply={canCompose ? draftReply : undefined}
+            onReply={canCompose ? replyTo : undefined}
             onOpenLocal={onOpenLocal}
             onOpenThread={onOpenThread}
             openAgent={openAgent}
@@ -2763,6 +2780,7 @@ function NewThread({
     else if (!selection && !template) choose({ workspace: projectDefaults.workspace });
   }, [requested, request]);
   const reply = useForkReply(parent?.id, fork?.seq);
+  const quoteCheck = useQuoteCheck();
   const open = useOpenRef();
   useOpenPage(draftKey);
   const page = useRef<HTMLDivElement>(null);
@@ -2810,6 +2828,11 @@ function NewThread({
       checkCommand(selected ? rolePrompt(selected, prompt) : prompt, provider, false, files.length > 0);
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
       signal = guard.signal();
+      if (!(await quoteCheck.check(prompt))) {
+        // Shown as cancelled, which it was, rather than failed.
+        guard.cancel();
+        throw signal?.reason;
+      }
       const created = await upsertThread(sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
         projectId: project.id,
         workerRole: selected && { id: selected.id, updatedAt: selected.updatedAt },
@@ -2936,6 +2959,7 @@ function NewThread({
         </PromptInput>
         {/* Outside the form: see Composer. */}
         {fillDialog}
+        {quoteCheck.dialog}
         <p className="text-center text-xs text-muted-foreground/80">
           {fork ? (
             <>

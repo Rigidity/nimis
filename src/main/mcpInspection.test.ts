@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { type MessageRef, referenceText, replyBlock, shortQuotes } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 import { legacyPrivateAssistant, withhold, commit, makeProject, sh, waitFor } from "../test/helpers";
 import { claudeRecord } from "./claude/events";
@@ -309,6 +311,70 @@ it.each(["local", "worktree"] as const)("returns tracked changes and patches in 
   expect(existsSync(join(cwd, "marker"))).toBe(false);
   sh(cwd, "restore", "--staged", "code.ts");
   expect((await t.tools.call("get_diff", { threadId: t.id, ...staged })).isError).toBe(true);
+});
+
+it("reads messages that quote others, still withholding ones that look like they hold secrets", async () => {
+  const t = await fixture();
+  const opaque = "aB3".repeat(14);
+  const ref = (extra: Partial<MessageRef> = {}): MessageRef =>
+    ({ threadId: t.id, seq: 1, title: "Work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "pick A or B", ...extra });
+  const say = (text: string) => t.store.appendEvent(t.id, { kind: "user", text, fromUser: true });
+  const path = "[code](src/renderer/src/components/ai-elements/message.tsx)";
+  say(`${replyBlock(ref({ text: `See ${path}. ${"More. ".repeat(150)}` }))}\n\nzebra one`);
+  say(`zebra two ${referenceText(ref())}`);
+  say(`${replyBlock(ref())}\n\nzebra ${opaque}`);
+  say(`zebra ${referenceText(ref({ text: opaque }))}`);
+  say(`zebra ${referenceText(ref({ title: opaque }))}`);
+  say(`zebra ${referenceText(ref({ threadId: opaque }))}`);
+  say(`zebra ${referenceText(ref({ seq: "7".repeat(40) as never }))}`);
+  say(`${replyBlock(ref({ text: "password = 'hidden'" }))}\n\nzebra`);
+  for (const text of ["postgres://admin:hunter$2x@db.example/app", "postgres://admin:$hunter@db.example/app", "postgres://admin:ultrathink@db.example/app", "aB3dE5fG7hI9ultrathinkK1mN3pQ5rS"]) {
+    say(`${replyBlock(ref({ text }))}\n\nzebra`);
+    say(`zebra ${referenceText(ref({ text }))}`);
+    say(`zebra ${referenceText(ref({ title: text }))}`);
+  }
+  say(`zebra ${referenceText(ref({ author: "another thread", text: path }))}`);
+  say(`zebra ${t.id}`);
+  const shown = async (name: "get_events" | "search_thread", args = {}) => (await t.call(name, { limit: 20, ...args })).items.map((m: { text: string }) => m.text).filter((text: string) => /zebra|yak|More/.test(text));
+  for (const list of [await shown("get_events"), await shown("search_thread", { query: "zebra" })]) {
+    expect(list).toHaveLength(2);
+    expect(list[0]).toContain("zebra two");
+  }
+  // A quote that was cut short is withheld with its source, whose marker may be past the cut, or without one.
+  const more = "More. ".repeat(400);
+  const quoteOf = (text: string) => {
+    const quoted = ref({ seq: say(text).seq, text });
+    for (const quote of [`${replyBlock(quoted)}\n\n`, referenceText(quoted), shortQuotes(replyBlock(quoted)) + "\n\n"]) say(`${quote} yak`);
+    return say(`${referenceText({ ...quoted, threadId: randomUUID() })} yak gone`);
+  };
+  const yaks = async () => (await shown("search_thread", { query: "yak" })).length;
+  quoteOf(`Log in with hunter2. ${more} That password is for staging.`);
+  quoteOf(`${"x ".repeat(245)}pg://me:pässhunter2@db/app ${more}`);
+  expect(await yaks()).toBe(0);
+  quoteOf(`Pick one. ${more}`);
+  expect(await yaks()).toBe(3);
+  // Each source is read once, and one that can't be read takes only what quotes it.
+  const read = vi.spyOn(t.backend, "inspectionWindow");
+  await yaks();
+  const reads = read.mock.calls.map(([id, seq]) => `${id}:${seq}`);
+  expect(reads.length).toBeGreaterThan(2);
+  expect(new Set(reads).size).toBe(reads.length);
+  read.mockImplementation((id, seq, newer) => {
+    if (id !== t.id) throw new Error("malformed JSON");
+    return t.store.inspectionWindow(id, seq, newer);
+  });
+  expect(await yaks()).toBe(3);
+  read.mockRestore();
+  // The user's words come through a preview however long the quote is.
+  say(`${replyBlock(ref({ text: "More. ".repeat(300) }))}\n\nzebra last`);
+  const [last] = (await t.call("get_thread")).recentMessages.slice(-1);
+  expect(last.text).toMatch(/^\[Replying to Claude.*\n> More\..*…\n\nzebra last$/);
+  const own = "zebra ".repeat(60).trim();
+  say(`${replyBlock(ref())}\n\n${own}`);
+  say(`${`${referenceText(ref({ text: "More. ".repeat(60) }))} `.repeat(5)}${own}`);
+  const [one, many] = (await t.call("get_thread")).recentMessages.slice(-2);
+  expect(one.text).toMatch(new RegExp(`^\\[Replying to .*\n> pick A or B\n\n${own}$`));
+  expect(many.text).toBe(`${"[quoted message] ".repeat(5)}${own}`);
 });
 
 it("allows ordinary names containing token but withholds credential-bearing patches", async () => {

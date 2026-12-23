@@ -1,3 +1,4 @@
+import { referenceText, replyBlock } from "@shared/messageRefs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -101,7 +102,11 @@ describe("what started a turn", () => {
 
   it("names a message briefly when a later card refers back to it", () => {
     expect(inputSummary({ text: "Fix the build", fromUser: true })).toBe("Fix the build");
+    const quoted = { threadId: "t", seq: 1, title: "Work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "A or B?" };
+    expect(inputSummary({ text: `${replyBlock(quoted)}\n\nB, as in ${referenceText(quoted)}`, fromUser: true })).toBe("B, as in [quoted message]");
+    expect(inputSummary({ text: withSenderNote(`${replyBlock(quoted)}\n\nB`, "w") })).toBe("Message from another thread · B");
     expect(inputSummary({ text: withSenderNote("Please review\n#12", "w") })).toBe("Message from another thread · Please review #12");
+    expect(inputSummary({ text: `check ${referenceText(quoted)}`, scheduled: { id: "s", name: "Nightly" } })).toBe("Schedule · Nightly · check [quoted message]");
     expect(inputSummary({ text: "check", scheduled: { id: "s", name: "Nightly" } })).toBe("Schedule · Nightly · check");
     expect(inputSummary({ text: handoffInNote([]) })).toBe("New session · Normal mode");
     expect(inputSummary({ text: "x".repeat(300) })).toHaveLength(140);

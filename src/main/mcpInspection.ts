@@ -2,12 +2,16 @@ import { agentTime, eventSentAt } from "./agentTime";
 import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
+import { type MessageRef, messageRefs, ownWords, unsplit } from "@shared/messageRefs";
+import { agentName, PROVIDER_IDS } from "@shared/providers";
 import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
 import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
 import { changeResult, InspectionError, pagination, selectedChange, type ChangeQuery } from "./mcpChanges";
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const AGENTS = new Set(PROVIDER_IDS.map(agentName));
 const threadId = z.string().min(1).max(128);
 const { limit } = pagination;
 const page = { threadId, ...pagination };
@@ -20,8 +24,18 @@ function slice<T>(items: T[], limit: number, offset: number) {
 // Suppress the entire message before matching or clipping, including adjacent lines of key material.
 // Ordinary absolute source paths often trip the opaque credential heuristic.
 // Keep explicit secret markers and long individual components protected.
-function hidden(text: string, from: string) {
+// Quotes Nimis put in a user message are checked apart from the user's words and as their author's, so that
+// the ID naming the source doesn't count as an opaque value, and as they were before they were quoted.
+// `cutFromHidden` tells whether one that was cut short comes from a message that is withheld itself.
+function hidden(sent: string, from: string, cutFromHidden: (quote: MessageRef) => boolean): boolean {
+  const text = unsplit(sent);
   if (hasCredentialMarker(text)) return true;
+  const quotes = from === "assistant" ? [] : messageRefs(text);
+  if (quotes.length) {
+    return hasOpaqueValue(ownWords(text)) || quotes.some((quote) =>
+      !UUID.test(quote.threadId) || hasOpaqueValue(`${quote.author} ${quote.title} ${quote.sent}`) ||
+      hidden(quote.text, AGENTS.has(quote.author) ? "assistant" : "user", cutFromHidden) || (quote.text.endsWith("…") && cutFromHidden(quote)));
+  }
   const checked = from === "assistant"
     ? text.replace(/\]\((?:\.{0,2}\/)?(?:[\w.-]+\/)+[\w.-]+\.\w+/g, path => path.replaceAll("/", " "))
     : text;
@@ -49,6 +63,29 @@ function visibleText(payload: string, shared?: Shared) {
   return null;
 }
 
+/**
+ * What marks a message as sensitive can be past where its quote was cut, so without the message the quote
+ * is withheld. For one read of a thread: each source is read once, however often it's quoted.
+ */
+function cutFromHidden(backend: Backend) {
+  const known = new Map<string, boolean>();
+  const check = ({ threadId, seq }: MessageRef) => {
+    try {
+      const [row] = backend.inspectionWindow(threadId, seq + 1);
+      const source = row?.seq === seq && row.payload && visibleText(row.payload);
+      // Without following the quotes in it to their own sources.
+      return !source || hidden(source.text, source.from, () => false);
+    } catch {
+      return true; // Unreadable. That's for its own thread to report.
+    }
+  };
+  return (quote: MessageRef) => {
+    const key = `${quote.threadId}:${quote.seq}`;
+    if (!known.has(key)) known.set(key, check(quote));
+    return known.get(key)!;
+  };
+}
+
 interface MessageQuery { threadId: string; limit?: number; beforeSeq?: number; afterSeq?: number; query?: string }
 
 /** Newest first, or oldest first after `afterSeq`. */
@@ -58,6 +95,7 @@ function messages(backend: Backend, { threadId: id, limit = 10, beforeSeq, after
   const rows = backend.inspectionWindow(id, afterSeq ?? beforeSeq ?? Number.MAX_SAFE_INTEGER, newer);
   const next = newer ? "nextAfterSeq" : "nextBeforeSeq";
   const items = [];
+  const fromHidden = cutFromHidden(backend);
   let scanned = 0;
   let lastSeq = null;
   for (const { seq, at, payload } of rows) {
@@ -65,7 +103,7 @@ function messages(backend: Backend, { threadId: id, limit = 10, beforeSeq, after
     lastSeq = seq;
     scanned++;
     const message = payload && visibleText(payload, shared);
-    if (!message || !message.text.trim() || hidden(message.text, message.from)) continue;
+    if (!message || !message.text.trim() || hidden(message.text, message.from, fromHidden)) continue;
     const { from, text, event } = message;
     const match = query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;
     if (match < 0) continue;

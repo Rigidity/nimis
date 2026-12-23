@@ -11,6 +11,7 @@ import { CodexEvents } from "./codex/events";
 import { nimisMcp, recentMessages as threadMessages } from "./mcp";
 import { HANDOFF_NOTES, handoffInNote, handoffOutNote } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
+import { replyBlock } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 import { compactionSeed, continueConversation, handoffSeed, toolHistory, HISTORY_MESSAGES, HISTORY_RULE, HANDOFF_COOLDOWN_MS, HANDOFF_HOLD_MS, omittedAssignments, recentMessages, SEED_MESSAGES, userMessagesSince, workState } from "./rotation";
 import { NO_PROJECT, type StoredEvent } from "@shared/types";
@@ -1421,4 +1422,12 @@ it("dates get_thread's messages and shortened history from when they were sent",
   const waited: StoredEvent = { threadId: "a", seq: 7, at: 600_000, event: { kind: "user", text: "x".repeat(5000), fromUser: true, sentAt: 0 } };
   expect(threadMessages([waited])[0]).toMatchObject({ from: "user", at: agentTime(0) });
   expect(omittedAssignments([waited]).split("\n")[0]).toBe(`[user, event 7 · ${agentTime(0)}]`);
+});
+
+it("keeps the user's words over what they quote when it shortens a message", () => {
+  const quoted = { threadId: "a", seq: 1, title: "Work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "word ".repeat(380) };
+  const reply = (text: string): StoredEvent => ({ threadId: "a", seq: 2, at: 0, event: { kind: "user", text: `${replyBlock(quoted)}\n\n${text}`, fromUser: true, sentAt: 0 } });
+  expect(omittedAssignments([reply("Stop, revert that")])).toMatch(/word…\n> \n> Stop, revert that\n/);
+  expect(omittedAssignments([reply(`Stop, revert that. ${"Because. ".repeat(100)}`)])).toMatch(/\n> Stop, revert that\. Because/);
+  expect(recentMessages([reply(`Stop, revert that. ${"Because. ".repeat(20)}`)]).text).toMatch(/word…\n> \n> Stop, revert that/);
 });

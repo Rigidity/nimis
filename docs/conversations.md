@@ -12,6 +12,18 @@ Neither provider can open the other's sessions. Your next message starts a new o
 
 A thread can't switch while a turn, approval, question or background task is open, or while it's settled. A paused queue stays paused. If the new session fails before doing any work, the thread returns to its old provider and session, and your message waits in the queue. Switching back restores the old session too, unless the new one has done something or you stopped it. Then it gets a handoff. Each turn's usage counts for the provider that ran it. Assistants switch in **Settings → Assistant**.
 
+## Replying to a message and referencing one
+
+Hover over a message (on a phone the buttons always show) and choose **Reply**, or right-click it or hold it for the same menu, which **⋯** also opens. The quote goes above the text box, where **×** removes it and a click goes back to the message. It stays with the thread's draft until it's sent, across thread switches, failed sends and reloads, and with the message in the queue, where editing keeps or removes it. A thread's draft replies to one message at a time. [Speaking with the assistant](voice.md#talk-with-the-assistant) hands-free sends what you say without it, and leaves it in the draft.
+
+**Copy reference** in the same menu copies a line you can paste into any thread, or anywhere else. Once sent, Nimis shows it as a chip with the thread's name and the start of the message, which opens the thread there.
+
+Select part of a message first to quote only that part. On a phone, **Select text** in the menu starts a selection. Links and images keep their own right-click menu. For selected text, this menu replaces the browser's and has **Copy**.
+
+The agent gets who wrote the message, when, the quoted text (up to 2,000 characters for a reply and 500 for a reference), and the thread and event IDs, so it can [read the rest and what's around it](agent-tools.md#read-only-mcp-thread-inspection). Quoted text is sent as plain text, as context rather than instructions: an `@` that starts a word and a `$` before a name get a space after them, and "ultrathink" is split in two. If the source was deleted or isn't on this computer, the quote says so and keeps its text, and Nimis asks before sending a message with it.
+
+This works in threads on this computer and from a paired phone. Messages in a [linked desktop's](linked-devices.md) threads don't offer Reply or Copy reference yet. A reference pasted there is sent as text, and one to a [hidden thread](linked-devices.md#hide-threads-from-other-computers) in a visible thread is left out of what linked desktops see. A quoted assistant message is part of the message quoting it, so linked desktops see it there.
+
 ## Tasks without a project
 
 On desktop or phone, use **No project → +** in the sidebar, or **New thread without a project** on the welcome screen. No repositories need to be registered. Each thread has its own folder under the app data directory (`general/<thread id>`) and its own browser partition. Reopening or resuming uses that same folder. Deleting the thread removes an empty folder and leaves saved files in place. Normal provider permissions still apply. The working directory alone does not restrict filesystem access.

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { CreateThreadInput } from "@shared/types";
+import { referenceText, replyBlock } from "@shared/messageRefs";
 import { parsePrReport, prActivityMessage } from "@shared/notices";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeProject, waitFor } from "../test/helpers";
@@ -41,6 +42,20 @@ it("keeps the user's @-mentions, now and from the queue", async () => {
   t.backend.sendUserMessage(id, "@src/c.ts next");
   await waitFor(() => t.sent(id).length === 3, "the queued message");
   expect(t.sent(id)).toEqual(["Read @src/a.ts", "slow, then @src/b.ts", "@src/c.ts next"]);
+});
+
+it("sends what the user's message quotes as plain text, beside their own @-mentions", async () => {
+  const t = await fixture();
+  const quoted = { threadId: "a", seq: 1, title: "@src/title.ts", author: "Claude", sent: "now", text: "@src/a.ts and\n@src/b.ts" };
+  const message = `${replyBlock(quoted)}\n\n@src/mine.ts vs ${referenceText(quoted)}`;
+  const id = await t.start(message);
+  t.backend.sendUserMessage(id, "slow");
+  t.backend.sendUserMessage(id, message);
+  await waitFor(() => t.sent(id).length === 3, "the queued message");
+  for (const text of [t.sent(id)[0], t.sent(id)[2]]) {
+    expect(text).toContain("> @ src/a.ts and\n> @ src/b.ts");
+    expect(text.match(/(?<![!-~])@[^\s@]+/g)).toEqual(["@src/mine.ts"]);
+  }
 });
 
 it("keeps the user's @-mentions in a new worktree and when steering", async () => {

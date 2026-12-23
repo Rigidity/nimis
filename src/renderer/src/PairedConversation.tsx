@@ -515,7 +515,7 @@ export function PairedConversation({
       ) : !current || current.more ? (
         <p className="m-auto text-sm">{loadError || "Loading history… " + events.length}</p>
       ) : (
-        <ThreadNavContext.Provider value={{ threads: directory.threads, projects: directory.projects, tasks: directory.tasks, open, elsewhere }}>
+        <ThreadNavContext.Provider value={{ threads: directory.threads, projects: directory.projects, tasks: directory.tasks, open: (id) => open(id), elsewhere }}>
           <LinksContext.Provider
             value={{ repo: project?.githubRepo ?? null, links: current.thread.links, jiraSites: [], paired: true, loadRemoteImages: false }}
           >
