@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 // @ts-expect-error Plain JavaScript, shared with the updater.
 import { digest } from "../scripts/linux-app.mjs";
 import { defaultDatabasePath, defaultRunRoot, electronBinary, isAlive, launchWhenExited, processesUsing, readPidFile } from "../src/main/relaunch";
+import { connectPage } from "../src/test/devtools";
 
 if (process.platform !== "linux" || process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted")
   throw new Error("This replaces the user's installed Nimis and profile. It only runs on a GitHub-hosted runner.");
@@ -294,27 +295,7 @@ const page = await until("the window", async () => {
   const targets = (await (await fetch("http://127.0.0.1:9333/json")).json()) as { type: string; webSocketDebuggerUrl: string }[];
   return targets.find((target) => target.type === "page");
 });
-const socket = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((ok, fail) => {
-  socket.onopen = ok;
-  socket.onerror = fail;
-});
-let calls = 0;
-/** Runs an expression in Nimis's own page. */
-function evaluate<T>(expression: string): Promise<T> {
-  const id = ++calls;
-  return new Promise((ok, fail) => {
-    const receive = (event: MessageEvent) => {
-      const message = JSON.parse(String(event.data));
-      if (message.id !== id) return;
-      socket.removeEventListener("message", receive);
-      if (message.result?.exceptionDetails) fail(new Error(JSON.stringify(message.result.exceptionDetails)));
-      else ok(message.result?.result?.value);
-    };
-    socket.addEventListener("message", receive);
-    socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
-  });
-}
+const { evaluate, close } = await connectPage(page.webSocketDebuggerUrl);
 const inApp = publish("ci/in-app");
 await evaluate('window.nimis.buildForRelaunch("ci/in-app")');
 const state = await until("the build", async () => {
@@ -327,7 +308,7 @@ assert.match(state.macSeal!, /^sha256:/);
 // It quits, so there may be no answer.
 void evaluate(`window.nimis.relaunch(null, ${JSON.stringify(state.macSeal)})`).catch(console.error);
 pid = await started(inApp, pid, 120);
-socket.close();
+close();
 await settled();
 updated("ci/in-app");
 
