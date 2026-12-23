@@ -42,6 +42,8 @@ Use a watched ordinary `threadId` for thread delivery, attention checks or a one
 
 Runs can spend usage, including unattended recurring runs. Missed runs coalesce at startup. Dispatch success says nothing about completion. The creator must remain unsettled and both its original and current permissions must cover the schedule. Existing recipients must also fit its permission mode and be idle with an empty queue. Schedules reports skipped runs for busy delegated targets, settled owners and missed times on resume. For regular schedules, use Run now to catch up. Agents cannot settle a thread with pending work, an open PR or an active delegated schedule as creator or destination. You can settle it directly. Editing the definition in the UI disables further MCP changes and retains execution limits. To replace the delegation entirely, delete it and create a schedule in the UI.
 
+Every schedule's prompt is sent as plain text, including one you wrote: an @-mention doesn't attach its file, and a command such as `/review` at the start doesn't run. Messages from other threads, and the prompts of threads they start, work the same way. `/compact` can't be scheduled.
+
 ## Take turns at heavy builds and tests
 
 Several threads compiling or running full test suites at once can make the Mac sluggish. Turn on **Settings → Threads → Take turns at heavy builds and tests** and choose how many may run at once. Sessions that start afterwards get these nimis MCP tools:

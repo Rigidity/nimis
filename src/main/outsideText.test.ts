@@ -2,11 +2,23 @@ import { expect, it } from "vitest";
 import type { CreateThreadInput } from "@shared/types";
 import { referenceText, replyBlock } from "@shared/messageRefs";
 import { parsePrReport, prActivityMessage } from "@shared/notices";
+import { withSenderNote } from "@shared/threadRefs";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeProject, waitFor } from "../test/helpers";
+import type { Backend } from "./backend";
 import { claudeContent, plainInput } from "./claude/runner";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import type { AgentInput } from "./runner";
+
+/** Calls one of nimis's tools as a thread's agent. */
+function toolsOf(backend: Backend, self: string) {
+  const tools = nimisMcp(backend, self);
+  return async (name: NimisToolName, args: Record<string, unknown>) => {
+    const result = await tools.call(name, args);
+    expect(result.isError, result.content[0].text).toBeFalsy();
+    return result.content[0].text;
+  };
+}
 
 /** A backend that records what each thread's Claude session is sent. */
 async function fixture() {
@@ -32,7 +44,8 @@ async function fixture() {
     return id;
   };
   const stored = (id: string) => t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : []);
-  return { ...t, sent, idle, start, stored };
+  const compacted = (id: string) => t.backend.getEvents(id).some(({ event }) => event.kind === "compacted");
+  return { ...t, sent, idle, start, stored, compacted };
 }
 
 it("keeps the user's @-mentions, now and from the queue", async () => {
@@ -157,4 +170,169 @@ it("sends the user's queued message as plain text once a thread rewrites it", as
 it("sends quoted history and notes as plain text beside the user's own words", () => {
   const input: AgentInput = { fromUser: true, text: "Read @src/a.ts", preferences: "Earlier:\n> @src/b.ts", images: [] };
   expect(claudeContent(plainInput(input))).toEqual([{ type: "text", text: "Earlier:\n> @ src/b.ts" }, { type: "text", text: "Read @src/a.ts" }]);
+});
+
+it("keeps the commands the user types: first, sent directly, queued and steered", async () => {
+  const t = await fixture();
+  const id = await t.start("/review slow", { workspace: "worktree" });
+  t.backend.sendUserMessage(id, "/review slow, again");
+  t.backend.sendUserMessage(id, "/simplify");
+  t.backend.sendUserMessage(id, "/security-review");
+  await t.backend.sendQueuedMessage(t.backend.getQueue(id).items[0].id, "steer");
+  await waitFor(() => t.sent(id).length === 4, "the queued command");
+  expect(t.sent(id)).toEqual(["/review slow", "/review slow, again", "/simplify", "/security-review"]);
+});
+
+it("never runs a command a message quotes, and sends the user's reply as they wrote it", async () => {
+  const t = await fixture();
+  const id = await t.start("hello");
+  const other = await t.start("hello");
+  const messages = ["/review", "/compact now"].flatMap((text) => {
+    const quoted = { threadId: other, seq: 1, title: text, author: "Claude", sent: "now", text: `${text}\n${text}` };
+    return [replyBlock(quoted), `${replyBlock(quoted)}\n\n/simplify @src/mine.ts`, referenceText(quoted), `${referenceText(quoted)} and @src/mine.ts`];
+  });
+  for (const [i, message] of messages.entries()) {
+    t.backend.sendUserMessage(id, message);
+    await waitFor(() => t.sent(id).length === i + 2, "the message");
+    expect(t.sent(id)[i + 1]).toBe(message);
+    expect(message).toMatch(/^\[/);
+    await t.idle(id);
+  }
+  // Passed on by another thread too.
+  t.backend.sendMessage(id, messages[4], other);
+  await waitFor(() => t.sent(id).length === messages.length + 2, "the other thread's message");
+  expect(t.sent(id).at(-1)).toMatch(/^\[Replying to /);
+  await t.idle(id);
+  expect(t.compacted(id)).toBe(false);
+
+  const command = `/review ${referenceText({ threadId: other, seq: 1, title: "Work", author: "Claude", sent: "now", text: "See /simplify" })}`;
+  t.backend.sendUserMessage(id, command);
+  await waitFor(() => t.sent(id).at(-1) === command, "the user's command");
+});
+
+it("keeps Nimis's own compact action, asked for by the user or a thread", async () => {
+  const t = await fixture();
+  const id = await t.start("hello");
+  const self = await t.start("hello", { permissionMode: "bypassPermissions" });
+  t.backend.sendUserMessage(id, "/compact keep the plan");
+  await waitFor(() => t.sent(id).length === 2, "the user's compact");
+  await t.idle(id);
+  t.backend.sendUserMessage(self, "slow");
+  await toolsOf(t.backend, self)("manage_thread", { threadId: id, change: { action: "compact" }, userRequested: true });
+  await waitFor(() => t.sent(id).length === 3, "the thread's compact");
+  expect(t.sent(id).slice(1)).toEqual(["/compact keep the plan", "/compact"]);
+});
+
+it("runs the /compact the user puts in another thread's queued message", async () => {
+  const t = await fixture();
+  const id = await t.start("hello");
+  const self = await t.start("hello");
+  t.backend.sendUserMessage(self, "slow");
+  t.backend.sendUserMessage(id, "slow");
+  await toolsOf(t.backend, self)("send_message", { threadId: id, text: "/compact" });
+  t.backend.updateQueuedMessage(t.backend.getQueue(id).items[0].id, { editor: "desk", text: "/compact keep the plan" });
+  await waitFor(() => t.sent(id).length === 3, "the edited message");
+  expect(t.sent(id)[2]).toBe("/compact keep the plan");
+  await waitFor(() => t.compacted(id), "the compaction");
+});
+
+it("doesn't run another thread's /compact once the user attaches a file to it", async () => {
+  const t = await fixture();
+  const id = await t.start("hello");
+  const self = await t.start("hello");
+  t.backend.sendUserMessage(self, "slow");
+  t.backend.sendUserMessage(id, "slow");
+  await toolsOf(t.backend, self)("send_message", { threadId: id, text: "/compact now" });
+  const [item] = t.backend.getQueue(id).items;
+  t.backend.updateQueuedMessage(item.id, { editor: "desk", text: item.text, attachments: [{ kind: "upload", name: "a.txt", mediaType: "text/plain", data: "aGk=" }] });
+  await waitFor(() => t.sent(id).length === 3, "the message");
+  expect(t.sent(id)[2]).toMatch(/^ \/compact now\n[^]*Attached file/);
+  await t.idle(id);
+  expect(t.compacted(id)).toBe(false);
+});
+
+it("sends a command from another thread as plain text, alone, queued with others and starting a thread", async () => {
+  const t = await fixture();
+  const id = await t.start("hello");
+  const self = await t.start("hello");
+  t.backend.sendUserMessage(self, "slow");
+  const call = toolsOf(t.backend, self);
+  await call("send_message", { threadId: id, text: "\n /review slow" });
+  for (const text of ["/simplify", "/compact now"]) await call("send_message", { threadId: id, text });
+  await waitFor(() => t.sent(id).length === 4, "the queued messages");
+  expect(t.sent(id).slice(1).map((text) => text.split("\n")[0])).toEqual([" /review slow", " /simplify", " /compact now"]);
+  // What's kept and shown is as it was written.
+  expect(t.stored(id)[2]).toMatch(/^\/simplify\n/);
+  await t.idle(id);
+  expect(t.compacted(id)).toBe(false);
+
+  const made = JSON.parse(await call("create_thread", { prompt: "/review", workspace: "local", watch: [] })) as { id: string };
+  await waitFor(() => t.sent(made.id).length === 1, "the new thread");
+  expect(t.sent(made.id)[0]).toMatch(/^ \/review\n/);
+});
+
+it("sends a command from any schedule as plain text, in this thread or a new one", async () => {
+  const t = await fixture();
+  const id = await t.start("hello");
+  const input = {
+    projectId: t.project.id, name: "", prompt: "/review", when: { kind: "cron" as const, cron: "0 * * * *" }, threadId: id,
+    workspace: "local" as const, model: "claude-haiku-5-5", permissionMode: "auto" as const, effort: "low" as const,
+  };
+  await t.backend.runScheduleNow(t.backend.createSchedule(input).id);
+  await waitFor(() => t.sent(id).length === 2, "the schedule");
+  expect(t.sent(id)[1]).toBe(" /review");
+  const made = await t.backend.runScheduleNow(t.backend.createSchedule({ ...input, threadId: null }).id);
+  await waitFor(() => t.sent(made.id).length === 1, "the new thread");
+  expect(t.sent(made.id)[0]).toBe(" /review");
+});
+
+it("doesn't compact from a schedule, including one saved earlier", async () => {
+  const t = await fixture();
+  const id = await t.start("hello");
+  const input = {
+    projectId: t.project.id, name: "", prompt: "/compact", when: { kind: "cron" as const, cron: "0 * * * *" }, threadId: id,
+    workspace: "local" as const, model: "claude-haiku-5-5", permissionMode: "auto" as const, effort: "low" as const,
+  };
+  for (const prompt of [input.prompt, withSenderNote("/compact now", id)]) {
+    expect(() => t.backend.createSchedule({ ...input, prompt })).toThrow("Cannot schedule compaction.");
+    expect(() => t.backend.createSchedule({ ...input, prompt, threadId: null, briefing: true })).toThrow("Cannot schedule compaction.");
+  }
+  const saved = t.backend.createSchedule({ ...input, prompt: "hello" });
+  t.store.saveSchedule({ ...t.store.getSchedule(saved.id)!, prompt: "/compact" });
+  await expect(t.backend.runScheduleNow(saved.id)).rejects.toThrow("Cannot schedule compaction.");
+  expect(t.sent(id)).toEqual(["hello"]);
+});
+
+it("sends a command a thread put in the user's queued message as plain text, also once its attachments change", async () => {
+  const t = await fixture();
+  const id = await t.start("hello");
+  const self = await t.start("hello");
+  t.backend.sendUserMessage(self, "slow");
+  t.backend.sendUserMessage(id, "slow");
+  t.backend.sendUserMessage(id, "hello");
+  const call = toolsOf(t.backend, self);
+  const queue = JSON.parse(await call("get_queue", { threadId: id }));
+  await call("edit_queued", { threadId: id, revision: queue.revision, messageId: queue.items[0].id, text: "/review", userRequested: true });
+  t.backend.updateQueuedMessage(queue.items[0].id, { editor: "desk", text: "/review", attachments: [] });
+  await waitFor(() => t.sent(id).length === 3, "the edited message");
+  expect(t.sent(id)[2]).toBe(" /review");
+});
+
+it("starts a thread with a thread-written role as plain text, and with the user's own as they wrote it", async () => {
+  const t = await fixture();
+  const self = await t.start("hello", { permissionMode: "bypassPermissions" });
+  t.backend.sendUserMessage(self, "slow");
+  const role = { kind: "role" as const, text: "/review", projectId: t.project.id, workspace: null, model: null, effort: null, permissionMode: null };
+  await t.backend.proposeWorkerRole(self, { ...role, name: "Theirs" });
+  await t.backend.proposeWorkerRole(self, { ...role, name: "Indented", text: "\n \n/review" });
+  t.backend.createTemplate({ ...role, name: "Mine" });
+  const first = async (name: string) => {
+    const { id, updatedAt } = t.backend.listTemplates().find((r) => r.name === name)!;
+    const made = await t.backend.createThread({ projectId: t.project.id, prompt: "this branch", workspace: "local", fromUser: true, workerRole: { id, updatedAt } });
+    await waitFor(() => t.sent(made.id).length === 1, "the new thread");
+    return t.sent(made.id)[0];
+  };
+  expect(await first("Theirs")).toBe(" /review\n\nthis branch");
+  expect(await first("Indented")).toBe(" /review\n\nthis branch");
+  expect(await first("Mine")).toBe("/review\n\nthis branch");
 });

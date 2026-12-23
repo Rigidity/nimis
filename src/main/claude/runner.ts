@@ -16,7 +16,7 @@ import {
 import { spawn } from "node:child_process";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { withoutMentions } from "@shared/mentions";
+import { asPlainText, withoutMentions } from "@shared/mentions";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
@@ -462,12 +462,13 @@ type ContentBlock = Exclude<MessageContent, string>[number];
 
 /**
  * What nimis sends, with text the user didn't write as plain text: Claude Code reads the @-mentions in
- * any message as the user's own.
+ * any message, and a command it starts with, as the user's own. /compact still runs when it's
+ * one: from Nimis's compact action, or typed by the user into another thread's queued message.
  */
 export function plainInput(input: AgentInput): AgentInput {
   return {
     ...input,
-    ...(!input.fromUser && { text: withoutMentions(input.text) }),
+    ...(!input.fromUser && { text: input.compact ? withoutMentions(input.text) : asPlainText(input.text) }),
     // Quotes the thread's history, notes and work.
     ...(input.preferences && { preferences: withoutMentions(input.preferences) }),
   };

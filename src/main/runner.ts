@@ -183,7 +183,9 @@ export interface AgentInput {
   preferences?: string;
   text: string;
   images: { mediaType: string; data: string }[];
-  /** The user wrote `text`, so its @-mentions are theirs. Without this it's sent as plain text. */
+  /** The message is /compact, to run as a command (see isCompactCommand). */
+  compact?: true;
+  /** The user wrote `text`, so its @-mentions and command are theirs. Without this it's sent as plain text. */
   fromUser?: true;
 }
 

@@ -4,3 +4,9 @@
  * in quotes) doesn't read as a mention.
  */
 export const withoutMentions = (text: string) => text.replace(/(?<![!-~])@+(?=[^\s@])/g, "$& ");
+
+/**
+ * A whole message or prompt from elsewhere, to send as plain text. Claude Code runs a message as a command
+ * only when it starts with the /, so a space goes before it, and its @-mentions get one after (see withoutMentions).
+ */
+export const asPlainText = (text: string) => withoutMentions(text).replace(/^\//, " /");
