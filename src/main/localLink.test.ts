@@ -230,52 +230,47 @@ describe("previewing linked local text files", () => {
 
 describe("local chat image access", () => {
   const png = Buffer.from("89504e470d0a1a0a", "hex");
+  const shown = `data:image/png;base64,${png.toString("base64")}`;
 
-  it("checks image signatures and reads bytes only in the home, worktrees and projects, relative to the given thread", async () => {
-    const home = await realpath(tempDir());
-    const project = await realpath(tempDir());
-    const worktrees = join(home, ".nimis", "worktrees");
-    const cwd = join(worktrees, "test");
-    const places = { home, worktrees, roots: vi.fn(() => [project]) };
-    await mkdir(cwd, { recursive: true });
-    for (const [folder, sources] of [
-      [home, ["~/a%20b.png", pathToFileURL(join(home, "a b.png")).href]],
-      [cwd, ["a%20b.png", "./a%20b.png"]],
-      [project, [join(project, "a b.png")]],
-    ] as const) {
-      const bytes = Buffer.concat([png, Buffer.from(folder)]);
-      await writeFile(join(folder, "a b.png"), bytes);
-      for (const src of sources) {
-        await expect(previewLocalImage(src, places, () => cwd), src).resolves.toBe(`data:image/png;base64,${bytes.toString("base64")}`);
-      }
+  it("reads an image from any path, whatever its name, through links, and relative to the home or the given thread", async () => {
+    const home = tempDir();
+    const cwd = tempDir();
+    const elsewhere = tempDir();
+    for (const folder of [join(home, ".config"), join(home, "Library"), join(cwd, ".cache")]) await mkdir(folder);
+    for (const file of [join(home, "a b.png"), join(home, ".config", "a.png"), join(home, "Library", "a.png"), join(cwd, "a.png"), join(cwd, ".cache", "a.png"),
+      join(elsewhere, "a.png"), join(elsewhere, ".hidden"), join(elsewhere, "one.png")]) await writeFile(file, png);
+    await writeFile(join(elsewhere, "run.png"), png, { mode: 0o755 });
+    await link(join(elsewhere, "one.png"), join(elsewhere, "two.png"));
+    await symlink(join(home, ".config", "a.png"), join(elsewhere, "alias.png"));
+    await symlink(home, join(elsewhere, "folder"));
+    for (const src of ["~/a%20b.png", pathToFileURL(join(home, "a b.png")).href, "~/.config/a.png", "~/Library/a.png", "a.png", "./a.png", ".cache/a.png",
+      ...["a.png", ".hidden", "two.png", "run.png", "alias.png", "folder/.config/a.png"].map((file) => join(elsewhere, file))]) {
+      await expect(previewLocalImage(src, home, cwd), src).resolves.toBe(shown);
     }
-    expect(places.roots).toHaveBeenCalledTimes(1);
-    await expect(previewLocalImage("a%20b.png", places)).resolves.toBeNull();
-    await expect(previewLocalImage(join(project, "a b.png"), { ...places, roots: () => [] })).resolves.toBeNull();
   });
 
-  it("refuses traversal, hidden paths, Library, hard links, symlinks, executables, pipes, disguised text and oversized files", async () => {
-    const home = await realpath(tempDir());
-    const hidden = join(home, ".config");
-    const library = join(home, "Library");
-    const worktrees = join(home, ".nimis", "worktrees");
-    const cwd = join(home, "project");
-    for (const folder of [hidden, library, cwd, worktrees]) {
-      await mkdir(folder, { recursive: true });
-      await writeFile(join(folder, "a.png"), png);
+  it("says why a file can't show, without its path or what the filesystem said", async () => {
+    const home = tempDir();
+    const at = (file: string) => join(home, file);
+    await writeFile(at("a.png"), png);
+    await writeFile(at("fake.png"), "<svg></svg>");
+    await writeFile(at("largest.png"), Buffer.concat([png, Buffer.alloc(8 * 1024 * 1024 - png.length)]));
+    await writeFile(at("large.png"), Buffer.concat([png, Buffer.alloc(8 * 1024 * 1024)]));
+    await mkdir(at("folder.png"));
+    execFileSync("mkfifo", [at("pipe.png")]);
+    await symlink(at("pipe.png"), at("pipe-link.png"));
+    await symlink(at("gone.png"), at("dangling.png"));
+    await writeFile(at("locked.png"), png, { mode: 0o000 });
+    const missing = "The file is missing or can't be read. If it was temporary, it may have been deleted.";
+    const type = "It isn't a PNG, JPEG, GIF or WebP image.";
+    for (const [src, why] of [
+      ["~/gone.png", missing], ["~/dangling.png", missing], ["a.png", missing], ["~/../a.png", missing], ["https://example.org/a.png", missing],
+      ["~/fake.png", type], ["~/folder.png", type], ["~/pipe.png", type], ["~/pipe-link.png", type], ["/dev/zero", type],
+      ["~/large.png", "It's larger than 8 MB."],
+      ...(process.getuid?.() ? [["~/locked.png", missing]] : []),
+    ]) {
+      await expect(previewLocalImage(src, home), src).rejects.toThrow(new Error(why));
     }
-    const places = { home, worktrees, roots: () => [hidden, library, cwd] };
-    await writeFile(join(home, ".hidden.png"), png);
-    await writeFile(join(home, "run.png"), png, { mode: 0o755 });
-    await writeFile(join(home, "fake.png"), "<svg></svg>");
-    await writeFile(join(home, "large.png"), Buffer.concat([png, Buffer.alloc(8 * 1024 * 1024)]));
-    await link(join(hidden, "a.png"), join(home, "hard.png"));
-    await symlink(join(cwd, "a.png"), join(home, "alias.png"));
-    await symlink(cwd, join(home, "alias"));
-    execFileSync("mkfifo", [join(home, "pipe.png")]);
-    for (const src of ["../project/a.png", "~/project/%2e./project/a.png", "~/.hidden.png", "~/.config/a.png", "~/Library/a.png", "~/hard.png",
-      "~/alias.png", "~/alias/a.png", "~/run.png", "~/pipe.png", "~/fake.png", "~/large.png", "~/missing.png"]) {
-      await expect(previewLocalImage(src, places, () => cwd), src).resolves.toBeNull();
-    }
+    await expect(previewLocalImage("~/largest.png", home)).resolves.toContain("data:image/png;base64,");
   });
 });

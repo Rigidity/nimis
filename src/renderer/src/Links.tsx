@@ -18,7 +18,7 @@ import { canPreviewLocalText, previewKind } from "@shared/textPreview";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
-import { watchLocalImage } from "./localImages";
+import { type LocalImage as LoadedImage, watchLocalImage } from "./localImages";
 import { ReplyQuote, TextWithRefs } from "./MessageRefs";
 import { useNearby } from "./useNearby";
 import { ImageLightbox, sizeChatImage } from "./ToolImages";
@@ -610,9 +610,8 @@ function LocalFileLink({ url, path, children }: { url: string; path: string; chi
 
 async function readLocalImage(url: string, threadId: string): Promise<Blob> {
   const data = await window.nimis.previewLocalImage(url, threadId);
-  const [, type, base64] = /^data:([^;]+);base64,(.*)$/.exec(data ?? "") ?? [];
-  if (!base64) throw new Error("This image is missing or can't be previewed. Only images up to 8 MB in your home folder or your projects open, never hidden, executable or linked ones.");
-  return base64Blob(base64, type!);
+  const [, type, base64] = /^data:([^;]+);base64,(.*)$/.exec(data)!;
+  return base64Blob(base64!, type!);
 }
 
 /** Shows a linked local item in the file manager; undefined outside the Linux app. */
@@ -635,13 +634,20 @@ function plainText(children: ReactNode): string | null {
   return null;
 }
 
-function UnavailableImage({ alt }: ComponentProps<"img">) {
-  return <span className="inline-block max-w-full text-sm text-muted-foreground">Image unavailable{alt && ` · ${alt}`}</span>;
+function UnavailableImage({ alt, problem }: { alt?: string; problem?: string }) {
+  return (
+    <span className="inline-block max-w-full text-sm wrap-anywhere text-muted-foreground">
+      Image unavailable{alt && ` · ${alt}`}
+      {problem && <span className="block text-xs">{problem}</span>}
+    </span>
+  );
 }
 
 function LocalImage({ path, alt }: { path?: string; alt?: string }) {
-  const { threadId } = useContext(LinksContext);
-  if (!path || !threadId) return <UnavailableImage alt={alt} />;
+  const { threadId, paired } = useContext(LinksContext);
+  if (path && paired) return <UnavailableImage alt={alt} problem="The file is on the computer that runs this thread. Open the thread there to see it." />;
+  if (!path) return <UnavailableImage alt={alt} problem="Only https addresses and plain file paths show, without .., # or ?." />;
+  if (!threadId) return <UnavailableImage alt={alt} />;
   return <NearbyImage key={JSON.stringify([threadId, path])} path={path} threadId={threadId} alt={alt} />;
 }
 
@@ -657,15 +663,20 @@ function NearbyImage(props: LocalImageProps) {
 }
 
 function LocalPreview({ path, threadId, alt }: LocalImageProps) {
-  const [url, setUrl] = useState<string | null>();
-  useEffect(() => watchLocalImage(threadId, path, setUrl), [path, threadId]);
-  if (url === undefined) return <span className="block h-16 w-24 max-w-full animate-pulse rounded-md bg-muted" aria-label="Loading image" />;
-  return url ? <ChatImage src={url} alt={alt} /> : <UnavailableImage alt={alt} />;
+  const [image, setImage] = useState<LoadedImage>();
+  useEffect(() => watchLocalImage(threadId, path, setImage), [path, threadId]);
+  if (!image) return <span className="block h-16 w-24 max-w-full animate-pulse rounded-md bg-muted" aria-label="Loading image" />;
+  return <SettledImage image={image} alt={alt} />;
+}
+
+export function SettledImage({ image, alt }: { image: LoadedImage; alt?: string }) {
+  return image.url ? <ChatImage src={image.url} alt={alt} /> : <UnavailableImage alt={alt} problem={image.problem} />;
 }
 
 function ResponseImage({ src, alt }: ComponentProps<"img">) {
   const { loadRemoteImages = true } = useContext(LinksContext);
-  if (typeof src !== "string" || !/^https:\/\//i.test(src)) return <UnavailableImage alt={alt} />;
+  // One still being written, or that the reply ended in the middle of, has no address yet.
+  if (typeof src !== "string" || !/^https:\/\//i.test(src)) return <span className="text-sm text-muted-foreground">{alt || "Image"}</span>;
   return <ChatImage key={src} src={src} alt={alt} ask={!loadRemoteImages} />;
 }
 
@@ -674,7 +685,7 @@ function ChatImage({ src, alt, ask }: { src: string; alt?: string; ask?: boolean
   const [approved, setApproved] = useState(false);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
-  if (failed) return <UnavailableImage alt={alt} />;
+  if (failed) return <UnavailableImage alt={alt} problem={src.startsWith("data:") ? "The file is damaged." : "It didn't load from its website."} />;
   if (ask && !approved) {
     if (linked) return <span>{alt || "Linked image"}</span>;
     return (

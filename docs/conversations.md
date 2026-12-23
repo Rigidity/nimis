@@ -100,6 +100,18 @@ Going back to a version that had private threads shows the unanswered ones there
 
 Select the sidebar button at the top left (by the window controls on a Mac, beside the sidebar elsewhere), or press ⌘B (Ctrl+B on Linux), to hide the sidebar and give its space to the conversation. The same button and shortcut bring it back at the width it had. Each window's device remembers this for itself. While the sidebar is hidden, **needs you** in the top bar still counts this computer's threads, and a dot on the button means something is waiting on a linked device. On a phone the sidebar already has a screen of its own, so there's no button.
 
+## Images in replies
+
+A reply shows an image file from this computer when the agent writes it as Markdown with its path, such as `![Before and after](/tmp/compare.png)`. Any path your account can read works, including hidden folders, `~/Library`, temporary folders and external drives. A relative path starts in the thread's own folder. In the path, write a space as `%20`, `#` as `%23` and `?` as `%3F`. One with `..` doesn't work.
+
+The file must be a PNG, JPEG, GIF or WebP image, whatever its name, up to 8 MB. When such an image can't be shown, the reply says why.
+
+The agent picks the path, so a reply can show any image your account can read, on this computer and on your phone. Only you see it there: showing it doesn't send it to the agent.
+
+Nimis reads the file each time it shows the reply and keeps no copy, so an older reply loses its picture once the file is deleted, as the system does with temporary files. For a picture that should last, ask the agent to save it in a project or your home folder.
+
+Your phone shows the same images, read on the computer it's connected to. [Linked desktops](linked-devices.md) don't show images from another computer's files yet, and say to open the thread there.
+
 ## Performance recordings
 
 Open the performance monitor from the command palette and select **Trace 10 s** to record what Nimis is doing, in the desktop app or on a paired phone. One recording runs at a time. The files stay on the computer that made them, and a phone only gets the path. A trace covers everything Nimis does meanwhile, so check it before sharing.

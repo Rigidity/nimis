@@ -142,27 +142,33 @@ export async function readThemeImage(path: string, places: Places): Promise<Buff
 }
 
 const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
+const NOT_IMAGE = "It isn't a PNG, JPEG, GIF or WebP image.";
 
-export async function previewLocalImage(src: unknown, places: Places, cwd?: () => string | undefined): Promise<string | null> {
-  const source = localImageSource(src);
-  if (!source) return null;
-  const root = source.base === "thread" ? cwd?.() : source.base === "home" ? places.home : "";
-  if (root === undefined) return null;
+/**
+ * An image in a reply, as a data: URL, from any path the user can read. A relative one is in `cwd`, the
+ * thread's folder. Its contents say whether it's an image. Fails with a message to show as it is.
+ */
+export async function previewLocalImage(src: unknown, home: string, cwd?: string): Promise<string> {
+  let problem = "The file is missing or can't be read. If it was temporary, it may have been deleted.";
   try {
-    const { real, check } = await checkedPreview(root + source.path, places, canPreviewLocalImage);
-    const bytes = await readPreview(real, ({ size }) => {
-      if (size > MAX_PREVIEW_IMAGE) throw new Error(BLOCKED);
-      return size;
-    }, check);
+    const source = localImageSource(src);
+    const root = source?.base === "thread" ? cwd : source?.base === "home" ? home : "";
+    if (!source || root === undefined) throw new Error(problem);
+    const bytes = await readPreview(await realpath(root + source.path), ({ size }) => size, (info) => {
+      if (info.isFile() && info.size <= MAX_PREVIEW_IMAGE) return;
+      problem = info.isFile() ? `It's larger than ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB.` : NOT_IMAGE;
+      throw new Error(problem);
+    });
     const type = sniffImageType(bytes);
-    return type ? `data:${type};base64,${bytes.toString("base64")}` : null;
+    if (type) return `data:${type};base64,${bytes.toString("base64")}`;
+    problem = NOT_IMAGE;
   } catch {
     // Neither path nor filesystem errors belong in a message.
-    return null;
   }
+  throw new Error(problem);
 }
 
-/** Shared by text and image previews on the Mac and paired devices. Only regular,
+/** Shared by text previews and theme images, on the Mac and paired devices. Only regular,
  * non-executable files with an allowed name, without symbolic or hard links. */
 async function checkedPreview(path: string, places: Places, allowed: (name: string) => boolean) {
   if (!allowed(path)) throw new Error(BLOCKED);

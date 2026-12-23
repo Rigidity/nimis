@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
-import { createElement } from "react";
+import { type ComponentProps, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { describe, expect, it, vi } from "vitest";
-import { LinksContext, RESPONSE_COMPONENTS } from "./Links";
+import { LinksContext, RESPONSE_COMPONENTS, SettledImage } from "./Links";
 
 /** The text of each chip a reply's markdown renders as, with the spaces between its parts collapsed. */
 function chips(markdown: string): string[] {
@@ -116,6 +116,38 @@ describe("Markdown images", () => {
     const html = inThread(`![Texture](${src})`);
     expect(html).toContain("Loading image");
     expect(html).not.toMatch(/<img|src=|file:|nimis-image/);
+  });
+
+  it("says why an image on another computer or at an address it doesn't load can't show", () => {
+    const paired = renderToStaticMarkup(createElement(LinksContext.Provider, { value: { repo: null, links: [], jiraSites: [], paired: true } },
+      createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, "![Texture](/tmp/a.png)")));
+    expect(paired).toContain("Image unavailable · Texture");
+    expect(paired).toContain("Open the thread there to see it.");
+    expect(paired).not.toMatch(/<img|\/tmp/);
+    for (const src of ["http://example.org/a.png", "sandbox:/tmp/a.png", "data:image/png;base64,aa", "../a.png", "a.png?x", "/tmp/a#1.png", "file:///tmp/../a.png", "file://host/a.png"]) {
+      const html = inThread(`![Texture](${src})`);
+      expect(html, src).toContain("Image unavailable · Texture");
+      expect(html, src).toContain("Only https addresses and plain file paths show");
+      expect(html, src).not.toMatch(/<img|src=/);
+    }
+    // A file that isn't an image Nimis shows is still asked for, so the answer says so.
+    expect(inThread("![Texture](/tmp/a.svg)")).toContain("Loading image");
+  });
+
+  it("shows only an image's text while its address is still being written", () => {
+    for (const part of ["![Texture](/tmp/a.p", "![Texture](https://example.org/a.p"]) {
+      const html = inThread(part);
+      expect(html, part).toContain("Texture");
+      expect(html, part).not.toMatch(/unavailable|Loading|<img|src=/);
+    }
+  });
+
+  it("shows an image once it's read, or the reason it can't show", () => {
+    const settled = (image: ComponentProps<typeof SettledImage>["image"]) => renderToStaticMarkup(createElement(SettledImage, { image, alt: "Texture" }));
+    expect(settled({ url: "data:image/png;base64,aa" })).toContain('src="data:image/png;base64,aa"');
+    const html = settled({ problem: "It's larger than 8 MB." });
+    expect(html).toContain("Image unavailable · Texture");
+    expect(html).toContain("It&#x27;s larger than 8 MB.");
   });
 
   it("holds back remote sources when automatic loading is off, including linked and HTML images", () => {

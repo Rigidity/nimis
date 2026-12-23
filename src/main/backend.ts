@@ -3670,7 +3670,7 @@ export class Backend {
   /** Folders whose files a message's local links may preview besides the home folder: the worktrees folder, and projects' and threads' folders outside it. */
   localFileRoots() {
     const worktrees = this.getSettings().worktreesDir;
-    // Most chat images need only the home and worktrees checks. Avoid listing every
+    // Most previews need only the home and worktrees checks. Avoid listing every
     // thread and resolving every project for each one.
     const roots = () => {
       const projects = this.store.listProjects().map((p) => p.path);

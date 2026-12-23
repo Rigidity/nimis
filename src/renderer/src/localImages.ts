@@ -1,8 +1,12 @@
-type Listener = (url: string | null) => void;
+import { errorText } from "./errors";
+
+/** An image read for a reply, or why it can't be shown. */
+export type LocalImage = { url: string; problem?: undefined } | { url?: undefined; problem: string };
+type Listener = (image: LocalImage) => void;
 
 interface Preview {
   listeners: Set<Listener>;
-  url?: string | null;
+  image?: LocalImage;
   start(): void;
 }
 
@@ -29,8 +33,12 @@ export function watchLocalImage(threadId: string, path: string, listener: Listen
       async start() {
         active++;
         try {
-          entry.url = await window.nimis.previewLocalImage(path, threadId).catch(() => null);
-          for (const notify of entry.listeners) notify(entry.url);
+          entry.image = await window.nimis.previewLocalImage(path, threadId).then(
+            (url) => ({ url }),
+            // The backend's reasons arrive as plain errors. The browser's own, from a phone that lost its connection, say little.
+            (err: Error) => ({ problem: err.name === "Error" ? errorText(err) : "Couldn't reach the computer running Nimis." }),
+          );
+          for (const notify of entry.listeners) notify(entry.image);
         } finally {
           if (!entry.listeners.size) previews.delete(key);
           active--;
@@ -43,10 +51,10 @@ export function watchLocalImage(threadId: string, path: string, listener: Listen
     preview = entry;
   }
   preview.listeners.add(listener);
-  if (preview.url !== undefined) listener(preview.url);
+  if (preview.image) listener(preview.image);
   drain();
   return () => {
     preview.listeners.delete(listener);
-    if (!preview.listeners.size && (queued.delete(preview) || preview.url !== undefined)) previews.delete(key);
+    if (!preview.listeners.size && (queued.delete(preview) || preview.image)) previews.delete(key);
   };
 }

@@ -21,7 +21,7 @@ vi.mock("./FilePreview", async (importOriginal) => {
 });
 
 const URL_WITH_SPACES = "file:///home/u/a%20b.png";
-const nimis = { previewLocalImage: vi.fn(async (): Promise<string | null> => `data:image/png;base64,${btoa("\x89PNG")}`), previewLocalFile: vi.fn(async () => ({ text: "# a", truncated: false })) };
+const nimis = { previewLocalImage: vi.fn(async () => `data:image/png;base64,${btoa("\x89PNG")}`), previewLocalFile: vi.fn(async () => ({ text: "# a", truncated: false })) };
 
 /** Renders one link in a thread and returns its preview and markup. */
 function link(url: string, reveal?: (url: string) => Promise<void>) {
@@ -44,8 +44,8 @@ it("reads a linked image on Linux through the checked preview, as an image of it
   expect(blob.type).toBe("image/png");
   expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([0x89, 0x50, 0x4e, 0x47]);
   expect(previewStatus("image", blob)).toBe("Image");
-  nimis.previewLocalImage.mockResolvedValueOnce(null);
-  await expect(preview.read()).rejects.toThrow(/missing or can't be previewed/);
+  nimis.previewLocalImage.mockRejectedValueOnce(new Error("It's larger than 8 MB."));
+  await expect(preview.read()).rejects.toThrow("It's larger than 8 MB.");
 });
 
 it("shows a previewed image or text file in its folder on Linux, and says why when it can't", async () => {

@@ -271,7 +271,7 @@ describe("from a device without the Mac's screen", () => {
       writeFileSync(join(t.thread(thread.id)!.cwd, "tile.gif"), bytes);
       await expect(handlers.previewLocalImage("tile.gif", thread.id)).resolves.toBe(`data:image/gif;base64,${bytes.toString("base64")}`);
     }
-    await expect(handlers.previewLocalImage("tile.gif", "unknown")).resolves.toBeNull();
+    await expect(handlers.previewLocalImage("tile.gif", "unknown")).rejects.toThrow("The file is missing");
   });
 
   it("adds a project at a typed path instead of opening the folder dialog", async () => {

@@ -47,15 +47,17 @@ export function localLinkTarget(href?: string) {
 }
 
 // After sanitizing, before harden normalizes or rejects relative URLs, replace local
-// images with inert nodes. Only the chat renderer turns these into checked IPC reads.
+// images, and any at an address that never loads, with inert nodes. Only the chat renderer turns these into checked IPC reads.
 function localImages() {
   function walk(node: HtmlNodes): void {
-    if (node.type === "element" && node.tagName === "img" && typeof node.properties.src === "string") {
-      const src = node.properties.src;
+    if (node.type === "element" && node.tagName === "img") {
+      const src = String(node.properties.src ?? "");
       const path = localLinkTarget(src)?.url ?? src;
-      if (localImageSource(path)) {
+      // Streamdown's stand-in while the address is still being written.
+      if (!/^https:/i.test(src) && src !== "streamdown:incomplete-image") {
         node.tagName = "nimis-image";
-        node.properties = { path, alt: node.properties.alt };
+        // Without a path when it's no address Nimis can show, for the renderer to say so.
+        node.properties = { path: localImageSource(path) ? path : undefined, alt: node.properties.alt };
       }
     }
     if ("children" in node) node.children.forEach(walk);
