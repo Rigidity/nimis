@@ -21,7 +21,7 @@ describe("reply headlines", () => {
     expect(t.thread(thread.id)!.headline).toEqual({ seq: lastReplySeq(t, thread.id), text: "You said: hello there", source: "rule" });
     // The renderer heard about it.
     expect(t.events).toContainEqual(expect.objectContaining({ type: "thread-updated", thread: expect.objectContaining({ id: thread.id, headline: expect.objectContaining({ text: "You said: hello there" }) }) }));
-    // The title model's calls never wrote one: that's only for the assistant, with the setting on.
+    // The title model's calls never wrote one: that's only for the assistant.
     expect((t.titler as FakeTitler).headlineRequests).toEqual([]);
     t.backend.shutdown();
 
@@ -84,28 +84,15 @@ describe("reply headlines", () => {
   });
 
   describe("by the model", () => {
-    async function assistant(modelHeadlines: boolean) {
+    async function assistant() {
       const titler = new FakeTitler({ timeScale: 0.02, costUsd: 0, headlines: true });
       const t = await makeProject({ titler });
-      await t.backend.updateSettings({ modelHeadlines });
       const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
       return { t, titler, id };
     }
 
-    it("is off by default, and leaves the rule's headline alone while off", async () => {
-      const titler = new FakeTitler({ timeScale: 0.02, costUsd: 0, headlines: true });
-      const t = await makeProject({ titler });
-      expect(t.backend.getSettings().modelHeadlines).toBe(false);
-      const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
-      t.backend.sendMessage(id, "hello");
-      await waitFor(() => idle(t, id), "the turn");
-      expect(t.thread(id)!.headline).toMatchObject({ text: "You said: hello", source: "rule" });
-      expect(titler.headlineRequests).toEqual([]);
-      t.backend.shutdown();
-    });
-
     it("keeps marked text ordinary through a model rewrite", async () => {
-      const { t, id } = await assistant(true);
+      const { t, id } = await assistant();
       t.backend.sendMessage(id, "Exports ready.\n\n**Your choice:** CSV or JSON?");
       await waitFor(() => t.thread(id)?.headline?.source === "model", "the rewrite");
       expect(t.thread(id)?.headline).not.toHaveProperty("choice");
@@ -123,7 +110,7 @@ describe("reply headlines", () => {
     });
 
     it("rewrites the assistant's headline once its turn finishes, replacing the rule's", async () => {
-      const { t, titler, id } = await assistant(true);
+      const { t, titler, id } = await assistant();
       t.backend.sendMessage(id, "hello");
       await waitFor(() => t.thread(id)!.headline?.source === "model", "the model's headline");
       expect(t.thread(id)!.headline).toEqual({ seq: lastReplySeq(t, id), text: "Model: You said: hello", source: "model" });
@@ -135,7 +122,7 @@ describe("reply headlines", () => {
     });
 
     it("writes none for other threads", async () => {
-      const { t, titler } = await assistant(true);
+      const { t, titler } = await assistant();
       const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
       await waitFor(() => idle(t, thread.id), "the turn");
       await new Promise((r) => setTimeout(r, 100));
@@ -145,24 +132,11 @@ describe("reply headlines", () => {
     });
 
     it("keeps the rule's headline when the model fails", async () => {
-      const { t, titler, id } = await assistant(true);
+      const { t, titler, id } = await assistant();
       t.backend.sendMessage(id, "noheadline please");
       await waitFor(() => titler.headlineRequests.length === 1 && idle(t, id), "the call");
       await new Promise((r) => setTimeout(r, 100));
       expect(t.thread(id)!.headline).toMatchObject({ text: "You said: noheadline please", source: "rule" });
-      t.backend.shutdown();
-    });
-
-    it("cancels the call when the setting is turned off", async () => {
-      const titler = new FakeTitler({ timeScale: 1, costUsd: 0, headlines: true });
-      const t = await makeProject({ titler });
-      await t.backend.updateSettings({ modelHeadlines: true });
-      const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
-      t.backend.sendMessage(id, "hello");
-      await waitFor(() => titler.headlineRequests.length === 1, "the call");
-      await t.backend.updateSettings({ modelHeadlines: false });
-      await new Promise((r) => setTimeout(r, 1500));
-      expect(t.thread(id)!.headline?.source).toBe("rule");
       t.backend.shutdown();
     });
 
@@ -173,7 +147,6 @@ describe("reply headlines", () => {
       const complete = titler.complete!;
       titler.complete = (system, prompt, signal, model) => (signals.push(signal), complete(system, prompt, signal, model));
       const t = await makeProject({ titler });
-      await t.backend.updateSettings({ modelHeadlines: true });
       const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
       t.backend.sendMessage(id, "hello");
       await waitFor(() => signals.length === 1, "the call");
@@ -224,6 +197,20 @@ describe("reply headlines", () => {
       expect(quitting.signals[0]!.aborted).toBe(true);
     });
 
+    it("makes no call while the utility model's work is stopped at the usage limit", async () => {
+      const { t, titler, id } = await assistant();
+      t.backend.sendMessage(id, "slow");
+      // Such as when another provider's assistant, or a message sent despite the stop, still runs.
+      const stopped = vi.spyOn(t.backend as unknown as { stopped: () => unknown }, "stopped").mockReturnValue({ provider: "claude", liftsAt: null });
+      await waitFor(() => idle(t, id) && t.results(id).length === 1, "the turn");
+      await new Promise((r) => setTimeout(r, 50));
+      expect(stopped).toHaveBeenCalled();
+      expect(titler.headlineRequests).toHaveLength(0);
+      expect(t.thread(id)!.headline).toMatchObject({ text: "You said: slow", source: "rule" });
+      stopped.mockRestore();
+      t.backend.shutdown();
+    });
+
     it("cancels the call when work stops at the usage limit, keeping the rule's headline", async () => {
       resetFakeUsage();
       const { t, id, signals } = await slowAssistant();
@@ -231,12 +218,6 @@ describe("reply headlines", () => {
       expect(signals[0]!.aborted).toBe(true);
       await new Promise((r) => setTimeout(r, 1500));
       expect(t.thread(id)!.headline).toMatchObject({ text: "You said: hello", source: "rule" });
-      t.backend.shutdown();
-    });
-
-    it("rejects a setting that isn't on or off", async () => {
-      const t = await makeProject();
-      await expect(t.backend.updateSettings({ modelHeadlines: "yes" as never })).rejects.toThrow(/on or off/);
       t.backend.shutdown();
     });
   });
@@ -269,7 +250,9 @@ describe("hands-free utility call", () => {
     const titler = new FakeTitler({ headlines: true, timeScale: 0.01 });
     resetFakeUsage();
     let finish!: (value: { text: string; costUsd: number }) => void;
-    const complete = vi.spyOn(titler, "complete").mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    const write = titler.complete!;
+    const complete = vi.fn<typeof write>(() => new Promise((resolve) => (finish = resolve)));
+    titler.complete = (...call) => (call[0] === SPOKEN_BRIEF_PROMPT ? complete : write)(...call);
     const t = await makeProject({ titler });
     try {
       const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
@@ -296,9 +279,10 @@ describe("hands-free utility call", () => {
     }
   });
 
-  it("shares one configured model call for a live assistant reply, independent of notification headlines", async () => {
+  it("shares one configured model call for a live assistant reply, apart from its headline", async () => {
     const titler = new FakeTitler({ headlines: true, timeScale: 0.01 });
     const complete = vi.spyOn(titler, "complete");
+    const briefs = () => complete.mock.calls.filter(([system]) => system === SPOKEN_BRIEF_PROMPT);
     const t = await makeProject({ titler });
     try {
       const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
@@ -310,16 +294,11 @@ describe("hands-free utility call", () => {
       await t.backend.updateSettings({ readAloud: true, providers: ["claude", "codex"], utilityModel: "gpt-6-luna" });
       expect(await t.backend.spokenBrief(id, seq - 1)).toBeNull();
       expect(await t.backend.spokenBrief(t.project.id, seq)).toBeNull();
-      expect(complete).not.toHaveBeenCalled();
+      expect(briefs()).toEqual([]);
       const answers = await Promise.all([t.backend.spokenBrief(id, seq), t.backend.spokenBrief(id, seq)]);
       expect(answers[0]).toContain("separate the parser");
       expect(answers[1]).toBe(answers[0]);
-      expect(complete).toHaveBeenCalledTimes(1);
-      expect(complete).toHaveBeenCalledWith(SPOKEN_BRIEF_PROMPT, expect.stringContaining("parser"), expect.any(AbortSignal), {
-        provider: "codex",
-        model: "gpt-6-luna",
-      });
-      expect(t.thread(id)?.headline?.source).toBe("rule");
+      expect(briefs()).toEqual([[SPOKEN_BRIEF_PROMPT, expect.stringContaining("parser"), expect.any(AbortSignal), { provider: "codex", model: "gpt-6-luna" }]]);
     } finally {
       t.backend.shutdown();
     }

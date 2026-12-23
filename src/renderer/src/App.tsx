@@ -1,4 +1,4 @@
-import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
+import { autoReadAllowed, ROUTINE_UPDATES } from "@shared/attention";
 import { ASSISTANT_ORDER, foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout, withAssistantOrder } from "./sidebarLayout";
 import { desktopName, type DesktopState, type SidebarAction } from "@shared/desktop";
 import { PrivateThreads } from "./PrivateThreads";
@@ -18,7 +18,6 @@ import {
   type ApprovalRequest,
   CLEANUP_DELAYS,
   DEFAULT_SNOOZE_MINUTES,
-  TITLE_LENGTHS,
   cleanupDueAt,
   EFFORT_LEVELS,
   snoozeLabel,
@@ -42,7 +41,6 @@ import {
   SETUP_ENV,
   USAGE_STOP_PERCENTS,
   MAX_BUILD_SLOTS,
-  MAX_IMAGE_BYTES,
   turnSource,
 } from "@shared/types";
 import {
@@ -74,7 +72,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -123,7 +120,7 @@ import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, Draft
 import { linkedThreads, SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
-import { fileSize, showSendFailure } from "./attachmentFiles";
+import { showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useOpenPage, useOpenRef } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
@@ -220,7 +217,7 @@ function shortDuration(ms: number): string {
 }
 
 /** When a settled thread will be cleaned up, in a few words, or null if it won't be. */
-type CleanupSettings = Pick<Settings, "cleanUpSettled" | "cleanUpSettledAfterHours">;
+type CleanupSettings = Pick<Settings, "cleanUpAfterHours">;
 function cleanupText(thread: Thread, settings: CleanupSettings | null, long = false): string | null {
   const due = settings && cleanupDueAt(thread, settings);
   if (!due) return null;
@@ -946,7 +943,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const [editing, edit] = useState<{ host: DesktopState; id: string }>();
   const [settling, ask] = useState<{ host: DesktopState; thread: Thread; children: Thread[] } | null>(null);
   const owner = host?.directory?.sidebar;
-  const cleanupSettings = host ? owner?.settings ?? null : settings;
+  const cleanupSettings = host ? owner ? { cleanUpAfterHours: owner.settings.cleanUpSettled ? owner.settings.cleanUpSettledAfterHours : null } : null : settings;
   const autoSettle = host ? owner?.settings.autoSettleMerged ?? false : autoSettleDefault(settings);
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -3250,22 +3247,10 @@ function ReReviewSettings({ threads }: { threads: Thread[] }) {
   );
 }
 
-function AttentionCard({ rules, change }: { rules: typeof defaultAttentionRules; change: (value: typeof rules) => void }) {
-  const labels: Record<Delivery, string> = { silent: "Silent", inbox: "Inbox", digest: "Digest", immediate: "Immediate" };
-  return <Card className="gap-0 py-0">
-    <div className="space-y-1 p-4">
-      <h3 className="text-sm font-medium">Attention</h3>
-      <p className="text-xs text-muted-foreground">Switch modes in Notifications. Silent keeps results in the thread. Inbox also highlights unread results. Digest sends one catch-up when you leave the mode. Immediate uses enabled alerts.</p>
-      <p className="text-xs text-muted-foreground">Decisions include requests for input and urgent phone messages. Pending decisions stay visible until answered. Only immediate replies can auto-read.</p>
-    </div>
-    {(["normal", "focus"] as const).map(mode => (["routine", "decision"] as const).map(kind => {
-      const label = (mode === "normal" ? "Normal" : "Focus") + (kind === "routine" ? " · Routine updates" : " · Decisions");
-      return <SettingRow key={label} title={label}>
-        <OptionSelect label={label} options={deliveries.map(value => ({ value, label: labels[value] }))} value={rules[mode][kind]}
-          onChange={value => change({ ...rules, [mode]: { ...rules[mode], [kind]: value } })} />
-      </SettingRow>;
-    }))}
-  </Card>;
+/** The cleanup menu: never, or a delay. One set outside the usual ones (through the API) is still shown, in hours. */
+function cleanupOptions(hours: number | null) {
+  const delays = withCurrent(CLEANUP_DELAYS.map((d) => d.value), hours);
+  return [{ value: "null", label: "Never" }, ...delays.map((h) => ({ value: String(h), label: `After ${CLEANUP_DELAYS.find((d) => d.value === h)?.label ?? `${h} hours`}` }))];
 }
 
 /**
@@ -3308,13 +3293,11 @@ function SettingsView({
 }) {
   const defaultHome = defaultAssistantHome(projects, settings);
   /** The assistant the voice shortcut and the glasses ask. */
-  const recipientThread = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome);
-  const assistantRecipient = recipientThread?.title;
+  const assistantRecipient = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome)?.title;
   /** Why the glasses' replies can't go to the phone too (see Settings.glassesPhoneReplies), if they can't. */
   const glassesPhoneBlocked = !settings.ntfyTopic ? "Set up phone notifications first, in Settings → Notifications."
     : !settings.alertPreview ? "Turn on alert previews first, in Settings → Notifications."
     : null;
-  const glassesPhoneHeld = recipientThread && rulesFor(settings, recipientThread)[settings.attentionMode].decision !== "immediate";
   const [selectedHome, selectHome] = useState<string>();
   const { patch, pending, errors } = useEdits(preferences);
   const draft = { ...settings, ...patch };
@@ -3414,8 +3397,8 @@ function SettingsView({
               </SettingRow>
               <SettingRow
                 title="Utility model"
-                description="Names threads and generates optional headlines and spoken summaries."
-                details="A fast, cheap model is enough. On a plan, its use counts toward that provider's limits."
+                description="Names threads, and writes headlines and spoken summaries for the assistant's replies."
+                details="A fast, cheap model is enough. Each assistant reply uses one small call for its headline. On a plan, its use counts toward that provider's limits."
               >
                 <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
               </SettingRow>
@@ -3447,14 +3430,6 @@ function SettingsView({
               >
                 <Checkbox id="load-remote-images" checked={draft.loadRemoteImages} onCheckedChange={(v) => set("loadRemoteImages", v === true)} />
               </SettingRow>
-              <SettingRow
-                id="resize-images"
-                title="Resize large attached images"
-                description={`Shrink images over ${fileSize(MAX_IMAGE_BYTES)} to send them inline. When off, the agent reads the original file from disk.`}
-                compact
-              >
-                <Checkbox id="resize-images" checked={draft.resizeImages} onCheckedChange={(v) => set("resizeImages", v === true)} />
-              </SettingRow>
             </Card>
             <Heading>Timeline</Heading>
             <TimelineSettings draft={draft} set={set} />
@@ -3468,13 +3443,6 @@ function SettingsView({
                 compact
               >
                 <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
-              </SettingRow>
-              <SettingRow
-                title="Name length"
-                description="Generated names aim for this length and can use extra words to finish a phrase."
-                details="Branch names for new worktrees are shorter still. Applies the next time a thread is named."
-              >
-                <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
               </SettingRow>
             </Card>
             <Heading>Other computers</Heading>
@@ -3497,29 +3465,13 @@ function SettingsView({
                 description="Deletes a settled thread, its worktree and its branch after a while."
                 details="A thread whose worktree has work that would be lost is kept, as is a branch with unmerged commits. Changing the delay applies to threads already settled."
               >
-                <div className="flex items-center gap-3">
-                  <Checkbox id="clean-up-settled" checked={draft.cleanUpSettled} onCheckedChange={(v) => set("cleanUpSettled", v === true)} />
-                  <Select
-                    value={String(draft.cleanUpSettledAfterHours)}
-                    onValueChange={(v) => set("cleanUpSettledAfterHours", Number(v))}
-                    disabled={!draft.cleanUpSettled}
-                  >
-                    <SelectTrigger className="flex-1" aria-label="Clean up after">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(CLEANUP_DELAYS.some((d) => d.value === draft.cleanUpSettledAfterHours)
-                        ? CLEANUP_DELAYS
-                        : // A delay set outside these options (through the API) is still shown, in hours.
-                          [...CLEANUP_DELAYS, { value: draft.cleanUpSettledAfterHours, label: `${draft.cleanUpSettledAfterHours} hours` }]
-                      ).map((d) => (
-                        <SelectItem key={d.value} value={String(d.value)}>
-                          After {d.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                <OptionSelect
+                  id="clean-up-settled"
+                  label="Clean up settled threads"
+                  options={cleanupOptions(draft.cleanUpAfterHours)}
+                  value={String(draft.cleanUpAfterHours)}
+                  onChange={(v) => set("cleanUpAfterHours", v === "null" ? null : Number(v))}
+                />
               </SettingRow>
             </Card>
             <Card className="gap-0 py-0">
@@ -3633,8 +3585,8 @@ function SettingsView({
         return (
           <>
             <Card className="gap-0 py-0">
-              <SettingRow title="Attention mode" description="Focus batches routine updates until you switch modes. Decisions alert immediately unless you change an assistant’s rules."
-                details="Change delivery for each assistant in Settings → Assistant. Phone quiet hours and thread snoozes still apply. Wake alarms are separate.">
+              <SettingRow title="Attention mode" description="Focus batches routine updates until you switch modes. Decisions alert immediately."
+                details="Change routine updates for each assistant in Settings → Assistant. Phone quiet hours and thread snoozes still apply. Wake alarms are separate.">
                 <OptionSelect label="Attention mode" value={draft.attentionMode} onChange={mode => set("attentionMode", mode)}
                   options={[{ value: "normal", label: "Normal" }, { value: "focus", label: "Focus" }]} />
               </SettingRow>
@@ -3647,14 +3599,11 @@ function SettingsView({
             </Card>
             <Heading>Desktop alerts</Heading>
             <Card className="gap-0 py-0">
-              <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux." compact>
-                <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
-              </SettingRow>
               <SettingRow
                 id="alert-notify"
                 title="Show desktop notifications"
-                description="While you're in another app. Some immediate approvals offer actions when previews are on."
-                details="Questions, assistant settings proposals and catch-ups offer only Open. Other approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Opening the thread clears the notification."
+                description="While you're in another app. Also bounces the Dock icon once, or flashes the taskbar button on Windows and Linux."
+                details="With previews on, approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Questions, assistant settings proposals and catch-ups offer only Open. Opening the thread clears the notification."
                 compact
               >
                 <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
@@ -3809,9 +3758,8 @@ function SettingsView({
                     id="glasses-phone-replies"
                     title="Copy glasses replies to your phone"
                     description={glassesPhoneBlocked
-                      ?? (draft.glassesPhoneReplies && glassesPhoneHeld ? `Copies paused. In Settings → Assistant, set ${settings.attentionMode === "normal" ? "Normal" : "Focus"} · Decisions to Immediate for the default assistant.`
-                        : "Send an ntfy notification for replies shown on the glasses. Late replies follow your usual notification rules either way.")}
-                    details="Copies use the title “Nimis” and require immediate delivery for decisions. To hear them on AirPods, enable Announce Notifications for ntfy on your iPhone."
+                      ?? "Send an ntfy notification for replies shown on the glasses. Late replies are sent either way."}
+                    details="Copies use the title “Nimis”. To hear them on AirPods, enable Announce Notifications for ntfy on your iPhone."
                     compact
                   >
                     <Checkbox id="glasses-phone-replies" checked={draft.glassesPhoneReplies && !glassesPhoneBlocked} disabled={!!glassesPhoneBlocked}
@@ -3849,8 +3797,13 @@ function SettingsView({
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
               homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
             {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
-            {assistant?.assistantId && <AttentionCard rules={draft.attentionRules[assistant.assistantId] ?? defaultAttentionRules}
-              change={rules => set("attentionRules", { ...draft.attentionRules, [assistant.assistantId!]: rules })} />}
+            {assistant?.assistantId && <Card className="gap-0 py-0">
+              <SettingRow id="routine-updates" title="Routine updates" description="When this assistant finishes. Requests for input and urgent messages always alert."
+                details="Alert uses your enabled alerts, or one catch-up after Focus, and lets replies auto-read. Highlight only marks unread results in the sidebar. Silent keeps them in the thread. During phone quiet hours, whatever only a GitHub update led to waits.">
+                <OptionSelect id="routine-updates" label="Routine updates" options={[...ROUTINE_UPDATES]} value={draft.routineUpdates[assistant.assistantId] ?? "alert"}
+                  onChange={value => set("routineUpdates", { ...draft.routineUpdates, [assistant.assistantId!]: value })} />
+              </SettingRow>
+            </Card>}
             {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
             {settings.assistantProfiles && !!assistants.length && <Card className="gap-0 py-0">
               <SettingRow title="Project updates" description="Send GitHub updates from all watched projects to this assistant.">
@@ -3870,15 +3823,6 @@ function SettingsView({
             )}
             <Heading>All assistants</Heading>
             <Card className="gap-0 py-0">
-              <SettingRow
-                id="model-headlines"
-                title="Write headlines with the utility model"
-                description="Replace each automatic headline with a one-line summary. Uses one model call per reply."
-                details={<p>One small call per reply, which counts toward the utility model’s usage. The rule’s headline shows until the model’s is ready, and stays if the call fails.</p>}
-                compact
-              >
-                <Checkbox id="model-headlines" checked={draft.modelHeadlines} onCheckedChange={(v) => set("modelHeadlines", v === true)} />
-              </SettingRow>
               <SettingRow
                 title="Automatic handoff"
                 description="Start a fresh session between turns at this context limit. Worker threads keep their sessions."

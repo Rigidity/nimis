@@ -6,7 +6,6 @@ import { CodexTitler } from "./titler";
 
 const context: TitleContext = {
   project: "nimis",
-  maxWords: 4,
   branch: null,
   currentTitle: "",
   allowKeep: false,

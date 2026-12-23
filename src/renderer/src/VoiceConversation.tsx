@@ -8,7 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
 import { cn } from "@/lib/utils";
 import { SILENCE } from "./audio";
-import { BrowserMicrophone, BrowserSpeaker, conversationReadings, conversationThread, setConversationThread, subscribeConversationThread } from "./conversation";
+import { BrowserMicrophone, BrowserSpeaker, conversationReadings, conversationThread, followThread, setConversationThread, subscribeConversationThread } from "./conversation";
 import { showError } from "./errors";
 import { player } from "./ReadAloud";
 import { isPlainEscape } from "./stopShortcut";
@@ -113,10 +113,7 @@ export function VoiceConversationControl({
     conversation.current = c;
     c.setBusy(busy, waiting);
     // Kept off the React tree: the conversation outlives renders, and only ends when it's stopped.
-    off = window.nimis.onEvent((e) => {
-      if (e.type === "thread-partial" && e.threadId === threadId) c.onPartial(e.text);
-      else if (e.type === "thread-event" && e.event.threadId === threadId) c.onEvent(e.event.event, e.event.seq);
-    });
+    off = window.nimis.onEvent((e) => followThread(c, threadId, e));
     const meter = () => {
       meterEl.current?.style.setProperty("--level", c.level.toFixed(2));
       frame = requestAnimationFrame(meter);

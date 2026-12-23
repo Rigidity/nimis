@@ -560,6 +560,11 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
   props.source.push({ ...project, id: "other", name: "other", path: "/work/other" });
   thread.assistant = false;
   props.rows.push({ ...thread, id: "active", snoozedUntil: null }, { ...thread, id: "done", snoozedUntil: null, settledAt: 1 });
+  // A settled row says when the other Mac deletes it, if it does.
+  props.layout = { ...props.layout, flags: { [`peer/${project.id}/settled`]: true } };
+  expect(rows()).not.toContain("Cleans up");
+  host.directory!.sidebar.settings.cleanUpSettled = true;
+  expect(rows()).toContain("Cleans up any moment now");
   for (const machine of [host, undefined]) {
     props.host = machine;
     props.mac = machine ? "peer" : "local";

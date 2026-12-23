@@ -602,7 +602,7 @@ const TOOLS = {
       ),
       title: z.string().max(80).optional().describe("The project and task in a few words."),
       userRequested: userAsked("Send now despite focus or quiet hours. Snooze still applies."),
-      routine: z.boolean().optional().describe("Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority always uses the decision rule. Immediate decisions bypass quiet hours. Digests wait for both the mode and quiet hours to end. Snooze holds all priorities."),
+      routine: z.boolean().optional().describe("Routine news waits during quiet hours. Leave false for blockers, questions, replies and urgent alerts. High priority is never routine. In a turn only GitHub updates led to, everything waits during quiet hours. News held by focus mode waits for quiet hours to end too. Snooze holds all priorities."),
       priority: z.enum(NOTIFY_PRIORITIES).optional().describe('"high" for something that needs them soon, "low" for news that can wait. Default "default".'),
     },
     run: ({ backend, self }, { message, title, priority, routine, userRequested }) =>

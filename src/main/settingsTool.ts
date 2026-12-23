@@ -8,7 +8,7 @@ const onOff = (what: string) => z.boolean().optional().describe(what);
  * the worker model rules and the relaunch policy stay the user's to change in Settings.
  */
 export const settingsChangeShape = {
-  attentionMode: z.enum(["normal", "focus"]).optional().describe("Attention mode: focus holds routine updates for a digest."),
+  attentionMode: z.enum(["normal", "focus"]).optional().describe("Attention mode: focus holds routine updates that would alert, for one catch-up."),
   quietHours: z.strictObject({
     enabled: z.boolean().optional(),
     start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().describe("HH:MM, Mac local time."),

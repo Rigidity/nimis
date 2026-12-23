@@ -546,6 +546,41 @@ function upgradeThreadPermissions(db: DatabaseSync) {
   db.exec("UPDATE threads SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits')");
 }
 
+/**
+ * Settings that were combined or became fixed keep what they did (issue 544):
+ * - GitHub updates: each watched project gets the switch and choices it took from the app-wide ones.
+ * - Cleanup's switch and delay become one delay, null for never.
+ * - Bouncing the Dock icon comes with desktop notifications, on if either was.
+ * - An assistant's four attention choices become one, from its routine updates in Normal.
+ * Rows that were replaced stay for an older Nimis opening this database. `assistantUpdates` and
+ * `alertNotify` change in place.
+ */
+const FEWER_SETTINGS = `
+  UPDATE settings SET value = (
+    SELECT json_patch('{}', json_object('intervalMinutes', json(coalesce(settings.value -> '$.intervalMinutes', '10')),
+      'assistantId', settings.value ->> '$.assistantId',
+      'projects', json(coalesce((
+        SELECT json_group_object(p.key, json_object(
+          'enabled', json(coalesce(p.value -> '$.enabled', settings.value -> '$.enabled', 'false')),
+          ${["ci", "issues", "assigned", "reviewRequests"].map(key => `'${key}', json(coalesce(p.value -> '$.${key}', settings.value -> '$.${key}', 'true')),`).join("\n          ")}
+          'newPrs', json(coalesce(p.value -> '$.newPrs', iif(p.value ->> '$.prs' = 'off', 'false', iif(p.value ->> '$.prs' IS NULL, NULL, 'true')),
+            settings.value -> '$.newPrs', iif(settings.value ->> '$.prs' = 'off', 'false', 'true'))),
+          'prCommits', coalesce(p.value ->> '$.prCommits', iif(p.value ->> '$.prs' = 'new', 'off', p.value ->> '$.prs'),
+            settings.value ->> '$.prCommits', iif(settings.value ->> '$.prs' = 'new', 'off', settings.value ->> '$.prs'), 'reviewing')))
+        FROM json_each(settings.value, '$.projects') AS p WHERE p.type = 'object'), '{}')))))
+    WHERE key = 'assistantUpdates' AND json_type(value) = 'object';
+  INSERT OR REPLACE INTO settings (key, value)
+    SELECT 'cleanUpAfterHours', iif(EXISTS (SELECT 1 FROM settings WHERE key = 'cleanUpSettled' AND value = 'false'), 'null',
+      coalesce((SELECT value FROM settings WHERE key = 'cleanUpSettledAfterHours'), '72'))
+    WHERE EXISTS (SELECT 1 FROM settings WHERE key IN ('cleanUpSettled', 'cleanUpSettledAfterHours'));
+  INSERT OR REPLACE INTO settings (key, value)
+    SELECT 'alertNotify', 'true' FROM settings WHERE key = 'alertBounce' AND value = 'true';
+  INSERT OR REPLACE INTO settings (key, value)
+    SELECT 'routineUpdates', (SELECT json_group_object(rule.key, CASE rule.value ->> '$.normal.routine'
+        WHEN 'silent' THEN 'silent' WHEN 'immediate' THEN 'alert' ELSE 'highlight' END) FROM json_each(settings.value) AS rule)
+    FROM settings WHERE key = 'attentionRules';
+`;
+
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
@@ -987,6 +1022,7 @@ export const MIGRATIONS = [
    BEGIN
      INSERT OR IGNORE INTO hidden_deleted_threads (id) VALUES (OLD.id);
    END;`,
+  FEWER_SETTINGS,
 ];
 
 /**
@@ -1210,6 +1246,7 @@ export interface QueuedOrigin {
   targetPr?: string;
   scheduled?: ScheduledInput;
   fromNimis?: true;
+  fromUpdates?: true;
   /**
    * When it was sent, if not when it was queued: first sent, for one put back after a restart (see
    * holdInterrupted), or its latest report, for a watch note. Kept through edits.
@@ -2157,7 +2194,8 @@ export class Store {
         AND json_extract(json, '$.requeued') IS NULL ORDER BY seq`).all(id, from.seq) as Row[]).flatMap((row) => {
         const { seq, event } = storedEvent(id, row);
         return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
-          origin: { ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }) } }] : [];
+          origin: { ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
+            ...(event.fromUpdates && { fromUpdates: true as const }) } }] : [];
       });
       const restored = this.requeue(id, sent);
       this.db.prepare(`UPDATE threads SET provider = switched_from ->> '$.provider', model = COALESCE(?1, switched_from ->> '$.model'),
@@ -2602,6 +2640,11 @@ export class Store {
 
   lastInputSequence(threadId: string): number {
     return Number(this.db.prepare("SELECT seq FROM events WHERE thread_id = ? AND json_extract(json,'$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId)?.seq ?? 0);
+  }
+
+  /** Whether only GitHub updates led to the thread's latest input (see the "user" event): not once the user answered its question. */
+  lastInputFromUpdates(threadId: string): boolean {
+    return !!this.db.prepare("SELECT json_extract(json, '$.fromUpdates') AS updates FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('user', 'user-answer') ORDER BY seq DESC LIMIT 1").get(threadId)?.updates;
   }
 
   /** How many messages the user has sent in a thread. */

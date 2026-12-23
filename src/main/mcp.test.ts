@@ -420,7 +420,7 @@ describe("steering threads", () => {
 
   it("keeps complete suggestions automatic and preserves an exact user-specified name", async () => {
     const t = await setUp();
-    await t.backend.updateSettings({ autoTitle: false, titleMaxWords: 2 });
+    await t.backend.updateSettings({ autoTitle: false });
     const input = { watch: [], workspace: "local", prompt: "Fix flaky test", title: "Investigate intermittent login failures" };
     const suggested = await t.json("create_thread", input);
     expect(t.thread(suggested.id)).toMatchObject({ title: input.title, titleSource: "auto" });

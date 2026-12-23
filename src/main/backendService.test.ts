@@ -79,7 +79,7 @@ async function pairPhone(t: ReturnType<typeof start>) {
 /** Starts a thread in the project root and waits for its turn to end. */
 async function finishedThread(t: ReturnType<typeof start>) {
   const h = t.service.handlers;
-  await h.updateSettings({ worktreesDir: join(t.dir, "worktrees"), alertNotify: true, alertBounce: true });
+  await h.updateSettings({ worktreesDir: join(t.dir, "worktrees"), alertNotify: true });
   const project = (await h.addProject(makeRepo(join(t.dir, "repo")))) as Project;
   const thread = (await h.createThread({ projectId: project.id, prompt: "hello", workspace: "local" })) as Thread;
   await waitFor(() => t.events.some((e) => e.type === "thread-attention" && e.threadId === thread.id), "the thread to finish");
@@ -139,6 +139,34 @@ describe("the backend service", () => {
     // Opening the thread in nimis takes its notification away.
     await t.service.handlers.markThreadSeen(thread.id);
     expect(t.notifications.size).toBe(0);
+
+    // Off covers both.
+    await t.service.handlers.updateSettings({ alertNotify: false });
+    t.asked.length = 0;
+    const alerted = () => t.events.filter((e) => e.type === "thread-attention").length;
+    const before = alerted();
+    await t.service.handlers.sendMessage(thread.id, "hello");
+    await waitFor(() => alerted() > before, "the next turn");
+    expect(t.asked).not.toContain("bounce");
+    expect(t.notifications.size).toBe(0);
+  });
+
+  it("shows the assistant's written headline, and keeps it through a turn that quiet hours hold", async () => {
+    let backend!: Backend;
+    const t = start((b) => { backend = b; });
+    t.service.windowState({ open: true, focused: false });
+    await t.service.handlers.updateSettings({ alertNotify: true });
+    const { id } = (await t.service.handlers.createAssistant({})) as Thread;
+    const headline = { seq: 1, text: "Written", source: "model" as const };
+    vi.spyOn(backend, "headlineReady").mockResolvedValue(headline);
+    await t.service.handlers.sendMessage(id, "hello");
+    await waitFor(() => t.notifications.size === 1, "the notification");
+    const shown = [...t.notifications];
+    expect(shown[0]![1].body).toBe("Written");
+    vi.spyOn(backend, "quietTurn").mockReturnValue(true);
+    await t.service.handlers.sendMessage(id, "slow");
+    expect(backend.getThread(id)).toMatchObject({ status: "running", attentionAt: null });
+    expect([...t.notifications]).toEqual(shown);
   });
 
   it("dismisses only the matching approval notification without answering the request", async () => {

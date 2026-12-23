@@ -33,6 +33,11 @@ describe("turnReplies", () => {
     ]);
   });
 
+  it("doesn't offer a reply quiet hours hold", () => {
+    const quiet = { ...end(), quiet: true } as ThreadEvent;
+    expect(turnReplies(events(user(), reply("An update."), quiet))).toEqual([{ seq: 2, text: "An update.", ok: false }]);
+  });
+
   it("drops a turn cut off by a restart, and a reply without text", () => {
     const list = events(user(), reply("Before."), { kind: "resumed", covers: [] }, tool(), end(), user(), reply("   "), end());
     expect(turnReplies(list)).toEqual([]);

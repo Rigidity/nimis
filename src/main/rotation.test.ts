@@ -1,6 +1,7 @@
 import { agentTime } from "./agentTime";
 import { randomUUID } from "node:crypto";
 import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
+import { HEADLINE_PROMPT } from "@shared/headline";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -38,8 +39,9 @@ async function setup(dir = tempDir(), backend?: BackendOptions) {
     background.resolve();
     background = deferred<void>();
   };
-  // A handoff never asks a model to summarize; tests check this is never called.
+  // A handoff never asks a model to summarize; tests check this is never called. Headlines of replies are apart.
   const complete = vi.fn<NonNullable<Titler["complete"]>>();
+  const headline = async () => ({ text: "Headline", costUsd: null });
   const inputs: AgentInput[] = [];
   const sent: string[] = [];
   /** What the assistant's sessions alone were sent. */
@@ -48,7 +50,7 @@ async function setup(dir = tempDir(), backend?: BackendOptions) {
   const metric = { tokens: 750, capacity: 1000 };
   const t = await makeBackend(dir, {
     backend,
-    titler: { generate: async () => ({ text: "Test", costUsd: null }), complete },
+    titler: { generate: async () => ({ text: "Test", costUsd: null }), complete: (...call) => (call[0] === HEADLINE_PROMPT ? headline() : complete(...call)) },
     runner(thread, hooks) {
       if (thread.assistant) assistantHooks.current = hooks;
       let context = { ...metric };
@@ -620,7 +622,7 @@ describe("automatic assistant handoff", () => {
   it("keeps private histories and memory out of ordinary handoffs, other assistants and spoken summaries", async () => {
     const marker = randomUUID();
     const t = await setup(tempDir());
-    await t.backend.updateSettings({ providers: ["claude"], defaultModel: "claude-haiku-5-5", modelHeadlines: false, autoTitle: false });
+    await t.backend.updateSettings({ providers: ["claude"], defaultModel: "claude-haiku-5-5", autoTitle: false });
     // What the former private window left; the next start folds them into private threads.
     const hidden = legacyPrivateAssistant(t.store, marker + " name", undefined, marker + " note");
     const assistantId = hidden.projectId;

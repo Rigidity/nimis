@@ -5,7 +5,7 @@ import type { Store } from "./db";
 import { sendNtfy, type Notification } from "./ntfy";
 
 type Hours = Settings["phoneQuietHours"];
-type Phone = Pick<Settings, "phoneQuietHours" | "ntfyTopic" | "ntfyToken"> & Partial<Pick<Settings, "attentionMode" | "attentionRules" | "alertPreview">>;
+type Phone = Pick<Settings, "phoneQuietHours" | "ntfyTopic" | "ntfyToken"> & Partial<Pick<Settings, "attentionMode" | "routineUpdates" | "alertPreview">>;
 
 export function checkHours(hours: Hours): Hours {
   const valid = (time: string) => typeof time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
@@ -21,6 +21,12 @@ export function quietNow({ enabled, start, end }: Hours, now: number): boolean {
   return enabled && (start < end ? time >= start && time < end : time >= start || time < end);
 }
 
+/**
+ * How quiet hours hold what came only from GitHub updates, which even an urgent message can't get
+ * past: a "message" until the user opens its thread, a "request" for as long as it's waiting.
+ */
+export type QuietHold = "message" | "request" | false;
+
 const KEY = "deferredPhoneUpdates";
 const MAX_RETRY_MS = 60 * 60_000;
 interface Origin {
@@ -32,6 +38,8 @@ interface Origin {
   assistantId?: string | null;
   held?: Mode;
   stamp?: string;
+  /** Held whatever its priority, and kept when later turns follow (see keep). */
+  quiet?: true;
 }
 
 interface Entry {
@@ -46,6 +54,9 @@ interface Batch {
   attempts: number;
   retryAt: number;
 }
+
+/** A message that quiet hours held: news of its own, whatever its thread has done since. */
+const heldMessage = ({ origin }: Entry) => !!origin.quiet && !origin.stamp;
 
 // Leave room for the count and stay below ntfy's 4 KiB message limit even for Unicode.
 function digest(entries: Entry[]): Notification {
@@ -89,27 +100,27 @@ export class PhoneDigest {
     this.refresh();
   }
 
-  defer(n: Notification, thread: string, routine = true, held?: Mode, unfinished = false): boolean {
+  defer(n: Notification, thread: string, routine = true, held?: Mode, unfinished = false, quiet: QuietHold = false): boolean {
     const { phoneQuietHours, ntfyTopic } = this.settings();
     const urgent = !routine || n.priority === "high";
     const source = this.store.getThread(thread);
     const deferred = source?.snoozedUntil != null;
-    if (!held && !deferred && (urgent || !quietNow(phoneQuietHours, this.now()))) return false;
+    if (!held && !deferred && !quiet && (urgent || !quietNow(phoneQuietHours, this.now()))) return false;
     // A routine update belongs to the result even when a parallel tool is waiting for approval.
-    const approval = urgent && source?.status === "awaiting-approval";
-    const result = !unfinished && (source?.status === "idle" || source?.status === "error") && source.attentionAt !== null;
+    const approval = urgent && source?.status === "awaiting-approval" && quiet !== "message";
+    const result = !unfinished && !quiet && (source?.status === "idle" || source?.status === "error") && source.attentionAt !== null;
     const origin = { thread, held, assistantId: source?.assistantId ?? null,
       stamp: source && (approval || result) ? attentionStamp(source, this.approvals()) : undefined,
-      turn: this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default" };
+      turn: this.store.lastInputSequence(thread), urgent, deferred, priority: n.priority ?? "default", ...(quiet && { quiet: true as const }) };
     const line = n.title ? `${n.title} — ${n.message}` : n.message;
     // A previous settings refresh may have failed during a topic change.
     const batch: Batch = this.batch?.topic === ntfyTopic ? this.batch : { topic: ntfyTopic, entries: [], attempts: 0, retryAt: 0 };
     if (!batch.entries.some(e => e.line === line && e.origin.thread === thread && e.origin.turn === origin.turn && e.origin.urgent === origin.urgent && e.origin.priority === origin.priority && e.origin.stamp === origin.stamp)) {
       // Keep only the latest sleeping alert per thread and priority. An
       // acknowledgement removes exactly the objects included in that POST.
-      const entries = deferred ? batch.entries.filter(e => e.origin.thread !== thread || e.origin.urgent !== urgent || e.origin.priority !== origin.priority) : batch.entries;
+      const entries = deferred && !quiet ? batch.entries.filter(e => heldMessage(e) || e.origin.thread !== thread || e.origin.urgent !== urgent || e.origin.priority !== origin.priority) : batch.entries;
       // A count alone cannot be reauthorized. Keep mode updates tied to their source.
-      const full = !deferred && entries.filter(e => !e.origin.deferred).length >= 100;
+      const full = (!deferred || quiet) && entries.filter(e => !e.origin.deferred || heldMessage(e)).length >= 100;
       if (full) throw new Error("Phone recap full. Keep the update in Nimis.");
       const next = { ...batch, entries: [...entries, { line, origin }] };
       this.store.setSetting(KEY, next);
@@ -127,10 +138,31 @@ export class PhoneDigest {
     const turn = this.store.lastInputSequence(thread);
     let changed = false;
     for (const { origin } of this.batch.entries) {
-      if (origin.thread === thread && origin.turn === turn && !origin.stamp) {
+      if (origin.thread === thread && origin.turn === turn && !origin.stamp && !origin.quiet) {
         origin.stamp = String(at);
         changed = true;
       }
+    }
+    if (changed) this.persist();
+  }
+
+  /**
+   * A turn on a GitHub update follows, which nobody asked for: what waits to be sent stays, though the
+   * thread's latest turn and result are others from now on. Not what the user has already seen.
+   */
+  keep(thread: string): void {
+    const source = this.batch && this.store.getThread(thread);
+    if (!source) return;
+    const turn = this.store.lastInputSequence(thread);
+    let changed = false;
+    for (const { origin } of this.batch!.entries) {
+      if (origin.thread !== thread || origin.quiet) continue;
+      if (origin.stamp ? this.dismissed(thread, origin.stamp) || attentionStamp(source, this.approvals()) !== origin.stamp : origin.turn !== turn) continue;
+      // An urgent one only waits for its thread to wake.
+      if (origin.urgent) delete origin.turn;
+      else origin.quiet = true;
+      delete origin.stamp;
+      changed = true;
     }
     if (changed) this.persist();
   }
@@ -221,12 +253,13 @@ export class PhoneDigest {
       const { origin } = entry;
       if (!states.has(origin.thread)) {
         const t = this.store.getThread(origin.thread);
-        states.set(origin.thread, t && eligible(this.store, t)
+        states.set(origin.thread, t && eligible(this.store, { ...t, settledAt: null })
           ? { t, asleep: t.snoozedUntil !== null, seq: this.store.lastInputSequence(t.id) } : null);
       }
       const state = states.get(origin.thread);
-      if (!state || (origin.assistantId !== undefined && origin.assistantId !== (state.t.assistantId ?? null))
-        || (origin.turn !== undefined && origin.turn !== state.seq)
+      // A settled thread needs nothing more, but its held message was news of its own.
+      if (!state || (state.t.settledAt !== null && !heldMessage(entry)) || (origin.assistantId !== undefined && origin.assistantId !== (state.t.assistantId ?? null))
+        || (origin.turn !== undefined && origin.turn !== state.seq && !origin.quiet)
         || (origin.stamp && (this.dismissed(origin.thread, origin.stamp) || attentionStamp(state.t, approvals) !== origin.stamp))) {
         stale.add(entry);
         continue;
@@ -246,10 +279,10 @@ export class PhoneDigest {
           continue;
         }
       }
-      const rules = rulesFor({ attentionRules: phone.attentionRules ?? {} }, state.t);
+      const rules = rulesFor({ routineUpdates: phone.routineUpdates ?? {} }, state.t);
       const kind = origin.urgent ? "decision" : "routine";
       const delivery = rules[mode][kind];
-      if (!allowsAlert(delivery) || (origin.held && !allowsAlert(rules[origin.held][kind]))) {
+      if (!allowsAlert(delivery)) {
         stale.add(entry);
         continue;
       }
@@ -258,17 +291,20 @@ export class PhoneDigest {
         this.dirty = true;
       }
       if (state.asleep) {
-        const key = JSON.stringify([origin.thread, origin.urgent, origin.priority]);
-        const previous = latest.get(key);
-        if (previous) stale.add(previous);
-        latest.set(key, entry);
+        // Later news replaces a sleeping alert, but not what quiet hours held, nor does that replace one.
+        if (!heldMessage(entry)) {
+          const key = JSON.stringify([origin.thread, origin.urgent, origin.priority]);
+          const previous = latest.get(key);
+          if (previous) stale.add(previous);
+          latest.set(key, entry);
+        }
         if (!origin.deferred) {
           origin.deferred = true;
           this.dirty = true;
         }
         continue;
       }
-      if (origin.held !== mode && (!quiet || (origin.urgent && !origin.held))) ready.add(entry);
+      if (delivery !== "digest" && (!quiet || (origin.urgent && !origin.held && !origin.quiet))) ready.add(entry);
     }
     const remove = (sent: Set<Entry>) => {
       batch.entries = batch.entries.filter(entry => !sent.has(entry));

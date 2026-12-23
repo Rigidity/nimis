@@ -1,4 +1,4 @@
-import { type AttachmentInput, type AttachmentUpload, base64Bytes, isShownImageType, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
+import { type AttachmentInput, type AttachmentUpload, base64Bytes, MAX_IMAGE_BYTES, MAX_INLINE_UPLOAD_BYTES, type NimisApi, UPLOAD_CHUNK_BYTES } from "@shared/types";
 import { toast } from "sonner";
 import { errorText } from "./errors";
 
@@ -152,14 +152,13 @@ export function totalProgress(progresses: Iterable<UploadProgress>): UploadProgr
 
 /**
  * Files the user attached as uploads (see prepareUploads), with images too big to send as images
- * scaled down unless Settings.resizeImages is off. Settings are only read when an image needs it.
+ * scaled down.
  */
-export async function pendingUploads(
+export function pendingUploads(
   pending: PendingFile[],
-  { api, onProgress, inlineBytes, signal }: { api: UploadApi & Pick<NimisApi, "getSettings">; onProgress?: (progress: UploadProgress) => void; inlineBytes?: number; signal?: AbortSignal },
+  { api, onProgress, inlineBytes, signal }: { api: UploadApi; onProgress?: (progress: UploadProgress) => void; inlineBytes?: number; signal?: AbortSignal },
 ): Promise<AttachmentUpload[]> {
-  const resize = pending.some((f) => isShownImageType(f.mediaType) && f.blob.size > MAX_IMAGE_BYTES) && (await api.getSettings()).resizeImages;
-  return prepareUploads(pending, { api, inlineBytes, signal, resize: resize ? (f) => fitImage(f) : undefined, onProgress: onProgress && ((sent, total) => onProgress({ sent, total })) });
+  return prepareUploads(pending, { api, inlineBytes, signal, resize: fitImage, onProgress: onProgress && ((sent, total) => onProgress({ sent, total })) });
 }
 
 /**

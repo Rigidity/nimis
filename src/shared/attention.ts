@@ -3,8 +3,7 @@ import { isOrdinary } from "./privacy";
 
 export type Mode = "normal" | "focus";
 export type Kind = "routine" | "decision";
-export const deliveries = ["silent", "inbox", "digest", "immediate"] as const;
-export type Delivery = typeof deliveries[number];
+export type Delivery = "silent" | "inbox" | "digest" | "immediate";
 export type AttentionRules = Record<Mode, Record<Kind, Delivery>>;
 
 export const defaultAttentionRules: AttentionRules = {
@@ -12,8 +11,26 @@ export const defaultAttentionRules: AttentionRules = {
   focus: { routine: "digest", decision: "immediate" },
 };
 
-export function rulesFor(settings: Pick<Settings, "attentionRules">, thread: Thread): AttentionRules {
-  return thread.assistantId ? settings.attentionRules?.[thread.assistantId] ?? defaultAttentionRules : defaultAttentionRules;
+/** The choices for an assistant's routine updates. Its decisions always alert. */
+export const ROUTINE_UPDATES = [
+  { value: "alert", label: "Alert" },
+  { value: "highlight", label: "Highlight only" },
+  { value: "silent", label: "Silent" },
+] as const;
+export type RoutineUpdates = typeof ROUTINE_UPDATES[number]["value"];
+
+const routineRules = (routine: Delivery): AttentionRules => ({
+  normal: { routine, decision: "immediate" },
+  focus: { routine, decision: "immediate" },
+});
+const rules: Record<RoutineUpdates, AttentionRules> = {
+  alert: defaultAttentionRules,
+  highlight: routineRules("inbox"),
+  silent: routineRules("silent"),
+};
+
+export function rulesFor(settings: Pick<Settings, "routineUpdates">, thread: Thread): AttentionRules {
+  return rules[(thread.assistantId && settings.routineUpdates?.[thread.assistantId]) || "alert"];
 }
 
 export function autoReadAllowed(settings: Settings | null, thread: Thread) {
@@ -43,7 +60,7 @@ export function includesApproval(members: AlertMembers | undefined, threadId: st
   return members?.some(m => m.threadId === threadId && (m.stamp === "approval:" + id || m.stamp.endsWith("/approval:" + id)));
 }
 
-// A deferred phone decision may outlive a silent reply and its original mode.
+// A phone decision held by quiet hours or a snooze may outlive a silent reply.
 export function completedAssistant(t: Thread) {
   return isOrdinary(t) && !!t.assistantId && (t.status === "idle" || t.status === "error");
 }

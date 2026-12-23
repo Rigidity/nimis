@@ -820,14 +820,12 @@ it("includes an owner catch-up released since the last snapshot when the receive
   expect(events[0].members).toHaveLength(2);
 });
 
-it.each(["inbox", "digest"] as const)("retains %s for a snoozed result across mode exit and manual wake", async delivery => {
+it.each(["highlight", "alert"] as const)("retains %s for a snoozed Focus result across mode exit and manual wake", async delivery => {
   const a = await mac("owner"), b = await mac("receiver");
   connect(a, b);
   await link(a, b);
   const t = await a.backend.createAssistant({});
-  await a.backend.updateSettings({ attentionMode: "focus", attentionRules: { [t.projectId]: {
-    normal: { routine: "immediate", decision: "immediate" }, focus: { routine: delivery, decision: "immediate" },
-  } } });
+  await a.backend.updateSettings({ attentionMode: "focus", routineUpdates: { [t.projectId]: delivery } });
   a.backend.sendUserMessage(t.id, "hello");
   await waitFor(() => !!a.thread(t.id)?.attentionAt, "unread");
   a.backend.snoozeThread(t.id, 60);
@@ -836,14 +834,14 @@ it.each(["inbox", "digest"] as const)("retains %s for a snoozed result across mo
   expect(a.events.some(e => e.type === "thread-attention")).toBe(false);
   a.backend.unsnoozeThread(t.id);
   await sync(b, b);
-  expect(a.events.filter(e => e.type === "thread-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
-  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
+  expect(a.events.filter(e => e.type === "thread-attention")).toHaveLength(delivery === "alert" ? 1 : 0);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(delivery === "alert" ? 1 : 0);
   // A manual wake of the same unread result must not replay the receipt.
   a.backend.snoozeThread(t.id, 60);
   await sync(b);
   a.backend.unsnoozeThread(t.id);
   await sync(b);
-  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(delivery === "digest" ? 1 : 0);
+  expect(b.events.filter(e => e.type === "paired-attention")).toHaveLength(delivery === "alert" ? 1 : 0);
 });
 
 it("withdraws a linked catch-up before announcing a replacement received in the same poll", async () => {
