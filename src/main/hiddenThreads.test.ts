@@ -16,8 +16,9 @@ import { call as httpCall, events as httpEvents, freePort, pair } from "../test/
 import { setup } from "../test/pairedDesktops";
 import { createHandlers } from "./api";
 import { handleAgentRequest } from "./pairedAgents";
-import type { NimisToolName } from "./mcp";
+import { nimisMcp, type NimisToolName } from "./mcp";
 import { RemoteAccess, type CallTable } from "./remote";
+import type { RunnerHooks } from "./runner";
 
 const TITLE = "Sentinel heron plans";
 const WORDS = "sentinelHeronPrompt";
@@ -238,15 +239,23 @@ it("keeps what a hidden thread's PRs took out of usage and reports in visible th
   const visible = await start("hello", "Visible work");
   await idle(visible);
   const append = (event: StoredEvent["event"]) => b.store.appendEvent(visible, event);
-  append({ kind: "reply", blocks: [{ type: "tool", id: "usage", name: "mcp__nimis__get_usage", input: {} }, { type: "tool", id: "cut", name: "mcp__nimis__get_usage", input: {} }, { type: "tool", id: "report", name: "mcp__nimis__record_pr_outcome", input: { pr: "acme/heron#1", reviewRounds: 2 } }] });
+  append({ kind: "reply", blocks: [{ type: "tool", id: "usage", name: "mcp__nimis__get_usage", input: {} }, { type: "tool", id: "cut", name: "mcp__nimis__get_usage", input: {} }, { type: "tool", id: "report", name: "mcp__nimis__record_pr_outcome", input: { pr: "acme/heron#1", reviewRounds: 2 } },
+    { type: "tool", id: "waiting", name: "mcp__nimis__get_thread", input: {} }] });
+  // Another thread's report that waits for approval, as get_thread really shows it.
+  const { hooks } = b.runners[0] as unknown as { hooks: RunnerHooks };
+  void hooks.requestApproval("mcp__nimis__record_pr_outcome", { pr: "acme/heron#2", reviewRounds: 9 }, "waiting", undefined, new AbortController().signal);
+  await waitFor(() => b.backend.pendingApprovals().length === 1, "the report's approval");
+  const waiting = await nimisMcp(b.backend, visible).call("get_thread", { threadId: visible });
+  expect(waiting.content[0].text).toContain("acme/heron#2");
   append({ kind: "tool-results", results: [{ toolId: "usage", text: JSON.stringify({ plans: "limits", mergedPrs: { models: [{ prs: 7331 }] } }), isError: false },
     { toolId: "cut", text: '{"mergedPrs":{"models":[{"prs":7331', isError: false }, // can't be read, so none of it shows
-    { toolId: "report", text: "Recorded for acme/heron#1.", isError: false }] });
+    { toolId: "report", text: "Recorded for acme/heron#1.", isError: false },
+    { toolId: "waiting", text: waiting.content[0].text, isError: false }] });
   const shown = async () => {
     await x.poll();
     return JSON.stringify((await ask({ kind: "read", id: visible, after: 0 })).events);
   };
-  for (const part of ["7331", "limits", "acme/heron"]) expect(await shown()).toContain(part);
+  for (const part of ["7331", "limits", "acme/heron#1", "acme/heron#2"]) expect(await shown()).toContain(part);
   const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
   await idle(secret);
   const check = async () => {

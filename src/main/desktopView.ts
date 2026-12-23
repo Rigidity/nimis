@@ -28,6 +28,8 @@ const HIDDEN_BRIEFING = "From Nimis: its record of this project for the briefing
 const NIMIS_TOOL = "mcp__nimis__";
 /** Names a PR, which a hidden thread can be the one working on. */
 const PR_OUTCOME = NIMIS_TOOL + "record_pr_outcome";
+/** How another tool's answer quotes such a call while it waits for approval (see approvalSummary). */
+const WAITING_OUTCOME = "Nimis · record_pr_outcome";
 const literal = (s: string) => s.replace(/[(]/g, "\\$&");
 const FOLLOW_UP = new RegExp(`(\\n\\n${FOLLOW_UP_FOR})thread ([0-9a-f-]{36})(?=\\.)`, "g");
 const WATCHER = new RegExp(`(${literal(WATCHER_ANSWER)}|${literal(WATCHER_DENIAL)})([0-9a-f-]{36})`, "g");
@@ -210,14 +212,14 @@ export class DesktopView {
     return hideFromComputers === true || (byDefault && text === undefined);
   }
 
-  private hidesOutcome(name: string): boolean {
-    return name === PR_OUTCOME && this.store.hasHiddenThreads();
+  private hidesOutcome(name: string, answer = ""): boolean {
+    return (name === PR_OUTCOME || answer.includes(WAITING_OUTCOME)) && this.store.hasHiddenThreads();
   }
 
   /** A Nimis tool's answer, when it names a hidden thread or the call asked about one (whose answer may not repeat its id). */
   private toolResult(threadId: string, seq: number, r: ToolResult): ToolResult {
     const call = this.store.toolCallInput(threadId, r.toolId, seq);
-    if (call?.name.startsWith(NIMIS_TOOL) && (this.mentions(r.text) || this.mentions(call.input) || this.hidesOutcome(call.name))) {
+    if (call?.name.startsWith(NIMIS_TOOL) && (this.mentions(r.text) || this.mentions(call.input) || this.hidesOutcome(call.name, r.text))) {
       const { images: _images, ...rest } = r;
       return { ...rest, text: HIDDEN_NOTE };
     }
