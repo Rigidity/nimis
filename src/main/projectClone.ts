@@ -156,8 +156,8 @@ export class ProjectClones {
   private async clone(repo: string, folder: string, signal: AbortSignal) {
     const parent = dirname(folder);
     const partial = join(parent, PARTIAL + randomUUID());
-    // Made in one go, as the removal below is, so that a clone that's ending can't remove the parent
-    // in between. It can't once the partial clone's folder is in it.
+    // Synchronous, with no await in between, so that another clone that's ending can't remove the
+    // parent meanwhile. It can't once the partial clone's folder is in it.
     const made = mkdirSync(parent, { recursive: true });
     try {
       mkdirSync(partial);
@@ -189,6 +189,7 @@ export class ProjectClones {
     } finally {
       await rm(partial, { recursive: true, force: true });
       // The folders made for it too, if it failed and nothing else is in them.
+      // Synchronous too: another clone may be starting in them.
       for (let dir = parent; made && dir.length >= made.length; dir = dirname(dir)) {
         try { rmdirSync(dir); } catch { break; }
       }
