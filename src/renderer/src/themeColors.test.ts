@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { TONE } from "./status";
 import { BUILT_IN_PALETTES, CHART_DEFAULTS, contrast, derivePalette, type Hex, mix, type PaletteMode, STATUS_DEFAULTS, TEXT_CONTRAST, TINTS } from "@shared/theme";
 
 const root = import.meta.dirname;
@@ -137,6 +138,7 @@ describe("the UI's colors", () => {
     for (const file of ["components/ui/button.tsx", "components/ui/badge.tsx"]) {
       const { text } = sources.find((s) => s.file === file)!;
       expect(text, file).toMatch(/"bg-destructive-button text-destructive-foreground [^"]*dark:bg-destructive-button /);
+      expect(text.match(/hover:bg-destructive-button\/\d+/g), file).toEqual(["hover:bg-destructive-button/90"]);
     }
   });
 
@@ -194,11 +196,11 @@ describe("the built-in Light", () => {
 
   it("has text that reads on the tints it's drawn on", () => {
     const tint = (status: string, strength: number, surface: string) => mix(colors[`${status}-fill`], colors[surface], strength);
-    // Badges (status.tsx). Those for what needs the user are on sidebar rows too, which may be selected.
-    for (const surface of ["background", "sidebar", "sidebar-accent"]) {
-      for (const [status, strength] of [["warning", 0.15], ["info", 0.15], ["destructive", 0.12]] as const) reads(`${status} badge on ${surface}`, colors[status], tint(status, strength, surface));
+    // Badges, which are on sidebar rows and in lists too, selected or under the pointer.
+    for (const [name, { badge }] of Object.entries(TONE)) {
+      const [, status, percent] = badge.match(/^bg-([a-z]+)\/(\d+) text-\1$/)!;
+      for (const surface of BUILT_IN_SURFACES) reads(`${name} badge on ${surface}`, colors[status], tint(status, Number(percent) / 100, surface));
     }
-    reads("success badge", colors.success, tint("success", 0.15, "background"));
     reads("the conversation button under the pointer", colors.info, tint("info", 0.25, "background"));
     // Notices and a diff's rows, with their quieter text.
     for (const status of ["success", "warning", "destructive"]) {
@@ -207,8 +209,15 @@ describe("the built-in Light", () => {
   });
 
   it("fades no text past reading", () => {
-    const start = css.indexOf("/* The built-in Light only");
-    const rules = css.slice(start, css.indexOf("\n}\n", start));
+    const rules = css.slice(css.indexOf("/* The built-in Light only"), css.indexOf("/* Custom themes only."));
+    // Each rule whole, so none can be weakened or reach another theme unnoticed.
+    expect(rules.replace(/\/\*.*?\*\//gs, "").replace(/\s+/g, " ").trim()).toBe([
+      "@layer utilities { :where(:root:not(.dark, [data-theme])) {",
+      String.raw`:is(.text-muted-foreground\/60, .text-muted-foreground\/70, .text-muted-foreground\/80):not(:where(svg)), .before\:text-muted-foreground\/50::before { color: var(--muted-foreground); }`,
+      String.raw`.text-sidebar-foreground\/55 { color: color-mix(in oklab, var(--sidebar-foreground) 60%, transparent); }`,
+      String.raw`:is(.opacity-60, .opacity-75, .opacity-80, .hover\:opacity-80:hover):not(:where(img)) { opacity: 1; }`,
+      "} } @layer base { :where(:root:not(.dark, [data-theme])) ::placeholder { color: var(--muted-foreground); } }",
+    ].join(" "));
     const solid = new Set([...rules.matchAll(/\.((?:[\w-]|\\.)+)/g)].map(([, name]) => name.replaceAll("\\", "")));
     const failing = found(/(?<![\w-])(?:[^\s"'`:]+:)*text-([a-z-]+)\/(\d+)/g).filter(({ match: [name, token, percent] }) =>
       !solid.has(name) && BUILT_IN_SURFACES.some((s) => contrast(mix(colors[token], colors[s], Number(percent) / 100), colors[s]) < TEXT_CONTRAST));
@@ -220,8 +229,6 @@ describe("the built-in Light", () => {
     // The X that closes a dialog or sheet. (At 50 are rows being dragged and icons, as listed above.)
     expect(seeThrough.map((f) => f.where).sort()).toEqual(["components/ui/dialog.tsx: opacity-70", "components/ui/sheet.tsx: opacity-70"]);
     reads("a dimmed row", mix(colors["sidebar-foreground"], colors["sidebar-accent"], 0.6), colors["sidebar-accent"]);
-    expect(rules).toContain("var(--sidebar-foreground) 60%, transparent");
-    for (const [, selector] of rules.matchAll(/^ {2}(:[^{]+)\{/gm)) expect(selector).toMatch(/^:where\(:root:not\(\.dark, \[data-theme\]\)\) /);
   });
 });
 
@@ -245,13 +252,10 @@ it("knows the built-ins' own colors for what a theme leaves out", () => {
     const colors = builtIn(mode);
     const { "success-fill": success, "warning-fill": warning, "destructive-fill": error, "info-fill": info, "merged-fill": merged } = colors;
     expect({ success, warning, error, info, merged }).toEqual(STATUS_DEFAULTS[mode]);
-    const { background, sidebar, card, foreground } = colors;
-    expect({ background, sidebar, panel: card, text: foreground }).toEqual((({ accent: _, mutedText: __, ...rest }) => rest)(BUILT_IN_PALETTES[mode]));
+    // Light's own accent and muted text are darker now. Saved themes start from these, so they stay as they were.
+    const { mutedText, accent } = mode === "light" ? { mutedText: "#71717b", accent: "#009966" } : { mutedText: colors["muted-foreground"], accent: colors.primary };
+    expect({ background: colors.background, sidebar: colors.sidebar, panel: colors.card, text: colors.foreground, mutedText, accent }).toEqual(BUILT_IN_PALETTES[mode]);
   }
-  const { "muted-foreground": mutedText, primary: accent } = builtIn("dark");
-  expect(BUILT_IN_PALETTES.dark).toMatchObject({ mutedText, accent });
-  // Light's own are darker now. Saved themes start from these, so they stay as they were.
-  expect(BUILT_IN_PALETTES.light).toMatchObject({ mutedText: "#71717b", accent: "#009966" });
   expect(CHART_DEFAULTS.map((_, i) => builtIn("light")[`chart-${i + 1}`])).toEqual(CHART_DEFAULTS);
 });
 
@@ -260,5 +264,5 @@ it("keeps every color of the built-ins", () => {
   // Tailwind's names for them too, which say what bg-success and the like draw.
   const declared = [":root", ".dark", "@theme inline"].flatMap((block) => css.slice(css.indexOf(`\n${block} {`), css.indexOf("\n}", css.indexOf(`\n${block} {`))).match(/--[\w-]+: [^;]+;/g) ?? []);
   expect(declared.length).toBeGreaterThan(80);
-  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("ad15107d6f8a5936");
+  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("2e5fc51d3036c8aa");
 });

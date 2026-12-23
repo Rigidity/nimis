@@ -39,7 +39,7 @@
   --sidebar-border: oklch(0.92 0.004 286.32);
   --sidebar-ring: oklch(0.596 0.145 163.225);
   /* App status colors */
-  --success: oklch(0.512 0.114 161.22);
+  --success: oklch(0.475 0.105 161.457);
   --warning: oklch(0.503 0.127 53.2);
   --info: oklch(0.496 0.246 262.887);
   /* A merged PR or completed issue, as GitHub shows them */
@@ -58,7 +58,7 @@
   --input-border: var(--input);
   /* Status text among the assistant's updates */
   --warning-strong: oklch(0.473 0.137 46.201);
-  --destructive-strong: oklch(0.505 0.213 27.518);
+  --destructive-strong: var(--destructive);
   /* Added lines in an assistant settings diff */
   --added: oklch(0.696 0.17 162.48);
   /* How strongly a diff's changed words are tinted */
@@ -112,7 +112,6 @@
   --destructive-fill: var(--destructive);
   --destructive-button: color-mix(in oklab, var(--destructive) 60%, transparent);
   --warning-strong: var(--warning);
-  --destructive-strong: var(--destructive);
 }
 
 @theme inline {
@@ -266,21 +265,23 @@
 /* The built-in Light only, whose muted text and status colors are just readable, so fading them isn't. Icons,
    separators and logos stay faded. The :where()s are as for custom themes, below. */
 @layer utilities {
-  :where(:root:not(.dark, [data-theme])) :is(.text-muted-foreground\/60, .text-muted-foreground\/70, .text-muted-foreground\/80):not(:where(svg)) {
+  :where(:root:not(.dark, [data-theme])) {
+    /* The last is Streamdown's line numbers. */
+    :is(.text-muted-foreground\/60, .text-muted-foreground\/70, .text-muted-foreground\/80):not(:where(svg)), .before\:text-muted-foreground\/50::before {
+      color: var(--muted-foreground);
+    }
+    .text-sidebar-foreground\/55 {
+      color: color-mix(in oklab, var(--sidebar-foreground) 60%, transparent);
+    }
+    :is(.opacity-60, .opacity-75, .opacity-80, .hover\:opacity-80:hover):not(:where(img)) {
+      opacity: 1;
+    }
+  }
+}
+/* And the placeholder plain fields get by default. */
+@layer base {
+  :where(:root:not(.dark, [data-theme])) ::placeholder {
     color: var(--muted-foreground);
-  }
-  /* Streamdown's line numbers. */
-  :where(:root:not(.dark, [data-theme])) .before\:text-muted-foreground\/50::before {
-    color: var(--muted-foreground);
-  }
-  :where(:root:not(.dark, [data-theme])) .text-sidebar-foreground\/55 {
-    color: color-mix(in oklab, var(--sidebar-foreground) 60%, transparent);
-  }
-  :where(:root:not(.dark, [data-theme])) :is(.opacity-60, .opacity-75, .opacity-80):not(:where(img)) {
-    opacity: 1;
-  }
-  :where(:root:not(.dark, [data-theme])) .hover\:opacity-80:hover {
-    opacity: 1;
   }
 }
 
