@@ -3,10 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { handoffOutNote } from "@shared/notices";
 import { withSenderNote } from "@shared/threadRefs";
+import { watchNote } from "@shared/watchNote";
 import type { ImportableSession, ImportedMessage, StoredEvent, ThreadEvent } from "@shared/types";
 import { contextSize } from "./compaction";
 import { ImportSessionView } from "./ImportSession";
 import { quoteMessage } from "./messageQuotes";
+import { threadNews } from "./parseThreadNews";
 import { buildTimeline, currentTurnStart } from "./timelineItems";
 import { describeInput } from "./turnTrigger";
 
@@ -87,6 +89,9 @@ it("never takes imported text for Nimis's or another thread's message", () => {
     expect(describeInput(item as never)).toBeNull();
     expect(describeInput({ text: said })).not.toBeNull();
   }
+  const text = watchNote(['"Build" (t1): its PR a/b#1 was merged.']);
+  expect(threadNews({ text })).toHaveLength(1);
+  expect(threadNews({ text, imported: true })).toBeNull();
 });
 
 it("quotes an imported message as the session's, not the user's", () => {

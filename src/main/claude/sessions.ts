@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 import type { ImportedMessage } from "@shared/types";
 import { realPath } from "../git";
 import { isAlive } from "../relaunch";
-import { claudeRecord } from "./events";
+import { claudeRecord, isObj, type Obj } from "./events";
 
 /** A session as the list shows it. */
 export interface FoundSession {
@@ -36,18 +36,16 @@ export interface SessionHistory {
 /** The most messages kept in a thread's timeline, and how much text in all and in each part. */
 export const HISTORY_LIMITS = { messages: 5000, chars: 4_000_000, text: 40_000 };
 
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown) => (typeof v === "string" && v ? v : null);
 
 const configDir = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
 /** The sessions started in exactly this folder that `claude --resume` offers there: none an SDK, such as Nimis, started. */
-export async function findClaudeSessions(folder: string): Promise<FoundSession[]> {
-  const [sessions, open] = await Promise.all([listSessions({ dir: folder, includeWorktrees: false, includeProgrammatic: false }), openSessions()]);
+export async function findClaudeSessions(folder: string, open: Set<string>): Promise<FoundSession[]> {
+  const sessions = await listSessions({ dir: folder, includeWorktrees: false, includeProgrammatic: false });
   // Folders whose names differ only in punctuation share a transcript folder.
   return sessions.filter((s) => !s.archived && (!s.cwd || realPath(s.cwd) === realPath(folder))).map((s) => ({
-    id: s.sessionId, title: plainTitle(s.customTitle || s.summary), updatedAt: s.lastModified, bytes: s.fileSize ?? 0, open: open.has(s.sessionId),
+    id: s.sessionId, title: plainTitle(s.summary), updatedAt: s.lastModified, bytes: s.fileSize ?? 0, open: open.has(s.sessionId),
   }));
 }
 
@@ -56,7 +54,7 @@ function plainTitle(text: string): string {
 }
 
 /** The sessions running Claude Codes have open, as they record themselves. Only a hint: that format isn't documented. */
-async function openSessions(): Promise<Set<string>> {
+export async function openSessions(): Promise<Set<string>> {
   const dir = join(configDir(), "sessions");
   const open = new Set<string>();
   for (const name of await readdir(dir).catch(() => [])) {
@@ -72,7 +70,7 @@ async function openSessions(): Promise<Set<string>> {
 }
 
 /** Copies the session up to the message `last` into a new one of Nimis's own. The original isn't written to, and nothing runs. */
-export async function copyClaudeSession(id: string, folder: string, last: string, title: string): Promise<string> {
+export async function copyClaudeSession(id: string, folder: string, last: string, title?: string): Promise<string> {
   return (await forkSession(id, { dir: folder, upToMessageId: last, title })).sessionId;
 }
 
@@ -214,14 +212,35 @@ const byUser = (origin: unknown) => !isObj(origin) || origin.kind === undefined 
 
 /** What the user typed, without what Claude Code wraps around commands and adds to messages. */
 function typed(content: unknown): string {
-  const text = (typeof content === "string" ? content : Array.isArray(content)
+  const all = typeof content === "string" ? content : Array.isArray(content)
     ? content.flatMap((b) => (!isObj(b) ? [] : b.type === "text" && typeof b.text === "string" ? [b.text] : b.type === "image" ? ["[image]"] : [])).join("\n")
-    : "").replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+    : "";
+  const text = withoutReminders(all).trim();
   const command = /^<command-(?:name|message)>/.test(text) && /<command-name>\/?([^<]*)<\/command-name>/.exec(text)?.[1];
-  if (command) return `/${command} ${/<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1] ?? ""}`.trim();
+  if (command) return `/${command} ${tagged(text, "command-args")?.inner ?? ""}`.trim();
   const shell = /^<bash-input>([\s\S]*?)<\/bash-input>/.exec(text)?.[1];
   if (shell) return `! ${shell.trim()}`;
   return /^<(?:local-command-|bash-std|task-notification)|^\[Request interrupted by user(?: for tool use)?\]$/.test(text) ? "" : text;
+}
+
+/**
+ * The first `<tag>…</tag>` from `from` on. Not a pattern: one would search the rest of the text again for
+ * each tag left open, which takes minutes in a long text full of them.
+ */
+function tagged(text: string, tag: string, from = 0): { start: number; end: number; inner: string } | null {
+  const start = text.indexOf(`<${tag}>`, from);
+  const close = start < 0 ? -1 : text.indexOf(`</${tag}>`, start);
+  return close < 0 ? null : { start, end: close + tag.length + 3, inner: text.slice(start + tag.length + 2, close) };
+}
+
+function withoutReminders(text: string): string {
+  let kept = "";
+  let at = 0;
+  for (let found = tagged(text, "system-reminder"); found; found = tagged(text, "system-reminder", at)) {
+    kept += text.slice(at, found.start);
+    at = found.end;
+  }
+  return kept + text.slice(at);
 }
 
 /** `value` with long text cut, and nesting deeper than anything shown (or SQLite's JSON reader takes) left out. */

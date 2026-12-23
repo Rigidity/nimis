@@ -1,3 +1,4 @@
+import { archiveSession } from "@anthropic-ai/claude-agent-sdk";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -5,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImportedMessage } from "@shared/types";
 import { claudeHome, type SessionRows } from "../../test/claudeSessions";
 import { tempDir } from "../../test/helpers";
-import { copyClaudeSession, findClaudeSessions, HISTORY_LIMITS, readClaudeSession } from "./sessions";
+import { copyClaudeSession, findClaudeSessions, HISTORY_LIMITS, openSessions, readClaudeSession } from "./sessions";
 
 let claude: ReturnType<typeof claudeHome>;
 let folder: string;
@@ -24,6 +25,7 @@ const said = (messages: { message: ImportedMessage }[]) => messages.map(({ messa
   m.kind === "user" ? `user: ${m.text}` : m.kind === "compacted" ? "compacted"
     : m.kind === "tool-results" ? m.results.map((r) => `result ${r.toolId}: ${r.text}`).join(", ")
     : m.blocks.map((b) => (b.type === "tool" ? `call ${b.id}` : `agent: ${b.text}`)).join(", "));
+const found = async () => findClaudeSessions(folder, await openSessions());
 const read = async (build: (s: SessionRows) => void, raw: string[] = []) => readClaudeSession(claude.write(folder, build, { raw }).id, folder);
 
 describe("finding sessions", () => {
@@ -31,24 +33,25 @@ describe("finding sessions", () => {
     const open = claude.write(folder, chat);
     const closed = claude.write(folder, (s) => s.user("Rake the\n\nleaves"));
     claude.open(open.id);
-    const found = await findClaudeSessions(folder);
-    expect(found.map((s) => [s.id, s.title, s.open]).sort()).toEqual([[open.id, "Water the ferns", true], [closed.id, "Rake the leaves", false]].sort());
-    expect(found.every((s) => s.bytes > 0 && s.updatedAt > 0)).toBe(true);
+    const sessions = await found();
+    expect(sessions.map((s) => [s.id, s.title, s.open]).sort()).toEqual([[open.id, "Water the ferns", true], [closed.id, "Rake the leaves", false]].sort());
+    expect(sessions.every((s) => s.bytes > 0 && s.updatedAt > 0)).toBe(true);
   });
 
-  it("leaves out sessions an SDK started, sub-agents' and those of a folder whose name only looks the same", async () => {
+  it("leaves out archived sessions, ones an SDK started, sub-agents' and those of a folder whose name only looks the same", async () => {
+    await archiveSession(claude.write(folder, chat).id, { dir: folder });
     claude.write(folder, chat, { entrypoint: "sdk-ts" });
     claude.write(folder, chat, { isSidechain: true });
     claude.write(folder, chat, { cwd: `${folder}-elsewhere` });
-    expect(await findClaudeSessions(folder)).toEqual([]);
+    expect(await found()).toEqual([]);
   });
 
   it("finds nothing where there's nothing, and takes a dead or unreadable record for closed", async () => {
-    expect(await findClaudeSessions(folder)).toEqual([]);
+    expect(await found()).toEqual([]);
     const { id } = claude.write(folder, chat);
     claude.open(id, 2 ** 30);
     writeFileSync(join(claude.home, "sessions", "1.json"), "{");
-    expect(await findClaudeSessions(folder)).toMatchObject([{ id, open: false }]);
+    expect(await found()).toMatchObject([{ id, open: false }]);
   });
 });
 
@@ -63,6 +66,19 @@ describe("reading a session", () => {
     expect(said(history.messages)).toEqual(["user: Water the ferns", "agent: Watered.", "user: And this?\n[image]", "agent: Hmm, agent: A fern.", "agent: API error"]);
     expect(history).toMatchObject({ cut: false, model: "claude-opus-5-6" });
     expect(history.messages[0]!.at).toBe(Date.UTC(2026, 10, 2, 9, 1));
+  });
+
+  it("reads a message full of tags left open without stalling", async () => {
+    const start = Date.now();
+    const open = "<system-reminder>".repeat(200_000);
+    const { messages } = await read((s) => {
+      s.user(`<system-reminder>a</system-reminder>One<system-reminder>b</system-reminder> two ${open}`);
+      s.user(`<command-name>/go</command-name>${"<command-args>".repeat(200_000)}`);
+    });
+    expect(said(messages)[0]).toMatch(/^user: One two <system-reminder>/);
+    expect(said(messages)[1]).toBe("user: /go");
+    // Searching again from each would take minutes.
+    expect(Date.now() - start).toBeLessThan(10_000);
   });
 
   it("keeps parallel calls with all their results", async () => {
@@ -231,14 +247,14 @@ it("copies a session under a new ID, leaving the original's file alone", async (
   const copy = await copyClaudeSession(id, folder, last, "Ferns (Nimis)");
   expect(copy).not.toBe(id);
   expect(said((await readClaudeSession(copy, folder)).messages)).toEqual(["user: Water the ferns", "agent: Watered."]);
-  expect((await findClaudeSessions(folder)).find((s) => s.id === copy)?.title).toBe("Ferns (Nimis)");
+  expect((await found()).find((s) => s.id === copy)?.title).toBe("Ferns (Nimis)");
 });
 
 it("handles a folder with a very long name, whose transcripts' folder is cut short", async () => {
   const deep = join(folder, "a".repeat(120), "b".repeat(120));
   mkdirSync(deep, { recursive: true });
   const { id } = claude.write(deep, chat);
-  expect(await findClaudeSessions(deep)).toMatchObject([{ id }]);
+  expect(await findClaudeSessions(deep, new Set())).toMatchObject([{ id }]);
   const { last, messages } = await readClaudeSession(id, deep);
   expect(messages).toHaveLength(2);
   expect(await copyClaudeSession(id, deep, last, "Copy")).not.toBe(id);

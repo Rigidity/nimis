@@ -8,7 +8,7 @@ import { mapLimit } from "@shared/mapLimit";
 import { PROVIDERS, providerLabel } from "@shared/providers";
 import type { NewThreadDefaults } from "@shared/projectDefaults";
 import { type ImportableSession, NO_PROJECT, type Project, type Settings, type Thread } from "@shared/types";
-import { copyClaudeSession, findClaudeSessions, readClaudeSession } from "./claude/sessions";
+import { copyClaudeSession, findClaudeSessions, openSessions, readClaudeSession } from "./claude/sessions";
 import type { Store } from "./db";
 import { listWorktrees, realPath } from "./git";
 import { fitTitle, promptTitle } from "./titler";
@@ -39,9 +39,10 @@ export class SessionImports {
   /** The sessions the user can import into the project, the latest first. */
   async list(projectId: string): Promise<ImportableSession[]> {
     const project = this.project(projectId);
+    const open = await openSessions();
     const sessions = await mapLimit(await this.folders(project), 6, async ({ path, branch }) => {
       const missing = !existsSync(path);
-      const found = await findClaudeSessions(path);
+      const found = await findClaudeSessions(path, open);
       return found.map(({ bytes, ...s }): ImportableSession => ({
         ...s, folder: path, branch, worktree: path !== project.path,
         blocked: missing ? "Its folder no longer exists."
@@ -84,7 +85,7 @@ export class SessionImports {
         // Never a worktree of its own, even in one: Nimis would delete that with the thread.
         workspace: "local", cwd: folder, worktreePath: null, branch: null,
         sessionId: copy, provider: "claude",
-model: this.host.model(projectId, listed ? history.model! : undefined),
+        model: this.host.model(projectId, listed ? history.model! : undefined),
         hideFromComputers: this.host.hidden(folder),
         // Never what the session ran with: that's for the user to choose here.
         permissionMode: defaults.defaultPermissionMode, effort: defaults.defaultEffort,

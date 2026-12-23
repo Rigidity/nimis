@@ -18,7 +18,7 @@ Each session can be imported once. Delete its thread to import it again. Session
 - The latest 5,000 messages, up to 4 million characters, with very long ones cut. The timeline says when earlier ones were left out. Claude Code still has the whole session, or its summary if it was compacted.
 - No images or subagent chats in the timeline. An image shows as “[image]” and a subagent as its report.
 
-Imported messages are history. Nimis never sends them again or treats them as instructions or permission from you, and [other threads' agents](agent-tools.md#read-only-mcp-thread-inspection) see the ones you wrote marked `imported`. You can't fork from or roll back to a reply from before the import. Sessions over 256 MB can't be imported.
+Imported messages are history. Nimis never treats them as instructions or permission from you. It can use them to name the thread, and quotes them, marked as imported, when the thread moves to a new session. [Other threads' agents](agent-tools.md#read-only-mcp-thread-inspection) see the ones you wrote marked `imported`. You can't fork from or roll back to a reply from before the import. Sessions over 256 MB can't be imported.
 
 A session from the folder of a thread you [hid from your other computers](linked-devices.md#hide-threads-from-other-computers) starts hidden too.
 

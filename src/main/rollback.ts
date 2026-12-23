@@ -189,7 +189,10 @@ export class Rollbacks {
 
   private async copySession(thread: Thread, point: FinishedTurn): Promise<string> {
     try {
-      return await this.host.forkSession(point.provider, thread.cwd, point);
+      const copy = await this.host.forkSession(point.provider, thread.cwd, point);
+      // Even if the rollback is refused now: an imported session's copy would look like one started in a terminal.
+      this.store.ownSession(copy);
+      return copy;
     } catch (err) {
       throw new Refused(`The conversation can't go back to that turn, so nothing was changed. ${err instanceof Error ? err.message : err}`);
     }

@@ -861,7 +861,7 @@ export type ImportedMessage =
   | { kind: "compacted"; auto: boolean; preTokens: number | null; postTokens: number | null };
 
 /** The message an imported event holds, or any other event as it is. Only for showing or quoting it. */
-export function importedMessage(event: ThreadEvent): ThreadEvent {
+export function importedMessage(event: ThreadEvent): Exclude<ThreadEvent, { kind: "imported" }> {
   return event.kind === "imported" ? event.message : event;
 }
 

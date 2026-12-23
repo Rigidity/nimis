@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, truncateSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { forkPoints } from "@shared/forks";
 import { importedMessage, type Thread } from "@shared/types";
 import { claudeHome, type SessionRows } from "../test/claudeSessions";
 import { type BackendTestOptions, makeBackend, makeProject, sh, waitFor, withhold } from "../test/helpers";
@@ -88,6 +89,28 @@ it("offers a session once, and never Nimis's own", async () => {
   expect(await t.offered()).toEqual([]);
 });
 
+it("never offers a copy that a refused rollback of an imported thread left, or that thread's fork", async () => {
+  const t = await fixture({ backend: { forkSession: async (_provider, folder) => {
+    // The same as the SDK's copy, which still says it was started in a terminal.
+    writeFileSync(join(t.repo, "README.md"), "edited meanwhile\n");
+    return claude.write(folder, chat).id;
+  } } });
+  const thread = await t.imports.import(t.project.id, claude.write(t.repo, chat).id);
+  for (const n of [1, 2]) {
+    t.backend.sendMessage(thread.id, `Turn ${n}`);
+    await waitFor(() => t.results(thread.id).length === n && t.statusOf(thread.id) === "idle", `turn ${n}`);
+  }
+  await t.backend.turnsRecorded();
+  // Not to anything before the import.
+  const points = forkPoints(t.backend.getEvents(thread.id), "claude");
+  expect(points).toHaveLength(2);
+  const preview = await t.backend.rollbacks.preview(thread.id, points[0]!.seq);
+  if (preview.blocked !== null) throw new Error(preview.blocked);
+  await expect(t.backend.rollbacks.run(thread.id, points[0]!.seq, preview.state)).rejects.toThrow("nothing was changed");
+  expect(readdirSync(claude.folder(t.repo))).toHaveLength(3);
+  expect(await t.offered()).toEqual([]);
+});
+
 it("shows a session whose folder is gone without importing it, until Git forgets the worktree", async () => {
   const t = await fixture();
   const { id } = claude.write(t.outside, chat);
@@ -146,6 +169,7 @@ it("hides a thread imported from a hidden thread's folder, and no other", async 
   const other = await t.imports.import(t.project.id, claude.write(t.outside, chat).id);
   expect([inside.hideFromComputers, other.hideFromComputers]).toEqual([true, null]);
 });
+
 it("keeps a worktree of Nimis's while an imported thread works in it", async () => {
   const t = await fixture();
   const owner = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });

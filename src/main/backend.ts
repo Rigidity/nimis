@@ -8410,9 +8410,9 @@ export class Backend {
     const thread = this.mustThread(threadId);
     const project = this.store.getProject(thread.projectId);
     // A private thread's own worktree is protected only from others.
-    // An imported session's thread can work in another thread's worktree (see sessionImport.ts).
     if (removeWorktreeToo && thread.worktreePath) {
       if (usedByOthers(thread.worktreePath, null, this.protectedPaths(thread.id))) throw new ThreadKeptError("The worktree is in use.");
+      // An imported session's thread can work in another thread's worktree (see sessionImport.ts).
       if (usedByOthers(thread.worktreePath, thread, this.usedPaths().filter((u) => u.threadId))) {
         throw new ThreadKeptError("Another thread works in this worktree. Delete that thread first.");
       }

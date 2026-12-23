@@ -27,6 +27,12 @@ describe("forkPoints", () => {
     expect(points(reply)).toEqual([]);
   });
 
+  it("is never a reply from before an import", () => {
+    const list = events({ kind: "imported", message: { kind: "user", text: "a" } }, { kind: "imported", message: { kind: "reply", blocks: [{ type: "text", text: "b" }] } }, { kind: "import-end", provider: "claude" },
+      user("c"), assistant("r", [text("d")]), result());
+    expect(forkPoints(list)).toMatchObject([{ seq: 5, uuid: "r" }]);
+  });
+
   it("is the last reply of each turn that finished", () => {
     const points = forkPoints(
       events(

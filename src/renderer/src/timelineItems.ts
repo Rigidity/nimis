@@ -291,8 +291,6 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         between = null;
         items.push({ kind: "rolled-back", key, prompt: event.prompt, undo: !!event.undo, cutShort: event.cutShort, provider: event.provider });
         break;
-      case "imported":
-        break; // importedMessage has unwrapped it.
       case "import-end":
         // Calls the session was cut off in have no result, and no agent it started runs here.
         for (const agent of agents.values()) if (!agent.ended) end(agent, "stopped", agent.lastAt);
