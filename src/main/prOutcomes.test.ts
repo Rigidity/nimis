@@ -218,6 +218,7 @@ describe("usage per merged PR", () => {
     old.link("private", 4, 1);
     old.link("a", 5, 1, { dismissed: true });
     old.link("worker", 6, 1, { state: null, role: "reviewing" });
+    for (const n of [2, 3]) old.link("worker", n, 1); // settled before it could see the merge
     db.close();
     const t = makeStore(undefined, old.file);
     expect(t.store["db"].prepare("SELECT pr, thread_id AS thread, role FROM pr_threads ORDER BY pr").all()).toEqual([
@@ -340,8 +341,11 @@ it("records a thread's PR from its own turns, through its tools", async () => {
   await t.backend.refreshLinks(id);
   const model = t.thread(id)!.model;
   expect(t.backend.getPrOutcomes(0)).toMatchObject([{ ref, reviewRounds: 3, partial: false, work: [{ provider: "claude", model, role: "implementing" }] }]);
-  // All of the thread's turns count: before the PR, while it was open, and the one that merged it.
+  // All of the thread's turns count.
   const spent = t.backend.getUsageHistory(0).reduce((sum, turn) => sum + turn.costUsd, 0);
   expect(t.backend.getPrOutcomes(0)[0].work[0].amount).toBeCloseTo(spent);
-  expect(t.store["db"].prepare("SELECT count(*) AS n FROM turn_usage WHERE model = ? AND started_at <= at").get(model)).toEqual({ n: 3 });
+  // Each started when it really did, so one that merges its PR partway through still counts.
+  const durations = t.results(id).map((end) => end.durationMs);
+  expect(durations.every((ms) => ms)).toBe(true);
+  expect(t.store["db"].prepare("SELECT model, at - started_at AS ms FROM turn_usage ORDER BY at").all()).toEqual(durations.map((ms) => ({ model, ms })));
 });

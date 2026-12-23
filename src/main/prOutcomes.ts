@@ -192,7 +192,7 @@ export function outcomeSummary(backend: Backend) {
   return {
     mergedPrs: {
       days: SUMMARY_DAYS,
-      note: "By the model that implemented them. Harder tasks go to stronger models, so don't compare models directly. Claude sub-agents count under their thread's model. Codex sub-agents and turns that ended without a cost aren't included.",
+      note: "By the model that implemented them. Harder tasks go to stronger models, so don't compare models directly. A reviewer that wasn't linked to the PR counts as implementing it. Claude sub-agents count under their thread's model. Codex sub-agents and turns that ended without a cost aren't included.",
       models: models.map((m) => ({
         model: m.model,
         prs: m.prs,

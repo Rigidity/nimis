@@ -238,8 +238,9 @@ it("keeps what a hidden thread's PRs took out of usage and reports in visible th
   const visible = await start("hello", "Visible work");
   await idle(visible);
   const append = (event: StoredEvent["event"]) => b.store.appendEvent(visible, event);
-  append({ kind: "reply", blocks: [{ type: "tool", id: "usage", name: "mcp__nimis__get_usage", input: {} }, { type: "tool", id: "report", name: "mcp__nimis__record_pr_outcome", input: { pr: "acme/heron#1", reviewRounds: 2 } }] });
+  append({ kind: "reply", blocks: [{ type: "tool", id: "usage", name: "mcp__nimis__get_usage", input: {} }, { type: "tool", id: "cut", name: "mcp__nimis__get_usage", input: {} }, { type: "tool", id: "report", name: "mcp__nimis__record_pr_outcome", input: { pr: "acme/heron#1", reviewRounds: 2 } }] });
   append({ kind: "tool-results", results: [{ toolId: "usage", text: JSON.stringify({ plans: "limits", mergedPrs: { models: [{ prs: 7331 }] } }), isError: false },
+    { toolId: "cut", text: '{"mergedPrs":{"models":[{"prs":7331', isError: false }, // can't be read, so none of it shows
     { toolId: "report", text: "Recorded for acme/heron#1.", isError: false }] });
   const shown = async () => {
     await x.poll();

@@ -104,7 +104,7 @@ function PrRow({ pr }: { pr: PrOutcome }) {
             {w.role === "reviewing" && <span className="text-muted-foreground"> reviewing</span>}
           </li>
         ))}
-        {!pr.work.length && !pr.partial && <li className="text-muted-foreground">Usage unknown</li>}
+        {!pr.work.length && <li className="text-muted-foreground">Usage unknown</li>}
       </ul>
       <p className="text-xs text-muted-foreground">
         {pr.reviewRounds === null ? "Review rounds not reported" : count(pr.reviewRounds, "review round")}

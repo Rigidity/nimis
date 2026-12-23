@@ -40,9 +40,9 @@ The conflict prompt asks the worker to verify the PR and revisions, preserve bot
 
 **What isn't known** says so. Claude usage is in dollars at API prices and Codex usage is in tokens, never added together. A Claude turn, with its sub-agents, counts under the model its thread has when it ends. Codex's sub-agents and turns that ended without reporting a cost aren't included. History starts with the version that added this: a PR with usage from before then says so and stays out of the usage averages.
 
-**Review rounds and fixes come from agents**, through [`record_pr_outcome`](agent-tools.md#worker-models-and-routing). Nimis never works them out from titles or dates. A fix counts once its own PR merges, and a bug nobody reported doesn't show.
+**Review rounds and fixes come from agents**, through [`record_pr_outcome`](agent-tools.md#worker-models-and-routing). A fix counts once its own PR merges, and a bug nobody reported doesn't show.
 
-Nimis sees a PR merge or close through a thread that links it and isn't settled. Dates are when it saw the merge. Work done on a linked Mac shows in that Mac's own history.
+Nimis sees a PR merge or close through a thread that links it and isn't settled. Dates are when it saw the merge. Linked Macs aren't supported: work done on one shows in that Mac's own history.
 
 ## Watch PR changes
 

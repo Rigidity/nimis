@@ -12,7 +12,7 @@ const text = (prs: PrOutcome[]) =>
   renderToStaticMarkup(createElement(PrOutcomesView, { prs, days: 30 })).replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 
 it("says how many PRs each figure covers, and what isn't known", () => {
-  const shown = text([pr(1, { reviewRounds: 3, fixedBy: ["o/r#2", "o/r#4"] }), pr(2, { work: [{ provider: "claude", model: "claude-haiku-5-5", role: "implementing", amount: 9 }], partial: true }), pr(3, { work: [] })]);
+  const shown = text([pr(1, { reviewRounds: 3, fixedBy: ["o/r#2", "o/r#4"] }), pr(2, { work: [{ provider: "claude", model: "claude-haiku-5-5", role: "implementing", amount: 9 }], partial: true }), pr(3, { work: [], partial: true })]);
   expect(shown).toContain("Opus 5.6 $4.00 over 1 PR 3.0 over 1 PR 1 of 1 PR");
   expect(shown).toContain("Haiku 5.5 Unknown Not reported 0 of 1 PR");
   expect(shown).toContain("3 merged PRs");
@@ -35,6 +35,12 @@ it("keeps dollars and tokens apart, and a review out of the averages", () => {
   expect(shown).toContain("Haiku 5.5 $0.20 reviewing");
   expect(shown.split("merged PR")[0]).not.toContain("Haiku");
   expect(formatAmount("codex", 900)).toBe("900 tokens");
+});
+
+it("counts a PR that wasn't reviewed as 0 rounds, not as unknown", () => {
+  const shown = text([pr(1, { reviewRounds: 0 }), pr(2, { reviewRounds: 3 }), pr(4)]);
+  expect(shown).toContain("1.5 over 2 PRs");
+  expect(shown).toContain("0 review rounds");
 });
 
 it("explains an empty range", () => {

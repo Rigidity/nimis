@@ -1026,7 +1026,8 @@ export const MIGRATIONS = [
   FEWER_SETTINGS,
   // What merged PRs took (see prOutcomes.ts). None of it has foreign keys, as it outlives its threads.
   // `model` is NULL on turns from before this. `state` is the last one any link saw. `fixes` lists the PRs
-  // whose bugs an agent said this one fixes. It starts with the PRs still open and the threads there are now.
+  // whose bugs an agent said this one fixes. It starts with the threads there are now and the PRs still open.
+  // A settled thread's link can still say open, so a PR any link saw merged or closed is left out.
   `ALTER TABLE turn_usage ADD COLUMN model TEXT;
    ALTER TABLE turn_usage ADD COLUMN started_at INTEGER;
    ALTER TABLE codex_requests ADD COLUMN model TEXT;
@@ -1047,9 +1048,11 @@ export const MIGRATIONS = [
      PRIMARY KEY (pr, thread_id)
    );
    INSERT OR IGNORE INTO prs (pr, ref, title, state) SELECT pr_key(l.ref), l.ref, l.title, l.state FROM thread_links l JOIN threads t ON t.id = l.thread_id
-     WHERE l.kind = 'github-pr' AND NOT l.dismissed AND (l.state IS NULL OR l.state IN ('open', 'draft')) AND t.privacy = 'ordinary';
+     WHERE l.kind = 'github-pr' AND NOT l.dismissed AND (l.state IS NULL OR l.state IN ('open', 'draft')) AND t.privacy = 'ordinary'
+       AND pr_key(l.ref) NOT IN (SELECT pr_key(ref) FROM thread_links WHERE kind = 'github-pr' AND state IN ('merged', 'closed'));
    INSERT OR IGNORE INTO pr_threads SELECT pr_key(l.ref), l.thread_id, l.role, l.created_at FROM thread_links l JOIN threads t ON t.id = l.thread_id
-     WHERE l.kind = 'github-pr' AND NOT l.dismissed AND (l.state IS NULL OR l.state IN ('open', 'draft')) AND NOT t.assistant AND t.privacy = 'ordinary';
+     WHERE l.kind = 'github-pr' AND NOT l.dismissed AND (l.state IS NULL OR l.state IN ('open', 'draft')) AND NOT t.assistant AND t.privacy = 'ordinary'
+       AND pr_key(l.ref) IN (SELECT pr FROM prs);
    CREATE TABLE thread_leads (thread_id TEXT PRIMARY KEY, lead_id TEXT NOT NULL);
    INSERT INTO thread_leads SELECT id, parent_id FROM threads WHERE parent_id IS NOT NULL;
    CREATE TRIGGER threads_lead AFTER INSERT ON threads WHEN new.parent_id IS NOT NULL BEGIN
