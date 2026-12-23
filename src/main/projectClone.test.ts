@@ -347,6 +347,30 @@ it("stops at once when its only caller cancels, when git makes no progress, and 
   expect(t.add).not.toHaveBeenCalled();
 });
 
+it("keeps the clones folder for a clone that starts as the one that made it is cancelled", async () => {
+  const t = fixture();
+  const [started, go] = ["started", "go"].map((name) => join(t.dir, name));
+  // Git is slow to start: the second clone's hasn't made anything when the first one's folders are removed.
+  await withFakeGit(t, `case "$*" in *acme/first*) exec sleep 60;; esac
+echo > "${started}"
+while [ ! -e "${go}" ]; do sleep 0.05; done
+[ -d "$(dirname "$folder")" ] || { echo "fatal: the clones folder is gone" >&2; exit 128; }
+mkdir -p "$folder"; echo ok > "$folder/README.md"`, async (clones) => {
+    const cancel = new AbortController();
+    const first = clones.request("acme/first", "a", { signal: cancel.signal, waitMs: 30_000 });
+    first.catch(() => {});
+    await waitFor(() => existsSync(t.root), "the first clone to start");
+    const second = clone(clones, "acme/second");
+    second.catch(() => {});
+    await waitFor(() => existsSync(started), "the second clone to start");
+    cancel.abort();
+    await expect(first).rejects.toThrow(/cancelled/);
+    writeFileSync(go, "");
+    expect((await second).path).toBe(join(t.root, "second"));
+    expect(readdirSync(t.root)).toEqual(["second"]);
+  });
+});
+
 it("clears partial clones a crash left long ago, and nothing else", async () => {
   const t = fixture();
   t.github.create("acme/app");

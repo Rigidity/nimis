@@ -7,7 +7,8 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
+import { mkdirSync, rmdirSync } from "node:fs";
+import { readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import type { Project } from "@shared/types";
 import { command, findCommand, forgetCommand } from "./commands";
@@ -154,10 +155,13 @@ export class ProjectClones {
 
   private async clone(repo: string, folder: string, signal: AbortSignal) {
     const parent = dirname(folder);
-    const made = await mkdir(parent, { recursive: true });
-    await removeLeftovers(parent);
     const partial = join(parent, PARTIAL + randomUUID());
+    // Made in one go, as the removal below is, so that a clone that's ending can't remove the parent
+    // in between. It can't once the partial clone's folder is in it.
+    const made = mkdirSync(parent, { recursive: true });
     try {
+      mkdirSync(partial);
+      await removeLeftovers(parent);
       const https = `https://github.com/${repo}.git`;
       const gh = findCommand("gh");
       let failure: string | null = null;
@@ -186,7 +190,7 @@ export class ProjectClones {
       await rm(partial, { recursive: true, force: true });
       // The folders made for it too, if it failed and nothing else is in them.
       for (let dir = parent; made && dir.length >= made.length; dir = dirname(dir)) {
-        if (!(await rmdir(dir).then(() => true, () => false))) break;
+        try { rmdirSync(dir); } catch { break; }
       }
     }
   }
