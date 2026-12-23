@@ -37,8 +37,9 @@ describe("useSidebarHidden", () => {
   beforeEach(() => {
     storage = memoryStorage();
     inSidebar = false;
+    const body = {};
     vi.stubGlobal("localStorage", storage);
-    vi.stubGlobal("document", { activeElement: {}, getElementById: (id: string) => (id === "sidebar" ? { contains: () => inSidebar } : null) });
+    vi.stubGlobal("document", { body, activeElement: { closest: () => null }, getElementById: (id: string) => (id === "sidebar" ? { contains: () => inSidebar } : null) });
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -79,6 +80,24 @@ describe("useSidebarHidden", () => {
     const inside = open();
     inside.toggle();
     expect(inside.focus).toHaveBeenCalledOnce();
+  });
+
+  it("takes the focus from a closing palette only when nothing else gets it back", () => {
+    vi.useFakeTimers();
+    try {
+      for (const [returned, times] of [[false, 1], [true, 0]] as const) {
+        storage.items.clear();
+        const page = document as unknown as { body: unknown; activeElement: unknown };
+        page.activeElement = { closest: () => ({}) };
+        const { toggle, focus } = open();
+        toggle();
+        page.activeElement = returned ? {} : page.body;
+        vi.runAllTimers();
+        expect(focus).toHaveBeenCalledTimes(times);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

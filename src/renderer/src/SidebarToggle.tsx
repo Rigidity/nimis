@@ -49,6 +49,11 @@ export function useSidebarHidden(narrow: boolean) {
       if (narrow) return;
       // Focus inside the sidebar would be lost with it.
       if (!hidden && document.getElementById(SIDEBAR_ID)?.contains(document.activeElement)) button.current?.focus();
+      // The command palette hands focus back as it closes, which fails if it was opened from the sidebar.
+      else if (!hidden && document.activeElement?.closest("[role=dialog]"))
+        setTimeout(() => {
+          if (document.activeElement === document.body) button.current?.focus();
+        }, 0);
       setSaved(!hidden);
       saveSidebarHidden(localStorage, !hidden);
     },
