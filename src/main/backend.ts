@@ -4507,7 +4507,8 @@ export class Backend {
           this.store.setHeadline(id, { seq: reply.seq, text: replyHeadline(parseReply(replyText(reply.event, "\n\n"))), source: "rule" });
         }
         const stopped = stored.event.kind === "rolled-back" && stored.event.cutShort;
-        // The turn it's back at may have ended differently.
+        // The turn it's back at may have come from someone else, and ended differently.
+        if (!stopped) this.reportOrigins.delete(id);
         if (this.store.stoppedSinceMessage(id)) this.lastTurnStopped.add(id);
         else this.lastTurnStopped.delete(id);
         this.update(id, stopped ? { status: "error", error: stopped } : { status: "idle", error: null });
