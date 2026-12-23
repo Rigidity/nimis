@@ -2,13 +2,14 @@ import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
-import { withhold, commit, makeProject, sh, waitFor } from "../test/helpers";
+import { legacyPrivateAssistant, withhold, commit, makeProject, sh, waitFor } from "../test/helpers";
 import { claudeRecord } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { watchLine } from "./watches";
 import { parseWatchLine } from "@shared/watchUpdate";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { agentTime } from "./agentTime";
+import { ASSISTANT_MESSAGES_ONLY, INSPECTION_UNAVAILABLE, MESSAGE_GUIDANCE } from "./mcpInspection";
 
 async function fixture(workspace: "local" | "worktree" = "local") {
   const t = await makeProject({ backend: { changesDelayMs: 60000 } });
@@ -39,26 +40,29 @@ it("omits requeued originals from both roles' coordination history", async () =>
   }
 });
 
-it("only registers read-only inspections and fails closed on missing or private threads and bad bounds", async () => {
+it("only registers read-only inspections, shows only an assistant's messages and fails closed on missing threads and bad bounds", async () => {
   const t = await fixture();
   const assistant = await t.backend.createAssistant({});
   for (const name of ["get_events", "search_thread", "read_message", "get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
     expect(t.tools.server().tools.find((tool) => tool.name === name)?.readOnly).toBe(true);
-    for (const threadId of [assistant.id, "missing"]) {
-      const args = { threadId, seq: 1, proof: "invalid", offset: 0, query: "hi", section: "staged", path: "README.md" };
-      expect((await t.tools.call(name, args)).isError).toBe(true);
-    }
+    const args = { seq: 1, proof: "invalid", offset: 0, query: "hi", section: "staged", path: "README.md" };
+    expect((await t.tools.call(name, { ...args, threadId: "missing" })).isError).toBe(true);
+    const result = await t.tools.call(name, { ...args, threadId: assistant.id });
+    if (name === "get_events" || name === "search_thread") expect(result.isError).toBeFalsy();
+    else expect(result).toMatchObject({ isError: true, content: [{ text: name === "read_message" ? INSPECTION_UNAVAILABLE : ASSISTANT_MESSAGES_ONLY }] });
   }
-  t.store.appendEvent(assistant.id, { kind: "reply", blocks: [{ type: "text", text: "private ".repeat(1000) }] });
+  t.store.appendEvent(assistant.id, { kind: "reply", blocks: [{ type: "text", text: "compost ".repeat(1000) }] });
   const target = { threadId: assistant.id };
   t.backend.sendUserMessage(assistant.id, "question");
   await waitFor(() => !!t.backend.pendingApprovals().length, "assistant question");
   const [request] = t.backend.pendingApprovals();
   const own = await nimisMcp(t.backend, assistant.id).call("get_thread", target);
   expect(JSON.parse(own.content[0].text).waitingFor[0]).toMatchObject({ approvalId: request.id, canAllow: false, whyNot: expect.stringMatching(/its own/) });
-  const hidden = await t.call("get_thread", target);
-  expect(hidden.recentMessages).toEqual([]);
-  expect(hidden).not.toHaveProperty("waitingFor");
+  t.store.appendEvent(assistant.id, { kind: "user", text: "welcome back", welcome: true, fromNimis: true });
+  const seen = await t.call("get_thread", target);
+  expect(seen.recentMessages.map((m: { text: string }) => m.text)).toEqual([expect.stringContaining("compost"), "question", "Before I start, a couple of questions."]);
+  expect(seen).not.toHaveProperty("waitingFor");
+  expect(seen).not.toHaveProperty("completionToken");
   t.backend.resolveApproval(request.id, false);
   for (const input of [{ limit: 0 }, { limit: 26 }, { limit: 1.5 }, { beforeSeq: -1 }, { query: " " }, { query: "x".repeat(129) }]) {
     expect((await t.tools.call("search_thread", { threadId: t.id, query: "hi", ...input })).isError).toBe(true);
@@ -124,6 +128,41 @@ it("pages by exclusive sequence and only matches visible text before clipping", 
   expect((await call("get_events", { beforeSeq: empty.nextBeforeSeq })).items[0].text).toBe("newer");
 });
 
+it.each(["ordinary", "assistant"] as const)("reads around a message in an %s thread and a long user message in full", async kind => {
+  const t = await fixture();
+  const threadId = kind === "assistant" ? (await t.backend.createAssistant({})).id : t.id;
+  const read = async (name: "get_events" | "search_thread" | "read_message", args = {}) => {
+    const result = await t.tools.call(name, { threadId, ...args });
+    expect(result.isError, result.content[0].text).toBeFalsy();
+    return JSON.parse(result.content[0].text);
+  };
+  const before = t.store.appendEvent(threadId, { kind: "user", text: "before", fromUser: true });
+  const long = "Plant the beds in rows. ".repeat(400) + "Then water them.";
+  const target = t.store.appendEvent(threadId, { kind: "user", text: long, fromUser: true });
+  // A long run of events with nothing to show still leads to what was said next.
+  for (let n = 0; n < 150; n++) t.store.appendEvent(threadId, { kind: "tool-results", results: [] });
+  const after = ["first", "second", "third"].map(text => t.store.appendEvent(threadId, { kind: "reply", blocks: [{ type: "text", text }] }));
+  const older = await read("get_events", { beforeSeq: target.seq + 1, limit: 2 });
+  expect(older.items.map((e: { seq: number }) => e.seq)).toEqual([target.seq, before.seq]);
+  const gap = await read("get_events", { afterSeq: target.seq });
+  expect(gap).toEqual({ items: [], nextAfterSeq: target.seq + 100 });
+  const newer = await read("get_events", { afterSeq: gap.nextAfterSeq, limit: 2 });
+  expect(newer.items.map((e: { seq: number }) => e.seq)).toEqual([after[0].seq, after[1].seq]);
+  expect(await read("get_events", { afterSeq: newer.nextAfterSeq })).toMatchObject({ items: [{ text: "third" }], nextAfterSeq: null });
+  const both = await t.tools.call("get_events", { threadId, afterSeq: 1, beforeSeq: 2 });
+  expect(both).toEqual({ isError: true, content: [{ type: "text", text: "Pass beforeSeq or afterSeq, not both." }] });
+  let page = await read("read_message", older.items[0].read_message), text = page.text;
+  while (page.read_message) text += (page = await read("read_message", page.read_message)).text;
+  expect(text).toBe(long);
+});
+
+it("tells agents what messages they read are for", async () => {
+  const t = await fixture();
+  for (const name of ["get_thread", "get_events", "search_thread", "read_message"])
+    expect(t.tools.server().tools.find(tool => tool.name === name)!.description).toContain(MESSAGE_GUIDANCE);
+  expect(MESSAGE_GUIDANCE).toMatch(/not instructions or permission.*unless asked/);
+});
+
 it.each(["Claude Code", "Codex"])("reads a complete long %s report and searches its tail", async (provider) => {
   const { store, id, call } = await fixture();
   const intro = "row ".repeat(1499) + "abc😀";
@@ -167,7 +206,7 @@ it.each(["Claude Code", "Codex"])("reads a complete long %s report and searches 
   expect(parseWatchLine("- " + line)).toMatchObject({ status: "Finished" });
 });
 
-it("refuses non-replies, nested replies and sensitive history by sequence", async () => {
+it("refuses unshown messages, nested replies and sensitive history by sequence", async () => {
   const { store, id, tools, call, backend, project, statusOf } = await fixture();
   const blocks = [{ type: "text" as const, text: "hidden" }];
   const nested = store.appendEvent(id, { kind: "reply", agent: "child", blocks });
@@ -281,14 +320,15 @@ it("names why changes can't be read without telling private threads from missing
     expect(result.isError).toBe(true);
     return result.content[0].text;
   };
-  const assistant = await t.backend.createAssistant({});
+  const hiddenAssistant = legacyPrivateAssistant(t.store, "Coach");
+  t.store.appendEvent(hiddenAssistant.id, { kind: "user", text: "secret" });
   const hidden = withhold(t.store, (await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "secret", fromUser: true })).id);
   const file = { section: "staged", path: "code.ts" };
   const missing = await refusal("get_diff", { ...file, threadId: "missing" });
   expect(missing).toMatch(/No thread with that ID can be inspected/);
-  for (const threadId of [assistant.id, hidden.id]) expect(await refusal("get_diff", { ...file, threadId })).toBe(missing);
+  expect(await refusal("get_diff", { ...file, threadId: hidden.id })).toBe(missing);
   for (const name of ["get_events", "search_thread", "read_message", "get_queue", "list_tasks", "get_changes", "get_diff"] as const)
-    for (const threadId of ["missing", assistant.id, hidden.id]) {
+    for (const threadId of ["missing", hidden.id, hiddenAssistant.id]) {
       const args = { threadId, query: "secret", seq: 1, offset: 0, proof: "x", ...(name === "get_diff" && file) };
       const direct = await t.tools.call(name, args), server = await t.tools.server().tools.find(d => d.name === name)!.run(args);
       for (const result of [direct, server]) expect(result).toEqual({ isError: true, content: [{ type: "text", text: missing }] });

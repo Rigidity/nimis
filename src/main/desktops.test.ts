@@ -1547,11 +1547,14 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   const read = await handleAgentRequest(b.backend, { kind: "read", id: assistant.id, sender }) as { thread: { recentMessages: unknown[] } };
   expect(read.thread.recentMessages).toEqual([]);
   expect(JSON.stringify(read)).not.toContain("private words");
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/assistant conversation is private/);
-  await expect(inspect(assistant.id, "get_events", {})).rejects.toThrow(unavailable);
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/other threads can't control the assistant/);
+  // Its messages are readable only by threads on its own desktop.
+  const [said] = b.backend.getEvents(assistant.id).filter(e => e.event.kind === "reply");
+  for (const [tool, args] of [["get_events", {}], ["get_events", { afterSeq: 0 }], ["search_thread", { query: "words" }], ["read_message", replyCursor(assistant.id, said.seq, 0)], ["get_queue", {}], ["list_tasks", {}]] as const)
+    await expect(inspect(assistant.id, tool, args)).rejects.toThrow(unavailable);
   await expect(changes(assistant.id, {})).rejects.toThrow(unavailable);
   await expect(handleAgentRequest(b.backend, { kind: "settle", id: assistant.id, sender, userRequested: true })).rejects.toThrow(/assistant doesn't settle/);
-  await expect(handleAgentRequest(b.backend, { kind: "snooze", id: assistant.id, sender, minutes: 5, userRequested: true })).rejects.toThrow(/assistant conversation is private/);
+  await expect(handleAgentRequest(b.backend, { kind: "snooze", id: assistant.id, sender, minutes: 5, userRequested: true })).rejects.toThrow(/other threads can't control the assistant/);
   // Any thread may name the assistant, as locally, and a blank name gives it back its own.
   const named = b.backend.getThread(assistant.id)!.title;
   await expect(handleAgentRequest(b.backend, { kind: "rename", id: assistant.id, sender, title: "Helper" })).resolves.toEqual({ result: "Renamed." });
@@ -1836,7 +1839,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // The assistant's approvals stay private, whatever the caller does, and that comes before the caller's own refusal.
   for (const userRequested of [true, false])
     expect(await call("answer_approval", { threadId: assistant.id, approvalId: secret.id, allow: true, userRequested }))
-      .toMatchObject({ error: true, text: "The assistant conversation is private." });
+      .toMatchObject({ error: true, text: "Only the user can answer the assistant's approvals and questions." });
   // Even when the outcome is unknown, no watch of it is set up.
   const wire = x.transport;
   x.transport = async (...args) => {

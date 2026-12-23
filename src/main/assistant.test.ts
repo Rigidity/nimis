@@ -11,6 +11,7 @@ import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing } from "./assistant";
 import { sessionPrompt, QUESTION_INSTRUCTIONS } from "./runner";
 import { nimisMcp } from "./mcp";
+import { ASSISTANT_MESSAGES_ONLY } from "./mcpInspection";
 
 async function setUp(watchBatchMs?: number, now?: () => number) {
   const dir = tempDir();
@@ -253,20 +254,23 @@ describe("the assistant", () => {
     }
     t.backend.changeAssistantPreference(0, { action: "add", text: "Short answers" }, blank.projectId);
     expect(t.backend.getAssistantPreferences().items).toEqual([]);
-    t.backend.sendMessage(blank.id, "private conversation");
+    t.backend.sendMessage(blank.id, "plan the garden");
     await waitFor(() => t.results(blank.id).length === 1 && t.idle(blank.id), "first message");
     expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(QUESTION_INSTRUCTIONS);
     const view = await t.call(first.id, "get_thread", { threadId: blank.id });
-    expect(JSON.parse(view.text).recentMessages).toEqual([]);
-    t.store.appendEvent(blank.id, { kind: "reply", blocks: [{ type: "text", text: "Private report. ".repeat(700) }] });
+    expect(JSON.parse(view.text).recentMessages[0]).toMatchObject({ from: "unattributed", text: "plan the garden" });
+    t.store.appendEvent(blank.id, { kind: "reply", blocks: [{ type: "text", text: "Garden report. ".repeat(700) }] });
     const own = await t.call(blank.id, "get_thread", { threadId: blank.id });
     const cursor = JSON.parse(own.text).recentMessages.at(-1).read_message;
     const request = { threadId: blank.id, ...cursor };
     expect((await t.call(blank.id, "read_message", request)).error).toBe(false);
-    expect((await t.call(first.id, "read_message", request)).error).toBe(true);
-    for (const name of ["get_events", "search_thread", "get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
-      const args = { threadId: blank.id, query: "private", section: "staged", path: "README.md" };
-      expect((await t.call(first.id, name, args)).error).toBe(true);
+    // Assistants read one another's messages, and nothing more.
+    expect(await t.call(first.id, "read_message", request)).toEqual(await t.call(blank.id, "read_message", request));
+    for (const name of ["get_events", "search_thread"] as const) {
+      expect((await t.call(first.id, name, { threadId: blank.id, query: "garden" })).text).toContain("plan the garden");
+    }
+    for (const name of ["get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
+      expect(await t.call(first.id, name, { threadId: blank.id, section: "staged", path: "README.md" })).toMatchObject({ error: true, text: ASSISTANT_MESSAGES_ONLY });
     }
     const message = await t.call(first.id, "send_message", { threadId: blank.id, text: "ordinary message" });
     expect(message.error).toBe(false);
