@@ -81,7 +81,7 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
         rows={error && !page ? [] : rows}
         empty={error && !page ? "No issues loaded." : unstarted && page?.next ? "Every issue loaded so far has a thread." : narrowed ? "No matching issues." : `No ${filter.state} issues.`}
         footer={page && <>
-          <span>{unstarted ? `${rows!.length} without a thread, of ` : ""}{page.issues.length}{page.total > page.issues.length ? ` of ${page.total}` : ""} {page.total === 1 ? "issue" : "issues"} · Checked {timeAgoPhrase(page.checkedAt)}</span>
+          <span>{unstarted ? `${rows!.length} without a thread · ` : ""}{page.issues.length}{page.total > page.issues.length ? ` of ${page.total}` : ""} {page.total === 1 ? "issue" : "issues"} · Checked {timeAgoPhrase(page.checkedAt)}</span>
           {page.next && <Button size="xs" variant="outline" className="ml-auto" disabled={busy} onClick={() => load({ after: page.next! })}>Load more</Button>}
         </>}>
         {({ issue, on }) => <div key={issue.number} className="hover:bg-muted">
