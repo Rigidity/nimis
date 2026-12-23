@@ -1183,11 +1183,11 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   };
   return <div onDragOver={() => dropTarget && setDropTarget(null)}
     onDragLeave={e => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}>
-    {/* A linked Mac's assistants keep that Mac's order. */}
+    {/* A linked Mac's assistants can't be arranged from here. While one is renamed, dragging the field's text isn't a move. */}
     {assistants.map(assistant => <div key={assistant.id}
       className={cn("relative pt-1", dragging?.kind === "assistant" && dragging.id === assistant.projectId && "opacity-50")}
       draggable={!host && editingId !== assistant.id}
-      onDragStart={e => startDrag(e, { kind: "assistant", id: assistant.projectId })} onDragEnd={endDrag}
+      onDragStart={e => !host && editingId !== assistant.id && startDrag(e, { kind: "assistant", id: assistant.projectId })} onDragEnd={endDrag}
       onDragOver={e => dragOver(e, assistant.projectId, dragging?.kind === "assistant")}
       onDrop={e => drop(e, assistant.projectId, dragging?.kind === "assistant")}>
       {dragging?.kind === "assistant" && dropTarget?.id === assistant.projectId && <DropLine place={dropTarget.place} />}
