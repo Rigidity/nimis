@@ -327,6 +327,11 @@ it("reads messages that quote others, still withholding ones that look like they
   say(`zebra ${referenceText(ref({ threadId: opaque }))}`);
   say(`zebra ${referenceText(ref({ seq: "7".repeat(40) as never }))}`);
   say(`${replyBlock(ref({ text: "password = 'hidden'" }))}\n\nzebra`);
+  for (const text of ["postgres://admin:hunter$2x@db.example/app", "postgres://admin:$hunter@db.example/app"]) {
+    say(`${replyBlock(ref({ text }))}\n\nzebra`);
+    say(`zebra ${referenceText(ref({ text }))}`);
+    say(`zebra ${referenceText(ref({ title: text }))}`);
+  }
   say(`zebra ${referenceText(ref({ author: "another thread", text: path }))}`);
   say(`zebra ${t.id}`);
   const shown = async (name: "get_events" | "search_thread", args = {}) => (await t.call(name, { limit: 20, ...args })).items.map((m: { text: string }) => m.text).filter((text: string) => /zebra|More/.test(text));

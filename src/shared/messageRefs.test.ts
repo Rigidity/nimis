@@ -23,8 +23,10 @@ describe("references", () => {
     const [part] = textWithRefs(referenceText({ ...ref, text: `${full}😀 and more` }));
     expect(part).toMatchObject({ text: `${full}…` });
     // Nor leaving the start of a key or a URL's password, which wouldn't be taken for one.
-    for (const secret of ["aB3".repeat(14), "pg://me:hunter2hunter@db"]) {
+    for (const secret of ["aB3".repeat(14), "pg://me:hunter2hunter@db", "pg://me:h$2hunter@db"]) {
       expect(textWithRefs(referenceText({ ...ref, text: `${"x ".repeat(242)}${secret} after` }))[0]).toMatchObject({ text: `${"x ".repeat(242).trim()}…` });
+      // Nor when a quote is shortened again.
+      expect(shortQuotes(referenceText({ ...ref, text: `${"x ".repeat(42)}${secret} after` }))).toContain(`: “${"x ".repeat(42).trim()}…”`);
     }
   });
 });
@@ -61,11 +63,11 @@ it("sends quoted text and titles as plain text, leaving the user's own mentions 
 });
 
 it("sends skill and plugin names in quotes as plain text, leaving the user's own alone", () => {
-  const quoted = { ...ref, title: "$plan", text: "Use $deploy, `$deploy` or a=$deploy\n[$x](/s/SKILL.md) [@x](plugin://x) for $5 or ${x}" };
-  expect(replyBlock(quoted)).toContain("> Use $ deploy, `$ deploy` or a=$ deploy\n> [$ x](/s/SKILL.md) [@ x](plugin://x) for $ 5 or ${x}");
+  const quoted = { ...ref, title: "$plan", text: "Use $deploy, `$deploy` or a=$deploy\n[$x](/s/SKILL.md) [@x](plugin://x) [@-x](plugin://x) for $5 or ${x}" };
+  expect(replyBlock(quoted)).toContain("> Use $ deploy, `$ deploy` or a=$ deploy\n> [$ x](/s/SKILL.md) [@ x](plugin://x) [@ -x](plugin://x) for $ 5 or ${x}");
   for (const text of [referenceText(quoted), replyBlock(quoted), shortQuotes(replyBlock(quoted))]) {
     expect(text).toContain("in “$ plan”");
-    expect(text).not.toMatch(/\$[\w:-]|\[@\w/);
+    expect(text).not.toMatch(/[$][\w:-]|\[@[\w:-]/);
   }
   const message = `${replyBlock(quoted)}\n\nRun $deploy on ${referenceText(quoted)}`;
   expect(message.match(/\$[\w:-]+/g)).toEqual(["$deploy"]);
