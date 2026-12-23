@@ -1633,6 +1633,34 @@ it("has a correction queued from another Mac withdrawn and resent, not edited, a
   expect(b.store.listQueue(worker.id)).toEqual([]);
 });
 
+it("lets a paired lead withdraw its message from a queue it didn't pause, and the owning Mac send the rest once a turn succeeds", async () => {
+  const { a, b, x, sessions, hold } = await setup();
+  const { call } = await pairedLead(a, sessions);
+  hold.b = true;
+  const worker = await b.backend.createThread({ projectId: b.project.id, workspace: "local", prompt: "work" });
+  await waitFor(() => b.statusOf(worker.id) === "running", "running");
+  await x.poll();
+  for (const text of ["stale", "still wanted"]) expect((await call("send_message", { threadId: worker.id, text })).error).toBe(false);
+  b.backend.sendUserMessage(worker.id, "the user's");
+  feedSdk(b.backend, worker.id, { type: "result", subtype: "error_during_execution", is_error: true });
+  await waitFor(() => b.statusOf(worker.id) === "error", "failed");
+  const queue = async () => JSON.parse((await call("get_queue", { threadId: worker.id })).text);
+  let { revision, items, paused } = await queue();
+  expect(paused).toBe(true);
+  expect(await call("remove_queued", { threadId: worker.id, revision, messageId: items[2].id }))
+    .toMatchObject({ error: true, text: expect.stringMatching(/Only your own untouched/) });
+  for (const [name, args] of [["edit_queued", { messageId: items[0].id, text: "new" }], ["move_queued", { messageId: items[0].id, neighborId: items[1].id }], ["resume_queue", {}]] as const)
+    expect(await call(name, { threadId: worker.id, revision, ...args })).toMatchObject({ error: true, text: expect.stringMatching(/did not create this pause/) });
+  expect((await call("remove_queued", { threadId: worker.id, revision, messageId: items[0].id })).error).toBe(false);
+  expect(b.queued(worker.id)).toEqual([expect.stringContaining("still wanted"), "the user's"]);
+  // The user's next turn succeeds, so the rest goes on.
+  b.backend.sendUserMessage(worker.id, "try again");
+  feedSdk(b.backend, worker.id, { type: "result", subtype: "success", is_error: false });
+  await waitFor(() => b.queued(worker.id).length === 1, "the queue continuing");
+  expect(b.queued(worker.id)).toEqual(["the user's"]);
+  expect(b.backend.getQueue(worker.id).paused).toBeNull();
+});
+
 it("ends the queue control a paired lead holds when its Mac restarts, as a local restart does", async () => {
   const { a, b, x, sessions, hold } = await setup();
   const { lead, call } = await pairedLead(a, sessions);
@@ -1656,9 +1684,9 @@ it("ends the queue control a paired lead holds when its Mac restarts, as a local
   await x.poll();
   ({ revision, items } = await queue());
   expect(await call("edit_queued", { threadId: worker.id, revision, messageId: items[0].id, text: "first, edited" }))
-    .toEqual({ error: true, text: "You did not create this pause or control was revoked. Pass userRequested if the user asked you to, or leave it for the user." });
+    .toEqual({ error: true, text: "You did not create this pause or control was revoked. You can still use remove_queued on messages you own. Pass userRequested if the user asked you to change the queue, or leave it for the user." });
   expect(await call("resume_queue", { threadId: worker.id, revision }))
-    .toEqual({ error: true, text: "You did not create this pause or control was revoked. Pass userRequested if the user asked you to, or leave it for the user." });
+    .toEqual({ error: true, text: "You did not create this pause or control was revoked. You can still use remove_queued on messages you own. Pass userRequested if the user asked you to change the queue, or leave it for the user." });
   expect(b.store.listQueue(worker.id).map((m) => m.text)).toEqual([expect.stringContaining("first"), expect.stringContaining("second, edited")]);
   // The messages are still delivered as the lead's, and the user can still let it act.
   const authors = (b.backend as unknown as { queueAuthors: Map<string, { sender: string }> }).queueAuthors;

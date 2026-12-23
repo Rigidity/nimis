@@ -456,7 +456,7 @@ const TOOLS = {
 
   send_message: def({
     description:
-      "Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.",
+      "Send as yourself, to a thread on this or a paired desktop. Reopens settled threads. Busy threads queue by default (returns messageId and revision). Idle threads run new messages even with a paused queue, leaving it paused unless a failed turn paused it and this one succeeds. Check get_thread and get_queue. Retry confirmed failures, resume paused deliveries or report who needs to act.",
     shape: {
       threadId: threadIdArg,
       text: z.string().describe("The message."),
@@ -660,7 +660,7 @@ const TOOLS = {
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) return (await backend.desktops.agent(self, paired, { kind: "interrupt" })).result;
       const target = mustThread(backend, args.threadId);
-      if (!isBusy(target.status)) return `Nothing to stop: the thread is ${target.status}.`;
+      if (!isBusy(target.status)) return backend.interruptIdle(target.id);
       await backend.interruptThread(target.id, self);
       return "Stopped its current turn.";
     },

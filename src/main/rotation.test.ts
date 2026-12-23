@@ -894,6 +894,18 @@ describe("automatic assistant handoff", () => {
     t.backend.shutdown();
   });
 
+  it("hands off before a queue that a failure paused goes on", async () => {
+    const t = await setup();
+    t.send("slow apierror");
+    t.send("queued");
+    await waitFor(() => t.statusOf(t.id) === "error", "the failure");
+    t.send("hello");
+    await t.done(3);
+    const story = t.backend.getEvents(t.id).flatMap(({ event }) => event.kind === "user" ? [event.text] : event.kind === "handoff" ? ["handoff"] : []);
+    expect(story).toEqual(["slow apierror", "hello", "handoff", "queued"]);
+    t.backend.shutdown();
+  });
+
   it("ignores streaming, telemetry, metadata and worker turns while a handoff is due", async () => {
     const t = await setup();
     const project = await t.backend.addProject(makeClone(t.dir).clone);

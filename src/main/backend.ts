@@ -245,6 +245,8 @@ interface QueuePauses {
   reasons: Record<string, string>;
   /** Stop was requested but the worker hadn't acknowledged it yet. */
   stopping: string[];
+  /** Missing from versions whose pauses never lifted (see lifts). */
+  failuresLift?: true;
 }
 /**
  * Where each thread's live background tasks are kept, by thread id, as they start and end (see
@@ -371,13 +373,23 @@ const QUEUE_PAUSED = {
   disabled: "Resuming interrupted threads is off.",
   repeated: "The resumed turn was interrupted again.",
   stopped: "You stopped the turn.",
-  failed: "The last turn failed.",
-  crashed: "The session ended with an error.",
+  failed: "A turn failed. The queue continues once a turn succeeds.",
+  crashed: "The session ended with an error. The queue continues once a turn succeeds.",
   ended: "The session ended before the turn finished.",
   settled: "The thread was settled.",
 };
+/** A failure that waits for a Resume: a Stop came after it, or it's from a version whose pauses never lifted, so its messages may be stale. */
+const FAILED_HELD = "A turn failed.";
+/**
+ * Whether a successful turn lifts the pause. Any other reason replaces one that does. An "ended" session
+ * doesn't count as a failure: Nimis stops sessions itself, and the turn counts as stopped (see lastTurnStopped).
+ * Saved pauses are compared too, so one saved under other wording never lifts.
+ */
+const lifts = (reason: string | undefined) => reason === QUEUE_PAUSED.failed || reason === QUEUE_PAUSED.crashed;
 /** Why a thread's queue stopped at the weekly usage limit set in Settings. */
 const usagePaused = (provider: ProviderId) => `Nimis stopped ${providerLabel(provider)}'s threads at the weekly usage limit set in Settings.`;
+/** Why a queue waits after its thread moved to `provider`. */
+const movedPause = (provider: ProviderId) => `The thread moved to ${providerLabel(provider)}. Resume to send these.`;
 /** How often unsettled threads' GitHub links are checked (they're checked after each turn too). */
 const GITHUB_POLL_MS = 60_000;
 /** Where the ids of the threads briefing schedules started are kept, newest last, to leave them out of later briefings; and how many. */
@@ -1193,7 +1205,7 @@ export class Backend {
   private relaunched: { record: RelaunchRecord; fellBack: boolean } | null;
   /**
    * Why each thread's queue stopped sending by itself, for threads with queued messages. Cleared when
-   * the user resumes it or the queue empties.
+   * the user resumes it, the queue empties or a turn succeeds after a failure (see lifts).
    */
   private queuePaused = new Map<string, string>();
   private pendingStops = new Set<string>();
@@ -1493,9 +1505,11 @@ export class Backend {
       if (!thread) continue;
       this.queueRevisions.set(id, randomUUID());
       let reason = pauses?.reasons[id];
+      // An older version run since can have kept a pause that lifts, whatever stopped the thread there.
+      if (reason === "The last turn failed." || (!pauses?.failuresLift && lifts(reason))) reason = FAILED_HELD;
       if (!reason && retired.has(id)) reason = QUEUE_PAUSED.stopped;
       if (!reason && thread.settledAt !== null) reason = QUEUE_PAUSED.settled;
-      if (!reason && (thread.status === "error" || thread.error)) reason = QUEUE_PAUSED.failed;
+      if (!reason && (thread.status === "error" || thread.error)) reason = pauses?.failuresLift ? QUEUE_PAUSED.failed : FAILED_HELD;
       if (!reason && !pauses) {
         // A later direct turn can finish while an older queued message remains paused.
         const since = Math.min(...store.listQueue(id).map((item) => item.createdAt));
@@ -1503,7 +1517,8 @@ export class Backend {
           (event.kind === "interrupted" || (event.kind === "error" && event.text.endsWith("It was stopped before it resumed."))));
         if (stopped) reason = QUEUE_PAUSED.stopped;
       }
-      if (!reason && isBusy(thread.status)) {
+      // As in pauseQueue, this replaces a reason that lifts.
+      if ((!reason || lifts(reason)) && isBusy(thread.status)) {
         if (!resumeOnLaunch) reason = QUEUE_PAUSED.disabled;
         else if (resumedBefore.has(id)) reason = QUEUE_PAUSED.repeated;
       }
@@ -4621,8 +4636,9 @@ export class Backend {
         const event = this.store.switchProvider(threadId, target, seed, rolledBack ? pending.summary : pending?.pending ? pending.note : undefined);
         this.publishEvent(event);
       }
-      // The old provider's limit no longer explains it, and the user decides when these go to the new one.
-      if (this.queuePaused.get(threadId) === usagePaused(old.provider)) this.repauseQueue(threadId, `The thread moved to ${providerLabel(target.provider)}. Resume to send these.`);
+      // The old provider's limit or failure no longer explains it, and the user decides when these go to the new one.
+      const paused = this.queuePaused.get(threadId);
+      if (paused === usagePaused(old.provider) || lifts(paused)) this.repauseQueue(threadId, movedPause(target.provider));
       this.update(threadId, { status: "idle", error: null });
     });
   }
@@ -4668,6 +4684,7 @@ export class Backend {
     const { restored } = back;
     for (const { id, delegatedBy } of restored) if (delegatedBy) this.queueAuthors.set(id, { sender: delegatedBy, correction: false, agentMessage: true });
     if (restored.length) this.repauseQueue(threadId, "The other session didn't answer these. Resume to send them.");
+    else if (lifts(this.queuePaused.get(threadId))) this.repauseQueue(threadId, movedPause(this.mustThread(threadId).provider));
     const text = [why, restored.length && "The unanswered messages are back in the queue.",
       back.skipped && "Check the watch updates above. Nimis couldn't revalidate them for replay."].filter(Boolean).join(" ");
     if (text) this.appendEvent(threadId, { kind: "error", text, closes: back.closes, ...(restored.length && { restoredSeqs: restored.map(m => m.seq) }) });
@@ -5675,15 +5692,18 @@ export class Backend {
     this.controlCaller(self);
   }
 
-  /** `paired` is the permission mode of a sender on a paired desktop, which checks its own side (see checkControlCaller). */
-  private agentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode) {
+  /**
+   * `paired` is the permission mode of a sender on a paired desktop, which checks its own side (see checkControlCaller).
+   * `anyPause` is for withdrawing a message, which sends nothing, so it doesn't matter who paused the queue.
+   */
+  private agentQueue(self: string, threadId: string, revision: string, userRequested = false, paired?: PermissionMode, anyPause = false) {
     const target = this.controlTarget(self, threadId, false, { settledTarget: userRequested, anyPermission: userRequested }, paired);
     const queue = this.getQueue(threadId);
     if (self === threadId || !revision || revision !== this.queueRevisions.get(threadId)) {
       throw new Error("Queue changed. Refresh with get_queue before retrying.");
     }
-    if (queue.paused !== null && this.queuePausedBy.get(threadId) !== self && !userRequested) {
-      throw new Error("You did not create this pause or control was revoked. Pass userRequested if the user asked you to, or leave it for the user.");
+    if (queue.paused !== null && this.queuePausedBy.get(threadId) !== self && !userRequested && !anyPause) {
+      throw new Error("You did not create this pause or control was revoked. You can still use remove_queued on messages you own. Pass userRequested if the user asked you to change the queue, or leave it for the user.");
     }
     if (queue.items.some((m) => m.editor !== null || m.sending)) throw new Error("Queue in use.");
     return { target, queue };
@@ -5738,7 +5758,7 @@ export class Backend {
     change: ({ kind: "edit"; text: string } | { kind: "remove" } | { kind: "move"; neighborId: string }) & { userRequested?: boolean }, paired?: PermissionMode) {
     // userRequested reaches any queued message, including the user's own.
     const anyMessage = !!change.userRequested;
-    const { target, queue } = this.agentQueue(self, threadId, revision, anyMessage, paired);
+    const { target, queue } = this.agentQueue(self, threadId, revision, anyMessage, paired, change.kind === "remove");
     const ownedIndex = (id: string) => {
       const index = queue.items.findIndex((m) => m.id === id);
       if (index < 0) throw new Error("No queued message with that id. Refresh with get_queue.");
@@ -6074,7 +6094,8 @@ export class Backend {
 
   /** Stops a thread's queue sending by itself, if anything is queued, saying why. */
   private pauseQueue(threadId: string, reason: string, fromThread?: string): void {
-    // The first reason stands: a Stop, say, is why a session ending after it left the queue paused.
+    // The first reason stands (a Stop, say, is why a session ending after it left the queue paused),
+    // unless it was a failure, which a successful turn would lift.
     // Resuming or emptying the queue does not undo Stop on the current turn.
     const stopping = reason === QUEUE_PAUSED.stopped && this.inTurn(threadId) && !this.onlyAwaitingOwnTurn(threadId);
     if (stopping) this.pendingStops.add(threadId);
@@ -6084,12 +6105,10 @@ export class Backend {
     }
     // Only the original interrupt can grant control. A subsequent Stop or system pause
     // revokes it even though the first reason remains visible.
-    if (!this.queuePaused.has(threadId)) {
-      this.queuePaused.set(threadId, reason);
-      if (fromThread) this.queuePausedBy.set(threadId, fromThread);
-    } else if (this.queuePausedBy.get(threadId) !== fromThread) {
-      this.queuePausedBy.delete(threadId);
-    }
+    const current = this.queuePaused.get(threadId);
+    if (!current || lifts(current)) this.queuePaused.set(threadId, reason);
+    if (!current && fromThread) this.queuePausedBy.set(threadId, fromThread);
+    else if (this.queuePausedBy.get(threadId) !== fromThread) this.queuePausedBy.delete(threadId);
     this.saveQueuePauses();
     this.emitQueue(threadId);
   }
@@ -6098,6 +6117,7 @@ export class Backend {
     this.store.setSetting(QUEUE_PAUSES_KEY, {
       reasons: Object.fromEntries(this.queuePaused),
       stopping: [...this.pendingStops],
+      failuresLift: true,
     } satisfies QueuePauses);
   }
 
@@ -6627,6 +6647,11 @@ export class Backend {
     // A tool call (the thread's own or a sub-agent's) may have changed files, and so may a turn.
     if (record.kind === "tool-results" || record.kind === "turn-end") this.changes.schedule(threadId);
     if (record.kind === "turn-end") {
+      // A turn stopped to send a message now isn't a success, though Codex can report it as ok.
+      if (record.ok && lifts(this.queuePaused.get(threadId)) && !this.lastTurnStopped.has(threadId)) {
+        this.clearQueuePause(threadId);
+        this.emitQueue(threadId);
+      }
       // Before the queue moves on, so input waiting for the next turn waits for the new session instead.
       if (rotating && stored && record.context) this.noteRotationDue(threadId, record.context.tokens, record.context.capacity, record.answers ?? []);
       // First, so what's queued waits for the session the thread goes back to if this one never got to work.
@@ -6739,6 +6764,7 @@ export class Backend {
   /**
    * Moves the queue on after a result: a message being sent now goes, since the turn stopped for it
    * has ended; otherwise, once the thread is free, the next queued message goes, unless the turn failed.
+   * That pauses the queue until a turn succeeds.
    */
   private afterResult(threadId: string, failed: boolean): void {
     const forcing = this.forcing.get(threadId);
@@ -7096,6 +7122,19 @@ export class Backend {
     if (this.partials.delete(threadId) && this.store.hasThread(threadId)) this.emit({ type: "thread-partial", threadId, text: null });
   }
 
+  /** Has a failure's pause wait for a Resume, as after a Stop. Returns whether there was one. */
+  private keepPaused(threadId: string): boolean {
+    if (!lifts(this.queuePaused.get(threadId))) return false;
+    this.pauseQueue(threadId, FAILED_HELD);
+    return true;
+  }
+
+  /** What interrupt_thread does to a thread with no turn to stop, and says. */
+  interruptIdle(threadId: string): string {
+    const kept = this.keepPaused(threadId);
+    return `Nothing to stop: the thread is ${this.mustThread(threadId).status}.${kept ? " Its queue now stays paused until the user resumes it." : ""}`;
+  }
+
   /** `fromThread` is the thread whose agent stops it, if one does. */
   async interruptThread(threadId: string, fromThread?: string): Promise<void> {
     this.holdConflicts(threadId, !fromThread);
@@ -7111,7 +7150,8 @@ export class Backend {
     const status = this.store.getThread(threadId)?.status;
     // Only a running turn can be stopped; a stray Stop must not mark the next turn as stopped.
     if (!runner || !status || !isBusy(status)) {
-      // A user's Stop may arrive just after an agent's interrupt finished.
+      // A Stop may arrive just after the turn failed, or a user's just after an agent's interrupt finished.
+      this.keepPaused(threadId);
       if (!fromThread && this.queuePausedBy.delete(threadId)) this.emitQueue(threadId);
       return;
     }

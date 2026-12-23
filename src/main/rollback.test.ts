@@ -759,6 +759,20 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     expect(t.sent.at(-1)).toBe("sent meanwhile");
   });
 
+  it("keeps a queue a failure paused waiting for the user once it rolls back, whatever succeeds later", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    t.backend.sendMessage(id, "slow apierror");
+    t.backend.sendMessage(id, "queued");
+    await waitFor(() => t.statusOf(id) === "error", "failed");
+    expect(t.backend.getQueue(id).paused).toMatch(/continues/);
+    await t.rollBack(id, t.points(id)[0].seq);
+    await t.turn(id, write("a.txt", "three\n"));
+    expect(t.statusOf(id)).toBe("idle");
+    expect(t.queued(id)).toEqual(["queued"]);
+    expect(t.backend.getQueue(id).paused).toMatch(/rolled back. Resume/);
+  });
+
   it("lets only what the user typed mention files and run commands, in the queue it kept and after its note", async () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));
