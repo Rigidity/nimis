@@ -929,6 +929,8 @@ export interface ThreadQueue {
    * or null while it sends each message once the thread is free.
    */
   paused: string | null;
+  /** Its thread updates wait for the assistant's background work, to reach a fresh session (see Backend.holdingForHandoff). */
+  holdingForHandoff?: boolean;
 }
 
 /**

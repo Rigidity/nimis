@@ -130,7 +130,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const anySending = items.some((m) => m.sending);
   const hint = queueHint(queue, busy, canSend);
   // Shrinks when space is short, but not with an editor open or a long hint, which would leave the list no room.
-  const shrinks = !editing && !queue.paused && !items[0]?.editor;
+  const shrinks = !editing && !queue.paused && !queue.holdingForHandoff && !items[0]?.editor;
   return (
     <div className={cn("mb-2 flex flex-col rounded-xl border bg-muted/40 p-1.5 shadow-sm", shrinks ? "min-h-20" : "shrink-0")} aria-label="Queued messages">
       <div className="flex shrink-0 items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">

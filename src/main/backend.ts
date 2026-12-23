@@ -5454,6 +5454,7 @@ export class Backend {
       threadId,
       items: this.store.listQueue(threadId).map((m) => ({ ...m, editor: this.queueEditing.get(m.id) ?? null, sending: m.id === forcing })),
       paused: this.queuePaused.get(threadId) ?? null,
+      holdingForHandoff: this.holdingForHandoff(threadId),
     };
   }
 
@@ -6006,7 +6007,11 @@ export class Backend {
   private drainQueue(threadId: string): void {
     const thread = this.store.getThread(threadId);
     if (!thread || thread.assistantDisabled || thread.id === this.managingAssistant || this.quitting || this.queuePaused.has(threadId) || this.forcing.has(threadId) || this.handoffs.has(threadId)) return;
-    if (this.holdingForHandoff(threadId)) return;
+    if (this.holdingForHandoff(threadId)) {
+      // News queued during the turn is held from its end, so say so. The queue itself is the same, and keeps its revision.
+      this.emit({ type: "queue-updated", queue: this.getQueue(threadId) });
+      return;
+    }
     if (this.startupQueues.has(threadId) || this.inTurn(threadId) || this.hasPendingApproval(threadId)) return;
     if (isBusy(thread.status) || isSettingUp(thread.status) || thread.settledAt !== null || this.resumes.has(threadId) || this.deleting.has(threadId)) return;
     const queue = this.store.listQueue(threadId);

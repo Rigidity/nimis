@@ -104,7 +104,8 @@ export class DesktopView {
 
   queue(q: ThreadQueue): ThreadQueue {
     // Only these fields: a stored item also has where it came from, which can be a hidden thread's schedule.
-    return { ...q, items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending }) =>
+    // Linked desktops don't show holdingForHandoff, and it would change the revision their actions check.
+    return { threadId: q.threadId, paused: q.paused, items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending }) =>
       ({ id, threadId, text: this.messageText(this.quotes(text)), attachments, position, createdAt, editor, sending })) };
   }
 

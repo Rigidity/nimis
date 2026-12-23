@@ -78,6 +78,7 @@ it("takes a hidden thread out of messages Nimis put together, and keeps the rest
   const typed: ThreadEvent = { kind: "user", fromUser: true, text: `Look at ${secret.id}` };
   expect(view.event({ threadId: open.id, seq: 1, event: typed }).event).toBe(typed);
   expect(view.queue({ paused: null, items: [{ id: "q", text: withSenderNote("queued", secret.id) }] } as never)).toMatchObject({ items: [{ text: "queued" }] });
+  expect(view.queue({ threadId: "t", paused: null, items: [], holdingForHandoff: true })).toEqual({ threadId: "t", paused: null, items: [] });
 });
 
 it("takes messages quoted from a hidden thread out of what the user wrote, and keeps the rest", async () => {

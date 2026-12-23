@@ -7,7 +7,9 @@ export function queueHint(queue: ThreadQueue, busy: boolean, canSend = true): { 
   if (queue.items[0]?.editor) {
     return { text: busy ? "The first message is being edited. It and the ones behind it wait until you're done." : "Waiting for you to finish editing the first message.", tone: "muted" };
   }
-  return { text: busy ? "Sent one at a time, each once the turn before it ends." : "Sending…", tone: "muted" };
+  if (busy) return { text: "Sent one at a time, each once the turn before it ends.", tone: "muted" };
+  if (queue.holdingForHandoff) return { text: "Waiting up to 10 minutes for background work before moving to a fresh session. Your messages still send right away.", tone: "muted" };
+  return { text: "Sending…", tone: "muted" };
 }
 
 /** A message open in a queue panel's editor, as far as deciding whether it's still this editor's. */
