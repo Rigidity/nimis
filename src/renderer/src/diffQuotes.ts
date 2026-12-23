@@ -1,3 +1,5 @@
+import { withoutMentions } from "@shared/mentions";
+
 export interface DiffQuote {
   path: string;
   start: number;
@@ -14,7 +16,7 @@ export function quoteBlock(quote: DiffQuote) {
   let length = 3;
   for (const [run] of code.matchAll(/`+/g)) length = Math.max(length, run.length + 1);
   const fence = "`".repeat(length);
-  return `${quoteLabel(quote)}\n${fence}\n${code}\n${fence}`;
+  return withoutMentions(`${quoteLabel(quote)}\n${fence}\n${code}\n${fence}`);
 }
 
 // A native selection spans rendered rows, potentially crossing sides and hunks.

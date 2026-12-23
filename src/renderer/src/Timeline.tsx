@@ -3,6 +3,7 @@ import { useCodexModels } from "./codexModels";
 import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
 import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { withoutMentions } from "@shared/mentions";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent, type TurnChanges } from "@shared/types";
 import { TurnLink } from "./turnChanges";
@@ -899,9 +900,9 @@ const ItemList = memo(function ItemList({
                 )}
                 {ctx.onDraftReply && <div className="flex flex-wrap gap-2">
                   {options?.map((option, j) => (
-                    <Button key={j} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal" onClick={() => ctx.onDraftReply?.(title + " — " + option)}>{option}</Button>
+                    <Button key={j} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal" onClick={() => ctx.onDraftReply?.(withoutMentions(title + " — " + option))}>{option}</Button>
                   ))}
-                  <Button variant="secondary" size="sm" onClick={() => ctx.onDraftReply?.(title + " — ")}>Write a reply</Button>
+                  <Button variant="secondary" size="sm" onClick={() => ctx.onDraftReply?.(withoutMentions(title + " — "))}>Write a reply</Button>
                 </div>}
                 {ctx.onDraftReply && <span className="text-xs text-muted-foreground">Adds to your draft. Review and send in the composer.</span>}
               </div>

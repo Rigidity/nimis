@@ -38,3 +38,7 @@ describe("quoting rendered diff rows", () => {
     ).toEqual(["a.md:1-2\n````\n\n  ```\n````"]);
   });
 });
+
+it("quotes code as plain text", () => {
+  expect(quoteBlock({ path: "a @b.ts", start: 1, removed: false, lines: ["@Injectable()", "x@y"] })).toBe("a @ b.ts:1-2\n```\n@ Injectable()\nx@y\n```");
+});

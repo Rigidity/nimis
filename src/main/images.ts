@@ -196,6 +196,8 @@ export class ImageFiles {
 export function safeFileName(name: string): string {
   const base = basename(name.replaceAll("\\", "/"))
     .replace(/[\u0000-\u001f<>:"|?*]/g, "_")
+    // Paths go in messages, where an @ that starts a word is a mention (see withoutMentions).
+    .replace(/(?<![!-~])@/g, "_")
     .replace(/^[.\s]+/, "")
     .trim()
     .slice(0, 200);

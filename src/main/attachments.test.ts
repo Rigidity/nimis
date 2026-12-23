@@ -80,6 +80,9 @@ describe("saveAttachments", () => {
     expect(dirname(dirname(c.path))).toBe(join(dir, "t1", "files"));
     expect(safeFileName("..")).toBe("file");
     expect(safeFileName("dir\\file?.txt")).toBe("file_.txt");
+    // A path in a message is never a mention.
+    expect(safeFileName("report @notes.txt")).toBe("report _notes.txt");
+    expect(safeFileName("logo@2x.png")).toBe("logo@2x.png");
   });
 
   it("opens only files attached to the thread", () => {

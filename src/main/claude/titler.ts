@@ -34,6 +34,8 @@ export class ClaudeTitler implements Titler {
           settingSources: ["user"],
           settings: { disableAllHooks: true },
           persistSession: false,
+          // The prompt quotes the conversation, the changes and the repository's files: nothing in it is a mention or a command.
+          verbatimPrompts: true,
           maxTurns: 1,
           cwd: tmpdir(),
           abortController,

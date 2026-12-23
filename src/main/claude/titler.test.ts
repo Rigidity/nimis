@@ -44,7 +44,7 @@ describe("ClaudeTitler", () => {
     expect(reply.text).toBe("NAME: Named\nBRANCH: named");
     expect(sdk.options).toHaveLength(1);
     expect(sdk.options[0].systemPrompt).toBe(titleSystemPrompt(6));
-    expect(sdk.options[0]).not.toHaveProperty("verbatimPrompts");
+    expect(sdk.options[0].verbatimPrompts).toBe(true);
     expect(sdk.options[0].settings).toEqual({ disableAllHooks: true });
     expect(sdk.options[0].model).toBe("claude-haiku-5-5");
     expect(titleSystemPrompt(6)).toContain("2 to 6 words");
@@ -56,7 +56,7 @@ it("cancels the isolated Claude request without tools or session history", async
   const call = new ClaudeTitler().complete("Utility call", "Synthetic message", controller.signal, { model: "claude-haiku-5-5" });
   controller.abort();
   await call;
-  expect(sdk.options.at(-1)).not.toHaveProperty("verbatimPrompts");
+  expect(sdk.options.at(-1)!.verbatimPrompts).toBe(true);
   expect(sdk.options.at(-1)!.settings).toEqual({ disableAllHooks: true });
   expect(sdk.options.at(-1)).toMatchObject({
     tools: [], mcpServers: {}, strictMcpConfig: true, settings: { disableAllHooks: true },
