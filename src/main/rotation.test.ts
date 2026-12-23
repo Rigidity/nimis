@@ -1002,17 +1002,18 @@ describe("automatic assistant handoff", () => {
 
   it("says the queue is held for a handoff, from the turn's end until the hold ends", async () => {
     const clock = { offset: 0 };
-    const t = await setup(undefined, { watchBatchMs: 5, now: () => Date.now() + clock.offset });
+    const t = await setup(undefined, { watchBatchMs: 60_000, now: () => Date.now() + clock.offset });
     /** The queue as an open window last heard it. */
     const shown = () => t.events.flatMap(e => e.type === "queue-updated" && e.queue.threadId === t.id ? [e.queue] : []).at(-1);
     const worker = await watchedWorker(t);
     await t.backend.setPermissionMode(t.id, "bypassPermissions");
-    t.backend.sendMessage(t.id, "slow background");
-    await waitFor(() => t.statusOf(t.id) === "running", "busy");
-    // Queued during the turn, the news waits for its end like anything else.
     t.backend.sendMessage(worker.id, "step one");
-    await waitFor(() => shown()?.items.length === 1, "news queued");
+    await waitFor(() => !!t.backend["watchNews"].get(t.id)?.timer, "news collected");
+    // Queued during the turn, the news waits for its end like anything else. Nothing here waits, so the turn can't end first.
+    t.backend.sendMessage(t.id, "slow background");
+    t.backend["sendWatchNews"](t.id);
     expect(t.statusOf(t.id)).toBe("running");
+    expect(shown()?.items).toHaveLength(1);
     expect(shown()?.holdingForHandoff).toBe(false);
     const { revision } = t.backend.inspectQueue(t.id, 1, 0);
     await waitFor(() => t.statusOf(t.id) === "idle" && !!shown()?.holdingForHandoff, "hold shown at the turn's end");
