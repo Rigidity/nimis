@@ -35,14 +35,15 @@ export function refTime(ms: number): string {
 }
 
 /**
- * The start of `text`, never half of a character, nor part of a long unbroken run such as a key, which
- * the shorter part wouldn't be recognized as (see hasOpaqueValue).
+ * The start of `text`, never half of a character, nor part of a long word or a URL: the start of a key
+ * or a password wouldn't be recognized as one (see credentialMarkers.ts).
  */
 function clip(text: string, max: number): string {
   if (text.length <= max) return text;
   let end = max - 1;
-  const run = /[\w+/=-]*$/.exec(text.slice(0, end))![0].length;
-  if (run + /^[\w+/=-]*/.exec(text.slice(end))![0].length >= 32) end -= run;
+  const kept = /[!-~]*$/.exec(text.slice(0, end))![0];
+  const word = kept + /^[!-~]*/.exec(text.slice(end))![0];
+  if (word.length >= 32 || word.includes("://")) end -= kept.length;
   return `${text.slice(0, end).replace(/[\ud800-\udbff]$/, "").trimEnd()}…`;
 }
 

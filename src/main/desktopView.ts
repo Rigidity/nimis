@@ -123,7 +123,7 @@ export class DesktopView {
 
   /** A message without what it quotes from hidden threads. */
   quotes(text: string): string {
-    return this.mentions(text) ? withoutHiddenRefs(text, (id) => this.hidden(id), HIDDEN_QUOTE) : text;
+    return withoutHiddenRefs(text, (id) => this.hidden(id.toLowerCase()), HIDDEN_QUOTE);
   }
 
   /** A message Nimis put together: a report on watched threads, or another thread's message and its sender. */

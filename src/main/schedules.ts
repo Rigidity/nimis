@@ -1,3 +1,4 @@
+import { ownWords } from "@shared/messageRefs";
 import { statSync } from "node:fs";
 import type { RequestedFollowUp } from "./scheduleTools";
 import { isOrdinary } from "@shared/privacy";
@@ -511,7 +512,7 @@ export class Scheduler {
       if (!route) this.idleTarget(input);
       if (isCompactCommand(prompt)) throw new Error("Cannot schedule compaction.");
     }
-    const name = input.name.trim() || prompt.split("\n")[0].slice(0, 60);
+    const name = input.name.trim() || ownWords(prompt).trim().split("\n")[0].slice(0, 60);
     const { projectId, threadId, workspace, permissionMode, effort } = input;
     const checked: Omit<ScheduleInput, "route"> & Pick<Schedule, "route"> & { briefing: boolean } = {
       ...(route && { route }), projectId, threadId, workspace: projectId === NO_PROJECT ? "local" : workspace, permissionMode, effort, name, prompt, when, model: input.model.trim(), briefing,

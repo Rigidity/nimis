@@ -22,8 +22,10 @@ describe("references", () => {
     const full = "x ".repeat(REF_CHARS / 2 - 2) + "xx";
     const [part] = textWithRefs(referenceText({ ...ref, text: `${full}😀 and more` }));
     expect(part).toMatchObject({ text: `${full}…` });
-    // Nor leaving the start of a key, too short to be taken for one.
-    expect(textWithRefs(referenceText({ ...ref, text: `${"x ".repeat(240)}${"aB3".repeat(14)} after` }))[0]).toMatchObject({ text: `${"x ".repeat(240).trim()}…` });
+    // Nor leaving the start of a key or a URL's password, which wouldn't be taken for one.
+    for (const secret of ["aB3".repeat(14), "pg://me:hunter2hunter@db"]) {
+      expect(textWithRefs(referenceText({ ...ref, text: `${"x ".repeat(242)}${secret} after` }))[0]).toMatchObject({ text: `${"x ".repeat(242).trim()}…` });
+    }
   });
 });
 

@@ -4,7 +4,6 @@ import { wordSlug } from "./git";
 import { isNimisNote } from "@shared/watchNote";
 import { ownWords } from "@shared/messageRefs";
 import { ownRequest } from "./links";
-import { parseSenderNote } from "@shared/threadRefs";
 
 /**
  * Thread titles. nimis names a thread from its first message, then again once the first turn shows

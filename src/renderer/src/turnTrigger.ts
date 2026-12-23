@@ -35,7 +35,7 @@ export function describeInput(input: InputOrigin): InputDisplay | null {
     const { name } = input.scheduled;
     return {
       kind: "notice", heading: name ? `Schedule · ${name}` : "Scheduled message",
-      rows: [excerpt(body.trim().split("\n")[0] ?? "")], ...(sent && { sender: sent.senderId }),
+      rows: [excerpt(ownWords(body).trim().split("\n")[0] ?? "")], ...(sent && { sender: sent.senderId }),
     };
   }
   const kind = input.restored ? "restored" : "message";

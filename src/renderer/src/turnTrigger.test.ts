@@ -106,6 +106,7 @@ describe("what started a turn", () => {
     expect(inputSummary({ text: `${replyBlock(quoted)}\n\nB, as in ${referenceText(quoted)}`, fromUser: true })).toBe("B, as in [quoted message]");
     expect(inputSummary({ text: withSenderNote(`${replyBlock(quoted)}\n\nB`, "w") })).toBe("Message from another thread · B");
     expect(inputSummary({ text: withSenderNote("Please review\n#12", "w") })).toBe("Message from another thread · Please review #12");
+    expect(inputSummary({ text: `check ${referenceText(quoted)}`, scheduled: { id: "s", name: "Nightly" } })).toBe("Schedule · Nightly · check [quoted message]");
     expect(inputSummary({ text: "check", scheduled: { id: "s", name: "Nightly" } })).toBe("Schedule · Nightly · check");
     expect(inputSummary({ text: handoffInNote([]) })).toBe("New session · Normal mode");
     expect(inputSummary({ text: "x".repeat(300) })).toHaveLength(140);

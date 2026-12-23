@@ -656,8 +656,8 @@ export const Timeline = memo(function Timeline({
 
 /**
  * Under a reply: its time and quoting it (`children`). Under a turn's last one also Read aloud, Fork
- * from here (each shown on hover), and the forks already started from it, which open them. `seq` is set when a fork can start from it, `reply` when it can
- * be read aloud.
+ * from here (each shown on hover), and the forks already started from it, which open them. `seq` is set
+ * when a fork can start from it, `reply` when it can be read aloud.
  */
 function ReplyActions({ at, seq, reply, ctx, children }: { children: ReactNode; at: number | undefined; seq: number | undefined; reply: TurnReply | undefined; ctx: Ctx }) {
   const forks = seq === undefined ? [] : (ctx.forksAt.get(seq) ?? []);

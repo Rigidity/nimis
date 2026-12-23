@@ -72,6 +72,9 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Heron schedule", threadId: secret });
   const quoted = referenceText({ threadId: secret, seq: 1, title: TITLE, author: "the user", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: WORDS });
   const shown = b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Visible schedule", prompt: `Follow up on ${quoted}`, threadId: visible });
+  // Left without a name, it's named after its prompt.
+  const unnamed = b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "", prompt: `${quoted} each day`, threadId: visible });
+  expect(unnamed.name).toBe("[quoted message] each day");
   // One it set up for a visible thread, and one of the user's that last ran in it.
   const planned = { ...b.store.getSchedule(shown.id)!, id: randomUUID(), name: "Heron plan" };
   b.store.saveSchedule(planned);
@@ -151,7 +154,7 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
       expect(there.error, name).toBe(true);
       expect(there, name).toEqual(await attempt(missing));
     }
-  expect(b.backend.listSchedules()).toHaveLength(3);
+  expect(b.backend.listSchedules()).toHaveLength(4);
   // Nor can an agent there hide one it sees, or learn that another is hidden.
   const hide = (threadId: string) => tool("change_settings", { threadId, hideFromComputers: false, userRequested: true });
   expect(await hide(visible)).toEqual({ error: true, text: expect.stringMatching(/^That thread is on .*only with threads on this desktop/) });
