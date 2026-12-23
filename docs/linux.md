@@ -77,7 +77,7 @@ A line like `MESA-LOADER: failed to open dri ... dri_gbm.so ... permission denie
 
 ## Local file links
 
-Links to local text files and images in replies open in Nimis, with **Show in folder** to select the file in your file manager (Nemo on Cinnamon). Links to folders and other files go straight to the file manager. Only text files and images in your home folder or projects preview, and never hidden ones.
+Links to local text files and images in replies open in Nimis, with **Show in folder** to select the file in your file manager (Nemo on Cinnamon). Links to folders and other files go straight to the file manager. Text files preview from your home folder and projects, and images also from the thread's own folder and temporary folders such as `/tmp` ([all the rules](conversations.md#images-in-replies)). Hidden ones never do.
 
 ## Linking with your Macs
 

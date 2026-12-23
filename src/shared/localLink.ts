@@ -13,13 +13,16 @@ export function localLinkPath(url: unknown): string | null {
 
 export const canPreviewLocalImage = (path: string) => /\.(?:png|jpe?g|gif|webp)$/i.test(path);
 
-/** Decode once before any URL parser can normalize traversal or protocol-relative paths. */
+/**
+ * Where an image in a reply points on this computer, whatever its extension: reading it says which ones work.
+ * Decode once before any URL parser can normalize traversal or protocol-relative paths.
+ */
 export function localImageSource(src: unknown) {
   if (typeof src !== "string") return null;
   const file = localLinkPath(src);
-  if (file) return canPreviewLocalImage(file) ? { base: "absolute", path: file } : null;
+  if (file) return { base: "absolute", path: file };
   if (/^(?:\/\/|[a-z][a-z0-9+.-]*:)/i.test(src)) return null;
   const base = src.startsWith("/") ? "absolute" : src.startsWith("~/") ? "home" : "thread";
   const path = localLinkPath("file:///" + src.replace(/^[~.]?\//, ""));
-  return path && canPreviewLocalImage(path) ? { base, path } : null;
+  return path ? { base, path } : null;
 }

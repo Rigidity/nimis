@@ -7,7 +7,7 @@ it("shares repeated reads, isolates threads and drops the result after the last 
   const read = vi.fn(async (_path: string, thread: string) => thread);
   vi.stubGlobal("window", { nimis: { previewLocalImage: read } });
   const updates: string[] = [];
-  const watch = (thread: string) => watchLocalImage(thread, "tile.png", (url) => updates.push(url!));
+  const watch = (thread: string) => watchLocalImage(thread, "tile.png", (image) => updates.push(image.url!));
   const copies = Array.from({ length: 100 }, () => watch("one"));
   const other = watch("two");
   expect(read).toHaveBeenCalledTimes(2);
@@ -35,6 +35,6 @@ it("bounds simultaneous reads, skips abandoned requests and advances after error
   expect(read).toHaveBeenCalledTimes(4);
   pending.forEach((finish) => finish());
   await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(4));
-  expect(notify).toHaveBeenCalledWith(null);
+  expect(notify).toHaveBeenCalledWith({ problem: "gone" });
   copies.forEach((stop) => stop());
 });

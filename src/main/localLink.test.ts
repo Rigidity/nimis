@@ -2,9 +2,9 @@ import { chmod, link, mkdir, realpath, symlink, writeFile } from "node:fs/promis
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { guardsTellCaseApart, tempDir } from "../test/helpers";
-import { externalLinkAllowed, followedLink, localLinkSender, previewLocalFile, previewLocalImage, revealLocalLink, viewLocalLink } from "./localLink";
+import { externalLinkAllowed, followedLink, localLinkSender, previewLocalFile, previewLocalImage, readThemeImage, revealLocalLink, systemTempFolder, viewLocalLink } from "./localLink";
 import { PREVIEW_BYTES } from "@shared/textPreview";
 
 describe("Mac local links", () => {
@@ -230,13 +230,23 @@ describe("previewing linked local text files", () => {
 
 describe("local chat image access", () => {
   const png = Buffer.from("89504e470d0a1a0a", "hex");
+  const shown = `data:image/png;base64,${png.toString("base64")}`;
+  const problems = {
+    missing: "The file is missing or can't be read. Temporary files are deleted after a while.",
+    type: "It isn't a PNG, JPEG, GIF or WebP image.",
+    size: "It's larger than 8 MB.",
+    folder: "Nimis doesn't show images from there, only from your home folder, projects and temporary folders, and never hidden ones.",
+    file: "Nimis doesn't show linked, executable or special files.",
+    owner: "The file belongs to another user of this computer.",
+  };
+  afterEach(() => void vi.restoreAllMocks());
 
   it("checks image signatures and reads bytes only in the home, worktrees and projects, relative to the given thread", async () => {
     const home = await realpath(tempDir());
     const project = await realpath(tempDir());
     const worktrees = join(home, ".nimis", "worktrees");
     const cwd = join(worktrees, "test");
-    const places = { home, worktrees, roots: vi.fn(() => [project]) };
+    const places = { home, worktrees, roots: vi.fn(() => [project]), own: cwd };
     await mkdir(cwd, { recursive: true });
     for (const [folder, sources] of [
       [home, ["~/a%20b.png", pathToFileURL(join(home, "a b.png")).href]],
@@ -246,15 +256,15 @@ describe("local chat image access", () => {
       const bytes = Buffer.concat([png, Buffer.from(folder)]);
       await writeFile(join(folder, "a b.png"), bytes);
       for (const src of sources) {
-        await expect(previewLocalImage(src, places, () => cwd), src).resolves.toBe(`data:image/png;base64,${bytes.toString("base64")}`);
+        await expect(previewLocalImage(src, places), src).resolves.toBe(`data:image/png;base64,${bytes.toString("base64")}`);
       }
     }
     expect(places.roots).toHaveBeenCalledTimes(1);
-    await expect(previewLocalImage("a%20b.png", places)).resolves.toBeNull();
-    await expect(previewLocalImage(join(project, "a b.png"), { ...places, roots: () => [] })).resolves.toBeNull();
+    await expect(previewLocalImage("a%20b.png", { ...places, own: undefined })).rejects.toThrow(problems.missing);
+    await expect(previewLocalImage(join(project, "a b.png"), { ...places, roots: () => [] })).rejects.toThrow(problems.folder);
   });
 
-  it("refuses traversal, hidden paths, Library, hard links, symlinks, executables, pipes, disguised text and oversized files", async () => {
+  it("refuses traversal, hidden paths, Library, hard links, symlinks, executables, pipes, disguised text and oversized files, saying why", async () => {
     const home = await realpath(tempDir());
     const hidden = join(home, ".config");
     const library = join(home, "Library");
@@ -264,7 +274,7 @@ describe("local chat image access", () => {
       await mkdir(folder, { recursive: true });
       await writeFile(join(folder, "a.png"), png);
     }
-    const places = { home, worktrees, roots: () => [hidden, library, cwd] };
+    const places = { home, worktrees, roots: () => [hidden, library, cwd], own: cwd };
     await writeFile(join(home, ".hidden.png"), png);
     await writeFile(join(home, "run.png"), png, { mode: 0o755 });
     await writeFile(join(home, "fake.png"), "<svg></svg>");
@@ -273,9 +283,130 @@ describe("local chat image access", () => {
     await symlink(join(cwd, "a.png"), join(home, "alias.png"));
     await symlink(cwd, join(home, "alias"));
     execFileSync("mkfifo", [join(home, "pipe.png")]);
-    for (const src of ["../project/a.png", "~/project/%2e./project/a.png", "~/.hidden.png", "~/.config/a.png", "~/Library/a.png", "~/hard.png",
-      "~/alias.png", "~/alias/a.png", "~/run.png", "~/pipe.png", "~/fake.png", "~/large.png", "~/missing.png"]) {
-      await expect(previewLocalImage(src, places, () => cwd), src).resolves.toBeNull();
+    await mkdir(join(home, "folder.png"));
+    await writeFile(join(home, "a.svg"), "<svg></svg>");
+    for (const [why, sources] of Object.entries({
+      folder: ["../project/a.png", "~/project/%2e./project/a.png", "~/.hidden.png", "~/.config/a.png", "~/Library/a.png"],
+      file: ["~/hard.png", "~/alias.png", "~/alias/a.png", "~/run.png", "~/pipe.png", "~/folder.png"],
+      type: ["~/fake.png", "~/a.svg"],
+      size: ["~/large.png"],
+      missing: ["~/missing.png"],
+    })) {
+      // Exactly this text: no path, and nothing the filesystem said.
+      for (const src of sources) await expect(previewLocalImage(src, places), src).rejects.toThrow(new Error(problems[why as keyof typeof problems]));
     }
+  });
+
+  /** A home, and beside it a temporary folder as the system gives it (behind the system's own link on macOS). */
+  async function temporary() {
+    const temp = tempDir();
+    const home = await realpath(tempDir());
+    return { temp, home, places: { home, worktrees: join(home, ".nimis", "worktrees"), roots: (): string[] => [], temp: [temp] } };
+  }
+
+  it("shows the user's own images in the temporary folders, through the system's link to them or not", async () => {
+    const { temp, places } = await temporary();
+    await mkdir(join(temp, "shots"));
+    for (const file of ["a b.png", "shots/a.png"]) {
+      await writeFile(join(temp, file), png);
+      for (const path of [join(temp, file), join(await realpath(temp), file)]) {
+        await expect(previewLocalImage(pathToFileURL(path).href, places), path).resolves.toBe(shown);
+      }
+      await expect(previewLocalImage(pathToFileURL(join(temp, file)).href, { ...places, temp: [] })).rejects.toThrow();
+    }
+    // A thread working in one.
+    await expect(previewLocalImage("a.png", { ...places, own: join(temp, "shots") })).resolves.toBe(shown);
+  });
+
+  it("refuses anything else in the temporary folders, saying why", async () => {
+    const { temp, home, places } = await temporary();
+    const at = (file: string) => join(temp, file);
+    for (const folder of [".hidden", "shots", "folder.png"]) await mkdir(at(folder));
+    for (const file of ["a.png", ".a.png", ".hidden/a.png", "shots/a.png", "one.png"]) await writeFile(at(file), png);
+    await writeFile(join(home, "private.png"), png);
+    await link(at("one.png"), at("two.png"));
+    await symlink(at("a.png"), at("alias.png"));
+    await symlink(join(home, "private.png"), at("outside.png"));
+    await symlink(at("shots"), at("linked"));
+    await writeFile(at("run.png"), png, { mode: 0o755 });
+    await writeFile(at("fake.png"), "not an image");
+    await writeFile(at("a.txt"), png);
+    await writeFile(at("large.png"), Buffer.concat([png, Buffer.alloc(8 * 1024 * 1024)]));
+    execFileSync("mkfifo", [at("pipe.png")]);
+    for (const [why, files] of Object.entries({
+      folder: [".a.png", ".hidden/a.png"],
+      file: ["one.png", "two.png", "alias.png", "outside.png", "linked/a.png", "run.png", "pipe.png", "folder.png"],
+      type: ["fake.png", "a.txt"],
+      size: ["large.png"],
+      missing: ["gone.png"],
+    })) {
+      for (const file of files) await expect(previewLocalImage(at(file), places), file).rejects.toThrow(new Error(problems[why as keyof typeof problems]));
+    }
+    await expect(previewLocalImage(at("a.png"), places)).resolves.toBe(shown);
+  });
+
+  it("refuses another user's file in a temporary folder, though not in a project there", async () => {
+    const { temp, places } = await temporary();
+    const file = join(temp, "a.png");
+    await writeFile(file, png);
+    vi.spyOn(process, "getuid").mockReturnValue(process.getuid!() + 1);
+    await expect(previewLocalImage(file, places)).rejects.toThrow(new Error(problems.owner));
+    await expect(previewLocalImage(file, { ...places, roots: () => [temp] })).resolves.toBe(shown);
+  });
+
+  it("takes a temporary folder only where it says it is, or behind the system's own link on macOS", async () => {
+    for (const [path, real, mac, linux] of [
+      ["/tmp", "/tmp", true, true],
+      ["/tmp", "/private/tmp", true, false],
+      ["/var/folders/ab/c/T", "/private/var/folders/ab/c/T", true, false],
+      ["/tmp", "/home/u", false, false],
+      ["/tmp/mine", "/private/tmp/theirs", false, false],
+      ["/", "/", false, false],
+    ] as const) {
+      expect([systemTempFolder(path, real, "darwin"), systemTempFolder(path, real, "linux")], `${path} at ${real}`).toEqual([mac, linux]);
+    }
+    const { temp, home, places } = await temporary();
+    await mkdir(join(home, ".secret"));
+    await writeFile(join(home, ".secret", "a.png"), png);
+    const fake = join(temp, "tmp");
+    await symlink(join(home, ".secret"), fake);
+    await expect(previewLocalImage(join(fake, "a.png"), { ...places, temp: [fake] })).rejects.toThrow(problems.file);
+    await expect(previewLocalImage(join(home, ".secret", "a.png"), { ...places, temp: [fake] })).rejects.toThrow(problems.folder);
+  });
+
+  it("keeps ~/Library and the home's hidden folders closed when the home is in a temporary folder", async () => {
+    const temp = await realpath(tempDir());
+    const home = join(temp, "home");
+    const places = { home, worktrees: join(home, ".nimis", "worktrees"), roots: () => [], temp: [temp] };
+    for (const folder of ["Library", ".config"]) {
+      await mkdir(join(home, folder), { recursive: true });
+      await writeFile(join(home, folder, "a.png"), png);
+      await expect(previewLocalImage(join(home, folder, "a.png"), places), folder).rejects.toThrow(problems.folder);
+    }
+  });
+
+  it("shows images in the asking thread's own hidden folder, but not hidden ones inside it or another's", async () => {
+    const home = await realpath(tempDir());
+    const own = join(home, ".nimis", "assistant");
+    const other = join(home, ".nimis", "other");
+    for (const folder of [own, join(own, ".cache"), other]) {
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "a.png"), png);
+    }
+    const places = { home, worktrees: join(home, ".nimis", "worktrees"), roots: () => [own, other], own };
+    for (const src of ["a.png", "~/.nimis/assistant/a.png", join(own, "a.png")]) await expect(previewLocalImage(src, places), src).resolves.toBe(shown);
+    for (const src of [".cache/a.png", join(other, "a.png")]) await expect(previewLocalImage(src, places), src).rejects.toThrow(problems.folder);
+    await expect(previewLocalImage(join(own, "a.png"), { ...places, own: undefined })).rejects.toThrow(problems.folder);
+    // A folder around the home opens nothing.
+    await expect(previewLocalImage(join(own, "a.png"), { ...places, own: home })).rejects.toThrow(problems.folder);
+  });
+
+  it("leaves text previews and theme images out of the temporary folders", async () => {
+    const { temp, places: { temp: _, ...places } } = await temporary();
+    await writeFile(join(temp, "a.md"), "text");
+    await writeFile(join(temp, "a.png"), png);
+    const real = await realpath(temp);
+    await expect(previewLocalFile(pathToFileURL(join(real, "a.md")).href, places)).rejects.toThrow("This file can't be previewed. Only text files");
+    await expect(readThemeImage(join(real, "a.png"), places)).rejects.toThrow("Nimis can't use that file.");
   });
 });

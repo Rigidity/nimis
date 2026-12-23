@@ -118,6 +118,17 @@ describe("Markdown images", () => {
     expect(html).not.toMatch(/<img|src=|file:|nimis-image/);
   });
 
+  it("says why an image on another computer or at an address it doesn't load can't show", () => {
+    const paired = renderToStaticMarkup(createElement(LinksContext.Provider, { value: { repo: null, links: [], jiraSites: [], paired: true } },
+      createElement(MessageResponse, { components: RESPONSE_COMPONENTS }, "![Texture](/tmp/a.png)")));
+    expect(paired).toContain("Image unavailable · Texture");
+    expect(paired).toContain("Open the thread there to see it.");
+    expect(paired).not.toMatch(/<img|\/tmp/);
+    expect(inThread("![Texture](http://example.org/a.png)")).toContain("Only images at https addresses or full file paths show.");
+    // A file that isn't an image Nimis shows is still asked for, so the answer says so.
+    expect(inThread("![Texture](/tmp/a.svg)")).toContain("Loading image");
+  });
+
   it("holds back remote sources when automatic loading is off, including linked and HTML images", () => {
     const html = inThread('![One](https://host.example/a) [![Two](https://host.example/b)](https://example.org) <img src="https://host.example/c">', false);
     expect(html).toContain("Load image from host.example");

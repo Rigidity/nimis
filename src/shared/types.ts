@@ -2342,8 +2342,11 @@ export interface NimisApi {
    * the home folder and the projects' and threads' folders, and ~/Library.
    */
   previewLocalFile(url: string): Promise<import("./textPreview").TextPreview>;
-  /** Checked raster image as a data URL. Relative paths use the thread's folder on the Mac. */
-  previewLocalImage(src: string, threadId: string): Promise<string | null>;
+  /**
+   * Checked raster image as a data URL, from where previewLocalFile reads, the thread's own folder (which
+   * relative paths are in) or the user's own files in the temporary folders. Fails with why it can't be shown.
+   */
+  previewLocalImage(src: string, threadId: string): Promise<string>;
 
   reviewCommits(id: string): Promise<{ sha: string; title: string }[]>;
   reviewList(id: string, source: string): Promise<ReviewList>;

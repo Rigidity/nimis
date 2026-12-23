@@ -100,6 +100,21 @@ Going back to a version that had private threads shows the unanswered ones there
 
 Select the sidebar button at the top left (by the window controls on a Mac, beside the sidebar elsewhere), or press ⌘B (Ctrl+B on Linux), to hide the sidebar and give its space to the conversation. The same button and shortcut bring it back at the width it had. Each window's device remembers this for itself. While the sidebar is hidden, **needs you** in the top bar still counts this computer's threads, and a dot on the button means something is waiting on a linked device. On a phone the sidebar already has a screen of its own, so there's no button.
 
+## Images in replies
+
+A reply shows an image from this computer when the agent writes it as Markdown with its path, such as `![Before and after](/tmp/compare.png)`. A relative path starts in the thread's own folder. A path with spaces needs `%20` for each. PNG, JPEG, GIF and WebP work, up to 8 MB, checked by what the file holds. Images show from:
+
+- the thread's or assistant's own working folder, even where that folder is hidden or in `~/Library`
+- your home folder, except `~/Library`
+- your projects, and the folders of worktrees and other threads
+- the system's temporary folders: `/tmp` and the one in `TMPDIR` (on a Mac, under `/var/folders`). Any user of the computer can write there, so only files your own account owns show.
+
+Hidden files and folders inside those never show, and neither do executable files or symbolic and hard links. The links macOS itself has at `/tmp` and `/var` are fine.
+
+When an image can't be shown, the reply says why. Nimis reads the file each time it shows the reply and keeps no copy, so an older reply loses its picture once the file is deleted, as the system does with temporary files. For a picture that should last, ask the agent to save it in a project or your home folder.
+
+Your phone shows the same images, read on the computer it's connected to. [Linked desktops](linked-devices.md) don't show images from another computer's files yet, and say to open the thread there.
+
 ## Performance recordings
 
 Open the performance monitor from the command palette and select **Trace 10 s** to record what Nimis is doing, in the desktop app or on a paired phone. One recording runs at a time. The files stay on the computer that made them, and a phone only gets the path. A trace covers everything Nimis does meanwhile, so check it before sharing.

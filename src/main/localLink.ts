@@ -1,6 +1,6 @@
 import { constants, type Stats } from "node:fs";
 import { access, lstat, open, realpath } from "node:fs/promises";
-import { relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import { sniffImageType } from "./attachments";
 import { checkThemeImageSize } from "./themeImages";
 import { foldPath } from "./insideFolder";
@@ -62,6 +62,24 @@ export async function viewLocalLink(url: unknown, actions: { preview(path: strin
 const BLOCKED = "This file can't be previewed. Only text files in your home folder or your projects open, never hidden, secret-looking, executable or linked ones.";
 const MISSING = "Can't find or access this file on the Mac.";
 const NOT_TEXT = "This file isn't UTF-8 text.";
+const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
+
+/** What a reply says in place of an image it can't show. None names the path or what the file holds. */
+const IMAGE_PROBLEMS = {
+  missing: "The file is missing or can't be read. Temporary files are deleted after a while.",
+  type: "It isn't a PNG, JPEG, GIF or WebP image.",
+  size: `It's larger than ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB.`,
+  folder: "Nimis doesn't show images from there, only from your home folder, projects and temporary folders, and never hidden ones.",
+  file: "Nimis doesn't show linked, executable or special files.",
+  owner: "The file belongs to another user of this computer.",
+};
+
+/** Why a file can't be previewed. The message is for text previews; images say more, by `why`. */
+class Refused extends Error {
+  constructor(readonly why: keyof typeof IMAGE_PROBLEMS, message = BLOCKED) {
+    super(message);
+  }
+}
 
 /**
  * A bounded UTF-8 prefix of a file, opened without following a symlink in its last component.
@@ -80,7 +98,7 @@ export async function readTextPreview(path: string, check?: (info: Stats) => voi
 async function readPreview(path: string, lengthFor: (info: Stats) => number, check?: (info: Stats) => void) {
   // Non-blocking, so a pipe or device fails the check rather than hanging the read.
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e: NodeJS.ErrnoException) => {
-    throw new Error(e.code === "ELOOP" ? BLOCKED : MISSING);
+    throw e.code === "ELOOP" ? new Refused("file") : new Refused("missing", MISSING);
   });
   try {
     const info = await handle.stat();
@@ -114,8 +132,19 @@ export function followedLink(path: string, real: string, platform: NodeJS.Platfo
   return platform === "linux" ? real !== path : foldPath(real) !== foldPath(path);
 }
 
-/** `own` is the working folder of the thread asking, which its files may be in even where that's hidden. */
-type Places = { home: string; worktrees: string; roots: () => string[]; own?: string };
+/**
+ * Whether the temporary folder `path` really is where it says, or behind the link macOS itself has there
+ * (/tmp and /var lead into /private). Behind any other link it isn't used.
+ */
+export function systemTempFolder(path: string, real: string, platform: NodeJS.Platform = process.platform): boolean {
+  return real !== sep && (real === path || (platform === "darwin" && real === "/private" + path));
+}
+
+/**
+ * `own` is the working folder of the thread asking, which its files may be in even where that's hidden.
+ * `temp` lists the system's temporary folders. Every user can write there, so only the user's own files count.
+ */
+type Places = { home: string; worktrees: string; roots: () => string[]; own?: string; temp?: string[] };
 
 export async function previewLocalFile(url: unknown, places: Places): Promise<TextPreview> {
   const path = localLinkPath(url);
@@ -141,36 +170,47 @@ export async function readThemeImage(path: string, places: Places): Promise<Buff
   }
 }
 
-const MAX_PREVIEW_IMAGE = 8 * 1024 * 1024;
-
-export async function previewLocalImage(src: unknown, places: Places, cwd?: () => string | undefined): Promise<string | null> {
-  const source = localImageSource(src);
-  if (!source) return null;
-  const root = source.base === "thread" ? cwd?.() : source.base === "home" ? places.home : "";
-  if (root === undefined) return null;
+/** An image in a reply, as a data: URL. A relative path is in the thread's own folder. Failures come back as messages to show the user as they are. */
+export async function previewLocalImage(src: unknown, places: Places): Promise<string> {
   try {
+    const source = localImageSource(src);
+    if (!source) throw new Refused("folder");
+    const root = source.base === "thread" ? places.own : source.base === "home" ? places.home : "";
+    if (root === undefined) throw new Refused("missing");
     const { real, check } = await checkedPreview(root + source.path, places, canPreviewLocalImage);
     const bytes = await readPreview(real, ({ size }) => {
-      if (size > MAX_PREVIEW_IMAGE) throw new Error(BLOCKED);
+      if (size > MAX_PREVIEW_IMAGE) throw new Refused("size");
       return size;
     }, check);
     const type = sniffImageType(bytes);
-    return type ? `data:${type};base64,${bytes.toString("base64")}` : null;
-  } catch {
+    if (!type) throw new Refused("type");
+    return `data:${type};base64,${bytes.toString("base64")}`;
+  } catch (err) {
     // Neither path nor filesystem errors belong in a message.
-    return null;
+    throw new Error(IMAGE_PROBLEMS[err instanceof Refused ? err.why : "missing"]);
   }
 }
 
 /** Shared by text and image previews on the Mac and paired devices. Only regular,
  * non-executable files with an allowed name, without symbolic or hard links. */
-async function checkedPreview(path: string, places: Places, allowed: (name: string) => boolean) {
-  if (!allowed(path)) throw new Error(BLOCKED);
-  const real = await realpath(path).catch(() => null);
-  if (!real) throw new Error(MISSING);
-  // Every check below runs on the real path.
-  if (followedLink(path, real) || !allowed(real)) throw new Error(BLOCKED);
+async function checkedPreview(given: string, places: Places, allowed: (name: string) => boolean) {
+  if (!allowed(given)) throw new Refused("type");
   const resolve = (root: string) => realpath(root).catch(() => null);
+  const temps: string[] = [];
+  let path = given;
+  for (const temp of places.temp ?? []) {
+    const folder = await resolve(temp);
+    if (!folder || !systemTempFolder(temp, folder)) continue;
+    temps.push(folder);
+    // Past the system's own link to it. Any other link in the path is still refused below.
+    const inside = below(temp, given);
+    if (inside) path = join(folder, ...inside);
+  }
+  const real = await resolve(path);
+  if (!real) throw new Refused("missing", MISSING);
+  // Every check below runs on the real path.
+  if (followedLink(path, real)) throw new Refused("file");
+  if (!allowed(real)) throw new Refused("type");
   const home = (await resolve(places.home)) ?? places.home;
   const worktrees = await resolve(places.worktrees);
   const inHome = below(home, real);
@@ -178,21 +218,25 @@ async function checkedPreview(path: string, places: Places, allowed: (name: stri
   // Not a folder around the home, which would open all of it.
   const inOwn = own !== null && own !== home && !below(own, home) ? below(own, real) : null;
   const visible = (parts: string[] | null) => parts !== null && parts.every((part) => !part.startsWith("."));
-  if (!visible(inOwn) && inHome?.[0].toLowerCase() === "library") throw new Error(BLOCKED);
+  const inTemp = temps.some((temp) => visible(below(temp, real)));
+  if (!visible(inOwn) && inHome?.[0].toLowerCase() === "library") throw new Refused("folder");
+  // Whether it's only allowed as a temporary file.
+  let temporary = false;
   // A project in a hidden folder of the home (~/.config, say) holds credentials; nimis's own
   // worktrees folder, hidden by default, doesn't.
   if (!visible(inOwn) && !visible(inHome) && !(worktrees && visible(below(worktrees, real)))) {
-    if (inHome) throw new Error(BLOCKED);
-    const roots = await Promise.all([...new Set(places.roots())].map(resolve));
-    if (!roots.some((root) => root && visible(below(root, real)))) throw new Error(BLOCKED);
+    const roots = inHome ? [] : await Promise.all([...new Set(places.roots())].map(resolve));
+    temporary = !roots.some((root) => root && visible(below(root, real)));
+    if (temporary && !inTemp) throw new Refused("folder");
   }
   const expected = await lstat(real);
   // Bind the open descriptor to the checked path even if a parent was swapped during open.
-  if (await realpath(real) !== real) throw new Error(BLOCKED);
+  if (await realpath(real) !== real) throw new Refused("file");
   function check(info: Stats) {
-    if (info.dev !== expected.dev || info.ino !== expected.ino) throw new Error(BLOCKED);
-    if (info.isDirectory()) throw new Error("This is a folder, not a file.");
-    if (!info.isFile() || info.mode & 0o111 || info.nlink !== 1) throw new Error(BLOCKED);
+    if (info.dev !== expected.dev || info.ino !== expected.ino) throw new Refused("file");
+    if (temporary && info.uid !== process.getuid?.()) throw new Refused("owner");
+    if (info.isDirectory()) throw new Refused("file", "This is a folder, not a file.");
+    if (!info.isFile() || info.mode & 0o111 || info.nlink !== 1) throw new Refused("file");
   }
   return { real, check };
 }

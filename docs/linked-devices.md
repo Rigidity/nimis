@@ -67,6 +67,8 @@ Opening Finder, editors or terminals, changing project settings, managing projec
 
 New features work with threads on this Mac first. Support for linked Macs is added when a feature needs it, and each feature's docs say whether it has it. A tool without it refuses a linked Mac's thread and names the Mac. `link`, `unlink`, `set_link_role` and `change_settings` work this way.
 
+[Images in replies](conversations.md#images-in-replies) that are files on the other Mac don't show here. The reply says to open the thread there.
+
 Schedules live on the desktop that runs them. Creation follows the target thread or assistant. For a new thread, specify `device` from `list_threads`. Use that same device for `preview_schedule`, `list_schedules`, edits, pause, Run now and deletion. The destination resolves its own projects, roles, clock and time zone. A project ID from here travels by name. An assistant and its watched thread must live on the same desktop. Older versions refuse paired scheduling. Delegated creation requires control sharing in both directions.
 
 Before delegated work starts, the destination needs live confirmation of the creator's current authority. When the creator's desktop is offline, the due time stays pending. Missed runs coalesce into one on reconnect. Unlinking disables future delegated runs, even after pairing again. A user-owned idle follow-up has no creator dependency, just as locally. The creator's desktop remembers schedule dependencies for settlement and cleanup, refreshed on changes and pairing polls. A new thread on the destination has no local parent, as with paired `create_thread`.
