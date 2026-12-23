@@ -9,6 +9,7 @@ import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react
 import { createContext, type FormEvent, type ReactNode, useContext, useRef, useState } from "react";
 import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
+import { editedNames } from "@shared/plainNames";
 import { duplicateRole, ROLE_CONTEXT, roleSummary, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -370,7 +371,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
     setSaving(true);
     try {
       if (review) await window.nimis.approveWorkerRole(review.id, draft);
-      else await window.nimis.createTemplate(draft);
+      else await window.nimis.createTemplate({ ...draft, plainNames: editedNames(last.current, draft.text) });
       onClose();
     } catch (err) {
       showError(err);

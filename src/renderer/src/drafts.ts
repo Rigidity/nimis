@@ -109,7 +109,7 @@ export class DraftStore {
     const message = this.message(key);
     const text = message.text.trim();
     const offset = message.text.length - message.text.trimStart().length;
-    return { text, plainNames: message.plainNames?.map(pos => pos - offset) };
+    return message.plainNames?.length ? { text, plainNames: message.plainNames.map(pos => pos - offset) } : { text };
   }
 
   /** Calls `listener` whenever the draft under `key` is saved; returns the unsubscribe. */
@@ -124,8 +124,9 @@ export class DraftStore {
   }
 
   /** Saves the draft; an empty one is removed rather than kept. */
-  set(key: string, text: string): boolean {
-    return this.save(key, { text, plainNames: editedNames(this.message(key), text) });
+  set(key: string, text: string, picked?: number): boolean {
+    const names = editedNames(this.message(key), text);
+    return this.save(key, { text, plainNames: names.filter(pos => pos !== picked) });
   }
 
   save(key: string, message: MessageText): boolean {
@@ -191,9 +192,9 @@ export const drafts = new DraftStore(() => globalThis.localStorage);
  * the store, so a write that outlives the component it came from (a failed send restoring the text
  * after the user switched threads and back, a toast's Undo) shows in whichever composer has the key.
  */
-export function useDraft(key: string, store = drafts): [string, (text: string) => void] {
+export function useDraft(key: string, store = drafts): [string, (text: string, picked?: number) => void] {
   const subscribe = useCallback((listener: () => void) => store.subscribe(key, listener), [key, store]);
   const text = useSyncExternalStore(subscribe, () => store.get(key));
-  const set = useCallback((next: string) => store.set(key, next), [key, store]);
+  const set = useCallback((next: string, picked?: number) => store.set(key, next, picked), [key, store]);
   return [text, set];
 }

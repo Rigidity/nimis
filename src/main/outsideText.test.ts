@@ -3,6 +3,7 @@ import type { CreateThreadInput } from "@shared/types";
 import { referenceText, replyBlock } from "@shared/messageRefs";
 import { parsePrReport, prActivityMessage } from "@shared/notices";
 import { withSenderNote } from "@shared/threadRefs";
+import { duplicateRole } from "@shared/templates";
 import { joinMessage } from "@shared/plainNames";
 import { codexInput } from "./codex/events";
 import { FakeRunner } from "../sandbox/fakeRunner";
@@ -399,9 +400,10 @@ it("keeps plain names through queue edits and steering", async () => {
   const mixed = joinMessage(["$title — $choice", { text: "Use $mine" }]);
   t.backend.sendUserMessage(id, mixed.text, [], false, mixed.plainNames);
   const [item] = t.backend.getQueue(id).items;
-  t.backend.updateQueuedMessage(item.id, { editor: "w", text: "$also " + mixed.text });
+  t.backend.updateQueuedMessage(item.id, { editor: "w", text: "$also " + mixed.text + " and $title" });
+  t.backend.updateQueuedMessage(item.id, { editor: "w", text: "$also " + mixed.text.slice("$title ".length) + " and $title" });
   await t.backend.sendQueuedMessage(item.id, "steer");
-  expect(t.names(id)).toEqual(["$also", "$mine"]);
+  expect(t.names(id)).toEqual(["$also", "$mine", "$title"]);
   t.backend.sendUserMessage(id, "$old");
   const call = toolsOf(t.backend, self);
   const queue = JSON.parse(await call("get_queue", { threadId: id }));
@@ -420,10 +422,11 @@ it("keeps the names the user supplies in a role and in the assignment", async ()
   const role = { kind: "role" as const, text: "$docs", projectId: t.project.id, workspace: null, model: null, effort: null, permissionMode: null };
   await t.backend.proposeWorkerRole(self, { ...role, name: "Theirs" });
   t.backend.createTemplate({ ...role, name: "Mine" });
+  for (const role of t.backend.listTemplates()) t.backend.createTemplate(duplicateRole(role));
   for (const { id, name } of t.backend.listTemplates()) {
     const workerRole = t.backend.updateTemplate(id, { text: "\n$docs and $extra" });
     const made = await t.start("$mine", { ...codex, workerRole });
     expect(t.stored(made)[0]).toBe("$docs and $extra\n\n$mine");
-    expect(t.names(made)).toEqual(name === "Mine" ? ["$docs", "$extra", "$mine"] : ["$extra", "$mine"]);
+    expect(t.names(made)).toEqual(name.startsWith("Mine") ? ["$docs", "$extra", "$mine"] : ["$extra", "$mine"]);
   }
 });

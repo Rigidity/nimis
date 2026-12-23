@@ -762,7 +762,7 @@ it("pages history and streams in the other direction, steering, queuing and refu
   sessions.get(id)!.onEvent({ type: "stream-start", text: true });
   sessions.get(id)!.onEvent({ type: "stream-text", text: "uncommitted text" });
   const first = await call({ kind: "read", id, after: 0 });
-  expect(first.conversation).toMatchObject({ more: true, partial: "uncommitted text", canSteer: true });
+  expect(first.conversation).toMatchObject({ more: true, partial: "uncommitted text", canSteer: true, acceptsPlainNames: true });
   const rest = await call({ kind: "read", id, after: first.events!.at(-1)!.seq });
   expect(rest.conversation?.more).toBe(false);
   expect([...first.events!, ...rest.events!]).toEqual(a.backend.getEvents(id));

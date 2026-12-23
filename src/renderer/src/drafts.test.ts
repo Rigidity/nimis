@@ -215,3 +215,21 @@ it("keeps names plain in suggested answers through edits and a restart", () => {
   expect(restored.text).toBe(text.trimStart() + "$last");
   expect(restored.plainNames).toEqual(["$docs", "$choice", "$other"].map(name => restored.text.indexOf(name)));
 });
+
+it("keeps identical names separate when the draft changes and honors a picker choice", () => {
+  const store = new DraftStore(() => undefined);
+  const key = threadDraftKey("t");
+  store.set(key, "Use $docs");
+  expect(store.trimmed(key)).toStrictEqual({ text: "Use $docs" });
+  store.save(key, store.withAnswer(key, "Why $docs? — Yes"));
+  store.set(key, store.get(key) + " later");
+  expect(store.trimmed(key).plainNames).toEqual([store.get(key).lastIndexOf("$")]);
+  store.set(key, "Use $docs");
+  expect(store.trimmed(key)).toStrictEqual({ text: "Use $docs" });
+  store.save(key, store.withAnswer(key, "Why $docs:"));
+  store.set(key, "Why $docs:");
+  store.set(key, "Why $docs");
+  expect(store.trimmed(key).plainNames).toEqual([4]);
+  store.set(key, "Why $docs ", 4);
+  expect(store.trimmed(key)).toStrictEqual({ text: "Why $docs" });
+});

@@ -1331,7 +1331,9 @@ function projectDefaultsField(raw: unknown): Pick<Project, "defaults"> {
 }
 
 function toTemplate(r: Row): PromptTemplate {
+  const names = typeof r.plain_names === "string" ? JSON.parse(r.plain_names) as number[] : r.kind === "role" ? plainNames(r.text as string) : [];
   return {
+    ...(names.length && { plainNames: names }),
     id: r.id as string,
     kind: r.kind as TemplateKind,
     projectId: (r.project_id as string | null) ?? null,
@@ -3176,13 +3178,8 @@ export class Store {
     return r ? toTemplate(r as Row) : undefined;
   }
 
-  roleNames(role: PromptTemplate): number[] {
-    const names = this.db.prepare("SELECT plain_names FROM templates WHERE id = ?").get(role.id)?.plain_names;
-    return typeof names === "string" ? JSON.parse(names) : plainNames(role.text);
-  }
-
   /** Adds the template, or replaces the one with its id (keeping when it was made). */
-  saveTemplate(t: PromptTemplate, names: number[] = []): void {
+  saveTemplate(t: PromptTemplate): void {
     this.db
       .prepare(
         `INSERT INTO templates (id, kind, project_id, name, text, workspace, permission_mode, model, effort, created_at, updated_at, plain_names)
@@ -3191,7 +3188,7 @@ export class Store {
            workspace = excluded.workspace, permission_mode = excluded.permission_mode, model = excluded.model, effort = excluded.effort, plain_names = excluded.plain_names,
            updated_at = excluded.updated_at`,
       )
-      .run(t.id, t.kind, t.projectId, t.name, t.text, t.workspace, t.permissionMode, t.model, t.effort, t.createdAt, t.updatedAt, JSON.stringify(names));
+      .run(t.id, t.kind, t.projectId, t.name, t.text, t.workspace, t.permissionMode, t.model, t.effort, t.createdAt, t.updatedAt, JSON.stringify(t.plainNames ?? []));
   }
 
   deleteTemplate(id: string): void {

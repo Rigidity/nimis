@@ -425,6 +425,11 @@ export function PairedConversation({
         return;
       }
     }
+    const message = drafts.trimmed(key);
+    if (message.plainNames && !current?.acceptsPlainNames && (kind === "queue" || kind === "send" || kind === "steer")) {
+      toast.error("Update Nimis on " + machine + " to send this suggested answer.");
+      return;
+    }
     wait("yes");
     try {
       const op = { id, operation: crypto.randomUUID(), revision: create ? defaults.revision : current!.revision };
@@ -433,7 +438,7 @@ export function PairedConversation({
           ? { ...op, kind, workspace, text: draft }
           : kind === "interrupt" || kind === "resume"
             ? { ...op, kind }
-            : { ...op, kind, ...drafts.trimmed(key) },
+            : { ...op, kind, ...message },
       );
       if (create && !result.created) throw new Error("No thread ID received.");
       if (kind !== "interrupt" && kind !== "resume") write("");

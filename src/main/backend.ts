@@ -2748,10 +2748,10 @@ export class Backend {
     return this.store.listTemplates();
   }
 
-  createTemplate(input: TemplateInput, names?: number[]): PromptTemplate {
+  createTemplate({ plainNames, ...input }: TemplateInput): PromptTemplate {
     const now = Date.now();
-    const template = { ...this.checkTemplate(input), id: randomUUID(), createdAt: now, updatedAt: now };
-    this.store.saveTemplate(template, names);
+    const template = { ...this.checkTemplate(input), ...(plainNames?.length && { plainNames }), id: randomUUID(), createdAt: now, updatedAt: now };
+    this.store.saveTemplate(template);
     this.emit({ type: "templates-changed" });
     return template;
   }
@@ -2762,9 +2762,11 @@ export class Backend {
     if (input.kind !== undefined && input.kind !== existing.kind && (existing.kind === "role" || input.kind === "role")) {
       throw new Error("Create a separate worker role.");
     }
-    const template = { ...existing, ...this.checkTemplate({ ...existing, ...input }), updatedAt: Math.max(existing.updatedAt + 1, Date.now()) };
-    if (existing.kind === "role") names ??= editedNames({ text: existing.text, plainNames: this.store.roleNames(existing) }, template.text);
-    this.store.saveTemplate(template, names);
+    const { plainNames: _, ...fields } = existing;
+    const template: PromptTemplate = { ...fields, ...this.checkTemplate({ ...fields, ...input }), updatedAt: Math.max(existing.updatedAt + 1, Date.now()) };
+    names ??= editedNames(existing, template.text);
+    if (names.length) template.plainNames = names;
+    this.store.saveTemplate(template);
     this.emit({ type: "templates-changed" });
     return template;
   }
@@ -3298,7 +3300,7 @@ export class Backend {
     const fields = { name, text, projectId, permissionMode, model, workspace, effort };
     const names = editedNames({ text: proposed, plainNames: plainNames(proposed) }, text);
     if (current) this.updateTemplate(current.id, fields, names);
-    else this.createTemplate({ kind: "role", ...fields }, names);
+    else this.createTemplate({ kind: "role", ...fields, plainNames: names });
   }
 
   /** Roles are explicitly shared. Only ordinary local callers can start persistent workers. */
@@ -3761,7 +3763,7 @@ export class Backend {
       if (!current) throw new Error("Worker role changed or became unavailable during setup.");
       if (input.fromUser && !fromThread) {
         const offset = current.text.length - current.text.replace(/^[\r\n]+/, "").length;
-        roleNames = this.store.roleNames(current).map(pos => pos - offset);
+        roleNames = current.plainNames?.map(pos => pos - offset);
       }
       prompt = rolePrompt(current, input.fromUser ? input.prompt.trimEnd() : assignment);
       checkCommand(prompt, provider, false, !!input.attachments?.length);

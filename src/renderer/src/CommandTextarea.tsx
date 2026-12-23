@@ -13,7 +13,7 @@ import { choiceIndex, commandChoices, commandToken, type Choice } from "./slashC
 interface Props {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   value: string;
-  setValue: (text: string) => void;
+  setValue: (text: string, picked?: number) => void;
   model: string | null;
   providers: readonly ProviderId[];
   onModel: (model: string) => void;
@@ -103,7 +103,7 @@ export function CommandTextarea({ textareaRef, value, setValue, model, providers
     reset(null);
     const inserted = insertAt(value, token.start, token.end, replacement);
     pendingCursor.current = inserted.cursor;
-    setValue(inserted.draft);
+    setValue(inserted.draft, replacement.startsWith("$") ? token.start : undefined);
   }
 
   return <>

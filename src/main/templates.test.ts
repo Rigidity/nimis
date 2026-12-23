@@ -28,7 +28,7 @@ describe("templates and snippets", () => {
     const store = new Store(file);
     const role = store.getTemplate("r")!;
     expect(role.text).toBe("See $docs");
-    expect(store.roleNames(role)).toEqual([4]);
+    expect(role.plainNames).toEqual([4]);
     store["db"].close();
   });
 
