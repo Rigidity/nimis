@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { TurnUsage } from "@shared/types";
 import { isProviderId, PROVIDER_IDS, type ProviderId, providerLabel } from "@shared/providers";
 import { CodexHistoryView } from "./CodexHistoryView";
+import { PrOutcomesView } from "./PrOutcomesView";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -25,13 +26,22 @@ import {
   usageMeasures,
 } from "./usageHistory";
 
+/** A provider's own history, or what merged PRs took with either. */
+export type HistoryTab = ProviderId | "prs";
+
+export const HISTORY_SUBTITLES: Record<HistoryTab, string> = {
+  claude: "Where Claude usage went by day, project and thread.",
+  codex: "Codex requests and ChatGPT subscription limits.",
+  prs: "What each merged PR took, and the models that worked on it.",
+};
+
 const dayName = (start: number, today: number, style: "short" | "long" = "long") =>
   start === today
     ? "Today"
     : new Date(start).toLocaleDateString(undefined, style === "short" ? { month: "short", day: "numeric" } : { weekday: "short", month: "short", day: "numeric" });
 
 /** Keep the previous results during a refresh only if they cover the requested range. */
-function useHistory<T>(provider: ProviderId, load: (since: number) => Promise<T>, since: number): T | null {
+function useHistory<T>(provider: HistoryTab, load: (since: number) => Promise<T>, since: number): T | null {
   const [data, setData] = useState<{ since: number; value: T } | null>(null);
   useEffect(() => {
     let live = true;
@@ -61,7 +71,7 @@ function useHistory<T>(provider: ProviderId, load: (since: number) => Promise<T>
     const off = window.nimis.onEvent((e) => {
       // A finished turn's row is written before its result updates the thread.
       // A paired device that reconnects may have missed some.
-      if (e.type === "resync" || (e.type === "thread-updated" && e.thread.provider === provider)) later();
+      if (e.type === "resync" || (e.type === "thread-updated" && (provider === "prs" || e.thread.provider === provider))) later();
       if (e.type === "thread-deleted" || e.type === "projects-changed") later();
       if (provider === "codex" && (e.type === "codex-tokens-updated" || (e.type === "usage-updated" && e.provider === provider))) later();
     });
@@ -76,8 +86,8 @@ function useHistory<T>(provider: ProviderId, load: (since: number) => Promise<T>
 }
 
 interface HistoryProps {
-  provider: ProviderId;
-  onProviderChange: (provider: ProviderId) => void;
+  provider: HistoryTab;
+  onProviderChange: (provider: HistoryTab) => void;
   onOpenThread: (threadId: string) => void;
 }
 
@@ -87,11 +97,12 @@ export function UsageHistoryView({ provider, onProviderChange, onOpenThread }: H
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <ToggleGroup type="single" variant="outline" size="sm" value={provider} aria-label="Provider"
-          onValueChange={(v) => isProviderId(v) && onProviderChange(v)}>
+        <ToggleGroup type="single" variant="outline" size="sm" value={provider} aria-label="History"
+          onValueChange={(v) => (isProviderId(v) || v === "prs") && onProviderChange(v)}>
           {PROVIDER_IDS.map((id) => (
             <ToggleGroupItem key={id} value={id} className="h-7 px-2.5 text-xs">{providerLabel(id)}</ToggleGroupItem>
           ))}
+          <ToggleGroupItem value="prs" className="h-7 px-2.5 text-xs">Merged PRs</ToggleGroupItem>
         </ToggleGroup>
         <ToggleGroup type="single" variant="outline" size="sm" value={String(days)} onValueChange={(v) => v && setDays(Number(v))} aria-label="Range">
           {HISTORY_RANGES.map((n) => (
@@ -101,7 +112,7 @@ export function UsageHistoryView({ provider, onProviderChange, onOpenThread }: H
           ))}
         </ToggleGroup>
       </div>
-      {provider === "codex" ? <CodexHistory days={days} onOpenThread={onOpenThread} /> : <ClaudeHistory days={days} onOpenThread={onOpenThread} />}
+      {provider === "prs" ? <PrHistory days={days} /> : provider === "codex" ? <CodexHistory days={days} onOpenThread={onOpenThread} /> : <ClaudeHistory days={days} onOpenThread={onOpenThread} />}
     </>
   );
 }
@@ -110,6 +121,11 @@ function CodexHistory({ days, onOpenThread }: Pick<HistoryProps, "onOpenThread">
   const [chosen, setChosen] = useState<string>();
   const history = useHistory("codex", window.nimis.getCodexHistory, dayStart(Date.now(), days - 1));
   return history && <CodexHistoryView onOpenThread={onOpenThread} history={history} days={days} chosen={chosen} onChoose={setChosen} />;
+}
+
+function PrHistory({ days }: { days: number }) {
+  const prs = useHistory("prs", window.nimis.getPrOutcomes, dayStart(Date.now(), days - 1));
+  return prs && <PrOutcomesView prs={prs} days={days} />;
 }
 
 async function loadClaude(since: number): Promise<TurnUsage[]> {

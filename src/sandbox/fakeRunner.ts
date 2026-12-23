@@ -91,6 +91,8 @@ export interface FakeRunnerOptions {
  *              new worktree working slowly ("slow"), and one in the project folder that calls Bash
  *              ("tool"), watching both, then sends that one a message (`mcp__nimis__create_thread`,
  *              `mcp__nimis__send_message`), each needing approval in Auto
+ * - "recordpr <pr> [rounds] [fixes <pr>]"  reports a PR's review rounds and the PR it fixes
+ *              (`mcp__nimis__record_pr_outcome`)
  * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
  * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
@@ -801,6 +803,21 @@ export class FakeRunner implements AgentRunner {
         });
         await wait(300);
         this.assistant([{ type: "text", text: result ? `The relaunch tool said: ${result}` : "OK, I won't." }]);
+      } else if (/\brecordpr\b/.test(lower)) {
+        steps++;
+        // "recordpr octo/demo#30 3 fixes octo/demo#12": its review rounds and the PR whose bug it fixes, either left out.
+        const [, pr = "", rounds, fixes] = /recordpr (\S+)(?: (\d+))?(?: fixes (\S+))?/.exec(lower) ?? [];
+        const input = { pr, ...(rounds && { reviewRounds: Number(rounds) }), ...(fixes && { fixes: [fixes] }) };
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__record_pr_outcome", input }]);
+        let reply = "Not recorded.";
+        await callTool(id, "mcp__nimis__record_pr_outcome", input, async () => {
+          const result = await this.hooks.nimis.call("record_pr_outcome", input);
+          reply = result.content[0].text;
+          return result;
+        });
+        await wait(300);
+        this.assistant([{ type: "text", text: reply }]);
       } else if (lower.includes("mcp")) {
         steps++;
         const link = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { target: "octo/demo#21", role: "reviewing" } };

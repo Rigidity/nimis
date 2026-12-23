@@ -1543,6 +1543,13 @@ for (const path of ["server", "direct"] as const) {
     await invoke("link", { threadId, target: link });
     await invoke("set_link_role", { threadId, link, role: "reviewing" });
     await invoke("unlink", { threadId, link });
+    // Either role reports on a PR another thread worked on, since a coordinator knows its workers' reviews.
+    await invoke("record_pr_outcome", { pr: "acme/app#7", reviewRounds: 2 }, /No thread on this computer has worked on/);
+    await backend.addLink(threadId, "https://github.com/acme/app/pull/7", "implementing");
+    await invoke("record_pr_outcome", { pr: "acme/app#7" }, /reviewRounds, fixes or both/);
+    await invoke("record_pr_outcome", { pr: "acme/app#7", reviewRounds: 2, fixes: ["acme/app#3"] });
+    expect(t.store["db"].prepare("SELECT review_rounds, fixes FROM prs WHERE pr = 'acme/app#7'").get()).toEqual({ review_rounds: 2, fixes: '["acme/app#3"]' });
+    await backend.removeLink(threadId, t.store.findLink(threadId, "acme/app#7")!.id);
 
     const send = async (text: string) => JSON.parse(await invoke("send_message", { threadId, text }));
     const first = await send("first");

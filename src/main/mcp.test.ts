@@ -197,6 +197,7 @@ describe("nimis MCP server", () => {
       "link",
       "unlink",
       "set_link_role",
+      "record_pr_outcome",
       "get_usage",
       "relaunch_nimis",
     ]);
@@ -230,6 +231,7 @@ describe("nimis MCP server", () => {
     const t = await setUp();
     expect(await t.fails("link", {})).toMatch(/target/);
     expect(await t.fails("set_link_role", { link: "#1", role: "watching" })).toMatch(/role/);
+    expect(await t.fails("record_pr_outcome", { pr: "#1", reviewRounds: -1 })).toMatch(/reviewRounds/);
     expect(await t.fails("get_thread", { threadId: "nope" })).toMatch(/No thread has the id "nope"/);
   });
 });
@@ -369,6 +371,7 @@ describe("reading", () => {
       { limit: "Weekly", used: expect.stringMatching(/^\d+%$/), resetsAt: expect.any(String) },
     ]);
     expect(usage.thisThreadCostUsd).toBe(0.01);
+    expect(usage.mergedPrs).toMatch(/^No usage by model recorded/);
   });
 });
 

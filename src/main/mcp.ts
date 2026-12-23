@@ -24,6 +24,7 @@ import { messageRefs, ownWords, shortQuotes } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
+import { outcomeSummary, outcomeTools } from "./prOutcomes";
 import { slotTools } from "./mcpSlots";
 import { settingsChangeShape } from "./settingsTool";
 import { themeTools } from "./themeTool";
@@ -128,7 +129,7 @@ export const workerShape = {
   prompt: z.string().describe("Include the requested outcome, target and relevant instructions. Nothing from this conversation is passed along automatically."),
   title: z.string().optional().describe("Short initial name. Nimis can refresh it."),
   links: z
-    .array(z.object({ target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123."), role: role.optional().describe("Default implementing.") }))
+    .array(z.object({ target: z.string().describe("A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123."), role: role.optional().describe("Default implementing. Use reviewing for a reviewer.") }))
     .optional()
     .describe(
       "Exact implementation or review links. Defaults to first GitHub or Jira URL in prompt. Omit for @no-project.",
@@ -673,7 +674,9 @@ const TOOLS = {
       const paired = backend.desktops.pairedTarget(args.threadId);
       const overrode = paired ? await backend.desktops.confirmWorker(self, paired, args.completionToken, args.userRequested)
         : backend.confirmWorker(self, args.threadId, args.completionToken, args.userRequested);
-      return `Recorded for automatic checks after your report. The worker is still active.${overrode ? " " + overrode : ""}`;
+      const unreported = paired ? [] : backend.unreportedPrs(args.threadId);
+      return [`Recorded for automatic checks after your report. The worker is still active.`, overrode,
+        unreported.length && `If you know how many review rounds ${unreported.join(", ")} took, record it with record_pr_outcome.`].filter(Boolean).join(" ");
     },
   }),
 
@@ -828,9 +831,10 @@ const TOOLS = {
     },
   }),
 
+  ...outcomeTools(def),
   get_usage: def({
     description:
-      "Last reported provider limits, resets, weekly stop threshold, worker model routing and thread cost. API keys show cost only.",
+      "Last reported provider limits, resets, weekly stop threshold, worker model routing, thread cost and what merged PRs took by model. API keys show cost only.",
     shape: {},
     readOnly: true,
     run: async ({ backend, self }) => {
@@ -856,6 +860,7 @@ const TOOLS = {
         plans: Object.fromEntries(providers.map((p) => [providerLabel(p), plan(all[p])])),
         ...(stopAt !== null ? { stopsProviderAtWeekly: `${stopAt}%` } : {}),
         ...workerModelRules(backend),
+        ...outcomeSummary(backend),
         thisThreadProvider: providerLabel(thread.provider),
         thisThreadCostUsd: usd(thread.costUsd),
       };

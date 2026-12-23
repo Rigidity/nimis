@@ -793,6 +793,9 @@ describe("CodexRunner", () => {
     await tick();
     request(9240);
     const { tokens, snapshots } = t.backend.getCodexHistory(0);
+    const model = t.backend.listThreads()[0].model;
+    expect(model).toMatch(/^gpt/);
+    expect(t.store["db"].prepare("SELECT DISTINCT model FROM codex_requests").all()).toEqual([{ model }]);
     expect(tokens.reduce((sum, r) => sum + r.input + r.output, 0)).toBe(240);
     expect(snapshots).toEqual([{ source: "report", at: expect.any(Number), windowId: "five_hour", utilization: 0.3, resetsAt: null }]);
     expect(t.backend.getUsageHistory(0)).toEqual([]);

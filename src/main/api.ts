@@ -308,6 +308,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     getUsage: () => backend.getUsage(),
     getUsageHistory: (since: number) => backend.getUsageHistory(since),
     getCodexHistory: (since: number) => backend.getCodexHistory(since),
+    getPrOutcomes: (since: number) => backend.getPrOutcomes(since),
     listSchedules: () => backend.listSchedules(),
     createSchedule: (input: ScheduleInput) => backend.createSchedule(input),
     updateSchedule: (id: string, input: ScheduleInput) => backend.scheduleTools.withOwner(id, () => backend.updateSchedule(id, input), true),
