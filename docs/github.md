@@ -39,7 +39,7 @@ With a PR open in **Changes**, select lines in its diff and choose where the com
 
 GitHub takes comments only on changed lines and the three around them. Nimis says so when you select others.
 
-The review is saved on the device you write it on until it's posted, and stays if posting fails. If the connection drops before GitHub answers, submit it again: Nimis first checks whether GitHub has it from the earlier try, so it isn't posted twice.
+The review is saved on the device you write it on until it's posted, and stays if posting fails. If the connection drops before GitHub answers, submit it again: Nimis first checks whether GitHub has it from the earlier try, so it isn't posted twice. A review that wasn't finished is marked on the **Review on GitHub** button.
 
 If someone pushes while you're writing, your line comments are still posted on the commit you wrote them on. An approval has to be for the PR's latest commit, so refresh, look at the changes and choose **Approve** again. If you have an unfinished review of the PR on GitHub itself, submit or discard it there first.
 

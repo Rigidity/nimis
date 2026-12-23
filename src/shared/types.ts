@@ -2326,7 +2326,7 @@ export interface NimisApi {
    * Posts the user's review of a linked PR to GitHub, all of it or nothing. `tried` are earlier sends of
    * it whose outcome isn't known: if GitHub has one of those, nothing is posted.
    */
-  submitPrReview(id: string, ref: string, review: import("./prActions").PrReview, tried?: import("./prActions").PrReview[]): Promise<import("./prActions").PostedReview>;
+  submitPrReview(id: string, ref: string, review: import("./prActions").PrReview, tried: import("./prActions").PrReview[]): Promise<import("./prActions").PostedReview>;
   /** Whether a linked PR can merge, and how, asked of GitHub now. */
   prMergeStatus(id: string, ref: string): Promise<import("./prActions").PrMergeStatus>;
   /** Merges a linked PR, or sets it to merge by itself, if its head is still the commit given. Rejects with what's holding it back. */

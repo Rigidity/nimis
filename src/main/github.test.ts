@@ -359,6 +359,10 @@ esac`);
     const bad = fakeWriter('{"message":"Unprocessable Entity","errors":["Line could not be resolved"]}', 1, "gh: Unprocessable Entity (HTTP 422)");
     await expect(bad.gh.postReview("a/b", 7, review)).rejects.toThrow("Line could not be resolved");
     await expect(fakeGh("", 1, "error connecting to api.github.com").gh.postReview("a/b", 7, review)).rejects.toThrow("error connecting");
+    // Not the whole command, which is what Node says.
+    const slow = fakeGh("", 0);
+    writeFileSync(join(slow.dir, "gh"), "#!/bin/sh\nexec sleep 5\n");
+    await expect(new GhCli(join(slow.dir, "gh"), 200).postReview("a/b", 7, review)).rejects.toThrow(/^GitHub didn’t answer in time\.$/);
     await expect(fakeGh("", 4, "please run: gh auth login").gh.postReview("a/b", 7, { ...review, body: "x".repeat(1_000_000) })).rejects.toBeInstanceOf(GitHubUnavailable);
   });
 

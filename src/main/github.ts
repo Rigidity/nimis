@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import type { BranchPr, ChecksState, DiffHunk, FailedCheck, GitHubState, PrStatus } from "@shared/types";
 import { findCommand } from "./commands";
-import { CHECK_FIELDS, currentChecks, failedCheck, isRunning, type Node, nodesOf, parseJson, rateLimitOf, REVIEW_STATE, text } from "./githubAnswers";
+import { CHECK_FIELDS, currentChecks, failedCheck, isPassed, isRunning, type Node, nodesOf, parseJson, rateLimitOf, REVIEW_STATE, text } from "./githubAnswers";
 import { githubFields } from "./links";
 import { buildDiscussionQuery, cleanLog, type DiscussionAnswer, parseDiscussion } from "./prDiscussion";
 import type { CheckLog, PrCheck } from "@shared/prDiscussion";
@@ -338,8 +338,6 @@ function itemFrom(node: Node | null | undefined): GitHubItem | null {
 }
 
 const ROLLUP_STATE: Record<string, ChecksState> = { SUCCESS: "passing", FAILURE: "failing", ERROR: "failing", PENDING: "pending", EXPECTED: "pending" };
-const isPassed = (node: Node) =>
-  node.__typename === "StatusContext" ? node.state === "SUCCESS" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(node.conclusion));
 
 /** A commit's checks, from the CHECK_ROLLUP_FIELDS of a GraphQL answer. */
 function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "running"> {
@@ -561,7 +559,7 @@ export class GhCli implements GitHub {
   private path: string | null;
 
   /** `gh` is the gh to run; by default the one on the PATH, or in one of the usual places. */
-  constructor(readonly gh?: string) {
+  constructor(readonly gh?: string, private timeoutMs = GH_TIMEOUT_MS) {
     this.path = gh ?? null;
   }
 
@@ -728,7 +726,7 @@ export class GhCli implements GitHub {
           // project folder that's gone mustn't look like gh missing (both are ENOENT).
           cwd: existsSync(cwd) ? cwd : homedir(),
           signal,
-          timeout: GH_TIMEOUT_MS,
+          timeout: this.timeoutMs,
           maxBuffer,
           // Never stop to ask anything, and keep the output plain.
           env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" },
@@ -744,7 +742,8 @@ export class GhCli implements GitHub {
           if (code === 4 || /gh auth login/.test(stderr)) {
             return reject(new GitHubUnavailable("gh isn't logged in (run `gh auth login`), so Nimis can't check the state of linked issues and PRs."));
           }
-          const reason = stderr.trim().split("\n")[0] || err.message;
+          // Its own message is the whole command, query and all.
+          const reason = err.killed && !code ? "GitHub didn’t answer in time." : stderr.trim().split("\n")[0] || err.message;
           resolve({ stdout, stderr, error: new Error(reason) });
         },
       );

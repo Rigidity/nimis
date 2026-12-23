@@ -2,26 +2,17 @@
 // for everyone who can see the PR, unlike the panel's comments for the thread, so it always says so.
 
 import { GitMerge, GitPullRequest, Loader2 } from "lucide-react";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import type { MergeMethod, MergeOutcome, MergeRequest, PrMergeStatus, ReviewEvent } from "@shared/prActions";
-import type { PrDiscussion } from "@shared/prDiscussion";
-import { type FileChange, shortCommit } from "@shared/types";
+import { shortCommit } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { count } from "./activity";
 import type { DiffQuote } from "./diffQuotes";
 import { errorText } from "./errors";
+import type { ShownPr } from "./prThreads";
 import { approvesShown, lineComment, notReady, reviewDrafts } from "./reviewDraft";
-
-/** The PR on show, and the commit its files and comments are both of; null after a push, until it's refreshed. */
-export interface ShownPr {
-  threadId: string;
-  ref: string;
-  viewed: string | null;
-  files: FileChange[];
-  discussion: PrDiscussion;
-}
 
 function useReviewDraft(threadId: string, ref: string) {
   const get = () => reviewDrafts.get(threadId, ref);
@@ -62,20 +53,22 @@ const EVENTS: { event: ReviewEvent; label: string; submit: string }[] = [
 
 /** The review being written: its verdict, summary and line comments, posted together. */
 export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPosted: () => void; onClose: () => void }) {
-  const { threadId, ref, discussion } = pr;
+  const { threadId, ref, viewed, discussion } = pr;
   const { draft, busy, error } = useReviewDraft(threadId, ref);
   const own = discussion.own === true;
-  const { viewed } = pr;
   const problem = notReady(draft, viewed);
+  const section = useRef<HTMLElement>(null);
   async function submit() {
     const posted = await reviewDrafts.post(threadId, ref, viewed, (review, tried) => window.nimis.submitPrReview(threadId, ref, review, tried));
+    // The reason is with the review, which may have been closed meanwhile.
+    if (!posted && !section.current) toast.error(`Your review of ${ref} wasn’t posted. It’s still in Changes to try again.`);
     if (!posted) return;
     toast.success(posted.was === "already" ? "GitHub already had this review, so it wasn’t posted again" : `Posted your review on ${ref}`, openUrl(posted.url));
     onClose();
     onPosted();
   }
   return (
-    <section aria-label="Your review on GitHub" className="max-h-[50%] shrink-0 space-y-2 overflow-y-auto border-b border-l-2 border-l-info p-2">
+    <section ref={section} aria-label="Your review on GitHub" className="max-h-[50%] shrink-0 space-y-2 overflow-y-auto border-b border-l-2 border-l-info p-2">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <h3 className="flex items-center gap-1.5 font-medium"><GitPullRequest className="size-3.5 shrink-0 text-info" /> Your review on GitHub</h3>
@@ -144,7 +137,7 @@ const OUTCOME: Record<MergeOutcome, string> = { merged: "Merged", "auto-merge": 
 
 /** The PR's buttons for GitHub, in its summary above the files. */
 export function PrActionButtons({ pr, reviewing, onReview, onChanged }: { pr: ShownPr; reviewing: boolean; onReview: () => void; onChanged: () => void }) {
-  const { draft } = useReviewDraft(pr.threadId, pr.ref);
+  const { draft, busy, error } = useReviewDraft(pr.threadId, pr.ref);
   /** The commit on show when the dialog was opened, which is the only one it merges. */
   const [merging, setMerging] = useState<string | null>(null);
   const { state, auto } = pr.discussion;
@@ -152,7 +145,7 @@ export function PrActionButtons({ pr, reviewing, onReview, onChanged }: { pr: Sh
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 pb-3">
       <Button size="xs" variant="outline" aria-expanded={reviewing} onClick={onReview}>
-        <GitPullRequest /> Review on GitHub{draft.comments.length > 0 && ` (${draft.comments.length})`}
+        <GitPullRequest /> Review on GitHub{draft.comments.length > 0 && ` (${draft.comments.length})`}{!busy && (error || draft.tried.length > 0) && " · not finished"}
       </Button>
       {open && (
         <Button size="xs" variant="outline" disabled={pr.viewed === null} title={pr.viewed === null ? "New commits were pushed. Refresh to see them first." : undefined} onClick={() => setMerging(pr.viewed)}>
@@ -160,13 +153,13 @@ export function PrActionButtons({ pr, reviewing, onReview, onChanged }: { pr: Sh
         </Button>
       )}
       {open && auto && <span className="text-info">{AUTO_LABEL[auto]}</span>}
-      {merging !== null && <MergeDialog threadId={pr.threadId} prRef={pr.ref} viewed={merging} moved={pr.viewed !== merging} onChanged={onChanged} onClose={() => setMerging(null)} />}
+      {merging !== null && <MergeDialog threadId={pr.threadId} prRef={pr.ref} viewed={merging} onChanged={onChanged} onClose={() => setMerging(null)} />}
     </div>
   );
 }
 
-/** Asks before merging, with what GitHub says about it right now. `viewed` is the commit it was opened for, `moved` whether the panel shows another by now. */
-function MergeDialog({ threadId, prRef, viewed, moved, onChanged, onClose }: { threadId: string; prRef: string; viewed: string; moved: boolean; onChanged: () => void; onClose: () => void }) {
+/** Asks before merging, with what GitHub says about it right now. `viewed` is the commit it was opened for. */
+function MergeDialog({ threadId, prRef, viewed, onChanged, onClose }: { threadId: string; prRef: string; viewed: string; onChanged: () => void; onClose: () => void }) {
   const [status, setStatus] = useState<PrMergeStatus>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -197,7 +190,7 @@ function MergeDialog({ threadId, prRef, viewed, moved, onChanged, onClose }: { t
           {status ? <>{status.title} · commit <span className="font-mono">{shortCommit(viewed)}</span> into <span className="font-mono">{status.base}</span></> : busy ? "Asking GitHub whether it can merge…" : "Nothing was merged."}
         </DialogDescription>
         <MergePrompt
-          {...{ status, viewed, moved, busy, error, onClose }}
+          {...{ status, viewed, busy, error, onClose }}
           onMerge={(request) => void change(async () => `${OUTCOME[await window.nimis.mergePr(threadId, prRef, request)]} ${prRef}`)}
           onStop={() => void change(async () => { await window.nimis.stopPrAutoMerge(threadId, prRef); return `Auto-merge is off for ${prRef}`; })}
           onAgain={() => void run(load)}
@@ -209,10 +202,9 @@ function MergeDialog({ threadId, prRef, viewed, moved, onChanged, onClose }: { t
 }
 
 /** What the merge dialog says and offers, given where the PR stands. */
-export function MergePrompt({ status, viewed, moved, busy, error, onMerge, onStop, onAgain, onRefresh, onClose }: {
+export function MergePrompt({ status, viewed, busy, error, onMerge, onStop, onAgain, onRefresh, onClose }: {
   status: PrMergeStatus | undefined;
   viewed: string;
-  moved: boolean;
   busy: boolean;
   error: string;
   onMerge: (request: MergeRequest) => void;
@@ -223,7 +215,7 @@ export function MergePrompt({ status, viewed, moved, busy, error, onMerge, onSto
 }) {
   const [picked, pick] = useState<MergeMethod>();
   const method = picked ?? status?.method ?? "merge";
-  const pushed = moved || (!!status && status.head !== viewed);
+  const pushed = !!status && status.head !== viewed;
   const canMerge = !!status && !pushed && status.blocked === null;
   const canAuto = !!status && !pushed && !status.auto && status.autoBlocked === null;
   const merge = (auto: boolean) => status && onMerge({ head: viewed, base: status.base, method, auto });

@@ -37,7 +37,7 @@ export function reviewProblem({ event, body, comments }: Pick<PrReview, "event" 
 
 /**
  * Where a review ended up: posted now, or "already" there from an earlier try whose answer was lost.
- * That one is "older" if the review has been edited since, so what's new in it wasn't posted.
+ * That one is "older" if the review has been edited since or its verdict no longer stands, so not all of it is there.
  */
 export interface PostedReview {
   url: string | null;

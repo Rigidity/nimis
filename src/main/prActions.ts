@@ -5,14 +5,15 @@
 import { type LineComment, MERGE_METHODS, type MergeMethod, type MergeOutcome, type MergeRequest, type PostedReview, type PrMergeStatus, type PrReview, REVIEW_EVENTS, type ReviewEvent, reviewProblem } from "@shared/prActions";
 import { type GitHubState, shortCommit } from "@shared/types";
 import type { GitHub } from "./github";
-import { autoOf, CHECK_FIELDS, checkContexts, currentChecks, failedCheck, isRunning, type Node, nodesOf, parseJson, pullQuery, rateLimitOf, text } from "./githubAnswers";
+import { autoOf, CHECK_FIELDS, checkContexts, currentChecks, failedCheck, isPassed, isRunning, type Node, nodesOf, parseJson, pullQuery, rateLimitOf, text } from "./githubAnswers";
 import { githubFields } from "./links";
 
 type RateLimit = { remaining: number; resetAt: number };
 
 /** A review the user has submitted on a PR. */
 export interface OwnReview {
-  event: ReviewEvent;
+  /** Its verdict, unless that was dismissed. */
+  event: ReviewEvent | "dismissed";
   head: string | null;
   body: string;
   url: string | null;
@@ -51,7 +52,7 @@ function pullFrom(output: string): { pr: Node; repository: Node; rateLimit?: Rat
   return { pr, repository, ...(rateLimit && { rateLimit }) };
 }
 
-const REVIEW_EVENT: Record<string, ReviewEvent> = { APPROVED: "approve", CHANGES_REQUESTED: "request-changes", COMMENTED: "comment" };
+const REVIEW_EVENT: Record<string, OwnReview["event"]> = { APPROVED: "approve", CHANGES_REQUESTED: "request-changes", COMMENTED: "comment", DISMISSED: "dismissed" };
 
 export const buildOwnReviewsQuery = (repo: string, number: number) => pullQuery(repo, number,
   "headRefOid viewerDidAuthor pending: reviews(first: 1, states: PENDING) { totalCount } " +
@@ -78,15 +79,20 @@ export function parseOwnReviews(output: string): OwnReviews {
 
 const plain = (body: string) => body.replace(/\r\n?/g, "\n").trim();
 
-/** The review among the user's that is this one. */
-export function findPosted(reviews: OwnReview[], review: PrReview): OwnReview | undefined {
+/**
+ * The review among the user's that is this one, and whether it still `stands`: a verdict that was dismissed,
+ * or that they've since changed, doesn't. One of those is found only for its line comments, which posting it
+ * again would repeat.
+ */
+export function findPosted(reviews: OwnReview[], review: PrReview): { url: string | null; stands: boolean } | undefined {
   const comment = (path: string, line: number | null, body: string) => JSON.stringify([path, line, plain(body)]);
   const ours = new Set(review.comments.map((c) => comment(c.path, c.end.line, c.body)));
   const at = reviews.findLastIndex((r) =>
-    r.event === review.event && r.head === review.head && plain(r.body) === plain(review.body) &&
+    (r.event === review.event || (r.event === "dismissed" && review.event !== "comment")) && r.head === review.head && plain(r.body) === plain(review.body) &&
     r.total === review.comments.length && r.comments.every((c) => ours.has(comment(c.path, c.line, c.body))));
-  // A verdict the user has since changed can be given again.
-  return at >= 0 && (review.event === "comment" || reviews.slice(at + 1).every((r) => r.event === "comment" || r.event === review.event)) ? reviews[at] : undefined;
+  if (at < 0) return undefined;
+  const stands = review.event === "comment" || (reviews[at].event === review.event && reviews.slice(at + 1).every((r) => r.event === "comment" || r.event === review.event));
+  return stands || review.comments.length ? { url: reviews[at].url, stands } : undefined;
 }
 
 const METHOD_ALLOWED: Record<MergeMethod, string> = { merge: "mergeCommitAllowed", squash: "squashMergeAllowed", rebase: "rebaseMergeAllowed" };
@@ -102,7 +108,6 @@ export function buildMergeQuery(repo: string, number: number) {
 
 const lines = (...said: (string | false)[]) => said.filter((l): l is string => !!l);
 const names = (checks: Node[]) => checks.map((c) => text(c.name) ?? text(c.context) ?? "check").join(", ");
-const passed = (c: Node) => (c.__typename === "StatusContext" ? c.state === "SUCCESS" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(c.conclusion)));
 
 export function parseMergeStatus(output: string): MergeAnswer {
   const { pr, repository, rateLimit } = pullFrom(output);
@@ -114,7 +119,7 @@ export function parseMergeStatus(output: string): MergeAnswer {
   const checks = currentChecks(nodesOf(contexts));
   const required = checks.filter((c) => c.isRequired === true);
   const failed = required.filter((c) => failedCheck(c));
-  const waiting = required.filter((c) => !failedCheck(c) && !passed(c));
+  const waiting = required.filter((c) => !failedCheck(c) && !isPassed(c));
   const others = checks.filter((c) => c.isRequired !== true);
   const othersFailed = others.filter((c) => failedCheck(c));
   const othersRunning = others.filter(isRunning);
@@ -217,15 +222,15 @@ export function checkReview(review: PrReview): PrReview {
   return { event, head, body: plain(body), comments: comments.map((c) => ({ ...c, body: plain(c.body) })) };
 }
 
-/** What a review says, wherever it's posted. */
-const saying = ({ event, body, comments }: PrReview) => JSON.stringify([event, body, comments.map((c) => [c.path, c.start.side, c.start.line, c.end.side, c.end.line, c.body])]);
+/** What a review says. An approval is of its commit; anything else says the same wherever it's posted. */
+const saying = ({ event, head, body, comments }: PrReview) => JSON.stringify([event, event === "approve" && head, body, comments.map((c) => [c.path, c.start.side, c.start.line, c.end.side, c.end.line, c.body])]);
 
 /** How often a PR GitHub is still working out is asked about again, and after how long. */
 const UNKNOWN_TRIES = 3;
 const UNKNOWN_MS = 1500;
 
 export class PrActions {
-  /** The last action on each PR, so two (from a Mac and a phone, say) can't overtake each other. */
+  /** The last action on each PR, so one sent again after a reload waits for the first to finish and finds what it did. */
   private last = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -258,7 +263,9 @@ export class PrActions {
       const before = await this.ownReviews(repo, number);
       for (const e of earlier) {
         const posted = findPosted(before.reviews, e);
-        if (posted) return { url: posted.url, was: saying(e) === saying(review) ? "already" : "older" };
+        // An approval of an older commit doesn't approve this one.
+        const outdated = e.event === "approve" && review.event === "approve" && e.head !== review.head && !e.comments.length;
+        if (posted && !outdated) return { url: posted.url, was: posted.stands && saying(e) === saying(review) ? "already" : "older" };
       }
       const problem = reviewProblem(review);
       if (problem) throw new Error(problem);

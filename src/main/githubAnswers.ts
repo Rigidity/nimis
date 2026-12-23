@@ -69,6 +69,10 @@ export function failedCheck(node: Node): FailedCheck | null {
   return check;
 }
 
+/** Whether a check run or commit status finished without failing. */
+export const isPassed = (node: Node): boolean =>
+  node.__typename === "StatusContext" ? node.state === "SUCCESS" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(node.conclusion));
+
 /**
  * Whether a check run or commit status is still working. One waiting on something that may never come
  * (a deployment's approval, a required status nothing has reported) isn't, so failures around it are told.

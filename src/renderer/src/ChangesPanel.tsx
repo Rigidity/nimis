@@ -23,8 +23,8 @@ import { codeColors } from "./codeColors";
 import { ReviewDiff, type Display } from "./ReviewDiff";
 import type { PrThread } from "@shared/prDiscussion";
 import { PrDraftKey, PrOverview, SendFeedback, ThreadCount, Threads, usePrDiscussion } from "./PrDiscussion";
-import { CommentOnGitHub, PrActionButtons, ReviewComposer, type ShownPr } from "./PrReview";
-import { pushedSince, threadsByFile, viewedCommit } from "./prThreads";
+import { CommentOnGitHub, PrActionButtons, ReviewComposer } from "./PrReview";
+import { pushedSince, showPr, type ShownPr, threadsByFile } from "./prThreads";
 import { generated } from "./reviewModel";
 import { useMemo, useSyncExternalStore } from "react";
 import { ChevronsDownUp, ChevronsUpDown, Columns2, WrapText, Space, ArrowUp, ArrowDown } from "lucide-react";
@@ -121,7 +121,7 @@ export function ChangesPanel({
   const pushed = !!discussion && !!remote && pushedSince(remote.revision, discussion.head);
   const { byFile, stray } = useMemo(() => threadsByFile(remote?.files ?? [], threads), [remote?.files, threads]);
   const shownPr = useMemo<ShownPr | undefined>(
-    () => link && discussion && remote && { threadId: id, ref: link.ref, viewed: viewedCommit(remote.revision, discussion.head), files: remote.files, discussion },
+    () => link && discussion && remote && showPr(id, link.ref, remote, discussion),
     [id, link, discussion, remote],
   );
   const [reviewing, review] = useState(false);

@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { FileChange } from "@shared/types";
 import type { DiffQuote } from "./diffQuotes";
 import { DraftStore } from "./drafts";
-import { CommentOnGitHub, MergePrompt, PrActionButtons, ReviewComposer, type ShownPr } from "./PrReview";
+import { CommentOnGitHub, MergePrompt, PrActionButtons, ReviewComposer } from "./PrReview";
+import type { ShownPr } from "./prThreads";
 import type { PrMergeStatus } from "@shared/prActions";
 import { type DraftComment, lineComment, notReady, type ReviewDraft, reviewDrafts, ReviewDrafts } from "./reviewDraft";
 
@@ -131,6 +132,8 @@ describe("what the panel shows", () => {
   const none = () => {};
   const composer = (p: ShownPr) => renderToStaticMarkup(createElement(ReviewComposer, { pr: p, onPosted: none, onClose: none }));
 
+  const buttons = (p: ShownPr) => renderToStaticMarkup(createElement(PrActionButtons, { pr: p, reviewing: false, onReview: none, onChanged: none }));
+
   it("says the review is for GitHub, and what holds it back", () => {
     expect(text(composer(pr()))).toMatch(/Your review on GitHub.*Posted to o\/r#1 from your GitHub account, for everyone who can see the PR\..*Write a summary.*Post comments on GitHub$/);
     expect(text(composer(pr({}, true)))).toContain("You opened this PR, so you can only comment.");
@@ -148,7 +151,10 @@ describe("what the panel shows", () => {
     await reviewDrafts.post("ui", "o/r#1", "c1", () => Promise.reject(new Error("Line could not be resolved")));
     expect(text(composer(pr()))).toContain("My words");
     expect(text(composer(pr()))).toContain("Your review is still here to try again. Line could not be resolved");
+    // Seen without opening it, too.
+    expect(text(buttons(pr()))).toContain("Review on GitHub · not finished");
     await reviewDrafts.post("ui", "o/r#1", "c1", async () => ({ url: null, was: "posted" }));
+    expect(text(buttons(pr()))).not.toContain("not finished");
   });
 
   it("unchecks Approve once other commits are on show", () => {
@@ -164,7 +170,7 @@ describe("what the panel shows", () => {
     const base: PrMergeStatus = { title: "Fees", head: "c1", base: "main", methods: ["merge", "squash"], method: "squash", queue: false, blocked: null, autoBlocked: "Nothing is holding it back, so merge it now.", auto: null, warnings: ["Failed, but not required: lint."] };
     /** What it says, then its buttons. */
     const show = (more: Partial<PrMergeStatus> | null, props: Partial<Parameters<typeof MergePrompt>[0]> = {}) => {
-      const html = renderToStaticMarkup(createElement(MergePrompt, { status: more ? { ...base, ...more } : undefined, viewed: "c1", moved: false, busy: false, error: "", onMerge: none, onStop: none, onAgain: none, onRefresh: none, onClose: none, ...props }));
+      const html = renderToStaticMarkup(createElement(MergePrompt, { status: more ? { ...base, ...more } : undefined, viewed: "c1", busy: false, error: "", onMerge: none, onStop: none, onAgain: none, onRefresh: none, onClose: none, ...props }));
       return [text(html.replace(/<button.*?<\/button>/g, "")), ...[...html.matchAll(/<button.*?<\/button>/g)].map(([b]) => text(b))];
     };
     expect(show({})).toEqual(["Failed, but not required: lint. How Create a merge commit Squash into one commit", "Cancel", "Merge into main"]);
@@ -177,7 +183,7 @@ describe("what the panel shows", () => {
     expect(stuck.slice(1)).toEqual(["Cancel", "Check again"]);
     expect(show({ blocked: "main merges through a queue.", autoBlocked: null, queue: true }).slice(1)).toEqual(["Cancel", "Merge through the queue"]);
     expect(show({ blocked: "It needs an approving review.", autoBlocked: null, auto: "auto-merge" }).slice(1)).toEqual(["Cancel", "Check again", "Turn off auto-merge"]);
-    for (const pushed of [show({ head: "c2" }), show({}, { moved: true }), show({ autoBlocked: null, auto: "auto-merge" }, { moved: true })]) {
+    for (const pushed of [show({ head: "c2" }), show({ head: "c2", autoBlocked: null }), show({ head: "c2", autoBlocked: null, auto: "auto-merge" })]) {
       expect(pushed).toEqual(["New commits were pushed to this PR, so c1 is no longer its latest. Refresh to see them before merging.", "Cancel", "Refresh the PR"]);
     }
     expect(show(null, { error: "offline" })).toEqual(["offline", "Cancel", "Check again"]);
@@ -190,7 +196,7 @@ describe("what the panel shows", () => {
     // Rendered by hand, to press its buttons without a page.
     const press = (label: string) => {
       let tree: unknown;
-      const Probe = () => { tree = MergePrompt({ status, viewed: "c1", moved: false, busy: false, error: "", onMerge, onStop: none, onAgain: none, onRefresh: none, onClose: none }); return null; };
+      const Probe = () => { tree = MergePrompt({ status, viewed: "c1", busy: false, error: "", onMerge, onStop: none, onAgain: none, onRefresh: none, onClose: none }); return null; };
       renderToStaticMarkup(createElement(Probe));
       const find = (node: unknown): { onClick: () => void } | undefined => {
         if (Array.isArray(node)) return node.map(find).find(Boolean);
@@ -206,7 +212,6 @@ describe("what the panel shows", () => {
   });
 
   it("offers merging only for an open PR, and not while newer commits are unseen", () => {
-    const buttons = (p: ShownPr) => renderToStaticMarkup(createElement(PrActionButtons, { pr: p, reviewing: false, onReview: none, onChanged: none }));
     expect(text(buttons(pr()))).toBe("Review on GitHub Merge…");
     const merged = pr();
     merged.discussion.state = "merged";

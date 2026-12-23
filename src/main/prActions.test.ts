@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { type PrReview, reviewProblem } from "@shared/prActions";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
 import { makeProject, waitFor } from "../test/helpers";
+import { createHandlers } from "./api";
+import { FakeSpeech } from "../sandbox/fakeSpeech";
 import { checkReview, findPosted, type OwnReview, parseMergeStatus, parseOwnReviews, PrActions, refusal, reviewPayload } from "./prActions";
 
 const line = (n: number, side: "old" | "next" = "next") => ({ side, line: n });
@@ -35,19 +37,24 @@ describe("a review for GitHub", () => {
 
   it("knows a review GitHub already has by its commit, verdict and every comment", () => {
     const posted: OwnReview = { event: "comment", head: "c1", body: "Looks close\r\n", url: "u", comments: [{ path: "a.ts", line: 4, body: "Why?" }], total: 1 };
-    expect(findPosted([posted], review())).toBe(posted);
+    expect(findPosted([posted], review())).toEqual({ url: "u", stands: true });
     for (const other of [{ head: "c2" }, { event: "approve" as const }, { body: "x" }, { total: 2 }, { comments: [{ path: "a.ts", line: 5, body: "Why?" }] }, { comments: [{ path: "b.ts", line: 4, body: "Why?" }] }, { comments: [{ path: "a.ts", line: 4, body: "Why not?" }] }]) expect(findPosted([{ ...posted, ...other }], review())).toBeUndefined();
     const verdict = (event: OwnReview["event"]): OwnReview => ({ event, head: "c1", body: "", url: null, comments: [], total: 0 });
     const approval = review({ event: "approve", body: "", comments: [] });
-    expect(findPosted([verdict("approve"), { ...posted }], approval)).toBeDefined();
+    expect(findPosted([verdict("approve"), { ...posted }], approval)).toMatchObject({ stands: true });
     // Approved, then asked for changes: approving again is a new verdict.
     expect(findPosted([verdict("approve"), verdict("request-changes")], approval)).toBeUndefined();
+    expect(findPosted([verdict("dismissed")], approval)).toBeUndefined();
+    // Its line comments are still there, though.
+    expect(findPosted([{ ...posted, event: "dismissed" }], review({ event: "approve" }))).toEqual({ url: "u", stands: false });
+    expect(findPosted([{ ...posted, event: "approve" }, verdict("request-changes")], review({ event: "approve" }))).toEqual({ url: "u", stands: false });
+    expect(findPosted([{ ...posted, event: "dismissed" }], review())).toBeUndefined();
   });
 
   it("reads only the user's own submitted reviews, and rejects half an answer", () => {
     const node = (more: object) => ({ state: "APPROVED", body: "ok", url: "u", viewerDidAuthor: true, commit: { oid: "c1" }, comments: { totalCount: 1, nodes: [{ path: "a.ts", originalLine: 4, body: "Why?" }] }, ...more });
     const pullRequest = { headRefOid: "c1", viewerDidAuthor: true, pending: { totalCount: 1 }, reviews: { nodes: [node({}), node({ viewerDidAuthor: false }), node({ state: "PENDING" }), node({ state: "DISMISSED" })] } };
-    expect(parseOwnReviews(JSON.stringify({ data: { repository: { pullRequest } } }))).toEqual({ head: "c1", own: true, pending: true, reviews: [{ event: "approve", head: "c1", body: "ok", url: "u", comments: [{ path: "a.ts", line: 4, body: "Why?" }], total: 1 }] });
+    expect(parseOwnReviews(JSON.stringify({ data: { repository: { pullRequest } } }))).toEqual({ head: "c1", own: true, pending: true, reviews: [{ event: "approve", head: "c1", body: "ok", url: "u", comments: [{ path: "a.ts", line: 4, body: "Why?" }], total: 1 }, expect.objectContaining({ event: "dismissed" })] });
     expect(() => parseOwnReviews(JSON.stringify({ data: { repository: { pullRequest } }, errors: [{ message: "Timed out" }] }))).toThrow("Timed out");
   });
 
@@ -159,6 +166,31 @@ describe("PrActions", () => {
     expect(t.github.writes).toHaveLength(2);
   });
 
+  it("approves a newer commit though an older one's approval arrived after all", async () => {
+    const t = setup();
+    const first = review({ event: "approve", body: "", comments: [] });
+    await t.prs.submitReview("o/r", 1, first, []);
+    t.github.setStatus("o/r", 1, { head: "c2" });
+    const second = { ...first, head: "c2" };
+    expect(await t.prs.submitReview("o/r", 1, second, [first])).toMatchObject({ was: "posted" });
+    expect(await t.prs.submitReview("o/r", 1, second, [first, second])).toMatchObject({ was: "already" });
+    expect(t.github.writes.map((w) => (w.did as PrReview).head)).toEqual(["c1", "c2"]);
+  });
+
+  it("never repeats the line comments of an approval that arrived, whatever became of the approval", async () => {
+    const t = setup();
+    const approval = review({ event: "approve" });
+    await t.prs.submitReview("o/r", 1, approval, []);
+    t.github.setStatus("o/r", 1, { head: "c2" });
+    expect(await t.prs.submitReview("o/r", 1, { ...approval, head: "c2" }, [approval])).toMatchObject({ was: "older" });
+    // A push dismissed it, so the comments are to go by themselves.
+    const [own] = (await t.github.ownReviews("o/r", 1)).reviews;
+    t.github.change("o/r", 1, { reviews: [{ ...own, event: "dismissed" }] });
+    expect(await t.prs.submitReview("o/r", 1, review(), [approval])).toMatchObject({ was: "older" });
+    expect(await t.prs.submitReview("o/r", 1, approval, [approval])).toMatchObject({ was: "older" });
+    expect(t.github.writes).toHaveLength(1);
+  });
+
   it("posts the same review again only when the user means to", async () => {
     const t = setup();
     await t.prs.submitReview("o/r", 1, review(), []);
@@ -206,6 +238,10 @@ describe("PrActions", () => {
     expect(await t.prs.merge("o/r", 1, now)).toBe("merged");
     expect(await t.prs.merge("o/r", 1, now)).toBe("merged");
     expect(t.merge.mock.calls).toEqual([["o/r#1", { head: "c1", method: "squash", auto: false }]]);
+    // Also when asked twice at once.
+    const both = setup();
+    expect(await Promise.all([both.prs.merge("o/r", 1, now), both.prs.merge("O/R", 1, now)])).toEqual(["merged", "merged"]);
+    expect(both.merge).toHaveBeenCalledTimes(1);
   });
 
   it("never asks GitHub to merge a PR that moved, is held back, or merges another way", async () => {
@@ -296,15 +332,26 @@ it("acts only on PRs the thread links, and shows what came of it", async () => {
   t.github.put("octo/demo", { kind: "github-pr", number: 12, title: "Fees", state: "open", author: "dana" });
   const ref = "octo/demo#12";
   const request = { head: "c1", base: "main", method: "squash" as const, auto: false };
-  for (const act of [() => t.backend.submitPrReview(id, ref, review()), () => t.backend.prMergeStatus(id, ref), () => t.backend.mergePr(id, ref, request), () => t.backend.stopPrAutoMerge(id, ref)]) await expect(act()).rejects.toThrow("Link this PR first");
+  for (const act of [() => t.backend.submitPrReview(id, ref, review(), []), () => t.backend.prMergeStatus(id, ref), () => t.backend.mergePr(id, ref, request), () => t.backend.stopPrAutoMerge(id, ref)]) await expect(act()).rejects.toThrow("Link this PR first");
   // Such as a linked desktop's thread, which isn't this Mac's.
   await expect(t.backend.mergePr("elsewhere", ref, request)).rejects.toThrow();
-  await expect(t.backend.submitPrReview("elsewhere", ref, review())).rejects.toThrow();
+  await expect(t.backend.submitPrReview("elsewhere", ref, review(), [])).rejects.toThrow();
   expect(t.github.writes).toEqual([]);
   await t.backend.addLink(id, "https://github.com/octo/demo/pull/12", "reviewing");
-  await t.backend.submitPrReview(id, ref, review({ event: "approve" }));
+  await t.backend.submitPrReview(id, ref, review({ event: "approve" }), []);
   await waitFor(() => t.backend.getThread(id)?.links[0].pr?.review === "approved", "the link to show the approval");
   expect((await t.backend.prDiscussion(id, ref)).threads[0]).toMatchObject({ path: "a.ts", line: 4, startLine: 3 });
   expect(await t.backend.mergePr(id, ref, request)).toBe("merged");
   await waitFor(() => t.backend.getThread(id)?.links[0].state === "merged", "the link to show it merged");
+});
+
+it("looks up earlier tries sent by the app before posting again", async () => {
+  const t = await makeProject();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+  t.github.put("octo/demo", { kind: "github-pr", number: 12, title: "Fees", state: "open", author: "dana" });
+  await t.backend.addLink(id, "https://github.com/octo/demo/pull/12", "reviewing");
+  const api = createHandlers(t.backend, { pickDirectory: vi.fn(), openPath: vi.fn(), launch: vi.fn(), speech: new FakeSpeech(() => {}) });
+  expect(await api.submitPrReview(id, "octo/demo#12", review(), [])).toMatchObject({ was: "posted" });
+  expect(await api.submitPrReview(id, "octo/demo#12", review(), [review()])).toMatchObject({ was: "already" });
+  expect(t.github.writes).toHaveLength(1);
 });

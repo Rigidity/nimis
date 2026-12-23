@@ -59,6 +59,17 @@ export class FakeGitHub implements GitHub {
     };
   }
 
+  private pull(repo: string, number: number): FakeItem {
+    const item = this.get(repo, number);
+    if (item?.kind !== "github-pr") throw new Error(`Could not resolve to a PullRequest with the number of ${number}.`);
+    return item;
+  }
+
+  private read(repo: string, number: number): FakeItem {
+    if (this.failWith) throw this.failWith;
+    return this.pull(repo, number);
+  }
+
   /** Every PR whose discussion was read ("owner/repo#12"), and every check whose log was, oldest first. */
   readonly discussionReads: string[] = [];
   readonly logReads: string[] = [];
@@ -66,9 +77,7 @@ export class FakeGitHub implements GitHub {
   async discussion(repo: string, number: number): Promise<DiscussionAnswer> {
     this.discussionReads.push(`${repo}#${number}`);
     await Promise.resolve();
-    if (this.failWith) throw this.failWith;
-    const item = this.get(repo, number);
-    if (item?.kind !== "github-pr") throw new Error(`Could not resolve to a PullRequest with the number of ${number}.`);
+    const item = this.read(repo, number);
     const status = item.status ?? NO_STATUS;
     const check = (id: string, name: string, state: PrCheck["state"], more: Partial<PrCheck> = {}): PrCheck => ({ id, name, state, source: "CI", url: null, summary: null, ms: null, detail: null, ...more });
     return structuredClone({
@@ -101,8 +110,7 @@ export class FakeGitHub implements GitHub {
   failWrite: { error: Error; after: boolean } | null = null;
 
   private write(repo: string, number: number, did: FakeGitHub["writes"][number]["did"], act: (item: FakeItem) => void): void {
-    const item = this.get(repo, number);
-    if (item?.kind !== "github-pr") throw new Error(`Could not resolve to a PullRequest with the number of ${number}.`);
+    const item = this.pull(repo, number);
     const fail = this.failWrite;
     this.failWrite = null;
     if (fail && !fail.after) throw fail.error;
@@ -113,9 +121,7 @@ export class FakeGitHub implements GitHub {
 
   async ownReviews(repo: string, number: number): Promise<OwnReviews> {
     await Promise.resolve();
-    if (this.failWith) throw this.failWith;
-    const item = this.get(repo, number);
-    if (item?.kind !== "github-pr") throw new Error(`Could not resolve to a PullRequest with the number of ${number}.`);
+    const item = this.read(repo, number);
     return structuredClone({ head: item.status?.head ?? "c1", own: this.isOwn(item), pending: item.pendingReview === true, reviews: item.reviews ?? [] });
   }
 
@@ -124,6 +130,8 @@ export class FakeGitHub implements GitHub {
     const n = this.writes.length + 1;
     const url = `https://github.com/${repo}/pull/${number}#pullrequestreview-${n}`;
     this.write(repo, number, structuredClone(review), (item) => {
+      if (this.isOwn(item) && review.event !== "comment") throw new Error(`Review Can not ${review.event.replace("-", " ")} on your own pull request`);
+      if (item.pendingReview) throw new Error("User can only have one pending review per pull request");
       const by = (id: string, body: string) => ({ id, author: FAKE_VIEWER, body, url, createdAt: this.now() });
       const verdict = ({ comment: "commented", approve: "approved", "request-changes": "changes-requested" } as const)[review.event];
       item.reviews = [...(item.reviews ?? []), { event: review.event, head: review.head, body: review.body, url, comments: review.comments.map((c) => ({ path: c.path, line: c.end.line, body: c.body })), total: review.comments.length }];
@@ -137,12 +145,13 @@ export class FakeGitHub implements GitHub {
     return { url };
   }
 
-  /** As GitHub would answer, with every check but "lint" required. */
   async mergeStatus(repo: string, number: number): Promise<MergeAnswer> {
     await Promise.resolve();
-    if (this.failWith) throw this.failWith;
-    const item = this.get(repo, number);
-    if (item?.kind !== "github-pr") throw new Error(`Could not resolve to a PullRequest with the number of ${number}.`);
+    return this.standing(repo, this.read(repo, number));
+  }
+
+  /** As GitHub would answer about merging it, with every check but "lint" required. It has no stacks or merge queues. */
+  private standing(repo: string, item: FakeItem): MergeAnswer {
     const status = item.status ?? NO_STATUS;
     const run = (name: string, conclusion: string | null) => ({ __typename: "CheckRun", name, status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion, isRequired: name !== "lint" });
     const checks = [
@@ -154,7 +163,7 @@ export class FakeGitHub implements GitHub {
     return parseMergeStatus(JSON.stringify({ data: { repository: {
       nameWithOwner: repo, defaultBranchRef: { name: "main" }, viewerPermission: "ADMIN", viewerDefaultMergeMethod: "SQUASH", autoMergeAllowed: true, mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false,
       pullRequest: {
-        id: `${repo}#${number}`, __typename: "PullRequest", title: item.title, state: item.state === "draft" ? "OPEN" : item.state.toUpperCase(), isDraft: item.state === "draft",
+        id: `${repo}#${item.number}`, __typename: "PullRequest", title: item.title, state: item.state === "draft" ? "OPEN" : item.state.toUpperCase(), isDraft: item.state === "draft",
         headRefOid: status.head ?? "c1", baseRefName: status.target?.base ?? "main", viewerCanEnableAutoMerge: true, autoMergeRequest: item.auto ? { mergeMethod: "SQUASH" } : null,
         mergeStateStatus: status.conflicts ? "DIRTY" : held ? "BLOCKED" : checks.some((c) => c.conclusion !== "SUCCESS") ? "UNSTABLE" : "CLEAN",
         reviewDecision: status.review && { approved: "APPROVED", "changes-requested": "CHANGES_REQUESTED", "review-required": "REVIEW_REQUIRED" }[status.review],
@@ -169,6 +178,11 @@ export class FakeGitHub implements GitHub {
     const [repo, number] = id.split("#");
     this.write(repo, Number(number), request, (item) => {
       if (request.head !== (item.status?.head ?? "c1")) throw new Error("Head branch was modified. Review and try the merge again.");
+      // Not one the rules hold back: like GitHub, it lets an admin's merge go around them.
+      const now = this.standing(repo, item);
+      if (item.state !== "open") throw new Error("Pull Request is not mergeable");
+      if (request.method && !now.methods.includes(request.method)) throw new Error(`${request.method} merges are not allowed on this repository.`);
+      if (request.auto && request.method && !now.blocked) throw new Error("Pull request is in clean status");
       if (request.auto) item.auto = true;
       else Object.assign(item, { state: "merged", auto: false });
     });

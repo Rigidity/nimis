@@ -36,7 +36,7 @@ interface ReviewState {
 
 const EMPTY: ReviewDraft = { event: "comment", body: "", head: null, comments: [], approves: null, tried: [] };
 const isEmpty = (d: ReviewDraft) => d.event === "comment" && !d.body && !d.comments.length && !d.tried.length;
-const EDITED = "GitHub already has this review from an earlier try, without what you’ve changed since. Submitting now adds another review, so discard what’s already there first.";
+const EDITED = "GitHub already has this review from an earlier try, without what you’ve changed since, or with its verdict dismissed. Submitting now adds another review, so discard what’s already there first.";
 
 function read(raw: string): ReviewDraft {
   try {
