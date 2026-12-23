@@ -100,7 +100,7 @@ const METHOD_ALLOWED: Record<MergeMethod, string> = { merge: "mergeCommitAllowed
 export function buildMergeQuery(repo: string, number: number) {
   const required = `isRequired(pullRequestNumber: ${number})`;
   return pullQuery(repo, number,
-    "id __typename title state isDraft headRefOid baseRefName mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue viewerCanEnableAutoMerge autoMergeRequest { enabledAt } stack { number } " +
+    "id state isDraft headRefOid baseRefName mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue viewerCanEnableAutoMerge autoMergeRequest { enabledAt } stack { number } " +
     "reviewThreads(first: 100) { nodes { isResolved } } " +
     `commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${CHECK_FIELDS.run} ${required} } ... on StatusContext { ${CHECK_FIELDS.status} ${required} } } } } } } }`,
     `nameWithOwner isArchived defaultBranchRef { name } viewerPermission viewerDefaultMergeMethod autoMergeAllowed ${Object.values(METHOD_ALLOWED).join(" ")}`);
@@ -266,7 +266,10 @@ export class PrActions {
         const posted = findPosted(before.reviews, e);
         // An approval of an older commit doesn't approve this one.
         const outdated = e.event === "approve" && review.event === "approve" && e.head !== review.head && !e.comments.length;
-        if (posted && !outdated) return { url: posted.url, was: posted.stands && saying(e) === saying(review) ? "already" : "older" };
+        if (!posted || outdated) continue;
+        // GitHub doesn't say which side or first line a comment is on, so it may be another try that differs only there.
+        const same = posted.stands && earlier.every((o) => saying(o) === saying(review) || findPosted(before.reviews, o)?.url !== posted.url);
+        return { url: posted.url, was: same && saying(e) === saying(review) ? "already" : "older" };
       }
       const problem = reviewProblem(review);
       if (problem) throw new Error(problem);

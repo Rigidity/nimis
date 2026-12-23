@@ -45,6 +45,8 @@ describe("a review for GitHub", () => {
     // Approved, then asked for changes: approving again is a new verdict.
     expect(findPosted([verdict("approve"), verdict("request-changes")], approval)).toBeUndefined();
     expect(findPosted([verdict("dismissed")], approval)).toBeUndefined();
+    // And approved once more: that one counts.
+    expect(findPosted([{ ...verdict("approve"), url: "a" }, verdict("request-changes"), { ...verdict("approve"), url: "c" }], approval)).toEqual({ url: "c", stands: true });
     // Its line comments are still there, though.
     expect(findPosted([{ ...posted, event: "dismissed" }], review({ event: "approve" }))).toEqual({ url: "u", stands: false });
     expect(findPosted([{ ...posted, event: "approve" }, verdict("request-changes")], review({ event: "approve" }))).toEqual({ url: "u", stands: false });
@@ -177,6 +179,19 @@ describe("PrActions", () => {
     await t.prs.submitReview("o/r", 1, first, []);
     expect(await t.prs.submitReview("o/r", 1, second, [first, second])).toMatchObject({ was: "already" });
     expect(t.github.writes).toHaveLength(2);
+  });
+
+  it("doesn't take a comment for one moved to another side or a longer range", async () => {
+    const at = (start: ReturnType<typeof line>, end = start) => review({ comments: [{ path: "a.ts", start, end, body: "Why?" }] });
+    for (const moved of [at(line(4, "old")), at(line(2), line(4))]) {
+      const t = setup();
+      const first = at(line(4));
+      await t.prs.submitReview("o/r", 1, first, []);
+      expect(await t.prs.submitReview("o/r", 1, moved, [first])).toMatchObject({ was: "older" });
+      // Nor once the moved one was tried as well, without getting there.
+      expect(await t.prs.submitReview("o/r", 1, moved, [first, moved])).toMatchObject({ was: "older" });
+      expect(t.github.writes).toHaveLength(1);
+    }
   });
 
   it("approves a newer commit though an older one's approval arrived after all", async () => {

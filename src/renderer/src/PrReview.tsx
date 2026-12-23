@@ -129,7 +129,7 @@ export function ReviewComposer({ pr, onPosted, onClose }: { pr: ShownPr; onPoste
       </fieldset>
       {draft.found !== null ? (
         <p role="alert" className="text-warning">
-          GitHub already has <a className="underline" href={draft.found} target="_blank" rel="noreferrer">this review from an earlier try</a>, without what you’ve changed since, or with its verdict dismissed. Submitting now adds another review, so discard what’s already there first.
+          GitHub already has <a className="underline" href={draft.found} target="_blank" rel="noreferrer">this review from an earlier try</a>, without what you’ve changed since, or with a verdict that no longer counts. Submitting now adds another review, so first remove from this one what’s already there.
         </p>
       ) : !error && !busy && draft.tried.length > 0 && <p className="text-muted-foreground">Submitting first checks whether an earlier try reached GitHub, so it isn’t posted twice.</p>}
       {error && <p role="alert" className="wrap-anywhere text-destructive">Your review is still here to try again. {error}</p>}
@@ -159,7 +159,7 @@ export function PrActionButtons({ pr, reviewing, onReview, onChanged }: { pr: Sh
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 pb-3">
       <Button size="xs" variant="outline" aria-expanded={reviewing} onClick={onReview}>
-        <GitPullRequest /> Review on GitHub{draft.comments.length > 0 && ` (${draft.comments.length})`}{!busy && !isEmpty(draft) && (draft.tried.length > 0 || draft.found !== null) && " · not finished"}
+        <GitPullRequest /> Review on GitHub{draft.comments.length > 0 && ` (${draft.comments.length})`}{!busy && (draft.tried.length > 0 || draft.found !== null) && " · not finished"}
       </Button>
       {open && (
         <Button size="xs" variant="outline" disabled={pr.viewed === null} title={pr.viewed === null ? PUSHED : undefined} onClick={() => setMerging(pr.viewed)}>

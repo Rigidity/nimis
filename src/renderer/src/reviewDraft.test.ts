@@ -71,6 +71,20 @@ describe("ReviewDrafts", () => {
     expect(later.get("t", "o/r#1").draft).toEqual(draft({ body: "Other" }));
   });
 
+  it("remembers a send that may have arrived when the text is cleared and written again", async () => {
+    const disk = storage();
+    const drafts = new ReviewDrafts(new DraftStore(() => disk));
+    drafts.edit("t", "o/r#1", { body: "One" });
+    await drafts.post("t", "o/r#1", "c1", () => Promise.reject(new Error("offline")));
+    drafts.edit("t", "o/r#1", { body: "" });
+    const after = new ReviewDrafts(new DraftStore(() => disk));
+    after.edit("t", "o/r#1", { body: "One" });
+    const send = vi.fn(async () => ({ url: "u", was: "already" as const }));
+    await after.post("t", "o/r#1", "c1", send);
+    const one = { event: "comment", head: "c1", body: "One", comments: [] };
+    expect(send.mock.calls).toEqual([["t", "o/r#1", one, [one]]]);
+  });
+
   it("never sends a review that isn't ready", async () => {
     const drafts = new ReviewDrafts(new DraftStore(() => undefined));
     const send = vi.fn(async () => ({ url: "u", was: "posted" as const }));
