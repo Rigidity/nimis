@@ -371,6 +371,7 @@ describe("reading", () => {
       { limit: "Weekly", used: expect.stringMatching(/^\d+%$/), resetsAt: expect.any(String) },
     ]);
     expect(usage.thisThreadCostUsd).toBe(0.01);
+    expect(usage.mergedPrs).toMatch(/^No usage by model recorded/);
   });
 });
 

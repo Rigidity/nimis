@@ -1467,7 +1467,7 @@ Start a visible paid session for separate work and return its ID. Use native sub
 - `title` — Short initial name. Nimis can refresh it.
 - `links` — Exact implementation or review links. Defaults to first GitHub or Jira URL in prompt. Omit for @no-project.
 - `links.items.target` — A GitHub issue or PR URL, owner/repo#12, #12 (in the project's GitHub repository), a Jira URL or a Jira key like ABC-123.
-- `links.items.role` — Default implementing.
+- `links.items.role` — Default implementing. Use reviewing for a reviewer.
 - `exactTitle` — Disable automatic naming only for an exact user-specified title.
 - `workspace` — worktree creates a branch. local shares the main checkout. Defaults to the project's default, else worktree. @no-project uses its own local folder.
 - `provider` — The coding agent to run it with: "claude" (Claude Code), "codex" (Codex). Defaults to the provider of `model`, else of the default model. While the worker model rules are on, their choices on this provider go first.
@@ -1552,7 +1552,7 @@ Thread status, links, pending input and recent messages, on this or a paired des
 
 ### get_usage
 
-Last reported provider limits, resets, weekly stop threshold, worker model routing, what merged PRs took by model and thread cost. API keys show cost only.
+Last reported provider limits, resets, weekly stop threshold, worker model routing and thread cost, and usage, review rounds and later fixes per merged PR by model. API keys show cost only.
 
 ### git_log
 
@@ -1738,7 +1738,7 @@ Read a full message, on this or a paired desktop. Pass threadId and the read_mes
 Record how many review rounds a PR took, or which earlier PRs' bugs it fixes, for the user's usage history and for choosing models (get_usage). Call it when a PR you made or coordinated is ready, and again if that changes. Report what happened. Never estimate from titles or dates.
 
 - `pr` — The PR this is about: a URL, owner/repo#12 or #12. A thread on this computer must have it linked.
-- `reviewRounds` — Rounds of review it has had in total, each a review of the whole change. 0 if it wasn't reviewed. Omit if you don't know.
+- `reviewRounds` — Total review rounds so far. Reviewers working in parallel on the same revision are one round. 0 if it wasn't reviewed. Omit if you don't know.
 - `fixes` — Earlier PRs that introduced a bug this PR fixes. Only ones you traced the bug to. Replaces the list reported before, so [] clears it.
 
 ### relaunch_nimis

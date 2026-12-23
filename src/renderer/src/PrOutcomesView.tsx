@@ -3,17 +3,15 @@ import { modelOutcomes, type PrAverage, type PrOutcome, type PrWork } from "@sha
 import { Card } from "@/components/ui/card";
 import { count } from "./activity";
 import { useCodexModels } from "./codexModels";
+import { formatTokens } from "./timelineItems";
 import { formatMeasure } from "./usageHistory";
 
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format;
-const tokens = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format;
 
 /** Dollars for Claude and tokens for Codex, which are measured differently and never added together. */
 export function formatAmount(provider: ProviderId, amount: number): string {
-  return provider === "codex" ? `${tokens(amount)} tokens` : formatMeasure(amount, { kind: "cost" });
+  return provider === "codex" ? `${formatTokens(Math.round(amount))} tokens` : formatMeasure(amount, { kind: "cost" });
 }
-
-const PARTIAL = "Some of its usage is from before Nimis recorded models and isn't shown.";
 
 /** What merged PRs took: averages for each model that implemented some, then each PR. */
 export function PrOutcomesView({ prs, days }: { prs: PrOutcome[]; days: number }) {
@@ -21,7 +19,7 @@ export function PrOutcomesView({ prs, days }: { prs: PrOutcome[]; days: number }
     return (
       <Card className="gap-0 px-4.5 py-4">
         <p className="text-sm">No merged PRs recorded in these {days} days.</p>
-        <p className="mt-1 text-xs text-muted-foreground">A PR shows here once Nimis sees it merge while it's linked to a thread. PRs merged before this was added aren't included.</p>
+        <p className="mt-1 text-xs text-muted-foreground">A PR shows here once Nimis sees it merge while it's linked to a thread.</p>
       </Card>
     );
   }
@@ -32,8 +30,8 @@ export function PrOutcomesView({ prs, days }: { prs: PrOutcome[]; days: number }
         <h2 className="px-4.5 pt-3.5 pb-2 text-sm font-medium">{count(prs.length, "merged PR")}</h2>
         {prs.map((pr) => <PrRow key={pr.ref} pr={pr} />)}
         <p className="border-t px-4.5 py-3 text-xs text-muted-foreground">
-          Each turn's usage is split evenly between the PRs its thread had linked and open at the time. Work done with none open counts toward the thread's next PR.
-          Claude usage is at API prices and Codex usage is in tokens, so they're never added together. Dates are when Nimis saw the merge.
+          A turn's usage is split evenly between its thread's open PRs, or goes to its next PR if none are open. Claude is in dollars at API prices, Codex in tokens.
+          Claude sub-agents count under their thread's model. Codex sub-agents and turns that ended without a cost aren't included.
         </p>
       </Card>
     </>
@@ -74,8 +72,7 @@ function ByModel({ prs }: { prs: PrOutcome[] }) {
         </tbody>
       </table>
       <p className="border-t px-4.5 py-3 text-xs text-muted-foreground">
-        Harder tasks go to stronger models, so a difference between models can come from the tasks. A PR counts under each model that implemented it, with only that model's usage.
-        Agents report review rounds and fixes, so a bug nobody reported doesn't show.
+        Harder tasks go to stronger models, so don't compare models directly. A PR counts under each model that implemented it. Agents report review rounds and fixes.
       </p>
     </Card>
   );
@@ -102,9 +99,7 @@ function PrRow({ pr }: { pr: PrOutcome }) {
   return (
     <div className="space-y-1 border-t px-4.5 py-2.5 text-sm">
       <div className="flex items-baseline gap-2">
-        {pr.url ? (
-          <a href={pr.url} target="_blank" rel="noreferrer" title={title} className="min-w-0 truncate hover:underline">{title}</a>
-        ) : <span className="min-w-0 truncate" title={title}>{title}</span>}
+        <a href={pr.url} target="_blank" rel="noreferrer" title={title} className="min-w-0 truncate hover:underline">{title}</a>
         {pr.title && <span className="shrink-0 text-xs text-muted-foreground">{pr.ref}</span>}
         <span className="ml-auto shrink-0 text-xs text-muted-foreground">{date(pr.mergedAt)}</span>
       </div>
@@ -120,7 +115,7 @@ function PrRow({ pr }: { pr: PrOutcome }) {
       <p className="text-xs text-muted-foreground">
         {pr.reviewRounds === null ? "Review rounds not reported" : count(pr.reviewRounds, "review round")}
         {pr.fixedBy.length > 0 && ` · Fixed later by ${pr.fixedBy.join(", ")}`}
-        {pr.partial && ` · ${PARTIAL}`}
+        {pr.partial && " · Earlier usage not recorded by model"}
       </p>
     </div>
   );

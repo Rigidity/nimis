@@ -15,7 +15,7 @@ export interface PrWork {
 export interface PrOutcome {
   /** "owner/repo#12". */
   ref: string;
-  url: string | null;
+  url: string;
   title: string | null;
   /** When Nimis saw it merged. */
   mergedAt: number;

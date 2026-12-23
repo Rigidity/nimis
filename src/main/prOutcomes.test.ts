@@ -88,10 +88,11 @@ describe("usage per merged PR", () => {
     t.link("a", 2, 5, { state: "closed" });
     t.turn("a", 6, 7, 4); // PR 2 no longer takes a share
     for (const n of [1, 3]) t.link("a", n, 8, { state: "merged" });
-    expect(t.work()).toEqual({ "o/r#1": [[OPUS, "implementing", 5]] });
+    // All of its work goes to the one PR it kept.
+    expect(t.work()).toEqual({ "o/r#1": [[OPUS, "implementing", 6]] });
   });
 
-  it("follows a PR that is closed, reopened and merged, and doesn't believe a stale link", () => {
+  it("follows a PR that is closed, reopened and merged, keeping the first merge it sees", () => {
     const t = makeStore();
     t.thread("a");
     t.thread("settled");
@@ -101,11 +102,39 @@ describe("usage per merged PR", () => {
     t.link("settled", 1, 11, { role: "reviewing" }); // still says open
     t.link("a", 2, 12);
     t.turn("a", 13, 14, 1);
+    t.link("a", 2, 15, { state: "merged" });
+    expect(t.work()).toEqual({ "o/r#2": [[OPUS, "implementing", 1]] });
     t.link("a", 1, 20, { state: "open" });
     t.link("a", 1, 30, { state: "merged" });
     t.link("settled", 1, 40, { state: "merged" });
-    t.link("a", 2, 50, { state: "merged" });
-    expect(t.store.prs.list(0).map((p) => [p.ref, p.mergedAt])).toEqual([["o/r#2", 50], ["o/r#1", 30]]);
+    expect(t.store.prs.list(0).map((p) => [p.ref, p.mergedAt])).toEqual([["o/r#1", 30], ["o/r#2", 15]]);
+  });
+
+  it("takes a PR that had already merged for a reference, which keeps no usage from anything else", () => {
+    const t = makeStore();
+    t.thread("lead");
+    t.thread("helper", { parentId: "lead" });
+    t.link("lead", 1, 1);
+    t.link("helper", 7, 2, { state: null });
+    t.turn("helper", 3, 4, 2, HAIKU);
+    t.turn("lead", 3, 5, 1);
+    t.link("helper", 7, 6, { state: "merged" }); // GitHub's first answer
+    t.link("helper", 7, 7, { role: "reviewing" });
+    t.link("lead", 1, 8, { state: "merged" });
+    expect(t.work()).toEqual({ "o/r#1": [[HAIKU, "implementing", 2], [OPUS, "implementing", 1]] });
+  });
+
+  it("follows a link's role, and learns of a merge from an assistant's link", () => {
+    const t = makeStore();
+    t.thread("assistant", { assistant: true });
+    t.thread("reviewer");
+    t.link("reviewer", 1, 1);
+    t.link("assistant", 1, 2);
+    t.turn("reviewer", 3, 4, 2);
+    t.link("reviewer", 1, 5, { role: "reviewing" });
+    expect(t.store.prs.unreported("reviewer")).toEqual([]);
+    t.link("assistant", 1, 6, { state: "merged" }); // the reviewer is settled, so its own link stays open
+    expect(t.work()).toEqual({ "o/r#1": [[OPUS, "reviewing", 2]] });
   });
 
   it("keeps Codex tokens apart from Claude dollars", () => {
@@ -124,25 +153,33 @@ describe("usage per merged PR", () => {
     expect(modelOutcomes(t.store.prs.list(0)).map((m) => [m.provider, m.usage])).toEqual([["claude", { average: 3, prs: 1 }], ["codex", { average: 200, prs: 1 }]]);
   });
 
-  it("marks a PR with usage from before the upgrade instead of guessing its model, and shows an unknown model as unknown", () => {
+  it("carries open PRs and workers over an upgrade, without guessing earlier models or old PRs", () => {
     const old = makeStore(MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE pr_threads"))));
     const db = old.store["db"];
-    db.exec(`INSERT INTO threads (id, project_id, title, status, workspace, cwd, permission_mode, cost_usd, created_at, updated_at) VALUES ('a', 'p', 'a', 'idle', 'local', '/p', 'auto', 0, 0, 0);
-      INSERT INTO turn_usage (thread_id, project_id, thread_title, at, cost_usd) VALUES ('a', 'p', 'a', 5, 50);
-      INSERT INTO thread_links (id, thread_id, kind, ref, role, source, state, dismissed, created_at, updated_at) VALUES ('a-1', 'a', 'github-pr', 'o/r#1', 'implementing', 'auto', 'open', 0, 1, 1)`);
+    old.thread("a");
+    old.thread("worker", { parentId: "a" });
+    db.exec("INSERT INTO turn_usage (thread_id, project_id, thread_title, at, cost_usd) VALUES ('a', 'p', 'a', 5, 50)");
+    for (const [n, state] of [[1, "open"], [2, "merged"], [3, "closed"]] as const) old.link("a", n, 1, { state });
     db.close();
     const t = makeStore(undefined, old.file);
-    expect(t.store.prs.list(0)).toEqual([]);
+    expect(t.record({ pr: "#1", reviewRounds: 2 })).toBe("Recorded for o/r#1.");
+    expect(() => t.record({ pr: "#2", reviewRounds: 2 })).toThrow(/No thread on this computer/);
+    t.link("a", 2, 6, { role: "reviewing" }); // saving an old link again doesn't make it open
+    t.link("a", 3, 6, { role: "reviewing" });
     t.turn("a", 6, 7, 2, null);
+    t.turn("worker", 6, 7, 4, HAIKU);
+    expect(t.store.prs.list(0)).toEqual([]);
     t.link("a", 1, 9, { state: "merged" });
-    const [pr] = t.store.prs.list(0);
-    expect(pr).toMatchObject({ partial: true, work: [{ model: null, amount: 2 }] });
+    const [pr, ...others] = t.store.prs.list(0);
+    expect(others).toEqual([]);
+    expect(pr).toMatchObject({ partial: true, reviewRounds: 2 });
+    expect(pr.work.map((w) => [w.model, w.amount]).sort()).toEqual([[null, 2], [HAIKU, 4]]);
     // An incomplete figure stays out of the averages.
-    expect(modelOutcomes([pr])).toEqual([{ provider: "claude", model: null, prs: 1, usage: null, reviewRounds: null, fixedLater: 0 }]);
+    expect(modelOutcomes([pr]).find((m) => m.model === null)).toEqual({ provider: "claude", model: null, prs: 1, usage: null, reviewRounds: { average: 2, prs: 1 }, fixedLater: 0 });
   });
 
   it("gives a turn no PR when its thread has none coming", () => {
-    const linked = { pr: "o/r#1", threadId: "a", role: "implementing" as LinkRole, linkedAt: 5, endedAt: 10 };
+    const linked = { pr: "o/r#1", threadId: "a", role: "implementing" as LinkRole, linkedAt: 5, mergedAt: 10 };
     expect(prsOfTurn({ startedAt: 10, at: 12 }, [linked])).toEqual([]);
     expect(prsOfTurn({ startedAt: 9, at: 12 }, [linked])).toEqual([linked]);
   });
@@ -187,7 +224,7 @@ describe("what agents report", () => {
     expect(outcomeSummary(backend)).toMatchObject({ mergedPrs: { days: 90, models: [
       { model: OPUS, prs: 2, usagePerPr: { usd: 1.5, prs: 2 }, reviewRounds: { average: 3, prs: 1 }, prsWithReportedFix: 1 },
     ] } });
-    expect(outcomeSummary({ ...backend, getPrOutcomes: () => [] } as unknown as Backend)).toEqual({ mergedPrs: "None recorded in the last 90 days." });
+    expect(outcomeSummary({ ...backend, getPrOutcomes: () => [] } as unknown as Backend)).toEqual({ mergedPrs: "No usage by model recorded for PRs merged in the last 90 days." });
   });
 
   it("refuses what it can't place, changing nothing", () => {

@@ -12,11 +12,12 @@ const text = (prs: PrOutcome[]) =>
   renderToStaticMarkup(createElement(PrOutcomesView, { prs, days: 30 })).replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
 
 it("says how many PRs each figure covers, and what isn't known", () => {
-  const shown = text([pr(1, { reviewRounds: 3, fixedBy: ["o/r#2"] }), pr(2, { work: [], partial: true }), pr(3, { work: [] })]);
+  const shown = text([pr(1, { reviewRounds: 3, fixedBy: ["o/r#2"] }), pr(2, { work: [{ provider: "claude", model: "claude-haiku-5-5", role: "implementing", amount: 9 }], partial: true }), pr(3, { work: [] })]);
   expect(shown).toContain("Opus 5.6 1 PR $4.00 over 1 PR 3.0 over 1 PR 1 of 1 PR");
+  expect(shown).toContain("Haiku 5.5 1 PR Unknown Not reported 0 of 1 PR");
   expect(shown).toContain("3 merged PRs");
   expect(shown).toContain("3 review rounds · Fixed later by o/r#2");
-  expect(shown).toContain("Review rounds not reported · Some of its usage is from before Nimis recorded models");
+  expect(shown).toContain("Review rounds not reported · Earlier usage not recorded by model");
   expect(shown.match(/Usage unknown/g)).toHaveLength(1);
 });
 
