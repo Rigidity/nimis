@@ -55,6 +55,7 @@ describe("quoteMessage", () => {
     { kind: "reply", blocks: [{ type: "text", text: "Three" }] },
     { kind: "user", text: withSenderNote("Go on", "other") },
     { kind: "user", fromUser: true, text: "", attachments: [{ kind: "file", name: "log.txt", path: "/log.txt", size: 1 }] },
+    { kind: "user", directEdit: true, text: "Edited" },
     { kind: "user", fromUser: true, text: `Compare ${referenceText(ref("elsewhere", "secret plan"))}` },
     { kind: "reply", blocks: [{ type: "text", text: `You said ${referenceText(ref("elsewhere", "secret plan"))}` }] },
   );
@@ -68,7 +69,8 @@ describe("quoteMessage", () => {
     expect(quote(5)).toMatchObject({ author: "another thread", text: "Go on" });
     expect(quote(6)).toMatchObject({ text: "Attached: log.txt" });
     // What a message quotes isn't passed on: the new quote wouldn't say which thread it's from.
-    expect([quote(7)!.text, quote(8)!.text]).toEqual(["Compare [quoted message]", "You said [quoted message]"]);
+    expect(quote(7)).toMatchObject({ author: "the user", text: "Edited" });
+    expect([quote(8)!.text, quote(9)!.text]).toEqual(["Compare [quoted message]", "You said [quoted message]"]);
     expect([quote(3), quote(99)]).toEqual([null, null]);
   });
 });

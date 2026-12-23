@@ -42,10 +42,10 @@ export function selectedWithin(el: Element | null | undefined): string | null {
   if (!el.contains(range.startContainer)) inside.setStart(el, 0);
   if (!el.contains(range.endContainer)) inside.setEnd(el, el.childNodes.length);
   // Only a selection's own text has the line breaks between paragraphs, so it's narrowed for a moment.
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
   selection.removeAllRanges();
   selection.addRange(inside);
   const text = selection.toString().trim();
-  selection.removeAllRanges();
-  selection.addRange(range);
+  selection.setBaseAndExtent(anchorNode!, anchorOffset, focusNode!, focusOffset);
   return text || null;
 }

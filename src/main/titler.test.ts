@@ -27,6 +27,7 @@ it("names a thread by what was asked, not by the message it quotes", () => {
   const quoted = { threadId: "t", seq: 1, title: "Old work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "the login bug" };
   expect(promptTitle(`Fix ${referenceText(quoted)}`)).toBe("Fix");
   expect(promptTitle(referenceText(quoted))).toBe("Quoted message");
+  expect(buildTitleContext(thread, "p", stored([user(`Fix ${referenceText(quoted)}`)]), false, 4).firstMessage).toBe("Fix [quoted message]");
   const ctx = buildTitleContext(thread, "p", stored([user("Start"), user(`${replyBlock({ ...quoted, text: "Refactor the whole backend" })}\n\nJust the tests`)]), false, 4);
   expect(ctx.conversation).toEqual([{ role: "user", text: "Just the tests" }]);
   expect(asksForWork(`${replyBlock({ ...quoted, text: "Refactor the whole backend and add tests" })}\n\nOk`)).toBe(asksForWork("Ok"));

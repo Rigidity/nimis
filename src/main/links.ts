@@ -218,7 +218,7 @@ function sentenceAround(text: string, at: number): [number, number] {
 export function linksInPrompt(text: string): Detection {
   const sent = parseSenderNote(text);
   // What a quoted message links to says nothing about what this one asks for.
-  const body = withoutQuotes(sent ? sent.text : text);
+  const body = ownRequest(text);
   const jiraSite = findJiraSite(body);
   if (!sent) return { links: [], jiraSite };
   // Code is quoted material (an example URL, a log, a command), not what the message asks for.

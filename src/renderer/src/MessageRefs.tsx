@@ -2,7 +2,7 @@
 // and right-click menu on each message. messageQuotes.ts and @shared/messageRefs hold the logic.
 
 import { Copy, Ellipsis, Link2, MessageSquareQuote, Reply, TextSelect } from "lucide-react";
-import { type ComponentProps, type MouseEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { type ComponentProps, type MouseEvent, type ReactNode, type SyntheticEvent, useContext, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { type MessageRef, messageRefs, referenceText, textWithRefs, USER_AUTHOR } from "@shared/messageRefs";
 import { Message } from "@/components/ai-elements/message";
@@ -20,13 +20,16 @@ const UNAVAILABLE = "This message was deleted, or isn't on this computer";
 const writer = (ref: MessageRef) => (ref.author === USER_AUTHOR ? "You" : ref.author.charAt(0).toUpperCase() + ref.author.slice(1));
 const tooltip = (ref: MessageRef, title: string, problem?: string) => [problem, `${writer(ref)} in "${title}", ${ref.sent}`, ref.text].filter(Boolean).join("\n");
 
+type Nav = Parameters<typeof findThread>[0];
+
 /** Where a quoted message is now: its thread's current title, and how to open it there. `problem` says why it can't be. */
-function useSource(ref: MessageRef): { title: string; open?: () => void; problem?: string } {
-  const found = findThread(useContext(ThreadNavContext), ref.threadId);
+function sourceOf(nav: Nav, ref: MessageRef): { title: string; open?: () => void; problem?: string } {
+  const found = findThread(nav, ref.threadId);
   if (!found) return { title: ref.title, problem: UNAVAILABLE };
   if ("known" in found) return { title: found.known.title, problem: `On ${found.where}, which is offline` };
   return { title: found.thread.title, open: () => found.open(ref.threadId, ref.seq) };
 }
+const useSource = (ref: MessageRef) => sourceOf(useContext(ThreadNavContext), ref);
 
 /**
  * A reference in a message: the thread's name and the start of what was said, opening the thread there.
@@ -88,12 +91,7 @@ export function ReplyQuote({ reply, onRemove, className }: { reply: MessageRef; 
 }
 
 /** Whether a message quotes one that's gone or can't be opened from here. */
-export function quotesMissing(text: string, nav: Parameters<typeof findThread>[0]): boolean {
-  return messageRefs(text).some(({ threadId }) => {
-    const found = findThread(nav, threadId);
-    return !found || "known" in found;
-  });
-}
+export const quotesMissing = (text: string, nav: Nav) => messageRefs(text).some((ref) => !sourceOf(nav, ref).open);
 
 /**
  * Asks before sending a message that quotes one that's gone, since the agent can't read around it.
@@ -128,8 +126,11 @@ export function useQuoteCheck(): { check: (text: string) => Promise<boolean>; di
   };
 }
 
-/** What keeps the right-click and long press it has elsewhere. */
-const NATIVE_MENU = "a[href], img, video, audio, input, textarea, [contenteditable]";
+/**
+ * Whether a right-click or long press keeps what it does elsewhere: on links and images, and in what's
+ * opened from the message, such as a file's preview, whose events React passes up to it.
+ */
+const keepsNativeMenu = (e: SyntheticEvent) => !e.currentTarget.contains(e.target as Node) || !!(e.target as Element).closest("a[href], img");
 
 /**
  * A message that can be quoted: right-clicking it (or a long press, or `actions`' More button) offers
@@ -175,7 +176,7 @@ export function QuotableMessage({ quote, onReply, children, ...props }: Omit<Com
     byButton.current = true;
     e.currentTarget.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left, clientY: box.bottom }));
   };
-  // A press on a button would drop the selection it's about.
+  // Keeps what's selected showing while a button acts on it.
   const keepSelection = (e: MouseEvent) => e.preventDefault();
   const quiet = "text-muted-foreground opacity-0 transition-opacity group-focus-within/quotable:opacity-100 group-hover/quotable:opacity-100 group-data-[state=open]/quotable:opacity-100 pointer-coarse:opacity-100";
   const actions = (
@@ -202,9 +203,9 @@ export function QuotableMessage({ quote, onReply, children, ...props }: Omit<Com
           className={cn("group/quotable [&_:is(a[href],img)]:[-webkit-touch-callout:default]", props.className)}
           onPointerDownCapture={() => (pressed.current = selection())}
           onKeyDownCapture={() => (pressed.current = undefined)}
-          onContextMenuCapture={(e) => (e.target as Element).closest(NATIVE_MENU) && e.stopPropagation()}
-          // Keeps a long press on a link or image from opening the menu too.
-          onPointerDown={(e) => e.pointerType !== "mouse" && (e.target as Element).closest(NATIVE_MENU) && e.preventDefault()}
+          onContextMenuCapture={(e) => keepsNativeMenu(e) && e.stopPropagation()}
+          // The same for a long press.
+          onPointerDown={(e) => e.pointerType !== "mouse" && keepsNativeMenu(e) && e.preventDefault()}
         >
           {children(actions)}
         </Message>
