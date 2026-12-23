@@ -69,7 +69,7 @@ function ByModel({ prs }: { prs: PrOutcome[] }) {
         </tbody>
       </table>
       <p className="border-t px-4.5 py-3 text-xs text-muted-foreground">
-        Harder tasks go to stronger models, so don't compare models directly. A PR counts under each model that implemented it. Agents report review rounds and fixes.
+        Harder tasks go to stronger models, so don't compare models directly. A PR counts under each model that implemented it, with that model's own usage. Agents report review rounds and fixes.
       </p>
     </Card>
   );

@@ -55,11 +55,14 @@ export class PrOutcomes {
   track(link: LinkRecord): void {
     if (link.kind !== "github-pr") return;
     const pr = prIdentity(link.ref)!;
-    const { before, seen } = this.db
-      .prepare("SELECT (SELECT state FROM thread_links WHERE id = ?) AS before, (SELECT state FROM prs WHERE pr = ?) AS seen")
-      .get(link.id, pr) as Record<"before" | "seen", string | null>;
-    // Never seen unmerged, or merged before this was recorded: that came before the thread could work on it.
-    const mergedAt = link.state !== "merged" ? null : [before, seen].some((s) => s && s !== "merged") ? link.updatedAt : link.createdAt;
+    const before = this.db.prepare("SELECT state FROM thread_links WHERE id = ?").get(link.id)?.state;
+    // It merged since the last look if it's tracked, and this link or one that's still checked had it unmerged.
+    // If not, it may have merged long ago, so the link is a reference.
+    const justMerged = () => this.db
+      .prepare(`SELECT 1 FROM prs JOIN thread_links l ON pr_key(l.ref) = pr JOIN threads t ON t.id = l.thread_id
+        WHERE pr = ? AND l.kind = 'github-pr' AND l.state <> 'merged' AND NOT l.dismissed AND (l.id = ? OR t.settled_at IS NULL)`)
+      .get(pr, link.id) !== undefined;
+    const mergedAt = link.state !== "merged" ? null : justMerged() ? link.updatedAt : link.createdAt;
     // A settled thread's link can be out of date, so only a change in it says anything new.
     this.db
       .prepare(`INSERT INTO prs (pr, ref, title, state, merged_at) VALUES (?, ?, ?, ?, ?)

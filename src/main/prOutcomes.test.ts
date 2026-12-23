@@ -146,6 +146,21 @@ describe("usage per merged PR", () => {
     expect(t.work()).toEqual({ "o/r#1": [[OPUS, "implementing", 7], [OPUS, "reviewing", 3]] });
   });
 
+  it("keeps a PR that merged unseen away from a thread that links it later", () => {
+    const t = makeStore();
+    t.thread("author");
+    t.thread("b");
+    t.link("author", 7, 1);
+    t.turn("author", 2, 3, 5);
+    t.store.updateThread("author", { settledAt: 4 }); // so Nimis stops looking at PR 7
+    t.turn("b", 10, 11, 50, HAIKU);
+    t.link("b", 7, 12, { state: null });
+    t.link("b", 7, 13, { state: "merged" });
+    t.link("b", 8, 14);
+    t.link("b", 8, 20, { state: "merged" });
+    expect(t.work()).toEqual({ "o/r#7": [[OPUS, "implementing", 5]], "o/r#8": [[HAIKU, "implementing", 50]] });
+  });
+
   it("follows a link's role, and learns of a merge from an assistant's link", () => {
     const t = makeStore();
     t.thread("assistant", { assistant: true });
@@ -230,6 +245,7 @@ describe("usage per merged PR", () => {
     expect(() => t.record({ pr: "#2", reviewRounds: 2 })).toThrow(/No thread on this computer/);
     t.link("a", 2, 6, { role: "reviewing" }); // saving an old link again doesn't make it open
     t.link("a", 3, 6, { role: "reviewing" });
+    t.link("worker", 2, 6, { state: "merged" }); // resumed, it catches up on the old merge
     t.turn("a", 6, 7, 2);
     t.turn("worker", 6, 7, 4, HAIKU);
     expect(t.store.prs.list(0)).toEqual([]);
