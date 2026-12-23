@@ -2781,13 +2781,16 @@ export class Store {
       .map((r) => storedEvent(threadId, r as Row));
   }
 
-  /** Walk a bounded range of the primary key, streaming one row at a time so large reports never accumulate. */
-  inspectionWindow(threadId: string, beforeSeq: number) {
+  /**
+   * Walk a bounded range of the primary key away from `seq`, older or newer, streaming one row at a time
+   * so large reports never accumulate.
+   */
+  inspectionWindow(threadId: string, seq: number, newer = false) {
     return this.db.prepare(`SELECT seq, at,
       CASE WHEN octet_length(json) <= 32768 OR
         (json_extract(json, '$.kind') = 'reply' AND json_extract(json, '$.agent') IS NULL) THEN json END AS payload
-      FROM events WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT 101`)
-      .iterate(threadId, beforeSeq) as Iterable<{ seq: number; at: number; payload: string | null }>;
+      FROM events WHERE thread_id = ? AND seq ${newer ? ">" : "<"} ? ORDER BY seq ${newer ? "ASC" : "DESC"} LIMIT 101`)
+      .iterate(threadId, seq) as Iterable<{ seq: number; at: number; payload: string | null }>;
   }
 
   // Search

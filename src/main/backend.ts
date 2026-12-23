@@ -175,7 +175,7 @@ import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from
 import { parseReply } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
-import { WATCH_CIRCLE, newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
+import { ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
@@ -5191,8 +5191,8 @@ export class Backend {
 
   // Read-only MCP inspection
 
-  inspectionWindow(threadId: string, beforeSeq: number) {
-    return this.store.inspectionWindow(threadId, beforeSeq);
+  inspectionWindow(threadId: string, seq: number, newer = false) {
+    return this.store.inspectionWindow(threadId, seq, newer);
   }
 
   inspectQueue(threadId: string, limit: number, offset: number) {
@@ -5409,7 +5409,7 @@ export class Backend {
     const target = this.mustThread(threadId);
     const unavailable = (why: string) => new Error(`Thread unavailable for agent control: ${why}`);
     if (ceiling === "plan") throw unavailable("your thread is in plan mode. The user can switch it out of plan mode.");
-    if (target.assistant && self !== threadId) throw unavailable("the assistant conversation is private.");
+    if (target.assistant && self !== threadId) throw unavailable("other threads can't control the assistant.");
     if (!anyPermission && !permissionWithin(target.permissionMode, ceiling)) throw unavailable("it has higher permissions than your thread.");
     if (target.settledAt !== null && !settledTarget) throw unavailable("it's settled.");
     if (!allowTargetApproval && this.hasPendingApproval(threadId)) throw unavailable("it has an approval or question waiting.");
@@ -8604,7 +8604,7 @@ export class Backend {
   private answerTargetBlocked(fromThread: string, { request }: PendingApproval): string | null {
     if (request.assistantProposal) return "Only the user can decide this proposal, in Nimis on the Mac or from a paired phone.";
     if (request.threadId === fromThread) return "A thread can't answer its own approvals or questions.";
-    if (this.mustThread(request.threadId).assistant) return "The assistant conversation is private.";
+    if (this.mustThread(request.threadId).assistant) return "Only the user can answer the assistant's approvals and questions.";
     return null;
   }
 
@@ -10537,7 +10537,7 @@ export class Backend {
 
   private followProblem(parent: Thread | undefined, worker: Thread, requested = false, remote?: RemoteLead & { owner: string }) {
     if (!requested && !this.childOf(worker, remote?.owner ?? parent!.id, remote?.device)) return "Another thread delegated this worker. Take over only with userRequested.";
-    if (worker.assistant) return "The assistant conversation is private.";
+    if (worker.assistant) return ASSISTANT_UNWATCHED;
     const mode = remote?.permissionMode ?? parent!.permissionMode;
     if (mode === "plan") return "The watcher is in plan mode.";
     if (!permissionWithin(worker.permissionMode, mode)) return "The worker exceeds the watcher's permissions.";
@@ -10907,7 +10907,7 @@ export class Backend {
     deferPaired = false, paired?: RemoteLead & { key: string; stale: boolean }): { exits?: string[]; tookOver?: boolean } {
     const parent = paired ? undefined : this.mustThread(watcherId);
     const worker = this.mustThread(watchedId);
-    if (worker.assistant) throw new Error("The assistant conversation is private.");
+    if (worker.assistant) throw new Error(ASSISTANT_UNWATCHED);
     if (!events.length) throw new Error("Choose at least one kind of news to watch for (unwatch stops watching).");
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
     const paths = this.watchPaths(watchedId);

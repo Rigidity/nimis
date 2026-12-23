@@ -184,6 +184,7 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
   const append = (event: StoredEvent["event"]) => b.store.appendEvent(child, event);
   append({ kind: "user", text: withSenderNote("please continue", secret), delegatedBy: secret });
   append({ kind: "user", text: frameWatchNote([line]), fromNimis: true } as StoredEvent["event"]);
+  const long = append({ kind: "user", text: frameWatchNote([line, `Garden report. ${"row ".repeat(2000)}report ends`]), fromNimis: true } as StoredEvent["event"]);
   append({ kind: "reply", blocks: [{ type: "tool", id: "read", name: "mcp__nimis__get_thread", input: { threadId: secret } }, { type: "tool", id: "list", name: "mcp__nimis__list_threads", input: {} }] });
   append({ kind: "tool-results", results: [{ toolId: "read", text: `{"title":"${TITLE}"}`, isError: false }, { toolId: "list", text: `[{"id":"${secret}","title":"${TITLE}"}]`, isError: false }] });
   append({ kind: "reply", blocks: [{ type: "text", text: "All done here." }] });
@@ -202,6 +203,11 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
     expect((await tool("get_thread", { threadId: child })).error).toBe(false);
     expect((await tool("get_events", { threadId: child })).text).toContain("All done here.");
     expect((await tool("search_thread", { threadId: child, query: TITLE })).text).not.toContain(TITLE);
+    // Following a long message to its end shows no more than its excerpt.
+    let page = JSON.parse((await tool("get_events", { threadId: child, beforeSeq: long.seq + 1, limit: 1 })).text).items[0], text = "";
+    while (page.read_message) text += (page = JSON.parse((await tool("read_message", { threadId: child, ...page.read_message })).text)).text;
+    expect(text).toContain("report ends");
+    for (const word of [secret, TITLE]) expect(text).not.toContain(word);
     for (const word of [secret, TITLE]) expect(wire.join("\n")).not.toContain(word);
   };
   await check();

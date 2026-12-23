@@ -2,6 +2,8 @@
 
 The assistant is a long-running thread with its own home folder, memory and coordination duties. Set one up in **Settings → Assistant**.
 
+Other threads on the same desktop, including other assistants, can [read and search its messages](agent-tools.md#read-only-mcp-thread-inspection). Its memory, home folder, queue and approvals stay its own.
+
 ## Memory
 
 Open **Memory** in the assistant thread header. Use **Add note** for general context, or choose a project and optionally link a conversation. Search and filter all saved notes together. Older notes keep their links, dates and reasons. Edit global preferences in **Settings → Assistant**.
