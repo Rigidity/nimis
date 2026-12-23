@@ -82,7 +82,7 @@ import { agentName, capabilities, enabledModel, modelGroups, PROVIDER_IDS, type 
 import { showError } from "./errors";
 import { Beads } from "./Beads";
 import { BeadSetupPanel } from "./BeadSetup";
-import { ProjectBeads } from "./ProjectBeads";
+import { hasTasks, ProjectTasks } from "./ProjectTasks";
 import { LinkChips, LinksContext, RowLinks } from "./Links";
 import { githubState, jiraSites, linksLine, reReviewRules } from "./linkView";
 import { BrowserPanel, useBrowserPanel } from "./BrowserPanel";
@@ -93,6 +93,7 @@ import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
+import { issuePrompt } from "@shared/issues";
 import { joinMessage, trimMessage } from "@shared/plainNames";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { type MessageRef, replyBlock, splitReply } from "@shared/messageRefs";
@@ -199,9 +200,9 @@ type View =
    * `request` tells one ask for a new thread from the next, so asking again applies `workspace` again.
    * Explicit workspaces override role defaults. Without one, use the restored role or a worktree.
    * A palette template keeps any unspecified choices. With `fork`, the new thread is a fork of that
-   * thread after the reply at `seq`.
+   * thread after the reply at `seq`. `issue` is the GitHub issue to link, "owner/repo#12".
    */
-  | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; beadId?: string; templateId?: string; fork?: { threadId: string; seq: number } }
+  | { kind: "new-thread"; projectId: string; workspace?: Workspace; request: number; beadId?: string; issue?: string; templateId?: string; fork?: { threadId: string; seq: number } }
   | { kind: "project-beads"; projectId: string }
   | { kind: "project-settings"; projectId: string }
   /** `section` is the part of the page to show. Without one, it's General, or on a phone the list of sections. */
@@ -1124,7 +1125,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
             )}
           </button>
           <div className="flex pr-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 max-md:opacity-100">
-            {!host && p.beads && p.beads !== "off" && <IconButton label="Project tasks" onClick={() => setView({ kind: "project-beads", projectId: p.id })} className="size-6">
+            {!host && hasTasks(p) && <IconButton label="Project tasks" onClick={() => setView({ kind: "project-beads", projectId: p.id })} className="size-6">
               <ListChecks />
             </IconButton>}
             {!host && p.id !== NO_PROJECT && <IconButton label="Project settings" onClick={() => setView({ kind: "project-settings", projectId: p.id })} className="size-6">
@@ -1400,7 +1401,7 @@ export function App() {
   const family = useMemo((): ThreadFamily | null => (familyKey ? JSON.parse(familyKey) : null), [familyKey]);
   const forkParent = view.kind === "new-thread" && view.fork ? threads.find((t) => t.id === view.fork!.threadId) : undefined;
   // The new-thread page is remounted, with its own draft, per project and per fork.
-  const newThreadKey = view.kind === "new-thread" ? (view.fork ? forkDraftKey(view.fork.threadId, view.fork.seq) : newThreadDraftKey(view.projectId, view.beadId)) : "";
+  const newThreadKey = view.kind === "new-thread" ? (view.fork ? forkDraftKey(view.fork.threadId, view.fork.seq) : newThreadDraftKey(view.projectId, view.beadId ?? view.issue)) : "";
   const newThreadFromTemplate = (projectId: string, templateId: string) =>
     setView({ kind: "new-thread", projectId, request: ++newThreadRequests.current, templateId });
   const openTemplateSettings = () => setView({ kind: "settings", section: "templates" });
@@ -1671,7 +1672,7 @@ export function App() {
             snippets={threadSnippets}
           />
         )}
-        {!!connected.length && view.kind === "new-thread" && !view.fork && !view.beadId && !view.templateId &&
+        {!!connected.length && view.kind === "new-thread" && !view.fork && !view.beadId && !view.issue && !view.templateId &&
           <RunOn peers={connected} local={projects} localId={view.projectId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
         {view.kind === "peer" && (route?.kind === "full" ? <>
           {view.create && <RunOn peers={connected} local={projects} remoteId={view.id} trustId={view.trustId} here={newHere} there={(id, trust) => showPeer(id, true, trust)} />}
@@ -1696,6 +1697,7 @@ export function App() {
             project={currentProject}
             workspace={view.workspace}
             request={view.request}
+            issue={view.issue}
             fork={view.fork && { thread: forkParent, seq: view.fork.seq }}
             template={view.templateId ? templates.find((t) => t.id === view.templateId) : undefined}
             templates={templates}
@@ -1713,8 +1715,16 @@ export function App() {
             }}
           />
         )}
-        {view.kind === "project-beads" && currentProject && <ProjectBeads key={currentProject.id + currentProject.beads} project={currentProject}
-          start={beadId => {
+        {view.kind === "project-beads" && currentProject && <ProjectTasks key={currentProject.id + currentProject.beads} project={currentProject}
+          startIssue={issue => {
+            const projectId = currentProject.id;
+            const key = newThreadDraftKey(projectId, issue.ref);
+            const kept = drafts.get(key), fresh = issuePrompt(issue);
+            if (!kept) drafts.set(key, fresh);
+            else if (kept !== fresh) toast.info("Opened the draft you saved for this issue.", { duration: 15_000, action: { label: "Start over", onClick: () => drafts.set(key, fresh) } });
+            setView({ kind: "new-thread", projectId, issue: issue.ref, request: ++newThreadRequests.current });
+          }}
+          startBead={beadId => {
             const projectId = currentProject.id;
             const key = newThreadDraftKey(projectId, beadId);
             if (!drafts.get(key)) drafts.set(key, beadPrompt(beadId));
@@ -2765,6 +2775,7 @@ function NewThread({
   project,
   workspace: requested,
   request,
+  issue,
   fork,
   template,
   templates,
@@ -2780,8 +2791,10 @@ function NewThread({
   /** Where the thread was asked to run; asking again (a new `request`) applies it again, keeping the prompt. Without one, the page keeps its own. */
   workspace: Workspace | undefined;
   request: number;
-  /** Where the prompt's draft is saved (see drafts.ts): one per project, Beads task or fork. */
+  /** Where the prompt's draft is saved (see drafts.ts): one per project, Beads task, GitHub issue or fork. */
   draftKey: string;
+  /** The GitHub issue to link the thread to as implementing, "owner/repo#12". */
+  issue?: string;
   /** Makes the thread a fork of `thread` (undefined once it's deleted) after the reply at `seq`. */
   fork?: { thread: Thread | undefined; seq: number };
   /** A template to fill the composer with, applied again with each new `request`. */
@@ -2914,6 +2927,7 @@ function NewThread({
         model,
         effort,
         ...(fork && parent && { fork: { threadId: parent.id, seq: fork.seq } }),
+        ...(issue && { links: [{ target: issue, role: "implementing" as const }] }),
       })));
       // Unless it was changed while the thread was being made (from this page opened again): that's a new draft.
       if (drafts.get(draftKey) === prompt && drafts.get(selectionKey) === selection) {
@@ -2971,6 +2985,7 @@ function NewThread({
             : !retryTemplates && <p role="status">Waiting for worker roles to load.</p>}
         </div>}
         {retryTemplates && <p role="alert" className="text-sm">Could not load templates and roles. <Button variant="outline" size="sm" onClick={retryTemplates}>Retry</Button></p>}
+        {issue && <p className="text-center text-xs text-muted-foreground">Links the thread to <a className="underline" href={`https://github.com/${issue.replace("#", "/issues/")}`} target="_blank" rel="noreferrer">{issue}</a> as implementing.</p>}
         <UsageStopBanner provider={provider} usage={usage} stopPercent={settings.usageStopPercent} />
         <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => submit(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
           <ComposerDropZone zone={page} disabled={submitting} />

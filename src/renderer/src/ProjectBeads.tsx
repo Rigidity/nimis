@@ -1,11 +1,11 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { ChevronLeft, Plus, RefreshCw, SlidersHorizontal } from "lucide-react";
-import type { Bead, BeadEdit, BeadList, Project } from "@shared/types";
+import { type Bead, type BeadEdit, type BeadList, hasBeads, type Project } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { FormPage } from "./FormParts";
 import { OptionSelect } from "./OptionSelect";
+import { TaskList } from "./TaskList";
 import { ThreadChip, ThreadNavContext } from "./ThreadRefs";
 import { errorText } from "./errors";
 
@@ -19,7 +19,7 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
   const [refresh, reload] = useState(0);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
-  const enabled = project.beads === "read" || project.beads === "write";
+  const enabled = hasBeads(project);
   const write = project.beads === "write";
   useEffect(() => {
     let active = true;
@@ -33,7 +33,7 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
     return () => { active = false; };
   }, [project.id, enabled, selected, view, refresh]);
   const rows = tasks?.filter(t => [t.title, t.id, t.assignee].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
-  return <FormPage title="Beads tasks" subtitle={project.name + " · " + (write ? "Read and write" : enabled ? "Read only" : "Off")}>
+  return <>
     <div className="flex flex-wrap items-center gap-1">
       {selected ? <Button size="sm" variant="ghost" onClick={() => select(undefined)}><ChevronLeft />Back to list</Button> :
         enabled && (["recent", "ready", "blocked"] as const).map(tab =>
@@ -50,15 +50,13 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
       selected === "new" || (selected && detail?.id === selected) ?
         <Task start={start} key={selected} project={project} task={selected === "new" ? undefined : detail}
           saved={id => { select(id); reload(n => n + 1); }} /> :
-      selected || !rows ? <p>Loading…</p> : <>
-        <Input type="search" placeholder="Filter by title, ID or assignee" aria-label="Filter tasks" value={filter} onChange={e => setFilter(e.target.value)} />
-        <Card className="gap-0 divide-y py-0">
-          {!rows.length && <p className="p-4 text-muted-foreground">{filter ? "No matching tasks." : "No " + view + " tasks."}</p>}
-          {rows.map(task => <button key={task.id} className="rounded-lg p-4 text-left hover:bg-muted" onClick={() => select(task.id)}><BeadSummary task={task} /></button>)}
-        </Card>
-        <span className="text-xs text-muted-foreground">{filter ? rows.length + " matching" : rows.length + (rows.length === 1 ? " task" : " tasks")} · Up to 50 per list</span>
-      </>}
-  </FormPage>;
+      selected ? <p>Loading…</p> :
+      <TaskList search={{ value: filter, onChange: setFilter, label: "Filter tasks", placeholder: "Filter by title, ID or assignee" }}
+        rows={rows} empty={filter ? "No matching tasks." : "No " + view + " tasks."}
+        footer={rows && <>{filter ? rows.length + " matching" : rows.length + (rows.length === 1 ? " task" : " tasks")} · Up to 50 per list</>}>
+        {task => <button key={task.id} className="rounded-lg p-4 text-left hover:bg-muted" onClick={() => select(task.id)}><BeadSummary task={task} /></button>}
+      </TaskList>}
+  </>;
 }
 
 function Task({ project, task, saved, start }: { start: (id: string) => void; project: Project; task?: Bead; saved: (id: string) => void }) {
