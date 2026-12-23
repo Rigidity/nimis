@@ -14,7 +14,7 @@ export function TaskList<T>({ search, rows, empty, footer, children }: {
   return <>
     <Input type="search" aria-label={label} {...input} onChange={e => onChange(e.target.value)} />
     {!rows ? <p role="status">Loading…</p> : <>
-      <Card className="gap-0 divide-y py-0">
+      <Card className="gap-0 divide-y overflow-hidden py-0">
         {!rows.length && <p className="p-4 text-muted-foreground">{empty}</p>}
         {rows.map(children)}
       </Card>

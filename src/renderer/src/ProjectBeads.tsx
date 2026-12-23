@@ -54,7 +54,7 @@ export function ProjectBeads({ project, settings, start }: { start: (id: string)
       <TaskList search={{ value: filter, onChange: setFilter, label: "Filter tasks", placeholder: "Filter by title, ID or assignee" }}
         rows={rows} empty={filter ? "No matching tasks." : "No " + view + " tasks."}
         footer={rows && <>{filter ? rows.length + " matching" : rows.length + (rows.length === 1 ? " task" : " tasks")} · Up to 50 per list</>}>
-        {task => <button key={task.id} className="rounded-lg p-4 text-left hover:bg-muted" onClick={() => select(task.id)}><BeadSummary task={task} /></button>}
+        {task => <button key={task.id} className="p-4 text-left hover:bg-muted" onClick={() => select(task.id)}><BeadSummary task={task} /></button>}
       </TaskList>}
   </>;
 }

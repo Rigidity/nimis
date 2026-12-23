@@ -2869,6 +2869,10 @@ function NewThread({
   const page = useRef<HTMLDivElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const focusPrompt = () => promptRef.current?.focus({ preventScroll: true });
+  // An issue's draft shows from its top, to be read, but what's typed goes after it.
+  useEffect(() => {
+    if (issue) promptRef.current?.setSelectionRange(prompt.length, prompt.length);
+  }, []);
   const { fill, dialog: fillDialog } = useTemplateFill(focusPrompt);
 
   // Fills in the prompt (replacing what's there) and whatever settings the template sets, once its

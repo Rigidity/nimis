@@ -84,7 +84,7 @@ export function ProjectIssues({ project, start }: { project: Project; start: (is
           <span>{unstarted ? `${rows!.length} without a thread, of ` : ""}{page.issues.length}{page.total > page.issues.length ? ` of ${page.total}` : ""} {page.total === 1 ? "issue" : "issues"} · Checked {timeAgoPhrase(page.checkedAt)}</span>
           {page.next && <Button size="xs" variant="outline" className="ml-auto" disabled={busy} onClick={() => load({ after: page.next! })}>Load more</Button>}
         </>}>
-        {({ issue, on }) => <div key={issue.number} className="rounded-lg hover:bg-muted">
+        {({ issue, on }) => <div key={issue.number} className="hover:bg-muted">
           <button className="w-full p-4 text-left" onClick={() => select(issue.number)}><IssueLine issue={issue} /></button>
           {!!on.length && <Threads threads={on} className="px-4 pb-4 pl-10.5" />}
         </div>}
