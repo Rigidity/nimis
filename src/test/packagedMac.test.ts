@@ -18,7 +18,7 @@ const checkout = resolve(import.meta.dirname, "../..");
 const wanted = process.env.GITHUB_ACTIONS === "true" || process.env.NIMIS_TEST_PACKAGE === "1";
 const lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
-it.skipIf(process.platform !== "darwin" || !wanted)("starts the packaged Mac app and quits it", { timeout: 400_000 }, async () => {
+it.skipIf(process.platform !== "darwin" || !wanted)("starts the packaged Mac app and quits it", { timeout: 400_000 }, async ({ signal }) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "nimis-package-")));
   const source = join(root, "source");
   const home = join(root, "home");
@@ -28,7 +28,7 @@ it.skipIf(process.platform !== "darwin" || !wanted)("starts the packaged Mac app
   const executable = join(app, "Contents/MacOS/nimis");
   // TMPDIR too: the packager empties its folder there first, which another build may be using.
   const run = (command: string, args: string[], cwd = source, env: NodeJS.ProcessEnv = {}) =>
-    promisify(execFile)(command, args, { cwd, env: { ...process.env, TMPDIR: root, NIMIS_SMOKE_DIR: smoke, ...env }, timeout: 180_000, maxBuffer: 1e8 });
+    promisify(execFile)(command, args, { cwd, env: { ...process.env, TMPDIR: root, NIMIS_SMOKE_DIR: smoke, ...env }, signal, timeout: 180_000, maxBuffer: 1e8 });
   let child: ChildProcess | undefined;
   let exited: Promise<number | string | null> | undefined;
   // Runs even if the test times out.
