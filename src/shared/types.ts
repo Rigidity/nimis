@@ -1668,6 +1668,14 @@ export interface FileChange {
   removed: number | null;
   /** A new file git doesn't track yet (only among uncommitted changes). */
   untracked?: boolean;
+  /** What GitHub's own diff of a PR's file shows; left out where it has none to go by (too large, binary). */
+  hunks?: DiffHunk[];
+}
+
+/** The first and last line a hunk shows on each side; one that shows none ends before it starts. */
+export interface DiffHunk {
+  old: [number, number];
+  next: [number, number];
 }
 
 export function reviewKey({ source, path, separateDeletion }: ReviewRequest) {
@@ -2314,6 +2322,18 @@ export interface NimisApi {
   prDiscussion(id: string, ref: string): Promise<import("./prDiscussion").PrDiscussion>;
   /** The log or report of one of the checks prDiscussion last listed for that PR. */
   prCheckLog(id: string, ref: string, check: string): Promise<import("./prDiscussion").CheckLog>;
+  /**
+   * Posts the user's review of a linked PR to GitHub, all of it or nothing. `tried` are earlier sends of
+   * it that GitHub didn't confirm, refused ones too: if it has one of those, nothing is posted, except
+   * that approving an older commit doesn't stop this approval.
+   */
+  submitPrReview(id: string, ref: string, review: import("./prActions").PrReview, tried: import("./prActions").PrReview[]): Promise<import("./prActions").PostedReview>;
+  /** Whether a linked PR can merge, and how, asked of GitHub now. */
+  prMergeStatus(id: string, ref: string): Promise<import("./prActions").PrMergeStatus>;
+  /** Merges a linked PR, or sets it to merge by itself, if its head is still the commit given. Rejects with what's holding it back. */
+  mergePr(id: string, ref: string, request: import("./prActions").MergeRequest): Promise<import("./prActions").MergeOutcome>;
+  /** Turns a linked PR's auto-merge off. */
+  stopPrAutoMerge(id: string, ref: string): Promise<void>;
   viewedPaths(id: string): Promise<string[]>;
   setViewed(id: string, key: string, text: string | null, mode?: string): Promise<void>;
 

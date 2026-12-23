@@ -45,6 +45,10 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     readAttachment: vi.fn(),
     prDiscussion: vi.fn(),
     prCheckLog: vi.fn(),
+    submitPrReview: vi.fn(),
+    prMergeStatus: vi.fn(),
+    mergePr: vi.fn(),
+    stopPrAutoMerge: vi.fn(),
     sendQueuedMessage: vi.fn(),
     sendMessage: vi.fn((threadId: unknown, text: unknown) => ({ threadId, text })),
     openThreadIn: vi.fn(() => undefined),
@@ -199,7 +203,7 @@ describe("RemoteAccess", () => {
       expect(env.calls.inspectReplyMemory).not.toHaveBeenCalled();
       expect((await call(env, "sendMessage", [thread.id, "hello"], cookie)).ok).toBe(false);
       expect((await call(env, "readAttachment", [thread.id, "file"], cookie)).ok).toBe(false);
-      for (const name of ["prDiscussion", "prCheckLog"] as const) {
+      for (const name of ["prDiscussion", "prCheckLog", "submitPrReview", "prMergeStatus", "mergePr", "stopPrAutoMerge"] as const) {
         expect((await call(env, name, [thread.id, "o/r#1", "1"], cookie)).ok, name).toBe(false);
         expect(env.calls[name], name).not.toHaveBeenCalled();
       }

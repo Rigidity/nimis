@@ -18,10 +18,13 @@ export const newThreadDraftKey = (projectId: string, beadId?: string) => `new:${
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
 export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}:${seq}`;
 
+/** The draft key for the user's review of a thread's linked PR ("owner/repo#12"), before it's posted to GitHub. */
+export const prReviewDraftKey = (threadId: string, ref: string) => `review:${threadId}:${ref}`;
+
 /** The thread or project a draft belongs to. */
 function draftOwner(key: string): { thread: string } | { project: string } | null {
   const [kind, id] = key.replace(/^role:/, "").split(":");
-  if (kind === "thread" || kind === "fork") return { thread: id };
+  if (kind === "thread" || kind === "fork" || kind === "review") return { thread: id };
   if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;
 }

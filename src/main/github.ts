@@ -5,12 +5,14 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import type { BranchPr, ChecksState, FailedCheck, GitHubState, PrStatus } from "@shared/types";
+import type { BranchPr, ChecksState, DiffHunk, FailedCheck, GitHubState, PrStatus } from "@shared/types";
 import { findCommand } from "./commands";
-import { currentChecks, failedCheck, isRunning, type Node, nodesOf, parseJson, rateLimitOf, REVIEW_STATE, text } from "./githubAnswers";
+import { CHECK_FIELDS, currentChecks, failedCheck, isPassed, isRunning, type Node, nodesOf, parseJson, rateLimitOf, REVIEW_STATE, text } from "./githubAnswers";
 import { githubFields } from "./links";
 import { buildDiscussionQuery, cleanLog, type DiscussionAnswer, parseDiscussion } from "./prDiscussion";
 import type { CheckLog, PrCheck } from "@shared/prDiscussion";
+import { buildMergeQuery, buildOwnReviewsQuery, type MergeAnswer, type OwnReviews, parseMergeStatus, parseOwnReviews, refusal, reviewPayload } from "./prActions";
+import type { MergeMethod, PrReview } from "@shared/prActions";
 
 export interface GitHubItem {
   kind: "github-issue" | "github-pr";
@@ -55,6 +57,15 @@ export interface GitHub {
   discussion?(repo: string, number: number): Promise<DiscussionAnswer>;
   /** What one of those checks printed, for a check with a `detail`. */
   checkLog?(repo: string, check: PrCheck): Promise<CheckLog>;
+  /** What the gh user has already said in reviews of a PR (see PrActions). */
+  ownReviews?(repo: string, number: number): Promise<OwnReviews>;
+  /** Posts a review as the gh user: the verdict and every line comment, or nothing. Rejects with GitHub's reason. */
+  postReview?(repo: string, number: number, review: PrReview): Promise<{ url: string }>;
+  /** Where a PR stands for merging, and what's holding it back. */
+  mergeStatus?(repo: string, number: number): Promise<MergeAnswer>;
+  /** Merges a PR (by node id) if `head` is still its head commit, or sets it to merge by itself. A queue picks the method. Rejects with GitHub's reason. */
+  merge?(id: string, request: { head: string; method: MergeMethod | null; auto: boolean }): Promise<void>;
+  stopAutoMerge?(id: string): Promise<void>;
   /** Rejects with GitHubUnavailable when gh can't be used at all (not installed, not logged in). */
   query(query: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer>;
   /** What's happening in whole repositories, for the assistant's updates (see proactive.ts). Rejects like query. */
@@ -288,8 +299,8 @@ const PER_PR = 100;
  */
 const CHECK_ROLLUP_FIELDS =
   `statusCheckRollup { state contexts(first: ${PER_PR}) { pageInfo { hasNextPage } nodes { __typename ` +
-  `... on CheckRun { databaseId name status conclusion title summary detailsUrl checkSuite { databaseId app { slug } workflowRun { event workflow { databaseId } } } } ` +
-  `... on StatusContext { context state description targetUrl createdAt } } } }`;
+  `... on CheckRun { ${CHECK_FIELDS.run} } ` +
+  `... on StatusContext { ${CHECK_FIELDS.status} } } } }`;
 const PR_STATUS_FIELDS =
   `headRefOid headRefName headRepository { nameWithOwner } baseRefName baseRefOid mergeable reviewDecision reviewThreads(first: ${PER_PR}) { nodes { isResolved } } ` +
   `commits(last: 1) { nodes { commit { ${CHECK_ROLLUP_FIELDS} } } }`;
@@ -327,8 +338,6 @@ function itemFrom(node: Node | null | undefined): GitHubItem | null {
 }
 
 const ROLLUP_STATE: Record<string, ChecksState> = { SUCCESS: "passing", FAILURE: "failing", ERROR: "failing", PENDING: "pending", EXPECTED: "pending" };
-const isPassed = (node: Node) =>
-  node.__typename === "StatusContext" ? node.state === "SUCCESS" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(String(node.conclusion));
 
 /** A commit's checks, from the CHECK_ROLLUP_FIELDS of a GraphQL answer. */
 function checksFrom(commit: Node | null): Pick<PrStatus, "checks" | "failed" | "running"> {
@@ -539,12 +548,18 @@ export function parseActivity(q: ActivityQuery, output: string): ActivityAnswer 
   return answer;
 }
 
+/** The lines each hunk of a patch shows, before and after: the only ones GitHub takes comments on. */
+export function patchHunks(patch: string): DiffHunk[] {
+  const lines = (start: string, count: string | undefined): [number, number] => [Number(start), Number(start) + Number(count ?? 1) - 1];
+  return [...patch.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => ({ old: lines(m[1], m[2]), next: lines(m[3], m[4]) }));
+}
+
 /** Asks GitHub through the user's own gh, logged in as they are. */
 export class GhCli implements GitHub {
   private path: string | null;
 
   /** `gh` is the gh to run; by default the one on the PATH, or in one of the usual places. */
-  constructor(readonly gh?: string) {
+  constructor(readonly gh?: string, private timeoutMs = GH_TIMEOUT_MS) {
     this.path = gh ?? null;
   }
 
@@ -559,12 +574,13 @@ export class GhCli implements GitHub {
     const comparison = await api(`compare/${pr.base.sha}...${revision}?per_page=1`);
     const base: string = comparison.merge_base_commit.sha;
     const files: FileChange[] = comparison.files.map(
-      (f: { filename: string; previous_filename?: string; status: string; additions: number; deletions: number }) => ({
+      (f: { filename: string; previous_filename?: string; status: string; additions: number; deletions: number; patch?: string }) => ({
         path: f.filename,
         oldPath: f.previous_filename ?? null,
         added: f.additions,
         removed: f.deletions,
         status: f.status === "removed" ? "deleted" : f.status === "added" || f.status === "copied" ? "added" : f.status === "renamed" ? "renamed" : "modified",
+        ...(f.patch && { hunks: patchHunks(f.patch) }),
       }),
     );
     const [owner, name] = repo.split("/");
@@ -627,6 +643,39 @@ export class GhCli implements GitHub {
     return { kind: "output", text: [text(output?.title), text(output?.summary), text(output?.text)].filter(Boolean).join("\n\n"), cut: false };
   }
 
+  async ownReviews(repo: string, number: number): Promise<OwnReviews> {
+    return parseOwnReviews(await this.graphql(buildOwnReviewsQuery(repo, number), homedir(), new AbortController().signal));
+  }
+
+  async postReview(repo: string, number: number, review: PrReview): Promise<{ url: string }> {
+    const posted = await this.send(["--method", "POST", `repos/${repo}/pulls/${number}/reviews`], reviewPayload(review));
+    const url = text(posted.html_url);
+    if (!url) throw new Error("GitHub didn’t say where the review is.");
+    return { url };
+  }
+
+  async mergeStatus(repo: string, number: number): Promise<MergeAnswer> {
+    return parseMergeStatus(await this.graphql(buildMergeQuery(repo, number), homedir(), new AbortController().signal));
+  }
+
+  async merge(id: string, { head, method, auto }: { head: string; method: MergeMethod | null; auto: boolean }): Promise<void> {
+    const mutation = auto ? "enablePullRequestAutoMerge" : "mergePullRequest";
+    const input = { pullRequestId: id, expectedHeadOid: head, ...(method && { mergeMethod: method.toUpperCase() }) };
+    await this.send(["graphql"], { query: `mutation($input: ${mutation[0].toUpperCase()}${mutation.slice(1)}Input!) { ${mutation}(input: $input) { clientMutationId } }`, variables: { input } });
+  }
+
+  async stopAutoMerge(id: string): Promise<void> {
+    await this.send(["graphql"], { query: "mutation($input: DisablePullRequestAutoMergeInput!) { disablePullRequestAutoMerge(input: $input) { clientMutationId } }", variables: { input: { pullRequestId: id } } });
+  }
+
+  /** Sends GitHub's API something that changes a PR, on stdin so its text is never a command-line argument. Rejects with GitHub's reason. */
+  private async send(endpoint: string[], body: object): Promise<Node> {
+    const { stdout, error } = await this.run(["api", "--hostname", "github.com", ...endpoint, "--input", "-"], homedir(), new AbortController().signal, undefined, JSON.stringify(body));
+    const answer = error ? null : parseJson<Node>(stdout);
+    if (!answer || answer.errors) throw new Error(refusal(stdout) ?? error?.message ?? "GitHub refused without saying why.");
+    return answer;
+  }
+
   async query(q: GitHubQuery, cwd: string, signal: AbortSignal): Promise<GitHubAnswer> {
     return parseAnswer(q, await this.graphql(buildQuery(q), cwd, signal));
   }
@@ -668,10 +717,10 @@ export class GhCli implements GitHub {
     return stdout;
   }
 
-  private run(args: string[], cwd: string, signal: AbortSignal, maxBuffer = 8 * 1024 * 1024): Promise<{ stdout: string; stderr: string; error: Error | null }> {
+  private run(args: string[], cwd: string, signal: AbortSignal, maxBuffer = 8 * 1024 * 1024, input?: string): Promise<{ stdout: string; stderr: string; error: Error | null }> {
     const gh = this.ghPath();
     return new Promise((resolve, reject) => {
-      execFile(
+      const child = execFile(
         gh,
         args,
         {
@@ -679,7 +728,7 @@ export class GhCli implements GitHub {
           // project folder that's gone mustn't look like gh missing (both are ENOENT).
           cwd: existsSync(cwd) ? cwd : homedir(),
           signal,
-          timeout: GH_TIMEOUT_MS,
+          timeout: this.timeoutMs,
           maxBuffer,
           // Never stop to ask anything, and keep the output plain.
           env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" },
@@ -695,10 +744,16 @@ export class GhCli implements GitHub {
           if (code === 4 || /gh auth login/.test(stderr)) {
             return reject(new GitHubUnavailable("gh isn't logged in (run `gh auth login`), so Nimis can't check the state of linked issues and PRs."));
           }
-          const reason = stderr.trim().split("\n")[0] || err.message;
+          // Its own message is the whole command, query and all.
+          const reason = err.killed && !code ? "GitHub didn’t answer in time." : stderr.trim().split("\n")[0] || err.message;
           resolve({ stdout, stderr, error: new Error(reason) });
         },
       );
+      if (input !== undefined) {
+        // gh can quit without reading it (when it isn't logged in, say); how it exits says why.
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(input);
+      }
     });
   }
 

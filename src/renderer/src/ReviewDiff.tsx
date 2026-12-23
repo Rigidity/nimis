@@ -226,10 +226,10 @@ export const ReviewDiff = memo(function ReviewDiff({
         return;
       }
       const start = Math.min(n, first);
-      const removed = side === "old";
-      select([{ path: removed ? oldPath : path, start, removed, lines: model[side].slice(start - 1, Math.max(n, first)).map(text) }]);
+      const lines = model[side].slice(start - 1, Math.max(n, first));
+      select(diffQuotes(lines.map((l, i) => ({ line: start + i, removed: side === "old", text: text(l) })), path, oldPath, sinceViewed));
     },
-    [result, path, oldPath, select],
+    [result, path, oldPath, sinceViewed, select],
   );
   if (error) return <><p>Couldn’t render diff.</p><Threads threads={threads} under="file" /></>;
   if (!result || result.input !== input) return <p className="p-2">Comparing…</p>;
@@ -272,7 +272,7 @@ export const ReviewDiff = memo(function ReviewDiff({
           const line = Number(row.dataset.line);
           return [{ line, removed: side === "old", text: text(model[side][line - 1]) }];
         });
-        select(diffQuotes(selected, path, oldPath));
+        select(diffQuotes(selected, path, oldPath, sinceViewed));
       }}
     >
       <div className="flex items-center gap-2 px-3 py-1 text-muted-foreground">

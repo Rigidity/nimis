@@ -2,7 +2,7 @@
 // it can be tested on its own; PrDiscussion.tsx renders it.
 
 import { CHECK_STATES, type CheckLog, type PrCheck, type PrDiscussion, prFeedbackMessage, type PrRemark, type PrThread } from "@shared/prDiscussion";
-import type { FileChange, ThreadLink } from "@shared/types";
+import type { FileChange, ReviewList, ThreadLink } from "@shared/types";
 import { count } from "./activity";
 import type { Model } from "./reviewModel";
 
@@ -23,6 +23,18 @@ export function threadsByFile(files: Pick<FileChange, "path" | "oldPath">[], thr
 
 /** Whether the PR's files (their `revision`, "head.base") are of another commit than its comments' lines. */
 export const pushedSince = (revision: string, head: string) => revision.split(".")[0] !== head;
+
+/** The PR on show, and the commit its files and comments are both of; null after a push, until it's refreshed. */
+export interface ShownPr {
+  threadId: string;
+  ref: string;
+  viewed: string | null;
+  files: FileChange[];
+  discussion: PrDiscussion;
+}
+
+export const showPr = (threadId: string, ref: string, { revision, files }: Pick<ReviewList, "revision" | "files">, discussion: PrDiscussion): ShownPr =>
+  ({ threadId, ref, viewed: pushedSince(revision, discussion.head) ? null : discussion.head, files, discussion });
 
 /**
  * Which row of the diff each thread goes under, and those that go above the diff instead: on the whole

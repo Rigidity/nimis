@@ -82,6 +82,13 @@ describe("reading a PR's discussion", () => {
     for (const id of ["status:ci/old", "9"]) expect(list.find((c) => c.id === id)!.url, id).toBeNull();
   });
 
+  it("says whether the PR is the user's, and set to merge by itself", () => {
+    expect(parseDiscussion(answer())).not.toHaveProperty("own");
+    expect(parseDiscussion(answer({ viewerDidAuthor: true, autoMergeRequest: { enabledAt: at } }))).toMatchObject({ own: true, auto: "auto-merge" });
+    expect(parseDiscussion(answer({ isInMergeQueue: true })).auto).toBe("queued");
+    expect(buildDiscussionQuery("o/r", 1).query).toContain("viewerDidAuthor isInMergeQueue autoMergeRequest { enabledAt }");
+  });
+
   it("says what's missing, and rejects when there's no PR to show", () => {
     const some = parseDiscussion(answer({ comments: { totalCount: 101, nodes: [] } }, { errors: [{ message: "Resource not accessible" }] }));
     expect(some.warning).toBe("GitHub couldn’t read all of this PR: Resource not accessible. Not shown: older comments than the last 100.");

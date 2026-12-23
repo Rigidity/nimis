@@ -5,7 +5,7 @@
 import { stripVTControlCharacters } from "node:util";
 import { CHECK_STATES, type CheckLog, LOG_ERROR, type PrCheck, type PrComment, type PrDiscussion, type PrRemark, type PrThread } from "@shared/prDiscussion";
 import type { GitHub } from "./github";
-import { currentChecks, failedCheck, isRunning, type Node, nodesOf, parseJson, rateLimitOf, REVIEW_STATE, text } from "./githubAnswers";
+import { CHECK_FIELDS, autoOf, checkContexts, currentChecks, failedCheck, isRunning, type Node, nodesOf, parseJson, pullQuery, rateLimitOf, REVIEW_STATE, text } from "./githubAnswers";
 import { githubFields } from "./links";
 
 export interface DiscussionAnswer extends PrDiscussion {
@@ -18,21 +18,17 @@ const PER_THREAD = 50;
 
 const COMMENT_FIELDS = "id body url isMinimized minimizedReason author { login }";
 
-export function buildDiscussionQuery(repo: string, number: number): { query: string; variables: Record<string, string> } {
-  const [owner, name] = repo.split("/");
-  if (!Number.isSafeInteger(number)) throw new Error(`Not a PR number: ${number}`);
-  const query = `query($owner: String!, $name: String!) { rateLimit { remaining resetAt } repository(owner: $owner, name: $name) { pullRequest(number: ${number}) {
-    __typename title state isDraft headRefOid reviewDecision
+export function buildDiscussionQuery(repo: string, number: number) {
+  return pullQuery(repo, number, `
+    __typename title state isDraft headRefOid reviewDecision viewerDidAuthor isInMergeQueue autoMergeRequest { enabledAt }
     reviewThreads(last: ${PER_PR}) { totalCount nodes { id path line startLine originalLine diffSide startDiffSide subjectType isOutdated isResolved
       written: comments(first: 1) { nodes { diffHunk } }
       comments(last: ${PER_THREAD}) { totalCount nodes { ${COMMENT_FIELDS} createdAt state } } } }
     comments(last: ${PER_PR}) { totalCount nodes { ${COMMENT_FIELDS} createdAt } }
     reviews(last: ${PER_PR}) { totalCount nodes { ${COMMENT_FIELDS} submittedAt state } }
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: ${PER_PR}) { totalCount nodes { __typename
-      ... on CheckRun { databaseId name status conclusion title summary detailsUrl startedAt completedAt checkSuite { databaseId app { slug name } workflowRun { event workflow { databaseId name } } } }
-      ... on StatusContext { context state description targetUrl createdAt } } } } } } }
-  } } }`;
-  return { query, variables: { owner, name } };
+      ... on CheckRun { ${CHECK_FIELDS.run} startedAt completedAt checkSuite { app { name } workflowRun { workflow { name } } } }
+      ... on StatusContext { ${CHECK_FIELDS.status} } } } } } } }`);
 }
 
 const REVIEW_VERDICT: Record<string, PrRemark["review"]> = { APPROVED: "approved", CHANGES_REQUESTED: "changes-requested", COMMENTED: "commented", DISMISSED: "dismissed" };
@@ -107,7 +103,8 @@ export function parseDiscussion(output: string): DiscussionAnswer {
   const head = text(pr?.headRefOid);
   if (!pr || title === undefined || state === undefined || !head) throw new Error(problem ?? "GitHub didn’t return this PR.");
 
-  const contexts = ((nodesOf(pr.commits)[0]?.commit as Node | null | undefined)?.statusCheckRollup as Node | null | undefined)?.contexts;
+  const contexts = checkContexts(pr);
+  const auto = autoOf(pr);
   const threads = nodesOf(pr.reviewThreads);
   const remarks: PrRemark[] = [
     ...nodesOf(pr.comments).flatMap((c) => commentFrom(c, c.createdAt) ?? []),
@@ -134,6 +131,8 @@ export function parseDiscussion(output: string): DiscussionAnswer {
     threads: threads.flatMap((t) => threadFrom(t) ?? []),
     remarks,
     checks: currentChecks(nodesOf(contexts)).map(checkFrom).sort((a, b) => CHECK_STATES.indexOf(a.state) - CHECK_STATES.indexOf(b.state)),
+    ...(pr.viewerDidAuthor === true && { own: true }),
+    ...(auto && { auto }),
     ...(warning && { warning }),
     ...(rateLimit && { rateLimit }),
   };

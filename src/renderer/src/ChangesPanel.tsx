@@ -23,7 +23,8 @@ import { codeColors } from "./codeColors";
 import { ReviewDiff, type Display } from "./ReviewDiff";
 import type { PrThread } from "@shared/prDiscussion";
 import { PrDraftKey, PrOverview, SendFeedback, ThreadCount, Threads, usePrDiscussion } from "./PrDiscussion";
-import { pushedSince, threadsByFile } from "./prThreads";
+import { CommentOnGitHub, PrActionButtons, ReviewComposer } from "./PrReview";
+import { showPr, type ShownPr, threadsByFile } from "./prThreads";
 import { generated } from "./reviewModel";
 import { useMemo, useSyncExternalStore } from "react";
 import { ChevronsDownUp, ChevronsUpDown, Columns2, WrapText, Space, ArrowUp, ArrowDown } from "lucide-react";
@@ -116,9 +117,14 @@ export function ChangesPanel({
   const discussed = usePrDiscussion(id, link, retry);
   const discussion = discussed?.discussion;
   const threads = discussion?.threads ?? NO_THREADS;
-  // The files are from when the PR was picked or refreshed; a push since then moves the comments' lines.
-  const pushed = !!discussion && !!remote && pushedSince(remote.revision, discussion.head);
   const { byFile, stray } = useMemo(() => threadsByFile(remote?.files ?? [], threads), [remote?.files, threads]);
+  const shownPr = useMemo<ShownPr | undefined>(
+    () => link && discussion && remote && showPr(id, link.ref, remote, discussion),
+    [id, link, discussion, remote],
+  );
+  // The files are from when the PR was picked or refreshed; a push since then moves the comments' lines.
+  const pushed = shownPr?.viewed === null;
+  const [reviewing, review] = useState(false);
   const [commented, showCommented] = useState(false);
   const [problem, report] = useState("");
   const [unchanged, setUnchanged] = useState<Set<string>>(new Set());
@@ -204,6 +210,7 @@ export function ChangesPanel({
     setRemote(undefined);
     select([]);
     showCommented(false);
+    review(false);
   }, [source]);
   useEffect(() => {
     select([]);
@@ -368,13 +375,14 @@ export function ChangesPanel({
           )}
           {pendingCount > 0 && (
             <button className="ml-auto font-medium text-info" onClick={() => editor(!edit)}>
-              Pending ({pendingCount})
+              For the thread ({pendingCount})
             </button>
           )}
         </div>
-        <ReviewComments {...{ id, selection, select, edit, editor, onQuote }} source={turn ? `Changes in the turn that ended ${timeOnDay(turn.at)}` : source} />
+        <ReviewComments {...{ id, selection, select, edit, editor, onQuote, pr: shownPr }} onReview={() => review(true)} source={turn ? `Changes in the turn that ended ${timeOnDay(turn.at)}` : source} />
         <PrDraftKey.Provider value={`${id} ${source}`}>
         {link && discussion && <SendFeedback threadId={id} prRef={source} discussion={discussion} />}
+        {shownPr && reviewing && <ReviewComposer key={shownPr.ref} pr={shownPr} onPosted={() => watcher.current?.refresh()} onClose={() => review(false)} />}
         <div
           ref={list}
           className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none"
@@ -386,7 +394,8 @@ export function ChangesPanel({
           }}
         >
           <div>
-            {link && <PrOverview key={source} link={link} result={discussed} stray={remote || problem ? stray : NO_THREADS} />}
+            {link && <PrOverview key={source} link={link} result={discussed} stray={remote || problem ? stray : NO_THREADS}
+              actions={shownPr && <PrActionButtons pr={shownPr} reviewing={reviewing} onReview={() => review(!reviewing)} onChanged={() => watcher.current?.refresh()} />} />}
             {pushed && (
               <p className="flex items-center gap-2 border-b p-3 text-warning">
                 <span className="min-w-0 flex-1">New commits were pushed to this PR. Refresh to see comments on their lines.</span>
@@ -642,7 +651,7 @@ function FileRow({
   }
 }
 
-function ReviewComments({
+export function ReviewComments({
   id,
   selection,
   select,
@@ -650,7 +659,12 @@ function ReviewComments({
   edit,
   editor,
   onQuote,
+  pr,
+  onReview,
 }: {
+  /** The PR on show, if the selection is in one's diff. */
+  pr: ShownPr | undefined;
+  onReview: () => void;
   id: string;
   selection: DiffQuote[];
   select: (q: DiffQuote[]) => void;
@@ -659,14 +673,15 @@ function ReviewComments({
   editor: (value: boolean) => void;
   onQuote: (q: DiffQuote[]) => void;
 }) {
-  const { pending, busy, error } = useSyncExternalStore(subscribe, () => drafts.get(id) ?? emptyBatch);
+  const get = () => drafts.get(id) ?? emptyBatch;
+  const { pending, busy, error } = useSyncExternalStore(subscribe, get, get);
   const save = (items: Pending[]) => updateBatch(id, items);
   return (
     <>
       {" "}
       {selection.length > 0 && (
-        <div className="flex items-center gap-2 border-b bg-muted px-2 py-1">
-          <span className="min-w-0 flex-1 truncate">{selection.map(quoteLabel).join(", ")}</span>
+        <div className="flex flex-wrap items-center gap-2 border-b bg-muted px-2 py-1">
+          <span className="min-w-20 flex-1 truncate">{selection.map(quoteLabel).join(", ")}</span>
           <Button
             size="sm"
             onClick={() => {
@@ -685,13 +700,15 @@ function ReviewComments({
               select([]);
             }}
           >
-            Comment
+            Comment to thread
           </Button>
-          <button onClick={() => select([])}>×</button>
+          {pr && <CommentOnGitHub pr={pr} selection={selection} onAdded={() => { onReview(); select([]); }} />}
+          <button aria-label="Clear the selection" onClick={() => select([])}>×</button>
         </div>
       )}
       {edit && pending.length > 0 && (
         <div className="max-h-[40%] overflow-y-auto border-b p-2">
+          <p className="mb-2 text-muted-foreground">Only for this thread’s agent.{pr && " These aren’t posted to GitHub."}</p>
           {error && (
             <p role="alert" className="text-destructive">
               {error}
@@ -709,7 +726,7 @@ function ReviewComments({
               <textarea
                 className="mt-1 w-full rounded border p-2"
                 disabled={busy}
-                placeholder="Leave a comment"
+                placeholder="Comment for the thread"
                 value={p.body}
                 onChange={(e) => save(pending.map((x) => (x === p ? { ...p, body: e.target.value } : x)))}
               />

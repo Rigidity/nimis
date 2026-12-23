@@ -5,7 +5,7 @@ import type { PrCheck, PrDiscussion, PrThread } from "@shared/prDiscussion";
 import type { PrStatus, ThreadLink } from "@shared/types";
 import { OutsideMarkdown } from "./Links";
 import { PairedPrNotice, PrOverview, ThreadCount, Threads } from "./PrDiscussion";
-import { checkKey, checksLabel, chipVersion, cutAtThreads, feedbackLabel, feedbackMessage, placeThreads, pushedSince, selectedFeedback, threadsByFile } from "./prThreads";
+import { checkKey, checksLabel, chipVersion, cutAtThreads, feedbackLabel, feedbackMessage, placeThreads, pushedSince, selectedFeedback, showPr, threadsByFile } from "./prThreads";
 import { contextRanges, reviewModel } from "./reviewModel";
 
 const thread = (id: string, line: number | null, more: Partial<PrThread> = {}): PrThread => ({ id, path: "a.ts", side: "next", line, startLine: null, originalLine: line, wholeFile: false, outdated: false, resolved: false, hunk: "", comments: [], ...more });
@@ -153,10 +153,17 @@ describe("showing a PR", () => {
   });
 });
 
+it("knows which commit is on show, and none while the files and comments are of different ones", () => {
+  const files = [{ path: "a.ts", oldPath: null, status: "modified" as const, added: 1, removed: 0 }];
+  const discussion = (head: string) => ({ title: "Fees", state: "open" as const, head, review: null, threads: [], remarks: [], checks: [] });
+  expect(showPr("t", "o/r#1", { revision: "c1.base", files }, discussion("c1"))).toEqual({ threadId: "t", ref: "o/r#1", viewed: "c1", files, discussion: discussion("c1") });
+  expect(showPr("t", "o/r#1", { revision: "c1.base", files }, discussion("c2")).viewed).toBeNull();
+});
+
 it("says a linked desktop's thread can't show a PR's comments, only when it has a PR", () => {
   const link = { id: "1", kind: "github-pr", ref: "o/r#1", url: "https://github.com/o/r/pull/1" } as ThreadLink;
   const render = (links: ThreadLink[]) => renderToStaticMarkup(createElement(PairedPrNotice, { links, machine: "Studio" }));
-  expect(render([link])).toContain("for a thread on Studio");
+  expect(render([link])).toContain("reviewing and merging aren’t available here for a thread on Studio");
   expect(render([link])).toContain('href="https://github.com/o/r/pull/1"');
   expect(render([{ ...link, kind: "github-issue" }])).toBe("");
 });

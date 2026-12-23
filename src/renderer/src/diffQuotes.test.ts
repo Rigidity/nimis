@@ -14,6 +14,7 @@ describe("quoting rendered diff rows", () => {
         ],
         "new.ts",
         "old.ts",
+        false,
       ).map(quoteBlock),
     ).toEqual([
       "new.ts:3-3\n```\ncontext\n```",
@@ -24,7 +25,12 @@ describe("quoting rendered diff rows", () => {
   });
   it("quotes split context once whether the drag reaches one or both copies", () => {
     const row = { line: 4, removed: false, text: "context" };
-    expect(diffQuotes([row, row], "file")).toEqual(diffQuotes([row], "file"));
+    expect(diffQuotes([row, row], "file", null, false)).toEqual(diffQuotes([row], "file", null, false));
+  });
+  it("marks lines removed since they were viewed, which aren't the base's", () => {
+    const rows = [{ line: 4, removed: true, text: "old" }, { line: 4, removed: false, text: "new" }];
+    expect(diffQuotes(rows, "file", "file", true).map((q) => q.sinceViewed)).toEqual([true, undefined]);
+    expect(diffQuotes(rows, "file", "file", false).map((q) => q.sinceViewed)).toEqual([undefined, undefined]);
   });
   it("preserves blank lines and fences", () => {
     expect(
@@ -34,6 +40,8 @@ describe("quoting rendered diff rows", () => {
           { line: 2, removed: false, text: "  ```" },
         ],
         "a.md",
+        null,
+        false,
       ).map(quoteBlock),
     ).toEqual(["a.md:1-2\n````\n\n  ```\n````"]);
   });

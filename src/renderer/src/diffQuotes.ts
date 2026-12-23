@@ -5,6 +5,8 @@ export interface DiffQuote {
   start: number;
   removed: boolean;
   lines: string[];
+  /** Removed since the user viewed the file, so not lines of the PR's (or commit's) base. */
+  sinceViewed?: boolean;
 }
 
 export function quoteLabel({ path, start, lines, removed }: DiffQuote) {
@@ -22,14 +24,14 @@ export interface SelectedRow {
   removed: boolean;
   text: string;
 }
-export function diffQuotes(rows: SelectedRow[], path: string, oldPath?: string | null) {
+export function diffQuotes(rows: SelectedRow[], path: string, oldPath: string | null, sinceViewed: boolean) {
   const quotes: DiffQuote[] = [];
   for (const { line, removed, text } of rows) {
     const last = quotes.at(-1);
     // Both copies of split context can contribute to the same drag.
     if (last && last.removed === removed && last.start + last.lines.length - 1 === line) continue;
     if (last && last.removed === removed && last.start + last.lines.length === line) last.lines.push(text);
-    else quotes.push({ path: removed ? (oldPath ?? path) : path, start: line, removed, lines: [text] });
+    else quotes.push({ path: removed ? (oldPath ?? path) : path, start: line, removed, lines: [text], ...(removed && sinceViewed && { sinceViewed }) });
   }
   return quotes;
 }
