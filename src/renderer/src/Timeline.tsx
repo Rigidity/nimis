@@ -29,7 +29,7 @@ import { localUrls } from "./localUrls";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { describeInput } from "./turnTrigger";
-import { QUOTABLE, QuotableMessage } from "./MessageRefs";
+import { QuotableMessage } from "./MessageRefs";
 import { quoteMessage } from "./messageQuotes";
 import { NoticeCard, ThreadNews } from "./ThreadNews";
 import { parseThreadNews } from "./parseThreadNews";
@@ -849,12 +849,12 @@ const ItemList = memo(function ItemList({
 }) {
   const codexModels = useCodexModels();
   // A day separator starts the list and each new day.
+  const starts = useMemo(() => (days ? dayStarts(items, from) : new Set<string>()), [days, items, from]);
   // A sub-agent's messages can't be quoted: the agent has no way to read around them.
   const quotable = (seq: number) => {
     const { quote, onReply } = ctx;
     return days && quote ? { quote: (selected: string | null) => quote(seq, selected), onReply } : null;
   };
-  const starts = useMemo(() => (days ? dayStarts(items, from) : new Set<string>()), [days, items, from]);
   return timelineRows(items, from, liveAfter, ctx.intermediateText, starts).flatMap((item) => {
     const row = item.kind === "activity" ? <ToolRow key={item.key} row={item} ctx={ctx} renderText={renderItem} /> : renderItem(item);
     return starts.has(item.key) && item.at !== undefined ? [<DaySeparator key={`day-${item.key}`} at={item.at} />, row] : [row];
@@ -894,7 +894,7 @@ const ItemList = memo(function ItemList({
               <>
                 {attachments}
                 {text && (
-                  <MessageContent {...QUOTABLE} className="whitespace-pre-wrap break-words">
+                  <MessageContent data-quotable className="whitespace-pre-wrap break-words">
                     <TextWithLinks text={text} />
                   </MessageContent>
                 )}
@@ -915,7 +915,7 @@ const ItemList = memo(function ItemList({
         return (
           <TimelineMessage key={item.key} from="assistant" className="group/reply max-w-full" data-seq={seq} quotable={quotable(seq)}>
             {(actions) => <>
-            <MessageContent {...QUOTABLE} className="w-full">
+            <MessageContent data-quotable className="w-full">
               <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>
             {item.optionalQuestions?.map(({ title, options }, i) => (

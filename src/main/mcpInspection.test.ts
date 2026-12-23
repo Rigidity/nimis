@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { type MessageRef, referenceText, replyBlock } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 import { legacyPrivateAssistant, withhold, commit, makeProject, sh, waitFor } from "../test/helpers";
 import { claudeRecord } from "./claude/events";
@@ -309,6 +310,32 @@ it.each(["local", "worktree"] as const)("returns tracked changes and patches in 
   expect(existsSync(join(cwd, "marker"))).toBe(false);
   sh(cwd, "restore", "--staged", "code.ts");
   expect((await t.tools.call("get_diff", { threadId: t.id, ...staged })).isError).toBe(true);
+});
+
+it("reads messages that quote others, still withholding ones that look like they hold secrets", async () => {
+  const t = await fixture();
+  const opaque = "aB3".repeat(14);
+  const ref = (extra: Partial<MessageRef> = {}): MessageRef =>
+    ({ threadId: t.id, seq: 1, title: "Work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "pick A or B", ...extra });
+  const say = (text: string) => t.store.appendEvent(t.id, { kind: "user", text, fromUser: true });
+  const path = "[code](src/renderer/src/components/ai-elements/message.tsx)";
+  say(`${replyBlock(ref({ text: `See ${path}. ${"More. ".repeat(150)}` }))}\n\nzebra one`);
+  say(`zebra two ${referenceText(ref())}`);
+  say(`${replyBlock(ref())}\n\nzebra ${opaque}`);
+  say(`zebra ${referenceText(ref({ text: opaque }))}`);
+  say(`zebra ${referenceText(ref({ title: opaque }))}`);
+  say(`zebra ${referenceText(ref({ threadId: opaque }))}`);
+  say(`${replyBlock(ref({ text: "password = 'hidden'" }))}\n\nzebra`);
+  say(`zebra ${t.id}`);
+  const shown = async (name: "get_events" | "search_thread", args = {}) => (await t.call(name, { limit: 20, ...args })).items.map((m: { text: string }) => m.text).filter((text: string) => /zebra|More/.test(text));
+  for (const list of [await shown("get_events"), await shown("search_thread", { query: "zebra" })]) {
+    expect(list).toHaveLength(2);
+    expect(list[0]).toContain("zebra two");
+  }
+  // The user's words come through a preview however long the quote is.
+  say(`${replyBlock(ref({ text: "More. ".repeat(300) }))}\n\nzebra last`);
+  const [last] = (await t.call("get_thread")).recentMessages.slice(-1);
+  expect(last.text).toMatch(/^\[Replying to Claude.*\n> More\..*…\n\nzebra last$/);
 });
 
 it("allows ordinary names containing token but withholds credential-bearing patches", async () => {

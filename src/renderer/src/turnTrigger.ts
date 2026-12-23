@@ -1,5 +1,6 @@
 // Agent messages use attributed bubbles. Automation and recovery use event cards.
 
+import { ownWords } from "@shared/messageRefs";
 import { githubLink, parseGitHubRef } from "@shared/links";
 import { parseSenderNote, PEER_PREFIX } from "@shared/threadRefs";
 import type { ScheduledInput } from "@shared/types";
@@ -63,7 +64,7 @@ function joinedNotices(text: string): Notice | null {
 export function inputSummary(input: InputOrigin): string {
   const card = describeInput(input);
   if (card?.kind === "notice") return card.rows.length === 1 ? `${card.heading} · ${card.rows[0]}` : card.heading;
-  return card ? `${card.heading} · ${excerpt(card.body)}` : excerpt(input.text);
+  return card ? `${card.heading} · ${excerpt(ownWords(card.body))}` : excerpt(ownWords(input.text));
 }
 
 function excerpt(text: string, max = 140): string {

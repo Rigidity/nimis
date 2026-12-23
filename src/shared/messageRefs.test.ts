@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type MessageRef, messageRefs, ownWords, REF_CHARS, refTime, referenceText, REPLY_CHARS, replyBlock, splitReply, textWithRefs, withoutHiddenRefs, withoutQuotes } from "./messageRefs";
+import { joinReply, type MessageRef, messageRefs, ownWords, REF_CHARS, refTime, referenceText, REPLY_CHARS, replyBlock, shortQuotes, splitReply, textWithRefs, withoutHiddenRefs, withoutQuotes } from "./messageRefs";
 
 const id = "264c974b-3619-4b0b-b242-380f50b15725";
 const ref: MessageRef = { threadId: id, seq: 42, title: "Fix login", author: "Claude", sent: refTime(Date.UTC(2026, 11, 22, 20, 14)), text: "The cookie expires early." };
@@ -58,7 +58,7 @@ it("tells a message's own words from what it quotes", () => {
   const message = `${replyBlock(ref)}\n\nSee ${referenceText(ref)} too`;
   expect(messageRefs(message)).toEqual([ref, ref]);
   expect(messageRefs("Plain")).toEqual([]);
-  expect(ownWords(message)).toBe("See “The cookie expires early.” too");
+  expect(ownWords(message)).toBe("See [quoted message] too");
   expect(withoutQuotes(message)).toBe("See  too");
 });
 
@@ -67,6 +67,16 @@ it("takes out only the messages quoted from hidden threads", () => {
   const hidden = (thread: string) => thread === id;
   expect(withoutHiddenRefs(`${replyBlock(ref)}\n\nSee ${referenceText(open)}`, hidden, "[x]")).toBe(`[x]\n\nSee ${referenceText(open)}`);
   expect(withoutHiddenRefs(`${replyBlock(open)}\n\nSee ${referenceText(ref)}`, hidden, "[x]")).toBe(`${replyBlock(open)}\n\nSee [x]`);
+  // One a visible message quotes in full, too.
+  expect(withoutHiddenRefs(`${replyBlock({ ...open, text: `See ${referenceText(ref)}` })}\n\nWhy?`, hidden, "[x]")).toBe(`${replyBlock({ ...open, text: "See [x]" })}\n\nWhy?`);
   const visible = `${replyBlock(open)}\n\nSee ${id}`;
   expect(withoutHiddenRefs(visible, hidden, "[x]")).toBe(visible);
+});
+
+it("shortens what a message quotes, not its own words", () => {
+  const long = { ...ref, text: "word ".repeat(80).trim() };
+  const own = "my own words ".repeat(20).trim();
+  const short = shortQuotes(joinReply(replyBlock(long), `${own} ${referenceText(long)}`), 20);
+  expect(short).toBe(joinReply(replyBlock({ ...ref, text: "word word word word…" }), `${own} ${referenceText({ ...ref, text: "word word word word…" })}`));
+  expect(shortQuotes(own, 20)).toBe(own);
 });

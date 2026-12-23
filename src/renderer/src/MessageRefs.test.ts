@@ -5,6 +5,7 @@ import { type MessageRef, refTime, referenceText, replyBlock } from "@shared/mes
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
 import { withSenderNote } from "@shared/threadRefs";
 import { LinksContext, TextWithLinks } from "./Links";
+import { quotesMissing } from "./MessageRefs";
 import { quoteMessage } from "./messageQuotes";
 import { ThreadNavContext } from "./ThreadRefs";
 import { Timeline } from "./Timeline";
@@ -54,6 +55,8 @@ describe("quoteMessage", () => {
     { kind: "reply", blocks: [{ type: "text", text: "Three" }] },
     { kind: "user", text: withSenderNote("Go on", "other") },
     { kind: "user", fromUser: true, text: "", attachments: [{ kind: "file", name: "log.txt", path: "/log.txt", size: 1 }] },
+    { kind: "user", fromUser: true, text: `Compare ${referenceText(ref("elsewhere", "secret plan"))}` },
+    { kind: "reply", blocks: [{ type: "text", text: `You said ${referenceText(ref("elsewhere", "secret plan"))}` }] },
   );
   const quote = (seq: number, selected: string | null = null) => quoteMessage({ threadId: "t", title: "Work", agent: "Codex", events: all }, seq, selected);
 
@@ -64,6 +67,8 @@ describe("quoteMessage", () => {
     expect(quote(4)).toMatchObject({ author: "Codex", text: "Three" });
     expect(quote(5)).toMatchObject({ author: "another thread", text: "Go on" });
     expect(quote(6)).toMatchObject({ text: "Attached: log.txt" });
+    // What a message quotes isn't passed on: the new quote wouldn't say which thread it's from.
+    expect([quote(7)!.text, quote(8)!.text]).toEqual(["Compare [quoted message]", "You said [quoted message]"]);
     expect([quote(3), quote(99)]).toEqual([null, null]);
   });
 });
@@ -79,4 +84,12 @@ it("offers Reply and the menu on this computer's messages, not on a linked deskt
   expect(count(render({}))).toEqual([2, 2]);
   expect(count(render({ onReply: undefined }))).toEqual([0, 2]);
   expect(count(render({ paired: { partial: null, tasks: new Set<string>() } }))).toEqual([0, 0]);
+});
+
+it("asks before sending only when a quoted message can't be opened", () => {
+  const quoting = (id: string) => [replyBlock(ref(id, "x")), `See ${referenceText(ref(id, "x"))}`].map((text) => quotesMissing(text, nav));
+  expect(quoting("here")).toEqual([false, false]);
+  expect(quoting("gone")).toEqual([true, true]);
+  expect(quoting("away")).toEqual([true, true]);
+  expect(quotesMissing("Nothing quoted", nav)).toBe(false);
 });

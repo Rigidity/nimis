@@ -27,13 +27,13 @@ export function quoteMessage(
   const { event } = stored;
   const ref = { threadId, title, seq };
   if (event.kind === "reply") {
-    return { ...ref, author: agentAt(events, seq, agent), sent: refTime(stored.at), text: selected ?? replyText(event, "\n\n") };
+    return { ...ref, author: agentAt(events, seq, agent), sent: refTime(stored.at), text: ownWords(selected ?? replyText(event, "\n\n")) };
   }
   if (event.kind !== "user") return null;
   const card = describeInput(event);
   const own = event.fromUser || event.directEdit;
-  const text = ownWords(card?.kind === "message" ? card.body : event.text) || `Attached: ${event.attachments?.map((a) => a.name).join(", ")}`;
-  return { ...ref, author: own ? USER_AUTHOR : card ? "another thread" : "an unknown sender", sent: refTime(event.sentAt ?? stored.at), text: selected ?? text };
+  const text = ownWords(selected ?? (card?.kind === "message" ? card.body : event.text)) || `Attached: ${event.attachments?.map((a) => a.name).join(", ")}`;
+  return { ...ref, author: own ? USER_AUTHOR : card ? "another thread" : "an unknown sender", sent: refTime(event.sentAt ?? stored.at), text };
 }
 
 /** The text selected within `el`, or null for none. A selection running past it counts only as far as it's inside. */

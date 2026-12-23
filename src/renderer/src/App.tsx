@@ -97,7 +97,7 @@ import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
-import { type MessageRef, replyBlock, splitReply } from "@shared/messageRefs";
+import { joinReply, type MessageRef, replyBlock, splitReply } from "@shared/messageRefs";
 import { ReplyQuote, useQuoteCheck } from "./MessageRefs";
 import { ChangeCounts } from "./ChangeCounts";
 import { ChangesPanel, useChangesPanel } from "./ChangesPanel";
@@ -1886,7 +1886,7 @@ const Composer = memo(function Composer({
     try {
       const body = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
       if (!body && !files.length) return;
-      const text = [reply && replyDraft, body].filter(Boolean).join("\n\n");
+      const text = joinReply(reply ? replyDraft : "", body);
       // Rejected, so the attachments stay too.
       if (!(await quoteCheck.check(text))) throw new Error("Not sent.");
       const signal = guard.signal();

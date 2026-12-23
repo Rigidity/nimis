@@ -14,7 +14,7 @@ import { AttachmentList } from "./Attachments";
 import { editHold, type OpenEdit, queueHint } from "./queueView";
 import { type DropPlace, moveId } from "./reorder";
 import { useThreadQueue } from "./state";
-import { splitReply } from "@shared/messageRefs";
+import { joinReply, splitReply } from "@shared/messageRefs";
 import { ReplyQuote, TextWithRefs } from "./MessageRefs";
 
 /**
@@ -92,7 +92,7 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const saveEditing = () => {
     if (!editing || (!editing.text.trim() && !editing.attachments.length)) return;
     const { id } = editing;
-    const text = [editing.quote, editing.text].filter(Boolean).join("\n\n");
+    const text = joinReply(editing.quote, editing.text);
     window.nimis.updateQueuedMessage(id, { editor, text, attachments: editing.attachments }).then(
       () => setEditing((e) => (e?.id === id ? null : e)),
       onError,

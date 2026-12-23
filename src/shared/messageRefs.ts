@@ -85,21 +85,29 @@ export function messageRefs(text: string): MessageRef[] {
   return [...(reply ? [reply] : []), ...textWithRefs(rest).filter((part) => typeof part !== "string")];
 }
 
-/** A message's own words: without the reply block it starts with, and with references as just what they quote. */
-export function ownWords(text: string): string {
-  return textWithRefs(splitReply(text).text).map((part) => (typeof part === "string" ? part : `“${part.text}”`)).join("");
-}
+/** A reply: the block it starts with (or "") and the user's text. */
+export const joinReply = (block: string, text: string) => [block, text].filter(Boolean).join("\n\n");
+
+/**
+ * A message's own words: without the reply block it starts with, and with `quoted` for each reference.
+ * What those quote stays out of titles and further quotes, which don't say whose it is: it can come from
+ * a thread hidden from linked desktops, and only a reference names its thread.
+ */
+export const ownWords = (text: string, quoted = "[quoted message]") => splitReply(text).text.replace(REFERENCE, quoted);
 
 /** A message without anything it quotes, for reading what it asks for. */
-export function withoutQuotes(text: string): string {
-  return textWithRefs(splitReply(text).text).filter((part) => typeof part === "string").join("");
+export const withoutQuotes = (text: string) => ownWords(text, "");
+
+/** A message with at most `max` characters of each message it quotes, for a preview with room for its own words. */
+export function shortQuotes(text: string, max: number): string {
+  const { reply, text: rest } = splitReply(text);
+  const short = (ref: MessageRef) => ({ ...ref, text: clip(ref.text, max) });
+  return joinReply(reply ? replyBlock(short(reply)) : "", textWithRefs(rest).map((part) => (typeof part === "string" ? part : referenceText(short(part)))).join(""));
 }
 
 /** `text` with `note` in place of each message quoted from a thread `hidden` picks out. */
 export function withoutHiddenRefs(text: string, hidden: (threadId: string) => boolean, note: string): string {
-  const { block, reply, text: rest } = splitReply(text);
-  const parts = textWithRefs(rest);
-  if (!(reply && hidden(reply.threadId)) && !parts.some((p) => typeof p !== "string" && hidden(p.threadId))) return text;
-  const body = parts.map((p) => (typeof p === "string" ? p : hidden(p.threadId) ? note : referenceText(p))).join("");
-  return [reply && hidden(reply.threadId) ? note : block, body].filter(Boolean).join("\n\n");
+  const { block, reply } = splitReply(text);
+  const kept = reply && hidden(reply.threadId) ? note + text.slice(block.length) : text;
+  return kept.replace(REFERENCE, (all: string, _author, _title, _sent, _quoted, threadId: string) => (hidden(threadId) ? note : all));
 }

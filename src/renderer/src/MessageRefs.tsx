@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { cn } from "@/lib/utils";
 import { RemoveButton } from "./Attachments";
+import { copyText } from "./copyText";
 import { showError } from "./errors";
 import { selectedWithin } from "./messageQuotes";
 import { touchScreen } from "./narrow";
@@ -28,10 +29,13 @@ function useSource(ref: MessageRef): { title: string; open?: () => void; problem
   return { title: found.thread.title, open: () => found.open(ref.threadId, ref.seq) };
 }
 
-/** A reference in a message: the thread's name and the start of what was said, opening the thread there. */
+/**
+ * A reference in a message: the thread's name and the start of what was said, opening the thread there.
+ * Like ReplyQuote it isn't selectable, so quoting a selection around it doesn't quote it as the message's own words.
+ */
 function MessageChip({ quoted }: { quoted: MessageRef }) {
   const { title, open, problem } = useSource(quoted);
-  const className = "mx-px inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border bg-muted/40 px-1.5 align-[-0.2em] text-[0.9em] leading-snug font-medium whitespace-nowrap";
+  const className = "mx-px select-none inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border bg-muted/40 px-1.5 align-[-0.2em] text-[0.9em] leading-snug font-medium whitespace-nowrap";
   const body = (
     <>
       <MessageSquareQuote className="size-3.25 shrink-0 text-muted-foreground" />
@@ -71,7 +75,7 @@ export function ReplyQuote({ reply, onRemove, className }: { reply: MessageRef; 
   );
   const box = "flex min-w-0 flex-1 flex-col gap-0.5 border-l-2 pl-2 text-left text-xs text-muted-foreground";
   return (
-    <div className={cn("flex w-full min-w-0 items-start gap-2 whitespace-normal", className)}>
+    <div className={cn("flex w-full min-w-0 items-start gap-2 whitespace-normal select-none", className)}>
       {open ? (
         <button type="button" className={cn(box, "cursor-pointer border-info/60 hover:text-foreground")} title={tooltip(reply, title)} aria-label={`Replying to ${writer(reply)}. Show the message`} onClick={open}>
           {body}
@@ -82,6 +86,14 @@ export function ReplyQuote({ reply, onRemove, className }: { reply: MessageRef; 
       {onRemove && <span className="relative size-5 shrink-0"><RemoveButton name="quote" onRemove={onRemove} /></span>}
     </div>
   );
+}
+
+/** Whether a message quotes one that's gone or can't be opened from here. */
+export function quotesMissing(text: string, nav: Parameters<typeof findThread>[0]): boolean {
+  return messageRefs(text).some(({ threadId }) => {
+    const found = findThread(nav, threadId);
+    return !found || "known" in found;
+  });
 }
 
 /**
@@ -101,13 +113,13 @@ export function useQuoteCheck(): { check: (text: string) => Promise<boolean>; di
   };
   return {
     check: (text) =>
-      messageRefs(text).every((ref) => findThread(nav, ref.threadId)) ? Promise.resolve(true) : new Promise((resolve) => setAsking(() => resolve)),
+      !quotesMissing(text, nav) ? Promise.resolve(true) : new Promise((resolve) => setAsking(() => resolve)),
     dialog: (
       <AlertDialog open={asking !== null} onOpenChange={(open) => !open && answer(false)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Send without the original message?</AlertDialogTitle>
-            <AlertDialogDescription>A message you're quoting was deleted, or isn't on this computer. The agent gets the quoted text but can't read the rest.</AlertDialogDescription>
+            <AlertDialogDescription>A message you're quoting was deleted, or can't be opened from this computer. The agent gets the quoted text but can't read the rest.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -119,16 +131,14 @@ export function useQuoteCheck(): { check: (text: string) => Promise<boolean>; di
   };
 }
 
-/** Marks what a message says, which is what's quoted and what a selection has to be in. */
-export const QUOTABLE = { "data-quotable": "" };
-
 /** What keeps the right-click and long press it has elsewhere. */
 const NATIVE_MENU = "a[href], img, video, audio, input, textarea, [contenteditable]";
 
 /**
  * A message that can be quoted: right-clicking it (or a long press, or `actions`' More button) offers
  * Reply and Copy reference, for what's selected in it or else all of it. `quote` makes the reference;
- * without `onReply` there's no composer to reply in. `children` gets the buttons to show with it.
+ * without `onReply` there's no composer to reply in. `children` gets the buttons to show with it, and marks
+ * what the message says, which is what a selection has to be in, with `data-quotable`.
  */
 export function QuotableMessage({ quote, onReply, children, ...props }: Omit<ComponentProps<typeof Message>, "children"> & {
   quote: (selected: string | null) => MessageRef | null;
@@ -149,7 +159,7 @@ export function QuotableMessage({ quote, onReply, children, ...props }: Omit<Com
     if (ref) onReply?.(ref);
   };
   const copy = (text: string, done: string) =>
-    void (async () => navigator.clipboard.writeText(text))().then(() => toast.success(done), showError);
+    void (async () => copyText(text))().then(() => toast.success(done), showError);
   const onOpenChange = (open: boolean) => {
     if (!open) return;
     const now = selection();

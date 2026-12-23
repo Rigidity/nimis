@@ -91,6 +91,13 @@ it("takes messages quoted from a hidden thread out of what the user wrote, and k
   expect(view.queue({ paused: null, items: [{ id: "q", text: mine }] } as never)).toMatchObject({ items: [{ text: shown }] });
 });
 
+it("keeps a hidden thread's text out of the title of a thread that quotes it", async () => {
+  const { backend, view, secret, open } = await fixture();
+  const quoted = referenceText({ threadId: secret.id, seq: 3, title: secret.title, author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "heron nest" });
+  const made = await backend.createThread({ projectId: open.projectId, prompt: `Summarize the plan ${quoted}`, workspace: "local", permissionMode: "auto", attachments: [] });
+  expect(view.thread(made)!.title).toBe("Summarize the plan");
+});
+
 it("lists a turn by its message as a linked desktop sees it, even when the start is cut within a hidden thread's id", async () => {
   const { store, view, secret, open } = await fixture();
   const turn = (event: Extract<ThreadEvent, { kind: "user" }>, resumed = false, threadId = open.id) => {

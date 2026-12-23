@@ -20,6 +20,7 @@ import { type EffortLevel, formatPercent, isBusy, leastPermissive, PERMISSION_VA
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { choiceStateLabel, PACE_SLACK, type TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
+import { joinReply, shortQuotes, splitReply } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
@@ -102,6 +103,8 @@ const CHECKLIST_NOTE = "Your own checklist notes.";
 // @endprompt
 const RECENT_MESSAGES = 6;
 const RECENT_CHARS = 400;
+/** And of each message one quotes. */
+const QUOTE_CHARS = 100;
 /**
  * Bound approval previews independently of worker report length.
  */
@@ -1220,8 +1223,11 @@ export function recentMessages(events: StoredEvent[], compact = false) {
     return from && text.trim() ? [{ from, text, threadId, seq, at }] : [];
   });
   return messages.map(({ from, text, threadId, seq, at }, i) => {
-    if (compact || i !== messages.length - 1 || from !== "assistant") return { from, at, text: truncate(text, RECENT_CHARS) };
-    return { from, at, ...replyPage(text, threadId, seq) };
+    if (i === messages.length - 1 && from === "assistant" && !compact) return { from, at, ...replyPage(text, threadId, seq) };
+    if (from === "assistant" || from === "nimis") return { from, at, text: truncate(text, RECENT_CHARS) };
+    // What a message quotes mustn't take the room its own words need.
+    const { block, text: own } = splitReply(shortQuotes(text, QUOTE_CHARS));
+    return { from, at, text: truncate(joinReply(block, truncate(own, RECENT_CHARS)), 2 * RECENT_CHARS) };
   });
 }
 

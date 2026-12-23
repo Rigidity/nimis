@@ -2,12 +2,14 @@ import { agentTime, eventSentAt } from "./agentTime";
 import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
+import { messageRefs, ownWords, USER_AUTHOR } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
 import type { Backend } from "./backend";
 import type { DefineTool } from "./mcp";
 import { changeResult, InspectionError, pagination, selectedChange, type ChangeQuery } from "./mcpChanges";
 
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const threadId = z.string().min(1).max(128);
 const { limit } = pagination;
 const page = { threadId, ...pagination };
@@ -20,8 +22,15 @@ function slice<T>(items: T[], limit: number, offset: number) {
 // Suppress the entire message before matching or clipping, including adjacent lines of key material.
 // Ordinary absolute source paths often trip the opaque credential heuristic.
 // Keep explicit secret markers and long individual components protected.
-function hidden(text: string, from: string) {
+// Quotes Nimis put in a user message are checked apart from the user's words and as their author's, so that
+// the ID naming the source doesn't count as an opaque value.
+function hidden(text: string, from: string): boolean {
   if (hasCredentialMarker(text)) return true;
+  const quotes = from === "assistant" ? [] : messageRefs(text);
+  if (quotes.length) {
+    return hasOpaqueValue(ownWords(text)) || quotes.some(({ threadId, author, title, sent, text: quoted }) =>
+      !UUID.test(threadId) || hasOpaqueValue(`${author} ${title} ${sent}`) || hidden(quoted, author === USER_AUTHOR ? "user" : "assistant"));
+  }
   const checked = from === "assistant"
     ? text.replace(/\]\((?:\.{0,2}\/)?(?:[\w.-]+\/)+[\w.-]+\.\w+/g, path => path.replaceAll("/", " "))
     : text;
