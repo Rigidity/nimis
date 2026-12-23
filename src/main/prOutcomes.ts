@@ -188,10 +188,10 @@ export const outcomeTools = (def: DefineTool) => ({
 /** How far back get_usage looks. */
 const SUMMARY_DAYS = 90;
 
-/** What merged PRs took by the model that implemented them, for get_usage. Nothing before the first one. */
+/** What merged PRs took by the model that implemented them, for get_usage. */
 export function outcomeSummary(backend: Backend) {
   const models = modelOutcomes(backend.getPrOutcomes(backend.now() - SUMMARY_DAYS * 86_400_000));
-  if (!models.length) return {};
+  if (!models.length) return { mergedPrs: `None recorded in the last ${SUMMARY_DAYS} days.` };
   const round = (n: number, places: number) => Number(n.toFixed(places));
   return {
     mergedPrs: {

@@ -105,7 +105,7 @@ function PrRow({ pr }: { pr: PrOutcome }) {
         {pr.url ? (
           <a href={pr.url} target="_blank" rel="noreferrer" title={title} className="min-w-0 truncate hover:underline">{title}</a>
         ) : <span className="min-w-0 truncate" title={title}>{title}</span>}
-        {pr.title && <span className="shrink-0 text-xs text-muted-foreground max-sm:hidden">{pr.ref}</span>}
+        {pr.title && <span className="shrink-0 text-xs text-muted-foreground">{pr.ref}</span>}
         <span className="ml-auto shrink-0 text-xs text-muted-foreground">{date(pr.mergedAt)}</span>
       </div>
       <ul className="flex flex-wrap gap-x-4 tabular-nums">

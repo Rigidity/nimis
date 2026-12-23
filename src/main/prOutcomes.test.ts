@@ -187,7 +187,7 @@ describe("what agents report", () => {
     expect(outcomeSummary(backend)).toMatchObject({ mergedPrs: { days: 90, models: [
       { model: OPUS, prs: 2, usagePerPr: { usd: 1.5, prs: 2 }, reviewRounds: { average: 3, prs: 1 }, prsWithReportedFix: 1 },
     ] } });
-    expect(outcomeSummary({ ...backend, getPrOutcomes: () => [] } as unknown as Backend)).toEqual({});
+    expect(outcomeSummary({ ...backend, getPrOutcomes: () => [] } as unknown as Backend)).toEqual({ mergedPrs: "None recorded in the last 90 days." });
   });
 
   it("refuses what it can't place, changing nothing", () => {
