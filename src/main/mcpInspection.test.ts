@@ -328,7 +328,7 @@ it("reads messages that quote others, still withholding ones that look like they
   say(`zebra ${referenceText(ref({ threadId: opaque }))}`);
   say(`zebra ${referenceText(ref({ seq: "7".repeat(40) as never }))}`);
   say(`${replyBlock(ref({ text: "password = 'hidden'" }))}\n\nzebra`);
-  for (const text of ["postgres://admin:hunter$2x@db.example/app", "postgres://admin:$hunter@db.example/app"]) {
+  for (const text of ["postgres://admin:hunter$2x@db.example/app", "postgres://admin:$hunter@db.example/app", "postgres://admin:ultrathink@db.example/app", "aB3dE5fG7hI9ultrathinkK1mN3pQ5rS"]) {
     say(`${replyBlock(ref({ text }))}\n\nzebra`);
     say(`zebra ${referenceText(ref({ text }))}`);
     say(`zebra ${referenceText(ref({ title: text }))}`);

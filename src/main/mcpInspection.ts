@@ -2,7 +2,7 @@ import { agentTime, eventSentAt } from "./agentTime";
 import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
-import { joinDollars, type MessageRef, messageRefs, ownWords } from "@shared/messageRefs";
+import { type MessageRef, messageRefs, ownWords, unsplit } from "@shared/messageRefs";
 import { agentName, PROVIDER_IDS } from "@shared/providers";
 import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
@@ -28,7 +28,7 @@ function slice<T>(items: T[], limit: number, offset: number) {
 // the ID naming the source doesn't count as an opaque value, and as they were before they were quoted.
 // `cutFromHidden` tells whether one that was cut short comes from a message that is withheld itself.
 function hidden(sent: string, from: string, cutFromHidden: (quote: MessageRef) => boolean): boolean {
-  const text = joinDollars(sent);
+  const text = unsplit(sent);
   if (hasCredentialMarker(text)) return true;
   const quotes = from === "assistant" ? [] : messageRefs(text);
   if (quotes.length) {

@@ -34,15 +34,15 @@ export function refTime(ms: number): string {
   return new Date(ms).toLocaleString("en-US", { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
 }
 
-/** Undoes the spaces plain puts after $, which would split a password in a URL for clip and the screening of secrets. */
-export const joinDollars = (text: string) => text.replace(/\$ (?=[\w:-])/g, "$");
+/** Undoes the spaces plain puts inside a word, which would split a key or a password for clip and the screening of secrets. */
+export const unsplit = (text: string) => text.replace(/(\$) (?=[\w:-])|(ultra) (?=think)/gi, "$1$2");
 
 /**
  * The start of `text`, never half of a character, nor part of a long word or a URL: the start of a key
  * or a password wouldn't be recognized as one (see credentialMarkers.ts).
  */
 function clip(quoted: string, max: number): string {
-  const text = joinDollars(quoted);
+  const text = unsplit(quoted);
   if (text.length <= max) return text;
   let end = max - 1;
   const kept = /[!-~]*$/.exec(text.slice(0, end))![0];
@@ -52,9 +52,10 @@ function clip(quoted: string, max: number): string {
 }
 
 /**
- * Quoted text, to send as plain text to any provider: Codex takes a $ before a name for one of the user's
- * own skills wherever it is, and an @ that starts a link's text for a plugin, so those get a space too. Claude Code takes the word
- * "ultrathink" anywhere for the user's own request.
+ * Quoted text, to send as plain text to any provider. Codex takes a $ before a name for one of the user's
+ * own skills wherever it is, and an @ that starts a link's text for a plugin. Claude Code takes the word
+ * "ultrathink" anywhere for the user's own request. Those get a space too, which unsplit has to undo when
+ * it's inside a word.
  */
 const plain = (text: string) =>
   withoutMentions(text).replace(/(?:\$|(?<=\[)@)(?=[\w:-])/g, "$& ").replace(/ultra(?=think)/gi, "$& ");
