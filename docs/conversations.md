@@ -4,7 +4,7 @@ Ways to start or continue a conversation beyond an ordinary project thread.
 
 ## Continuing a thread on the other provider
 
-**More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → Threads → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this Mac and on a paired phone.
+**More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → General → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this Mac and on a paired phone.
 
 The dialog shows the model, effort and permissions the thread will get. You can change the model and effort. The model starts as the one this thread last used on that provider, or your default. The permission mode never changes in a switch, but what it allows differs by provider, so the dialog describes it.
 

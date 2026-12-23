@@ -3159,18 +3159,20 @@ function ProjectSettings({
 
 /** The parts of the Settings page, in the order its side menu lists them. */
 const SETTINGS_SECTIONS = [
-  { id: "general", label: "General", icon: SlidersHorizontal, description: "Startup, worktrees, apps, storage and maintenance." },
-  { id: "appearance", label: "Appearance", icon: Palette, description: "Light, dark and your own themes." },
-  { id: "threads", label: "Threads", icon: MessagesSquare, description: "Defaults, timeline, naming, cleanup and templates." },
-  { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
-  { id: "voice", label: "Voice", icon: Mic, description: "Dictation, read aloud, Siri and Even G2 glasses." },
+  { id: "general", label: "General", icon: SlidersHorizontal, description: "Providers, new threads, apps, startup, names and folders." },
+  { id: "appearance", label: "Appearance", icon: Palette, description: "Themes, tool calls, updates in replies and web images." },
   { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
-  { id: "github", label: "Integrations", icon: GitPullRequest, description: "GitHub, PR automation and Jira." },
-  { id: "usage", label: "Usage", icon: Gauge, description: "Weekly limits and usage history." },
+  { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
+  { id: "github", label: "GitHub and Jira", icon: GitPullRequest, description: "Links, settling, PR follow-up, re-reviews and PR writing." },
+  { id: "usage", label: "Usage and limits", icon: Gauge, description: "Weekly limits, workers' models, bypass checks and relaunches." },
+  { id: "templates", label: "Templates", icon: MessagesSquare, description: "Templates, snippets and worker roles." },
+  { id: "voice", label: "Voice", icon: Mic, description: "Dictation, read aloud, Siri and Even G2 glasses." },
+  { id: "storage", label: "Storage and maintenance", icon: HardDrive, description: "Cleanup, disk use, build turns and relaunching." },
   { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use Nimis from your phone or another computer. Changes apply at once." },
 ] as const;
 
-export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"] | "new-threads" | "templates" | "disk" | "read-aloud";
+/** A section, or a part of one to scroll to. */
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"] | "new-threads" | "disk" | "read-aloud";
 
 function Heading({ children, id }: { children: string; id?: string }) {
   return <h3 id={id} className="mt-2 scroll-mt-14 text-sm font-semibold">{children}</h3>;
@@ -3326,7 +3328,7 @@ function SettingsView({
   const readAloud = useReadAloudState();
   const hours = draft.phoneQuietHours;
   const invalidHours = hours.enabled && (!hours.start || !hours.end || hours.start === hours.end);
-  const active = section === "templates" || section === "new-threads" ? "threads" : section === "disk" ? "general"
+  const active = section === "new-threads" ? "general" : section === "disk" ? "storage"
     : section === "read-aloud" ? "voice" : section ?? (narrow ? null : "general");
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
@@ -3343,17 +3345,22 @@ function SettingsView({
       case "general":
         return (
           <>
-            <Heading>Workspace and startup</Heading>
+            <Heading id="section-new-threads">Providers</Heading>
+            <ProvidersCard draft={draft} set={set} />
+            <Heading>New threads</Heading>
             <Card className="gap-0 py-0">
-              <SettingRow id="branch-prefix" title="Branch prefix" description="Added to the start of each new worktree branch name.">
-                <Input id="branch-prefix" className="font-mono text-xs" value={draft.branchPrefix} onChange={(e) => set("branchPrefix", e.target.value)} />
+              <SettingRow title="Model">
+                <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} providers={draft.providers} />
               </SettingRow>
-              <SettingRow id="worktrees-dir" title="Worktrees folder" description="Nimis creates a subfolder for each project.">
-                <Input id="worktrees-dir" className="font-mono text-xs" value={draft.worktreesDir} onChange={(e) => set("worktreesDir", e.target.value)} />
+              <SettingRow title="Reasoning effort" description="How much threads think before answering.">
+                <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
               </SettingRow>
-              <SettingRow id="clones-dir" title="Clones folder" description="Where this computer clones GitHub repositories that agents add as projects, each in a folder named after it. Existing files are never overwritten.">
-                <Input id="clones-dir" className="font-mono text-xs" value={draft.clonesDir} onChange={(e) => set("clonesDir", e.target.value)} />
+              <SettingRow title="Permissions" description="How tool calls are handled.">
+                <PermissionSelect provider={draft.providers.length === 1 ? draft.providers[0] : undefined} value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
               </SettingRow>
+            </Card>
+            <Heading>Apps and startup</Heading>
+            <Card className="gap-0 py-0">
               <OpenAppSetting target="editor" draft={draft} set={set} />
               <OpenAppSetting target="terminal" draft={draft} set={set} />
               <SettingRow
@@ -3368,72 +3375,7 @@ function SettingsView({
                 <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
               </SettingRow>
             </Card>
-            <Heading id="section-disk">Storage</Heading>
-            <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
-            <Heading>Maintenance</Heading>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                title="Automatic relaunches"
-                description={draft.relaunchPolicy === "approve"
-                  ? <SettingWarning>Any thread or CLI request can stop all sessions, sign and run new code and apply database changes without confirmation.</SettingWarning>
-                  : "Applies to threads and the command line. You can always relaunch here."}
-                details="Choose Never to block thread and CLI requests. Ask requires confirmation. Approve includes builds and skips confirmation even with database warnings."
-              >
-                <OptionSelect label="Automatic relaunches" options={RELAUNCH_POLICIES} value={draft.relaunchPolicy} onChange={(v) => set("relaunchPolicy", v)} />
-              </SettingRow>
-            </Card>
-            <RelaunchCard />
-          </>
-        );
-      case "threads":
-        return (
-          <>
-            <Heading id="section-new-threads">Providers</Heading>
-            <ProvidersCard draft={draft} set={set} />
-            <Heading>New threads</Heading>
-            <Card className="gap-0 py-0">
-              <SettingRow title="Model">
-                <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} providers={draft.providers} />
-              </SettingRow>
-              <SettingRow
-                title="Utility model"
-                description="Names threads, and writes headlines and spoken summaries for the assistant's replies."
-                details="A fast, cheap model is enough. Each assistant reply uses one small call for its headline. On a plan, its use counts toward that provider's limits."
-              >
-                <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
-              </SettingRow>
-              <SettingRow title="Permissions" description="How tool calls are handled.">
-                <PermissionSelect provider={draft.providers.length === 1 ? draft.providers[0] : undefined} value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
-              </SettingRow>
-              <SettingRow title="Reasoning effort" description="How much threads think before answering.">
-                <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
-              </SettingRow>
-              <SettingRow
-                title="Safety and sandbox checks in bypass mode"
-                description={draft.bypassAsks === "approve"
-                  ? <SettingWarning>Threads can leave the sandbox, change protected files or delete your home folder or filesystem root without asking.</SettingWarning>
-                  : draft.bypassAsks === "reject"
-                    ? <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>
-                    : "You or a watcher with bypass permissions can approve these requests."}
-                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Reject immediately denies safety and sandbox requests. Your ask rules, hooks, organization limits and in-person requests still apply. Linked account classifier requests still ask."
-              >
-                <OptionSelect label="Safety and sandbox checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
-              </SettingRow>
-            </Card>
-            <Heading>Messages and attachments</Heading>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                id="load-remote-images"
-                title="Load web images automatically"
-                description="Image hosts can see your IP address and when you view a chat. Turn this off to load individual images on demand."
-                compact
-              >
-                <Checkbox id="load-remote-images" checked={draft.loadRemoteImages} onCheckedChange={(v) => set("loadRemoteImages", v === true)} />
-              </SettingRow>
-            </Card>
-            <Heading>Timeline</Heading>
-            <TimelineSettings draft={draft} set={set} />
-            <Heading>Thread names</Heading>
+            <Heading>Names and folders</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 id="auto-title"
@@ -3444,54 +3386,94 @@ function SettingsView({
               >
                 <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
               </SettingRow>
+              <SettingRow
+                title="Utility model"
+                description="Names threads, and writes headlines and spoken summaries for the assistant's replies."
+                details="A fast, cheap model is enough. Each assistant reply uses one small call for its headline. On a plan, its use counts toward that provider's limits."
+              >
+                <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
+              </SettingRow>
+              <SettingRow id="branch-prefix" title="Branch prefix" description="Added to the start of each new worktree branch name.">
+                <Input id="branch-prefix" className="font-mono text-xs" value={draft.branchPrefix} onChange={(e) => set("branchPrefix", e.target.value)} />
+              </SettingRow>
+              <SettingRow id="worktrees-dir" title="Worktrees folder" description="Nimis creates a subfolder for each project.">
+                <Input id="worktrees-dir" className="font-mono text-xs" value={draft.worktreesDir} onChange={(e) => set("worktreesDir", e.target.value)} />
+              </SettingRow>
+              <SettingRow id="clones-dir" title="Clones folder" description="Where this computer clones GitHub repositories that agents add as projects, each in a folder named after it. Existing files are never overwritten.">
+                <Input id="clones-dir" className="font-mono text-xs" value={draft.clonesDir} onChange={(e) => set("clonesDir", e.target.value)} />
+              </SettingRow>
             </Card>
-            <Heading>Other computers</Heading>
+          </>
+        );
+      case "appearance":
+        return (
+          <>
+            <AppearanceSettings />
+            <Heading>Timeline</Heading>
+            <TimelineSettings draft={draft} set={set} />
             <Card className="gap-0 py-0">
               <SettingRow
-                id="hide-from-computers"
-                title="Hide threads from other computers"
-                description="Linked desktops can't see or reach threads on this one. Your phone still can."
-                details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts or schedules, and forks of one, begin hidden too. A thread started from another computer stays visible there. Assistants are never hidden. A browser paired through remote access counts as a phone, even on another computer."
+                id="load-remote-images"
+                title="Load web images automatically"
+                description="Image hosts can see your IP address and when you view a chat. Turn this off to load individual images on demand."
                 compact
               >
-                <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
+                <Checkbox id="load-remote-images" checked={draft.loadRemoteImages} onCheckedChange={(v) => set("loadRemoteImages", v === true)} />
               </SettingRow>
             </Card>
-            <Heading>Cleanup and build limits</Heading>
+          </>
+        );
+      case "notifications":
+        return (
+          <>
+            <Card className="gap-0 py-0">
+              <SettingRow title="Attention mode" description="Focus batches routine updates until you switch modes. Decisions alert immediately."
+                details="Change routine updates for each assistant in Settings → Assistant. Phone quiet hours and thread snoozes still apply. Wake alarms are separate.">
+                <OptionSelect label="Attention mode" value={draft.attentionMode} onChange={mode => set("attentionMode", mode)}
+                  options={[{ value: "normal", label: "Normal" }, { value: "focus", label: "Focus" }]} />
+              </SettingRow>
+              <SettingRow
+                id="alert-notify"
+                title="Show desktop notifications"
+                description="While you're in another app. Also bounces the Dock icon once, or flashes the taskbar button on Windows and Linux."
+                details="With previews on, approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Questions, assistant settings proposals and catch-ups offer only Open. Opening the thread clears the notification."
+                compact
+              >
+                <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
+              </SettingRow>
+              <SettingRow id="alert-sound" title="Play a sound" description="Only for threads you aren’t viewing." compact>
+                <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
+              </SettingRow>
+              <SettingRow id="alert-preview" title="Show alert previews" description="Include details in desktop and phone alerts, including catch-ups. Turn off for shared screens. Read aloud has separate controls." compact>
+                <Checkbox id="alert-preview" checked={draft.alertPreview} onCheckedChange={v => set("alertPreview", v === true)} />
+              </SettingRow>
+            </Card>
+            <Heading>Phone notifications</Heading>
+            <PhoneNotificationsCard
+              topic={destination.ntfyTopic}
+              token={destination.ntfyToken}
+              hours={hours}
+              invalidHours={invalidHours}
+              onTopic={ntfyTopic => editDestination({
+                ntfyTopic,
+                ntfyToken: notificationOrigin(ntfyTopic) === notificationOrigin(destination.ntfyTopic) ? destination.ntfyToken : "",
+              })}
+              onToken={ntfyToken => editDestination({ ...destination, ntfyToken })}
+              onHours={(v) => set("phoneQuietHours", !v.enabled && invalidHours ? { ...settings.phoneQuietHours, enabled: false } : v)}
+            />
+            <Heading>Wake-up alarms</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
-                id="clean-up-settled"
-                title="Clean up settled threads"
-                description="Deletes a settled thread, its worktree and its branch after a while."
-                details="A thread whose worktree has work that would be lost is kept, as is a branch with unmerged commits. Changing the delay applies to threads already settled."
+                compact
+                id="wake-alarms"
+                title="Allow wake-up alarms"
+                description="Ask the assistant or a thread to “wake me when all three builds pass.” Alternating tones and a short spoken reason repeat until you choose Stop alarm."
+                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your Mac awake and audible. Unlock to stop. Sends a high-priority backup to the phone topic above if configured."
               >
-                <OptionSelect
-                  id="clean-up-settled"
-                  label="Clean up settled threads"
-                  options={cleanupOptions(draft.cleanUpAfterHours)}
-                  value={String(draft.cleanUpAfterHours)}
-                  onChange={(v) => set("cleanUpAfterHours", v === "null" ? null : Number(v))}
-                />
+                <Checkbox id="wake-alarms" checked={draft.wakeAlarms} onCheckedChange={(v) => set("wakeAlarms", v === true)} />
               </SettingRow>
+              <AlarmTest />
             </Card>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                id="build-slots"
-                title="Take turns at heavy builds and tests"
-                description="Threads ask Nimis for a slot before a full build or test run, and wait while all slots are in use, so the machine stays responsive."
-                details="Top-level threads, including the assistant, and threads answering you directly go first. Other delegated threads catch up after waiting 10 minutes. A slot is freed when its thread releases it, or when its turn ends and no background task started with the slot still runs. Turning slots on applies to sessions that start afterwards."
-              >
-                <OptionSelect
-                  id="build-slots"
-                  label="Heavy builds and tests"
-                  options={BUILD_SLOT_OPTIONS}
-                  value={draft.buildSlots === null ? "off" : String(draft.buildSlots)}
-                  onChange={(v) => set("buildSlots", v === "off" ? null : Number(v))}
-                />
-              </SettingRow>
-            </Card>
-            <Heading id="section-templates">Templates, snippets and worker roles</Heading>
-            <TemplatesSettings syncTemplate={syncTemplate} templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />
           </>
         );
       case "github":
@@ -3514,21 +3496,6 @@ function SettingsView({
               compact
             >
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
-            </SettingRow>
-            <SettingRow
-              id="commit-instructions"
-              title="Commit and PR writing"
-              description="Your instructions for the commit messages and PRs the utility model writes for a thread's Commit & PR."
-              details="Added to the model's own guidance, and followed over it. The repository's PR template, if it has one, shapes the description too. You edit the text before anything is committed or pushed."
-              stacked
-            >
-              <Textarea
-                id="commit-instructions"
-                className="min-h-20 text-xs"
-                placeholder="For example: Use Conventional Commits. Keep PR descriptions to a few bullet points."
-                value={draft.commitInstructions}
-                onChange={(e) => set("commitInstructions", e.target.value)}
-              />
             </SettingRow>
             <SettingRow
               id="resolve-conflicts"
@@ -3566,6 +3533,21 @@ function SettingsView({
               <Checkbox id="post-re-reviews" checked={draft.postReReviews} onCheckedChange={(v) => set("postReReviews", v === true)} />
             </SettingRow>
             <SettingRow
+              id="commit-instructions"
+              title="Commit and PR writing"
+              description="Your instructions for the commit messages and PRs the utility model writes for a thread's Commit & PR."
+              details="Added to the model's own guidance, and followed over it. The repository's PR template, if it has one, shapes the description too. You edit the text before anything is committed or pushed."
+              stacked
+            >
+              <Textarea
+                id="commit-instructions"
+                className="min-h-20 text-xs"
+                placeholder="For example: Use Conventional Commits. Keep PR descriptions to a few bullet points."
+                value={draft.commitInstructions}
+                onChange={(e) => set("commitInstructions", e.target.value)}
+              />
+            </SettingRow>
+            <SettingRow
               id="jira-site"
               title="Jira site"
               description="Used to recognize ticket keys like ABC-123 and open them in Jira."
@@ -3581,64 +3563,10 @@ function SettingsView({
             </SettingRow>
           </Card>
         );
-      case "notifications":
-        return (
-          <>
-            <Card className="gap-0 py-0">
-              <SettingRow title="Attention mode" description="Focus batches routine updates until you switch modes. Decisions alert immediately."
-                details="Change routine updates for each assistant in Settings → Assistant. Phone quiet hours and thread snoozes still apply. Wake alarms are separate.">
-                <OptionSelect label="Attention mode" value={draft.attentionMode} onChange={mode => set("attentionMode", mode)}
-                  options={[{ value: "normal", label: "Normal" }, { value: "focus", label: "Focus" }]} />
-              </SettingRow>
-              <SettingRow id="alert-preview" title="Show alert previews" description="Include details in desktop and phone alerts, including catch-ups. Turn off for shared screens. Read aloud has separate controls." compact>
-                <Checkbox id="alert-preview" checked={draft.alertPreview} onCheckedChange={v => set("alertPreview", v === true)} />
-              </SettingRow>
-              <SettingRow id="alert-sound" title="Play a sound" description="Only for threads you aren’t viewing." compact>
-                <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
-              </SettingRow>
-            </Card>
-            <Heading>Desktop alerts</Heading>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                id="alert-notify"
-                title="Show desktop notifications"
-                description="While you're in another app. Also bounces the Dock icon once, or flashes the taskbar button on Windows and Linux."
-                details="With previews on, approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Questions, assistant settings proposals and catch-ups offer only Open. Opening the thread clears the notification."
-                compact
-              >
-                <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
-              </SettingRow>
-            </Card>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                compact
-                id="wake-alarms"
-                title="Allow wake-up alarms"
-                description="Ask the assistant or a thread to “wake me when all three builds pass.” Alternating tones and a short spoken reason repeat until you choose Stop alarm."
-                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your Mac awake and audible. Unlock to stop. Sends a high-priority backup to the phone topic below if configured."
-              >
-                <Checkbox id="wake-alarms" checked={draft.wakeAlarms} onCheckedChange={(v) => set("wakeAlarms", v === true)} />
-              </SettingRow>
-              <AlarmTest />
-            </Card>
-            <Heading>Phone notifications</Heading>
-            <PhoneNotificationsCard
-              topic={destination.ntfyTopic}
-              token={destination.ntfyToken}
-              hours={hours}
-              invalidHours={invalidHours}
-              onTopic={ntfyTopic => editDestination({
-                ntfyTopic,
-                ntfyToken: notificationOrigin(ntfyTopic) === notificationOrigin(destination.ntfyTopic) ? destination.ntfyToken : "",
-              })}
-              onToken={ntfyToken => editDestination({ ...destination, ntfyToken })}
-              onHours={(v) => set("phoneQuietHours", !v.enabled && invalidHours ? { ...settings.phoneQuietHours, enabled: false } : v)}
-            />
-          </>
-        );
       case "usage":
         return (
           <>
+            <Heading>Usage</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 id="usage-stop"
@@ -3669,6 +3597,73 @@ function SettingsView({
               </SettingRow>
             </Card>
             <WorkerModelsCard rules={draft.workerModels} providers={draft.providers} usage={usage} stopPercent={draft.usageStopPercent} onChange={(v) => set("workerModels", v)} />
+            <Heading>Approvals</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                title="Safety and sandbox checks in bypass mode"
+                description={draft.bypassAsks === "approve"
+                  ? <SettingWarning>Threads can leave the sandbox, change protected files or delete your home folder or filesystem root without asking.</SettingWarning>
+                  : draft.bypassAsks === "reject"
+                    ? <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>
+                    : "You or a watcher with bypass permissions can approve these requests."}
+                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Reject immediately denies safety and sandbox requests. Your ask rules, hooks, organization limits and in-person requests still apply. Linked account classifier requests still ask."
+              >
+                <OptionSelect label="Safety and sandbox checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
+              </SettingRow>
+              <SettingRow
+                title="Automatic relaunches"
+                description={draft.relaunchPolicy === "approve"
+                  ? <SettingWarning>Any thread or CLI request can stop all sessions, sign and run new code and apply database changes without confirmation.</SettingWarning>
+                  : "Applies to threads and the command line. You can always relaunch in Storage and maintenance."}
+                details="Choose Never to block thread and CLI requests. Ask requires confirmation. Approve includes builds and skips confirmation even with database warnings."
+              >
+                <OptionSelect label="Automatic relaunches" options={RELAUNCH_POLICIES} value={draft.relaunchPolicy} onChange={(v) => set("relaunchPolicy", v)} />
+              </SettingRow>
+            </Card>
+          </>
+        );
+      case "templates":
+        return <TemplatesSettings syncTemplate={syncTemplate} templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />;
+      case "storage":
+        return (
+          <>
+            <Heading>Cleanup</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="clean-up-settled"
+                title="Clean up settled threads"
+                description="Deletes a settled thread, its worktree and its branch after a while."
+                details="A thread whose worktree has work that would be lost is kept, as is a branch with unmerged commits. Changing the delay applies to threads already settled."
+              >
+                <OptionSelect
+                  id="clean-up-settled"
+                  label="Clean up settled threads"
+                  options={cleanupOptions(draft.cleanUpAfterHours)}
+                  value={String(draft.cleanUpAfterHours)}
+                  onChange={(v) => set("cleanUpAfterHours", v === "null" ? null : Number(v))}
+                />
+              </SettingRow>
+            </Card>
+            <Heading id="section-disk">Disk use</Heading>
+            <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
+            <Heading>Builds</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="build-slots"
+                title="Take turns at heavy builds and tests"
+                description="Threads ask Nimis for a slot before a full build or test run, and wait while all slots are in use, so the machine stays responsive."
+                details="Top-level threads, including the assistant, and threads answering you directly go first. Other delegated threads catch up after waiting 10 minutes. A slot is freed when its thread releases it, or when its turn ends and no background task started with the slot still runs. Turning slots on applies to sessions that start afterwards."
+              >
+                <OptionSelect
+                  id="build-slots"
+                  label="Heavy builds and tests"
+                  options={BUILD_SLOT_OPTIONS}
+                  value={draft.buildSlots === null ? "off" : String(draft.buildSlots)}
+                  onChange={(v) => set("buildSlots", v === "off" ? null : Number(v))}
+                />
+              </SettingRow>
+            </Card>
+            <RelaunchCard />
           </>
         );
       case "voice":
@@ -3770,10 +3765,24 @@ function SettingsView({
             )}
           </>
         );
-      case "appearance":
-        return <AppearanceSettings />;
       case "remote-access":
-        return <><DesktopSettings pair={desktops} threads={threads} openThread={onOpenThread} openPeer={onOpenPeer} /><RemoteAccessCard /></>;
+        return (
+          <>
+            <DesktopSettings pair={desktops} threads={threads} openThread={onOpenThread} openPeer={onOpenPeer} />
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="hide-from-computers"
+                title="Hide threads from other computers"
+                description="Linked desktops can't see or reach threads on this one. Your phone still can."
+                details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts or schedules, and forks of one, begin hidden too. A thread started from another computer stays visible there. Assistants are never hidden. A browser paired through remote access counts as a phone, even on another computer."
+                compact
+              >
+                <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
+              </SettingRow>
+            </Card>
+            <RemoteAccessCard />
+          </>
+        );
       case "assistant": {
         const homes = projects.filter(p => p.assistant);
         const primary = defaultHome;
@@ -3857,7 +3866,7 @@ function SettingsView({
     }} className="overflow-y-auto pointer-coarse:overscroll-none">
       <div className="mx-auto flex w-full max-w-236 items-start gap-10 px-6 pt-13 pb-10 max-md:flex-col max-md:items-stretch max-md:gap-4 max-md:px-4 max-md:pt-4">
         {!narrow && (
-          <nav aria-label="Settings sections" className="sticky top-13 w-48 shrink-0">
+          <nav aria-label="Settings sections" className="sticky top-13 w-54 shrink-0">
             <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight">Settings</h1>
             <ul className="flex flex-col gap-0.5">
               {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => (

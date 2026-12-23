@@ -196,7 +196,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
                   Resolve base conflicts
                   <span className="block text-xs text-muted-foreground">
                     {link.conflictResolution?.attempts === 3 ? "Limit reached. Resolve manually." :
-                      `Uses paid turns when enabled in Integrations. ${3 - (link.conflictResolution?.attempts ?? 0)} attempts left.`}
+                      `Uses paid turns when enabled in Settings → GitHub and Jira. ${3 - (link.conflictResolution?.attempts ?? 0)} attempts left.`}
                   </span>
                 </span>
               </DropdownMenuCheckboxItem>
