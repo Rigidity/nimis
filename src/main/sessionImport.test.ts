@@ -7,7 +7,7 @@ import { type BackendTestOptions, makeBackend, makeProject, sh, waitFor, withhol
 import { nimisMcp } from "./mcp";
 import { recentMessages } from "./rotation";
 import { MAX_SESSION_BYTES } from "./sessionImport";
-import { buildTitleContext } from "./titler";
+import { buildTitleContext, titleDue } from "./titler";
 
 let claude: ReturnType<typeof claudeHome>;
 beforeEach(() => void (claude = claudeHome()));
@@ -60,6 +60,8 @@ it("makes an idle thread on a copy, with the history, and starts a turn only whe
   await waitFor(() => t.results(thread.id).length === 1, "the first turn");
   expect(t.runnerThreads).toMatchObject([{ id: thread.id, sessionId: thread.sessionId, cwd: thread.cwd, permissionMode: "auto" }]);
   expect(file(path)).toEqual(before);
+  // It keeps the name it was picked by for now.
+  expect([titleDue(thread, 1), titleDue(thread, 3)]).toEqual([false, true]);
 
   await t.backend.deleteThread(thread.id, true);
   expect(existsSync(join(t.outside, "README.md"))).toBe(true);

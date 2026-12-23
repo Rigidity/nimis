@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { folderName } from "./DiskCleanup";
 import { errorText } from "./errors";
 import { SettingWarning } from "./FormParts";
+import { touchScreen } from "./narrow";
 import { rankBy } from "./paletteSearch";
 import { timeAgo } from "./time";
 
@@ -70,14 +71,14 @@ function ImportSessionDialog({ project, upsertThread, onImported, onClose }: Pro
   };
 
   return (
-    <ImportSessionView projectName={project.name} sessions={sessions} error={error} search={search} onSearch={setSearch}
+    <ImportSessionView projectName={project.name} sessions={sessions} error={error} search={search} onSearch={setSearch} focusSearch={!touchScreen()}
       importing={importing} onPick={(s) => void pick(s)} onClose={onClose} />
   );
 }
 
-export function ImportSessionView({ projectName, sessions, error, search, onSearch, importing, onPick, onClose }: {
+export function ImportSessionView({ projectName, sessions, error, search, onSearch, focusSearch, importing, onPick, onClose }: {
   projectName: string; sessions: ImportableSession[] | null; error: string | null;
-  search: string; onSearch: (search: string) => void; importing: string | null;
+  search: string; onSearch: (search: string) => void; focusSearch: boolean; importing: string | null;
   onPick: (session: ImportableSession) => void; onClose: () => void;
 }) {
   const found = rankBy(sessions ?? [], search, (s) => ({ text: s.title, keywords: [s.branch ?? "", s.worktree ? s.folder : ""] }));
@@ -93,7 +94,7 @@ export function ImportSessionView({ projectName, sessions, error, search, onSear
           : sessions.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No sessions to import. Those that already have a thread aren't listed.</p>
           : (
             <Command shouldFilter={false} vimBindings={false} loop label="Sessions" className="h-auto rounded-md border">
-              <CommandInput value={search} onValueChange={onSearch} placeholder="Search sessions…" disabled={!!importing} />
+              <CommandInput value={search} onValueChange={onSearch} placeholder="Search sessions…" autoFocus={focusSearch} disabled={!!importing} />
               <CommandList className="max-h-[min(400px,50vh)] p-1">
                 {found.length === 0 && <p className="py-6 text-center text-sm">Nothing matches.</p>}
                 {found.slice(0, MAX_ROWS).map((s) => (

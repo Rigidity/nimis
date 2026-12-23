@@ -18,7 +18,7 @@ vi.mock("@/components/ui/dialog", () => {
 const session = (over: Partial<ImportableSession>): ImportableSession =>
   ({ id: "a", title: "Water the ferns", updatedAt: Date.now() - 3 * 3_600_000, folder: "/work/garden", worktree: false, branch: null, open: false, blocked: null, ...over });
 const view = (over: Partial<Parameters<typeof ImportSessionView>[0]> = {}) => renderToStaticMarkup(createElement(ImportSessionView, {
-  projectName: "garden", sessions: [session({})], error: null, search: "", onSearch: () => {}, importing: null, onPick: () => {}, onClose: () => {}, ...over,
+  projectName: "garden", sessions: [session({})], error: null, search: "", onSearch: () => {}, focusSearch: false, importing: null, onPick: () => {}, onClose: () => {}, ...over,
 }));
 const text = (html: string) => html.replace(/<[^>]*>/g, " ").replaceAll("&#x27;", "'").replace(/\s+/g, " ");
 

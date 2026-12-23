@@ -198,7 +198,7 @@ export function rollbackNote(commits: string[], left: string[]): string {
 }
 
 export const HISTORY_RULE = "These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.";
-const HISTORY_SOURCES = 'Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed, [imported session history, …] read from a session file the user imported, for context only. Labels end with when it was sent.';
+const HISTORY_SOURCES = 'Quoted lines start with "> ". Sources: [user] direct, [you] previous session, [delegated by …] assigned, [message] unattributed. Labels end with when it was sent.';
 
 export function toolHistory(recent: string, earlier: string, assistant: boolean): string {
   return `${NIMIS_NOTE} This fresh Codex session has updated tools and limited history. Never repeat completed actions. Tool results, attachments and approvals are omitted. ${assistant ? HANDOFF_NOTES + " Consult your checklist as needed. " : ""}${HISTORY_RULE} ${HISTORY_SOURCES}

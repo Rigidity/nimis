@@ -74,8 +74,8 @@ export class SessionImports {
       const listed = PROVIDERS.claude.models.some((m) => m.value === history.model);
       const thread = this.store.importThread({
         id: randomUUID(), projectId: project.id, title,
-        // A name Claude Code gave it is checked after the first turn here, as one an agent suggests is.
-        titleSource: fits ? "auto" : "prompt", titledAtTurn: 0,
+        // The name the user picked it by stays through the first turns, and is then checked now and then like any other.
+        titleSource: fits ? "auto" : "prompt", titledAtTurn: fits ? 1 : 0,
         status: "idle",
         // Never a worktree of its own, even in one: Nimis would delete that with the thread.
         workspace: "local", cwd: folder, worktreePath: null, branch: null,
