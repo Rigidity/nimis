@@ -2,7 +2,8 @@ import { agentTime, eventSentAt } from "./agentTime";
 import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
-import { messageRefs, ownWords, USER_AUTHOR } from "@shared/messageRefs";
+import { messageRefs, ownWords } from "@shared/messageRefs";
+import { agentName, PROVIDER_IDS } from "@shared/providers";
 import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
 import type { Backend } from "./backend";
@@ -10,6 +11,7 @@ import type { DefineTool } from "./mcp";
 import { changeResult, InspectionError, pagination, selectedChange, type ChangeQuery } from "./mcpChanges";
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const AGENTS = new Set(PROVIDER_IDS.map(agentName));
 const threadId = z.string().min(1).max(128);
 const { limit } = pagination;
 const page = { threadId, ...pagination };
@@ -29,7 +31,7 @@ function hidden(text: string, from: string): boolean {
   const quotes = from === "assistant" ? [] : messageRefs(text);
   if (quotes.length) {
     return hasOpaqueValue(ownWords(text)) || quotes.some(({ threadId, author, title, sent, text: quoted }) =>
-      !UUID.test(threadId) || hasOpaqueValue(`${author} ${title} ${sent}`) || hidden(quoted, author === USER_AUTHOR ? "user" : "assistant"));
+      !UUID.test(threadId) || hasOpaqueValue(`${author} ${title} ${sent}`) || hidden(quoted, AGENTS.has(author) ? "assistant" : "user"));
   }
   const checked = from === "assistant"
     ? text.replace(/\]\((?:\.{0,2}\/)?(?:[\w.-]+\/)+[\w.-]+\.\w+/g, path => path.replaceAll("/", " "))

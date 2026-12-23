@@ -7,13 +7,8 @@ import { describeInput } from "./turnTrigger";
 
 /** The agent that wrote the reply at `seq`: `current` unless the thread has moved between providers since. */
 function agentAt(events: readonly StoredEvent[], seq: number, current: string): string {
-  let agent = current;
-  for (const { seq: at, event } of events) {
-    if (event.kind !== "provider-switched") continue;
-    if (at > seq) return agentName(event.from.provider);
-    agent = agentName(event.provider);
-  }
-  return agent;
+  for (const { seq: at, event } of events) if (at > seq && event.kind === "provider-switched") return agentName(event.from.provider);
+  return current;
 }
 
 /** A reference to the message stored at `seq`, quoting `selected` or else all it says; null if there's no such message. */

@@ -117,7 +117,7 @@ export class DesktopView {
       const seq = this.openings.get(key);
       const message = seq === undefined ? undefined : this.store.getEvent(threadId, seq);
       const shown = message && this.event(message).event;
-      return { ...turn, prompt: shown?.kind === "user" ? promptStart(shown.text) : null };
+      return { ...turn, prompt: shown?.kind === "user" ? promptStart(shown.text.replace(`${HIDDEN_QUOTE}\n\n`, "")) : null };
     });
   }
 

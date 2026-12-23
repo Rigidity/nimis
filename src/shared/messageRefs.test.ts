@@ -19,8 +19,11 @@ describe("references", () => {
   });
 
   it("bounds the excerpt without splitting a character", () => {
-    const [part] = textWithRefs(referenceText({ ...ref, text: `${"x".repeat(REF_CHARS - 2)}😀 and more` }));
-    expect(part).toMatchObject({ text: `${"x".repeat(REF_CHARS - 2)}…` });
+    const full = "x ".repeat(REF_CHARS / 2 - 2) + "xx";
+    const [part] = textWithRefs(referenceText({ ...ref, text: `${full}😀 and more` }));
+    expect(part).toMatchObject({ text: `${full}…` });
+    // Nor leaving the start of a key, too short to be taken for one.
+    expect(textWithRefs(referenceText({ ...ref, text: `${"x ".repeat(240)}${"aB3".repeat(14)} after` }))[0]).toMatchObject({ text: `${"x ".repeat(240).trim()}…` });
   });
 });
 
@@ -46,6 +49,7 @@ describe("replies", () => {
 
 it("sends quoted text and titles as plain text, leaving the user's own mentions alone", () => {
   const quoted = { ...ref, title: "@plan", text: "@notes.md then (@src/a.ts)\n@b me@example.com" };
+  expect(replyBlock(quoted)).toContain("> @ notes.md then (@src/a.ts)\n> @ b me@example.com");
   for (const text of [referenceText(quoted), replyBlock(quoted)]) {
     expect(text).not.toMatch(/(?<![!-~])@[^\s@]/);
     expect(text).toContain("me@example.com");

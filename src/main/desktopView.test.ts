@@ -114,6 +114,9 @@ it("lists a turn by its message as a linked desktop sees it, even when the start
   expect(news.prompt).not.toContain(secret.id);
   const own = turn({ kind: "user", fromUser: true, text: "  Tidy up\nand test" });
   const none = { ...own, prompt: null };
+  const block = replyBlock({ threadId: secret.id, seq: 1, title: secret.title, author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "secret" });
+  const replied = turn({ kind: "user", fromUser: true, text: `${block}\n\nWhy not?` });
+  expect(view.turns(open.id, [replied])[0].prompt).toBe("Why not?");
   const resumed = turn({ kind: "user", fromUser: true, text: "Long job" }, true);
   expect(resumed.prompt).toBe("Long job");
   // Events are numbered in each thread by itself, so another's turn can have the same number and begin somewhere else.

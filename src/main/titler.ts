@@ -2,7 +2,7 @@ import type { ProviderId } from "@shared/providers";
 import type { StoredEvent, Thread } from "@shared/types";
 import { wordSlug } from "./git";
 import { isNimisNote } from "@shared/watchNote";
-import { ownWords, withoutQuotes } from "@shared/messageRefs";
+import { ownWords } from "@shared/messageRefs";
 import { ownRequest } from "./links";
 import { parseSenderNote } from "@shared/threadRefs";
 
@@ -102,8 +102,7 @@ export function fitTitle(raw: string): string | null {
 
 /** A prompt may be all we have. Prefer a sentence, then a clearly marked excerpt. */
 export function promptTitle(prompt: string): string {
-  const sent = parseSenderNote(prompt)?.text || prompt;
-  const body = withoutQuotes(sent).trim() || (sent.trim() && "Quoted message");
+  const body = ownRequest(prompt) || (prompt.trim() && "Quoted message");
   const lines = body
     .replace(/^(?:hi|hello|hey|please help|can you help)[.!?]\s+(?=\S)/iu, "")
     .replace(/^\d+[.)]\s+(?=\S)/u, "")

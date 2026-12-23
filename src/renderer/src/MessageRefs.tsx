@@ -150,8 +150,10 @@ export function QuotableMessage({ quote, onReply, children, ...props }: Omit<Com
   /** What was selected as the pointer went down, before the browser changed it; undefined when the keyboard was used since. */
   const pressed = useRef<string | null | undefined>(undefined);
   const byButton = useRef(false);
-  /** What the open menu is about, and whether it was opened by touch. */
-  const [{ selected, touch }, setMenu] = useState<{ selected: string | null; touch: boolean }>({ selected: null, touch: false });
+  /** What was selected before the press, if that's what the click or menu came from. */
+  const before = () => (pressed.current === undefined ? selection() : pressed.current);
+  /** What the open menu is about, if not the whole message. */
+  const [selected, setSelected] = useState<string | null>(null);
   const afterClose = useRef<(() => void) | null>(null);
 
   const reply = (part: string | null) => {
@@ -159,20 +161,17 @@ export function QuotableMessage({ quote, onReply, children, ...props }: Omit<Com
     if (ref) onReply?.(ref);
   };
   const copy = (text: string, done: string) =>
-    void (async () => copyText(text))().then(() => toast.success(done), showError);
+    void copyText(text).then(() => toast.success(done), showError);
   const onOpenChange = (open: boolean) => {
     if (!open) return;
     const now = selection();
-    const before = pressed.current;
-    let chosen = now;
-    if (before !== undefined && before !== now) {
-      // Browsers select the word under a right-click or long press, which isn't a part the user chose.
-      // Pressing the button instead can drop the selection.
-      chosen = byButton.current ? before : null;
-    }
+    const was = before();
+    // Browsers select the word under a right-click or long press, which isn't a part the user chose.
+    // Pressing the button instead can drop the selection.
+    const chosen = byButton.current || was === now ? was : null;
     if (!chosen && now) window.getSelection()?.removeAllRanges();
     byButton.current = false;
-    setMenu({ selected: chosen, touch: touchScreen() });
+    setSelected(chosen);
   };
   const openMenu = (e: MouseEvent<HTMLButtonElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
@@ -186,7 +185,7 @@ export function QuotableMessage({ quote, onReply, children, ...props }: Omit<Com
     <span className="-my-1 inline-flex items-center">
       {onReply && (
         <Button variant="ghost" size="xs" className={quiet} title="Reply to this message, or to the part of it that's selected" onMouseDown={keepSelection}
-          onClick={() => reply(pressed.current === undefined ? selection() : pressed.current)}>
+          onClick={() => reply(before())}>
           <Reply /> Reply
         </Button>
       )}
@@ -202,7 +201,8 @@ export function QuotableMessage({ quote, onReply, children, ...props }: Omit<Com
           {...props}
           // Message hands it to its div, though its type doesn't list it.
           {...{ ref: root }}
-          className={cn("group/quotable", props.className)}
+          // The trigger turns off iOS's own long-press menu, which links and images keep.
+          className={cn("group/quotable [&_:is(a[href],img)]:[-webkit-touch-callout:default]", props.className)}
           onPointerDownCapture={() => (pressed.current = selection())}
           onKeyDownCapture={() => (pressed.current = undefined)}
           onContextMenuCapture={(e) => (e.target as Element).closest(NATIVE_MENU) && e.stopPropagation()}
@@ -224,7 +224,7 @@ export function QuotableMessage({ quote, onReply, children, ...props }: Omit<Com
       >
         {selected && (
           <>
-            <ContextMenuItem onSelect={() => copy(selected, "Copied")}><Copy /> Copy</ContextMenuItem>
+            <ContextMenuItem onSelect={() => copy(window.getSelection()?.toString() || selected, "Copied")}><Copy /> Copy</ContextMenuItem>
             <ContextMenuSeparator />
           </>
         )}
@@ -237,7 +237,7 @@ export function QuotableMessage({ quote, onReply, children, ...props }: Omit<Com
         >
           <Link2 /> Copy reference
         </ContextMenuItem>
-        {!selected && touch && (
+        {!selected && touchScreen() && (
           // A long press opens this menu, so it's also how to start selecting a part.
           <ContextMenuItem
             onSelect={() => {

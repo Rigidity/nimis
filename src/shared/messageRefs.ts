@@ -34,9 +34,16 @@ export function refTime(ms: number): string {
   return new Date(ms).toLocaleString("en-US", { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
 }
 
-/** The start of `text`, never half of a character. */
+/**
+ * The start of `text`, never half of a character, nor part of a long unbroken run such as a key, which
+ * the shorter part wouldn't be recognized as (see hasOpaqueValue).
+ */
 function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "").trimEnd()}…` : text;
+  if (text.length <= max) return text;
+  let end = max - 1;
+  const run = /[\w+/=-]*$/.exec(text.slice(0, end))![0].length;
+  if (run + /^[\w+/=-]*/.exec(text.slice(end))![0].length >= 32) end -= run;
+  return `${text.slice(0, end).replace(/[\ud800-\udbff]$/, "").trimEnd()}…`;
 }
 
 /** On one line, without the quotation marks that end a title or an excerpt. */
@@ -99,7 +106,7 @@ export const ownWords = (text: string, quoted = "[quoted message]") => splitRepl
 export const withoutQuotes = (text: string) => ownWords(text, "");
 
 /** A message with at most `max` characters of each message it quotes, for a preview with room for its own words. */
-export function shortQuotes(text: string, max: number): string {
+export function shortQuotes(text: string, max = 100): string {
   const { reply, text: rest } = splitReply(text);
   const short = (ref: MessageRef) => ({ ...ref, text: clip(ref.text, max) });
   return joinReply(reply ? replyBlock(short(reply)) : "", textWithRefs(rest).map((part) => (typeof part === "string" ? part : referenceText(short(part)))).join(""));

@@ -326,6 +326,7 @@ it("reads messages that quote others, still withholding ones that look like they
   say(`zebra ${referenceText(ref({ title: opaque }))}`);
   say(`zebra ${referenceText(ref({ threadId: opaque }))}`);
   say(`${replyBlock(ref({ text: "password = 'hidden'" }))}\n\nzebra`);
+  say(`zebra ${referenceText(ref({ author: "another thread", text: path }))}`);
   say(`zebra ${t.id}`);
   const shown = async (name: "get_events" | "search_thread", args = {}) => (await t.call(name, { limit: 20, ...args })).items.map((m: { text: string }) => m.text).filter((text: string) => /zebra|More/.test(text));
   for (const list of [await shown("get_events"), await shown("search_thread", { query: "zebra" })]) {

@@ -103,8 +103,6 @@ const CHECKLIST_NOTE = "Your own checklist notes.";
 // @endprompt
 const RECENT_MESSAGES = 6;
 const RECENT_CHARS = 400;
-/** And of each message one quotes. */
-const QUOTE_CHARS = 100;
 /**
  * Bound approval previews independently of worker report length.
  */
@@ -1224,9 +1222,8 @@ export function recentMessages(events: StoredEvent[], compact = false) {
   });
   return messages.map(({ from, text, threadId, seq, at }, i) => {
     if (i === messages.length - 1 && from === "assistant" && !compact) return { from, at, ...replyPage(text, threadId, seq) };
-    if (from === "assistant" || from === "nimis") return { from, at, text: truncate(text, RECENT_CHARS) };
     // What a message quotes mustn't take the room its own words need.
-    const { block, text: own } = splitReply(shortQuotes(text, QUOTE_CHARS));
+    const { block, text: own } = splitReply(shortQuotes(text));
     return { from, at, text: truncate(joinReply(block, truncate(own, RECENT_CHARS)), 2 * RECENT_CHARS) };
   });
 }
