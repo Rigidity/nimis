@@ -22,6 +22,7 @@ import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, m
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { editedNames, joinMessage, plainNames, trimMessage } from "@shared/plainNames";
 import { messageRefs } from "@shared/messageRefs";
 import { FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL, withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
@@ -980,10 +981,10 @@ export class Backend {
     };
   }
 
-  steerDesktopUser(t: Thread, text: string) {
+  steerDesktopUser(t: Thread, text: string, plainNames?: number[]) {
     if (!this.desktopStream(t).canSteer || isCompactCommand(text)) throw new Error("This turn cannot take steering now.");
     this.prInput(t.id, text, { direct: true });
-    this.deliverMessage(t.id, text, { direct: true, fromUser: true, unsnooze: true, steer: true });
+    this.deliverMessage(t.id, text, { direct: true, fromUser: true, plainNames, unsnooze: true, steer: true });
   }
 
   checkDesktopSteering(text: string) {
@@ -2020,7 +2021,7 @@ export class Backend {
       const originals = new Map<string, { seq: number; direct: boolean; report: boolean; origin?: QueuedOrigin }>();
       for (const { seq, event } of events) {
         if (event.kind !== "user" || !event.uuid || !wanted.has(event.uuid)) continue;
-        const origin = { ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: event.fromNimis }), ...(event.fromUpdates && { fromUpdates: event.fromUpdates }) };
+        const origin = { ...(event.fromUser || event.plainNames ? { plainNames: event.plainNames ?? [] } : {}), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: event.fromNimis }), ...(event.fromUpdates && { fromUpdates: event.fromUpdates }) };
         originals.set(event.uuid, { seq, direct: !!(event.fromUser || event.directEdit), report: !!event.watchUpdates?.length, ...(Object.keys(origin).length && { origin }) });
       }
       const restored = plan.resend.map(m => ({ ...m, ...originals.get(m.uuid)! }));
@@ -2747,21 +2748,24 @@ export class Backend {
     return this.store.listTemplates();
   }
 
-  createTemplate(input: TemplateInput): PromptTemplate {
+  createTemplate({ plainNames, ...input }: TemplateInput): PromptTemplate {
     const now = Date.now();
-    const template = { ...this.checkTemplate(input), id: randomUUID(), createdAt: now, updatedAt: now };
+    const template = { ...this.checkTemplate(input), ...(plainNames?.length && { plainNames }), id: randomUUID(), createdAt: now, updatedAt: now };
     this.store.saveTemplate(template);
     this.emit({ type: "templates-changed" });
     return template;
   }
 
-  updateTemplate(id: string, input: Partial<TemplateInput>): PromptTemplate {
+  updateTemplate(id: string, { plainNames: names, ...input }: Partial<TemplateInput>): PromptTemplate {
     const existing = this.store.getTemplate(id);
     if (!existing) throw new Error("That template no longer exists.");
     if (input.kind !== undefined && input.kind !== existing.kind && (existing.kind === "role" || input.kind === "role")) {
       throw new Error("Create a separate worker role.");
     }
-    const template = { ...existing, ...this.checkTemplate({ ...existing, ...input }), updatedAt: Math.max(existing.updatedAt + 1, Date.now()) };
+    const { plainNames: _, ...fields } = existing;
+    const template: PromptTemplate = { ...fields, ...this.checkTemplate({ ...fields, ...input }), updatedAt: Math.max(existing.updatedAt + 1, Date.now()) };
+    names ??= editedNames(existing, template.text);
+    if (names.length) template.plainNames = names;
     this.store.saveTemplate(template);
     this.emit({ type: "templates-changed" });
     return template;
@@ -3284,16 +3288,17 @@ export class Backend {
     const { replace, draft: original } = request.roleProposal;
     const current = this.checkRoleProposal(request.threadId, draft, replace?.id, original);
     if (current?.updatedAt !== replace?.updatedAt) throw new Error("Role changed. Cancel and request a fresh proposal.");
-    this.saveRole(draft, current);
+    this.saveRole(draft, current, original.text);
     this.settleApproval(id, true, undefined, true);
   }
 
-  private saveRole(draft: TemplateInput, current?: PromptTemplate) {
+  private saveRole({ plainNames: marks, ...draft }: TemplateInput, current?: PromptTemplate, proposed = draft.text) {
     // Only patch fields shown in this editor. Keep any other restrictions on the saved role.
     const { name, text, projectId, permissionMode, model, workspace, effort } = this.roleDraft({
       ...draft, permissionMode: draft.permissionMode === undefined ? current?.permissionMode ?? null : draft.permissionMode,
     });
-    const fields = { name, text, projectId, permissionMode, model, workspace, effort };
+    const names = marks ?? editedNames({ text: proposed, plainNames: plainNames(proposed) }, text);
+    const fields = { name, text, projectId, permissionMode, model, workspace, effort, plainNames: names };
     if (current) this.updateTemplate(current.id, fields);
     else this.createTemplate({ kind: "role", ...fields });
   }
@@ -3750,11 +3755,16 @@ export class Backend {
     // needs the repository, so this waits for its lookup if the race above didn't.
     const explicitLinks = input.links && (await this.parseExplicitLinks(project.id, input.links));
     let prompt = assignment;
+    let roleNames: number[] | undefined;
     if (input.workerRole) {
       const role = input.workerRole;
       const available = fromThread ? this.workerRoles(fromThread, project.id) : this.sharedRoles(project.id);
       const current = available.find(t => t.id === role.id && t.updatedAt === role.updatedAt);
       if (!current) throw new Error("Worker role changed or became unavailable during setup.");
+      if (input.fromUser && !fromThread) {
+        const offset = current.text.length - current.text.replace(/^[\r\n]+/, "").length;
+        roleNames = current.plainNames?.map(pos => pos - offset);
+      }
       prompt = rolePrompt(current, input.fromUser ? input.prompt.trimEnd() : assignment);
       checkCommand(prompt, provider, false, !!input.attachments?.length);
     }
@@ -3818,7 +3828,7 @@ export class Backend {
     const uuid = randomUUID();
     const paired = reservedId && this.desktops.inbound(id);
     const delegatedBy = paired ? "paired desktop" : recheckSchedule ? undefined : lead;
-    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(this.updatesOnly(id, { fromThread, scheduled: request?.scheduled }) && { fromUpdates: true as const }), ...(request?.scheduled && { scheduled: request.scheduled }), ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...withAttachments(attachments) });
+    this.appendEvent(id, { kind: "user", text: prompt, uuid, ...(roleNames?.length && { plainNames: roleNames }), ...(this.updatesOnly(id, { fromThread, scheduled: request?.scheduled }) && { fromUpdates: true as const }), ...(request?.scheduled && { scheduled: request.scheduled }), ...(delegatedBy && { delegatedBy }), ...(input.fromUser && !fromThread && { fromUser: true as const }), ...withAttachments(attachments) });
     if (fromThread) this.delegated(fromThread);
     if (request?.pairedDevice) this.store.setSetting("pairedLead:" + id, { device: request.pairedDevice, owner: lead });
     if ((fromThread || request?.pairedDevice) && !recheckSchedule && !fork && workspace === "worktree") {
@@ -5208,7 +5218,7 @@ export class Backend {
   }
 
   /** Only direct UI input can authorize a restart. Schedules can also send without a fromThread. */
-  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[], duringSetup = false): void {
+  sendUserMessage(threadId: string, text: string, uploads?: AttachmentUpload[], duringSetup = false, plainNames?: number[]): void {
     // Uploads may outlast setup. Reject before consuming files so the composer keeps the draft.
     if (duringSetup) {
       const thread = this.mustThread(threadId);
@@ -5218,7 +5228,7 @@ export class Backend {
       }
     }
     this.prInput(threadId, text, { direct: true });
-    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true, fromUser: true });
+    this.deliverMessage(threadId, text, { uploads, unsnooze: true, direct: true, fromUser: true, plainNames });
   }
 
   /**
@@ -5237,7 +5247,7 @@ export class Backend {
    * `note` is one from Nimis itself, about what the thread was last doing unless it's `ownNews`. Returns the uuid the message is (or, from the queue, will be)
    * sent as, or null for an empty one.
    */
-  private deliverMessage(threadId: string, text: string, how: { targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; watch?: WatchItem[]; note?: boolean; ownNews?: boolean; scheduled?: ScheduledInput }): string | null {
+  private deliverMessage(threadId: string, text: string, how: { targetPr?: string; enqueue?: boolean; delegated?: boolean; source?: string; correction?: boolean; fromThread?: string; uploads?: AttachmentUpload[]; unsnooze: boolean; steer?: boolean; direct?: boolean; fromUser?: boolean; plainNames?: number[]; watch?: WatchItem[]; note?: boolean; ownNews?: boolean; scheduled?: ScheduledInput }): string | null {
     const { fromThread, uploads } = how;
     const delegatedBy = how.delegated ? fromThread : undefined;
     if (this.isLocalOnly(threadId)) throw new Error("Thread unavailable.");
@@ -5245,7 +5255,7 @@ export class Backend {
     // Only composer input may wait for a worktree. Steers and automated sends still require it.
     const queueForSetup = thread.workspace === "worktree" && isSettingUp(thread.status) && how.fromUser && !how.steer;
     this.checkCanSend(thread, queueForSetup);
-    const trimmed = text.trim();
+    const { text: trimmed, plainNames } = trimMessage({ text, plainNames: how.plainNames });
     if (!trimmed && !uploads?.length) return null;
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     // send_message takes the override; the paired lead's steering doesn't (see steerDesktopWorker).
@@ -5263,7 +5273,7 @@ export class Backend {
     }
     // Whatever it is waits for the user, who may not have seen yet that the files are from two turns.
     const stuck = this.rollbacks.stuck(threadId);
-    if (how.steer && !stuck) return this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
+    if (how.steer && !stuck) return this.sendNow(threadId, trimmed, attachments, { ...how, plainNames, delegatedBy });
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
@@ -5273,7 +5283,7 @@ export class Backend {
       // it so that a withdrawal reaches the session before a turn on that news.
       const ahead = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId));
       const id = randomUUID();
-      const origin = { ...(how.targetPr && { targetPr: how.targetPr }), ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }),
+      const origin = { ...(plainNames && { plainNames }), ...(how.targetPr && { targetPr: how.targetPr }), ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }),
         ...(this.updatesOnly(threadId, how) && { fromUpdates: true as const }) };
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(Object.keys(origin).length && { origin }) });
       if (how.enqueue && !this.queuePaused.has(threadId) && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))
@@ -5287,7 +5297,7 @@ export class Backend {
       this.drainQueue(threadId);
       return id;
     }
-    return this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
+    return this.sendNow(threadId, trimmed, attachments, { ...how, plainNames, delegatedBy });
   }
 
   /**
@@ -5388,10 +5398,10 @@ export class Backend {
    * Records a new message and sends it to the session, or holds it for recovery.
    */
   private sendNow(threadId: string, text: string, attachments: MessageAttachment[],
-    { fromThread, delegatedBy, source, welcome, fromUser, note, ownNews, watch, scheduled, steer = false, overrideUsageStop }: { overrideUsageStop?: boolean; ownNews?: boolean; fromThread?: string; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; note?: boolean; scheduled?: ScheduledInput } = {}): string {
+    { fromThread, delegatedBy, source, welcome, fromUser, plainNames, note, ownNews, watch, scheduled, steer = false, overrideUsageStop }: { overrideUsageStop?: boolean; ownNews?: boolean; fromThread?: string; delegatedBy?: string; source?: string; watch?: WatchItem[]; steer?: boolean; welcome?: boolean; fromUser?: boolean; plainNames?: number[]; note?: boolean; scheduled?: ScheduledInput } = {}): string {
     const uuid = randomUUID();
     const fromUpdates = this.updatesOnly(threadId, { fromThread: fromThread ?? delegatedBy, watch, note, ownNews, scheduled }) && this.startsQuiet(threadId);
-    this.appendEvent(threadId, { kind: "user", text, uuid, ...(fromUpdates && { fromUpdates }), ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
+    this.appendEvent(threadId, { kind: "user", text, uuid, ...(fromUpdates && { fromUpdates }), ...(delegatedBy && { delegatedBy }), ...watchFields(watch), ...(welcome && { welcome }), ...(fromUser && { fromUser }), ...(plainNames && { plainNames }), ...(scheduled && { scheduled }), ...((note || watch || welcome) && { fromNimis: true as const }), ...withAttachments(attachments) });
     this.sendRecorded(threadId, text, attachments, uuid, steer, source ?? (watch || note || welcome ? "Automated input." : undefined), overrideUsageStop);
     return uuid;
   }
@@ -5752,17 +5762,19 @@ export class Backend {
       }
       const item = queue.items[index];
       // Drop attribution but retain delivery timing and the assigned PR.
-      this.store.setQueuedOrigin(messageId, sentAt !== undefined || waitForWake || targetPr ? { sentAt, waitForWake, targetPr } : null);
-      if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
+      const origin = sentAt !== undefined || waitForWake || targetPr ? { sentAt, waitForWake, targetPr } : null;
+      if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), [], false, origin);
       else if (!this.queueAuthors.has(messageId)) {
         // The user's own message stays theirs, attachments included, edited as they asked. The thread wrote
         // the new text, so an @ in it isn't the user's mention, nor a / their command.
-        this.store.updateQueuedMessage(messageId, asPlainText(text), item.attachments);
+        const rewritten = asPlainText(text);
+        const names = plainNames(rewritten);
+        this.store.updateQueuedMessage(messageId, rewritten, item.attachments, false, names.length ? { ...origin, plainNames: names } : origin);
       } else {
         // Another thread's message or watch news becomes the editing thread's, so it isn't delivered under another name.
         this.forgetWatchNote(messageId);
         this.queueAuthors.set(messageId, { sender: self, correction: false, agentMessage: true });
-        this.store.updateQueuedMessage(messageId, withSenderNote(text, self), item.attachments);
+        this.store.updateQueuedMessage(messageId, withSenderNote(text, self), item.attachments, false, origin);
       }
       this.prInput(threadId, text);
     } else if (change.kind === "remove") {
@@ -5812,7 +5824,8 @@ export class Backend {
       if (saving) {
         // Unchanged text stays as it was, with the space that keeps a thread's rewrite plain text (see asPlainText).
         // Text the user changed is theirs, and so is a command it starts with.
-        const edited = patch.text?.trim();
+        const draft = patch.text === undefined ? undefined : trimMessage({ text: patch.text, plainNames: patch.plainNames });
+        const edited = draft?.text;
         const text = edited === undefined || edited === item.text.trim() ? item.text : edited;
         if (isCompactCommand(text) && this.mustThread(item.threadId).provider === "codex") {
           checkCompactArguments(text, "codex", (patch.attachments ?? item.attachments).length > 0);
@@ -5825,7 +5838,16 @@ export class Backend {
           attachments.some((attachment, i) => attachment !== item.attachments[i]);
         const generated = this.queuedWatches.get(id);
         if (changed || !generated || (generated.omit && !generated.snoozed)) {
-          this.store.updateQueuedMessage(id, text, attachments, changed);
+          let origin = item.origin;
+          if (draft && patch.plainNames && (origin?.plainNames || text.includes("$"))) {
+            // The editor can replace a name with the same spelling. Kept text may still have a leading space.
+            const offset = text.length - text.trimStart().length;
+            origin = { ...origin, plainNames: draft.plainNames?.map(pos => pos + offset) ?? [] };
+          } else if (text !== item.text && (origin?.plainNames || text.includes("$"))) {
+            const names = origin?.plainNames ?? (item.fromUser ? [] : plainNames(item.text));
+            origin = { ...origin, plainNames: editedNames({ text: item.text, plainNames: names }, text) };
+          }
+          this.store.updateQueuedMessage(id, text, attachments, changed, origin);
           // Apply only changed instructions.
           if (text !== item.text) this.prInput(item.threadId, text, { direct: true });
           this.queueAuthors.delete(id);
@@ -5988,7 +6010,7 @@ export class Backend {
     const author = this.queuedAuthor(id);
     const reports = this.queuedWatches.get(id)?.reports;
     const fromUpdates = this.queuedFromUpdates(item) && this.startsQuiet(threadId);
-    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(fromUpdates && { fromUpdates }), ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), sentAt: item.origin?.sentAt ?? item.createdAt, ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
+    const stored = this.store.beginQueuedTurn(threadId, { kind: "user", text, uuid: id, ...(fromUpdates && { fromUpdates }), ...(author?.agentMessage && { delegatedBy: author.sender }), ...watchFields(reports), ...(item.fromUser && { fromUser: true as const }), ...(item.origin?.plainNames && { plainNames: item.origin.plainNames }), sentAt: item.origin?.sentAt ?? item.createdAt, ...(item.directEdit && { directEdit: true as const }), ...(!item.directEdit && item.origin?.scheduled && { scheduled: item.origin.scheduled }), ...(!item.directEdit && (item.origin?.fromNimis || reports) && { fromNimis: true as const }), ...withAttachments(attachments) });
     // Keep live attribution only. A queue entry cannot carry immediate delivery authority.
     // @prompt Queued delivery
     const source = author?.agentMessage ? `Queued message from thread ${author.sender}.` : reports ? "Automated input." : undefined;
@@ -6266,6 +6288,7 @@ export class Backend {
     // Recovery resends prior UUIDs here without going through prInput.
     const inputs = recovered?.length ? recovered.map(m => m.text) : [text];
     const superseded = steer || inputs.some(holdsPrWork);
+    let prefix = "";
     // Keep the handoff pending through startup errors, /compact and a
     // restart between receiving the new session id and sending its input.
     if (!this.continuityMessage.has(threadId) && !compact) {
@@ -6273,7 +6296,8 @@ export class Backend {
       if (continuity?.pending) {
         const ahead = continueConversation(continuity.summary, this.assistantWatches(threadId), "", currentThread.assistant);
         // It quotes other threads, so it stays plain text ahead of a message the user typed (see AgentInput.fromUser).
-        text = (currentThread.provider === "claude" ? withoutMentions(ahead) : ahead) + text;
+        prefix = currentThread.provider === "claude" ? withoutMentions(ahead) : ahead;
+        text = prefix + text;
         this.continuityMessage.set(threadId, uuid);
       }
     }
@@ -6305,6 +6329,10 @@ export class Backend {
     // Only what the user typed themselves. A schedule's prompt can be a thread's, and so can part of a
     // queued message the user edited.
     if (stored?.fromUser) input.fromUser = true;
+    if (currentThread.provider === "codex" && stored && (stored.fromUser || stored.plainNames)) {
+      const suffix = input.text.slice(prefix.length + stored.text.length);
+      input.plainNames = joinMessage([prefix, stored, suffix], "").plainNames ?? [];
+    }
     if (compact) input.compact = true;
     else {
       const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";

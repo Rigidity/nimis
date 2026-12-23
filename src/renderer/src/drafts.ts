@@ -1,3 +1,5 @@
+import { editedNames, joinMessage, trimMessage, type MessageText } from "@shared/plainNames";
+import type { ProviderId } from "@shared/providers";
 import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, upgradePermissionMode, PERMISSION_MODES } from "@shared/types";
 import { useCallback, useSyncExternalStore } from "react";
@@ -76,6 +78,14 @@ export function draftChoices(
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 
+/** A snapshot includes both the displayed text and its formatting. */
+export function readDraft(snapshot: string): MessageText {
+  if (snapshot.startsWith("\0")) {
+    try { return JSON.parse(snapshot.slice(1)); } catch { return { text: "" }; }
+  }
+  return { text: snapshot };
+}
+
 export class DraftStore {
   private readonly memory = new Map<string, string>();
   private readonly listeners = new Map<string, Set<() => void>>();
@@ -83,6 +93,14 @@ export class DraftStore {
   constructor(private readonly storage: () => DraftStorage | undefined) {}
 
   get(key: string): string {
+    return this.message(key).text;
+  }
+
+  message(key: string): MessageText {
+    return readDraft(this.snapshot(key));
+  }
+
+  snapshot(key: string): string {
     const kept = this.memory.get(key);
     if (kept !== undefined) return kept;
     try {
@@ -90,6 +108,22 @@ export class DraftStore {
     } catch {
       return "";
     }
+  }
+
+  /** An answer from the timeline or side chat, ready to add to the editable draft. */
+  withAnswer(key: string, answer: string): MessageText {
+    return joinMessage([this.message(key), answer], "\n");
+  }
+
+  trimmed(key: string): MessageText {
+    return trimMessage(this.message(key));
+  }
+
+  /** Older desktops take only text. A marked Codex draft needs a newer owner. */
+  forDesktop(key: string, provider: ProviderId | undefined, acceptsPlainNames?: boolean): MessageText | undefined {
+    const message = this.trimmed(key);
+    if (acceptsPlainNames || !message.plainNames) return message;
+    if (provider === "claude") return { text: message.text };
   }
 
   /** Calls `listener` whenever the draft under `key` is saved; returns the unsubscribe. */
@@ -104,13 +138,20 @@ export class DraftStore {
   }
 
   /** Saves the draft; an empty one is removed rather than kept. */
-  set(key: string, text: string): boolean {
+  set(key: string, text: string, picked?: number, cursor?: number, snapshot = this.snapshot(key)): boolean {
+    const names = editedNames(readDraft(snapshot), text, cursor);
+    return this.save(key, { text, plainNames: names.filter(pos => pos !== picked) });
+  }
+
+  save(key: string, message: MessageText): boolean {
     // Kept in memory even when empty, so a draft storage couldn't drop doesn't come back from it.
-    this.memory.set(key, text);
+    const { text, plainNames } = message;
+    const snapshot = plainNames?.length || text.startsWith("\0") ? "\0" + JSON.stringify(message) : text;
+    this.memory.set(key, snapshot);
     let persisted = false;
     try {
       const storage = this.storage();
-      if (text) storage?.setItem(DRAFT_PREFIX + key, text);
+      if (text) storage?.setItem(DRAFT_PREFIX + key, snapshot);
       else storage?.removeItem(DRAFT_PREFIX + key);
       persisted = !!storage;
     } catch {
@@ -166,9 +207,9 @@ export const drafts = new DraftStore(() => globalThis.localStorage);
  * the store, so a write that outlives the component it came from (a failed send restoring the text
  * after the user switched threads and back, a toast's Undo) shows in whichever composer has the key.
  */
-export function useDraft(key: string, store = drafts): [string, (text: string) => void] {
+export function useDraft(key: string, store = drafts): [string, (text: string, picked?: number, cursor?: number) => void, string] {
   const subscribe = useCallback((listener: () => void) => store.subscribe(key, listener), [key, store]);
-  const text = useSyncExternalStore(subscribe, () => store.get(key));
-  const set = useCallback((next: string) => store.set(key, next), [key, store]);
-  return [text, set];
+  const snapshot = useSyncExternalStore(subscribe, () => store.snapshot(key));
+  const set = useCallback((next: string, picked?: number, cursor?: number) => store.set(key, next, picked, cursor, snapshot), [key, store, snapshot]);
+  return [readDraft(snapshot).text, set, snapshot];
 }

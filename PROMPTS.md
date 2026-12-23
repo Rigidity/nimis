@@ -1106,7 +1106,6 @@ export const inputInstructions = "For required input call nimis_input.ask and wa
 
 ~~~~ts
 const text = decision.userReason ? `Denied ${name}: ${decision.userReason}` : decision.message;
-const input = codexInput({ text, images: [] });
 ~~~~
 
 ### Codex stale tool request

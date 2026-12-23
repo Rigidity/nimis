@@ -14,6 +14,8 @@ export interface PromptTemplate {
   name: string;
   /** The prompt, or the snippet's message, with {{placeholders}} the user fills in when it's used. */
   text: string;
+  /** Plain names retained when a shared role is copied. */
+  plainNames?: number[];
   /** What a template sets in the new-thread composer; null leaves the composer's choice (the default). Always null for a snippet. */
   workspace: Workspace | null;
   permissionMode: PermissionMode | null;
@@ -24,7 +26,7 @@ export interface PromptTemplate {
 }
 
 /** What the user edits: everything but the id and timestamps. */
-export type TemplateInput = Pick<PromptTemplate, "kind" | "projectId" | "name" | "text" | "workspace" | "permissionMode" | "model" | "effort">;
+export type TemplateInput = Pick<PromptTemplate, "kind" | "projectId" | "name" | "text" | "plainNames" | "workspace" | "permissionMode" | "model" | "effort">;
 
 /** A placeholder: `{{name}}`, where the name has no braces or line breaks. */
 const PLACEHOLDER = /\{\{([^{}\n]+)\}\}/g;
@@ -102,8 +104,8 @@ export function rolePrompt(role: TemplateInput, assignment: string): string {
 
 /** Local copies keep the editable text, but never carry over a permission preset or identity. */
 export function duplicateRole(role: PromptTemplate): TemplateInput {
-  const { name, text, workspace, model, effort, projectId } = role;
-  return { kind: "role", name: name + " copy", text, workspace, model, effort, projectId, permissionMode: null };
+  const { name, text, plainNames, workspace, model, effort, projectId } = role;
+  return { kind: "role", name: name + " copy", text, ...(plainNames && { plainNames }), workspace, model, effort, projectId, permissionMode: null };
 }
 
 /** Unset presets depend on the launch destination and caller. */

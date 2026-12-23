@@ -1,3 +1,4 @@
+import { joinMessage } from "@shared/plainNames";
 import { withoutMentions } from "@shared/mentions";
 
 export interface DiffQuote {
@@ -17,6 +18,11 @@ export function quoteBlock(quote: DiffQuote) {
   for (const [run] of code.matchAll(/`+/g)) length = Math.max(length, run.length + 1);
   const fence = "`".repeat(length);
   return withoutMentions(`${quoteLabel(quote)}\n${fence}\n${code}\n${fence}`);
+}
+
+export function reviewComments(pending: { source: string; quotes: DiffQuote[]; body: string }[]) {
+  return joinMessage(["Review comments", ...pending.map(p =>
+    joinMessage([p.source, ...p.quotes.map(quoteBlock), { text: p.body }], "\n"))]);
 }
 
 // A native selection spans rendered rows, potentially crossing sides and hunks.

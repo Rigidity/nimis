@@ -93,8 +93,9 @@ import { CommandPalette, type ThreadCommands } from "./CommandPalette";
 import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
+import { joinMessage, trimMessage } from "@shared/plainNames";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
-import { joinReply, type MessageRef, replyBlock, splitReply } from "@shared/messageRefs";
+import { type MessageRef, replyBlock, splitReply } from "@shared/messageRefs";
 import { ReplyQuote, useQuoteCheck } from "./MessageRefs";
 import { ChangeCounts } from "./ChangeCounts";
 import { ChangesPanel } from "./ChangesPanel";
@@ -117,7 +118,7 @@ import { CUSTOM_APP, openAppOptions, type OpenApps } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { CommitPrDialog } from "./CommitPr";
 import { QueuePanel } from "./QueuePanel";
-import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
+import { draftChoices, readDraft, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { linkedThreads, SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
@@ -1861,7 +1862,7 @@ const Composer = memo(function Composer({
   /** Where files can be dropped to attach them (see ComposerDropZone). */
   dropZone: RefObject<HTMLElement | null>;
 }) {
-  const [draft, setDraft] = useDraft(threadDraftKey(threadId));
+  const [draft, setDraft, snapshot] = useDraft(threadDraftKey(threadId));
   /** The message being replied to, as the block the message will start with. */
   const [replyDraft, setReplyDraft] = useDraft(replyDraftKey(threadId));
   const { block, reply } = useMemo(() => splitReply(replyDraft), [replyDraft]);
@@ -1881,7 +1882,7 @@ const Composer = memo(function Composer({
     const end = el?.selectionEnd ?? draft.length;
     fill(snippet, (text) => {
       const inserted = insertAt(draft, start, end, text);
-      setDraft(inserted.draft);
+      setDraft(inserted.draft, undefined, inserted.cursor);
       // Once React has put the text in. The menu or dialog then hands the focus back here (focusComposer), keeping the cursor.
       setTimeout(() => {
         el?.focus({ preventScroll: true });
@@ -1893,24 +1894,25 @@ const Composer = memo(function Composer({
   // Rejects when it fails, so the composer keeps the attachments to try again.
   const send = async (files: PromptInputMessage["files"]) => {
     try {
-      const body = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
-      if (!body && !files.length) return;
-      const text = joinReply(block, body);
+      const key = threadDraftKey(threadId);
+      const body = joinMessage([...quotes.map(quoteBlock), trimMessage(readDraft(snapshot))]);
+      if (!body.text && !files.length) return;
+      const { text, plainNames } = joinMessage([block, body]);
       // Rejected, so the attachments stay too.
       if (!(await quoteCheck.check(text))) throw new Error("Not sent.");
       const signal = guard.signal();
       try {
         checkCommand(text, provider, !!sessionId, files.length > 0);
-        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp));
+        await sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (uploads) => window.nimis.sendMessage(threadId, text, uploads, settingUp, plainNames));
       } catch (err) {
         // The text and quotes are still there to send again, unless the thread was opened again
         // meanwhile: its quotes went with the old view, so they go back into the text instead.
-        if (!open.current && quotes.length) setDraft([...quotes.map(quoteBlock), drafts.get(threadDraftKey(threadId)).trim()].filter(Boolean).join("\n\n"));
+        if (!open.current && quotes.length) drafts.save(key, joinMessage([...quotes.map(quoteBlock), drafts.trimmed(key)]));
         showSendFailure(err, signal, files, open);
         throw err;
       }
       // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose the text.
-      if (drafts.get(threadDraftKey(threadId)) === draft) setDraft("");
+      if (drafts.snapshot(key) === snapshot) setDraft("");
       if (drafts.get(replyDraftKey(threadId)) === replyDraft) setReplyDraft("");
       removeQuotes(quotes);
     } finally {
@@ -2196,7 +2198,7 @@ const ThreadView = memo(function ThreadView({
   const draftReply = useCallback((text: string) => {
     if (!composer.current || composer.current.readOnly || composer.current.disabled) return;
     const key = threadDraftKey(thread.id);
-    drafts.set(key, [drafts.get(key), text].filter(Boolean).join("\n"));
+    drafts.save(key, drafts.withAnswer(key, text));
     composer.current.focus();
   }, [thread.id]);
   const replyTo = useCallback((ref: MessageRef) => {

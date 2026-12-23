@@ -88,6 +88,8 @@ it("takes messages quoted from a hidden thread out of what the user wrote, and k
   const note = "[Quoted a message from a thread hidden from this computer]";
   const shown = `${note}\n\nCompare ${note} with ${referenceText(quote(open))}`;
   expect(seen({ kind: "user", fromUser: true, text: mine })).toEqual({ kind: "user", fromUser: true, text: shown });
+  expect(seen({ kind: "user", fromUser: true, text: mine + " $docs", plainNames: [mine.length + 1] }))
+    .toEqual({ kind: "user", fromUser: true, text: shown + " $docs" });
   expect(seen({ kind: "user", text: withSenderNote(mine, open.id) })).toMatchObject({ text: withSenderNote(shown, open.id) });
   expect(view.queue({ paused: null, items: [{ id: "q", text: mine }] } as never)).toMatchObject({ items: [{ text: shown }] });
   // Pasted into an answer to a question, which the agent gets as the call's result.

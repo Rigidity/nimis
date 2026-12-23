@@ -150,6 +150,8 @@ export interface DesktopDirectory extends Omit<DesktopView, "work"> {
   defaults: { model: string; mode: string; legacyPermissions?: boolean; effort: string; revision: string; projects?: Record<string, { model: string; mode: string; legacyPermissions?: boolean; effort: string; workspace: "worktree" | "local" }> };
 }
 export interface DesktopConversation {
+  /** The owning desktop accepts plain names with a draft. */
+  acceptsPlainNames?: true;
   legacyPermissions?: boolean;
   legacyPolicyChange?: boolean;
   /** Owner-issued read receipt for a completed assistant reply without an inbox timestamp. */
@@ -177,7 +179,7 @@ export type DesktopRequest =
   | ({ operation: string; revision: string; id: string } & (
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
-      | { kind: "send" | "queue" | "steer"; text: string }
+      | { kind: "send" | "queue" | "steer"; text: string; plainNames?: number[] }
       | { kind: "interrupt" | "resume" }
     ));
 

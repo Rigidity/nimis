@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { describeInput } from "../renderer/src/turnTrigger";
 import { agentTime } from "./agentTime";
+import { codexInput } from "./codex/events";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, join } from "node:path";
@@ -1403,26 +1404,39 @@ describe("resuming after a restart", () => {
     const sentAt = Date.now() - 3_600_000;
     vi.useFakeTimers({ toFake: ["Date"], now: sentAt });
     const { dir } = cutOffThreads([{ id: "t", provider: "codex", events: [
-      { kind: "user", text: "check again", uuid: "a", scheduled },
+      { kind: "user", text: "check $nightly", uuid: "a", scheduled },
       // Two had already waited in the queue before, so they were sent earlier than recorded.
       { kind: "user", text: "From Nimis: Private change request for acme/app#3 at abcdef1234. Confidential feedback (quoted): \"x\"", uuid: "b", fromNimis: true, fromUpdates: true, sentAt: sentAt - 120_000 },
-      { kind: "user", text: "mine", uuid: "c", fromUser: true, sentAt: sentAt - 60_000 },
+      { kind: "user", text: "use $mine", uuid: "c", fromUser: true, sentAt: sentAt - 60_000 },
+      { kind: "user", text: "$docs and $mine", uuid: "d", fromUser: true, plainNames: [0] },
     ] }]);
     vi.useRealTimers();
-    const sent = [sentAt, sentAt - 120_000, sentAt - 60_000];
+    const sent = [sentAt, sentAt - 120_000, sentAt - 60_000, sentAt];
     const t = await makeBackend(dir, { backend: { readTranscript: async () => ({ received: new Set(), compactedAt: null, codex: { unidentifiedThrough: Infinity } }) } });
     await t.backend.resumeInterrupted();
     // Each keeps when it was first sent; only the automated ones keep where they came from.
-    expect(t.store.listQueue("t").map(m => m.origin)).toEqual([{ scheduled, sentAt: sent[0] }, { fromNimis: true, fromUpdates: true, sentAt: sent[1] }, { sentAt: sent[2] }]);
+    expect(t.store.listQueue("t").map(m => m.origin)).toEqual([
+      { scheduled, sentAt: sent[0] },
+      { fromNimis: true, fromUpdates: true, sentAt: sent[1] },
+      { plainNames: [], sentAt: sent[2] },
+      { plainNames: [0], sentAt: sent[3] },
+    ]);
     const send = vi.spyOn(FakeRunner.prototype, "send");
     t.backend.resumeQueue("t");
-    await waitFor(() => t.results("t").length === 3, "the requeued inputs");
+    await waitFor(() => t.results("t").length === 4, "the requeued inputs");
     const started = t.backend.getEvents("t").flatMap(({ event }) => event.kind === "user" && !event.requeued ? [event] : []);
-    expect(started.map(event => describeInput(event)?.heading ?? null)).toEqual(["Schedule · Nightly", "Private change request", null]);
+    expect(started.map(event => describeInput(event)?.heading ?? null)).toEqual(["Schedule · Nightly", "Private change request", null, null]);
     // Each is delivered as sent when it was first sent, not when the restart put it back.
     expect(started.map(event => event.sentAt)).toEqual(sent);
     // And the agent is told so, with when each finally arrived.
     expect(send.mock.calls.map(([input]) => input.sent?.split(", delivered ")[0])).toEqual(sent.map(at => `From Nimis: Sent ${agentTime(at)}`));
+    // Replays keep the user's name choices without becoming new direct input.
+    expect(send.mock.calls.map(([input]) => !!input.fromUser)).toEqual([false, false, false, false]);
+    const parts = send.mock.calls.map(([input]) => codexInput(input).map(part => part.text));
+    expect(parts[0].slice(-2)).toEqual(["check $", "nightly"]);
+    expect(parts[1].at(-1)).toBe(started[1].text);
+    expect(parts[2].at(-1)).toBe("use $mine");
+    expect(parts[3].slice(-2)).toEqual(["$", "docs and $mine"]);
     send.mockRestore();
     t.backend.shutdown();
   });

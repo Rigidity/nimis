@@ -24,7 +24,7 @@ const request = z.discriminatedUnion("kind", [
     z.strictObject({ action: z.enum(["unsnooze", "settle", "unsettle", "regenerate"]) }),
   ]) }),
   z.strictObject({ kind: z.literal("create"), ...change, text, workspace: z.enum(["local", "worktree"]) }),
-  z.strictObject({ kind: z.enum(["send", "queue", "steer"]), ...change, text }),
+  z.strictObject({ kind: z.enum(["send", "queue", "steer"]), ...change, text, plainNames: z.array(z.int().nonnegative()).max(32000).optional() }),
   z.strictObject({ kind: z.enum(["interrupt", "resume"]), ...change }),
 ]);
 const revision = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
@@ -190,7 +190,7 @@ export class PairedThreads {
     if (a.kind === "read") {
       const events = b.desktopView.events(this.store.desktopEvents(id, a.after));
       const more = (events.at(-1)?.seq ?? a.after) < this.store.lastEventSequence(id);
-      return { events, conversation: { thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more, turns: b.desktopView.turns(id, b.turnChanges(id)) } };
+      return { events, conversation: { acceptsPlainNames: true, thread, approvals, replyReceipt, wake: b.desktops.alertWake(id), ...b.desktopStream(thread), delivery, queue, revision: stamp, more, turns: b.desktopView.turns(id, b.turnChanges(id)) } };
     }
     if (!delivery || a.revision !== stamp) throw new Error(changed);
     if ("text" in a) checkCommand(a.text, thread.provider, !!thread.sessionId, false);
@@ -204,12 +204,12 @@ export class PairedThreads {
         b.resumeQueue(id);
         break;
       case "steer":
-        b.steerDesktopUser(thread, a.text);
+        b.steerDesktopUser(thread, a.text, a.plainNames);
         break;
       case "queue":
       case "send": {
         if (delivery !== a.kind) throw new Error(changed);
-        b.sendUserMessage(id, a.text);
+        b.sendUserMessage(id, a.text, undefined, false, a.plainNames);
         break;
       }
     }

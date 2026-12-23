@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { editedNames } from "@shared/plainNames";
 import { duplicateRole, exportRoleSettings, rolePrompt, type TemplateInput } from "@shared/templates";
 import { makeProject, makeRepo, tempDir, waitFor } from "../test/helpers";
 import { FakeRunner, readFakeTranscript } from "../sandbox/fakeRunner";
@@ -20,6 +21,28 @@ const input = (patch: Partial<TemplateInput> = {}): TemplateInput => ({
 });
 
 describe("templates and snippets", () => {
+  it("keeps names in existing roles as plain text across the upgrade", () => {
+    const file = join(tempDir(), "nimis.db");
+    const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("ADD COLUMN plain_names"))));
+    old["db"].exec("INSERT INTO templates (id, kind, name, text, created_at, updated_at) VALUES ('r', 'role', 'Read', 'See $docs', 1, 1)");
+    old["db"].close();
+    const store = new Store(file);
+    const role = store.getTemplate("r")!;
+    expect(role.text).toBe("See $docs");
+    expect(role.plainNames).toEqual([4]);
+    store["db"].close();
+  });
+
+  it("saves a role's edited text and the corresponding names together", async () => {
+    const t = await makeProject();
+    const role = t.backend.createTemplate(input({ kind: "role", text: "$docs", plainNames: [0] }));
+    const text = "$docs\n$docs";
+    const both = t.backend.updateTemplate(role.id, { text, plainNames: editedNames(role, text, text.length) });
+    expect(both.plainNames).toEqual([0]);
+    t.backend.updateTemplate(role.id, { text: "$docs", plainNames: editedNames(both, "$docs", 0) });
+    expect(t.backend.listTemplates()[0].plainNames).toBeUndefined();
+  });
+
   it("keeps roles separate and exports only portable settings", async () => {
     const t = await makeProject();
     const role = t.backend.createTemplate(input({ kind: "role", name: "Private name", text: "Literal {{task}}",

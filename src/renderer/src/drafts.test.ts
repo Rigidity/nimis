@@ -1,6 +1,8 @@
+import { insertAt } from "@shared/templates";
+import { insertTranscript } from "./voice";
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
-import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, replyDraftKey, sideDraftKey, threadDraftKey } from "./drafts";
+import { draftChoices, readDraft, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, replyDraftKey, sideDraftKey, threadDraftKey } from "./drafts";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -90,6 +92,21 @@ it("blocks the old role after restart if the new Plan override exceeded the stor
 });
 
 describe("DraftStore", () => {
+  it("sends the displayed draft together with its names when another tab changes storage", () => {
+    const storage = memoryStorage();
+    const first = new DraftStore(() => storage);
+    const second = new DraftStore(() => storage);
+    const key = threadDraftKey("t");
+    second.save(key, second.withAnswer(key, "$docs"));
+    const displayed = first.snapshot(key);
+    second.set(key, "another tab");
+    expect(readDraft(displayed)).toEqual({ text: "$docs", plainNames: [0] });
+    expect(first.snapshot(key)).not.toBe(displayed);
+    expect(first.get(key)).toBe("another tab");
+    first.set(key, "$docs!", undefined, 6, displayed);
+    expect(first.trimmed(key).plainNames).toEqual([0]);
+  });
+
   it("keeps a draft in storage and reads it back after a restart", () => {
     const storage = memoryStorage();
     new DraftStore(() => storage).set(threadDraftKey("t1"), "half a thought");
@@ -199,4 +216,94 @@ describe("DraftStore", () => {
     store.set(threadDraftKey("t1"), "");
     expect(store.get(threadDraftKey("t1"))).toBe("");
   });
+});
+
+it("keeps names plain in suggested answers through edits and a restart", () => {
+  const storage = memoryStorage();
+  const key = threadDraftKey("t");
+  const store = new DraftStore(() => storage);
+  store.set(key, "  $first");
+  store.save(key, store.withAnswer(key, "Which $docs? — $choice"));
+  store.save(key, store.withAnswer(key, "Write $other — "));
+  const text = "  $first\nWhich $docs? — $choice\nWrite $other — ";
+  expect(store.get(key)).toBe(text);
+  store.set(key, text + "$last");
+  const restored = new DraftStore(() => storage).trimmed(key);
+  expect(restored.text).toBe(text.trimStart() + "$last");
+  expect(restored.plainNames).toEqual(["$docs", "$choice", "$other"].map(name => restored.text.indexOf(name)));
+});
+
+it("keeps identical names separate when the draft changes and honors a picker choice", () => {
+  const store = new DraftStore(() => undefined);
+  const key = threadDraftKey("t");
+  store.set(key, "Use $docs");
+  expect(store.trimmed(key)).toStrictEqual({ text: "Use $docs" });
+  store.save(key, store.withAnswer(key, "Why $docs? — Yes"));
+  store.set(key, store.get(key) + " later");
+  expect(store.trimmed(key).plainNames).toEqual([store.get(key).lastIndexOf("$")]);
+  store.set(key, "Use $docs");
+  expect(store.trimmed(key)).toStrictEqual({ text: "Use $docs" });
+  store.save(key, store.withAnswer(key, "Why $docs:"));
+  store.set(key, "Why $docs:");
+  store.set(key, "Why $docs");
+  expect(store.trimmed(key).plainNames).toEqual([4]);
+  store.set(key, "Why $docs ", 4);
+  expect(store.trimmed(key)).toStrictEqual({ text: "Why $docs" });
+});
+
+it("keeps the name on the surviving line when either occurrence is deleted", () => {
+  const store = new DraftStore(() => undefined);
+  const key = threadDraftKey("t");
+  for (const answer of ["$docs — Yes", "$docs"]) {
+    store.set(key, "$docs");
+    const both = store.withAnswer(key, answer);
+    store.save(key, both);
+    store.set(key, answer, undefined, 0);
+    expect(store.trimmed(key)).toEqual({ text: answer, plainNames: [0] });
+    store.save(key, both);
+    store.set(key, "$docs", undefined, 5);
+    expect(store.trimmed(key)).toStrictEqual({ text: "$docs" });
+  }
+});
+
+it("uses the linked desktop's supported message format", () => {
+  const store = new DraftStore(() => undefined);
+  const key = threadDraftKey("t");
+  store.set(key, "$mine");
+  expect(store.forDesktop(key, "codex")).toStrictEqual({ text: "$mine" });
+  store.save(key, store.withAnswer(key, "$docs"));
+  expect(store.forDesktop(key, "codex")).toBeUndefined();
+  expect(store.forDesktop(key, "claude")).toStrictEqual({ text: "$mine\n$docs" });
+  expect(store.forDesktop(key, "codex", true)).toEqual({ text: "$mine\n$docs", plainNames: [6] });
+});
+
+it("keeps the same names through textarea line ending changes", () => {
+  const store = new DraftStore(() => undefined);
+  const key = threadDraftKey("t");
+  store.save(key, store.withAnswer(key, "Intro\r\n$docs"));
+  store.set(key, "Intro\n$docs!", undefined, 12);
+  expect(store.trimmed(key)).toEqual({ text: "Intro\n$docs!", plainNames: [6] });
+});
+
+it("keeps a typed replacement and a name inserted before the same suggested words", () => {
+  const store = new DraftStore(() => undefined);
+  const key = threadDraftKey("t");
+  const answer = store.withAnswer(key, "$docs");
+  for (const replacement of ["$", "$mine"]) {
+    store.save(key, answer);
+    store.set(key, replacement, undefined, replacement.length);
+    store.set(key, "$mine", undefined, 5);
+    expect(store.trimmed(key)).toStrictEqual({ text: "$mine" });
+  }
+  store.save(key, answer);
+  store.set(key, "$docs:", undefined, 6);
+  expect(store.trimmed(key).plainNames).toEqual([0]);
+  const snippet = insertAt(answer.text, 0, 0, "$docs\n");
+  store.save(key, answer);
+  store.set(key, snippet.draft, undefined, snippet.cursor);
+  expect(store.trimmed(key).plainNames).toEqual([6]);
+  const voice = insertTranscript(answer.text, 0, 0, "$docs");
+  store.save(key, answer);
+  store.set(key, voice.value, undefined, voice.value.length - answer.text.length);
+  expect(store.trimmed(key).plainNames).toEqual([6]);
 });

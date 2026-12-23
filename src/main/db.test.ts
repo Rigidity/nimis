@@ -868,6 +868,15 @@ describe("Store", () => {
         branch: null, sessionId: null, provider, assistant, model: null, permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 1, updatedAt: 1,
       });
     }
+    it("inserts a queued message and its name positions in one write", () => {
+      const { store } = makeStore();
+      addThread(store, "t", "Worker", "codex");
+      store["db"].exec(`CREATE TRIGGER check_positions BEFORE INSERT ON queued_messages WHEN NEW.origin IS NULL
+        BEGIN SELECT RAISE(ABORT, 'Missing positions'); END;`);
+      store.enqueue({ id: "q", threadId: "t", text: "$docs", fromUser: true, attachments: [], createdAt: 1, origin: { plainNames: [0] } });
+      expect(store.getQueued("q")?.origin?.plainNames).toEqual([0]);
+    });
+
     it("cleans only untouched legacy corrections once, preserving user text and queue order", () => {
       const { file, store } = makeStore(MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("cleanSteering"))));
       addThread(store, "t", "Worker");
@@ -1029,17 +1038,17 @@ it("keeps where an automated message came from when an interrupted turn puts it 
   const origin = { scheduled: { id: "s", name: "Nightly" }, fromNimis: true as const };
   const scheduled = store.appendEvent("t", { kind: "user", text: "scheduled" });
   const typed = store.appendEvent("t", { kind: "user", text: "typed" });
-  const waited = store.appendEvent("t", { kind: "user", text: "waited", sentAt: 5 });
+  const waited = store.appendEvent("t", { kind: "user", text: "$docs and $mine", sentAt: 5, plainNames: [0] });
   store.holdInterrupted("t", "Review the queue", [], [
     { seq: scheduled.seq, direct: false, report: false, text: "scheduled", origin },
     { seq: typed.seq, direct: true, report: false, text: "typed", origin },
-    { seq: waited.seq, direct: true, report: false, text: "waited" },
+    { seq: waited.seq, direct: true, report: false, text: "$docs and $mine", origin: { plainNames: [0] } },
   ]);
-  // A direct message keeps only when it was first sent (a queued one, when it was queued), never an automated origin.
+  // Direct messages keep their time and plain names without an automated origin.
   expect(store.listQueue("t").map(m => [m.text, m.origin])).toEqual([
     ["scheduled", { ...origin, sentAt: scheduled.at }],
     ["typed", { sentAt: typed.at }],
-    ["waited", { sentAt: 5 }],
+    ["$docs and $mine", { sentAt: 5, plainNames: [0] }],
   ]);
   store["db"].close();
   rmSync(dir, { recursive: true, force: true });

@@ -60,6 +60,17 @@ describe("askCodexSide", () => {
     expect(s.closed).toBe(true);
   });
 
+  it("keeps the current question alongside plain names from the earlier chat", async () => {
+    const cwd = tempDir();
+    const s = server({ cwd });
+    vi.stubEnv("NIMIS_CODEX", process.execPath);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const question = "See $mine";
+    await askCodexSide({ provider: "codex", cwd, sessionId: "original", model: null, effort: "low", prompt: "Earlier $docs\n" + question, questionLength: question.length },
+      { signal: new AbortController().signal, track: undefined, onEvent: () => {} }, () => s);
+    expect(s.last("turn/start")?.input).toMatchObject([{ text: "Earlier $" }, { text: "docs\nSee $mine" }]);
+  });
+
   it("names its profile anew each time, so the repository's config can't add to it", async () => {
     const cwd = tempDir();
     const names = [];

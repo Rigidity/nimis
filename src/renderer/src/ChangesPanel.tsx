@@ -15,7 +15,7 @@ import { timeOnDay } from "./time";
 import { PanelButton, PanelNotice, PlacementButtons, SidePanel } from "./SidePanel";
 
 import { reviewKey, type ReviewRequest, type ReviewList, type ReviewFile } from "@shared/types";
-import { quoteBlock, quoteLabel, type DiffQuote } from "./diffQuotes";
+import { quoteBlock, quoteLabel, reviewComments, type DiffQuote } from "./diffQuotes";
 import { viaHttp } from "./httpBridge";
 import { useNearby } from "./useNearby";
 import { useAppearance } from "./appearance";
@@ -672,11 +672,8 @@ function ReviewComments({
               if (drafts.get(id)?.busy) return;
               updateBatch(id, pending, true);
               try {
-                await window.nimis.sendMessage(
-                  id,
-                  "Review comments\n\n" +
-                    pending.map((p) => (p.source ? p.source + "\n" : "") + p.quotes.map(quoteBlock).join("\n") + "\n" + p.body).join("\n\n"),
-                );
+                const { text, plainNames } = reviewComments(pending);
+                await window.nimis.sendMessage(id, text, undefined, false, plainNames);
                 save([]);
                 editor(false);
               } catch (e) {

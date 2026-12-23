@@ -22,6 +22,8 @@ export interface SideRequest {
   model: string | null;
   effort: EffortLevel;
   prompt: string;
+  /** Length of the current question at the end of the prompt. */
+  questionLength?: number;
 }
 
 export interface SideHooks {
@@ -212,7 +214,7 @@ export class SideChats {
       }
     };
     try {
-      await this.host.ask({ provider, cwd: thread.cwd, sessionId: thread.sessionId, model: thread.model, effort: thread.effort, prompt },
+      await this.host.ask({ provider, cwd: thread.cwd, sessionId: thread.sessionId, model: thread.model, effort: thread.effort, prompt, questionLength: exchange.question.length },
         { signal: abort.signal, onEvent, track: this.host.track(id, provider) });
       if (!finished) failure ??= `${agentName(provider)} stopped before answering.`;
     } catch (err) {

@@ -713,7 +713,7 @@ export type ThreadEvent =
    * timeline may summarize it. Unset on history from before it was recorded.
    * `fromUpdates`: only updates from GitHub led to it, however indirectly (see Backend.fromUpdates).
    */
-  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; fromUpdates?: true }
+  | { kind: "user"; text: string; plainNames?: number[]; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; fromUpdates?: true }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -903,6 +903,8 @@ export interface ApprovalRequest {
  * the running turn or sends it now.
  */
 export interface QueuedMessage {
+  fromUser?: boolean;
+  origin?: { plainNames?: number[] };
   id: string;
   threadId: string;
   /** Can be empty when it has attachments. */
@@ -972,6 +974,7 @@ export type MessageAttachment =
 export type AttachmentInput = MessageAttachment | AttachmentUpload;
 
 export interface QueuedMessagePatch {
+  plainNames?: number[];
   editor: string;
   text?: string;
   editing?: boolean;
@@ -2191,7 +2194,7 @@ export interface NimisApi {
    * The text can be empty when there are attachments. Preserve setup intent if uploads
    * finish after setup fails, so a follow-up can't start a turn on its own.
    */
-  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean): Promise<void>;
+  sendMessage(threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean, plainNames?: number[]): Promise<void>;
   /**
    * Starts copying a file too big to send inline (over MAX_INLINE_UPLOAD_BYTES) to nimis, `size`
    * bytes long, and returns its id. Send it with uploadChunk, then attach it as a StagedUpload, which

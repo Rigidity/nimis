@@ -320,14 +320,14 @@ export function PairedConversation({
   const [draft, write] = useDraft(key, drafts);
   const composer = useRef<HTMLTextAreaElement>(null);
   const draftReply = useCallback((text: string) => {
-    const next = [drafts.get(key), text].filter(Boolean).join("\n");
-    if (next.length > 32000) {
+    const next = drafts.withAnswer(key, text);
+    if (next.text.length > 32000) {
       toast.error("Shorten the draft before adding this answer.");
       return;
     }
-    write(next);
+    drafts.save(key, next);
     composer.current?.focus();
-  }, [drafts, key, write]);
+  }, [drafts, key]);
   const [changes, toggle] = useState(false);
   const [turn, pickTurn] = useState("");
   const openTurn = useCallback((seq: number) => {
@@ -425,6 +425,13 @@ export function PairedConversation({
         return;
       }
     }
+    const message = kind === "queue" || kind === "send" || kind === "steer"
+      ? drafts.forDesktop(key, thread?.provider, current?.acceptsPlainNames)
+      : { text: draft };
+    if (!message) {
+      toast.error("Update Nimis on " + machine + " to send this suggested answer.");
+      return;
+    }
     wait("yes");
     try {
       const op = { id, operation: crypto.randomUUID(), revision: create ? defaults.revision : current!.revision };
@@ -433,7 +440,7 @@ export function PairedConversation({
           ? { ...op, kind, workspace, text: draft }
           : kind === "interrupt" || kind === "resume"
             ? { ...op, kind }
-            : { ...op, kind, text: draft },
+            : { ...op, kind, ...message },
       );
       if (create && !result.created) throw new Error("No thread ID received.");
       if (kind !== "interrupt" && kind !== "resume") write("");
@@ -593,7 +600,7 @@ export function PairedConversation({
                 className="max-h-40"
                 value={draft}
                 disabled={sending}
-                onChange={(e) => write(e.target.value)}
+                onChange={(e) => write(e.target.value, undefined, e.target.selectionStart)}
               />
               <div className="flex flex-wrap justify-end gap-2">
                 {busy && (

@@ -174,7 +174,7 @@ export class DesktopView {
           ? { ...row, body: row.body.replace(WAITING_CALL, "$1."), request: row.request.replace(REQUEST, "$1.") } : row);
         const scheduled = this.scheduled(event.scheduled);
         if (!lead && text === event.text && !rows && scheduled === event.scheduled) return event;
-        const { delegatedBy, watchUpdates, ...rest } = event;
+        const { delegatedBy, watchUpdates, plainNames, ...rest } = event;
         return { ...rest, text, ...(scheduled && { scheduled }), ...(delegatedBy && !lead && { delegatedBy }), ...(rows?.length && { watchUpdates: rows }) };
       }
       case "auto-answered":

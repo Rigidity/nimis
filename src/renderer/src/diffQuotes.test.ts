@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { diffQuotes, quoteBlock } from "./diffQuotes";
+import { diffQuotes, quoteBlock, reviewComments } from "./diffQuotes";
 
 describe("quoting rendered diff rows", () => {
   it("splits a drag across replacements and gaps without quoting hidden lines", () => {
@@ -41,4 +41,14 @@ describe("quoting rendered diff rows", () => {
 
 it("quotes code as plain text", () => {
   expect(quoteBlock({ path: "a @b.ts", start: 1, removed: false, lines: ["@Injectable()", "x@y"] })).toBe("a @ b.ts:1-2\n```\n@ Injectable()\nx@y\n```");
+});
+
+it("keeps each review comment distinct from the file names and quoted code", () => {
+  const quote = { path: "$file", start: 1, removed: false, lines: ["echo $HOME $5"] };
+  const { text, plainNames } = reviewComments([
+    { source: "turn", quotes: [quote], body: "See $one" },
+    { source: "", quotes: [quote], body: "Use $two" },
+  ]);
+  expect(text).toBe("Review comments\n\nturn\n" + quoteBlock(quote) + "\nSee $one\n\n" + quoteBlock(quote) + "\nUse $two");
+  expect(plainNames).toEqual(Array.from(text.matchAll(/\$(file|HOME|5)/g), m => m.index));
 });

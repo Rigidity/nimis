@@ -182,11 +182,11 @@ it("keeps browser profile switches for the Mac but lets the phone cancel them", 
 
 it("reviews and applies an edited worker role from a paired phone", async () => {
   const t = await fixture();
-  const { result, id, card } = t.propose("propose_worker_role", { role: { projectId: null, name: "Docs", text: "Proposed" } });
-  const edited: TemplateInput = { ...card.roleProposal!.draft, text: "Edited on the phone" };
+  const { result, id, card } = t.propose("propose_worker_role", { role: { projectId: null, name: "Docs", text: "$docs" } });
+  const edited: TemplateInput = { ...card.roleProposal!.draft, text: "$docs and $mine", plainNames: [0] };
   expect((await t.request("approveWorkerRole", id, edited)).status).toBe(200);
   expect((await result).isError).toBeFalsy();
-  expect(t.backend.listTemplates()).toMatchObject([{ kind: "role", name: "Docs", text: "Edited on the phone" }]);
+  expect(t.backend.listTemplates()).toMatchObject([{ kind: "role", name: "Docs", text: "$docs and $mine", plainNames: [0] }]);
   // A role can be cancelled from the phone too, as before.
   const second = t.propose("propose_worker_role", { role: { projectId: null, name: "Tests", text: "Proposed" } });
   expect((await t.request("resolveApproval", second.id, false)).status).toBe(200);
