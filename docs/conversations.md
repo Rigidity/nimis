@@ -102,16 +102,13 @@ Select the sidebar button at the top left (by the window controls on a Mac, besi
 
 ## Images in replies
 
-A reply shows an image from this computer when the agent writes it as Markdown with its path, such as `![Before and after](/tmp/compare.png)`. A relative path starts in the thread's own folder. A path with spaces needs `%20` for each, or `<` and `>` around it. PNG, JPEG, GIF and WebP files work, up to 8 MB. Both the name's extension and what the file holds are checked. Images show from:
+A reply shows an image file from this computer when the agent writes it as Markdown with its path, such as `![Before and after](/tmp/compare.png)`. Any path your account can read works, including hidden folders, `~/Library`, temporary folders and external drives. A relative path starts in the thread's own folder. A path with spaces needs `%20` for each, or `<` and `>` around it, and one with `..`, `#` or `?` doesn't work.
 
-- the thread's or assistant's own working folder, even where that folder is hidden or in `~/Library`
-- your home folder, except `~/Library`
-- your projects, and the folders of worktrees and other threads
-- the system's temporary folders: `/tmp` and the one in `TMPDIR` (on a Mac, under `/var/folders`). Other users of the computer can write to `/tmp`, so in either folder, even in a project there, only files your own account owns show, and not in another user's folder or one that anyone can change.
+The file must be a PNG, JPEG, GIF or WebP image, whatever its name, up to 8 MB. When an image can't be shown, the reply says why.
 
-Hidden files and folders inside those never show, and neither do executable files or symbolic and hard links. The links macOS itself has at `/tmp` and `/var` are fine.
+The agent picks the path, so a reply can show any image your account can read, on this computer and on your phone. Only you see it there: showing it doesn't send it to the agent.
 
-When an image can't be shown, the reply says why. Nimis reads the file each time it shows the reply and keeps no copy, so an older reply loses its picture once the file is deleted, as the system does with temporary files. For a picture that should last, ask the agent to save it in a project or your home folder.
+Nimis reads the file each time it shows the reply and keeps no copy, so an older reply loses its picture once the file is deleted, as the system does with temporary files. For a picture that should last, ask the agent to save it in a project or your home folder.
 
 Your phone shows the same images, read on the computer it's connected to. [Linked desktops](linked-devices.md) don't show images from another computer's files yet, and say to open the thread there.
 

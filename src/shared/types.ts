@@ -2343,8 +2343,8 @@ export interface NimisApi {
    */
   previewLocalFile(url: string): Promise<import("./textPreview").TextPreview>;
   /**
-   * Checked raster image as a data URL, from where previewLocalFile reads, the thread's own folder (which
-   * relative paths are in) or the user's own files in the temporary folders. Fails with why it can't be shown.
+   * A PNG, JPEG, GIF or WebP file as a data URL, from any path the user can read, on the computer the thread is
+   * on. Relative paths use the thread's folder. Fails with why it can't be shown.
    */
   previewLocalImage(src: string, threadId: string): Promise<string>;
 

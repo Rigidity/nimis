@@ -1,8 +1,8 @@
 import { PREVIEW_BYTES } from "@shared/textPreview";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
-import { describe, expect, it, vi, onTestFinished } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openAppOptions, openedNote, openLabel } from "@shared/openIn";
 import { base64Bytes, MAX_REMOTE_DOWNLOAD_BYTES } from "@shared/types";
 import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../test/helpers";
@@ -272,38 +272,6 @@ describe("from a device without the Mac's screen", () => {
       await expect(handlers.previewLocalImage("tile.gif", thread.id)).resolves.toBe(`data:image/gif;base64,${bytes.toString("base64")}`);
     }
     await expect(handlers.previewLocalImage("tile.gif", "unknown")).rejects.toThrow("The file is missing");
-  });
-
-  it("shows images from the system's temporary folder and an assistant's own hidden folder", async () => {
-    const t = await makeProject();
-    const handlers = createHandlers(t.backend, { pickDirectory: async () => null, openPath: vi.fn(async () => {}), launch: vi.fn(async () => {}), speech: new FakeSpeech(() => {}) });
-    const bytes = Buffer.from("GIF89a");
-    const image = `data:image/gif;base64,${bytes.toString("base64")}`;
-    const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "see", workspace: "worktree" });
-    const shot = join(tempDir(), "shot.gif");
-    writeFileSync(shot, bytes);
-    await expect(handlers.previewLocalImage(shot, thread.id)).resolves.toBe(image);
-    // And from /tmp, wherever TMPDIR points.
-    const tmp = mkdtempSync("/tmp/nimis-test-");
-    onTestFinished(() => rmSync(tmp, { recursive: true, force: true }));
-    writeFileSync(join(tmp, "shot.gif"), bytes);
-    onTestFinished(() => void vi.unstubAllEnvs());
-    vi.stubEnv("TMPDIR", "/nowhere");
-    await expect(handlers.previewLocalImage(join(tmp, "shot.gif"), thread.id)).resolves.toBe(image);
-    vi.unstubAllEnvs();
-    // Text there stays closed.
-    writeFileSync(shot + ".md", "text");
-    await expect(handlers.previewLocalFile(pathToFileURL(realpathSync(shot + ".md")).href)).rejects.toThrow(/can't be previewed/);
-
-    // Hidden in the home folder, as ~/.nimis is, where being a known folder isn't enough.
-    vi.stubEnv("HOME", realpathSync(t.dir));
-    const folder = join(realpathSync(t.dir), ".hidden", "assistant");
-    const assistant = await t.backend.createAssistant({ folder, profile: { name: "Own", instructions: "" } });
-    const cwd = t.thread(assistant.id)!.cwd;
-    expect(cwd).toContain("/.hidden/");
-    writeFileSync(join(cwd, "own.gif"), bytes);
-    for (const src of ["own.gif", join(cwd, "own.gif")]) await expect(handlers.previewLocalImage(src, assistant.id), src).resolves.toBe(image);
-    await expect(handlers.previewLocalImage(join(cwd, "own.gif"), thread.id)).rejects.toThrow("Nimis only shows images from");
   });
 
   it("adds a project at a typed path instead of opening the folder dialog", async () => {
