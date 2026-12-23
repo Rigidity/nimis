@@ -124,7 +124,12 @@ describe("Markdown images", () => {
     expect(paired).toContain("Image unavailable · Texture");
     expect(paired).toContain("Open the thread there to see it.");
     expect(paired).not.toMatch(/<img|\/tmp/);
-    expect(inThread("![Texture](http://example.org/a.png)")).toContain("Only https addresses and plain file paths show");
+    for (const src of ["http://example.org/a.png", "sandbox:/tmp/a.png", "data:image/png;base64,aa", "../a.png", "a.png?x", "/tmp/a#1.png", "file:///tmp/../a.png", "file://host/a.png"]) {
+      const html = inThread(`![Texture](${src})`);
+      expect(html, src).toContain("Image unavailable · Texture");
+      expect(html, src).toContain("Only https addresses and plain file paths show");
+      expect(html, src).not.toMatch(/<img|src=/);
+    }
     // A file that isn't an image Nimis shows is still asked for, so the answer says so.
     expect(inThread("![Texture](/tmp/a.svg)")).toContain("Loading image");
   });

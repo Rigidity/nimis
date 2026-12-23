@@ -645,8 +645,9 @@ function UnavailableImage({ alt, problem }: { alt?: string; problem?: string }) 
 
 function LocalImage({ path, alt }: { path?: string; alt?: string }) {
   const { threadId, paired } = useContext(LinksContext);
-  if (paired) return <UnavailableImage alt={alt} problem="The file is on the computer that runs this thread. Open the thread there to see it." />;
-  if (!path || !threadId) return <UnavailableImage alt={alt} />;
+  if (path && paired) return <UnavailableImage alt={alt} problem="The file is on the computer that runs this thread. Open the thread there to see it." />;
+  if (!path) return <UnavailableImage alt={alt} problem="Only https addresses and plain file paths show, without .., # or ?." />;
+  if (!threadId) return <UnavailableImage alt={alt} />;
   return <NearbyImage key={JSON.stringify([threadId, path])} path={path} threadId={threadId} alt={alt} />;
 }
 
@@ -674,7 +675,7 @@ export function SettledImage({ image, alt }: { image: LoadedImage; alt?: string 
 
 function ResponseImage({ src, alt }: ComponentProps<"img">) {
   const { loadRemoteImages = true } = useContext(LinksContext);
-  if (typeof src !== "string" || !/^https:\/\//i.test(src)) return <UnavailableImage alt={alt} problem="Only https addresses and plain file paths show, without .., # or ?." />;
+  if (typeof src !== "string" || !/^https:\/\//i.test(src)) return <UnavailableImage alt={alt} />;
   return <ChatImage key={src} src={src} alt={alt} ask={!loadRemoteImages} />;
 }
 

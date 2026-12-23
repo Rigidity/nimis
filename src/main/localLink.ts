@@ -71,7 +71,7 @@ const IMAGE_PROBLEMS = {
   size: `It's larger than ${MAX_PREVIEW_IMAGE / 1024 ** 2} MB.`,
   folder: "Nimis only shows images from this thread's folder, projects, temporary folders and your home folder except Library, never hidden ones.",
   file: "Nimis only shows ordinary files, not folders, links or executables.",
-  owner: "The file or its folder belongs to another user of this computer.",
+  owner: "Another user of this computer owns the file or can change its folder.",
 };
 
 /** Why a file can't be previewed. The message is for text previews; images say more, by `why`. */
@@ -138,8 +138,8 @@ export const pastSystemLink = (path: string, platform: NodeJS.Platform = process
 
 /**
  * `own` is the working folder of the thread asking, which its files may be in even where that's hidden.
- * `temp` lists the system's temporary folders. Every user can write there, so only the user's own files in the
- * user's own folders count, even in a project there.
+ * `temp` lists the system's temporary folders. Every user can write there, so only the user's own files count,
+ * in folders no other user can change, even in a project there.
  */
 type Places = { home: string; worktrees: string; roots: () => string[]; own?: string; temp?: string[] };
 
@@ -216,10 +216,12 @@ async function checkedPreview(path: string, places: Places, allowed: (name: stri
     if (!roots.some((root) => root && visible(below(root, real)))) throw new Refused("folder");
   }
   const user = process.getuid?.();
-  // Another user could swap a folder of theirs for a link to one of this user's while the file is opened.
+  // Another user could swap a folder they can change for a link to one of this user's while the file is opened.
+  // Root's are fine: TMPDIR can be below one in /tmp. So is one anyone can add to, if only owners can replace what's there.
   for (const temp of temps) {
     for (let folder = dirname(real); folder !== temp; folder = dirname(folder)) {
-      if ((await lstat(folder)).uid !== user) throw new Refused("owner");
+      const { uid, mode } = await lstat(folder);
+      if ((uid !== user && uid !== 0) || (mode & 0o1002) === 0o002) throw new Refused("owner");
     }
   }
   const expected = await lstat(real);

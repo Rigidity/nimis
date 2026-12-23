@@ -287,6 +287,7 @@ describe("from a device without the Mac's screen", () => {
     const tmp = mkdtempSync("/tmp/nimis-test-");
     onTestFinished(() => rmSync(tmp, { recursive: true, force: true }));
     writeFileSync(join(tmp, "shot.gif"), bytes);
+    onTestFinished(() => void vi.unstubAllEnvs());
     vi.stubEnv("TMPDIR", "/nowhere");
     await expect(handlers.previewLocalImage(join(tmp, "shot.gif"), thread.id)).resolves.toBe(image);
     vi.unstubAllEnvs();
@@ -296,7 +297,6 @@ describe("from a device without the Mac's screen", () => {
 
     // Hidden in the home folder, as ~/.nimis is, where being a known folder isn't enough.
     vi.stubEnv("HOME", realpathSync(t.dir));
-    onTestFinished(() => void vi.unstubAllEnvs());
     const folder = join(realpathSync(t.dir), ".hidden", "assistant");
     const assistant = await t.backend.createAssistant({ folder, profile: { name: "Own", instructions: "" } });
     const cwd = t.thread(assistant.id)!.cwd;

@@ -251,7 +251,7 @@ describe("local chat image access", () => {
     size: "It's larger than 8 MB.",
     folder: "Nimis only shows images from this thread's folder, projects, temporary folders and your home folder except Library, never hidden ones.",
     file: "Nimis only shows ordinary files, not folders, links or executables.",
-    owner: "The file or its folder belongs to another user of this computer.",
+    owner: "Another user of this computer owns the file or can change its folder.",
   };
   /** Refused with exactly this reason: no path, and nothing the filesystem said. */
   const refused = (src: string, places: Parameters<typeof previewLocalImage>[1], why: keyof typeof problems) =>
@@ -363,12 +363,27 @@ describe("local chat image access", () => {
       await refused(join(temp, "top.png"), places, "owner");
       vi.restoreAllMocks();
     }
+    // Nor one that's further up, or that anyone may change.
+    const mine = join(shots, "mine");
+    await mkdir(mine);
+    await writeFile(join(mine, "a.png"), png);
+    onLstat((path, info) => void (path === shots && info.uid++));
+    await refused(join(mine, "a.png"), places, "owner");
+    onLstat(null);
+    await chmod(shots, 0o777);
+    await refused(join(mine, "a.png"), places, "owner");
+    await chmod(shots, 0o1777);
+    await expect(previewLocalImage(join(mine, "a.png"), places)).resolves.toBe(shown);
+    // Root's folder between /tmp and TMPDIR, as some Linux systems have.
+    onLstat((path, info) => void (path === shots && (info.uid = 0)));
+    await expect(previewLocalImage(join(mine, "a.png"), { ...places, temp: [temp, mine] })).resolves.toBe(shown);
+    onLstat(null);
     // Elsewhere a project's files can be anyone's.
     vi.spyOn(process, "getuid").mockReturnValue(process.getuid!() + 1);
     await expect(previewLocalImage(file, { ...places, temp: [], roots: () => [shots] })).resolves.toBe(shown);
   });
 
-  it("refuses a file swapped while it's checked", async () => {
+  it("refuses a file or its folder swapped while it's checked", async () => {
     const { temp, home, places } = await temporary();
     const file = join(await realpath(temp), "a.png");
     const secret = join(home, "secret.png");
@@ -378,6 +393,14 @@ describe("local chat image access", () => {
       onLstat((path) => (path === file ? (onLstat(null), swap()) : undefined));
       await refused(file, places, "file");
     }
+    const shots = join(await realpath(temp), "shots");
+    const hidden = join(home, ".secret");
+    for (const folder of [shots, hidden]) {
+      await mkdir(folder);
+      await writeFile(join(folder, "a.png"), png);
+    }
+    onLstat((path) => (path === shots ? (onLstat(null), rename(shots, shots + ".old").then(() => symlink(hidden, shots))) : undefined));
+    await refused(join(shots, "a.png"), places, "file");
   });
 
   it("follows only the links macOS itself has to its temporary folders", async () => {

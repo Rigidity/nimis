@@ -24,7 +24,7 @@ it("shares repeated reads, isolates threads and drops the result after the last 
 
 it("bounds simultaneous reads, skips abandoned requests and advances after errors", async () => {
   const pending: (() => void)[] = [];
-  const read = vi.fn(() => new Promise<string>((_, reject) => pending.push(() => reject(new Error("gone")))));
+  const read = vi.fn(() => new Promise<string>((_, reject) => pending.push(() => reject(new Error("Error invoking remote method 'nimis:call': Error: gone")))));
   vi.stubGlobal("window", { nimis: { previewLocalImage: read } });
   const notify = vi.fn();
   const copies = Array.from({ length: 5 }, (_, i) => watchLocalImage("thread", i + ".png", notify));
