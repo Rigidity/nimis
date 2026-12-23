@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "./components/ui/tooltip";
-import { loadSidebarHidden, saveSidebarHidden, SIDEBAR_HIDDEN_KEY, sidebarProps, SidebarToggle, useSidebarHidden } from "./SidebarToggle";
+import { loadSidebarHidden, saveSidebarHidden, SIDEBAR_HIDDEN_KEY, sidebarShortcutApplies, SidebarToggle, useSidebarHidden } from "./SidebarToggle";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const items = new Map(Object.entries(initial));
@@ -37,9 +37,8 @@ describe("useSidebarHidden", () => {
   beforeEach(() => {
     storage = memoryStorage();
     inSidebar = false;
-    const body = {};
     vi.stubGlobal("localStorage", storage);
-    vi.stubGlobal("document", { body, activeElement: { closest: () => null }, getElementById: (id: string) => (id === "sidebar" ? { contains: () => inSidebar } : null) });
+    vi.stubGlobal("document", { activeElement: {}, getElementById: (id: string) => (id === "sidebar" ? { contains: () => inSidebar } : null) });
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -81,30 +80,16 @@ describe("useSidebarHidden", () => {
     inside.toggle();
     expect(inside.focus).toHaveBeenCalledOnce();
   });
-
-  it("takes the focus from a closing palette only when nothing else gets it back", () => {
-    vi.useFakeTimers();
-    try {
-      for (const [returned, times] of [[false, 1], [true, 0]] as const) {
-        storage.items.clear();
-        const page = document as unknown as { body: unknown; activeElement: unknown };
-        page.activeElement = { closest: () => ({}) };
-        const { toggle, focus } = open();
-        toggle();
-        page.activeElement = returned ? {} : page.body;
-        vi.runAllTimers();
-        expect(focus).toHaveBeenCalledTimes(times);
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
 });
 
-describe("sidebarProps", () => {
-  it("moves a hidden sidebar out of view and out of the tab order, at its own width", () => {
-    expect(sidebarProps(false, 350)).toEqual({ id: "sidebar", className: undefined, style: { width: 350, marginLeft: undefined } });
-    expect(sidebarProps(true, 350)).toEqual({ id: "sidebar", className: "invisible", style: { width: 350, marginLeft: -350 } });
+describe("sidebarShortcutApplies", () => {
+  it.each([
+    [{}, true],
+    [{ repeat: true }, false],
+    [{ overlay: true }, false],
+    [{ overlay: true, paletteOpen: true }, true],
+  ])("with %j: %s", (now, applies) => {
+    expect(sidebarShortcutApplies({ repeat: false, paletteOpen: false, overlay: false, ...now })).toBe(applies);
   });
 });
 

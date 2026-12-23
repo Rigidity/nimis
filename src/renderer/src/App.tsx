@@ -134,7 +134,7 @@ import { QuestionDrafts } from "./Question";
 import { PairedConversation, RunOn, sharedProject, type PeerView } from "./PairedConversation";
 import { DesktopSettings, LimitedThread, MacStatus, peerRoute, useDesktops, type DesktopPoll } from "./Desktops";
 import { SidebarResizeHandle, useSidebarWidth } from "./SidebarResizeHandle";
-import { sidebarProps, SidebarToggle, useSidebarHidden } from "./SidebarToggle";
+import { SIDEBAR_ID, sidebarShortcutApplies, SidebarToggle, useSidebarHidden } from "./SidebarToggle";
 import { OptionSelect, pillTrigger, withCurrent } from "./OptionSelect";
 import { ProjectThreadDefaults } from "./ProjectThreadDefaults";
 import { newThreadDefaults } from "@shared/projectDefaults";
@@ -1258,7 +1258,6 @@ export function App() {
   const [view, setView] = useState<View>({ kind: "empty" });
   const narrow = useNarrow();
   const sidebarHidden = useSidebarHidden(narrow);
-  const shownWidth = sidebarHidden.hidden ? 0 : sidebar.width;
   /** The sidebar thread whose name is being edited. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
   /** A settle waiting on the user's answer about the threads it started. */
@@ -1415,8 +1414,7 @@ export function App() {
     // Not over a confirmation that's waiting for an answer, like Delete thread's.
     if (document.querySelector("[role=alertdialog], [role=dialog][aria-busy=true]")) return;
     if (shortcut === "palette") return setPaletteOpen((open) => !open);
-    // Nor under an open menu or popover, which may be anchored in the sidebar.
-    if (shortcut === "sidebar" && !paletteOpen && document.querySelector("[role=menu], [role=dialog]")) return;
+    if (shortcut === "sidebar" && !sidebarShortcutApplies({ repeat: e.repeat, paletteOpen, overlay: !!document.querySelector("[role=menu], [role=dialog]") })) return;
     setPaletteOpen(false);
     if (shortcut === "sidebar") sidebarHidden.toggle();
     else if (shortcut === "settings") setView({ kind: "settings" });
@@ -1473,7 +1471,6 @@ export function App() {
   const goBack = () => setView(back.to === "settings" ? { kind: "settings" } : { kind: "empty" });
   useSwipeBack(main, narrow && back.swipe, goBack);
 
-  const aside = sidebarProps(sidebarHidden.hidden, sidebar.width);
   const topStrip = (
     <>
       <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
@@ -1488,9 +1485,10 @@ export function App() {
       {editingLengths && settings && <LengthsDialog settings={settings} syncSettings={syncSettings} close={() => setEditingLengths(false)} />}
       <Profiler id="sidebar" onRender={onProfilerRender}>
       <aside
-        {...aside}
-        className={cn("relative flex shrink-0 flex-col border-r bg-sidebar sidebar-panel text-sidebar-foreground select-none", aside.className, narrow && "w-full border-r-0", narrow && showMain && "hidden")}
-        style={narrow ? undefined : aside.style}
+        id={SIDEBAR_ID}
+        // Hidden, it's moved out of view at its own size, not `display: none`, so it keeps its scroll position.
+        className={cn("relative flex shrink-0 flex-col border-r bg-sidebar sidebar-panel text-sidebar-foreground select-none", sidebarHidden.hidden && "invisible", narrow && "w-full border-r-0", narrow && showMain && "hidden")}
+        style={narrow ? undefined : { width: sidebar.width, marginLeft: sidebarHidden.hidden ? -sidebar.width : undefined }}
       >
         {!narrow && <SidebarResizeHandle sidebar={sidebar} />}
         {/*
@@ -1638,7 +1636,7 @@ export function App() {
           <div className="page-card m-auto flex flex-col items-center gap-1.5 p-6 text-center">
             <Logo className="-mt-3 mb-0.5 size-16" />
             <h1 className="text-lg font-semibold tracking-tight">Pick up a thread</h1>
-            <p className="mb-3 max-w-85 text-muted-foreground">Choose a thread in the sidebar or start a new one.</p>
+            <p className="mb-3 max-w-85 text-muted-foreground">{sidebarHidden.hidden ? "Show the sidebar to choose a thread, or start a new one." : "Choose a thread in the sidebar or start a new one."}</p>
             {projects[0].id !== NO_PROJECT && (
               <Button onClick={() => newHere(projects[0].id)}><Plus /> New thread in {projects[0].name}</Button>
             )}
@@ -1771,11 +1769,12 @@ export function App() {
         <div
           className="drag fixed inset-x-0 top-[env(safe-area-inset-top)] z-10 flex h-8 items-center justify-end gap-2 bg-background page-strip pr-[calc(0.75rem+env(safe-area-inset-right))]"
           // Elsewhere there are no window controls to clear, so the sidebar runs to the top and the strip starts beside it.
-          style={isMac ? undefined : { left: shownWidth }}
+          style={isMac ? undefined : { left: sidebarHidden.hidden ? 0 : sidebar.width }}
         >
           {isMac && !sidebarHidden.hidden && <span className="pointer-events-none absolute inset-y-0 left-[env(safe-area-inset-left)] -z-10 border-r bg-sidebar sidebar-strip" style={{ width: sidebar.width }} />}
-          <SidebarToggle sidebar={sidebarHidden} linkedNeeds={linkedNeeds(macs, pair.limited, (trustId, t) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === t.id)} />
-          {topStrip}
+          <SidebarToggle sidebar={sidebarHidden} linkedNeeds={linkedNeeds(macs, pair.limited, (trustId, id) => focused && view.kind === "peer" && view.trustId === trustId && !view.create && view.id === id)} />
+          {/* Scrolls sideways when there's no room, rather than pushing the toggle over the sidebar. */}
+          <div className="flex h-full min-w-0 items-center gap-2 overflow-x-auto pl-1 whitespace-nowrap [scrollbar-width:none] *:shrink-0">{topStrip}</div>
         </div>
       )}
 

@@ -84,10 +84,12 @@ export function sectionNeeds(section: { threads: Thread[]; approvals: ApprovalRe
   };
 }
 
-/** How much waits on the user across the linked Macs' sections. */
-export function linkedNeeds(macs: ReturnType<typeof machines>, limited: Record<string, Parameters<typeof macSection>[1]>, isSeen: (trustId: string, t: Thread) => boolean): number {
+/** How much waits on the user across the linked Macs' sections, leaving out the thread in front of them (`isSeen`). */
+export function linkedNeeds(macs: ReturnType<typeof machines>, limited: Record<string, Parameters<typeof macSection>[1]>, isSeen: (trustId: string, threadId: string) => boolean): number {
   return macs.filter(m => m.remote).reduce((n, m) => {
-    const { decisions, unread } = sectionNeeds(macSection(m, limited[m.id], { projects: [], threads: [], approvals: [] }), m.host?.directory?.tasks, t => isSeen(m.id, t));
+    const section = macSection(m, limited[m.id], { projects: [], threads: [], approvals: [] });
+    const approvals = section.approvals.filter(a => !isSeen(m.id, a.threadId));
+    const { decisions, unread } = sectionNeeds({ ...section, approvals }, m.host?.directory?.tasks, t => isSeen(m.id, t.id));
     return n + decisions + unread;
   }, 0);
 }

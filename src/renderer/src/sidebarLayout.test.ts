@@ -137,13 +137,14 @@ it("lists only a linked Mac's own projects, rows and decisions in its section", 
 });
 it("counts what waits on the user on linked Macs, from full directories and basic lists", () => {
   const row = (id: string, patch: Partial<Thread>) => ({ ...threads[0], id, status: "idle", attentionAt: null, ...patch }) as Thread;
-  const full = { trustId: "full", device: "d1", online: true, name: "Full", directory: { projects, approvals: [{ id: "a1" }], tasks: {},
-    threads: [row("new", { attentionAt: 5 }), row("quiet", {}), row("asking", { status: "awaiting-approval", attentionAt: 5 })] } };
+  const full = { trustId: "full", device: "d1", online: true, name: "Full", directory: { projects, approvals: [{ id: "a1", threadId: "asking" }], tasks: { busy: { subagents: 1, otherTasks: 0 } },
+    threads: [row("new", { attentionAt: 5 }), row("quiet", {}), row("busy", { attentionAt: 5 }), row("asking", { status: "awaiting-approval", attentionAt: 5 })] } };
   const basic = { trustId: "basic", device: "d2", online: true, name: "Basic" };
   const macs = machines([full, basic] as unknown as DesktopState[]);
   const limited = { basic: { view: { approvals: [{ id: "a2" }, { id: "a3" }] } } } as unknown as Parameters<typeof linkedNeeds>[1];
   expect(linkedNeeds(macs, limited, () => false)).toBe(4);
   // The thread in front of the user doesn't wait on them.
-  expect(linkedNeeds(macs, limited, (trustId, t) => trustId === "full" && t.id === "new")).toBe(3);
+  expect(linkedNeeds(macs, limited, (trustId, id) => trustId === "full" && id === "new")).toBe(3);
+  expect(linkedNeeds(macs, limited, (trustId, id) => trustId === "full" && id === "asking")).toBe(3);
   expect(linkedNeeds(machines([]), {}, () => false)).toBe(0);
 });

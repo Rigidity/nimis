@@ -1,4 +1,4 @@
-import { type CSSProperties, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { PanelLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -9,7 +9,8 @@ import { isMac, shortcutLabel } from "./shortcuts";
 /** Set while the sidebar is hidden. Kept like its width: it's layout for this window, not a preference. */
 export const SIDEBAR_HIDDEN_KEY = "nimis.sidebarHidden";
 
-const SIDEBAR_ID = "sidebar";
+/** The sidebar's element, for the button that controls it. */
+export const SIDEBAR_ID = "sidebar";
 
 export function loadSidebarHidden(storage: Pick<Storage, "getItem">): boolean {
   try {
@@ -30,11 +31,11 @@ export function saveSidebarHidden(storage: Pick<Storage, "setItem" | "removeItem
 }
 
 /**
- * The attributes that size the sidebar, and move it out of view while hidden. It keeps its size and isn't
- * `display: none`, so its scroll position survives; `invisible` takes it out of the tab order.
+ * Whether the sidebar's shortcut does anything now. A held key would flicker it, and an open menu or popover
+ * (`overlay`) may be anchored in it. The command palette is a dialog too, but closes for the shortcut.
  */
-export function sidebarProps(hidden: boolean, width: number): { id: string; className?: string; style: CSSProperties } {
-  return { id: SIDEBAR_ID, className: hidden ? "invisible" : undefined, style: { width, marginLeft: hidden ? -width : undefined } };
+export function sidebarShortcutApplies(now: { repeat: boolean; paletteOpen: boolean; overlay: boolean }): boolean {
+  return !now.repeat && (now.paletteOpen || !now.overlay);
 }
 
 /** Whether the sidebar is hidden. On a phone it never is: there it takes turns with the open view instead. */
@@ -49,11 +50,6 @@ export function useSidebarHidden(narrow: boolean) {
       if (narrow) return;
       // Focus inside the sidebar would be lost with it.
       if (!hidden && document.getElementById(SIDEBAR_ID)?.contains(document.activeElement)) button.current?.focus();
-      // The command palette hands focus back as it closes, which fails if it was opened from the sidebar.
-      else if (!hidden && document.activeElement?.closest("[role=dialog]"))
-        setTimeout(() => {
-          if (document.activeElement === document.body) button.current?.focus();
-        }, 0);
       setSaved(!hidden);
       saveSidebarHidden(localStorage, !hidden);
     },
