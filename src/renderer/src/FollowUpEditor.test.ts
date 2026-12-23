@@ -23,7 +23,7 @@ function markup(p: FollowUpPreview, draft?: FollowUpDraft) {
 
 it("reviews recipient, scope, timing and unattended activity before creating a schedule", () => {
   const html = markup(preview);
-  for (const text of ["Research", "exact-home", "primary-id", "repo-id", "/fixture/repo", "gpt-test", "workspace writes",
+  for (const text of ["Research", "exact-home", "primary-id", "repo-id", "/fixture/repo", "gpt-test", "effort · Auto · Browser",
     "alternate", "Report &lt;open&gt; items", "assistant conversation", "unattended", "every recurrence", "Local zone", "Next check",
     "linked accounts", "Cancel proposal", "Create recurring follow-up", "@daily"]) expect(html).toContain(text);
   const { input } = preview;

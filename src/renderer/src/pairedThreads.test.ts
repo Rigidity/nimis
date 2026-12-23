@@ -564,10 +564,26 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
   thread.snoozedUntil = Date.now() + 3600000;
   expect(rows()).toContain('aria-label="Unsnooze"');
   expect(rows()).toContain("Back ");
+  // Only this Mac's assistants can be dragged, whether snoozed or not, except while being renamed.
+  const draggable = () => rows().includes('<div class="relative pt-1" draggable="true">');
+  for (const snoozedUntil of [thread.snoozedUntil, null]) {
+    thread.snoozedUntil = snoozedUntil;
+    for (const [machine, renamingId, expected] of [[host, null, false], [undefined, null, true], [undefined, "t", false]] as const) {
+      Object.assign(props, { host: machine, renamingId });
+      expect(draggable()).toBe(expected);
+    }
+  }
+  Object.assign(props, { host, renamingId: null });
+  thread.snoozedUntil = Date.now() + 3600000;
 
   props.source.push({ ...project, id: "other", name: "other", path: "/work/other" });
   thread.assistant = false;
   props.rows.push({ ...thread, id: "active", snoozedUntil: null }, { ...thread, id: "done", snoozedUntil: null, settledAt: 1 });
+  // A settled row says when the other Mac deletes it, if it does.
+  props.layout = { ...props.layout, flags: { [`peer/${project.id}/settled`]: true } };
+  expect(rows()).not.toContain("Cleans up");
+  host.directory!.sidebar.settings.cleanUpSettled = true;
+  expect(rows()).toContain("Cleans up any moment now");
   for (const machine of [host, undefined]) {
     props.host = machine;
     props.mac = machine ? "peer" : "local";

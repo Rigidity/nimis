@@ -1,6 +1,7 @@
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, turnSource } from "@shared/types";
 import { cleanProjectDefaults } from "@shared/projectDefaults";
+import { ownWords } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
 import type { TurnSnapshot } from "./turnSnapshots";
@@ -46,6 +47,7 @@ import { followCodingPreset, fromCodingPreset, textHash } from "./codingPreset";
 import { MAX_CHECKLIST, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
 import { type LinkRecord } from "./links";
+import { PrOutcomes } from "./prOutcomes";
 import { parseQuery, snippet } from "./search";
 import { eventSentAt } from "./agentTime";
 import { isWatchEvent, type WatchEvent } from "./watches";
@@ -546,6 +548,41 @@ function upgradeThreadPermissions(db: DatabaseSync) {
   db.exec("UPDATE threads SET permission_mode = 'auto' WHERE permission_mode IN ('default', 'acceptEdits')");
 }
 
+/**
+ * Settings that were combined or became fixed keep what they did (issue 544):
+ * - GitHub updates: each watched project gets the switch and choices it took from the app-wide ones.
+ * - Cleanup's switch and delay become one delay, null for never.
+ * - Bouncing the Dock icon comes with desktop notifications, on if either was.
+ * - An assistant's four attention choices become one, from its routine updates in Normal.
+ * Rows that were replaced stay for an older Nimis opening this database. `assistantUpdates` and
+ * `alertNotify` change in place.
+ */
+const FEWER_SETTINGS = `
+  UPDATE settings SET value = (
+    SELECT json_patch('{}', json_object('intervalMinutes', json(coalesce(settings.value -> '$.intervalMinutes', '10')),
+      'assistantId', settings.value ->> '$.assistantId',
+      'projects', json(coalesce((
+        SELECT json_group_object(p.key, json_object(
+          'enabled', json(coalesce(p.value -> '$.enabled', settings.value -> '$.enabled', 'false')),
+          ${["ci", "issues", "assigned", "reviewRequests"].map(key => `'${key}', json(coalesce(p.value -> '$.${key}', settings.value -> '$.${key}', 'true')),`).join("\n          ")}
+          'newPrs', json(coalesce(p.value -> '$.newPrs', iif(p.value ->> '$.prs' = 'off', 'false', iif(p.value ->> '$.prs' IS NULL, NULL, 'true')),
+            settings.value -> '$.newPrs', iif(settings.value ->> '$.prs' = 'off', 'false', 'true'))),
+          'prCommits', coalesce(p.value ->> '$.prCommits', iif(p.value ->> '$.prs' = 'new', 'off', p.value ->> '$.prs'),
+            settings.value ->> '$.prCommits', iif(settings.value ->> '$.prs' = 'new', 'off', settings.value ->> '$.prs'), 'reviewing')))
+        FROM json_each(settings.value, '$.projects') AS p WHERE p.type = 'object'), '{}')))))
+    WHERE key = 'assistantUpdates' AND json_type(value) = 'object';
+  INSERT OR REPLACE INTO settings (key, value)
+    SELECT 'cleanUpAfterHours', iif(EXISTS (SELECT 1 FROM settings WHERE key = 'cleanUpSettled' AND value = 'false'), 'null',
+      coalesce((SELECT value FROM settings WHERE key = 'cleanUpSettledAfterHours'), '72'))
+    WHERE EXISTS (SELECT 1 FROM settings WHERE key IN ('cleanUpSettled', 'cleanUpSettledAfterHours'));
+  INSERT OR REPLACE INTO settings (key, value)
+    SELECT 'alertNotify', 'true' FROM settings WHERE key = 'alertBounce' AND value = 'true';
+  INSERT OR REPLACE INTO settings (key, value)
+    SELECT 'routineUpdates', (SELECT json_group_object(rule.key, CASE rule.value ->> '$.normal.routine'
+        WHEN 'silent' THEN 'silent' WHEN 'immediate' THEN 'alert' ELSE 'highlight' END) FROM json_each(settings.value) AS rule)
+    FROM settings WHERE key = 'attentionRules';
+`;
+
 /** Schema migrations, in order. Append new ones; never edit one that has shipped. */
 export const MIGRATIONS = [
   `CREATE TABLE projects (
@@ -987,6 +1024,41 @@ export const MIGRATIONS = [
    BEGIN
      INSERT OR IGNORE INTO hidden_deleted_threads (id) VALUES (OLD.id);
    END;`,
+  FEWER_SETTINGS,
+  // What merged PRs took (see prOutcomes.ts). None of it has foreign keys, as it outlives its threads.
+  // `model` is NULL on turns from before this. `state` is the last one any link saw. `fixes` lists the PRs
+  // whose bugs an agent said this one fixes. It starts with the threads there are now and the PRs still open.
+  // A settled thread's link can still say open, so a PR any link saw merged or closed is left out.
+  `ALTER TABLE turn_usage ADD COLUMN model TEXT;
+   ALTER TABLE turn_usage ADD COLUMN started_at INTEGER;
+   ALTER TABLE codex_requests ADD COLUMN model TEXT;
+   CREATE TABLE prs (
+     pr TEXT PRIMARY KEY,
+     ref TEXT NOT NULL,
+     title TEXT,
+     state TEXT,
+     merged_at INTEGER,
+     review_rounds INTEGER,
+     fixes TEXT NOT NULL DEFAULT '[]'
+   );
+   CREATE TABLE pr_threads (
+     pr TEXT NOT NULL,
+     thread_id TEXT NOT NULL,
+     role TEXT NOT NULL,
+     linked_at INTEGER NOT NULL,
+     PRIMARY KEY (pr, thread_id)
+   );
+   INSERT OR IGNORE INTO prs (pr, ref, title, state) SELECT pr_key(l.ref), l.ref, l.title, l.state FROM thread_links l JOIN threads t ON t.id = l.thread_id
+     WHERE l.kind = 'github-pr' AND NOT l.dismissed AND (l.state IS NULL OR l.state IN ('open', 'draft')) AND t.privacy = 'ordinary'
+       AND pr_key(l.ref) NOT IN (SELECT pr_key(ref) FROM thread_links WHERE kind = 'github-pr' AND state IN ('merged', 'closed'));
+   INSERT OR IGNORE INTO pr_threads SELECT pr_key(l.ref), l.thread_id, l.role, l.created_at FROM thread_links l JOIN threads t ON t.id = l.thread_id
+     WHERE l.kind = 'github-pr' AND NOT l.dismissed AND (l.state IS NULL OR l.state IN ('open', 'draft')) AND NOT t.assistant AND t.privacy = 'ordinary'
+       AND pr_key(l.ref) IN (SELECT pr FROM prs);
+   CREATE TABLE thread_leads (thread_id TEXT PRIMARY KEY, lead_id TEXT NOT NULL);
+   INSERT INTO thread_leads SELECT id, parent_id FROM threads WHERE parent_id IS NOT NULL;
+   CREATE TRIGGER threads_lead AFTER INSERT ON threads WHEN new.parent_id IS NOT NULL BEGIN
+     INSERT OR REPLACE INTO thread_leads VALUES (new.id, new.parent_id);
+   END;`,
   // What a thread was before its last rollback, for undoing it (see Store.rollBack). Never NULL again after the first (see wasRolledBack).
   `ALTER TABLE threads ADD COLUMN rolled_back_from TEXT;`,
 ];
@@ -1212,6 +1284,7 @@ export interface QueuedOrigin {
   targetPr?: string;
   scheduled?: ScheduledInput;
   fromNimis?: true;
+  fromUpdates?: true;
   /**
    * When it was sent, if not when it was queued: first sent, for one put back after a restart (see
    * holdInterrupted), or its latest report, for a watch note. Kept through edits.
@@ -1499,8 +1572,8 @@ const LEGACY_PRIVATE = `privacy = 'private' AND ((assistant = 0 AND project_id =
 /** The events, with null for JSON that SQLite's JSON functions refuse (see neutralizeEvents). */
 const READABLE_EVENTS = "(SELECT thread_id, seq, CASE WHEN json_valid(json) THEN json END AS json FROM events)";
 
-/** What a turn is listed by: the start of the message that began it. */
-export const promptStart = (text: string) => text.trim().split("\n", 1)[0].slice(0, 80) || "Attachment";
+/** What a turn is listed by: the start of the message that began it, past any message it quotes. */
+export const promptStart = (text: string) => ownWords(text.trim()).trim().split("\n", 1)[0].slice(0, 80) || "Attachment";
 
 export class Store {
   private db: DatabaseSync;
@@ -1563,11 +1636,16 @@ export class Store {
   }
 
   private readonly conflictJoin: string;
+  /** What merged PRs took, and what agents reported about them. */
+  readonly prs: PrOutcomes;
+  private readonly tracksPrs: boolean;
 
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
   constructor(readonly file: string, migrations: readonly string[] = MIGRATIONS) {
     this.conflictJoin = migrations.some(m => m.includes("CREATE TABLE conflict_resolution")) ? "LEFT JOIN conflict_resolution ON pr = pr_key(ref)" : "";
+    this.tracksPrs = migrations.some(m => m.includes("CREATE TABLE pr_threads"));
     this.db = new DatabaseSync(file);
+    this.prs = new PrOutcomes(this.db);
     this.db.function("holds_pr_work", { deterministic: true }, text => Number(typeof text === "string" && holdsPrWork(text)));
     this.db.function("pr_key", { deterministic: true }, ref => prIdentity(String(ref))!);
     // Every write runs on Electron's main thread, which also draws the window and routes its input,
@@ -2174,7 +2252,8 @@ export class Store {
         AND json_extract(json, '$.requeued') IS NULL ORDER BY seq`).all(id, from.seq) as Row[]).flatMap((row) => {
         const { seq, event } = storedEvent(id, row);
         return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
-          origin: { ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }) } }] : [];
+          origin: { ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
+            ...(event.fromUpdates && { fromUpdates: true as const }) } }] : [];
       });
       const restored = this.requeue(id, sent);
       this.db.prepare(`UPDATE threads SET provider = switched_from ->> '$.provider', model = COALESCE(?1, switched_from ->> '$.model'),
@@ -2644,6 +2723,7 @@ export class Store {
 
   /** Inserts a link, or replaces the stored one with the same id. */
   saveLink(l: LinkRecord): void {
+    if (this.tracksPrs) this.prs.track(l);
     this.db
       .prepare(
         `INSERT INTO thread_links (id, thread_id, kind, ref, url, role, source, title, state, pr_status, dismissed, created_at, updated_at, review_head)
@@ -2719,6 +2799,11 @@ export class Store {
 
   lastInputSequence(threadId: string): number {
     return Number(this.db.prepare("SELECT seq FROM events WHERE thread_id = ? AND json_extract(json,'$.kind') = 'user' ORDER BY seq DESC LIMIT 1").get(threadId)?.seq ?? 0);
+  }
+
+  /** Whether only GitHub updates led to the thread's latest input (see the "user" event): not once the user answered its question. */
+  lastInputFromUpdates(threadId: string): boolean {
+    return !!this.db.prepare("SELECT json_extract(json, '$.fromUpdates') AS updates FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('user', 'user-answer') ORDER BY seq DESC LIMIT 1").get(threadId)?.updates;
   }
 
   /** How many messages the user has sent in a thread. */
@@ -2900,13 +2985,16 @@ export class Store {
       .map((r) => storedEvent(threadId, r as Row));
   }
 
-  /** Walk a bounded range of the primary key, streaming one row at a time so large reports never accumulate. */
-  inspectionWindow(threadId: string, beforeSeq: number) {
+  /**
+   * Walk a bounded range of the primary key away from `seq`, older or newer, streaming one row at a time
+   * so large reports never accumulate.
+   */
+  inspectionWindow(threadId: string, seq: number, newer = false) {
     return this.db.prepare(`SELECT seq, at,
       CASE WHEN octet_length(json) <= 32768 OR
         (json_extract(json, '$.kind') = 'reply' AND json_extract(json, '$.agent') IS NULL) THEN json END AS payload
-      FROM events WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT 101`)
-      .iterate(threadId, beforeSeq) as Iterable<{ seq: number; at: number; payload: string | null }>;
+      FROM events WHERE thread_id = ? AND seq ${newer ? ">" : "<"} ? ORDER BY seq ${newer ? "ASC" : "DESC"} LIMIT 101`)
+      .iterate(threadId, seq) as Iterable<{ seq: number; at: number; payload: string | null }>;
   }
 
   // Search
@@ -3294,7 +3382,7 @@ export class Store {
 
   insertCodexRequest(threadId: string, request: Pick<CodexHistory["tokens"][number], "turnId" | "input" | "output" | "cached" | "reasoning"> & { cumulative: number }, at: number): boolean {
     if (this.isLocalOnly(threadId)) return false;
-    return this.db.prepare(`INSERT INTO codex_requests (thread_id, turn_id, cumulative, at, input, output, cached, reasoning) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    return this.db.prepare(`INSERT INTO codex_requests (thread_id, turn_id, cumulative, at, input, output, cached, reasoning, model) VALUES (?1, ?, ?, ?, ?, ?, ?, ?, (SELECT model FROM threads WHERE id = ?1))
       ON CONFLICT(thread_id, turn_id, cumulative) DO NOTHING`)
       .run(threadId, request.turnId, request.cumulative, at, request.input, request.output, request.cached, request.reasoning).changes === 1;
   }
@@ -3318,12 +3406,12 @@ export class Store {
     return { tokens, snapshots };
   }
 
-  /** Records a finished turn's usage (see the turn_usage migration). */
-  insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists">): void {
+  /** Records a finished turn's usage (see the turn_usage migration), with the model its thread was on and when it started. */
+  insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists"> & { startedAt?: number }): void {
     if (this.isLocalOnly(usage.threadId)) return;
     this.db
-      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.provider, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares));
+      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares, started_at, model) VALUES (?1, ?, ?, ?, ?, ?, ?, ?, (SELECT model FROM threads WHERE id = ?1))")
+      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.provider, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares), usage.startedAt ?? usage.at);
   }
 
   /**

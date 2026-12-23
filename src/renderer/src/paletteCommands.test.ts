@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PromptTemplate } from "@shared/templates";
-import type { Project, Settings, Thread } from "@shared/types";
+import { permissionModes, type Project, type Settings, type Thread } from "@shared/types";
 import { type PaletteInput, pageTitle, paletteGroups, shortcutCommand, type ThreadCommands } from "./paletteCommands";
 
 function thread(id: string, patch: Partial<Thread> = {}): Thread {
@@ -159,7 +159,7 @@ describe("the thread on screen's commands", () => {
 
   it("show the current settings as hints, and the browser's state", () => {
     const i = input({ currentThread: thread("a", { permissionMode: "auto", effort: "high" }), view: view("a", "hide") });
-    expect(item(i, "mode")?.hint).toBe("Auto (classifier)");
+    expect(item(i, "mode")?.hint).toBe("Auto");
     expect(item(i, "effort")?.hint).toBe("High");
     expect(item(i, "model")?.hint).toBe("Opus 5.6");
     expect(item(i, "browser")?.label).toBe("Hide browser");
@@ -185,13 +185,23 @@ describe("the thread on screen's commands", () => {
 });
 
 describe("pages", () => {
+  it("explains both providers' modes when none is chosen, under the same one-word names", () => {
+    const modes = permissionModes();
+    expect(modes.map(m => m.label)).toEqual(["Auto", "Plan", "Bypass"]);
+    for (const m of modes.slice(0, 2)) expect(m.description).toMatch(/^Claude .* Codex: /);
+    expect(modes[2].description).toMatch(/^Skips normal permission prompts.*Codex gets full system and network access/);
+    expect(permissionModes("codex")[2].description).toContain("Full system and network access");
+    expect(permissionModes("claude")[2].description).not.toContain("Codex");
+  });
+
   it("list the choices with the current one checked, filtered by what's typed", () => {
     const t = thread("a", { permissionMode: "plan" });
     const modes = group(input({ currentThread: t, page: "mode" }), "Permission mode");
-    expect(modes.map((m) => m.label)).toEqual(["Auto (classifier)", "Plan (read-only exploration)", "Bypass permissions"]);
+    expect(modes.map((m) => m.label)).toEqual(["Auto", "Plan", "Bypass"]);
     const codex = group(input({ currentThread: { ...t, provider: "codex" }, page: "mode" }), "Permission mode");
-    expect(codex.map(m => m.label)).toContain("Auto (workspace writes + network)");
-    expect(codex.find(m => m.checked)?.label).toContain("read-only + network");
+    expect(codex.map(m => m.label)).toEqual(modes.map(m => m.label));
+    expect(modes.find(m => m.checked)?.description).toContain("Claude can explore");
+    expect(codex.find(m => m.checked)?.description).toContain("Read-only sandbox with network access");
     expect(modes.filter((m) => m.checked).map((m) => m.id)).toEqual(["mode:plan"]);
     expect(ids(input({ currentThread: t, page: "mode", search: "bypass" }), "Permission mode")).toEqual(["mode:bypassPermissions"]);
   });

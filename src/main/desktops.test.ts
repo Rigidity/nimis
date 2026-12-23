@@ -1131,7 +1131,14 @@ it("scopes sidebar mutations to the owning Mac, grant and displayed row", async 
   const row = () => x.state().directory!.sidebar!;
   const request = (command: import("@shared/desktop").SidebarAction) =>
     ({ kind: "sidebar", id, revision: row().revisions![id], operation: randomUUID(), command } as const);
-  expect(row().settings.autoSettleMerged).toBe(b.backend.getSettings().autoSettleMerged);
+  expect(row().settings).toEqual({ autoSettleMerged: b.backend.getSettings().autoSettleMerged, cleanUpSettled: true, cleanUpSettledAfterHours: 72 });
+  // Older versions of the viewer still read cleanup as a switch and a delay.
+  await b.backend.updateSettings({ cleanUpAfterHours: 24 });
+  await x.poll();
+  expect(row().settings).toMatchObject({ cleanUpSettled: true, cleanUpSettledAfterHours: 24 });
+  await b.backend.updateSettings({ cleanUpAfterHours: null });
+  await x.poll();
+  expect(row().settings).toMatchObject({ cleanUpSettled: false, cleanUpSettledAfterHours: 72 });
   expect(x.state("agent").directory).toBeUndefined();
   const rename = request({ action: "rename", title: "From viewer" });
   await call(rename);
@@ -1385,7 +1392,7 @@ for (const role of ["assistant", "ordinary"])
     expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: false, text: "You weren't watching it." });
     const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
     await x.poll();
-    expect(await call("watch_thread", { threadId: assistant.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/private/) });
+    expect(await call("watch_thread", { threadId: assistant.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/can't watch the assistant/) });
 
     // An older peer fails cleanly instead of falling back to this Mac.
     // (Group hellos are encrypted, so drop the feature as an older hello would leave it out.)
@@ -1573,11 +1580,14 @@ it("refuses private targets, spoofed senders and over-ceiling senders on the hos
   const read = await handleAgentRequest(b.backend, { kind: "read", id: assistant.id, sender }) as { thread: { recentMessages: unknown[] } };
   expect(read.thread.recentMessages).toEqual([]);
   expect(JSON.stringify(read)).not.toContain("private words");
-  await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/assistant conversation is private/);
-  await expect(inspect(assistant.id, "get_events", {})).rejects.toThrow(unavailable);
+  await expect(handleAgentRequest(b.backend, { kind: "send", id: assistant.id, sender, text: "go", delivery: "steer" })).rejects.toThrow(/other threads can't control the assistant/);
+  // Its messages are readable only by threads on its own desktop.
+  const [said] = b.backend.getEvents(assistant.id).filter(e => e.event.kind === "reply");
+  for (const [tool, args] of [["get_events", {}], ["get_events", { afterSeq: 0 }], ["search_thread", { query: "words" }], ["read_message", replyCursor(assistant.id, said.seq, 0)], ["get_queue", {}], ["list_tasks", {}]] as const)
+    await expect(inspect(assistant.id, tool, args)).rejects.toThrow(unavailable);
   await expect(changes(assistant.id, {})).rejects.toThrow(unavailable);
   await expect(handleAgentRequest(b.backend, { kind: "settle", id: assistant.id, sender, userRequested: true })).rejects.toThrow(/assistant doesn't settle/);
-  await expect(handleAgentRequest(b.backend, { kind: "snooze", id: assistant.id, sender, minutes: 5, userRequested: true })).rejects.toThrow(/assistant conversation is private/);
+  await expect(handleAgentRequest(b.backend, { kind: "snooze", id: assistant.id, sender, minutes: 5, userRequested: true })).rejects.toThrow(/other threads can't control the assistant/);
   // Any thread may name the assistant, as locally, and a blank name gives it back its own.
   const named = b.backend.getThread(assistant.id)!.title;
   await expect(handleAgentRequest(b.backend, { kind: "rename", id: assistant.id, sender, title: "Helper" })).resolves.toEqual({ result: "Renamed." });
@@ -1862,7 +1872,7 @@ it("answers paired approvals only where the owning desktop takes them, never the
   // The assistant's approvals stay private, whatever the caller does, and that comes before the caller's own refusal.
   for (const userRequested of [true, false])
     expect(await call("answer_approval", { threadId: assistant.id, approvalId: secret.id, allow: true, userRequested }))
-      .toMatchObject({ error: true, text: "The assistant conversation is private." });
+      .toMatchObject({ error: true, text: "Only the user can answer the assistant's approvals and questions." });
   // Even when the outcome is unknown, no watch of it is set up.
   const wire = x.transport;
   x.transport = async (...args) => {
@@ -2624,7 +2634,7 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
   // As watch_thread checks a local watch.
   expect(check({ verbosePr: "acme/app#1" })).toEqual({ items: [], error: "Choose a linked PR by owner/repo#number." });
   const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
-  expect(check({ thread: assistant.id })).toEqual({ items: [], error: "The assistant conversation is private." });
+  expect(check({ thread: assistant.id })).toEqual({ items: [], error: "Other threads can't watch the assistant." });
   expect(check({ thread: "missing" })).toEqual({ items: [], error: 'No thread has the id "missing" on that desktop.' });
   expect(check({ watcher: worker.id })).toMatchObject({ error: "Sender unavailable." });
   const [peer] = (y as unknown as { peers: Map<string, { device: string }> }).peers.values();
@@ -2878,7 +2888,7 @@ it("checks paired create requests on the owning desktop as for a local caller", 
   expect(created).toMatchObject({ projectId: b.project.id, parentId: null, permissionMode: "auto" });
   expect(b.backend.getEvents(created.id).find((e) => e.event.kind === "user")!.event).toMatchObject({ delegatedBy: sender.thread });
   // The sender's mode caps the new thread's, and only this Mac's projects and roles count.
-  await expect(start({ args: { ...args, permissionMode: "bypassPermissions" } })).rejects.toThrow(/can't start a thread in "Bypass permissions" mode/);
+  await expect(start({ args: { ...args, permissionMode: "bypassPermissions" } })).rejects.toThrow(/can't start a thread in "Bypass" mode/);
   await expect(start({ project: "missing" })).rejects.toThrow('No project is "missing" on that desktop.');
   await expect(start({ args: { ...args, roleId: "role" } })).rejects.toThrow("Worker role unavailable for this project.");
   // Never as one of this Mac's threads, and never with arguments it doesn't know.

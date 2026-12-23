@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { vi } from "vitest";
 import { NO_PROJECT, type BackendEvent, type Thread } from "@shared/types";
 import { Backend, type BackendOptions } from "../main/backend";
@@ -39,9 +40,23 @@ export function tempDir(): string {
 /** Whether Nimis's folder guards tell names that differ only in case apart here: on Linux, with a case-sensitive temp folder. */
 export const guardsTellCaseApart = process.platform === "linux" && !existsSync(join(tmpdir(), basename(tempDir()).toUpperCase()));
 
-/** Deletes every folder `tempDir()` made; called after each test file (see setup.ts). */
-export function removeTempDirs(): void {
-  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+/**
+ * Deletes every folder `tempDir()` made; called after each test file (see setup.ts). Work a test left
+ * running can still be writing to one, so it's tried again for a moment, letting that work finish. A
+ * folder that still can't be deleted is left, with a warning, for the end of the run (see tempRoot.ts).
+ */
+export async function removeTempDirs(): Promise<void> {
+  for (const dir of created.splice(0)) {
+    for (let triesLeft = 5; triesLeft; ) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch (err) {
+        if (--triesLeft) await delay(100);
+        else console.warn(`Couldn't delete the test folder ${dir}: ${(err as Error).message}`);
+      }
+    }
+  }
 }
 
 export function sh(cwd: string, ...args: string[]): string {

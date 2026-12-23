@@ -33,7 +33,7 @@ it("shows each Codex difference on its pill until it clears", () => {
     expect(html).toContain("old-model → new-model");
     expect(html).toContain("High → Low");
     expect(html).toContain("Auto → Plan");
-    expect(html).toMatch(/role="status"[^>]*>Sandbox this turn: Auto .*Next turn: Plan .*Nimis approval rules can change immediately.*Codex keeps its current access.*Stop/);
+    expect(html).toMatch(/role="status"[^>]*>Sandbox this turn: Auto\. Next turn: Plan\. Nimis approval rules can change immediately.*Codex keeps its current access.*Stop/);
     expect(html).toContain('aria-label="Model this turn: old-model. Next turn: new-model."');
     expect(html).toMatch(/aria-label="[^"]*Effort this turn: High. Next turn: Low."/);
     expect(html).not.toContain("Stop this turn");

@@ -36,8 +36,8 @@ export function FollowUpEditor({ preview, draft, setDraft, busy, save, cancel }:
       </DialogDescription>
     </DialogHeader>
     <div className="space-y-2 break-words text-sm">
-      <p>Owner · {providerLabel(route.provider)} · {input.model} · {input.effort} effort · {permissionModeLabel(input.permissionMode, route.provider)} · Browser {preview.browser}</p>
-      {watched && <p>Watch · {watched.title} · {input.threadId} · {providerLabel(watched.provider)} · {watched.model ?? "Default"} · {watched.effort} effort · {permissionModeLabel(watched.permissionMode, watched.provider)}<br />
+      <p>Owner · {providerLabel(route.provider)} · {input.model} · {input.effort} effort · {permissionModeLabel(input.permissionMode)} · Browser {preview.browser}</p>
+      {watched && <p>Watch · {watched.title} · {input.threadId} · {providerLabel(watched.provider)} · {watched.model ?? "Default"} · {watched.effort} effort · {permissionModeLabel(watched.permissionMode)}<br />
         {watched.cwd ? (watched.workspace === "worktree" ? "Worktree" : "Local folder") + " · " + watched.cwd : "Worktree being created"}</p>}
       <p>Wait for the assistant{watched && " and watched thread"} to be ready{route.condition === "attention" && " and the watched thread to need attention"}.
         {" "}{role ? "Start a new worker each time." : route.delivery === "thread" ? "Send to the watched thread." : "Send to the assistant conversation."}

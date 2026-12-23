@@ -8,6 +8,7 @@ import { isCompactCommand, replyText, shortCommit, type StoredEvent, type Thread
 import { providerLabel, type ProviderId } from "@shared/providers";
 import { HANDOFF_NOTES } from "@shared/notices";
 import { NIMIS_NOTE } from "@shared/watchNote";
+import { ownWords, shortQuotes } from "@shared/messageRefs";
 import { truncate } from "./titler";
 
 /**
@@ -79,7 +80,7 @@ export function recentMessages(events: Iterable<StoredEvent>, wholeAfter = Infin
     const { event } = entry;
     const whole = entry.seq > wholeAfter && (event.kind === "user-answer" ||
       (event.kind === "user" && (event.delegatedBy || event.fromUser || event.directEdit)));
-    const line = quote(label(entry, who), !whole && text.length > SEED_MESSAGE_CHARS ? text.slice(0, SEED_MESSAGE_CHARS - 1) + "…" : text);
+    const line = quote(label(entry, who), !whole && text.length > SEED_MESSAGE_CHARS ? truncate(shortQuotes(text), SEED_MESSAGE_CHARS) : text);
     if (size + line.length > SEED_CHARS) break;
     size += line.length;
     lines.push(line);
@@ -130,10 +131,11 @@ export function omittedAssignments(entries: StoredEvent[]): string {
     const { event } = entry;
     if (!who || (event.kind !== "user" && event.kind !== "user-answer")) return [];
     const text = event.kind === "user" ? event.text : answerHistory(event);
-    const line = quote(label(entry, who), text);
+    // What it quotes mustn't crowd out the instruction itself.
+    const line = quote(label(entry, who), shortQuotes(text));
     if (line.length <= HISTORY_CHARS / 24) return [line];
     return [`[${label(entry, `${who}, event ${entry.seq}`)}]
-> ${text.slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
+> ${(ownWords(text) || text).slice(0, 300).replace(/[\r\n]+/g, " ")}… (partial)`];
   });
   return [...lines, "Older history omitted. Earlier requests may be superseded. Recover missing corrections before acting on them. get_events gives incomplete excerpts and omits answers. Use current instructions or ask the coordinator for missing context."].join("\n");
 }

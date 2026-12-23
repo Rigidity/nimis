@@ -7,6 +7,8 @@ import {
   linksInBranch,
   linksInToolCall,
   linksInPrompt,
+  holdsPrWork,
+  scopedConflictPause,
   mayLink,
   mergeLink,
   normalizeJiraSite,
@@ -15,6 +17,7 @@ import {
   pickGitHubRepo,
   shellCommands,
 } from "./links";
+import { referenceText, replyBlock } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 
 const ctx: LinkContext = { repo: "acme/app", jiraSite: "" };
@@ -22,6 +25,17 @@ const withJira: LinkContext = { ...ctx, jiraSite: "https://acme.atlassian.net" }
 
 const refs = (text: string) => linksInPrompt(text).links.map((l) => `${l.kind} ${l.ref} ${l.role}`);
 const bash = (command: string, result = "", c = ctx) => linksInToolCall({ name: "Bash", input: { command } }, result, c).links;
+
+it("reads what a message that quotes another asks for from its own words", () => {
+  const quote = (text: string) => ({ threadId: "t", seq: 1, title: "Work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text });
+  expect(holdsPrWork(`${replyBlock(quote("Pushing now."))}\n\nStop`)).toBe(true);
+  expect(holdsPrWork(replyBlock(quote("stop")))).toBe(false);
+  expect(holdsPrWork(`${replyBlock(quote("stop"))}\n\nWhy?`)).toBe(false);
+  expect(scopedConflictPause(`${replyBlock(quote("Resolving."))}\n\nPause conflict resolution on acme/app#4`)).toEqual({ pr: "acme/app#4" });
+  const pr = "https://github.com/acme/app/pull/12";
+  expect(refs(withSenderNote(`Look into ${referenceText(quote(`Opened ${pr}`))}`, "id"))).toEqual([]);
+  expect(refs(withSenderNote(`Finish ${pr}`, "id"))).toHaveLength(1);
+});
 
 describe("parseGitHubRemote", () => {
   it("reads https and ssh remotes", () => {

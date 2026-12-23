@@ -13,11 +13,13 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { localLinkTarget } from "@/lib/markdownPlugins";
 import { canPreviewLocalImage } from "@shared/localLink";
+import { splitReply } from "@shared/messageRefs";
 import { canPreviewLocalText, previewKind } from "@shared/textPreview";
 import { MessageResponse } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
 import { count } from "./activity";
 import { watchLocalImage } from "./localImages";
+import { ReplyQuote, TextWithRefs } from "./MessageRefs";
 import { useNearby } from "./useNearby";
 import { ImageLightbox, sizeChatImage } from "./ToolImages";
 import { base64Blob } from "./attachmentFiles";
@@ -194,7 +196,7 @@ function LinkChip({ link, repo }: { link: ThreadLink; repo: string | null }) {
                   Resolve base conflicts
                   <span className="block text-xs text-muted-foreground">
                     {link.conflictResolution?.attempts === 3 ? "Limit reached. Resolve manually." :
-                      `Uses paid turns when enabled in Integrations. ${3 - (link.conflictResolution?.attempts ?? 0)} attempts left.`}
+                      `Uses paid turns when enabled in Settings → GitHub and Jira. ${3 - (link.conflictResolution?.attempts ?? 0)} attempts left.`}
                   </span>
                 </span>
               </DropdownMenuCheckboxItem>
@@ -710,8 +712,17 @@ export const RESPONSE_COMPONENTS = {
   "nimis-image": LocalImage,
 };
 
-/** A user's message as plain text, with its issue, PR and ticket URLs as chips. One element, so the chips flow with the text. */
+/**
+ * A user's message as plain text, with its issue, PR and ticket URLs and the messages it references as
+ * chips, after the message it replies to. One element, so the chips flow with the text.
+ */
 export function TextWithLinks({ text }: { text: string }) {
   const { jiraSites } = useContext(LinksContext);
-  return <div>{textWithItems(text, jiraSites).map((part, i) => (typeof part === "string" ? part : <UrlChip key={i} item={part} />))}</div>;
+  const { reply, text: rest } = splitReply(text);
+  return (
+    <div>
+      {reply && <ReplyQuote reply={reply} className={cn(rest && "mb-2")} />}
+      <TextWithRefs text={rest} render={(part) => textWithItems(part, jiraSites).map((item, i) => (typeof item === "string" ? item : <UrlChip key={i} item={item} />))} />
+    </div>
+  );
 }

@@ -279,7 +279,7 @@ function StorageOverviewCard({
   );
 }
 
-/** Settings' Storage section: the overview, then the worktrees that can be removed, which update the overview when they go. */
+/** Disk use in Settings: the overview, then the worktrees that can be removed, which update the overview when they go. */
 export function StorageSettings({
   projects,
   threads,

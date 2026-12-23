@@ -1,6 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 
 import type { OpenTarget } from "./openIn";
+import { parseSenderNote } from "./threadRefs";
 import { type ModelChoice, type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
 import type { ThemeChoice, ThemeState } from "./theme";
@@ -26,22 +27,31 @@ export function parsePermissionMode(value: unknown): PermissionMode {
 
 export const PROVIDER_PERMISSION_HELP = "Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.";
 
-export function permissionModes(provider?: ProviderId): { value: PermissionMode; label: string }[] {
-  const auto = provider === "codex" ? "Auto (workspace writes + network)"
-    : provider === "claude" ? "Auto (classifier)" : "Auto (Claude classifier or Codex workspace writes + network)";
-  const plan = provider === "codex" ? "Plan (read-only + network, can ask)"
-    : provider === "claude" ? "Plan (read-only exploration)" : "Plan (read-only, Codex has network and can ask)";
-  return [
-    { value: "auto", label: auto },
-    { value: "plan", label: plan },
-    { value: "bypassPermissions", label: "Bypass permissions" },
-  ];
+export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
+  { value: "auto", label: "Auto" },
+  { value: "plan", label: "Plan" },
+  { value: "bypassPermissions", label: "Bypass" },
+];
+
+/** What a mode does. It differs by provider, so without one this covers both. */
+export function permissionModeDescription(mode: PermissionMode, provider?: ProviderId): string {
+  if (mode === "bypassPermissions") {
+    if (provider === "codex") return "Full system and network access. Sandbox requests follow Settings.";
+    return "Skips normal permission prompts. Safety and sandbox checks follow Settings." + (provider ? "" : " Codex gets full system and network access.");
+  }
+  const claude = mode === "plan" ? "Claude can explore in read-only mode." : "Claude uses its classifier to decide which actions need approval.";
+  const codex = mode === "plan" ? "Read-only sandbox with network access. Codex can ask to go beyond it."
+    : "Workspace writes and network access without asking. Codex asks before escalation.";
+  return provider === "claude" ? claude : provider === "codex" ? codex : `${claude} Codex: ${codex}`;
 }
 
-export const PERMISSION_MODES = permissionModes();
+/** The modes as menu options, each explained in its tooltip. */
+export function permissionModes(provider?: ProviderId): { value: PermissionMode; label: string; description: string }[] {
+  return PERMISSION_MODES.map(m => ({ ...m, description: permissionModeDescription(m.value, provider) }));
+}
 
-export function permissionModeLabel(mode: PermissionMode, provider?: ProviderId): string {
-  return permissionModes(provider).find(m => m.value === mode)?.label ?? mode;
+export function permissionModeLabel(mode: PermissionMode): string {
+  return PERMISSION_MODES.find(m => m.value === mode)?.label ?? mode;
 }
 
 /** Delegation ceiling shared by both providers. Actual tool policies differ. */
@@ -376,7 +386,7 @@ export interface ReplyHeadline {
   seq: number;
   /** Empty when the reply has no prose to take one from by rule (it's all a table or code). */
   text: string;
-  /** By rule, at once, or rewritten by the utility model (Settings.modelHeadlines). */
+  /** By rule, at once, or rewritten by the utility model (assistant replies). */
   source: "rule" | "model";
 }
 
@@ -529,9 +539,9 @@ export function needsAttention(thread: Pick<Thread, "status" | "attentionAt" | "
  * When automatic cleanup deletes a settled thread, or null if it never will (the thread isn't
  * settled, or cleanup is off). Uses the current delay, so changing it applies to settled threads too.
  */
-export function cleanupDueAt(thread: Pick<Thread, "settledAt">, settings: Pick<Settings, "cleanUpSettled" | "cleanUpSettledAfterHours">): number | null {
-  if (thread.settledAt === null || !settings.cleanUpSettled) return null;
-  return thread.settledAt + settings.cleanUpSettledAfterHours * 3_600_000;
+export function cleanupDueAt(thread: Pick<Thread, "settledAt">, settings: Pick<Settings, "cleanUpAfterHours">): number | null {
+  if (thread.settledAt === null || settings.cleanUpAfterHours === null) return null;
+  return thread.settledAt + settings.cleanUpAfterHours * 3_600_000;
 }
 
 /** Delays offered for cleaning up settled threads, in hours. */
@@ -700,8 +710,9 @@ export type ThreadEvent =
    * `scheduled`: a schedule sent it (see Scheduler.run), by id and name as it was then.
    * `fromNimis`: Nimis wrote it (an update, a note about a PR, a new session's first message), so the
    * timeline may summarize it. Unset on history from before it was recorded.
+   * `fromUpdates`: only updates from GitHub led to it, however indirectly (see Backend.fromUpdates).
    */
-  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true }
+  | { kind: "user"; text: string; watchUpdates?: import("./watchUpdate").WatchDisplay[]; uuid?: string; attachments?: MessageAttachment[]; welcome?: true; requeued?: true; fromUser?: true; sentAt?: number; directEdit?: true; delegatedBy?: string; scheduled?: ScheduledInput; fromNimis?: true; fromUpdates?: true }
   /** The session started (or resumed): its id, to resume it later, and the model it reported. */
   | { kind: "session"; sessionId: string; model: string | null; toolsRefreshed?: boolean }
   /**
@@ -709,8 +720,9 @@ export type ThreadEvent =
    * sub-agent's (the tool call that started it). `id` and `sessionId` identify it in its session,
    * where a fork is cut off. `contextTokens` is the size of the context the request that wrote it
    * sent, when the provider says. Codex supplies `phase` to distinguish commentary from a final answer.
+   * `quiet` as in "turn-end": it isn't read aloud.
    */
-  | { kind: "reply"; directReportAt?: number; blocks: ReplyBlock[]; codexTurnId?: string; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
+  | { kind: "reply"; quiet?: true; directReportAt?: number; blocks: ReplyBlock[]; codexTurnId?: string; phase?: string; agent?: string; id?: string; sessionId?: string; contextTokens?: number }
   /** Results of tool calls, and (`texts`) anything else said to a sub-agent, such as its prompt. */
   | { kind: "tool-results"; results: ToolResult[]; agent?: string; texts?: string[]; beforeActivity?: boolean }
   /**
@@ -724,6 +736,7 @@ export type ThreadEvent =
    * "interrupted" event before it says so). `answers` are the uuids of the messages it answered,
    * undefined when the provider (an older Claude Code) doesn't say. `sessionCostUsd` is what the
    * session has cost so far at API list prices, and `turnCostUsd` what this turn did, when known.
+   * `quiet`: it came from GitHub updates during quiet hours, so nothing about it may alert the user.
    */
   | {
       kind: "turn-end";
@@ -739,6 +752,7 @@ export type ThreadEvent =
       context?: { tokens: number; capacity: number };
       turnCostUsd?: number;
       answers?: string[];
+      quiet?: true;
     }
   | { kind: "setup"; stream: "stdout" | "stderr" | "info"; text: string }
   /**
@@ -999,15 +1013,6 @@ export function base64Bytes(data: string): number {
 /** How to send a queued message before its turn: into the running turn, or by stopping it. */
 export type QueueSend = "steer" | "now";
 
-/** The fewest and most words the Name length setting allows. */
-export const TITLE_WORDS_RANGE = { min: 2, max: 10 } as const;
-
-/** The choices Settings offers for the Name length setting. */
-export const TITLE_LENGTHS: { value: string; label: string }[] = Array.from({ length: TITLE_WORDS_RANGE.max - TITLE_WORDS_RANGE.min + 1 }, (_, i) => {
-  const n = TITLE_WORDS_RANGE.min + i;
-  return { value: String(n), label: `About ${n} words` };
-});
-
 /** Whether a provider's agent is installed where nimis runs, and where. */
 export interface ProviderStatus {
   /** Available choices when requested and discovery succeeded. */
@@ -1020,7 +1025,8 @@ export interface ProviderStatus {
 
 export interface Settings {
   attentionMode: import("./attention").Mode;
-  attentionRules: Record<string, import("./attention").AttentionRules>;
+  /** What each assistant's finished work does, by its home. Absent is "alert". */
+  routineUpdates: Record<string, import("./attention").RoutineUpdates>;
   alertPreview: boolean;
   /**
    * The coding agents the user runs threads with, which the model menus offer. At least one. Threads
@@ -1053,26 +1059,14 @@ export interface Settings {
   /** Fetch HTTPS images in chat without waiting for a click. */
   loadRemoteImages: boolean;
   /**
-   * Scale down an attached image too big to send as an image (over MAX_IMAGE_BYTES) until it fits.
-   * Off, it's attached at full resolution as a file, which the agent reads from its path.
+   * How long a thread stays settled, in hours, before it's deleted with its worktree and branch (if
+   * no work would be lost), or null for never.
    */
-  resizeImages: boolean;
-  /** Target word count for generated thread names. */
-  titleMaxWords: number;
-  /** Delete settled threads (with their worktrees and branches, if no work would be lost) after a while. */
-  cleanUpSettled: boolean;
-  /** How long a thread stays settled before it's cleaned up, in hours. */
-  cleanUpSettledAfterHours: number;
+  cleanUpAfterHours: number | null;
   /** Pick up threads that were working when nimis quit, without waiting for a message. */
   resumeOnLaunch: boolean;
   /** Assistant only: the context percentage at which it hands off to a fresh session. null turns automatic handoff off. */
   assistantRotationPercent: number | null;
-  /**
-   * Have the utility model write the headline of each of the assistant's replies (shown in its
-   * notifications and on hover), in place of the first sentence nimis picks out by rule. Off by
-   * default: it's one small call per reply, which counts toward the utility model's usage.
-   */
-  modelHeadlines: boolean;
   /**
    * The Jira site tickets open on, like "https://acme.atlassian.net", or "" while unknown. nimis
    * fills it in from the first Atlassian URL it sees.
@@ -1104,11 +1098,10 @@ export interface Settings {
   alertSound: boolean;
   /** Allow explicit wake requests through nimis MCP. */
   wakeAlarms: boolean;
-  /** Bounce the Dock icon (flash the taskbar button elsewhere) when a thread needs the user while nimis is in the background. */
-  alertBounce: boolean;
   /**
-   * Show a system notification when a thread needs the user while nimis is in the background (desktop
-   * app only): Allow and Deny on an approval's, Open on the others'.
+   * When a thread needs the user while nimis is in the background (desktop app only), show a system
+   * notification (Allow and Deny on an approval's, Open on the others') and bounce the Dock icon
+   * (flash the taskbar button elsewhere).
    */
   alertNotify: boolean;
   /** The editor a thread's folder opens in: a preset id from EDITORS (src/shared/openIn.ts), or "custom" for `editorCommand`. */
@@ -1188,35 +1181,29 @@ export interface UpdateSources {
   prCommits: PrCommitScope;
 }
 
-export interface AssistantUpdates extends UpdateSources {
+/** One project's updates. Turned off, it keeps its choices. */
+export interface ProjectUpdates extends UpdateSources {
+  enabled: boolean;
+}
+
+/** What a project is watched for, once it's turned on, until the user picks. */
+export const DEFAULT_PROJECT_UPDATES: ProjectUpdates = {
+  enabled: false,
+  ci: true,
+  issues: true,
+  assigned: true,
+  reviewRequests: true,
+  newPrs: true,
+  prCommits: "reviewing",
+};
+
+export interface AssistantUpdates {
   /** Omitted for the original home. An unavailable destination holds delivery. */
   assistantId?: string;
-  /** Legacy master switch. Only applies to previously watched projects without their own switch. */
-  enabled: boolean;
   /** How often GitHub is checked. */
   intervalMinutes: number;
-  /** During phone quiet hours: hold updates and deliver one digest when they end, or deliver as usual. */
-  quietHours: "hold" | "deliver";
-  /** Absent projects are off. Missing source choices retain the saved legacy defaults. */
-  projects: Record<string, Partial<UpdateSources> & { enabled?: boolean }>;
-}
-
-export function projectUpdatesEnabled(updates: AssistantUpdates, id: string): boolean {
-  const own = updates.projects[id];
-  return own !== undefined && (own.enabled ?? updates.enabled);
-}
-
-/** What a watched project's repository is watched for: the global choices, with the project's own on top. */
-export function projectSources(updates: AssistantUpdates, projectId: string): UpdateSources {
-  const own = updates.projects[projectId] ?? {};
-  return {
-    ci: own.ci ?? updates.ci,
-    issues: own.issues ?? updates.issues,
-    assigned: own.assigned ?? updates.assigned,
-    reviewRequests: own.reviewRequests ?? updates.reviewRequests,
-    newPrs: own.newPrs ?? updates.newPrs,
-    prCommits: own.prCommits ?? updates.prCommits,
-  };
+  /** Absent projects are off. */
+  projects: Record<string, ProjectUpdates>;
 }
 
 export interface CreateThreadInput {
@@ -1933,7 +1920,7 @@ export type BackendEvent =
   | { type: "thread-deleted"; threadId: string }
   | { type: "thread-event"; event: StoredEvent }
   /** Text Claude is writing right now (not persisted); null once the finished message arrives. */
-  | { type: "thread-partial"; threadId: string; text: string | null }
+  | { type: "thread-partial"; threadId: string; text: string | null; quiet?: true }
   /** A title is being generated for the thread (not persisted). */
   | { type: "thread-titling"; threadId: string; titling: boolean }
   /** The thread's session started or finished compacting its conversation (not persisted). */
@@ -1976,7 +1963,7 @@ export type BackendEvent =
   | { type: "speech-updated"; state: SpeechState }
   /** A theme was added, changed, deleted or picked. Each window asks for what it shows (themeState). */
   | { type: "themes-changed" }
-  | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "attentionRules">; hidePreview?: boolean }
+  | { type: "settings-changed"; attention?: Pick<Settings, "attentionMode" | "routineUpdates">; hidePreview?: boolean }
   /** Automatic loading of HTTPS images in chat changed on this or another device. */
   | { type: "remote-images-enabled"; enabled: boolean }
   /** The shared switch changed. Auto-read itself is per device. */
@@ -2401,6 +2388,8 @@ export interface NimisApi {
   /** Usage history: the turns that finished at or after `since` (ms since the epoch), oldest first. */
   getUsageHistory(since: number): Promise<TurnUsage[]>;
   getCodexHistory(since: number): Promise<CodexHistory>;
+  /** What each PR seen merged at or after `since` took, newest first. */
+  getPrOutcomes(since: number): Promise<import("./prOutcomes").PrOutcome[]>;
 
   /** The thread's browser page, or null if it has none open. */
   getBrowser(threadId: string): Promise<BrowserState | null>;
@@ -2580,9 +2569,16 @@ export type SetupEnv = Record<(typeof SETUP_ENV)[number], string>;
 /** The message that has Claude Code compact the conversation, as typing it in the terminal would. */
 export const COMPACT_COMMAND = "/compact";
 
-/** Whether a message is Claude Code's /compact command, with or without instructions for the summary after it. */
+/** Whether text starts with /compact, whoever wrote it. */
+export const startsWithCompact = (text: string) => /^\/compact(\s|$)/.test(text.trim());
+
+/**
+ * Whether a message is Claude Code's /compact command, with or without instructions for the summary after it.
+ * One another thread wrote never is: only the user and Nimis's own compact action can compact. Takes the
+ * message as it's stored, before anything (attached files, say) is added after its sender note.
+ */
 export function isCompactCommand(text: string | null | undefined): boolean {
-  return !!text && /^\/compact(\s|$)/.test(text.trim());
+  return !!text && startsWithCompact(text) && !parseSenderNote(text.trim());
 }
 
 /** Whether a message reads as a slash command ("/review", "/plugin:cmd args"), not a path like "/Users/me/app.ts". */

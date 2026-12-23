@@ -810,6 +810,9 @@ describe("CodexRunner", () => {
     await tick();
     request(9240);
     const { tokens, snapshots } = t.backend.getCodexHistory(0);
+    const model = t.backend.listThreads()[0].model;
+    expect(model).toMatch(/^gpt/);
+    expect(t.store["db"].prepare("SELECT DISTINCT model FROM codex_requests").all()).toEqual([{ model }]);
     expect(tokens.reduce((sum, r) => sum + r.input + r.output, 0)).toBe(240);
     expect(snapshots).toEqual([{ source: "report", at: expect.any(Number), windowId: "five_hour", utilization: 0.3, resetsAt: null }]);
     expect(t.backend.getUsageHistory(0)).toEqual([]);
@@ -1046,7 +1049,7 @@ describe("CodexRunner", () => {
 
   it("compacts on /compact, and interrupts the running turn", async () => {
     const { server, runner, records } = setup();
-    runner.send({ text: "/compact", images: [] }, "c1");
+    runner.send({ text: "/compact", images: [], compact: true }, "c1");
     await tick();
     expect(server.last("thread/compact/start")).toEqual({ threadId: "codex-thread" });
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "k" } });
@@ -1630,7 +1633,7 @@ describe("CodexRunner", () => {
     server.handle("thread/compact/start", () => {
       throw new Error("Can't compact now.");
     });
-    runner.send({ text: "/compact", images: [] }, "c1");
+    runner.send({ text: "/compact", images: [], compact: true }, "c1");
     await tick();
     await tick();
     expect(records().at(-1)).toMatchObject({ kind: "turn-end", ok: false, answers: ["c1"] });
@@ -1647,7 +1650,7 @@ describe("CodexRunner", () => {
     runner.send({ text: "go", images: [] }, "m1");
     await tick();
     server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
-    runner.send({ text: "/compact", images: [] }, "c1", "next");
+    runner.send({ text: "/compact", images: [], compact: true }, "c1", "next");
     server.notify("turn/completed", { threadId: "a-sub-agent", turn: { id: "other", status: "completed" } });
     await tick();
     expect(server.count("turn/steer")).toBe(0);
@@ -2044,6 +2047,21 @@ describe("a Codex thread in the backend", () => {
     server.notify("turn/completed", { threadId: "codex-thread", turn: { id: turnId, status: "completed" } });
     await waitFor(() => server.count("thread/compact/start") === 1, "queued compact");
     expect(t.backend.getQueue(t.id).items).toEqual([]);
+    t.backend.shutdown();
+  });
+
+  it("reads another thread's /compact as a message", async () => {
+    const server = new FakeCodexServer();
+    const t = await steeringPeers(server);
+    const turn = server.last("turn/start")!;
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "ordinary" } });
+    server.notify("item/started", { threadId: "codex-thread", item: { type: "userMessage", clientId: turn.clientUserMessageId } });
+    const sent = await nimisMcp(t.backend, t.caller.id).call("send_message", { threadId: t.id, text: "/compact" });
+    expect(sent.isError).toBeFalsy();
+    const turns = server.count("turn/start");
+    server.notify("turn/completed", { threadId: "codex-thread", turn: { id: "ordinary", status: "completed" } });
+    await waitFor(() => server.count("turn/start") === turns + 1, "the message");
+    expect(server.count("thread/compact/start")).toBe(0);
     t.backend.shutdown();
   });
 

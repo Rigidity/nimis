@@ -13,6 +13,8 @@ export const DRAFT_PREFIX = "nimis.draft:";
 
 /** The draft key for a thread's composer. */
 export const threadDraftKey = (threadId: string) => `thread:${threadId}`;
+/** The draft key for the message a thread's composer is replying to (a reply block; see messageRefs.ts). */
+export const replyDraftKey = (threadId: string) => `reply:${threadDraftKey(threadId)}`;
 /** The draft key for the new-thread page of a project or a particular Beads task. */
 export const newThreadDraftKey = (projectId: string, beadId?: string) => `new:${projectId}` + (beadId ? ":" + beadId : "");
 /** The draft key for the prompt of a fork of `threadId` after the reply at `seq`. */
@@ -20,7 +22,7 @@ export const forkDraftKey = (threadId: string, seq: number) => `fork:${threadId}
 
 /** The thread or project a draft belongs to. */
 function draftOwner(key: string): { thread: string } | { project: string } | null {
-  const [kind, id] = key.replace(/^role:/, "").split(":");
+  const [kind, id] = key.replace(/^(?:role|reply):/, "").split(":");
   if (kind === "thread" || kind === "fork") return { thread: id };
   if (kind === "new" && id !== NO_PROJECT) return { project: id };
   return null;

@@ -40,4 +40,5 @@ for (const name of ["branchPr", "createPr"] as const) {
   };
 }
 
-afterAll(removeTempDirs);
+// Deleting many folders on a loaded machine can take longer than a hook's usual 10 seconds.
+afterAll(removeTempDirs, 60_000);

@@ -5,6 +5,7 @@ import { type AttachmentInput, base64Bytes, MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MA
 import { rmSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ImageFiles } from "./images";
+import { withoutMentions } from "@shared/mentions";
 import type { AgentInput } from "./runner";
 
 /**
@@ -139,7 +140,7 @@ export function agentInput(text: string, attachments: MessageAttachment[] | unde
     }
     const image = images?.readBase64(threadId, a.file);
     if (image) sent.push({ mediaType: image.mediaType, data: image.data });
-    else missing.push(a.name);
+    else missing.push(withoutMentions(a.name));
   }
   const notes = [
     files.length ? `Attached ${files.length === 1 ? "file" : "files"} (read ${files.length === 1 ? "it" : "them"} from here):\n${files.map((f) => `- ${f}`).join("\n")}` : "",

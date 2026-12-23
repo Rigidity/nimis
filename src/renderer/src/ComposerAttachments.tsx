@@ -23,7 +23,7 @@ export const COMPOSER_ATTACHMENT_PROPS = {
 /**
  * Sends a message with the composer's files as uploads for `window.nimis`: big
  * files copied in pieces, reporting how far it's got, and images too big to send as images scaled
- * down unless Settings.resizeImages is off. If sending fails, the copied files are deleted.
+ * down. If sending fails, the copied files are deleted.
  */
 export function sendWithComposerFiles<T>(
   files: PromptInputMessage["files"],

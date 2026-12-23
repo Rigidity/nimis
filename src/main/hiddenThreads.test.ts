@@ -1,6 +1,7 @@
 // "Hide from other computers", checked from both sides. A linked desktop must find nothing of a hidden
 // thread: not in a list, by its id, through its agents, or in what Nimis writes about it in threads that
 // are visible. A phone connected to the computer that owns it sees and controls it as usual.
+import { referenceText } from "@shared/messageRefs";
 import { randomUUID } from "node:crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { DesktopRequest } from "@shared/desktop";
@@ -15,8 +16,9 @@ import { call as httpCall, events as httpEvents, freePort, pair } from "../test/
 import { setup } from "../test/pairedDesktops";
 import { createHandlers } from "./api";
 import { handleAgentRequest } from "./pairedAgents";
-import type { NimisToolName } from "./mcp";
+import { nimisMcp, type NimisToolName } from "./mcp";
 import { RemoteAccess, type CallTable } from "./remote";
+import type { RunnerHooks } from "./runner";
 
 const TITLE = "Sentinel heron plans";
 const WORDS = "sentinelHeronPrompt";
@@ -69,7 +71,11 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   await waitFor(() => b.backend.pendingApprovals().some(r => r.threadId === secret), "approval");
   await idle(visible);
   b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Heron schedule", threadId: secret });
-  const shown = b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Visible schedule", threadId: visible });
+  const quoted = referenceText({ threadId: secret, seq: 1, title: TITLE, author: "the user", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: WORDS });
+  const shown = b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "Visible schedule", prompt: `Follow up on ${quoted}`, threadId: visible });
+  // Left without a name, it's named after its prompt.
+  const unnamed = b.backend.createSchedule({ ...scheduleFor(b.project.id), name: "", prompt: `${quoted} each day`, threadId: visible });
+  expect(unnamed.name).toBe("[quoted message] each day");
   // One it set up for a visible thread, and one of the user's that last ran in it.
   const planned = { ...b.store.getSchedule(shown.id)!, id: randomUUID(), name: "Heron plan" };
   b.store.saveSchedule(planned);
@@ -92,6 +98,7 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
   const schedules = await tool("list_schedules", { device, projectId: b.project.id });
   expect(schedules.error, schedules.text).toBe(false);
   expect(schedules.text).toContain(shown.id);
+  expect(schedules.text).toContain("Follow up on [Quoted a message from a thread hidden from this computer]");
   expect(wire.join("\n")).toContain("Visible work");
   const passive = [...wire, JSON.stringify(x.state()), listed.text, schedules.text].join("\n");
   for (const word of [secret, TITLE, WORDS, "Heron schedule", "Heron plan"]) expect(passive).not.toContain(word);
@@ -148,7 +155,7 @@ it("gives a linked desktop nothing of a hidden thread, by any route", async () =
       expect(there.error, name).toBe(true);
       expect(there, name).toEqual(await attempt(missing));
     }
-  expect(b.backend.listSchedules()).toHaveLength(3);
+  expect(b.backend.listSchedules()).toHaveLength(4);
   // Nor can an agent there hide one it sees, or learn that another is hidden.
   const hide = (threadId: string) => tool("change_settings", { threadId, hideFromComputers: false, userRequested: true });
   expect(await hide(visible)).toEqual({ error: true, text: expect.stringMatching(/^That thread is on .*only with threads on this desktop/) });
@@ -184,6 +191,7 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
   const append = (event: StoredEvent["event"]) => b.store.appendEvent(child, event);
   append({ kind: "user", text: withSenderNote("please continue", secret), delegatedBy: secret });
   append({ kind: "user", text: frameWatchNote([line]), fromNimis: true } as StoredEvent["event"]);
+  const long = append({ kind: "user", text: frameWatchNote([line, `Garden report. ${"row ".repeat(2000)}report ends`]), fromNimis: true } as StoredEvent["event"]);
   append({ kind: "reply", blocks: [{ type: "tool", id: "read", name: "mcp__nimis__get_thread", input: { threadId: secret } }, { type: "tool", id: "list", name: "mcp__nimis__list_threads", input: {} }] });
   append({ kind: "tool-results", results: [{ toolId: "read", text: `{"title":"${TITLE}"}`, isError: false }, { toolId: "list", text: `[{"id":"${secret}","title":"${TITLE}"}]`, isError: false }] });
   append({ kind: "reply", blocks: [{ type: "text", text: "All done here." }] });
@@ -202,6 +210,11 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
     expect((await tool("get_thread", { threadId: child })).error).toBe(false);
     expect((await tool("get_events", { threadId: child })).text).toContain("All done here.");
     expect((await tool("search_thread", { threadId: child, query: TITLE })).text).not.toContain(TITLE);
+    // Following a long message to its end shows no more than its excerpt.
+    let page = JSON.parse((await tool("get_events", { threadId: child, beforeSeq: long.seq + 1, limit: 1 })).text).items[0], text = "";
+    while (page.read_message) text += (page = JSON.parse((await tool("read_message", { threadId: child, ...page.read_message })).text)).text;
+    expect(text).toContain("report ends");
+    for (const word of [secret, TITLE]) expect(text).not.toContain(word);
     for (const word of [secret, TITLE]) expect(wire.join("\n")).not.toContain(word);
   };
   await check();
@@ -219,6 +232,40 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
   expect(b.backend.turnChanges(child)[0].prompt).toContain(secret);
   expect((await ask({ kind: "read", id: child, after: 0 })).conversation!.turns!.map(turn => turn.prompt))
     .toEqual(["From Nimis: About a thread hidden from this computer.", "hello"]);
+});
+
+it("keeps what a hidden thread's PRs took out of usage and reports in visible threads", async () => {
+  const { b, x, ask, start, idle } = await linked();
+  const visible = await start("hello", "Visible work");
+  await idle(visible);
+  const append = (event: StoredEvent["event"]) => b.store.appendEvent(visible, event);
+  append({ kind: "reply", blocks: [{ type: "tool", id: "usage", name: "mcp__nimis__get_usage", input: {} }, { type: "tool", id: "cut", name: "mcp__nimis__get_usage", input: {} }, { type: "tool", id: "report", name: "mcp__nimis__record_pr_outcome", input: { pr: "acme/heron#1", reviewRounds: 2 } },
+    { type: "tool", id: "waiting", name: "mcp__nimis__get_thread", input: {} }] });
+  // Another thread's report that waits for approval, as get_thread really shows it.
+  const { hooks } = b.runners[0] as unknown as { hooks: RunnerHooks };
+  void hooks.requestApproval("mcp__nimis__record_pr_outcome", { pr: "acme/heron#2", reviewRounds: 9 }, "waiting", undefined, new AbortController().signal);
+  await waitFor(() => b.backend.pendingApprovals().length === 1, "the report's approval");
+  const waiting = await nimisMcp(b.backend, visible).call("get_thread", { threadId: visible });
+  expect(waiting.content[0].text).toContain("acme/heron#2");
+  append({ kind: "tool-results", results: [{ toolId: "usage", text: JSON.stringify({ plans: "limits", mergedPrs: { models: [{ prs: 7331 }] } }), isError: false },
+    { toolId: "cut", text: '{"mergedPrs":{"models":[{"prs":7331', isError: false }, // can't be read, so none of it shows
+    { toolId: "report", text: "Recorded for acme/heron#1.", isError: false },
+    { toolId: "waiting", text: waiting.content[0].text, isError: false }] });
+  const shown = async () => {
+    await x.poll();
+    return JSON.stringify((await ask({ kind: "read", id: visible, after: 0 })).events);
+  };
+  for (const part of ["7331", "limits", "acme/heron#1", "acme/heron#2"]) expect(await shown()).toContain(part);
+  const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
+  await idle(secret);
+  const check = async () => {
+    const text = await shown();
+    expect(text).toContain("limits");
+    for (const part of ["7331", "mergedPrs", "acme/heron"]) expect(text).not.toContain(part);
+  };
+  await check();
+  await b.backend.deleteThread(secret, false);
+  await check();
 });
 
 it("takes a thread off a linked desktop when hidden, ends its watches and brings it back when shown", async () => {

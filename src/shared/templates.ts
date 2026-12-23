@@ -76,7 +76,7 @@ export function insertAt(draft: string, start: number, end: number, text: string
 
 /** What a template sets besides its prompt, in short, like "Local · Opus 5.6"; "" when it sets nothing. */
 export function presetSummary(t: TemplatePresets): string {
-  return [t.workspace && workspaceLabel(t.workspace), t.permissionMode && permissionModeLabel(t.permissionMode, t.model ? providerOfModel(t.model) : undefined), t.model && modelLabel(t.model), t.effort && effortLabel(t.effort)]
+  return [t.workspace && workspaceLabel(t.workspace), t.permissionMode && permissionModeLabel(t.permissionMode), t.model && modelLabel(t.model), t.effort && effortLabel(t.effort)]
     .filter(Boolean)
     .join(" · ");
 }
@@ -92,9 +92,12 @@ export function exportRoleSettings(role: TemplateInput): string {
   return JSON.stringify({ kind: "role", workspace: role.workspace, model, effort: role.effort }, null, 2);
 }
 
-/** A role supplies literal starting instructions. The assignment remains a separate paragraph. */
+/**
+ * A role supplies literal starting instructions. The assignment remains a separate paragraph.
+ * Leading spaces stay: one before a / keeps a role a thread wrote as plain text (see asPlainText).
+ */
 export function rolePrompt(role: TemplateInput, assignment: string): string {
-  return `${role.text.trim()}\n\n${assignment}`;
+  return `${role.text.replace(/^[\r\n]+/, "").trimEnd()}\n\n${assignment}`;
 }
 
 /** Local copies keep the editable text, but never carry over a permission preset or identity. */

@@ -80,6 +80,9 @@ describe("saveAttachments", () => {
     expect(dirname(dirname(c.path))).toBe(join(dir, "t1", "files"));
     expect(safeFileName("..")).toBe("file");
     expect(safeFileName("dir\\file?.txt")).toBe("file_.txt");
+    // A path in a message is never a mention.
+    expect(safeFileName("report @notes.txt")).toBe("report _notes.txt");
+    expect(safeFileName("logo@2x.png")).toBe("logo@2x.png");
   });
 
   it("opens only files attached to the thread", () => {
@@ -214,14 +217,6 @@ describe("staged uploads", () => {
     // Nimis starting again: nothing can attach what's there now.
     new ImageFiles(dir);
     expect(existsSync(join(dir, ".uploads"))).toBe(false);
-  });
-
-  it("resizes images by default, which can be turned off", async () => {
-    const t = await makeProject();
-    expect(t.backend.getSettings().resizeImages).toBe(true);
-    await t.backend.updateSettings({ resizeImages: false });
-    expect(t.backend.getSettings().resizeImages).toBe(false);
-    await expect(t.backend.updateSettings({ resizeImages: "no" as unknown as boolean })).rejects.toThrow(/on or off/);
   });
 
   it("goes through the backend's calls", async () => {

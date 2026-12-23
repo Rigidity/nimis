@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
-import { NO_PROJECT, isCompactCommand } from "@shared/types";
+import { NO_PROJECT } from "@shared/types";
 import { blockingQuestions, codexQuestions, inputInstructions, inputTool } from "./questions";
 import { QUESTION_TOOL } from "@shared/questions";
 import { git } from "../git";
@@ -291,7 +291,7 @@ export class CodexRunner implements AgentRunner {
       this.refused.push({ input, uuid, interrupts: this.interrupts });
       return;
     }
-    if (priority === "next" && this.turnId && this.threadId && conn && !isCompactCommand(input.text)) {
+    if (priority === "next" && this.turnId && this.threadId && conn && !input.compact) {
       // Folded into the running turn after its current step. The turn's end waits for Codex's answer,
       // so the message is either the turn's (accepted) or sent again after it (turned down). An answer
       // that comes after a Stop already closed the message is ignored.
@@ -325,7 +325,7 @@ export class CodexRunner implements AgentRunner {
     this.turnMode = this.mode;
     const threadId = this.threadId;
     const policy = codexPolicy(this.mode, this.writableRoots);
-    const compact = isCompactCommand(item.input.text) && !item.input.images.length;
+    const compact = !!item.input.compact && !item.input.images.length;
     // Compaction accepts no turn settings. Don't claim it uses the next turn's choices.
     if (compact) this.events.compactRequested = item.uuid;
     else this.activeSettings = { model: this.model, effort: this.effort, permissionMode: this.mode };

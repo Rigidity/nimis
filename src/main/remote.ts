@@ -241,6 +241,7 @@ export const REMOTE_CALLS: { [K in ApiCall]: boolean | "id" | "home" | "queued" 
   pruneMissingWorktrees: true,
   getUsageHistory: true,
   getCodexHistory: true,
+  getPrOutcomes: true,
   // Sizes the page the agent sees, which a device may want to change too.
   setBrowserViewport: "id",
   // Voice input records on the device and transcribes on the Mac, which works the same from a phone.

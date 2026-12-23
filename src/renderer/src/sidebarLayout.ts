@@ -24,11 +24,21 @@ export function useLayout() {
   };
 }
 
-export function ordered<T extends { id: string }>(items: T[], ids?: string[], unknownFirst = false) {
+/** The key in Layout.orders of this Mac's assistants, listed by their homes' ids. */
+export const ASSISTANT_ORDER = "local/assistants";
+
+/**
+ * The threads with this Mac's assistants first, in the order of their homes in `projects`, so every list
+ * agrees. Only an assistant's thread is in a home, so the others keep their order.
+ */
+export const withAssistantOrder = (threads: Thread[], projects: Project[]) =>
+  ordered(threads, projects.filter(p => p.assistant).map(p => p.id), false, t => t.projectId);
+
+export function ordered<T extends { id: string }>(items: T[], ids?: string[], unknownFirst = false, key = (item: T) => item.id) {
   if (!ids?.length) return items;
   const rank = new Map(ids.map((id, i) => [id, i]));
   const fallback = unknownFirst ? -1 : ids.length;
-  return items.slice().sort((a, b) => (rank.get(a.id) ?? fallback) - (rank.get(b.id) ?? fallback));
+  return items.slice().sort((a, b) => (rank.get(key(a)) ?? fallback) - (rank.get(key(b)) ?? fallback));
 }
 
 /**

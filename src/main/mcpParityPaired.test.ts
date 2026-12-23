@@ -12,6 +12,8 @@ import type { Backend } from "./backend";
 import type { RunnerHooks } from "./runner";
 import { NIMIS_TOOL_NAMES, thisDesktopOnly, type NimisToolName } from "./mcp";
 import { parseForm } from "@shared/elicitation";
+import { ASSISTANT_MESSAGES_ONLY } from "./mcpInspection";
+import { replyCursor } from "./replyPage";
 import type { Store } from "./db";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -218,7 +220,7 @@ for (const path of ["server", "direct"] as const)
   it.each(["ordinary", "assistant"] as const)(`${path}: a %s lead reads a paired thread's history, queue, tasks and changes as a local one's`, async (role) => {
     const { lead, call, sides } = await pairedFixture(role, path);
     const transcripts: unknown[] = [];
-    for (const { backend, store, worker, hooks, sync } of sides) {
+    for (const { name: side, backend, store, worker, hooks, sync } of sides) {
       const ids = new Map([[worker, "<worker>"]]);
       const log: unknown[] = [];
       const record = async (name: NimisToolName, args: Record<string, unknown>, threadId = worker) => {
@@ -228,10 +230,11 @@ for (const path of ["server", "direct"] as const)
         return result.error ? result : JSON.parse(result.text);
       };
 
+      const request = store.appendEvent(worker, { kind: "user", text: "Plant the beds. ".repeat(600) + "Then water them.", fromUser: true });
       store.appendEvent(worker, { kind: "user", text: "needle question", fromUser: true });
       const long = "word ".repeat(1500) + "needle ending";
       hooks.onEvent({ type: "record", event: { kind: "reply", blocks: [{ type: "text", text: long }] } });
-      await waitFor(() => backend.recentMessageEvents(worker, 5).length >= 3, "reply recorded");
+      await waitFor(() => backend.recentMessageEvents(worker, 5).length >= 4, "reply recorded");
       const events = await record("get_events", { limit: 2 });
       await record("get_events", { beforeSeq: events.nextBeforeSeq, limit: 1 });
       const found = await record("search_thread", { query: "NEEDLE" });
@@ -251,6 +254,11 @@ for (const path of ["server", "direct"] as const)
       // Arguments a direct call checks itself; the server's client checks them before calling.
       if (path === "direct") for (const input of [{ limit: 0 }, { query: " " }]) await record("search_thread", { query: "needle", ...input });
       await record("search_thread", { query: "  needle ending " });
+      // So is a long message from the user.
+      const [asked] = (await record("get_events", { beforeSeq: request.seq + 1, limit: 1 })).items;
+      let part = await record("read_message", asked.read_message);
+      while (part.read_message) part = await record("read_message", part.read_message);
+      expect(part.text).toMatch(/Then water them\.$/);
 
       store.enqueue({ threadId: worker, id: "first", text: "draft", createdAt: 1, attachments: [] });
       store.enqueue({ threadId: worker, id: "second", text: "draft", createdAt: 2, attachments: [] });
@@ -276,16 +284,33 @@ for (const path of ["server", "direct"] as const)
       for (const item of changes.items) expect((await record("get_diff", item, isolated.id)).hunks).toHaveLength(1);
       for (const target of ["../code.ts", ".env"]) await record("get_diff", { section: "staged", path: target }, isolated.id);
 
-      // Missing threads and another thread's assistant read as unavailable, wherever they'd be. An
-      // assistant lead may read its own history, which only exists locally.
+      // Missing threads read as unavailable, wherever they'd be. So does a linked desktop's assistant. One
+      // here shows other threads its messages, but not its changes.
       const unavailable = { error: true, text: "Inspection unavailable. No thread with that ID can be inspected from here. Check list_threads." };
-      const assistant = store.getAssistantThread() ?? await backend.createAssistant({});
+      const assistant = await backend.createAssistant(store.getAssistantThread() ? { profile: { name: "Second", instructions: "" } } : {});
       await sync();
       for (const name of ["get_events", "read_message", "get_diff"] as const) {
         const args = { ...cursors[0], section: "staged", path: "code.ts" };
         await record(name, args, "missing");
-        if (assistant.id !== lead) expect(await call(name, { ...args, threadId: assistant.id })).toEqual(unavailable);
+        if (side === "paired" || name === "get_diff")
+          expect(await call(name, { ...args, threadId: assistant.id })).toEqual(side === "paired" ? unavailable : { error: true, text: ASSISTANT_MESSAGES_ONLY });
       }
+      const said = store.appendEvent(assistant.id, { kind: "user", text: "garden plan. ".repeat(100), fromUser: true });
+      await sync();
+      const shown = await call("get_thread", { threadId: assistant.id });
+      const read = await Promise.all([["get_events", {}], ["search_thread", { query: "garden" }], ["read_message", replyCursor(assistant.id, said.seq, 0)]]
+        .map(([name, args]) => call(name as NimisToolName, { ...args as object, threadId: assistant.id })));
+      if (side === "paired") {
+        expect(JSON.parse(shown.text).recentMessages).toEqual([]);
+        expect(read).toEqual([unavailable, unavailable, unavailable]);
+      } else for (const result of [shown, ...read]) {
+        expect(result.error, result.text).toBe(false);
+        expect(result.text).toContain("garden plan.");
+      }
+      // Newer messages by position are only for threads here.
+      const after = await call("get_events", { threadId: worker, afterSeq: 0 });
+      if (side === "paired") expect(after).toMatchObject({ error: true, text: expect.stringMatching(/afterSeq works only with threads on this desktop/) });
+      else expect(JSON.parse(after.text).items[0].text).toBe("hello");
       transcripts.push(normalize(log, ids));
     }
     expect(transcripts[1]).toEqual(transcripts[0]);

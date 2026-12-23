@@ -47,8 +47,8 @@ it.each([true, false])("explains the reviewed new home and access (first %s)", f
     cancel: () => {}, setDraft: () => {}, setName: () => {},
   })));
   for (const text of ["Create an assistant", "/new/folder", "home-id", "primary-id", "Edited", "Updated",
-    first ? "first assistant" : "default assistant stays", "test-model", "high effort", "Plan (read-only + network",
-    "registered project code", "eligible messages and replies", "linked MCP accounts on request", "Separate browser profile", "Provider tools", "Local memory saving is on by default", "Automatic recall from connected accounts stays off", "paired devices",
+    first ? "first assistant" : "default assistant stays", "test-model", "high effort", "Plan. Read-only sandbox with network access",
+    "registered project code", "eligible messages and replies in other threads, including other assistants", "Those on this computer can also read its conversation", "linked MCP accounts on request", "Separate browser profile", "Provider tools", "Local memory saving is on by default", "Automatic recall from connected accounts stays off", "paired devices",
     "Blank", "Coding", "Restore proposal", "Cancel proposal", "Approve and create"]) expect(html).toContain(text);
 });
 
@@ -173,7 +173,7 @@ it("shows provider-specific widening, effective permissions and the active Codex
   expect(html).not.toContain("skips routine MCP tool prompts");
   const active = profileMarkup({ provider: "codex", activeTurn: true, activeSettings: { model: "gpt-running", effort: "high", permissionMode: "bypassPermissions" }, permissionMode: "auto", field: "effort" }, "low");
   expect(active).toContain("Selected ·");
-  expect(active).toContain("Running Codex turn · gpt-running · High effort · Bypass permissions");
+  expect(active).toContain("Running Codex turn · gpt-running · High effort · Bypass");
   expect(active).toContain("existing sandbox permissions stay in effect");
   expect(html).not.toContain("running Codex turn");
   for (const blocked of [codex, profileMarkup({ busy: true })]) {

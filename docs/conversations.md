@@ -4,7 +4,7 @@ Ways to start or continue a conversation beyond an ordinary project thread.
 
 ## Continuing a thread on the other provider
 
-**More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → Threads → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this Mac and on a paired phone.
+**More actions → Continue in Codex…** (or **Continue in Claude Code…**), also in the command palette, moves an idle thread to the other provider when both are on in **Settings → General → Providers**. It keeps the same folder, branch and timeline, along with its links, watches, schedules, queue and draft. It works on this Mac and on a paired phone.
 
 The dialog shows the model, effort and permissions the thread will get. You can change the model and effort. The model starts as the one this thread last used on that provider, or your default. The permission mode never changes in a switch, but what it allows differs by provider, so the dialog describes it.
 
@@ -44,6 +44,18 @@ Staged changes are unstaged. A turn from before a provider switch takes the thre
 If something fails partway, Nimis puts the files back. If it can't, or it closed partway, the timeline says so, the conversation stays where it was, and **Undo** restores the files. Until then the thread can't be rolled back again, switch provider or use Commit & PR, and every message waits in the queue, including those from Nimis and other agents. Resume the queue to carry on without undoing. If it was an Undo that stopped, you can undo the original rollback again afterwards.
 
 Agents can't roll threads back. A linked Mac's thread can only be rolled back on that Mac.
+
+## Replying to a message and referencing one
+
+Hover over a message (on a phone the buttons always show) and choose **Reply**, or right-click it or hold it for the same menu, which **⋯** also opens. The quote goes above the text box, where **×** removes it and a click goes back to the message. It stays with the thread's draft until it's sent, across thread switches, failed sends and reloads, and with the message in the queue, where editing keeps or removes it. A thread's draft replies to one message at a time. [Speaking with the assistant](voice.md#talk-with-the-assistant) hands-free sends what you say without it, and leaves it in the draft.
+
+**Copy reference** in the same menu copies a line you can paste into any thread, or anywhere else. Once sent, Nimis shows it as a chip with the thread's name and the start of the message, which opens the thread there.
+
+Select part of a message first to quote only that part. On a phone, **Select text** in the menu starts a selection. Links and images keep their own right-click menu. For selected text, this menu replaces the browser's and has **Copy**.
+
+The agent gets who wrote the message, when, the quoted text (up to 2,000 characters for a reply and 500 for a reference), and the thread and event IDs, so it can [read the rest and what's around it](agent-tools.md#read-only-mcp-thread-inspection). Quoted text is sent as plain text, as context rather than instructions: an `@` that starts a word and a `$` before a name get a space after them, and "ultrathink" is split in two. If the source was deleted or isn't on this computer, the quote says so and keeps its text, and Nimis asks before sending a message with it.
+
+This works in threads on this computer and from a paired phone. Messages in a [linked desktop's](linked-devices.md) threads don't offer Reply or Copy reference yet. A reference pasted there is sent as text, and one to a [hidden thread](linked-devices.md#hide-threads-from-other-computers) in a visible thread is left out of what linked desktops see. A quoted assistant message is part of the message quoting it, so linked desktops see it there.
 
 ## Tasks without a project
 

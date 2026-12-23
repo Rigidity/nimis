@@ -1,8 +1,9 @@
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
 import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Undo2, XCircle, type LucideIcon } from "lucide-react";
-import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { withoutMentions } from "@shared/mentions";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent, type TurnChanges } from "@shared/types";
 import { isUndone, undoneIn } from "@shared/rollback";
@@ -14,6 +15,7 @@ import { RoleReview } from "./Templates";
 import { showError } from "./errors";
 import { QUESTION_TOOL, questionsIn } from "@shared/questions";
 import { PATCH_TOOL, patchText, toolLabel, toolSummary } from "@shared/tools";
+import type { MessageRef } from "@shared/messageRefs";
 import { toolThreadId } from "@shared/threadRefs";
 import { Conversation, ConversationContent, ConversationScrollButton, useConversation } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
@@ -29,6 +31,8 @@ import { localUrls } from "./localUrls";
 import { AttachmentList } from "./Attachments";
 import { AutoSettledRow, LinkedRow, RESPONSE_COMPONENTS, TextWithLinks } from "./Links";
 import { describeInput } from "./turnTrigger";
+import { QuotableMessage } from "./MessageRefs";
+import { quoteMessage } from "./messageQuotes";
 import { NoticeCard, ThreadNews } from "./ThreadNews";
 import { parseThreadNews } from "./parseThreadNews";
 import { SenderLine, ThreadChip, ToolThreadLine } from "./ThreadRefs";
@@ -411,6 +415,7 @@ export const Timeline = memo(function Timeline({
   turns,
   onOpenTurn,
   onDraftReply,
+  onReply,
   onOpenThread,
   onOpenLocal,
   openAgent,
@@ -461,6 +466,8 @@ export const Timeline = memo(function Timeline({
   turns?: TurnChanges[];
   onOpenTurn?: (seq: number) => void;
   onDraftReply?: (text: string) => void;
+  /** Starts a reply to a message; undefined while the thread can't be written to. */
+  onReply?: (ref: MessageRef) => void;
   onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
   /** The tool use id of the sub-agent whose chat is open in its panel. */
@@ -554,10 +561,13 @@ export const Timeline = memo(function Timeline({
       onRollBack,
       turnLink: (key) => <TurnLink turn={turns?.find((t) => t.seq === Number(key))} onOpen={onOpenTurn} />,
       onDraftReply,
+      // Not in a linked desktop's threads: references are for this computer's.
+      quote: remote ? undefined : (seq, selected) => quoteMessage({ threadId, title, agent, events }, seq, selected),
+      onReply,
       onOpenThread,
       onOpenLocal,
     };
-  }, [assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [events, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -674,11 +684,12 @@ export const Timeline = memo(function Timeline({
 });
 
 /**
- * Under a turn's last reply: Read aloud, Fork from here, Roll back to here (each shown on hover), and the forks already
- * started from it, which open them. `seq` is set when a fork can start from it, `backTo` when the thread
- * can be rolled back to it, `reply` when it can be read aloud.
+ * Under a reply: its time and quoting it (`children`). Under a turn's last one also Read aloud, Fork
+ * from here, Roll back to here (each shown on hover), and the forks already started from it, which open
+ * them. `seq` is set when a fork can start from it, `backTo` when the thread can be rolled back to it,
+ * `reply` when it can be read aloud.
  */
-function ReplyActions({ at, seq, backTo, reply, ctx }: { at: number | undefined; seq: number | undefined; backTo: number | undefined; reply: TurnReply | undefined; ctx: Ctx }) {
+function ReplyActions({ at, seq, backTo, reply, ctx, children }: { children: ReactNode; at: number | undefined; seq: number | undefined; backTo: number | undefined; reply: TurnReply | undefined; ctx: Ctx }) {
   const forks = seq === undefined ? [] : (ctx.forksAt.get(seq) ?? []);
   const { onFork, onOpenThread, onRollBack } = ctx;
   return (
@@ -713,6 +724,7 @@ function ReplyActions({ at, seq, backTo, reply, ctx }: { at: number | undefined;
           <Undo2 /> Roll back to here
         </Button>
       )}
+      {children}
     </div>
   );
 }
@@ -791,6 +803,9 @@ type Ctx = {
   /** The link to what the turn changed that the row with this key ended. */
   turnLink: (key: string) => ReactNode;
   onDraftReply?: (text: string) => void;
+  /** Makes a reference to the message at `seq`, quoting `selected` or else all of it. */
+  quote?: (seq: number, selected: string | null) => MessageRef | null;
+  onReply?: (ref: MessageRef) => void;
   onOpenLocal: (url: string) => void;
   onOpenThread: (threadId: string) => void;
 };
@@ -882,6 +897,11 @@ const ItemList = memo(function ItemList({
   const codexModels = useCodexModels();
   // A day separator starts the list and each new day.
   const starts = useMemo(() => (days ? dayStarts(items, from) : new Set<string>()), [days, items, from]);
+  // A sub-agent's messages can't be quoted: the agent has no way to read around them.
+  const quotable = (seq: number) => {
+    const { quote, onReply } = ctx;
+    return days && quote ? { quote: (selected: string | null) => quote(seq, selected), onReply } : null;
+  };
   return timelineRows(items, from, liveAfter, ctx.intermediateText, starts).flatMap((item) => {
     let row = item.kind === "activity" ? <ToolRow key={item.key} row={item} ctx={ctx} renderText={renderItem} /> : renderItem(item);
     if (isUndone(ctx.undone, Number.parseInt(item.key, 10))) row = <div key={item.key} data-undone className="flex min-w-0 flex-col border-l-2 pl-3 opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100">{row}</div>;
@@ -917,24 +937,33 @@ const ItemList = memo(function ItemList({
         );
         const text = card?.body ?? item.text;
         return (
-          <Message key={item.key} from="user" className="max-w-[82%]" data-seq={item.key}>
-            {attachments}
-            {text && (
-              <MessageContent className="whitespace-pre-wrap break-words">
-                <TextWithLinks text={text} />
-              </MessageContent>
+          <TimelineMessage key={item.key} from="user" className="max-w-[82%]" data-seq={item.key} quotable={quotable(Number(item.key))}>
+            {(actions) => (
+              <>
+                {attachments}
+                {text && (
+                  <MessageContent data-quotable className="whitespace-pre-wrap break-words">
+                    <TextWithLinks text={text} />
+                  </MessageContent>
+                )}
+                {card && <SenderLine senderId={card.sender} />}
+                <div data-unringed className="-mt-1 flex items-center gap-1 self-end">
+                  {actions}
+                  <Timestamp at={item.at} sentAt={item.sentAt} />
+                </div>
+              </>
             )}
-            {card && <SenderLine senderId={card.sender} />}
-            <Timestamp at={item.at} sentAt={item.sentAt} className="-mt-1 self-end" />
-          </Message>
+          </TimelineMessage>
         );
       }
       case "assistant-text": {
         const forkSeq = ctx.forkAnchors.get(item.key);
         const reply = ctx.readAnchors.get(item.key);
+        const seq = Number.parseInt(item.key, 10);
         return (
-          <Message key={item.key} from="assistant" className="group/reply max-w-full" data-seq={Number.parseInt(item.key, 10)}>
-            <MessageContent className="w-full">
+          <TimelineMessage key={item.key} from="assistant" className="group/reply max-w-full" data-seq={seq} quotable={quotable(seq)}>
+            {(actions) => <>
+            <MessageContent data-quotable className="w-full">
               <MessageResponse parseMarkdownIntoBlocksFn={parseChatBlocks} components={RESPONSE_COMPONENTS}>{item.text}</MessageResponse>
             </MessageContent>
             {item.optionalQuestions?.map(({ title, options }, i) => (
@@ -946,15 +975,16 @@ const ItemList = memo(function ItemList({
                 )}
                 {ctx.onDraftReply && <div className="flex flex-wrap gap-2">
                   {options?.map((option, j) => (
-                    <Button key={j} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal" onClick={() => ctx.onDraftReply?.(title + " — " + option)}>{option}</Button>
+                    <Button key={j} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal" onClick={() => ctx.onDraftReply?.(withoutMentions(title + " — " + option))}>{option}</Button>
                   ))}
-                  <Button variant="secondary" size="sm" onClick={() => ctx.onDraftReply?.(title + " — ")}>Write a reply</Button>
+                  <Button variant="secondary" size="sm" onClick={() => ctx.onDraftReply?.(withoutMentions(title + " — "))}>Write a reply</Button>
                 </div>}
                 {ctx.onDraftReply && <span className="text-xs text-muted-foreground">Adds to your draft. Review and send in the composer.</span>}
               </div>
             ))}
-            <ReplyActions at={item.at} seq={forkSeq} backTo={ctx.rollbackAnchors.get(item.key)} reply={reply} ctx={ctx} />
-          </Message>
+            <ReplyActions at={item.at} seq={forkSeq} backTo={ctx.rollbackAnchors.get(item.key)} reply={reply} ctx={ctx}>{actions}</ReplyActions>
+            </>}
+          </TimelineMessage>
         );
       }
       case "reasoning":
@@ -1069,6 +1099,14 @@ const ItemList = memo(function ItemList({
     }
   }
 });
+
+/** A message, with the buttons and menu to quote it where it can be. */
+function TimelineMessage({ quotable, children, ...props }: Omit<ComponentProps<typeof Message>, "children"> & {
+  quotable: Pick<ComponentProps<typeof QuotableMessage>, "quote" | "onReply"> | null;
+  children: (actions: ReactNode) => ReactNode;
+}) {
+  return quotable ? <QuotableMessage {...props} {...quotable}>{children}</QuotableMessage> : <Message {...props}>{children(null)}</Message>;
+}
 
 function NoticeRows({ rows }: { rows: string[] }) {
   return <ul>{rows.map((row, i) => <li key={i} className="py-0.5"><TextWithLinks text={row} /></li>)}</ul>;

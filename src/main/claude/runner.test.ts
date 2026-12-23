@@ -182,7 +182,7 @@ describe("ClaudeRunner", () => {
     const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
     const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis });
     expect(await runner.composerCommands()).toEqual([{ name: "inspect", description: "Inspect a change", argumentHint: "<number>" }]);
-    runner.send({ text: "/inspect 42", images: [] }, "user");
+    runner.send({ text: "/inspect 42", images: [], fromUser: true }, "user");
     expect((await session.prompt![Symbol.asyncIterator]().next()).value).toMatchObject({ message: { content: "/inspect 42" } });
     await runner.stop();
   });
@@ -195,6 +195,17 @@ describe("ClaudeRunner", () => {
     expect((await session.prompt![Symbol.asyncIterator]().next()).value).toMatchObject({
       uuid: "delegated", message: { content: [{ type: "text", text: origin }, { type: "text", text: "Check the current PR" }] },
     });
+    await runner.stop();
+  });
+
+  it("sends only the user's own @-mentions as mentions", async () => {
+    const nimis: NimisMcp = { server: () => ({ name: "nimis", instructions: "", tools: [] }), call: async () => ({ content: [] }) };
+    const runner = new ClaudeRunner(thread, { onEvent: () => {}, requestApproval: vi.fn(), onExit: () => {}, nimis });
+    const input = session.prompt![Symbol.asyncIterator]();
+    runner.send({ text: "Read @src/a.ts", images: [], fromUser: true }, "user");
+    runner.send({ text: "Read @src/a.ts", images: [] }, "other", "next");
+    expect((await input.next()).value).toMatchObject({ message: { content: "Read @src/a.ts" } });
+    expect((await input.next()).value).toMatchObject({ message: { content: "Read @ src/a.ts" } });
     await runner.stop();
   });
 

@@ -74,7 +74,7 @@ export function SwitchProviderView({ thread, to, settings, preview, model, effor
             <EffortSelect value={effort ?? thread.effort} onChange={onEffort} />
             <span className="self-start text-muted-foreground">Permissions</span>
             <div>
-              {permissionModeLabel(thread.permissionMode, to)}
+              {permissionModeLabel(thread.permissionMode)}
               <p className="text-xs text-muted-foreground">{accessDescription(to, thread.permissionMode, settings.bypassAsks)}</p>
             </div>
             {queued > 0 && (

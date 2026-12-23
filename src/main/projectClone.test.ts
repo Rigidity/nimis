@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -337,14 +337,37 @@ it("stops at once when its only caller cancels, when git makes no progress, and 
   await waitFor(() => t.partials().length === 0, "the second clone to stop");
   await waitFor(() => !isAlive(pid), "git's own processes to stop");
   await expect(clone(make(300), "acme/app")).rejects.toThrow(/no progress/);
+  rmSync(upload.pid, { force: true });
   const quitting = make();
   const running = clone(quitting, "acme/app");
   running.catch(() => {});
-  await waitFor(() => t.partials().length === 1, "clone started");
+  await waitForPid(upload.pid);
   quitting.stop();
   await expect(running).rejects.toThrow(/quitting/);
   expect(t.partials()).toEqual([]);
   expect(t.add).not.toHaveBeenCalled();
+});
+
+it("starts a clone while another one that's ending removes the folder it's going into", async () => {
+  const t = fixture();
+  // Stricter than the real one, which makes missing parents itself.
+  await withFakeGit(t, `[ -d "$(dirname "$folder")" ] || { echo "fatal: no clones folder" >&2; exit 128; }
+echo "fatal: got to git" >&2; exit 128`, async (clones) => {
+    let ending = true;
+    // As a clone's cleanup does, at every chance: only an empty folder can be removed.
+    const others = (async () => {
+      while (ending) {
+        try { rmdirSync(t.root); } catch { /* Not there, or in use. */ }
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    })();
+    try {
+      for (let i = 0; i < 20; i++) await expect(clone(clones, "acme/app")).rejects.toThrow(/got to git/);
+    } finally {
+      ending = false;
+      await others;
+    }
+  });
 });
 
 it("clears partial clones a crash left long ago, and nothing else", async () => {

@@ -82,7 +82,7 @@ export class SlotQueue {
    * when the thread already holds or waits for one, or when `signal` aborts (the request is withdrawn).
    */
   request(threadId: string, ask: SlotAsk, signal?: AbortSignal): Promise<string> {
-    if (this.limit() === null) return Promise.reject(new Error("Build slots are off. The user can turn them on in Settings → Threads; until then, run the command without one."));
+    if (this.limit() === null) return Promise.reject(new Error("Build slots are off. The user can turn them on in Settings → Storage and maintenance; until then, run the command without one."));
     if (signal?.aborted) return Promise.reject(new Error("Slot request withdrawn."));
     const mine = [...this.held.values()].find((e) => e.threadId === threadId) ?? this.waiting.find((w) => w.threadId === threadId);
     if (mine) {

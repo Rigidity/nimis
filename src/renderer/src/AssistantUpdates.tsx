@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { PR_COMMIT_SCOPES, UPDATE_INTERVALS, type AssistantUpdates, projectSources, projectUpdatesEnabled, type Project, type UpdateSources } from "@shared/types";
+import { DEFAULT_PROJECT_UPDATES, PR_COMMIT_SCOPES, UPDATE_INTERVALS, type AssistantUpdates, type Project, type ProjectUpdates, type UpdateSources } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -34,10 +34,10 @@ export function ProjectUpdatesCard({ project, updates, onChange, hasAssistant }:
   onChange: (next: AssistantUpdates) => void;
   hasAssistant: boolean;
 }) {
-  const enabled = projectUpdatesEnabled(updates, project.id);
-  const draft = projectSources(updates, project.id);
-  const set = <K extends keyof UpdateSources | "enabled">(key: K, value: AssistantUpdates[K]) =>
-    onChange({ ...updates, projects: { ...updates.projects, [project.id]: { ...updates.projects[project.id], [key]: value } } });
+  const draft = updates.projects[project.id] ?? DEFAULT_PROJECT_UPDATES;
+  const { enabled } = draft;
+  const set = <K extends keyof ProjectUpdates>(key: K, value: ProjectUpdates[K]) =>
+    onChange({ ...updates, projects: { ...updates.projects, [project.id]: { ...draft, [key]: value } } });
   return (
     <Card className="gap-0 py-0">
       <SettingRow
@@ -98,7 +98,7 @@ export function AssistantUpdatesCard({
     <Card className="gap-0 py-0">
       <div className="px-4.5 py-3.5">
         <h3 className="text-sm font-medium">Updates from GitHub</h3>
-        <p className="text-xs text-muted-foreground">Choose events in Project settings for each repository. Timing applies to all enabled projects.</p>
+        <p className="text-xs text-muted-foreground">Choose events in Project settings for each repository. Timing applies to all enabled projects. During phone quiet hours the assistant still gets them, and anything it has to tell you waits until they end.</p>
       </div>
       <SettingRow id="assistant-updates-interval" title="Check GitHub" description="Less often uses less of your GitHub rate limit.">
         <OptionSelect
@@ -107,18 +107,6 @@ export function AssistantUpdatesCard({
           options={UPDATE_INTERVALS.map((m) => ({ value: String(m), label: m === 60 ? "Every hour" : `Every ${m} minutes` }))}
           value={String(draft.intervalMinutes)}
           onChange={(v) => set("intervalMinutes", Number(v))}
-        />
-      </SettingRow>
-      <SettingRow id="assistant-updates-quiet-hours" title="During quiet hours" description="The phone quiet hours under Notifications.">
-        <OptionSelect
-          id="assistant-updates-quiet-hours"
-          label="During quiet hours"
-          options={[
-            { value: "hold", label: "Hold for one digest after" },
-            { value: "deliver", label: "Deliver as usual" },
-          ]}
-          value={draft.quietHours}
-          onChange={(v) => set("quietHours", v)}
         />
       </SettingRow>
       <SettingRow

@@ -8,6 +8,8 @@ import type { ThreadEvent } from "@shared/types";
 import { insertLegacyEvent } from "../test/legacyEvents";
 import { APPLIED_MIGRATIONS_KEY, migrationHash, MIGRATIONS, Store } from "./db";
 import type { LinkRecord } from "./links";
+import { DEFAULT_SETTINGS } from "./backend";
+import { checkAssistantUpdates } from "./proactive";
 
 // Seed the shipped schema without relying on the current scheduler's write format.
 function insertLegacySchedule(store: Store, id: "timed" | "delegated" | "follow-up") {
@@ -39,6 +41,95 @@ describe("Store", () => {
       expect(store.getValue("relaunchPolicy")).toBe(nextPolicy);
       store["db"].close();
     });
+
+  describe("with fewer settings", () => {
+    const before = MIGRATIONS.slice(0, MIGRATIONS.findIndex(m => m.includes("cleanUpAfterHours")));
+    /** A database from before the migration with these settings saved, then upgraded. */
+    function upgrade(saved: Record<string, unknown>) {
+      const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+      dirs.push(dir);
+      const file = join(dir, "nimis.db");
+      const old = new Store(file, before);
+      for (const [key, value] of Object.entries(saved)) old.setSetting(key, value);
+      old["db"].close();
+      const store = new Store(file);
+      const settings = store.getSettings(DEFAULT_SETTINGS);
+      const rows = store["db"].prepare("SELECT key FROM settings").all().map(row => String(row.key));
+      store["db"].close();
+      return { settings, rows };
+    }
+    const legacy = { enabled: true, intervalMinutes: 15, quietHours: "hold", ci: true, issues: true, assigned: true, reviewRequests: true, newPrs: true, prCommits: "reviewing" };
+
+    it("leaves defaults as defaults", () => {
+      const { settings, rows } = upgrade({});
+      expect(settings).toEqual(DEFAULT_SETTINGS);
+      expect(rows).toEqual([APPLIED_MIGRATIONS_KEY]);
+    });
+
+    it("gives each watched project what it took from the app-wide GitHub choices", () => {
+      const { settings } = upgrade({ assistantUpdates: {
+        ...legacy, assistantId: "home", assigned: false, newPrs: false, prCommits: "off",
+        projects: { inherits: {}, own: { enabled: false, ci: false, assigned: true, prCommits: "all" } },
+      } });
+      const inherited = { enabled: true, ci: true, issues: true, assigned: false, reviewRequests: true, newPrs: false, prCommits: "off" };
+      expect(settings.assistantUpdates).toEqual({
+        assistantId: "home", intervalMinutes: 15,
+        projects: { inherits: inherited, own: { ...inherited, enabled: false, ci: false, assigned: true, prCommits: "all" } },
+      });
+      expect(checkAssistantUpdates(settings.assistantUpdates)).toEqual(settings.assistantUpdates);
+    });
+
+    it("keeps paused legacy watches off, and a hidden destination hidden", () => {
+      const { settings } = upgrade({ assistantUpdates: { ...legacy, enabled: false, assistantId: "", projects: { a: {}, b: { enabled: true } } } });
+      expect(settings.assistantUpdates.assistantId).toBe("");
+      expect(settings.assistantUpdates.projects).toMatchObject({ a: { enabled: false }, b: { enabled: true } });
+      expect(upgrade({ assistantUpdates: { ...legacy, projects: {} } }).settings.assistantUpdates).toEqual({ intervalMinutes: 15, projects: {} });
+    });
+
+    it.each([
+      ["off", false, "off"],
+      ["new", true, "off"],
+      ["reviewing", true, "reviewing"],
+      ["all", true, "all"],
+    ])("splits the older %s choice for PRs at either scope", (prs, newPrs, prCommits) => {
+      const { newPrs: _new, prCommits: _commits, ...older } = legacy;
+      const projects = (updates: object) => upgrade({ assistantUpdates: updates }).settings.assistantUpdates.projects;
+      expect(projects({ ...older, prs, projects: { a: {} } }).a).toMatchObject({ newPrs, prCommits });
+      expect(projects({ ...older, prs: prs === "all" ? "off" : "all", projects: { a: { prs } } }).a).toMatchObject({ newPrs, prCommits });
+    });
+
+    it.each([
+      [{ cleanUpSettled: false }, null],
+      [{ cleanUpSettled: false, cleanUpSettledAfterHours: 24 }, null],
+      [{ cleanUpSettled: true, cleanUpSettledAfterHours: 24 }, 24],
+      [{ cleanUpSettledAfterHours: 5 }, 5],
+      [{ cleanUpSettled: true }, 72],
+    ])("combines cleanup %o into %s, keeping what an older Nimis reads", (saved, hours) => {
+      const { settings, rows } = upgrade(saved);
+      expect(settings.cleanUpAfterHours).toBe(hours);
+      expect(rows).toEqual(expect.arrayContaining(Object.keys(saved)));
+    });
+
+    it.each([
+      [{ alertBounce: true }, true],
+      [{ alertBounce: true, alertNotify: false }, true],
+      [{ alertBounce: false, alertNotify: true }, true],
+      [{ alertBounce: false, alertNotify: false }, false],
+    ])("combines desktop alerts %o into %s", (saved, on) => {
+      expect(upgrade(saved).settings.alertNotify).toBe(on);
+    });
+
+    it("keeps each assistant's routine choice from Normal, and leaves the settings that are fixed now for an older Nimis", () => {
+      const rules = (routine: string) => ({ normal: { routine, decision: "silent" }, focus: { routine: "immediate", decision: "inbox" } });
+      const { settings, rows } = upgrade({
+        attentionRules: { a: rules("immediate"), b: rules("digest"), c: rules("inbox"), d: rules("silent") },
+        titleMaxWords: 9, resizeImages: false, modelHeadlines: false,
+      });
+      expect(settings.routineUpdates).toEqual({ a: "alert", b: "highlight", c: "highlight", d: "silent" });
+      expect(rows.sort()).toEqual([APPLIED_MIGRATIONS_KEY, "routineUpdates", "attentionRules", "titleMaxWords", "resizeImages", "modelHeadlines"].sort());
+      expect(Object.keys(settings).sort()).toEqual(Object.keys(DEFAULT_SETTINGS).sort());
+    });
+  });
 
   it.each(["default", "acceptEdits"])("upgrades %s once, including saved delegation limits", mode => {
     const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));

@@ -1,9 +1,10 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { watchNoteLines } from "@shared/watchNote";
-import { projectSources, projectUpdatesEnabled } from "@shared/types";
-import type { AssistantUpdates, Settings, UpdateSources } from "@shared/types";
+import { DEFAULT_PROJECT_UPDATES } from "@shared/types";
+import type { AssistantUpdates, ProjectUpdates, Settings, UpdateSources } from "@shared/types";
 import { makeBackend, makeClone, sh, tempDir, waitFor } from "../test/helpers";
+import { hours, night } from "../test/githubUpdate";
 import { FakeGitHub, type FakeItem } from "../sandbox/fakeGitHub";
 import { DEFAULT_SETTINGS } from "./backend";
 import { prepareAssistantFolder } from "./assistant";
@@ -32,6 +33,8 @@ import {
 
 const REPO = "octo/demo";
 const ALL: UpdateSources = { ci: true, issues: true, assigned: true, reviewRequests: true, newPrs: true, prCommits: "reviewing" };
+/** A watched project with the choices it starts with. */
+const ON = { ...DEFAULT_PROJECT_UPDATES, enabled: true };
 const T0 = 1_000_000;
 
 function item(number: number, extra: Partial<ActivityItem> = {}): ActivityItem {
@@ -228,56 +231,33 @@ describe("outbox", () => {
 });
 
 describe("update settings", () => {
-  const enabled: AssistantUpdates = { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { p1: { prCommits: "all", ci: false } } };
+  const enabled: AssistantUpdates = { ...DEFAULT_ASSISTANT_UPDATES, projects: { p1: { ...ON, prCommits: "all", ci: false } } };
 
   it("checks what's saved strictly and reads what's stored leniently", () => {
     expect(checkAssistantUpdates(enabled)).toEqual(enabled);
     expect(() => checkAssistantUpdates({ ...enabled, intervalMinutes: 1 })).toThrow(/every/);
-    expect(() => checkAssistantUpdates({ ...enabled, prs: "lots" })).toThrow(/pull requests/);
     expect(() => checkAssistantUpdates({ ...enabled, projects: { p1: { ci: "yes" } } })).toThrow(/on or off/);
-    expect(checkAssistantUpdates({ enabled: true, projects: { p1: { prs: "nope", ci: false } } }, false)).toEqual({ ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { p1: { ci: false } } });
+    expect(checkAssistantUpdates({ projects: { p1: { enabled: true, prCommits: "nope", ci: false } } }, false)).toEqual({ ...DEFAULT_ASSISTANT_UPDATES, projects: { p1: { ...ON, ci: false } } });
+    // An old window still sends the app-wide choices, which no longer do anything.
+    expect(checkAssistantUpdates({ ...enabled, enabled: false, ci: false, quietHours: "hold" })).toEqual(enabled);
     expect(checkAssistantUpdates(null, false)).toEqual(DEFAULT_ASSISTANT_UPDATES);
   });
 
-  it.each([
-    ["off", false, "off"],
-    ["new", true, "off"],
-    ["reviewing", true, "reviewing"],
-    ["all", true, "all"],
-  ] as const)("splits the old %s choice at either scope", (prs, newPrs, prCommits) => {
-    const legacy = { enabled: true, ci: true, issues: true, assigned: true, reviewRequests: true, intervalMinutes: 10, quietHours: "hold" };
-    const defaults = checkAssistantUpdates({ ...legacy, prs, projects: { a: {} } });
-    const own = checkAssistantUpdates({ ...legacy, prs: prs === "all" ? "off" : "all", projects: { a: { prs } } });
-    expect(own.projects.a).toEqual({ newPrs, prCommits });
-    for (const settings of [defaults, own]) {
-      expect(projectSources(settings, "a")).toMatchObject({ newPrs, prCommits });
-      expect(checkAssistantUpdates(settings)).toEqual(settings);
-    }
-    expect(defaults.projects.a).toEqual({});
-  });
-
   it("validates the independent selections and combines shared watches", () => {
-    expect(() => checkAssistantUpdates({ ...enabled, prCommits: "new" })).toThrow(/new commits/);
+    expect(() => checkAssistantUpdates({ ...enabled, projects: { a: { prCommits: "new" } } })).toThrow(/new commits/);
     expect(() => checkAssistantUpdates({ ...enabled, projects: { a: { newPrs: 1 } } })).toThrow(/on or off/);
     expect(mergeSources({ ...ALL, prCommits: "off" }, { ...ALL, newPrs: false, prCommits: "all" }))
       .toEqual({ ...ALL, newPrs: true, prCommits: "all" });
   });
 
-  it("applies a project's own choices over the defaults, and merges projects that share a repository", () => {
-    expect(projectSources(enabled, "p1")).toEqual({ ci: false, issues: true, assigned: true, reviewRequests: true, newPrs: true, prCommits: "all" });
-    expect(projectSources(enabled, "p2")).toEqual({ ci: true, issues: true, assigned: true, reviewRequests: true, newPrs: true, prCommits: "reviewing" });
+  it("merges projects that share a repository", () => {
     expect(mergeSources({ ...ALL, ci: false, newPrs: true, prCommits: "off" }, { ...ALL, issues: false, newPrs: false, prCommits: "off" })).toEqual({ ...ALL, newPrs: true, prCommits: "off" });
   });
 
-  it("holds updates while quieted, and during quiet hours unless told to deliver", () => {
-    const at = new Date(2026, 0, 1, 23, 0).getTime();
-    const hours = { enabled: true, start: "22:00", end: "08:00" };
-    const base = { assistantUpdates: DEFAULT_ASSISTANT_UPDATES, assistantUpdatesQuietUntil: null, phoneQuietHours: hours };
-    expect(updatesQuiet(base, at)).toBe(true);
-    expect(updatesQuiet({ ...base, assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, quietHours: "deliver" } }, at)).toBe(false);
-    const noon = new Date(2026, 0, 1, 12, 0).getTime();
-    expect(updatesQuiet(base, noon)).toBe(false);
-    expect(updatesQuiet({ ...base, assistantUpdatesQuietUntil: noon + 1 }, noon)).toBe(true);
+  it("holds updates only while quieted", () => {
+    expect(updatesQuiet({ assistantUpdatesQuietUntil: null }, 5)).toBe(false);
+    expect(updatesQuiet({ assistantUpdatesQuietUntil: 6 }, 5)).toBe(true);
+    expect(updatesQuiet({ assistantUpdatesQuietUntil: 5 }, 5)).toBe(false);
   });
 });
 
@@ -354,8 +334,8 @@ describe("the assistant's updates in a backend", () => {
     await waitFor(() => t.statusOf(assistant.id) === "idle", "the assistant to be ready");
     const userTexts = () => t.backend.getEvents(assistant.id).flatMap((e) => (e.event.kind === "user" ? [e.event.text] : []));
     const notes = () => userTexts().filter((text) => watchNoteLines(text) !== null);
-    const watch = (extra: Partial<AssistantUpdates> = {}) =>
-      t.backend.updateSettings({ assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { [project.id]: {} }, ...extra } });
+    const watch = (own: Partial<ProjectUpdates> = {}, assistantId?: string) =>
+      t.backend.updateSettings({ assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, projects: { [project.id]: { ...ON, ...own } }, ...(assistantId !== undefined && { assistantId }) } });
     return { ...t, dir, github, project, assistant, notes, watch };
   }
 
@@ -384,7 +364,7 @@ describe("the assistant's updates in a backend", () => {
     vi.spyOn(runner, "interrupt").mockImplementationOnce(async () => { await gate; return interrupt(); });
     const sending = t.backend.sendQueuedMessage(t.store.listQueue(id)[0].id, "now");
     expect(t.backend.getQueue(id).items[0].sending).toBe(true);
-    await t.watch({ assistantId: t.home.id });
+    await t.watch({}, t.home.id);
     release();
     await sending;
     await waitFor(() => t.statusOf(id) === "idle", "interruption");
@@ -411,9 +391,9 @@ describe("the assistant's updates in a backend", () => {
     t.backend["deliverWatchNews"](t.assistant.id, [report]);
     t.backend.sendMessage(t.assistant.id, "user message");
     expect(t.queued(t.assistant.id).join("")).toContain("GitHub");
-    await t.watch({ assistantId: t.assistant.projectId });
+    await t.watch({}, t.assistant.projectId);
     expect(t.queued(t.assistant.id).join("")).toContain("GitHub");
-    await t.watch({ assistantId: t.home.id });
+    await t.watch({}, t.home.id);
     expect(t.queued(t.assistant.id)).toEqual([expect.stringContaining(report), "user message"]);
     expect(t.queued(t.assistant.id).join("")).not.toContain("GitHub");
     expect(t.backend.assistantUpdater.waiting).toBe(1);
@@ -442,7 +422,7 @@ describe("the assistant's updates in a backend", () => {
         await Promise.resolve();
         expect(t.backend.assistantUpdater.waiting).toBe(1);
       }
-      await t.watch({ assistantId: t.home.id });
+      await t.watch({}, t.home.id);
       expect(t.backend.assistantUpdater.waiting).toBe(1);
     } else {
       // Crash between persisting the new setting and reclaiming the old queue.
@@ -472,7 +452,7 @@ describe("the assistant's updates in a backend", () => {
     ]);
     const id = t.store.listQueue(t.assistant.id)[0].id;
     t.backend.updateQueuedMessage(id, { editor: "test", editing: true });
-    await t.watch({ assistantId: t.home.id });
+    await t.watch({}, t.home.id);
     expect(t.backend.assistantUpdater.waiting).toBe(0);
     t.backend.updateQueuedMessage(id, { editor: "test", editing: false, ...(edited && { text: "User edit" }) });
     expect(t.queued(t.assistant.id)).toEqual(edited ? ["User edit"] : []);
@@ -486,7 +466,7 @@ describe("the assistant's updates in a backend", () => {
     t.backend.editChecklist(t.assistant.id, ["Original"], []);
     t.backend.editChecklist(t.second.id, ["Second"], []);
     changePreference(t.store, 0, { action: "add", text: "Second" }, t.home.id);
-    await t.watch({ assistantId: t.home.id });
+    await t.watch({}, t.home.id);
     for (const thread of [t.assistant, t.second]) {
       t.backend.sendMessage(thread.id, "turncontext");
       await waitFor(() => t.results(thread.id).length > 0, "preference dispatch");
@@ -532,8 +512,8 @@ describe("the assistant's updates in a backend", () => {
     expect(second.assistantId).toBe(home.id);
     expect(t.store.getAssistantThread()?.id).toBe(t.assistant.id);
     expect(t.store.getAssistantHome(t.project.id)).toBeUndefined();
-    await expect(t.watch({ assistantId: t.project.id })).rejects.toThrow(/available assistant/);
-    await expect(t.watch({ assistantId: "" })).rejects.toThrow(/Choose an assistant/);
+    await expect(t.watch({}, t.project.id)).rejects.toThrow(/available assistant/);
+    await expect(t.watch({}, "")).rejects.toThrow(/Choose an assistant/);
     t.backend.editChecklist(t.assistant.id, ["default only"], []);
     expect(t.backend.listChecklist(second.id)).toEqual([]);
     changePreference(t.store, 0, { action: "add", text: "secondary only" }, home.id);
@@ -545,7 +525,7 @@ describe("the assistant's updates in a backend", () => {
     t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [], running: 0 });
     await t.backend.assistantUpdater.check();
     expect(t.backend.assistantUpdater.waiting).toBe(1);
-    await t.watch({ assistantId: home.id });
+    await t.watch({}, home.id);
     await t.watch(); // legacy source edit
     t.store.deleteThread(second.id);
     t.backend.shutdown();
@@ -564,26 +544,6 @@ describe("the assistant's updates in a backend", () => {
     u.backend.shutdown();
   });
 
-  it("preserves legacy watches and overrides without enabling paused or new projects", () => {
-    for (const enabled of [true, false]) {
-      const legacy = checkAssistantUpdates({
-        enabled, assigned: false, prs: "off",
-        projects: { a: {}, b: { ci: false, prs: "new" } },
-      }, false);
-      expect(projectUpdatesEnabled(legacy, "a")).toBe(enabled);
-      expect(projectUpdatesEnabled(legacy, "b")).toBe(enabled);
-      expect(projectUpdatesEnabled(legacy, "new")).toBe(false);
-      expect(projectSources(legacy, "a")).toEqual({ ...ALL, assigned: false, newPrs: false, prCommits: "off" });
-      expect(projectSources(legacy, "b")).toEqual({ ...ALL, assigned: false, ci: false, newPrs: true, prCommits: "off" });
-      const changed = checkAssistantUpdates({ ...legacy, projects: { ...legacy.projects, a: { enabled: !enabled } } });
-      expect(projectUpdatesEnabled(changed, "a")).toBe(!enabled);
-      expect(projectUpdatesEnabled(changed, "b")).toBe(enabled);
-    }
-    const bad = { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { a: { enabled: "yes" } } };
-    expect(() => checkAssistantUpdates(bad)).toThrow(/project updates/);
-    expect(projectUpdatesEnabled(checkAssistantUpdates(bad, false), "a")).toBe(false);
-  });
-
   it.each(["before", "after"])("isolates two projects when editing %s a restart", async when => {
     const t = await setUp();
     const other = "octo/other";
@@ -591,8 +551,8 @@ describe("the assistant's updates in a backend", () => {
     sh(clone, "config", "remote.origin.gh-resolved", other);
     const second = await t.backend.addProject(clone);
     const projects = {
-      [t.project.id]: { enabled: true, ci: false },
-      [second.id]: { enabled: true, issues: false },
+      [t.project.id]: { ...ON, ci: false },
+      [second.id]: { ...ON, issues: false },
     };
     const updates = { ...DEFAULT_ASSISTANT_UPDATES, projects };
     await t.backend.updateSettings({ assistantUpdates: updates, assistantUpdatesQuietUntil: Date.now() + 60_000 });
@@ -604,7 +564,7 @@ describe("the assistant's updates in a backend", () => {
     }
     await t.backend.assistantUpdater.check();
     expect(t.backend.assistantUpdater.waiting).toBe(2);
-    const edited = { ...updates, projects: { ...projects, [t.project.id]: { enabled: false, ci: false } } };
+    const edited = { ...updates, projects: { ...projects, [t.project.id]: { ...ON, enabled: false, ci: false } } };
     if (when === "before") await t.backend.updateSettings({ assistantUpdates: edited });
     t.backend.shutdown();
     const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
@@ -622,16 +582,22 @@ describe("the assistant's updates in a backend", () => {
 
   it("asks GitHub nothing while off, the default", async () => {
     const t = await setUp();
-    expect(t.backend.getSettings().assistantUpdates.enabled).toBe(false);
+    expect(t.backend.getSettings().assistantUpdates.projects).toEqual({});
     await t.backend.assistantUpdater.check();
     expect(t.github.activityQueries).toEqual([]);
   });
 
-  it("asks nothing while no project is watched", async () => {
-    const t = await setUp();
-    await t.watch({ projects: {} });
+  it("reaches the assistant during phone quiet hours, whose reply alerts nobody yet", async () => {
+    const t = await setUp(() => night);
+    await t.backend.updateSettings({ ntfyTopic: "test", phoneQuietHours: hours });
+    await t.watch();
     await t.backend.assistantUpdater.check();
-    expect(t.github.activityQueries).toEqual([]);
+    t.github.setBranch(REPO, { branch: "main", oid: "c2", checks: "failing", failed: [{ name: "test", url: null, summary: null }], running: 0 });
+    await t.backend.assistantUpdater.check();
+    await waitFor(() => t.notes().length === 1 && t.statusOf(t.assistant.id) === "idle" && !!t.thread(t.assistant.id)!.attentionAt, "the update's turn");
+    expect(t.backend.getEvents(t.assistant.id).flatMap(({ event }) => (event.kind === "user" && watchNoteLines(event.text) ? [event.fromUpdates] : []))).toEqual([true]);
+    expect(t.events.filter((e) => e.type === "thread-attention")).toEqual([]);
+    await t.backend.shutdown();
   });
 
   it("delivers what's new as one note to the assistant, after a first look that only takes note", async () => {
@@ -878,8 +844,8 @@ describe("the assistant's updates in a backend", () => {
 
   it.each(["all", "reviewing"] as const)("delivers %s commits with openings and requests off after restart", async prCommits => {
     const t = await setUp();
-    const projects = { [t.project.id]: { enabled: true, newPrs: false, reviewRequests: false, prCommits } };
-    await t.watch({ projects });
+    const own = { ...ON, newPrs: false, reviewRequests: false, prCommits };
+    await t.watch(own);
     await t.backend.assistantUpdater.check();
     const createdAt = Date.now() + 10;
     const push = (head: string) => t.github.put(REPO, {
@@ -892,7 +858,7 @@ describe("the assistant's updates in a backend", () => {
     expect(t.notes()).toEqual([]);
     t.backend.shutdown();
     const u = await makeBackend(t.dir, { github: t.github, backend: { assistantUpdatesPollMs: 0 } });
-    expect(u.backend.getSettings().assistantUpdates.projects).toEqual(projects);
+    expect(u.backend.getSettings().assistantUpdates.projects).toEqual({ [t.project.id]: own });
     push("second");
     await u.backend.assistantUpdater.check();
     const lines = () => u.backend.getEvents(t.assistant.id).flatMap(({ event }) => event.kind === "user" ? watchNoteLines(event.text) ?? [] : []);
@@ -969,7 +935,7 @@ describe("the updater's checks and timers", () => {
     const github = options.github ?? new FakeGitHub();
     if (!options.github) github.setBranch(REPO, { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
     const asker = new GitHubAsker(github, () => Date.now());
-    const settings: Settings = { ...DEFAULT_SETTINGS, assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, enabled: true, projects: { p1: {} } } };
+    const settings: Settings = { ...DEFAULT_SETTINGS, assistantUpdates: { ...DEFAULT_ASSISTANT_UPDATES, projects: { p1: ON } } };
     const delivered: string[][] = [];
     const state = { assistant: "a1" as string | null, failDelivery: false };
     const host: UpdatesHost = {
@@ -990,9 +956,9 @@ describe("the updater's checks and timers", () => {
 
   it("asks nothing while off, even with projects watched, or without an assistant", async () => {
     const t = setUp();
-    t.settings.assistantUpdates = { ...t.settings.assistantUpdates, enabled: false };
+    t.settings.assistantUpdates.projects.p1 = { ...ON, enabled: false };
     await t.updater.check();
-    t.settings.assistantUpdates = { ...t.settings.assistantUpdates, enabled: true };
+    t.settings.assistantUpdates.projects.p1 = ON;
     t.state.assistant = null;
     await t.updater.check();
     expect(t.github.activityQueries).toEqual([]);
@@ -1036,7 +1002,7 @@ describe("the updater's checks and timers", () => {
 
   it.each([true, false])("filters held openings and commits independently with newPrs=%s", async newPrs => {
     const t = setUp();
-    t.settings.assistantUpdates.projects.p1 = { prCommits: "all" };
+    t.settings.assistantUpdates.projects.p1 = { ...ON, prCommits: "all" };
     t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
     const put = (number: number, head: string) => t.github.put(REPO, {
       kind: "github-pr", number, title: "Changes", state: "open", author: "alice", createdAt: T0 + number,
@@ -1048,7 +1014,7 @@ describe("the updater's checks and timers", () => {
     put(2, "initial");
     await t.updater.check();
     expect(t.updater.waiting).toBe(2);
-    t.settings.assistantUpdates.projects.p1 = { newPrs, prCommits: newPrs ? "off" : "all" };
+    t.settings.assistantUpdates.projects.p1 = { ...ON, newPrs, prCommits: newPrs ? "off" : "all" };
     t.updater.reconfigure(true);
     expect(t.updater.waiting).toBe(1);
     t.settings.assistantUpdatesQuietUntil = null;
@@ -1060,7 +1026,7 @@ describe("the updater's checks and timers", () => {
     for (const change of [{ enabled: false }, { issues: false }]) {
       const t = setUp();
       const other = "octo/other";
-      t.settings.assistantUpdates.projects = { p1: {}, p2: {} };
+      t.settings.assistantUpdates.projects = { p1: ON, p2: ON };
       t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
       t.github.setBranch(other, { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
       await t.updater.check();
@@ -1068,11 +1034,11 @@ describe("the updater's checks and timers", () => {
       t.github.put(other, { kind: "github-issue", number: 3, title: "Keep", state: "open", author: "alice", createdAt: Date.now() + 1 });
       await t.updater.check();
       expect(t.updater.waiting).toBe(2);
-      t.settings.assistantUpdates.projects.p1 = change;
+      t.settings.assistantUpdates.projects.p1 = { ...ON, ...change };
       t.updater.reconfigure(true);
       expect(t.updater.waiting).toBe(1);
       t.issue(4, { createdAt: Date.now() + 10 });
-      t.settings.assistantUpdates.projects.p1 = {};
+      t.settings.assistantUpdates.projects.p1 = ON;
       t.updater.reconfigure(true);
       t.settings.assistantUpdatesQuietUntil = null;
       await t.updater.check();
@@ -1082,7 +1048,7 @@ describe("the updater's checks and timers", () => {
 
   it("keeps what it knew about a repository GitHub couldn't read for a while", async () => {
     const t = setUp();
-    t.settings.assistantUpdates.projects = { p1: {}, p2: {} };
+    t.settings.assistantUpdates.projects = { p1: ON, p2: ON };
     t.github.setBranch("octo/other", { branch: "main", oid: "c1", checks: "passing", failed: [], running: 0 });
     t.github.put("octo/other", { kind: "github-issue", number: 1, title: "Old", state: "open", author: "alice", assigned: true, createdAt: Date.now() - 1000 });
     await t.updater.check();
@@ -1095,7 +1061,7 @@ describe("the updater's checks and timers", () => {
 
   it("merges two projects that share a repository into one look", async () => {
     const t = setUp();
-    t.settings.assistantUpdates.projects = { p1: { issues: false }, p3: { assigned: false } };
+    t.settings.assistantUpdates.projects = { p1: { ...ON, issues: false }, p3: { ...ON, assigned: false } };
     const repos = new Map([["p1", REPO], ["p3", REPO.toUpperCase()]]);
     Object.assign(t.updater, { host: { ...(t.updater as unknown as { host: UpdatesHost }).host, repos: async () => repos } });
     await t.updater.check();
@@ -1103,7 +1069,7 @@ describe("the updater's checks and timers", () => {
     t.issue(2);
     t.settings.assistantUpdatesQuietUntil = Date.now() + 60_000;
     await t.updater.check();
-    t.settings.assistantUpdates.projects.p1 = { enabled: false };
+    t.settings.assistantUpdates.projects.p1 = { ...ON, enabled: false };
     t.updater.reconfigure(true);
     t.settings.assistantUpdatesQuietUntil = null;
     await t.updater.check();
@@ -1151,7 +1117,9 @@ describe("the updater's checks and timers", () => {
   it("checks on its timer, delivers routine news once the gap ends, and looks at held news once a minute", async () => {
     vi.useFakeTimers({ now: new Date(2026, 0, 1, 12, 0) });
     const t = setUp({ intervalMs: 30_000 });
-    const settingsRead = vi.spyOn(t.settings.assistantUpdates, "enabled", "get").mockReturnValue(true);
+    const p1 = { ...ON };
+    t.settings.assistantUpdates.projects = { p1 };
+    const settingsRead = vi.spyOn(p1, "enabled", "get").mockReturnValue(true);
     t.updater.start();
     await vi.advanceTimersByTimeAsync(29_000);
     expect(t.github.activityQueries).toHaveLength(0);
@@ -1214,7 +1182,7 @@ describe("the updater's checks and timers", () => {
     t.github.hold = new Promise(r => { release = r; });
     const poll = t.updater.check();
     await waitFor(() => t.github.activityQueries.length === 3, "poll started");
-    t.settings.assistantUpdates = { ...t.settings.assistantUpdates, ci: false };
+    t.settings.assistantUpdates.projects.p1 = { ...ON, ci: false };
     t.updater.reconfigure(true);
     release();
     await poll;

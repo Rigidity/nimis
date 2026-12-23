@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, isCompactCommand, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
+import { BROWSER_TOOL_PREFIX, type EffortLevel, type ForkOrigin, type PermissionMode, type PrStatus, type Thread } from "@shared/types";
 import { PATCH_TOOL } from "@shared/tools";
 import { CodexEvents } from "../main/codex/events";
 import { liveClaudeEvents } from "../main/claude/events";
@@ -52,8 +52,8 @@ export interface FakeRunnerOptions {
  *              several), which asks the user in every permission mode, as Claude Code's does, then
  *              says what they answered, or that they dismissed them
  * - "safety"   runs two commands that trip Claude Code's safety checks in every mode, as the real CLI's
- *              do in "Bypass permissions": a write to a git hook, then `rm -rf ~/` (a "wide removal").
- *              The "Safety and sandbox checks in bypass mode" setting answers them in "Bypass permissions"
+ *              do in "Bypass": a write to a git hook, then `rm -rf ~/` (a "wide removal").
+ *              The "Safety and sandbox checks in bypass mode" setting answers them in "Bypass"
  * - "agent"    runs two sub-agents at once: "Survey the repo" in the foreground, which starts a nested
  *              one, and "Check the test setup" in the background, whose Bash call needs approval in
  *              Auto. The turn ends once the foreground one is done; the background
@@ -91,6 +91,8 @@ export interface FakeRunnerOptions {
  *              new worktree working slowly ("slow"), and one in the project folder that calls Bash
  *              ("tool"), watching both, then sends that one a message (`mcp__nimis__create_thread`,
  *              `mcp__nimis__send_message`), each needing approval in Auto
+ * - "recordpr <pr> [rounds] [fixes <pr>]"  reports a PR's review rounds and the PR it fixes
+ *              (`mcp__nimis__record_pr_outcome`)
  * - "openpr"   opens a PR from the thread's branch with `gh pr create`, in the fake GitHub
  * - "mergepr"  merges the thread's open PR with `gh pr merge` (no number: the branch's PR), in the
  *              fake GitHub, then reads it back with `gh pr view <n>`, which shows nimis it's merged;
@@ -127,7 +129,7 @@ export class FakeRunner implements AgentRunner {
   effort: EffortLevel;
   /** The model the fake was told to use; like effort, it doesn't change what the fake does. */
   model: string | null;
-  private queue: { text: string; uuid: string; priority?: "next" }[] = [];
+  private queue: { text: string; uuid: string; priority?: "next"; compact?: true }[] = [];
   private busy = false;
   private cancelTurn: (() => void) | null = null;
   private started = false;
@@ -184,7 +186,7 @@ export class FakeRunner implements AgentRunner {
     // Attached images read as "[image]", so the echo shows they arrived.
     const text = [...input.images.map(() => "[image]"), input.text].filter(Boolean).join("\n");
     this.lastContext = input.preferences;
-    this.queue.push({ text, uuid, priority });
+    this.queue.push({ text, uuid, priority, compact: input.compact });
     void this.drain();
   }
 
@@ -534,7 +536,7 @@ export class FakeRunner implements AgentRunner {
     void this.drain();
   }
 
-  private async turn(batch: { text: string; uuid: string }[]): Promise<void> {
+  private async turn(batch: { text: string; uuid: string; compact?: true }[]): Promise<void> {
     const text = batch.map((m) => m.text).join("\n");
     // Grows as steering messages are folded in.
     const uuids = batch.map((m) => m.uuid);
@@ -638,7 +640,7 @@ export class FakeRunner implements AgentRunner {
       const prTrigger = (Object.keys(PR_TRIGGERS) as (keyof typeof PR_TRIGGERS)[]).find((w) => lower.includes(w));
       const outsideTrigger = (Object.keys(OUTSIDE_TRIGGERS) as (keyof typeof OUTSIDE_TRIGGERS)[]).find((w) => lower.includes(w));
       if (lower.includes("bigcontext")) this.contextTokens = Math.max(this.contextTokens, 140_000);
-      if (isCompactCommand(lower)) {
+      if (batch[0]?.compact) {
         // Claude Code runs it as a command: no reply, only the compaction.
         await this.compact("manual", wait);
       } else if (ciTrigger) {
@@ -801,6 +803,21 @@ export class FakeRunner implements AgentRunner {
         });
         await wait(300);
         this.assistant([{ type: "text", text: result ? `The relaunch tool said: ${result}` : "OK, I won't." }]);
+      } else if (/\brecordpr\b/.test(lower)) {
+        steps++;
+        // "recordpr octo/demo#30 3 fixes octo/demo#12": its review rounds and the PR whose bug it fixes, either left out.
+        const [, pr = "", rounds, fixes] = /recordpr (\S+)(?: (\d+))?(?: fixes (\S+))?/.exec(lower) ?? [];
+        const input = { pr, ...(rounds && { reviewRounds: Number(rounds) }), ...(fixes && { fixes: [fixes] }) };
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__record_pr_outcome", input }]);
+        let reply = "Not recorded.";
+        await callTool(id, "mcp__nimis__record_pr_outcome", input, async () => {
+          const result = await this.hooks.nimis.call("record_pr_outcome", input);
+          reply = result.content[0].text;
+          return result;
+        });
+        await wait(300);
+        this.assistant([{ type: "text", text: reply }]);
       } else if (lower.includes("mcp")) {
         steps++;
         const link = { id: `toolu_${randomUUID().slice(0, 8)}`, input: { target: "octo/demo#21", role: "reviewing" } };

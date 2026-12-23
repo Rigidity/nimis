@@ -4,29 +4,18 @@
 // people. Off by default. Nimis checks GitHub on its own timer, through the same GitHubAsker as linked
 // PRs (so it shares the pause when gh is unusable and the care for the rate limit), and delivers what's
 // new as a "From Nimis:" note in the assistant's queue, the way thread watches do: batched, at most a
-// few times an hour, held during quiet hours or while the user quieted them, then one digest.
+// few times an hour, held while the user quieted them, then one digest. They reach the assistant during
+// quiet hours too, when what comes of them can't alert the user (see Backend.quietTurn).
 //
 // An update is information. It grants nothing: the assistant decides whether to tell the user or
 // suggest something, with the same tools and settings it always has.
 
-import type { AssistantUpdates, PrCommitScope, Settings, UpdateSources } from "@shared/types";
-import { projectSources, projectUpdatesEnabled, PR_COMMIT_SCOPES, UPDATE_INTERVALS } from "@shared/types";
+import type { AssistantUpdates, PrCommitScope, ProjectUpdates, Settings, UpdateSources } from "@shared/types";
+import { DEFAULT_PROJECT_UPDATES, PR_COMMIT_SCOPES, UPDATE_INTERVALS } from "@shared/types";
 import type { Store } from "./db";
 import { activityGroups, type ActivityAnswer, type ActivityItem, type GitHubAsker, type RepoActivity } from "./github";
-import { quietNow } from "./quietHours";
 
-export const DEFAULT_ASSISTANT_UPDATES: AssistantUpdates = {
-  enabled: false,
-  intervalMinutes: 10,
-  quietHours: "hold",
-  ci: true,
-  issues: true,
-  assigned: true,
-  reviewRequests: true,
-  newPrs: true,
-  prCommits: "reviewing",
-  projects: {},
-};
+export const DEFAULT_ASSISTANT_UPDATES: AssistantUpdates = { intervalMinutes: 10, projects: {} };
 
 /** At most this many deliveries to the assistant in any hour; each one can start a turn. */
 export const MAX_DELIVERIES_PER_HOUR = 4;
@@ -48,28 +37,17 @@ function isCommitScope(value: unknown): value is PrCommitScope {
   return PR_COMMIT_SCOPES.some((o) => o.value === value);
 }
 
-/** Only the source fields that are valid, from a project's overrides. */
-function checkSources(value: object, strict: boolean): Partial<UpdateSources> {
-  const sources: Partial<UpdateSources> = {};
+/** A project's updates, with the defaults for what's missing. Throws on what's invalid if `strict`, else uses the default. */
+function checkProject(value: object, strict: boolean): ProjectUpdates {
+  const project: ProjectUpdates = { ...DEFAULT_PROJECT_UPDATES };
   const given = value as Record<string, unknown>;
-  for (const key of SOURCE_KEYS) {
-    if (given[key] === undefined) continue;
-    if (typeof given[key] === "boolean") sources[key] = given[key];
-    else if (strict) throw new Error(`"${key}" must be on or off.`);
+  for (const key of ["enabled", ...SOURCE_KEYS] as const) {
+    if (typeof given[key] === "boolean") project[key] = given[key];
+    else if (strict && given[key] !== undefined) throw new Error(`"${key}" must be on or off.`);
   }
-  if (given.prCommits !== undefined) {
-    if (isCommitScope(given.prCommits)) sources.prCommits = given.prCommits;
-    else if (strict) throw new Error("Choose when to hear about new commits on pull requests.");
-  }
-  // Older settings combined openings and commits. Split both defaults and
-  // project overrides without filling in fields that were inherited.
-  if (given.prs !== undefined) {
-    if (given.prs === "new" || isCommitScope(given.prs)) {
-      sources.newPrs ??= given.prs !== "off";
-      sources.prCommits ??= given.prs === "new" ? "off" : given.prs;
-    } else if (strict) throw new Error("Invalid choice for pull requests from others.");
-  }
-  return sources;
+  if (isCommitScope(given.prCommits)) project.prCommits = given.prCommits;
+  else if (strict && given.prCommits !== undefined) throw new Error("Choose when to hear about new commits on pull requests.");
+  return project;
 }
 
 /**
@@ -77,16 +55,15 @@ function checkSources(value: object, strict: boolean): Partial<UpdateSources> {
  * saving); otherwise falls back to the defaults field by field (for reading what's stored).
  */
 export function checkAssistantUpdates(value: unknown, strict = true): AssistantUpdates {
-  const d = DEFAULT_ASSISTANT_UPDATES;
+  const out: AssistantUpdates = { ...DEFAULT_ASSISTANT_UPDATES, projects: {} };
   if (!value || typeof value !== "object") {
     if (strict) throw new Error("The assistant's update settings are missing.");
-    return { ...d, projects: {} };
+    return out;
   }
   const v = value as Record<string, unknown>;
   const fail = (message: string) => {
     if (strict) throw new Error(message);
   };
-  const out: AssistantUpdates = { ...d, projects: {} };
   if ("assistantId" in v) {
     if (typeof v.assistantId === "string" && v.assistantId.trim()) out.assistantId = v.assistantId;
     else {
@@ -95,34 +72,19 @@ export function checkAssistantUpdates(value: unknown, strict = true): AssistantU
       out.assistantId = "";
     }
   }
-  if (typeof v.enabled === "boolean") out.enabled = v.enabled;
-  else fail("Turn the assistant's updates on or off.");
   if (UPDATE_INTERVALS.includes(v.intervalMinutes as (typeof UPDATE_INTERVALS)[number])) out.intervalMinutes = v.intervalMinutes as number;
   else fail(`Check GitHub every ${UPDATE_INTERVALS.join(", ")} minutes.`);
-  if (v.quietHours === "hold" || v.quietHours === "deliver") out.quietHours = v.quietHours;
-  else fail("Choose whether updates wait for quiet hours to end.");
-  const sources = checkSources(v, strict);
-  Object.assign(out, sources);
-  for (const key of SOURCE_KEYS) if (sources[key] === undefined) fail(`"${key}" must be on or off.`);
-  if (sources.prCommits === undefined) fail("Choose when to hear about new commits on pull requests.");
   if (v.projects && typeof v.projects === "object" && !Array.isArray(v.projects)) {
-    for (const [id, overrides] of Object.entries(v.projects as Record<string, unknown>)) {
-      if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) {
-        fail("A project's GitHub updates must be an object.");
-        continue;
-      }
-      const sources = checkSources(overrides, strict);
-      if ("enabled" in overrides) {
-        if (typeof overrides.enabled !== "boolean") fail("Turn project updates on or off.");
-        out.projects[id] = { ...sources, enabled: overrides.enabled === true };
-      } else out.projects[id] = sources;
+    for (const [id, project] of Object.entries(v.projects as Record<string, unknown>)) {
+      if (project && typeof project === "object" && !Array.isArray(project)) out.projects[id] = checkProject(project, strict);
+      else fail("A project's GitHub updates must be an object.");
     }
   } else fail("The watched projects must be a list by project.");
   return out;
 }
 
 export function updatesActive(updates: AssistantUpdates): boolean {
-  return Object.keys(updates.projects).some(id => projectUpdatesEnabled(updates, id));
+  return Object.values(updates.projects).some(project => project.enabled);
 }
 
 const COMMIT_ORDER = PR_COMMIT_SCOPES.map(option => option.value);
@@ -442,15 +404,14 @@ const SOON_MS = 5_000;
 const RECHECK_MS = 60_000;
 
 /** Whether updates are being held for a digest now. */
-export function updatesQuiet(settings: Pick<Settings, "assistantUpdates" | "assistantUpdatesQuietUntil" | "phoneQuietHours">, now: number): boolean {
-  if (settings.assistantUpdatesQuietUntil !== null && now < settings.assistantUpdatesQuietUntil) return true;
-  return settings.assistantUpdates.quietHours === "hold" && quietNow(settings.phoneQuietHours, now);
+export function updatesQuiet(settings: Pick<Settings, "assistantUpdatesQuietUntil">, now: number): boolean {
+  return settings.assistantUpdatesQuietUntil !== null && now < settings.assistantUpdatesQuietUntil;
 }
 
 /**
  * Checks the watched repositories on a timer and delivers what's new to the assistant. Nothing is
- * asked of GitHub while the updates are off, there's no assistant, no project is watched, gh can't be
- * used, or little of the rate limit is left.
+ * asked of GitHub while there's no assistant, no project is watched, gh can't be used, or little of the
+ * rate limit is left.
  */
 export class AssistantUpdater {
   private memory: Record<string, RepoMemory>;
@@ -489,12 +450,11 @@ export class AssistantUpdater {
   private watchedRepos(updates: AssistantUpdates) {
     const repoOf = this.repoOf;
     const byRepo = new Map<string, { repo: string; sources: UpdateSources }>();
-    for (const id of Object.keys(updates.projects)) {
-      if (!projectUpdatesEnabled(updates, id)) continue;
+    for (const [id, sources] of Object.entries(updates.projects)) {
+      if (!sources.enabled) continue;
       const repo = repoOf.get(id);
       if (!repo) continue;
       const key = repo.toLowerCase();
-      const sources = projectSources(updates, id);
       const known = byRepo.get(key);
       byRepo.set(key, { repo: known?.repo ?? repo, sources: known ? mergeSources(known.sources, sources) : sources });
     }
@@ -529,9 +489,9 @@ export class AssistantUpdater {
   }
 
   /**
-   * After the settings changed. With `watching` (what's watched, or whether the updates are on,
-   * changed): forgets everything when they're off, else checks soon. Either way, delivers what's
-   * waiting if it may go now (a quiet time ended, say).
+   * After the settings changed. With `watching` (what's watched changed): forgets what no project
+   * watches any more and checks soon. Either way, delivers what's waiting if it may go now (a quiet
+   * time ended, say).
    */
   reconfigure(watching: boolean, repos?: Map<string, string>): void {
     if (watching) {
@@ -574,7 +534,7 @@ export class AssistantUpdater {
     const revision = this.wakeRevision;
     const settings = this.host.settings();
     const updates = settings.assistantUpdates;
-    const projectIds = Object.keys(updates.projects).filter(id => projectUpdatesEnabled(updates, id));
+    const projectIds = Object.keys(updates.projects).filter(id => updates.projects[id].enabled);
     if (this.stopped || !projectIds.length || !this.host.assistant() || this.asker.unavailable || this.asker.lowOnQuota) return;
     const repoOf = await this.host.repos(projectIds);
     if (revision !== this.wakeRevision || this.stopped) return;
@@ -637,7 +597,7 @@ export class AssistantUpdater {
     }
     // Complete searches replace the corresponding membership in memory.
     // Missing/truncated searches preserve it. Drop withdrawn requests before
-    // any quiet-hours or snooze backlog can start a paid assistant turn.
+    // any quieted or snoozed backlog can start a paid assistant turn.
     const pending = this.outbox.items.filter(item => {
       const repo = item.repo.toLowerCase();
       const sources = byRepo.get(repo)?.sources;

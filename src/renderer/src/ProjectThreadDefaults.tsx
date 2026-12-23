@@ -17,7 +17,7 @@ export function ProjectThreadDefaults({ value, settings, onChange }: { value: Pr
     else next[key] = choice as ProjectDefaults[K];
     onChange(next);
   };
-  const withGlobal = (current: string, options: { value: string; label: string }[]) => [{ value: GLOBAL, label: `Use global default (${current})` }, ...options];
+  const withGlobal = (current: string, options: { value: string; label: string; description?: string }[]) => [{ value: GLOBAL, label: `Use global default (${current})` }, ...options];
   // A model whose provider is off falls back to the global one (see newThreadDefaults).
   const off = !!value.model && !settings.providers.includes(providerOfModel(value.model));
   const model = value.model && !off ? value.model : settings.defaultModel;
@@ -33,7 +33,7 @@ export function ProjectThreadDefaults({ value, settings, onChange }: { value: Pr
       </SettingRow>
       <SettingRow id="project-permissions" title="Permissions">
         <OptionSelect id="project-permissions" label="Permission mode" value={value.permissionMode ?? GLOBAL} onChange={v => set("permissionMode", v)}
-          options={withGlobal(permissionModeLabel(settings.defaultPermissionMode, providerOfModel(model)), permissionModes(providerOfModel(model)))} />
+          options={withGlobal(permissionModeLabel(settings.defaultPermissionMode), permissionModes(providerOfModel(model)))} />
       </SettingRow>
       <SettingRow id="project-effort" title="Reasoning effort">
         <OptionSelect id="project-effort" label="Reasoning effort" value={value.effort ?? GLOBAL} onChange={v => set("effort", v)}

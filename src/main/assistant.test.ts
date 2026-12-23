@@ -6,11 +6,11 @@ import { PROVIDERS } from "@shared/providers";
 import { autoSettles } from "@shared/types";
 import { speakableText } from "@shared/speakable";
 import { replyHeadline } from "@shared/headline";
-import { defaultAttentionRules, rulesFor } from "@shared/attention";
 import { replyText } from "@shared/types";
 import { ASSISTANT_BRIEFING, ASSISTANT_INSTRUCTIONS, FIRST_BRIEFING, GLASSES_PUSH_TITLE, glassesReply, refreshBriefing } from "./assistant";
 import { sessionPrompt, QUESTION_INSTRUCTIONS } from "./runner";
 import { nimisMcp } from "./mcp";
+import { ASSISTANT_MESSAGES_ONLY } from "./mcpInspection";
 
 async function setUp(watchBatchMs?: number, now?: () => number) {
   const dir = tempDir();
@@ -164,6 +164,27 @@ describe("the assistant", () => {
     await t.backend.shutdown();
   });
 
+  it("keeps the default assistant and the projects' order when homes are reordered, even by a stale or partial list", async () => {
+    const t = await setUp();
+    const first = await t.backend.createAssistant({});
+    const second = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
+    const third = await t.backend.createAssistant({ profile: { name: "Editor", instructions: "" } });
+    const repos = t.backend.listProjects().filter(p => !p.assistant).map(p => p.id);
+    const homes = () => t.backend.listProjects().filter(p => p.assistant).map(p => p.id);
+    for (const [ids, expected] of [
+      [[third.projectId, second.projectId, first.projectId], [third, second, first]],
+      [["removed", second.projectId], [second, third, first]],
+    ] as const) {
+      t.backend.reorderProjects([...ids]);
+      expect(homes()).toEqual(expected.map(a => a.projectId));
+      expect(t.backend.listProjects().filter(p => !p.assistant).map(p => p.id)).toEqual(repos);
+      // The voice shortcut and the glasses ask this one.
+      expect(t.store.getAssistantHome()?.id).toBe(first.projectId);
+      expect(t.store.getAssistantThread()?.id).toBe(first.id);
+    }
+    await t.backend.shutdown();
+  });
+
   it("rejects restoration when a retired home points into a different home", async () => {
     const t = await setUp();
     const first = await t.backend.createAssistant({});
@@ -253,20 +274,27 @@ describe("the assistant", () => {
     }
     t.backend.changeAssistantPreference(0, { action: "add", text: "Short answers" }, blank.projectId);
     expect(t.backend.getAssistantPreferences().items).toEqual([]);
-    t.backend.sendMessage(blank.id, "private conversation");
+    t.backend.sendMessage(blank.id, "plan the garden");
     await waitFor(() => t.results(blank.id).length === 1 && t.idle(blank.id), "first message");
     expect(sessionPrompt(t.runnerThreads.at(-1)!).trim()).toBe(QUESTION_INSTRUCTIONS);
     const view = await t.call(first.id, "get_thread", { threadId: blank.id });
-    expect(JSON.parse(view.text).recentMessages).toEqual([]);
-    t.store.appendEvent(blank.id, { kind: "reply", blocks: [{ type: "text", text: "Private report. ".repeat(700) }] });
+    expect(JSON.parse(view.text).recentMessages[0]).toMatchObject({ from: "unattributed", text: "plan the garden" });
+    t.store.appendEvent(blank.id, { kind: "reply", blocks: [{ type: "text", text: "Garden report. ".repeat(700) }] });
     const own = await t.call(blank.id, "get_thread", { threadId: blank.id });
     const cursor = JSON.parse(own.text).recentMessages.at(-1).read_message;
     const request = { threadId: blank.id, ...cursor };
     expect((await t.call(blank.id, "read_message", request)).error).toBe(false);
-    expect((await t.call(first.id, "read_message", request)).error).toBe(true);
-    for (const name of ["get_events", "search_thread", "get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
-      const args = { threadId: blank.id, query: "private", section: "staged", path: "README.md" };
-      expect((await t.call(first.id, name, args)).error).toBe(true);
+    // Assistants read one another's messages, and nothing more.
+    expect(await t.call(first.id, "read_message", request)).toEqual(await t.call(blank.id, "read_message", request));
+    for (const name of ["get_events", "search_thread"] as const) {
+      const args = { threadId: blank.id, query: "garden" };
+      const provider = await nimisMcp(t.backend, first.id).server().tools.find(d => d.name === name)!.run(args);
+      for (const text of [(await t.call(first.id, name, args)).text, JSON.stringify(provider)]) expect(text).toContain("plan the garden");
+    }
+    for (const name of ["get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
+      const args = { threadId: blank.id, section: "staged", path: "README.md" };
+      expect(await t.call(first.id, name, args)).toMatchObject({ error: true, text: ASSISTANT_MESSAGES_ONLY });
+      expect(await nimisMcp(t.backend, first.id).server().tools.find(d => d.name === name)!.run(args)).toMatchObject({ isError: true, content: [{ text: ASSISTANT_MESSAGES_ONLY }] });
     }
     const message = await t.call(first.id, "send_message", { threadId: blank.id, text: "ordinary message" });
     expect(message.error).toBe(false);
@@ -513,6 +541,12 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
     const other = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" });
     await waitFor(() => t.results(other.id).length > 0 && t.idle(other.id), "the other thread's turn");
     expect(await t.call(other.id, "settle_thread", { threadId: assistant.id })).toMatchObject({ error: true, text: expect.stringMatching(/doesn't settle/) });
+    // Nor can one watch it, which would bring its messages to the watcher.
+    const second = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" }, permissionMode: "bypassPermissions" });
+    for (const watcher of [other.id, second.id]) {
+      expect(await t.call(watcher, "watch_thread", { threadId: assistant.id, events: ["finished", "pr"] })).toMatchObject({ error: true, text: "Other threads can't watch the assistant." });
+      expect(t.store.watchersOf(assistant.id)).toEqual([]);
+    }
     // Nor by itself, idle or in the middle of a turn (where a thread settling itself waits for the turn to end).
     expect(await t.call(assistant.id, "settle_thread", { threadId: assistant.id })).toMatchObject({ error: true, text: expect.stringMatching(/doesn't settle/) });
     t.backend.sendMessage(assistant.id, "slow");
@@ -753,24 +787,16 @@ Personal preferences belong in Settings → Assistant. Never record grants here.
       t.backend.shutdown();
     }, 30_000);
 
-    it("are sent during quiet hours, and only when the assistant's rules send decisions at once", async () => {
+    it("are sent during quiet hours and in Focus", async () => {
       const t = await setUp(undefined, () => new Date(2026, 0, 1, 23).getTime());
       const assistant = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
       await t.backend.updateSettings({ ntfyTopic: "nimis-test", glassesPhoneReplies: true, phoneQuietHours: { enabled: true, start: "22:00", end: "08:00" } });
       await t.backend.askAssistant("hello", { from: "glasses" });
       await waitFor(() => t.sent.length === 1, "the reply on the phone despite quiet hours");
 
-      // Held for a catch-up, it would come after the glasses showed it; silenced, it never would.
-      const phoneUpdate = vi.spyOn(t.backend as unknown as { phoneUpdate: () => Promise<string> }, "phoneUpdate");
-      for (const decision of ["digest", "silent"] as const) {
-        const rules = { ...defaultAttentionRules, focus: { routine: "digest" as const, decision } };
-        await t.backend.updateSettings({ attentionMode: "focus", attentionRules: { [assistant.assistantId!]: rules } });
-        expect(rulesFor(t.backend.getSettings(), t.thread(assistant.id)!).focus.decision).toBe(decision);
-        await t.backend.askAssistant("hello", { from: "glasses" });
-        await settle();
-        expect(t.sent).toHaveLength(1);
-      }
-      expect(phoneUpdate).not.toHaveBeenCalled();
+      await t.backend.updateSettings({ attentionMode: "focus", routineUpdates: { [assistant.assistantId!]: "silent" } });
+      await t.backend.askAssistant("hello", { from: "glasses" });
+      await waitFor(() => t.sent.length === 2, "the reply on the phone in Focus");
       t.backend.shutdown();
     }, 30_000);
 

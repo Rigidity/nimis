@@ -1,5 +1,5 @@
-import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
-import { foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout } from "./sidebarLayout";
+import { autoReadAllowed, ROUTINE_UPDATES } from "@shared/attention";
+import { ASSISTANT_ORDER, foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout, withAssistantOrder } from "./sidebarLayout";
 import { desktopName, type DesktopState, type SidebarAction } from "@shared/desktop";
 import { PrivateThreads } from "./PrivateThreads";
 import { ComposerSend } from "./ComposerSend";
@@ -11,14 +11,13 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowRightLeft, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, Pin, ListChecks, MessageSquare, MessagesSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowRightLeft, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, Pin, ListChecks, MessageSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   type ApprovalRequest,
   CLEANUP_DELAYS,
   DEFAULT_SNOOZE_MINUTES,
-  TITLE_LENGTHS,
   cleanupDueAt,
   EFFORT_LEVELS,
   snoozeLabel,
@@ -42,7 +41,6 @@ import {
   SETUP_ENV,
   USAGE_STOP_PERCENTS,
   MAX_BUILD_SLOTS,
-  MAX_IMAGE_BYTES,
   turnSource,
 } from "@shared/types";
 import {
@@ -74,7 +72,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { ContextMenu, ContextMenuCheckboxItem, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -97,6 +94,8 @@ import { showIdleCompactNotice } from "./compaction";
 import { CompactNotice } from "./CompactNotice";
 import { isMac, shortcutFor, shortcutLabel } from "./shortcuts";
 import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
+import { joinReply, type MessageRef, replyBlock, splitReply } from "@shared/messageRefs";
+import { ReplyQuote, useQuoteCheck } from "./MessageRefs";
 import { ChangeCounts } from "./ChangeCounts";
 import { ChangesPanel, useChangesPanel } from "./ChangesPanel";
 import { useTurnChanges } from "./turnChanges";
@@ -117,11 +116,11 @@ import { CUSTOM_APP, openAppOptions, type OpenApps } from "@shared/openIn";
 import { OpenInMenuItems } from "./OpenIn";
 import { CommitPrDialog } from "./CommitPr";
 import { QueuePanel } from "./QueuePanel";
-import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, threadDraftKey, useDraft } from "./drafts";
+import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DraftStore, drafts, forkDraftKey, newThreadDraftKey, replyDraftKey, threadDraftKey, useDraft } from "./drafts";
 import { linkedThreads, SettleChildrenDialog, StartedBy, ThreadNavContext } from "./ThreadRefs";
 import { ancestorIds, descendants, projectLabels, recentActivity, rollUp, type ThreadNode, threadsToSettle, unsettledDescendants } from "./threadTree";
 import { AttachedFile } from "./Attachments";
-import { fileSize, showSendFailure } from "./attachmentFiles";
+import { showSendFailure } from "./attachmentFiles";
 import { AttachButton, COMPOSER_ATTACHMENT_PROPS, ComposerAttachments, ComposerDropZone, pageOpen, sendWithComposerFiles, useComposerSend, useOpenPage, useOpenRef } from "./ComposerAttachments";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Autosave, useEdits } from "./settingsDraft";
@@ -156,7 +155,7 @@ import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
 import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
 import { AutoReadButton, ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
-import { UsageHistoryView } from "./UsageHistoryView";
+import { HISTORY_SUBTITLES, type HistoryTab, UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { recheckUsageOnFocus } from "./usageRecheck";
 import { WorkerModelsCard } from "./WorkerModelsCard";
@@ -206,7 +205,7 @@ type View =
   | { kind: "settings"; section?: SettingsSection }
   | { kind: "schedules" }
   | PeerView
-  | { kind: "usage-history"; provider: ProviderId };
+  | { kind: "usage-history"; provider: HistoryTab };
 
 /** Where the open thread is kept for the tab (sessionStorage), to open it again after a reload. */
 const OPEN_THREAD_KEY = "nimis:open-thread";
@@ -220,7 +219,7 @@ function shortDuration(ms: number): string {
 }
 
 /** When a settled thread will be cleaned up, in a few words, or null if it won't be. */
-type CleanupSettings = Pick<Settings, "cleanUpSettled" | "cleanUpSettledAfterHours">;
+type CleanupSettings = Pick<Settings, "cleanUpAfterHours">;
 function cleanupText(thread: Thread, settings: CleanupSettings | null, long = false): string | null {
   const due = settings && cleanupDueAt(thread, settings);
   if (!due) return null;
@@ -357,8 +356,8 @@ function ModelRadioGroups({ value, onChange, providers }: { value: string; onCha
   });
 }
 
-/** What's being dragged in the sidebar. A thread can only move among its own project's threads. */
-type Dragging = { kind: "project"; id: string } | { kind: "thread"; id: string; projectId: string };
+/** What's being dragged in the sidebar; an assistant by its home's id. A thread can only move among its own project's threads. */
+type Dragging = { kind: "project"; id: string } | { kind: "assistant"; id: string } | { kind: "thread"; id: string; projectId: string };
 
 /** Where a dragged item would land: before or after the item with this id. */
 type DropTarget = { id: string; place: DropPlace };
@@ -747,7 +746,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
       action={t.assistant || isWorking(t, tasks) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => actions.mutate(t.id, { action: "settle" }) }}
       depth={depth}
-      // The assistant is pinned above the projects.
+      // An assistant is dragged by the element around its row (see MacRows).
       drag={recentFirst || depth > 0 || t.assistant ? undefined : {
         dragging,
         anyDragging,
@@ -946,7 +945,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   const [editing, edit] = useState<{ host: DesktopState; id: string }>();
   const [settling, ask] = useState<{ host: DesktopState; thread: Thread; children: Thread[] } | null>(null);
   const owner = host?.directory?.sidebar;
-  const cleanupSettings = host ? owner?.settings ?? null : settings;
+  const cleanupSettings = host ? owner ? { cleanUpAfterHours: owner.settings.cleanUpSettled ? owner.settings.cleanUpSettledAfterHours : null } : null : settings;
   const autoSettle = host ? owner?.settings.autoSettleMerged ?? false : autoSettleDefault(settings);
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -977,10 +976,11 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
     setDropTarget(null);
   };
 
-  /** The ids `item` is reordered among: every project, or its project's active (unsettled, unsnoozed) threads. */
+  /** The ids `item` is reordered among: every project, every assistant's home, or its project's active (unsettled, unsnoozed) threads. */
   const siblingIds = (item: Dragging) =>
     item.kind === "project"
       ? projects.map((p) => p.id)
+      : item.kind === "assistant" ? assistants.map(t => t.projectId)
       : threads.filter(t => t.projectId === item.projectId && !t.snoozedUntil && !t.settledAt && !t.assistant).map(t => t.id);
 
   /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that moves anything. */
@@ -1002,7 +1002,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
     const ids = siblingIds(dragging);
     const next = moveId(ids, dragging.id, targetId, dropPlace(e));
     if (next !== ids) {
-      layout.order(dragging.kind === "project" ? mac : mac + "/threads/" + dragging.projectId, next);
+      layout.order(dragging.kind === "project" ? mac : dragging.kind === "assistant" ? ASSISTANT_ORDER : mac + "/threads/" + dragging.projectId, next);
     }
     endDrag();
   };
@@ -1184,7 +1184,14 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   };
   return <div onDragOver={() => dropTarget && setDropTarget(null)}
     onDragLeave={e => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}>
-    {assistants.map(assistant => <div key={assistant.id} className="pt-1">
+    {/* A linked Mac's assistants can't be arranged from here. While one is renamed, dragging the field's text isn't a move. */}
+    {assistants.map(assistant => <div key={assistant.id}
+      className={cn("relative pt-1", dragging?.kind === "assistant" && dragging.id === assistant.projectId && "opacity-50")}
+      draggable={!host && editingId !== assistant.id}
+      onDragStart={e => !host && editingId !== assistant.id && startDrag(e, { kind: "assistant", id: assistant.projectId })} onDragEnd={endDrag}
+      onDragOver={e => dragOver(e, assistant.projectId, dragging?.kind === "assistant")}
+      onDrop={e => drop(e, assistant.projectId, dragging?.kind === "assistant")}>
+      {dragging?.kind === "assistant" && dropTarget?.id === assistant.projectId && <DropLine place={dropTarget.place} />}
       {assistant.snoozedUntil !== null ? (
         <SnoozedThreadRow thread={assistant} repo={null} titling={false} active={openThreadId === assistant.id}
           renaming={editingId === assistant.id} wake={wakeText(assistant)} wakeLong={wakeText(assistant, true)}
@@ -1222,7 +1229,13 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const layout = useLayout();
+  const { refreshUsage, projects: savedProjects, threads: savedThreads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  // Everything below lists the assistants in the order the user dragged them into. It's only for show:
+  // the default one is marked on its home, never the first (see defaultAssistantHome).
+  const assistantOrder = layout.orders[ASSISTANT_ORDER];
+  const registered = useMemo(() => ordered(savedProjects, assistantOrder), [savedProjects, assistantOrder]);
+  const threads = useMemo(() => withAssistantOrder(savedThreads, registered), [savedThreads, registered]);
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   // refreshUsage is a new function each render but always does the same, so the first one is enough.
   useEffect(() => recheckUsageOnFocus(refreshUsage), []);
@@ -1247,7 +1260,6 @@ export function App() {
   const narrow = useNarrow();
   /** The sidebar thread whose name is being edited. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const layout = useLayout();
   /** A settle waiting on the user's answer about the threads it started. */
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -1441,7 +1453,7 @@ export function App() {
   // both name them. Kept while what's shown stays the same, as each pairing poll brings new objects.
   const linked = useMemo(() => linkedThreads(peers, pair.limited, (id, trustId) => setView({ kind: "peer", id, trustId })), [peers, pair.limited]);
   const elsewhere = useMemo(() => linked.elsewhere, [linked.key]);
-  const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: (threadId: string) => setView({ kind: "thread", threadId }), elsewhere }), [threads, tasks, allProjects, elsewhere]);
+  const threadNav = useMemo(() => ({ threads, tasks, projects: allProjects, open: openThreadAt, elsewhere }), [threads, tasks, allProjects, openThreadAt, elsewhere]);
 
   const openResult = (threadId: string, seq: number | null) => setView({ kind: "thread", threadId, ...(seq === null ? {} : { at: { seq } }) });
 
@@ -1734,7 +1746,7 @@ export function App() {
           />
         )}
         {view.kind === "usage-history" && (
-          <FormPage title="Usage history" subtitle={view.provider === "codex" ? "Codex requests and ChatGPT subscription limits." : "Where Claude usage went by day, project and thread."}>
+          <FormPage title="Usage history" subtitle={HISTORY_SUBTITLES[view.provider]}>
             <UsageHistoryView provider={view.provider} onProviderChange={(provider) => setView({ kind: "usage-history", provider })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
           </FormPage>
         )}
@@ -1840,6 +1852,10 @@ const Composer = memo(function Composer({
   dropZone: RefObject<HTMLElement | null>;
 }) {
   const [draft, setDraft] = useDraft(threadDraftKey(threadId));
+  /** The message being replied to, as the block the message will start with. */
+  const [replyDraft, setReplyDraft] = useDraft(replyDraftKey(threadId));
+  const { block, reply } = useMemo(() => splitReply(replyDraft), [replyDraft]);
+  const quoteCheck = useQuoteCheck();
   const guard = useComposerSend(threadDraftKey(threadId));
   const open = useOpenRef();
   /** In a hands-free conversation with the assistant, which takes the microphone from dictation meanwhile. */
@@ -1867,8 +1883,11 @@ const Composer = memo(function Composer({
   // Rejects when it fails, so the composer keeps the attachments to try again.
   const send = async (files: PromptInputMessage["files"]) => {
     try {
-      const text = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
-      if (!text && !files.length) return;
+      const body = [...quotes.map(quoteBlock), draft.trim()].filter(Boolean).join("\n\n");
+      if (!body && !files.length) return;
+      const text = joinReply(block, body);
+      // Rejected, so the attachments stay too.
+      if (!(await quoteCheck.check(text))) throw new Error("Not sent.");
       const signal = guard.signal();
       try {
         checkCommand(text, provider, !!sessionId, files.length > 0);
@@ -1882,6 +1901,7 @@ const Composer = memo(function Composer({
       }
       // Kept (read-only) until it's sent, so closing the window while big files copy doesn't lose the text.
       if (drafts.get(threadDraftKey(threadId)) === draft) setDraft("");
+      if (drafts.get(replyDraftKey(threadId)) === replyDraft) setReplyDraft("");
       removeQuotes(quotes);
     } finally {
       guard.done();
@@ -1893,9 +1913,11 @@ const Composer = memo(function Composer({
   return (
     <>
       {fillDialog}
+      {quoteCheck.dialog}
       <PromptInput className={composerClass} onSubmitCapture={guard.onSubmitCapture} onSubmit={(message) => send(message.files)} {...COMPOSER_ATTACHMENT_PROPS}>
         <ComposerDropZone zone={dropZone} disabled={!canSend || guard.sending} />
         <ComposerAttachments progress={guard.progress} cancelState={guard.cancelState} onCancel={guard.cancel} />
+        {reply && <ReplyQuote reply={reply} className="px-3 pt-3 pb-1" onRemove={guard.sending ? undefined : () => setReplyDraft("")} />}
         {quotes.length > 0 && (
           <div className="flex max-h-28 w-full flex-wrap gap-2 overflow-y-auto px-3 pt-3 pb-1">
             {quotes.map((quote, index) => (
@@ -1911,7 +1933,7 @@ const Composer = memo(function Composer({
         <PromptInputBody>
           <CommandTextarea textareaRef={textareaRef} placeholder={placeholder} value={draft} setValue={setDraft}
             threadId={threadId} sessionId={sessionId} providers={[provider]} model={model} onModel={m => void setModel(threadId, m)}
-            canClear={assistant && !busy} quoted={quotes.length > 0} disabled={!canSend} readOnly={guard.sending} />
+            canClear={assistant && !busy} quoted={quotes.length > 0 || !!reply} disabled={!canSend} readOnly={guard.sending} />
         </PromptInputBody>
         <PromptInputFooter className={conversing ? "max-md:flex-wrap max-md:[&>div:first-child]:min-w-16" : undefined}>
           <ComposerOptions model={model} activeSettings={activeSettings} permissionChange={permissionChange} provider={provider} threadId={threadId} permissionMode={permissionMode} effort={effort} />
@@ -2146,6 +2168,10 @@ const ThreadView = memo(function ThreadView({
     drafts.set(key, [drafts.get(key), text].filter(Boolean).join("\n"));
     composer.current.focus();
   }, [thread.id]);
+  const replyTo = useCallback((ref: MessageRef) => {
+    drafts.set(replyDraftKey(thread.id), replyBlock(ref));
+    composer.current?.focus();
+  }, [thread.id]);
   const chat = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (canCompose && composer.current && !touchScreen() && !holdsKeys(document.activeElement)) focusAtEnd(composer.current);
@@ -2346,6 +2372,7 @@ const ThreadView = memo(function ThreadView({
             turns={turns}
             onOpenTurn={onOpenTurn}
             onDraftReply={canCompose ? draftReply : undefined}
+            onReply={canCompose ? replyTo : undefined}
             onOpenLocal={onOpenLocal}
             onOpenThread={onOpenThread}
             openAgent={openAgent}
@@ -2767,6 +2794,7 @@ function NewThread({
     else if (!selection && !template) choose({ workspace: projectDefaults.workspace });
   }, [requested, request]);
   const reply = useForkReply(parent?.id, fork?.seq);
+  const quoteCheck = useQuoteCheck();
   const open = useOpenRef();
   useOpenPage(draftKey);
   const page = useRef<HTMLDivElement>(null);
@@ -2814,6 +2842,11 @@ function NewThread({
       checkCommand(selected ? rolePrompt(selected, prompt) : prompt, provider, false, files.length > 0);
       if (fork && !parent) throw new Error("The thread to fork has been deleted.");
       signal = guard.signal();
+      if (!(await quoteCheck.check(prompt))) {
+        // Shown as cancelled, which it was, rather than failed.
+        guard.cancel();
+        throw signal?.reason;
+      }
       const created = await upsertThread(sendWithComposerFiles(files, { onProgress: guard.onProgress, signal, commit: guard.commit }, (attachments) => window.nimis.createThread({
         projectId: project.id,
         workerRole: selected && { id: selected.id, updatedAt: selected.updatedAt },
@@ -2940,6 +2973,7 @@ function NewThread({
         </PromptInput>
         {/* Outside the form: see Composer. */}
         {fillDialog}
+        {quoteCheck.dialog}
         <p className="text-center text-xs text-muted-foreground/80">
           {fork ? (
             <>
@@ -3142,18 +3176,20 @@ function ProjectSettings({
 
 /** The parts of the Settings page, in the order its side menu lists them. */
 const SETTINGS_SECTIONS = [
-  { id: "general", label: "General", icon: SlidersHorizontal, description: "Startup, worktrees, apps, storage and maintenance." },
-  { id: "appearance", label: "Appearance", icon: Palette, description: "Light, dark and your own themes." },
-  { id: "threads", label: "Threads", icon: MessagesSquare, description: "Defaults, timeline, naming, cleanup and templates." },
-  { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
-  { id: "voice", label: "Voice", icon: Mic, description: "Dictation, read aloud, Siri and Even G2 glasses." },
+  { id: "general", label: "General", icon: SlidersHorizontal, description: "Providers, new threads, apps, startup, names and folders." },
+  { id: "appearance", label: "Appearance", icon: Palette, description: "Themes, tool calls, progress messages and web images." },
   { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
-  { id: "github", label: "Integrations", icon: GitPullRequest, description: "GitHub, PR automation and Jira." },
-  { id: "usage", label: "Usage", icon: Gauge, description: "Weekly limits and usage history." },
+  { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
+  { id: "github", label: "GitHub and Jira", icon: GitPullRequest, description: "Links, settling, PR follow-up, re-reviews and PR writing." },
+  { id: "usage", label: "Usage and limits", icon: Gauge, description: "Weekly limits, workers' models, bypass checks and relaunches." },
+  { id: "templates", label: "Templates", icon: FileText, description: "Templates, snippets and worker roles." },
+  { id: "voice", label: "Voice", icon: Mic, description: "Dictation, read aloud, Siri and Even G2 glasses." },
+  { id: "storage", label: "Storage and maintenance", icon: HardDrive, description: "Cleanup, disk use, build turns and relaunching." },
   { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use Nimis from your phone or another computer. Changes apply at once." },
 ] as const;
 
-export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"] | "new-threads" | "templates" | "disk" | "read-aloud";
+/** A section, or a part of one to scroll to. */
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"] | "disk";
 
 function Heading({ children, id }: { children: string; id?: string }) {
   return <h3 id={id} className="mt-2 scroll-mt-14 text-sm font-semibold">{children}</h3>;
@@ -3230,22 +3266,10 @@ function ReReviewSettings({ threads }: { threads: Thread[] }) {
   );
 }
 
-function AttentionCard({ rules, change }: { rules: typeof defaultAttentionRules; change: (value: typeof rules) => void }) {
-  const labels: Record<Delivery, string> = { silent: "Silent", inbox: "Inbox", digest: "Digest", immediate: "Immediate" };
-  return <Card className="gap-0 py-0">
-    <div className="space-y-1 p-4">
-      <h3 className="text-sm font-medium">Attention</h3>
-      <p className="text-xs text-muted-foreground">Switch modes in Notifications. Silent keeps results in the thread. Inbox also highlights unread results. Digest sends one catch-up when you leave the mode. Immediate uses enabled alerts.</p>
-      <p className="text-xs text-muted-foreground">Decisions include requests for input and urgent phone messages. Pending decisions stay visible until answered. Only immediate replies can auto-read.</p>
-    </div>
-    {(["normal", "focus"] as const).map(mode => (["routine", "decision"] as const).map(kind => {
-      const label = (mode === "normal" ? "Normal" : "Focus") + (kind === "routine" ? " · Routine updates" : " · Decisions");
-      return <SettingRow key={label} title={label}>
-        <OptionSelect label={label} options={deliveries.map(value => ({ value, label: labels[value] }))} value={rules[mode][kind]}
-          onChange={value => change({ ...rules, [mode]: { ...rules[mode], [kind]: value } })} />
-      </SettingRow>;
-    }))}
-  </Card>;
+/** The cleanup menu: never, or a delay. One set outside the usual ones (through the API) is still shown, in hours. */
+function cleanupOptions(hours: number | null) {
+  const delays = withCurrent(CLEANUP_DELAYS.map((d) => d.value), hours);
+  return [{ value: "null", label: "Never" }, ...delays.map((h) => ({ value: String(h), label: `After ${CLEANUP_DELAYS.find((d) => d.value === h)?.label ?? `${h} hours`}` }))];
 }
 
 /**
@@ -3288,13 +3312,11 @@ function SettingsView({
 }) {
   const defaultHome = defaultAssistantHome(projects, settings);
   /** The assistant the voice shortcut and the glasses ask. */
-  const recipientThread = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome);
-  const assistantRecipient = recipientThread?.title;
+  const assistantRecipient = threads.find(t => t.assistant && !t.assistantDisabled && t.projectId === defaultHome)?.title;
   /** Why the glasses' replies can't go to the phone too (see Settings.glassesPhoneReplies), if they can't. */
   const glassesPhoneBlocked = !settings.ntfyTopic ? "Set up phone notifications first, in Settings → Notifications."
     : !settings.alertPreview ? "Turn on alert previews first, in Settings → Notifications."
     : null;
-  const glassesPhoneHeld = recipientThread && rulesFor(settings, recipientThread)[settings.attentionMode].decision !== "immediate";
   const [selectedHome, selectHome] = useState<string>();
   const { patch, pending, errors } = useEdits(preferences);
   const draft = { ...settings, ...patch };
@@ -3323,8 +3345,7 @@ function SettingsView({
   const readAloud = useReadAloudState();
   const hours = draft.phoneQuietHours;
   const invalidHours = hours.enabled && (!hours.start || !hours.end || hours.start === hours.end);
-  const active = section === "templates" || section === "new-threads" ? "threads" : section === "disk" ? "general"
-    : section === "read-aloud" ? "voice" : section ?? (narrow ? null : "general");
+  const active = section === "disk" ? "storage" : section ?? (narrow ? null : "general");
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
     if (section) scroller.current?.querySelector('#section-' + section)?.scrollIntoView();
@@ -3340,17 +3361,22 @@ function SettingsView({
       case "general":
         return (
           <>
-            <Heading>Workspace and startup</Heading>
+            <Heading>Providers</Heading>
+            <ProvidersCard draft={draft} set={set} />
+            <Heading>New threads</Heading>
             <Card className="gap-0 py-0">
-              <SettingRow id="branch-prefix" title="Branch prefix" description="Added to the start of each new worktree branch name.">
-                <Input id="branch-prefix" className="font-mono text-xs" value={draft.branchPrefix} onChange={(e) => set("branchPrefix", e.target.value)} />
+              <SettingRow title="Model">
+                <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} providers={draft.providers} />
               </SettingRow>
-              <SettingRow id="worktrees-dir" title="Worktrees folder" description="Nimis creates a subfolder for each project.">
-                <Input id="worktrees-dir" className="font-mono text-xs" value={draft.worktreesDir} onChange={(e) => set("worktreesDir", e.target.value)} />
+              <SettingRow title="Reasoning effort" description="How much threads think before answering.">
+                <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
               </SettingRow>
-              <SettingRow id="clones-dir" title="Clones folder" description="Where this computer clones GitHub repositories that agents add as projects, each in a folder named after it. Existing files are never overwritten.">
-                <Input id="clones-dir" className="font-mono text-xs" value={draft.clonesDir} onChange={(e) => set("clonesDir", e.target.value)} />
+              <SettingRow title="Permissions" description="How tool calls are handled.">
+                <PermissionSelect provider={draft.providers.length === 1 ? draft.providers[0] : undefined} value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
               </SettingRow>
+            </Card>
+            <Heading>Apps and startup</Heading>
+            <Card className="gap-0 py-0">
               <OpenAppSetting target="editor" draft={draft} set={set} />
               <OpenAppSetting target="terminal" draft={draft} set={set} />
               <SettingRow
@@ -3365,80 +3391,7 @@ function SettingsView({
                 <Checkbox id="resume-on-launch" checked={draft.resumeOnLaunch} onCheckedChange={(v) => set("resumeOnLaunch", v === true)} />
               </SettingRow>
             </Card>
-            <Heading id="section-disk">Storage</Heading>
-            <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
-            <Heading>Maintenance</Heading>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                title="Automatic relaunches"
-                description={draft.relaunchPolicy === "approve"
-                  ? <SettingWarning>Any thread or CLI request can stop all sessions, sign and run new code and apply database changes without confirmation.</SettingWarning>
-                  : "Applies to threads and the command line. You can always relaunch here."}
-                details="Choose Never to block thread and CLI requests. Ask requires confirmation. Approve includes builds and skips confirmation even with database warnings."
-              >
-                <OptionSelect label="Automatic relaunches" options={RELAUNCH_POLICIES} value={draft.relaunchPolicy} onChange={(v) => set("relaunchPolicy", v)} />
-              </SettingRow>
-            </Card>
-            <RelaunchCard />
-          </>
-        );
-      case "threads":
-        return (
-          <>
-            <Heading id="section-new-threads">Providers</Heading>
-            <ProvidersCard draft={draft} set={set} />
-            <Heading>New threads</Heading>
-            <Card className="gap-0 py-0">
-              <SettingRow title="Model">
-                <ModelSelect value={draft.defaultModel} onChange={(v) => set("defaultModel", v)} providers={draft.providers} />
-              </SettingRow>
-              <SettingRow
-                title="Utility model"
-                description="Names threads and generates optional headlines and spoken summaries."
-                details="A fast, cheap model is enough. On a plan, its use counts toward that provider's limits."
-              >
-                <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
-              </SettingRow>
-              <SettingRow title="Permissions" description="How tool calls are handled.">
-                <PermissionSelect provider={draft.providers.length === 1 ? draft.providers[0] : undefined} value={draft.defaultPermissionMode} onChange={(v) => set("defaultPermissionMode", v)} />
-              </SettingRow>
-              <SettingRow title="Reasoning effort" description="How much threads think before answering.">
-                <EffortSelect value={draft.defaultEffort} onChange={(v) => set("defaultEffort", v)} />
-              </SettingRow>
-              <SettingRow
-                title="Safety and sandbox checks in bypass mode"
-                description={draft.bypassAsks === "approve"
-                  ? <SettingWarning>Threads can leave the sandbox, change protected files or delete your home folder or filesystem root without asking.</SettingWarning>
-                  : draft.bypassAsks === "reject"
-                    ? <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>
-                    : "You or a watcher with bypass permissions can approve these requests."}
-                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Reject immediately denies safety and sandbox requests. Your ask rules, hooks, organization limits and in-person requests still apply. Linked account classifier requests still ask."
-              >
-                <OptionSelect label="Safety and sandbox checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
-              </SettingRow>
-            </Card>
-            <Heading>Messages and attachments</Heading>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                id="load-remote-images"
-                title="Load web images automatically"
-                description="Image hosts can see your IP address and when you view a chat. Turn this off to load individual images on demand."
-                compact
-              >
-                <Checkbox id="load-remote-images" checked={draft.loadRemoteImages} onCheckedChange={(v) => set("loadRemoteImages", v === true)} />
-              </SettingRow>
-              <SettingRow
-                id="resize-images"
-                title="Resize large attached images"
-                description={`Shrink images over ${fileSize(MAX_IMAGE_BYTES)} to send them inline. When off, the agent reads the original file from disk.`}
-                compact
-              >
-                <Checkbox id="resize-images" checked={draft.resizeImages} onCheckedChange={(v) => set("resizeImages", v === true)} />
-              </SettingRow>
-            </Card>
-            <Heading>Timeline</Heading>
-            <TimelineSettings draft={draft} set={set} />
-            <Heading>Thread names</Heading>
+            <Heading>Names and folders</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 id="auto-title"
@@ -3450,76 +3403,93 @@ function SettingsView({
                 <Checkbox id="auto-title" checked={draft.autoTitle} onCheckedChange={(v) => set("autoTitle", v === true)} />
               </SettingRow>
               <SettingRow
-                title="Name length"
-                description="Generated names aim for this length and can use extra words to finish a phrase."
-                details="Branch names for new worktrees are shorter still. Applies the next time a thread is named."
+                title="Utility model"
+                description="Names threads, and writes headlines and spoken summaries for the assistant's replies."
+                details="A fast, cheap model is enough. Each assistant reply uses one small call for its headline. On a plan, its use counts toward that provider's limits."
               >
-                <OptionSelect label="Name length" options={TITLE_LENGTHS} value={String(draft.titleMaxWords)} onChange={(v) => set("titleMaxWords", Number(v))} />
+                <ModelSelect label="Utility model" value={draft.utilityModel} onChange={(v) => set("utilityModel", v)} providers={draft.providers} />
+              </SettingRow>
+              <SettingRow id="branch-prefix" title="Branch prefix" description="Added to the start of each new worktree branch name.">
+                <Input id="branch-prefix" className="font-mono text-xs" value={draft.branchPrefix} onChange={(e) => set("branchPrefix", e.target.value)} />
+              </SettingRow>
+              <SettingRow id="worktrees-dir" title="Worktrees folder" description="Nimis creates a subfolder for each project.">
+                <Input id="worktrees-dir" className="font-mono text-xs" value={draft.worktreesDir} onChange={(e) => set("worktreesDir", e.target.value)} />
+              </SettingRow>
+              <SettingRow id="clones-dir" title="Clones folder" description="Where this computer clones GitHub repositories that agents add as projects, each in a folder named after it. Existing files are never overwritten.">
+                <Input id="clones-dir" className="font-mono text-xs" value={draft.clonesDir} onChange={(e) => set("clonesDir", e.target.value)} />
               </SettingRow>
             </Card>
-            <Heading>Other computers</Heading>
+          </>
+        );
+      case "appearance":
+        return (
+          <>
+            <AppearanceSettings />
+            <Heading>Timeline</Heading>
+            <TimelineSettings draft={draft} set={set} />
             <Card className="gap-0 py-0">
               <SettingRow
-                id="hide-from-computers"
-                title="Hide threads from other computers"
-                description="Linked desktops can't see or reach threads on this one. Your phone still can."
-                details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts or schedules, and forks of one, begin hidden too. A thread started from another computer stays visible there. Assistants are never hidden. A browser paired through remote access counts as a phone, even on another computer."
+                id="load-remote-images"
+                title="Load web images automatically"
+                description="Image hosts can see your IP address and when you view a chat. Turn this off to load individual images on demand."
                 compact
               >
-                <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
+                <Checkbox id="load-remote-images" checked={draft.loadRemoteImages} onCheckedChange={(v) => set("loadRemoteImages", v === true)} />
               </SettingRow>
             </Card>
-            <Heading>Cleanup and build limits</Heading>
+          </>
+        );
+      case "notifications":
+        return (
+          <>
+            <Card className="gap-0 py-0">
+              <SettingRow title="Attention mode" description="Focus batches routine updates until you switch modes. Decisions alert immediately."
+                details="Change routine updates for each assistant in Settings → Assistant. Phone quiet hours and thread snoozes still apply. Wake alarms are separate.">
+                <OptionSelect label="Attention mode" value={draft.attentionMode} onChange={mode => set("attentionMode", mode)}
+                  options={[{ value: "normal", label: "Normal" }, { value: "focus", label: "Focus" }]} />
+              </SettingRow>
+              <SettingRow
+                id="alert-notify"
+                title="Show desktop notifications"
+                description="While you're in another app. Also bounces the Dock icon once, or flashes the taskbar button on Windows and Linux."
+                details="With previews on, approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Questions, assistant settings proposals and catch-ups offer only Open. Opening the thread clears the notification."
+                compact
+              >
+                <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
+              </SettingRow>
+              <SettingRow id="alert-sound" title="Play a sound" description="Only for threads you aren’t viewing." compact>
+                <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
+              </SettingRow>
+              <SettingRow id="alert-preview" title="Show alert previews" description="Include details in desktop and phone alerts, including catch-ups. Turn off for shared screens. Read aloud has separate controls." compact>
+                <Checkbox id="alert-preview" checked={draft.alertPreview} onCheckedChange={v => set("alertPreview", v === true)} />
+              </SettingRow>
+            </Card>
+            <Heading>Phone notifications</Heading>
+            <PhoneNotificationsCard
+              topic={destination.ntfyTopic}
+              token={destination.ntfyToken}
+              hours={hours}
+              invalidHours={invalidHours}
+              onTopic={ntfyTopic => editDestination({
+                ntfyTopic,
+                ntfyToken: notificationOrigin(ntfyTopic) === notificationOrigin(destination.ntfyTopic) ? destination.ntfyToken : "",
+              })}
+              onToken={ntfyToken => editDestination({ ...destination, ntfyToken })}
+              onHours={(v) => set("phoneQuietHours", !v.enabled && invalidHours ? { ...settings.phoneQuietHours, enabled: false } : v)}
+            />
+            <Heading>Wake-up alarms</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
-                id="clean-up-settled"
-                title="Clean up settled threads"
-                description="Deletes a settled thread, its worktree and its branch after a while."
-                details="A thread whose worktree has work that would be lost is kept, as is a branch with unmerged commits. Changing the delay applies to threads already settled."
+                compact
+                id="wake-alarms"
+                title="Allow wake-up alarms"
+                description="Ask the assistant or a thread to “wake me when all three builds pass.” Alternating tones and a short spoken reason repeat until you choose Stop alarm."
+                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your Mac awake and audible. Unlock to stop. Sends a high-priority backup to the phone topic above if configured."
               >
-                <div className="flex items-center gap-3">
-                  <Checkbox id="clean-up-settled" checked={draft.cleanUpSettled} onCheckedChange={(v) => set("cleanUpSettled", v === true)} />
-                  <Select
-                    value={String(draft.cleanUpSettledAfterHours)}
-                    onValueChange={(v) => set("cleanUpSettledAfterHours", Number(v))}
-                    disabled={!draft.cleanUpSettled}
-                  >
-                    <SelectTrigger className="flex-1" aria-label="Clean up after">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(CLEANUP_DELAYS.some((d) => d.value === draft.cleanUpSettledAfterHours)
-                        ? CLEANUP_DELAYS
-                        : // A delay set outside these options (through the API) is still shown, in hours.
-                          [...CLEANUP_DELAYS, { value: draft.cleanUpSettledAfterHours, label: `${draft.cleanUpSettledAfterHours} hours` }]
-                      ).map((d) => (
-                        <SelectItem key={d.value} value={String(d.value)}>
-                          After {d.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                <Checkbox id="wake-alarms" checked={draft.wakeAlarms} onCheckedChange={(v) => set("wakeAlarms", v === true)} />
               </SettingRow>
+              <AlarmTest />
             </Card>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                id="build-slots"
-                title="Take turns at heavy builds and tests"
-                description="Threads ask Nimis for a slot before a full build or test run, and wait while all slots are in use, so the machine stays responsive."
-                details="Top-level threads, including the assistant, and threads answering you directly go first. Other delegated threads catch up after waiting 10 minutes. A slot is freed when its thread releases it, or when its turn ends and no background task started with the slot still runs. Turning slots on applies to sessions that start afterwards."
-              >
-                <OptionSelect
-                  id="build-slots"
-                  label="Heavy builds and tests"
-                  options={BUILD_SLOT_OPTIONS}
-                  value={draft.buildSlots === null ? "off" : String(draft.buildSlots)}
-                  onChange={(v) => set("buildSlots", v === "off" ? null : Number(v))}
-                />
-              </SettingRow>
-            </Card>
-            <Heading id="section-templates">Templates, snippets and worker roles</Heading>
-            <TemplatesSettings syncTemplate={syncTemplate} templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />
           </>
         );
       case "github":
@@ -3542,21 +3512,6 @@ function SettingsView({
               compact
             >
               <Checkbox id="auto-settle-merged" checked={draft.autoSettleMerged} onCheckedChange={(v) => set("autoSettleMerged", v === true)} />
-            </SettingRow>
-            <SettingRow
-              id="commit-instructions"
-              title="Commit and PR writing"
-              description="Your instructions for the commit messages and PRs the utility model writes for a thread's Commit & PR."
-              details="Added to the model's own guidance, and followed over it. The repository's PR template, if it has one, shapes the description too. You edit the text before anything is committed or pushed."
-              stacked
-            >
-              <Textarea
-                id="commit-instructions"
-                className="min-h-20 text-xs"
-                placeholder="For example: Use Conventional Commits. Keep PR descriptions to a few bullet points."
-                value={draft.commitInstructions}
-                onChange={(e) => set("commitInstructions", e.target.value)}
-              />
             </SettingRow>
             <SettingRow
               id="resolve-conflicts"
@@ -3594,6 +3549,21 @@ function SettingsView({
               <Checkbox id="post-re-reviews" checked={draft.postReReviews} onCheckedChange={(v) => set("postReReviews", v === true)} />
             </SettingRow>
             <SettingRow
+              id="commit-instructions"
+              title="Commit and PR writing"
+              description="Your instructions for the commit messages and PRs the utility model writes for a thread's Commit & PR."
+              details="Added to the model's own guidance, and followed over it. The repository's PR template, if it has one, shapes the description too. You edit the text before anything is committed or pushed."
+              stacked
+            >
+              <Textarea
+                id="commit-instructions"
+                className="min-h-20 text-xs"
+                placeholder="For example: Use Conventional Commits. Keep PR descriptions to a few bullet points."
+                value={draft.commitInstructions}
+                onChange={(e) => set("commitInstructions", e.target.value)}
+              />
+            </SettingRow>
+            <SettingRow
               id="jira-site"
               title="Jira site"
               description="Used to recognize ticket keys like ABC-123 and open them in Jira."
@@ -3608,64 +3578,6 @@ function SettingsView({
               />
             </SettingRow>
           </Card>
-        );
-      case "notifications":
-        return (
-          <>
-            <Card className="gap-0 py-0">
-              <SettingRow title="Attention mode" description="Focus batches routine updates until you switch modes. Decisions alert immediately unless you change an assistant’s rules."
-                details="Change delivery for each assistant in Settings → Assistant. Phone quiet hours and thread snoozes still apply. Wake alarms are separate.">
-                <OptionSelect label="Attention mode" value={draft.attentionMode} onChange={mode => set("attentionMode", mode)}
-                  options={[{ value: "normal", label: "Normal" }, { value: "focus", label: "Focus" }]} />
-              </SettingRow>
-              <SettingRow id="alert-preview" title="Show alert previews" description="Include details in desktop and phone alerts, including catch-ups. Turn off for shared screens. Read aloud has separate controls." compact>
-                <Checkbox id="alert-preview" checked={draft.alertPreview} onCheckedChange={v => set("alertPreview", v === true)} />
-              </SettingRow>
-              <SettingRow id="alert-sound" title="Play a sound" description="Only for threads you aren’t viewing." compact>
-                <Checkbox id="alert-sound" checked={draft.alertSound} onCheckedChange={(v) => set("alertSound", v === true)} />
-              </SettingRow>
-            </Card>
-            <Heading>Desktop alerts</Heading>
-            <Card className="gap-0 py-0">
-              <SettingRow id="alert-bounce" title="Bounce the Dock icon" description="Once, while you're in another app. Flashes the taskbar button on Windows and Linux." compact>
-                <Checkbox id="alert-bounce" checked={draft.alertBounce} onCheckedChange={(v) => set("alertBounce", v === true)} />
-              </SettingRow>
-              <SettingRow
-                id="alert-notify"
-                title="Show desktop notifications"
-                description="While you're in another app. Some immediate approvals offer actions when previews are on."
-                details="Questions, assistant settings proposals and catch-ups offer only Open. Other approvals offer Allow and Deny when the full call fits, or Deny and Open otherwise. Opening the thread clears the notification."
-                compact
-              >
-                <Checkbox id="alert-notify" checked={draft.alertNotify} onCheckedChange={(v) => set("alertNotify", v === true)} />
-              </SettingRow>
-            </Card>
-            <Card className="gap-0 py-0">
-              <SettingRow
-                compact
-                id="wake-alarms"
-                title="Allow wake-up alarms"
-                description="Ask the assistant or a thread to “wake me when all three builds pass.” Alternating tones and a short spoken reason repeat until you choose Stop alarm."
-                details="Allows agents to ring via wake_user independently of ordinary alerts. Only preset phrases are spoken. Sound reaches full app volume in about 30 seconds. Keep Nimis running and your Mac awake and audible. Unlock to stop. Sends a high-priority backup to the phone topic below if configured."
-              >
-                <Checkbox id="wake-alarms" checked={draft.wakeAlarms} onCheckedChange={(v) => set("wakeAlarms", v === true)} />
-              </SettingRow>
-              <AlarmTest />
-            </Card>
-            <Heading>Phone notifications</Heading>
-            <PhoneNotificationsCard
-              topic={destination.ntfyTopic}
-              token={destination.ntfyToken}
-              hours={hours}
-              invalidHours={invalidHours}
-              onTopic={ntfyTopic => editDestination({
-                ntfyTopic,
-                ntfyToken: notificationOrigin(ntfyTopic) === notificationOrigin(destination.ntfyTopic) ? destination.ntfyToken : "",
-              })}
-              onToken={ntfyToken => editDestination({ ...destination, ntfyToken })}
-              onHours={(v) => set("phoneQuietHours", !v.enabled && invalidHours ? { ...settings.phoneQuietHours, enabled: false } : v)}
-            />
-          </>
         );
       case "usage":
         return (
@@ -3700,6 +3612,72 @@ function SettingsView({
               </SettingRow>
             </Card>
             <WorkerModelsCard rules={draft.workerModels} providers={draft.providers} usage={usage} stopPercent={draft.usageStopPercent} onChange={(v) => set("workerModels", v)} />
+            <Heading>Approvals</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                title="Safety and sandbox checks in bypass mode"
+                description={draft.bypassAsks === "approve"
+                  ? <SettingWarning>Threads can leave the sandbox, change protected files or delete your home folder or filesystem root without asking.</SettingWarning>
+                  : draft.bypassAsks === "reject"
+                    ? <SettingWarning>Threads that need one of these calls are refused, and have to work around it or stop.</SettingWarning>
+                    : "You or a watcher with bypass permissions can approve these requests."}
+                details="Ask waits for you or a watcher, including the assistant. Approve allows even wide deletions. Reject immediately denies safety and sandbox requests. Your ask rules, hooks, organization limits and in-person requests still apply. Linked account classifier requests still ask."
+              >
+                <OptionSelect label="Safety and sandbox checks in bypass mode" options={BYPASS_ASKS} value={draft.bypassAsks} onChange={(v) => set("bypassAsks", v)} />
+              </SettingRow>
+              <SettingRow
+                title="Automatic relaunches"
+                description={draft.relaunchPolicy === "approve"
+                  ? <SettingWarning>Any thread or CLI request can stop all sessions, sign and run new code and apply database changes without confirmation.</SettingWarning>
+                  : "Applies to threads and the command line. You can always relaunch in Storage and maintenance."}
+                details="Choose Never to block thread and CLI requests. Ask requires confirmation. Approve includes builds and skips confirmation even with database warnings."
+              >
+                <OptionSelect label="Automatic relaunches" options={RELAUNCH_POLICIES} value={draft.relaunchPolicy} onChange={(v) => set("relaunchPolicy", v)} />
+              </SettingRow>
+            </Card>
+          </>
+        );
+      case "templates":
+        return <TemplatesSettings syncTemplate={syncTemplate} templates={templates} projects={projects.filter((p) => !p.assistant)} providers={settings.providers} />;
+      case "storage":
+        return (
+          <>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="clean-up-settled"
+                title="Clean up settled threads"
+                description="Deletes a settled thread, its worktree and its branch after a while."
+                details="A thread whose worktree has work that would be lost is kept, as is a branch with unmerged commits. Changing the delay applies to threads already settled."
+              >
+                <OptionSelect
+                  id="clean-up-settled"
+                  label="Clean up settled threads"
+                  options={cleanupOptions(draft.cleanUpAfterHours)}
+                  value={String(draft.cleanUpAfterHours)}
+                  onChange={(v) => set("cleanUpAfterHours", v === "null" ? null : Number(v))}
+                />
+              </SettingRow>
+            </Card>
+            <Heading id="section-disk">Disk use</Heading>
+            <StorageSettings projects={projects} threads={threads} onOpenThread={onOpenThread} onOpenProject={onOpenProject} />
+            <Heading>Builds</Heading>
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="build-slots"
+                title="Take turns at heavy builds and tests"
+                description="Threads ask Nimis for a slot before a full build or test run, and wait while all slots are in use, so the machine stays responsive."
+                details="Top-level threads, including the assistant, and threads answering you directly go first. Other delegated threads catch up after waiting 10 minutes. A slot is freed when its thread releases it, or when its turn ends and no background task started with the slot still runs. Turning slots on applies to sessions that start afterwards."
+              >
+                <OptionSelect
+                  id="build-slots"
+                  label="Heavy builds and tests"
+                  options={BUILD_SLOT_OPTIONS}
+                  value={draft.buildSlots === null ? "off" : String(draft.buildSlots)}
+                  onChange={(v) => set("buildSlots", v === "off" ? null : Number(v))}
+                />
+              </SettingRow>
+            </Card>
+            <RelaunchCard />
           </>
         );
       case "voice":
@@ -3748,7 +3726,7 @@ function SettingsView({
                 </SettingRow>
               )}
             </Card>
-            <Heading id="section-read-aloud">Read aloud · All devices</Heading>
+            <Heading>Read aloud · All devices</Heading>
             <Card className="gap-0 py-0">
               <SettingRow
                 id="read-aloud"
@@ -3789,9 +3767,8 @@ function SettingsView({
                     id="glasses-phone-replies"
                     title="Copy glasses replies to your phone"
                     description={glassesPhoneBlocked
-                      ?? (draft.glassesPhoneReplies && glassesPhoneHeld ? `Copies paused. In Settings → Assistant, set ${settings.attentionMode === "normal" ? "Normal" : "Focus"} · Decisions to Immediate for the default assistant.`
-                        : "Send an ntfy notification for replies shown on the glasses. Late replies follow your usual notification rules either way.")}
-                    details="Copies use the title “Nimis” and require immediate delivery for decisions. To hear them on AirPods, enable Announce Notifications for ntfy on your iPhone."
+                      ?? "Send an ntfy notification for replies shown on the glasses. Late replies are sent either way."}
+                    details="Copies use the title “Nimis”. To hear them on AirPods, enable Announce Notifications for ntfy on your iPhone."
                     compact
                   >
                     <Checkbox id="glasses-phone-replies" checked={draft.glassesPhoneReplies && !glassesPhoneBlocked} disabled={!!glassesPhoneBlocked}
@@ -3802,10 +3779,24 @@ function SettingsView({
             )}
           </>
         );
-      case "appearance":
-        return <AppearanceSettings />;
       case "remote-access":
-        return <><DesktopSettings pair={desktops} threads={threads} openThread={onOpenThread} openPeer={onOpenPeer} /><RemoteAccessCard /></>;
+        return (
+          <>
+            <DesktopSettings pair={desktops} threads={threads} openThread={onOpenThread} openPeer={onOpenPeer} />
+            <Card className="gap-0 py-0">
+              <SettingRow
+                id="hide-from-computers"
+                title="Hide threads from other computers"
+                description="Linked desktops can't see or reach threads on this one. Your phone still can."
+                details="Covers lists, messages, notifications and agents there, and applies to every thread without its own choice. A thread's right-click menu can hide or show that thread alone. Threads that a hidden thread starts or schedules, and forks of one, begin hidden too. A thread started from another computer stays visible there. Assistants are never hidden. A browser paired through remote access counts as a phone, even on another computer."
+                compact
+              >
+                <Checkbox id="hide-from-computers" checked={draft.hideFromComputers} onCheckedChange={(v) => set("hideFromComputers", v === true)} />
+              </SettingRow>
+            </Card>
+            <RemoteAccessCard />
+          </>
+        );
       case "assistant": {
         const homes = projects.filter(p => p.assistant);
         const primary = defaultHome;
@@ -3829,8 +3820,13 @@ function SettingsView({
             {(selected === "new" || home) && <AssistantCard key={assistant?.id ?? selected} settings={settings} assistant={assistant} home={home?.path}
               homeId={home?.id} homeName={home?.name} additional={!home && !!homes.length} onOpenThread={onOpenThread} />}
             {(assistant || !homes.length || selected === primary) && <AssistantPreferencesCard key={`preferences-${assistant?.id}`} assistantId={assistant?.assistantId} threadId={assistant?.id} />}
-            {assistant?.assistantId && <AttentionCard rules={draft.attentionRules[assistant.assistantId] ?? defaultAttentionRules}
-              change={rules => set("attentionRules", { ...draft.attentionRules, [assistant.assistantId!]: rules })} />}
+            {assistant?.assistantId && <Card className="gap-0 py-0">
+              <SettingRow id="routine-updates" title="Routine updates" description="When this assistant finishes. Requests for input and urgent messages always alert."
+                details="Alert uses your enabled alerts, or one catch-up after Focus, and lets replies auto-read. Highlight only marks unread results in the sidebar. Silent keeps them in the thread. During phone quiet hours, whatever only a GitHub update led to waits.">
+                <OptionSelect id="routine-updates" label="Routine updates" options={[...ROUTINE_UPDATES]} value={draft.routineUpdates[assistant.assistantId] ?? "alert"}
+                  onChange={value => set("routineUpdates", { ...draft.routineUpdates, [assistant.assistantId!]: value })} />
+              </SettingRow>
+            </Card>}
             {assistant && <Card className="p-4 text-sm"><AssistantMemory key={assistant.id} assistantId={assistant.projectId} threadId={assistant.id} openThread={onOpenThread} /></Card>}
             {settings.assistantProfiles && !!assistants.length && <Card className="gap-0 py-0">
               <SettingRow title="Project updates" description="Send GitHub updates from all watched projects to this assistant.">
@@ -3850,15 +3846,6 @@ function SettingsView({
             )}
             <Heading>All assistants</Heading>
             <Card className="gap-0 py-0">
-              <SettingRow
-                id="model-headlines"
-                title="Write headlines with the utility model"
-                description="Replace each automatic headline with a one-line summary. Uses one model call per reply."
-                details={<p>One small call per reply, which counts toward the utility model’s usage. The rule’s headline shows until the model’s is ready, and stays if the call fails.</p>}
-                compact
-              >
-                <Checkbox id="model-headlines" checked={draft.modelHeadlines} onCheckedChange={(v) => set("modelHeadlines", v === true)} />
-              </SettingRow>
               <SettingRow
                 title="Automatic handoff"
                 description="Start a fresh session between turns at this context limit. Worker threads keep their sessions."
@@ -3891,9 +3878,9 @@ function SettingsView({
       preferences.flush();
       if (event.relatedTarget?.id !== "ntfy-topic" && event.relatedTarget?.id !== "ntfy-token") destinations.flush();
     }} className="overflow-y-auto pointer-coarse:overscroll-none">
-      <div className="mx-auto flex w-full max-w-236 items-start gap-10 px-6 pt-13 pb-10 max-md:flex-col max-md:items-stretch max-md:gap-4 max-md:px-4 max-md:pt-4">
+      <div className="mx-auto flex w-full max-w-236 xl:max-w-242 items-start gap-10 px-6 pt-13 pb-10 max-xl:gap-4 max-md:flex-col max-md:items-stretch max-md:px-4 max-md:pt-4">
         {!narrow && (
-          <nav aria-label="Settings sections" className="sticky top-13 w-48 shrink-0">
+          <nav aria-label="Settings sections" className="sticky top-13 w-54 shrink-0">
             <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight">Settings</h1>
             <ul className="flex flex-col gap-0.5">
               {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => (

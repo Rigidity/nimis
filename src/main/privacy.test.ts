@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { defaultAttentionRules } from "@shared/attention";
 import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { isOrdinary, localEvent } from "@shared/privacy";
 import { insertPrivate, guardsTellCaseApart, makeBackend, makeProject, sh, tempDir, waitFor, legacyPrivateAssistant } from "../test/helpers";
@@ -171,10 +170,10 @@ describe("local-only conversations", () => {
     const home = store.insertProject({ id: "hidden-home", name: secret, path: join(dir, "hidden"), assistant: true, setupScript: "", createdAt: 0 });
     const hidden = insertPrivate(store, { ...row, projectId: home.id, id: "hidden", cwd: home.path, title: secret, assistant: true });
     store.appendEvent(hidden.id, { kind: "user", text: secret });
-    const attentionRules = { [home.id]: defaultAttentionRules };
-    await expect(backend.updateSettings({ attentionRules })).rejects.toThrow(/unavailable/);
-    store.setSetting("attentionRules", attentionRules);
-    expect(backend.getSettings().attentionRules).toEqual({});
+    const routineUpdates = { [home.id]: "alert" as const };
+    await expect(backend.updateSettings({ routineUpdates })).rejects.toThrow(/unavailable/);
+    store.setSetting("routineUpdates", routineUpdates);
+    expect(backend.getSettings().routineUpdates).toEqual({});
     await expect(backend.notifyUser(hidden.id, { message: secret }, true)).rejects.toThrow();
     store.setSetting("assistantMemory:" + home.id, { revision: 1, items: [{ id: "saved", note: { category: "Projects", text: secret, projectId: null, threadId: null, when: "", why: "" } }] });
     expect(memoryContext(store, hidden, secret)).toBeUndefined();
@@ -225,8 +224,8 @@ describe("local-only conversations", () => {
     expect(t.backend.assistantUpdater["host"].assistant()).toBeNull();
     expect(JSON.stringify(t.backend.getSettings())).not.toContain(home.id);
     const before = t.backend.getSettings().assistantUpdates;
-    const saved = await t.backend.updateSettings({ assistantUpdates: { ...before, enabled: !before.enabled } });
-    expect(saved.assistantUpdates).toMatchObject({ assistantId: "", enabled: !before.enabled });
+    const saved = await t.backend.updateSettings({ assistantUpdates: { ...before, intervalMinutes: 30 } });
+    expect(saved.assistantUpdates).toMatchObject({ assistantId: "", intervalMinutes: 30 });
     expect(t.backend.assistantUpdater["host"].assistant()).toBeNull();
     expect(t.backend.listThreads().map(thread => thread.id)).toEqual([main.id]);
     expect(await t.backend.askAssistant("hello")).toContain("hello");

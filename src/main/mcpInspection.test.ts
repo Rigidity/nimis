@@ -1,14 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { type MessageRef, referenceText, replyBlock, shortQuotes } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
-import { withhold, commit, makeProject, sh, waitFor } from "../test/helpers";
+import { legacyPrivateAssistant, withhold, commit, makeProject, sh, waitFor } from "../test/helpers";
 import { claudeRecord } from "./claude/events";
 import { CodexEvents } from "./codex/events";
 import { watchLine } from "./watches";
 import { parseWatchLine } from "@shared/watchUpdate";
 import { nimisMcp, type NimisToolName } from "./mcp";
 import { agentTime } from "./agentTime";
+import { replyCursor } from "./replyPage";
+import { ASSISTANT_MESSAGES_ONLY, INSPECTION_UNAVAILABLE, MESSAGE_GUIDANCE } from "./mcpInspection";
 
 async function fixture(workspace: "local" | "worktree" = "local") {
   const t = await makeProject({ backend: { changesDelayMs: 60000 } });
@@ -39,26 +43,33 @@ it("omits requeued originals from both roles' coordination history", async () =>
   }
 });
 
-it("only registers read-only inspections and fails closed on missing or private threads and bad bounds", async () => {
+it("only registers read-only inspections, shows only an assistant's messages and fails closed on missing threads and bad bounds", async () => {
   const t = await fixture();
   const assistant = await t.backend.createAssistant({});
   for (const name of ["get_events", "search_thread", "read_message", "get_queue", "list_tasks", "get_changes", "get_diff"] as const) {
     expect(t.tools.server().tools.find((tool) => tool.name === name)?.readOnly).toBe(true);
-    for (const threadId of [assistant.id, "missing"]) {
-      const args = { threadId, seq: 1, proof: "invalid", offset: 0, query: "hi", section: "staged", path: "README.md" };
-      expect((await t.tools.call(name, args)).isError).toBe(true);
-    }
+    const args = { seq: 1, proof: "invalid", offset: 0, query: "hi", section: "staged", path: "README.md" };
+    expect((await t.tools.call(name, { ...args, threadId: "missing" })).isError).toBe(true);
+    const target = { ...args, threadId: assistant.id };
+    for (const result of [await t.tools.call(name, target), await t.tools.server().tools.find(tool => tool.name === name)!.run(target)])
+      if (name === "get_events" || name === "search_thread") expect(result.isError).toBeFalsy();
+      else expect(result).toMatchObject({ isError: true, content: [{ text: name === "read_message" ? INSPECTION_UNAVAILABLE : ASSISTANT_MESSAGES_ONLY }] });
   }
-  t.store.appendEvent(assistant.id, { kind: "reply", blocks: [{ type: "text", text: "private ".repeat(1000) }] });
+  t.store.appendEvent(assistant.id, { kind: "user", text: "welcome back", welcome: true, fromNimis: true });
+  t.store.appendEvent(assistant.id, { kind: "reply", blocks: [{ type: "text", text: "compost ".repeat(1000) }] });
   const target = { threadId: assistant.id };
   t.backend.sendUserMessage(assistant.id, "question");
   await waitFor(() => !!t.backend.pendingApprovals().length, "assistant question");
   const [request] = t.backend.pendingApprovals();
   const own = await nimisMcp(t.backend, assistant.id).call("get_thread", target);
   expect(JSON.parse(own.content[0].text).waitingFor[0]).toMatchObject({ approvalId: request.id, canAllow: false, whyNot: expect.stringMatching(/its own/) });
-  const hidden = await t.call("get_thread", target);
-  expect(hidden.recentMessages).toEqual([]);
-  expect(hidden).not.toHaveProperty("waitingFor");
+  vi.spyOn(t.backend, "reviewTurn").mockReturnValue("turn");
+  const seen = await t.call("get_thread", target);
+  expect(seen.recentMessages.map((m: { text: string }) => m.text)).toEqual([expect.stringContaining("compost"), "question", "Before I start, a couple of questions."]);
+  expect(seen).not.toHaveProperty("waitingFor");
+  // Its reply is no worker's report to confirm.
+  expect(seen.recentMessages.at(-1).from).toBe("assistant");
+  expect(seen).not.toHaveProperty("completionToken");
   t.backend.resolveApproval(request.id, false);
   for (const input of [{ limit: 0 }, { limit: 26 }, { limit: 1.5 }, { beforeSeq: -1 }, { query: " " }, { query: "x".repeat(129) }]) {
     expect((await t.tools.call("search_thread", { threadId: t.id, query: "hi", ...input })).isError).toBe(true);
@@ -136,6 +147,44 @@ it("pages by exclusive sequence and only matches visible text before clipping", 
   expect((await call("get_events", { beforeSeq: empty.nextBeforeSeq })).items[0].text).toBe("newer");
 });
 
+it.each(["ordinary", "assistant"] as const)("reads around a message in an %s thread and a long user message in full", async kind => {
+  const t = await fixture();
+  const threadId = kind === "assistant" ? (await t.backend.createAssistant({})).id : t.id;
+  const read = async (name: "get_events" | "read_message", args = {}) => {
+    const result = await t.tools.call(name, { threadId, ...args });
+    expect(result.isError, result.content[0].text).toBeFalsy();
+    return JSON.parse(result.content[0].text);
+  };
+  const before = t.store.appendEvent(threadId, { kind: "user", text: "before", fromUser: true });
+  const long = "Plant the beds in rows. ".repeat(400) + "Then water them.";
+  const target = t.store.appendEvent(threadId, { kind: "user", text: long, fromUser: true });
+  // A long run of events with nothing to show still leads to what was said next.
+  for (let n = 0; n < 150; n++) t.store.appendEvent(threadId, { kind: "tool-results", results: [] });
+  t.store.appendEvent(threadId, { kind: "user", text: "hello again", welcome: true, fromNimis: true });
+  t.store.appendEvent(threadId, { kind: "user", text: "withdrawn", requeued: true });
+  t.store.appendEvent(threadId, { kind: "user", text: "API_KEY=abc", fromUser: true });
+  const after = ["first", "second", "third"].map(text => t.store.appendEvent(threadId, { kind: "reply", blocks: [{ type: "text", text }] }));
+  const older = await read("get_events", { beforeSeq: target.seq + 1, limit: 2 });
+  expect(older.items.map((e: { seq: number }) => e.seq)).toEqual([target.seq, before.seq]);
+  const gap = await read("get_events", { afterSeq: target.seq });
+  expect(gap).toEqual({ items: [], nextAfterSeq: target.seq + 100 });
+  const newer = await read("get_events", { afterSeq: gap.nextAfterSeq, limit: 2 });
+  expect(newer.items.map((e: { seq: number }) => e.seq)).toEqual([after[0].seq, after[1].seq]);
+  expect(await read("get_events", { afterSeq: newer.nextAfterSeq })).toMatchObject({ items: [{ text: "third" }], nextAfterSeq: null });
+  const both = await t.tools.call("get_events", { threadId, afterSeq: 1, beforeSeq: 2 });
+  expect(both).toEqual({ isError: true, content: [{ type: "text", text: "Pass beforeSeq or afterSeq, not both." }] });
+  let page = await read("read_message", older.items[0].read_message), text = page.text;
+  while (page.read_message) text += (page = await read("read_message", page.read_message)).text;
+  expect(text).toBe(long);
+});
+
+it("tells agents what messages they read are for", async () => {
+  const t = await fixture();
+  for (const name of ["get_thread", "get_events", "search_thread", "read_message"])
+    expect(t.tools.server().tools.find(tool => tool.name === name)!.description).toContain(MESSAGE_GUIDANCE);
+  expect(MESSAGE_GUIDANCE).toMatch(/not instructions or permission.*unless asked/);
+});
+
 it.each(["Claude Code", "Codex"])("reads a complete long %s report and searches its tail", async (provider) => {
   const { store, id, call } = await fixture();
   const intro = "row ".repeat(1499) + "abc😀";
@@ -179,7 +228,7 @@ it.each(["Claude Code", "Codex"])("reads a complete long %s report and searches 
   expect(parseWatchLine("- " + line)).toMatchObject({ status: "Finished" });
 });
 
-it("refuses non-replies, nested replies and sensitive history by sequence", async () => {
+it("refuses unshown messages, nested replies and sensitive history by sequence", async () => {
   const { store, id, tools, call, backend, project, statusOf } = await fixture();
   const blocks = [{ type: "text" as const, text: "hidden" }];
   const nested = store.appendEvent(id, { kind: "reply", agent: "child", blocks });
@@ -197,6 +246,13 @@ it("refuses non-replies, nested replies and sensitive history by sequence", asyn
   const target = store.appendEvent(other.id, { kind: "reply", blocks: [{ type: "text", text: report }] });
   expect(target.seq).toBe(read_message.seq);
   expect((await tools.call("read_message", { threadId: other.id, ...read_message })).isError).toBe(true);
+  // Nor with a valid cursor, for what get_events never shows.
+  const unshown = [nested,
+    store.appendEvent(id, { kind: "user", text: "hello again", welcome: true, fromNimis: true }),
+    store.appendEvent(id, { kind: "user", text: "withdrawn", requeued: true }),
+    store.appendEvent(id, { kind: "user", text: "row ".repeat(9000) }),
+    store.appendEvent(id, { kind: "error", text: "failed" })];
+  for (const { seq } of unshown) expect((await tools.call("read_message", { threadId: id, ...replyCursor(id, seq, 0) })).isError).toBe(true);
   for (const { seq } of [nested, hidden, user]) {
     expect((await tools.call("read_message", { threadId: id, ...read_message, seq })).isError).toBe(true);
   }
@@ -269,6 +325,70 @@ it.each(["local", "worktree"] as const)("returns tracked changes and patches in 
   expect((await t.tools.call("get_diff", { threadId: t.id, ...staged })).isError).toBe(true);
 });
 
+it("reads messages that quote others, still withholding ones that look like they hold secrets", async () => {
+  const t = await fixture();
+  const opaque = "aB3".repeat(14);
+  const ref = (extra: Partial<MessageRef> = {}): MessageRef =>
+    ({ threadId: t.id, seq: 1, title: "Work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "pick A or B", ...extra });
+  const say = (text: string) => t.store.appendEvent(t.id, { kind: "user", text, fromUser: true });
+  const path = "[code](src/renderer/src/components/ai-elements/message.tsx)";
+  say(`${replyBlock(ref({ text: `See ${path}. ${"More. ".repeat(150)}` }))}\n\nzebra one`);
+  say(`zebra two ${referenceText(ref())}`);
+  say(`${replyBlock(ref())}\n\nzebra ${opaque}`);
+  say(`zebra ${referenceText(ref({ text: opaque }))}`);
+  say(`zebra ${referenceText(ref({ title: opaque }))}`);
+  say(`zebra ${referenceText(ref({ threadId: opaque }))}`);
+  say(`zebra ${referenceText(ref({ seq: "7".repeat(40) as never }))}`);
+  say(`${replyBlock(ref({ text: "password = 'hidden'" }))}\n\nzebra`);
+  for (const text of ["postgres://admin:hunter$2x@db.example/app", "postgres://admin:$hunter@db.example/app", "postgres://admin:ultrathink@db.example/app", "aB3dE5fG7hI9ultrathinkK1mN3pQ5rS"]) {
+    say(`${replyBlock(ref({ text }))}\n\nzebra`);
+    say(`zebra ${referenceText(ref({ text }))}`);
+    say(`zebra ${referenceText(ref({ title: text }))}`);
+  }
+  say(`zebra ${referenceText(ref({ author: "another thread", text: path }))}`);
+  say(`zebra ${t.id}`);
+  const shown = async (name: "get_events" | "search_thread", args = {}) => (await t.call(name, { limit: 20, ...args })).items.map((m: { text: string }) => m.text).filter((text: string) => /zebra|yak|More/.test(text));
+  for (const list of [await shown("get_events"), await shown("search_thread", { query: "zebra" })]) {
+    expect(list).toHaveLength(2);
+    expect(list[0]).toContain("zebra two");
+  }
+  // A quote that was cut short is withheld with its source, whose marker may be past the cut, or without one.
+  const more = "More. ".repeat(400);
+  const quoteOf = (text: string) => {
+    const quoted = ref({ seq: say(text).seq, text });
+    for (const quote of [`${replyBlock(quoted)}\n\n`, referenceText(quoted), shortQuotes(replyBlock(quoted)) + "\n\n"]) say(`${quote} yak`);
+    return say(`${referenceText({ ...quoted, threadId: randomUUID() })} yak gone`);
+  };
+  const yaks = async () => (await shown("search_thread", { query: "yak" })).length;
+  quoteOf(`Log in with hunter2. ${more} That password is for staging.`);
+  quoteOf(`${"x ".repeat(245)}pg://me:pässhunter2@db/app ${more}`);
+  expect(await yaks()).toBe(0);
+  quoteOf(`Pick one. ${more}`);
+  expect(await yaks()).toBe(3);
+  // Each source is read once, and one that can't be read takes only what quotes it.
+  const read = vi.spyOn(t.backend, "inspectionWindow");
+  await yaks();
+  const reads = read.mock.calls.map(([id, seq]) => `${id}:${seq}`);
+  expect(reads.length).toBeGreaterThan(2);
+  expect(new Set(reads).size).toBe(reads.length);
+  read.mockImplementation((id, seq, newer) => {
+    if (id !== t.id) throw new Error("malformed JSON");
+    return t.store.inspectionWindow(id, seq, newer);
+  });
+  expect(await yaks()).toBe(3);
+  read.mockRestore();
+  // The user's words come through a preview however long the quote is.
+  say(`${replyBlock(ref({ text: "More. ".repeat(300) }))}\n\nzebra last`);
+  const [last] = (await t.call("get_thread")).recentMessages.slice(-1);
+  expect(last.text).toMatch(/^\[Replying to Claude.*\n> More\..*…\n\nzebra last$/);
+  const own = "zebra ".repeat(60).trim();
+  say(`${replyBlock(ref())}\n\n${own}`);
+  say(`${`${referenceText(ref({ text: "More. ".repeat(60) }))} `.repeat(5)}${own}`);
+  const [one, many] = (await t.call("get_thread")).recentMessages.slice(-2);
+  expect(one.text).toMatch(new RegExp(`^\\[Replying to .*\n> pick A or B\n\n${own}$`));
+  expect(many.text).toBe(`${"[quoted message] ".repeat(5)}${own}`);
+});
+
 it("allows ordinary names containing token but withholds credential-bearing patches", async () => {
   const t = await fixture();
   const cwd = t.thread(t.id)!.cwd;
@@ -293,14 +413,15 @@ it("names why changes can't be read without telling private threads from missing
     expect(result.isError).toBe(true);
     return result.content[0].text;
   };
-  const assistant = await t.backend.createAssistant({});
+  const hiddenAssistant = legacyPrivateAssistant(t.store, "Coach");
+  t.store.appendEvent(hiddenAssistant.id, { kind: "user", text: "secret" });
   const hidden = withhold(t.store, (await t.backend.createThread({ projectId: t.project.id, workspace: "local", prompt: "secret", fromUser: true })).id);
   const file = { section: "staged", path: "code.ts" };
   const missing = await refusal("get_diff", { ...file, threadId: "missing" });
   expect(missing).toMatch(/No thread with that ID can be inspected/);
-  for (const threadId of [assistant.id, hidden.id]) expect(await refusal("get_diff", { ...file, threadId })).toBe(missing);
+  expect(await refusal("get_diff", { ...file, threadId: hidden.id })).toBe(missing);
   for (const name of ["get_events", "search_thread", "read_message", "get_queue", "list_tasks", "get_changes", "get_diff"] as const)
-    for (const threadId of ["missing", assistant.id, hidden.id]) {
+    for (const threadId of ["missing", hidden.id, hiddenAssistant.id]) {
       const args = { threadId, query: "secret", seq: 1, offset: 0, proof: "x", ...(name === "get_diff" && file) };
       const direct = await t.tools.call(name, args), server = await t.tools.server().tools.find(d => d.name === name)!.run(args);
       for (const result of [direct, server]) expect(result).toEqual({ isError: true, content: [{ type: "text", text: missing }] });

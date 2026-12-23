@@ -4,11 +4,13 @@
 // through here. Phones connected to this computer come in through remote.ts, with
 // credentials of their own, and see hidden threads as usual.
 //
-// Text an agent or the user wrote is left alone, except as the input of a call to one of Nimis's own tools.
+// Text an agent or the user wrote is left alone, except as the input of a call to one of Nimis's own tools,
+// and the references to messages in it, which Nimis wrote (see messageRefs.ts).
 
 import type { ApprovalRequest, Schedule, ScheduledInput, StoredEvent, Thread, ThreadEvent, ThreadQueue, ToolResult, TurnChanges } from "@shared/types";
 import type { PrAssignment } from "@shared/workDecision";
 import type { WatchDisplay } from "@shared/watchUpdate";
+import { withoutHiddenRefs } from "@shared/messageRefs";
 import { FOLLOW_UP_FOR, FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL } from "@shared/threadRefs";
 import { BRIEFING_CONTEXT_START } from "./briefing";
 import { promptStart, type Store } from "./db";
@@ -20,9 +22,14 @@ type EventContent = Pick<StoredEvent, "threadId" | "seq" | "event">;
 const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** Stands for a hidden thread wherever something must be said. */
 export const HIDDEN_NOTE = "About a thread hidden from this computer.";
+const HIDDEN_QUOTE = "[Quoted a message from a thread hidden from this computer]";
 const HIDDEN_UPDATE = `From Nimis: ${HIDDEN_NOTE}`;
 const HIDDEN_BRIEFING = "From Nimis: its record of this project for the briefing includes a thread hidden from this computer, so it isn't shown here.";
 const NIMIS_TOOL = "mcp__nimis__";
+/** Names a PR, which a hidden thread can be the one working on. */
+const PR_OUTCOME = NIMIS_TOOL + "record_pr_outcome";
+/** How another tool's answer quotes such a call while it waits for approval (see approvalSummary). */
+const WAITING_OUTCOME = "Nimis · record_pr_outcome";
 const literal = (s: string) => s.replace(/[(]/g, "\\$&");
 const FOLLOW_UP = new RegExp(`(\\n\\n${FOLLOW_UP_FOR})thread ([0-9a-f-]{36})(?=\\.)`, "g");
 const WATCHER = new RegExp(`(${literal(WATCHER_ANSWER)}|${literal(WATCHER_DENIAL)})([0-9a-f-]{36})`, "g");
@@ -37,6 +44,17 @@ const ACTIVE = /("activeThreads":\s*)\d+/g;
 const UNLISTED = /^- … and \d+ more\.$/gm;
 const REQUEST = /^(Nimis · [\w ]+): "[\s\S]*"$/;
 const FORK = new RegExp(`^${FORKED_FROM}[\\s\\S]*”\\.`);
+
+/** get_usage's answer without what merged PRs took, which adds up hidden threads' work too. */
+function withoutOutcomes(text: string): string {
+  if (!text.includes('"mergedPrs"')) return text;
+  try {
+    const { mergedPrs: _, ...rest } = JSON.parse(text) as Record<string, unknown>;
+    return JSON.stringify(rest);
+  } catch {
+    return HIDDEN_NOTE;
+  }
+}
 
 export class DesktopView {
   constructor(private readonly store: DesktopStore) {}
@@ -87,7 +105,7 @@ export class DesktopView {
   queue(q: ThreadQueue): ThreadQueue {
     // Only these fields: a stored item also has where it came from, which can be a hidden thread's schedule.
     return { ...q, items: q.items.map(({ id, threadId, text, attachments, position, createdAt, editor, sending }) =>
-      ({ id, threadId, text: this.messageText(text), attachments, position, createdAt, editor, sending })) };
+      ({ id, threadId, text: this.messageText(this.quotes(text)), attachments, position, createdAt, editor, sending })) };
   }
 
   events(all: StoredEvent[]): StoredEvent[] {
@@ -114,8 +132,13 @@ export class DesktopView {
       const seq = this.openings.get(key);
       const message = seq === undefined ? undefined : this.store.getEvent(threadId, seq);
       const shown = message && this.event(message).event;
-      return { ...turn, prompt: shown?.kind === "user" ? promptStart(shown.text) : null };
+      return { ...turn, prompt: shown?.kind === "user" ? promptStart(shown.text.replace(`${HIDDEN_QUOTE}\n\n`, "")) : null };
     });
+  }
+
+  /** A message without what it quotes from hidden threads. */
+  quotes(text: string): string {
+    return withoutHiddenRefs(text, (id) => this.hidden(id.toLowerCase()), HIDDEN_QUOTE);
   }
 
   /** A message Nimis put together: a report on watched threads, or another thread's message and its sender. */
@@ -142,7 +165,8 @@ export class DesktopView {
     switch (event.kind) {
       case "user": {
         const lead = this.hidden(event.delegatedBy);
-        const text = event.fromUser ? event.text : event.fromNimis && this.mentions(event.text) && !isNimisNote(event.text) ? HIDDEN_UPDATE : this.messageText(event.text);
+        const written = this.quotes(event.text);
+        const text = event.fromUser ? written : event.fromNimis && this.mentions(written) && !isNimisNote(written) ? HIDDEN_UPDATE : this.messageText(written);
         const rows = event.watchUpdates?.filter((row: WatchDisplay) => !this.mentions(row)).map((row) => "request" in row && row.request
           ? { ...row, body: row.body.replace(WAITING_CALL, "$1."), request: row.request.replace(REQUEST, "$1.") } : row);
         const scheduled = this.scheduled(event.scheduled);
@@ -165,6 +189,10 @@ export class DesktopView {
           ? event.text.replace(FORK, "Forked from a thread hidden from this computer.") : event.text;
         return text === event.text ? event : { ...event, text };
       }
+      case "user-answer": {
+        const choices = event.choices.map((c) => ({ ...c, answer: this.quotes(c.answer) }));
+        return choices.some((c, i) => c.answer !== event.choices[i].answer) ? { ...event, choices } : event;
+      }
       case "error":
         return this.mentions(event.text) ? { ...event, text: HIDDEN_NOTE } : event;
       default:
@@ -175,7 +203,7 @@ export class DesktopView {
   /** Whether a Nimis tool's input is about a hidden thread: one it names, or one it starts, by what the call answered or else asks for. */
   private hidesCall(name: string, input: unknown, answer: () => string | undefined = () => undefined): boolean {
     if (!name.startsWith(NIMIS_TOOL)) return false;
-    if (this.mentions(input)) return true;
+    if (this.mentions(input) || this.hidesOutcome(name)) return true;
     const { hideFromComputers, device, change } = (input ?? {}) as { hideFromComputers?: unknown; device?: unknown; change?: { action?: unknown } };
     if (name !== NIMIS_TOOL + "create_thread" && change?.action !== "fork") return false;
     const byDefault = device === undefined && this.store.getValue<boolean>("hideFromComputers") === true;
@@ -184,15 +212,20 @@ export class DesktopView {
     return hideFromComputers === true || (byDefault && text === undefined);
   }
 
+  private hidesOutcome(name: string, answer = ""): boolean {
+    return (name === PR_OUTCOME || answer.includes(WAITING_OUTCOME)) && this.store.hasHiddenThreads();
+  }
+
   /** A Nimis tool's answer, when it names a hidden thread or the call asked about one (whose answer may not repeat its id). */
   private toolResult(threadId: string, seq: number, r: ToolResult): ToolResult {
     const call = this.store.toolCallInput(threadId, r.toolId, seq);
-    if (call?.name.startsWith(NIMIS_TOOL) && (this.mentions(r.text) || this.mentions(call.input))) {
+    if (call?.name.startsWith(NIMIS_TOOL) && (this.mentions(r.text) || this.mentions(call.input) || this.hidesOutcome(call.name, r.text))) {
       const { images: _images, ...rest } = r;
       return { ...rest, text: HIDDEN_NOTE };
     }
+    if (call?.name === NIMIS_TOOL + "get_usage" && this.store.hasHiddenThreads()) return { ...r, text: withoutOutcomes(r.text) };
     if (call?.name === NIMIS_TOOL + "list_projects") return { ...r, text: r.text.replace(ACTIVE, "$1null") };
-    const text = r.text.replace(WATCHER, (all, lead: string, id: string) => (this.hidden(id) ? `${lead}hidden` : all));
+    const text = this.quotes(r.text).replace(WATCHER, (all, lead: string, id: string) => (this.hidden(id) ? `${lead}hidden` : all));
     return text === r.text ? r : { ...r, text };
   }
 

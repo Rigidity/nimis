@@ -174,7 +174,7 @@ export function CommandPalette(props: {
             {groups.map((g) => (
               <CommandGroup key={g.heading} heading={g.heading}>
                 {g.items.map((item) => (
-                  <CommandItem key={item.id} value={item.id} disabled={item.disabled} onSelect={() => choose(item)}>
+                  <CommandItem key={item.id} value={item.id} title={item.description} disabled={item.disabled} onSelect={() => choose(item)}>
                     <ItemIcon item={item} tasks={props.tasks} isSeen={props.isSeen} />
                     <span className="truncate">{item.label}</span>
                     <span className="ml-auto flex min-w-0 items-center gap-2 pl-2">

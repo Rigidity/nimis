@@ -1,9 +1,11 @@
 import { NO_PROJECT } from "@shared/types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest, Settings, Thread } from "@shared/types";
 import type { Handlers } from "./api";
 import type { RunnerHooks } from "./runner";
 import { describeApproval, type NotificationSpec, Notifier, type NotifierHost, ThreadOpener, withNotifications } from "./notifications";
+import { FakeTitler } from "../sandbox/fakeTitler";
+import { hours, sendUpdate } from "../test/githubUpdate";
 import { makeProject, waitFor } from "../test/helpers";
 
 type Project = Awaited<ReturnType<typeof makeProject>>;
@@ -43,6 +45,8 @@ async function withNotifier(settings: { alertNotify: boolean } | null = { alertN
     inBackground: () => state.background,
     settings: () => t.backend.getSettings(),
     thread: (id) => t.backend.getThread(id),
+    headlineReady: (id) => t.backend.headlineReady(id),
+    quietTurn: (id) => t.backend.quietTurn(id),
     projectName: (id) => t.backend.destinationName(id),
     pendingApprovals: () => t.backend.pendingApprovals(),
     resolveApproval: (id, allow) => t.backend.resolveApproval(id, allow),
@@ -322,6 +326,7 @@ function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
   const state = {
     thread: { id: "t", projectId: "p", title: "Fix it", status: "idle", attentionAt: 1, settledAt: null, snoozedUntil: null, error: null, ...thread } as Thread,
     pending: [] as ApprovalRequest[],
+    quiet: false,
   };
   const { shown, show, open } = recorder();
   const answered: [string, boolean][] = [];
@@ -331,6 +336,8 @@ function stubNotifier(thread: Partial<Thread> = {}, alertPreview = true) {
     inBackground: () => true,
     settings: () => ({ alertNotify: true, alertPreview }) as Settings,
     thread: (id) => (id === state.thread.id ? state.thread : undefined),
+    headlineReady: async () => null,
+    quietTurn: () => state.quiet,
     projectName: () => "demo",
     pendingApprovals: () => state.pending,
     resolveApproval(id, allow) {
@@ -574,13 +581,12 @@ it("dismissing a desktop recap also removes all matching pending phone items", a
       fetch: async (_, init) => { sent.push(init?.body); return new Response(); },
     },
   });
-  const hours = { enabled: true, start: "22:00", end: "08:00" };
   await t.backend.updateSettings({ attentionMode: "focus", alertNotify: true, ntfyTopic: "test", phoneQuietHours: hours });
   notifier = new Notifier({
     show: (_, handlers) => { dismiss = handlers.dismiss; return { close() {} }; },
     dismissed: (id, stamp) => t.backend.desktops.dismiss(id, stamp!),
     settings: () => t.backend.getSettings(), inBackground: () => true,
-    thread: id => t.thread(id), projectName: () => "demo", pendingApprovals: () => [],
+    thread: id => t.thread(id), headlineReady: async () => null, quietTurn: () => false, projectName: () => "demo", pendingApprovals: () => [],
     resolveApproval: () => {}, openThread: () => {},
   });
   for (const prompt of ["one", "two"]) {
@@ -619,4 +625,183 @@ it("keeps failure status in the catch-up without including the error text", asyn
   expect(t.events.find(e => e.type === "thread-attention")?.reason).toBe("failed");
   expect(t.open()[0].spec.body).toBe(t.thread(created.id)!.title + " — failed");
   await t.backend.shutdown();
+});
+
+it("leaves a thread's notification up for a turn that quiet hours hold, until the thread is settled", () => {
+  const { notifier, state, open } = stubNotifier();
+  notifier.handle({ type: "thread-attention", threadId: "t", reason: "finished" });
+  const update = (patch: Partial<Thread>) => {
+    state.thread = { ...state.thread, ...patch };
+    notifier.handle({ type: "thread-updated", thread: state.thread });
+    return open().length;
+  };
+  state.quiet = true;
+  expect(update({ status: "running", attentionAt: null })).toBe(1);
+  expect(update({ settledAt: 2 })).toBe(0);
+});
+
+describe("the assistant's written headline", () => {
+  /** An assistant whose headline is written once `write` is called, and its notifications. */
+  async function assistantNotifier() {
+    let notifier: Notifier | undefined;
+    const titler = new FakeTitler({ timeScale: 0, costUsd: 0, headlines: true });
+    let write!: () => void;
+    const written = new Promise<void>((resolve) => { write = resolve; });
+    const complete = titler.complete!;
+    titler.complete = async (...args) => {
+      await written;
+      return complete(...args);
+    };
+    const t = await makeProject({ titler, onEvent: (e) => notifier?.handle(e) });
+    await t.backend.updateSettings({ alertNotify: true });
+    const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    const { shown, show, open } = recorder();
+    notifier = new Notifier({
+      show, inBackground: () => true, settings: () => t.backend.getSettings(), thread: (id) => t.backend.getThread(id),
+      headlineReady: (id) => t.backend.headlineReady(id), quietTurn: (id) => t.backend.quietTurn(id), projectName: () => "demo", pendingApprovals: () => t.backend.pendingApprovals(),
+      resolveApproval: (id, allow) => t.backend.resolveApproval(id, allow), openThread: () => {},
+    });
+    const finish = async () => {
+      t.backend.sendUserMessage(id, "hello");
+      await waitFor(() => t.events.some((e) => e.type === "thread-attention" && e.threadId === id), "the alert");
+    };
+    return { ...t, id, notifier, shown, open, write, finish };
+  }
+
+  it("is what its notification shows, though the alert itself goes out at once", async () => {
+    const t = await assistantNotifier();
+    await t.finish();
+    expect(t.shown).toEqual([]);
+    t.write();
+    await waitFor(() => t.shown.length === 1, "the notification");
+    expect(t.shown[0]!.spec.body).toBe("Model: You said: hello");
+    await t.backend.shutdown();
+  });
+
+  it("gives way to the one by rule after three seconds", async () => {
+    const t = await assistantNotifier();
+    await t.finish();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let ready = false;
+      void t.backend.headlineReady(t.id).then(() => { ready = true; });
+      await vi.advanceTimersByTimeAsync(2_900);
+      expect(ready).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(ready).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => t.shown.length === 1, "the notification");
+    expect(t.shown[0]!.spec.body).toBe("You said: hello");
+    await t.backend.shutdown();
+  });
+
+  it.each(["seen", "turned off", "replaced"])("isn't waited for once the result is %s", async (how) => {
+    const t = await assistantNotifier();
+    await t.finish();
+    if (how === "seen") t.backend.markThreadSeen(t.id);
+    else if (how === "turned off") {
+      await t.backend.updateSettings({ alertNotify: false });
+      await t.backend.updateSettings({ alertNotify: true });
+    } else t.backend.sendUserMessage(t.id, "slow");
+    t.write();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(t.shown).toEqual([]);
+    await t.backend.shutdown();
+  });
+
+  it.each(["before", "after"])("stays about the user's own reply when a turn quiet hours hold starts %s it's shown", async (when) => {
+    const now = Date.now();
+    const time = (at: number) => new Date(at).toTimeString().slice(0, 5);
+    const t = await assistantNotifier();
+    await t.backend.updateSettings({ phoneQuietHours: { enabled: true, start: time(now - 3_600_000), end: time(now + 3_600_000) } });
+    await t.finish();
+    if (when === "after") {
+      t.write();
+      await waitFor(() => t.shown.length === 1, "the notification");
+    }
+    sendUpdate(t, t.id, "an update");
+    if (when === "before") t.write();
+    await waitFor(() => t.results(t.id).length === 2 && t.statusOf(t.id) === "idle" && !!t.thread(t.id)!.attentionAt, "the update's turn");
+    await waitFor(() => t.thread(t.id)!.headline?.source === "model", "its headline");
+    expect(t.shown.map((n) => n.spec.body)).toEqual(["Model: You said: hello"]);
+    expect(t.open()).toHaveLength(1);
+    // Dealt with either way.
+    if (when === "after") t.backend.snoozeThread(t.id, 10);
+    else t.backend.markThreadSeen(t.id);
+    expect(t.open()).toEqual([]);
+    await t.backend.shutdown();
+  });
+
+  it("isn't waited for when none is being written", async () => {
+    const t = await assistantNotifier();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let ready = false;
+      void t.backend.headlineReady(t.id).then(() => { ready = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ready).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    await t.backend.shutdown();
+  });
+
+  it("is this reply's even if a later one has its own by then", async () => {
+    const t = await assistantNotifier();
+    await t.finish();
+    const { headline } = t.thread(t.id)!;
+    const ready = t.backend.headlineReady(t.id);
+    t.store.setHeadline(t.id, { seq: headline!.seq + 5, text: "A later reply", source: "rule" });
+    t.write();
+    expect(await ready).toEqual(headline);
+    await t.backend.shutdown();
+  });
+
+  it("is the title of a late voice reply on the phone", async () => {
+    const sent: { title?: string }[] = [];
+    const fetch: typeof globalThis.fetch = async (_url, init) => (sent.push(JSON.parse(String(init?.body))), new Response());
+    const t = await makeProject({ titler: new FakeTitler({ timeScale: 0.05, costUsd: 0, headlines: true }), backend: { fetch } });
+    await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    await t.backend.updateSettings({ ntfyTopic: "test" });
+    await t.backend.askAssistant("slow", { waitMs: 5 });
+    await waitFor(() => sent.length === 1, "the late reply");
+    expect(sent[0]!.title).toBe("Model: You said: slow");
+    await t.backend.shutdown();
+  });
+
+  it("sends no late voice reply to a topic set while it was being written", async () => {
+    const sent: string[] = [];
+    const fetch: typeof globalThis.fetch = async (_url, init) => (sent.push(String(init?.body)), new Response());
+    const titler = new FakeTitler({ timeScale: 0, costUsd: 0, headlines: true });
+    const complete = titler.complete!;
+    let write!: () => void;
+    const written = new Promise<void>((resolve) => { write = resolve; });
+    let asked = false;
+    titler.complete = async (...args) => {
+      asked = true;
+      await written;
+      return complete(...args);
+    };
+    const t = await makeProject({ titler, backend: { fetch } });
+    const { id } = await t.backend.createAssistant({ permissionMode: "bypassPermissions" });
+    await t.backend.updateSettings({ ntfyTopic: "test" });
+    await t.backend.askAssistant("slow", { waitMs: 5 });
+    await waitFor(() => asked, "the headline call");
+    await t.backend.updateSettings({ ntfyTopic: "other" });
+    write();
+    await waitFor(() => t.thread(id)!.headline?.source === "model", "the headline");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toEqual([]);
+    await t.backend.shutdown();
+  });
+
+  it("isn't waited for by hidden previews", async () => {
+    const t = await assistantNotifier();
+    await t.backend.updateSettings({ alertPreview: false });
+    await t.finish();
+    expect(t.shown.map((n) => n.spec.body)).toEqual(["Open Nimis for an update."]);
+    await t.backend.shutdown();
+  });
 });

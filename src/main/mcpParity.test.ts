@@ -6,7 +6,7 @@ import { DEFAULT_WORKER_MODELS } from "@shared/workerModels";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
-import { NO_PROJECT, type Thread } from "@shared/types";
+import { DEFAULT_PROJECT_UPDATES, NO_PROJECT, type Thread } from "@shared/types";
 // Every registered tool needs a real invocation below. There is no role allowlist or snapshot.
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -272,7 +272,7 @@ it("keeps existing notes out of first creation", async () => {
   await denyLegacySetup();
   store.editChecklist(null, [], [store.listChecklist(null)[0].id], Date.now());
   const updates = backend.getSettings().assistantUpdates;
-  store.setSetting("assistantUpdates", { ...updates, enabled: true, projects: { [t.project.id]: {} } });
+  store.setSetting("assistantUpdates", { ...updates, projects: { [t.project.id]: { enabled: true } } });
   await denyLegacySetup();
   store.setSetting("assistantUpdates", updates);
   const pending = propose();
@@ -630,7 +630,7 @@ for (const path of ["server", "direct"] as const) {
     onTestFinished(() => { vi.unstubAllGlobals(); });
     const previous = backend.integrations.settingsAccess(t.home, t.assistant);
     await backend.updateSettings({ defaultPermissionMode: "bypassPermissions", defaultEffort: "high" });
-    const updates = { ...backend.getSettings().assistantUpdates, enabled: true, assistantId: t.home, projects: { [t.project.id]: {} } };
+    const updates = { ...backend.getSettings().assistantUpdates, assistantId: t.home, projects: { [t.project.id]: { ...DEFAULT_PROJECT_UPDATES, enabled: true } } };
     store.setSetting("assistantUpdates", updates);
     const mcp = t.session(t[role]);
     const tool = mcp.server().tools.find(tool => tool.name === "propose_assistant_settings")!;
@@ -1543,6 +1543,13 @@ for (const path of ["server", "direct"] as const) {
     await invoke("link", { threadId, target: link });
     await invoke("set_link_role", { threadId, link, role: "reviewing" });
     await invoke("unlink", { threadId, link });
+    // Either role reports on a PR another thread worked on, since a coordinator knows its workers' reviews.
+    await invoke("record_pr_outcome", { pr: "acme/app#7", reviewRounds: 2 }, /No thread on this computer has worked on/);
+    await backend.addLink(threadId, "https://github.com/acme/app/pull/7", "implementing");
+    await invoke("record_pr_outcome", { pr: "acme/app#7" }, /reviewRounds, fixes or both/);
+    await invoke("record_pr_outcome", { pr: "acme/app#7", reviewRounds: 2, fixes: ["acme/app#3"] });
+    expect(t.store["db"].prepare("SELECT review_rounds, fixes FROM prs WHERE pr = 'acme/app#7'").get()).toEqual({ review_rounds: 2, fixes: '["acme/app#3"]' });
+    await backend.removeLink(threadId, t.store.findLink(threadId, "acme/app#7")!.id);
 
     const send = async (text: string) => JSON.parse(await invoke("send_message", { threadId, text }));
     const first = await send("first");

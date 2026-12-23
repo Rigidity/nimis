@@ -8,7 +8,7 @@ import type { RunnerHooks } from "./runner";
 import { COMPLETE_WORKER_TOOL, nimisMcp } from "./mcp";
 import { unchangedWorker } from "./git";
 import type { ThreadEvent } from "@shared/types";
-import type { LinkRecord } from "./links";
+import { githubLink, type LinkRecord } from "./links";
 
 async function setup(holdApproval = false, ordinary = false) {
   const dir = tempDir();
@@ -400,4 +400,20 @@ it.each(["commentary", undefined, "unknown", "final_answer"])("checks Codex assi
     expect(probe).not.toHaveBeenCalled();
     expect(t.thread(t.worker.id)?.settledAt).toBeNull();
   }
+});
+
+it("asks for the review rounds of the PRs a worker implemented, until they're recorded", async () => {
+  const t = await setup();
+  const link = (n: number, role: LinkRecord["role"]) => ["open", "merged"].forEach((state, i) => t.store.saveLink({
+    ...githubLink("o/r", "github-pr", n), id: `link-${n}`, threadId: t.threadId, role, source: "agent", title: null, state, pr: null, createdAt: n, updatedAt: n + i, dismissed: false,
+  }));
+  link(1, "implementing");
+  link(2, "reviewing");
+  t.backend.sendMessage(t.id, "slow report");
+  const reply = async () => (await t.confirm(await t.inspect())).content[0].text;
+  const asked = await reply();
+  expect(asked).toContain("how many review rounds o/r#1 took, record it with record_pr_outcome");
+  expect(asked).not.toContain("o/r#2");
+  t.store.prs.record({ pr: "o/r#1", reviewRounds: 0 }, () => githubLink("o/r", "github-pr", 1));
+  expect(await reply()).not.toContain("record_pr_outcome");
 });
