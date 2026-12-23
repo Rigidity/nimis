@@ -16,6 +16,7 @@ import {
 import { spawn } from "node:child_process";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { withoutMentions } from "@shared/mentions";
 import type { EffortLevel, PermissionMode, Thread } from "@shared/types";
 import type { ImageMediaType } from "../attachments";
 import type { Transcript } from "../resume";
@@ -356,7 +357,7 @@ export class ClaudeRunner implements AgentRunner {
   send(input: AgentInput, uuid: string, priority?: "next"): void {
     this.queue.push({
       type: "user",
-      message: { role: "user", content: claudeContent(input) },
+      message: { role: "user", content: claudeContent(plainInput(input)) },
       parent_tool_use_id: null,
       uuid: uuid as SDKUserMessage["uuid"],
       ...(priority ? { priority } : {}),
@@ -458,6 +459,19 @@ function toPermissionResult(decision: ApprovalDecision): PermissionResult {
 
 type MessageContent = SDKUserMessage["message"]["content"];
 type ContentBlock = Exclude<MessageContent, string>[number];
+
+/**
+ * What nimis sends, with text the user didn't write as plain text: Claude Code reads the @-mentions in
+ * any message as the user's own.
+ */
+export function plainInput(input: AgentInput): AgentInput {
+  return {
+    ...input,
+    ...(!input.fromUser && { text: withoutMentions(input.text) }),
+    // Quotes the thread's history, notes and work.
+    ...(input.preferences && { preferences: withoutMentions(input.preferences) }),
+  };
+}
 
 /** A message as Claude Code is sent it: its text alone, or its images as image blocks, then its text. */
 export function claudeContent(input: AgentInput): MessageContent {

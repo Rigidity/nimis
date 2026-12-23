@@ -7,6 +7,7 @@ import { ASSISTANT_INSTRUCTIONS, CODING_PRESET_VERSION } from "@shared/assistant
 import { DesktopAttention, checkRules, eligible } from "./attentionDelivery";
 import { allowsAlert, completedAssistant, defaultAttentionRules, hiddenPreview, rulesFor } from "@shared/attention";
 import { AssistantIntegrations } from "./assistantIntegrations";
+import { withoutMentions } from "@shared/mentions";
 import { isOrdinary } from "@shared/privacy";
 import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { foldLegacyPrivateThreads } from "./privateFold";
@@ -3221,7 +3222,8 @@ export class Backend {
     const current = this.checkRoleProposal(self, input, replaceId);
     if (current && current.projectId !== input.projectId) throw new Error("Worker role unavailable.");
     // Only the user's editor can explicitly clear a saved permission limit.
-    const draft = this.roleDraft({ ...input, permissionMode: input.permissionMode ?? current?.permissionMode ?? null });
+    // A role goes ahead of what the user types, but a thread wrote this one.
+    const draft = this.roleDraft({ ...input, text: withoutMentions(input.text), permissionMode: input.permissionMode ?? current?.permissionMode ?? null });
     if (this.mustThread(self).permissionMode === "bypassPermissions") {
       this.saveRole(draft, current);
       return "Saved a shared worker role in bypass mode.";
@@ -5531,8 +5533,9 @@ export class Backend {
       this.store.setQueuedOrigin(messageId, sentAt !== undefined || waitForWake || targetPr ? { sentAt, waitForWake, targetPr } : null);
       if (this.ownsQueuedMessage(self, item)) this.store.updateQueuedMessage(messageId, withSenderNote(correction ? checkedCorrection(text) : text, self), []);
       else if (!this.queueAuthors.has(messageId)) {
-        // The user's own message stays theirs, attachments included, edited as they asked.
-        this.store.updateQueuedMessage(messageId, text, item.attachments);
+        // The user's own message stays theirs, attachments included, edited as they asked. The thread wrote
+        // the new text, so an @ in it isn't the user's mention.
+        this.store.updateQueuedMessage(messageId, withoutMentions(text), item.attachments);
       } else {
         // Another thread's message or watch news becomes the editing thread's, so it isn't delivered under another name.
         this.forgetWatchNote(messageId);
@@ -6036,7 +6039,9 @@ export class Backend {
     if (!this.continuityMessage.has(threadId) && !isCompactCommand(text)) {
       const continuity = this.store.continuity(threadId);
       if (continuity?.pending) {
-        text = continueConversation(continuity.summary, this.assistantWatches(threadId), text, currentThread.assistant);
+        const ahead = continueConversation(continuity.summary, this.assistantWatches(threadId), "", currentThread.assistant);
+        // It quotes other threads, so it stays plain text ahead of a message the user typed (see AgentInput.fromUser).
+        text = (currentThread.provider === "claude" ? withoutMentions(ahead) : ahead) + text;
         this.continuityMessage.set(threadId, uuid);
       }
     }
@@ -6063,11 +6068,14 @@ export class Backend {
     this.update(threadId, { status: this.hasPendingApproval(threadId) ? "awaiting-approval" : "running", error: null, attentionAt: null });
     // Apply only at dispatch, after authorization checks and outside persisted user messages.
     const input = agentInput(text, attachments, this.images, threadId);
+    const stored = this.store.userMessage(threadId, uuid);
+    // Only what the user typed themselves. A schedule's prompt can be a thread's, and so can part of a
+    // queued message the user edited.
+    if (stored?.fromUser) input.fromUser = true;
     if (!isCompactCommand(text)) {
       const withdrawal = workNotice?.trimEnd() === text ? "" : workNotice ?? "";
       // Only live dispatch identifies the sender and delivery type. Never
       // infer it from a sender suffix, queued text or a recovered transcript.
-      const stored = this.store.userMessage(threadId, uuid);
       const directText = stored?.fromUser && !recovered?.length ? stored.text : undefined;
       const memory = currentThread.assistant ? memoryContext(this.store, currentThread, directText, receipt => { pending.memory = receipt; }) : undefined;
       // @prompt Unavailable assistant identity

@@ -183,6 +183,8 @@ export interface AgentInput {
   preferences?: string;
   text: string;
   images: { mediaType: string; data: string }[];
+  /** The user wrote `text`, so its @-mentions are theirs. Without this it's sent as plain text. */
+  fromUser?: true;
 }
 
 /** One live agent session for a thread. Each provider has its own; the sandbox can swap in a fake. */
