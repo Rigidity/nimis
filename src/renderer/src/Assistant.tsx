@@ -129,7 +129,7 @@ export function AssistantCard({ settings, assistant, home, homeId, homeName, add
         {editor}
         <SettingRow
           title="New session"
-          description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch. The new session uses ${permissionModeLabel(assistant.permissionMode, providerOfModel(sessionModel))}.`}
+          description={`Now on ${providerLabel(assistant.provider)}. Keeps history, notes, checklist, watches and holds. Pick another agent’s model to switch. The new session uses ${permissionModeLabel(assistant.permissionMode)}.`}
           details={
             <>
               <p>With automatic saving enabled in Memory, the current session is asked to update its notes first. The new one reads them and gets a list of the threads it's watching.</p>

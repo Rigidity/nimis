@@ -3,7 +3,7 @@ import { FollowUpEditor, type FollowUpDraft } from "./FollowUpEditor";
 import { ASSISTANT_INSTRUCTIONS } from "@shared/assistantPreset";
 import { OptionSelect } from "./OptionSelect";
 import { providerLabel, providerOfModel } from "@shared/providers";
-import { effortLabel, permissionModeLabel, permissionWithin, type PermissionMode } from "@shared/types";
+import { effortLabel, permissionModeDescription, permissionModeLabel, permissionWithin, type PermissionMode } from "@shared/types";
 import { Input } from "@/components/ui/input";
 import { AssistantSettingsDiff } from "./AssistantSettingsDiff";
 import { useState } from "react";
@@ -141,7 +141,7 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
   const label = profileLabels[field];
   const browserLabel = (id?: string) => preview.options.find(o => o.value === id)?.label;
   const before = field === "browserProfile" ? browserLabel(preview.browserProfile) : field === "model" ? providerLabel(provider) + " · " + (model ?? "Default")
-    : field === "permissionMode" ? permissionModeLabel(permissionMode, provider) : field === "effort" ? effortLabel(effort) : name;
+    : field === "permissionMode" ? permissionModeLabel(permissionMode) : field === "effort" ? effortLabel(effort) : name;
   return (
     <>
       <DialogHeader>
@@ -168,10 +168,10 @@ export function ProfileEditor({ preview, draft, setDraft, busy, save, cancel }: 
           <p>Workers do not inherit this profile. Other browsers, provider tools and linked accounts stay unchanged.</p>
         </> : field === "name" ? <p>The assistant’s display name changes immediately. Its folder and session stay the same.</p> :
           <>
-            <p className="break-all">Proposed selection · {providerLabel(nextProvider)} · {field === "model" ? value : model ?? "Default"} · {field === "effort" ? value : effort} effort · {permissionModeLabel(nextMode, nextProvider)}</p>
+            <p className="break-all">Proposed selection · {providerLabel(nextProvider)} · {field === "model" ? value : model ?? "Default"} · {field === "effort" ? value : effort} effort · {permissionModeLabel(nextMode)}</p>
             {preview.activeTurn && provider === "codex" &&
               <p className="break-words">{activeSettings ? "Running Codex turn · " + (activeSettings.model ?? "Default") + " · " +
-                effortLabel(activeSettings.effort) + " effort · " + permissionModeLabel(activeSettings.permissionMode, provider) + ". "
+                effortLabel(activeSettings.effort) + " effort · " + permissionModeLabel(activeSettings.permissionMode) + ". "
                 : "The running Codex turn may use different settings. "}
                 Its existing sandbox permissions stay in effect until the turn finishes or is stopped.</p>}
             {switching ? <>
@@ -231,7 +231,7 @@ export function CreationEditor({ preview, name, setName, draft, setDraft, busy, 
       <p className="text-sm">{preview.first
         ? "This will be your first assistant and the default for voice requests without a selected assistant."
         : "Your default assistant stays the same."} Visible on paired devices. Other threads can send messages but cannot read its history.</p>
-      <p className="text-sm">{providerLabel(preview.provider)} · {preview.model} · {preview.effort} effort · {permissionModeLabel("plan", preview.provider)}.
+      <p className="text-sm">{providerLabel(preview.provider)} · {preview.model} · {preview.effort} effort · {permissionModeLabel("plan")}. {permissionModeDescription("plan", preview.provider)}
         {" "}It can read registered project code and eligible messages and replies in ordinary non-assistant threads.
         It can use linked MCP accounts on request. Separate browser profile. Provider tools keep their own account access.
         Local memory saving is on by default. Automatic recall from connected accounts stays off unless separately enabled. Creation starts no session or schedule. Future messages may incur charges.</p>

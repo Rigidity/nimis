@@ -458,7 +458,7 @@ describe("steering threads", () => {
     }
     // Anything above it is refused, and nothing is started.
     const before = t.backend.listThreads().length;
-    expect(await t.fails("create_thread", { watch: [], prompt: "more", workspace: "local", permissionMode: "bypassPermissions" })).toMatch(/"Auto .*" mode.*allows more/);
+    expect(await t.fails("create_thread", { watch: [], prompt: "more", workspace: "local", permissionMode: "bypassPermissions" })).toMatch(/in "Auto" mode.*in "Bypass" mode, which allows more/);
     for (const permissionMode of ["default", "acceptEdits"]) {
       expect(await t.fails("create_thread", { watch: [], prompt: "legacy", workspace: "local", permissionMode })).toMatch(/permissionMode/);
     }
@@ -470,7 +470,7 @@ describe("steering threads", () => {
     expect((await t.json("create_thread", { watch: [], prompt: "kept", workspace: "local" })).permissionMode).toBe("plan");
     // The thread's mode now, not the one it started with, is the limit.
     await t.backend.setPermissionMode(t.self, "plan");
-    expect(await t.fails("create_thread", { watch: [], prompt: "edits", workspace: "local", permissionMode: "auto" })).toMatch(/"Plan .*read-only.*" mode/);
+    expect(await t.fails("create_thread", { watch: [], prompt: "edits", workspace: "local", permissionMode: "auto" })).toMatch(/in "Plan" mode.*in "Auto" mode/);
   });
 
   it("starts threads from the project's defaults: explicit > role > project > global, capped at the agent's own mode", async () => {

@@ -26,22 +26,31 @@ export function parsePermissionMode(value: unknown): PermissionMode {
 
 export const PROVIDER_PERMISSION_HELP = "Claude Auto uses a classifier and Plan allows read-only exploration. Codex Auto allows workspace writes and network access, asking on escalation. Codex Plan uses a read-only sandbox with network access and can request approval.";
 
-export function permissionModes(provider?: ProviderId): { value: PermissionMode; label: string }[] {
-  const auto = provider === "codex" ? "Auto (workspace writes + network)"
-    : provider === "claude" ? "Auto (classifier)" : "Auto (Claude classifier or Codex workspace writes + network)";
-  const plan = provider === "codex" ? "Plan (read-only + network, can ask)"
-    : provider === "claude" ? "Plan (read-only exploration)" : "Plan (read-only, Codex has network and can ask)";
-  return [
-    { value: "auto", label: auto },
-    { value: "plan", label: plan },
-    { value: "bypassPermissions", label: "Bypass permissions" },
-  ];
+export const PERMISSION_MODES: { value: PermissionMode; label: string }[] = [
+  { value: "auto", label: "Auto" },
+  { value: "plan", label: "Plan" },
+  { value: "bypassPermissions", label: "Bypass" },
+];
+
+/** What a mode does. It differs by provider, so without one this covers both. */
+export function permissionModeDescription(mode: PermissionMode, provider?: ProviderId): string {
+  if (mode === "bypassPermissions") {
+    if (provider === "codex") return "Full system and network access. Sandbox requests follow Settings.";
+    return "Skips normal permission prompts. Safety and sandbox checks follow Settings." + (provider ? "" : " Codex gets full system and network access.");
+  }
+  const claude = mode === "plan" ? "Claude can explore in read-only mode." : "Claude uses its classifier to decide which actions need approval.";
+  const codex = mode === "plan" ? "Read-only sandbox with network access. Codex can ask to go beyond it."
+    : "Workspace writes and network access without asking. Codex asks before escalation.";
+  return provider === "claude" ? claude : provider === "codex" ? codex : `${claude} Codex: ${codex}`;
 }
 
-export const PERMISSION_MODES = permissionModes();
+/** The modes as menu options, each explained in its tooltip. */
+export function permissionModes(provider?: ProviderId): { value: PermissionMode; label: string; description: string }[] {
+  return PERMISSION_MODES.map(m => ({ ...m, description: permissionModeDescription(m.value, provider) }));
+}
 
-export function permissionModeLabel(mode: PermissionMode, provider?: ProviderId): string {
-  return permissionModes(provider).find(m => m.value === mode)?.label ?? mode;
+export function permissionModeLabel(mode: PermissionMode): string {
+  return PERMISSION_MODES.find(m => m.value === mode)?.label ?? mode;
 }
 
 /** Delegation ceiling shared by both providers. Actual tool policies differ. */

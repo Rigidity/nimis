@@ -380,7 +380,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
   };
 
   // A preset select, with Default (null: keep the page's choice) first.
-  const preset = <T extends string>(label: string, value: T | null, options: { value: T; label: string }[], onChange: (v: T | null) => void, onOpenChange?: (open: boolean) => void) => (
+  const preset = <T extends string>(label: string, value: T | null, options: { value: T; label: string; description?: string }[], onChange: (v: T | null) => void, onOpenChange?: (open: boolean) => void) => (
     <div className="flex flex-col gap-1.5">
       <Label className="text-xs text-muted-foreground">{label}</Label>
       <OptionSelect<string> onOpenChange={onOpenChange} label={label} options={[{ value: KEEP, label: "Default" }, ...options]} value={value ?? KEEP} onChange={(v) => onChange(v === KEEP ? null : (v as T))} />
@@ -406,7 +406,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
             {review.previous && <p>Current permission mode · {previousMode ? permissionModeLabel(previousMode) : "Default"}</p>}
             {previousMode && !draft.permissionMode && <p className="font-medium text-destructive">Default removes the saved permission mode. Future workers can run up to the caller’s permissions.</p>}
             {previousMode && draft.permissionMode && !permissionWithin(draft.permissionMode, previousMode) && <p className="font-medium text-destructive">This raises the role’s permission limit.</p>}
-            {draft.permissionMode === "bypassPermissions" && <p className="font-medium text-destructive">Bypass permissions can run tools without asking.</p>}
+            {draft.permissionMode === "bypassPermissions" && <p className="font-medium text-destructive">Bypass lets workers run tools without asking.</p>}
             {review.previous && <details className="break-words">
               <summary className="cursor-pointer">Replacing {review.previous.name} · Show current settings</summary>
               <p>{projects.find(p => p.id === review.previous?.projectId)?.path ?? "All projects"}</p>
