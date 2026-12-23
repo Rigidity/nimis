@@ -433,7 +433,9 @@ it("shows a PR merged from a settled thread, too", async () => {
 });
 
 it("gives agents no tool to review or merge a PR", () => {
-  expect(NIMIS_TOOL_NAMES.filter((name) => /merge|(^|_)review/.test(name))).toEqual([]);
+  // These only keep the user's list of finished work. They don't review or merge a PR.
+  const reviewQueue = ["list_review_queue", "edit_review_queue"];
+  expect(NIMIS_TOOL_NAMES.filter((name) => /merge|(^|_)review/.test(name) && !reviewQueue.includes(name))).toEqual([]);
   // Nor another tool that does it.
   expect(readFileSync(new URL("./mcp.ts", import.meta.url), "utf8")).not.toMatch(/submitPrReview|mergePr|stopPrAutoMerge|prActions/);
 });
