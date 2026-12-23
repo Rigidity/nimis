@@ -1,3 +1,5 @@
+import { insertAt } from "@shared/templates";
+import { insertTranscript } from "./voice";
 import { NO_PROJECT } from "@shared/types";
 import { describe, expect, it } from "vitest";
 import { draftChoices, readRoleDraft, roleDraft, roleKey, selectRoleDraft, DRAFT_PREFIX, DraftStore, forkDraftKey, newThreadDraftKey, replyDraftKey, sideDraftKey, threadDraftKey } from "./drafts";
@@ -258,4 +260,27 @@ it("uses the linked desktop's supported message format", () => {
   expect(store.forDesktop(key, "codex")).toBeUndefined();
   expect(store.forDesktop(key, "claude")).toStrictEqual({ text: "$mine\n$docs" });
   expect(store.forDesktop(key, "codex", true)).toEqual({ text: "$mine\n$docs", plainNames: [6] });
+});
+
+it("keeps a typed replacement and a name inserted before the same suggested words", () => {
+  const store = new DraftStore(() => undefined);
+  const key = threadDraftKey("t");
+  const answer = store.withAnswer(key, "$docs");
+  for (const replacement of ["$", "$mine"]) {
+    store.save(key, answer);
+    store.set(key, replacement, undefined, replacement.length);
+    store.set(key, "$mine", undefined, 5);
+    expect(store.trimmed(key)).toStrictEqual({ text: "$mine" });
+  }
+  store.save(key, answer);
+  store.set(key, "$docs:", undefined, 6);
+  expect(store.trimmed(key).plainNames).toEqual([0]);
+  const snippet = insertAt(answer.text, 0, 0, "$docs\n");
+  store.save(key, answer);
+  store.set(key, snippet.draft, undefined, snippet.cursor);
+  expect(store.trimmed(key).plainNames).toEqual([6]);
+  const voice = insertTranscript(answer.text, 0, 0, "$docs");
+  store.save(key, answer);
+  store.set(key, voice.value, undefined, voice.value.length - answer.text.length);
+  expect(store.trimmed(key).plainNames).toEqual([6]);
 });

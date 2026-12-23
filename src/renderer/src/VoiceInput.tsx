@@ -307,12 +307,13 @@ export function VoiceInput({
  * What a composer gives VoiceInput: put the transcript in the draft where the caret is (in place of
  * any selection), then put the caret after it.
  */
-export function insertIntoDraft(textarea: RefObject<HTMLTextAreaElement | null>, draft: string, setDraft: (value: string) => void) {
+export function insertIntoDraft(textarea: RefObject<HTMLTextAreaElement | null>, draft: string, setDraft: (value: string, picked?: number, cursor?: number) => void) {
   return (text: string) => {
     const el = textarea.current;
-    const { value, caret } = insertTranscript(draft, el?.selectionStart ?? draft.length, el?.selectionEnd ?? draft.length, text);
-    // Put in now, so the caret can go after it.
-    flushSync(() => setDraft(value));
+    const end = el?.selectionEnd ?? draft.length;
+    const { value, caret } = insertTranscript(draft, el?.selectionStart ?? draft.length, end, text);
+    // The edit includes any space inserted after the caret.
+    flushSync(() => setDraft(value, undefined, end + value.length - draft.length));
     if (!el || el.disabled) return;
     el.focus();
     el.setSelectionRange(caret, caret);

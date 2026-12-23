@@ -1882,7 +1882,7 @@ const Composer = memo(function Composer({
     const end = el?.selectionEnd ?? draft.length;
     fill(snippet, (text) => {
       const inserted = insertAt(draft, start, end, text);
-      setDraft(inserted.draft);
+      setDraft(inserted.draft, undefined, inserted.cursor);
       // Once React has put the text in. The menu or dialog then hands the focus back here (focusComposer), keeping the cursor.
       setTimeout(() => {
         el?.focus({ preventScroll: true });

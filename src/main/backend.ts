@@ -22,7 +22,7 @@ import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, m
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { editedNames, joinMessage, plainNames } from "@shared/plainNames";
+import { editedNames, joinMessage, plainNames, trimMessage } from "@shared/plainNames";
 import { messageRefs } from "@shared/messageRefs";
 import { FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL, withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
@@ -2756,7 +2756,7 @@ export class Backend {
     return template;
   }
 
-  updateTemplate(id: string, input: Partial<TemplateInput>, names?: number[]): PromptTemplate {
+  updateTemplate(id: string, { plainNames: names, ...input }: Partial<TemplateInput>): PromptTemplate {
     const existing = this.store.getTemplate(id);
     if (!existing) throw new Error("That template no longer exists.");
     if (input.kind !== undefined && input.kind !== existing.kind && (existing.kind === "role" || input.kind === "role")) {
@@ -3292,15 +3292,15 @@ export class Backend {
     this.settleApproval(id, true, undefined, true);
   }
 
-  private saveRole(draft: TemplateInput, current?: PromptTemplate, proposed = draft.text) {
+  private saveRole({ plainNames: marks, ...draft }: TemplateInput, current?: PromptTemplate, proposed = draft.text) {
     // Only patch fields shown in this editor. Keep any other restrictions on the saved role.
     const { name, text, projectId, permissionMode, model, workspace, effort } = this.roleDraft({
       ...draft, permissionMode: draft.permissionMode === undefined ? current?.permissionMode ?? null : draft.permissionMode,
     });
-    const fields = { name, text, projectId, permissionMode, model, workspace, effort };
-    const names = editedNames({ text: proposed, plainNames: plainNames(proposed) }, text);
-    if (current) this.updateTemplate(current.id, fields, names);
-    else this.createTemplate({ kind: "role", ...fields, plainNames: names });
+    const names = marks ?? editedNames({ text: proposed, plainNames: plainNames(proposed) }, text);
+    const fields = { name, text, projectId, permissionMode, model, workspace, effort, plainNames: names };
+    if (current) this.updateTemplate(current.id, fields);
+    else this.createTemplate({ kind: "role", ...fields });
   }
 
   /** Roles are explicitly shared. Only ordinary local callers can start persistent workers. */
@@ -5255,7 +5255,7 @@ export class Backend {
     // Only composer input may wait for a worktree. Steers and automated sends still require it.
     const queueForSetup = thread.workspace === "worktree" && isSettingUp(thread.status) && how.fromUser && !how.steer;
     this.checkCanSend(thread, queueForSetup);
-    const trimmed = text.trim();
+    const { text: trimmed, plainNames } = trimMessage({ text, plainNames: how.plainNames });
     if (!trimmed && !uploads?.length) return null;
     if (isCompactCommand(trimmed) && !capabilities(thread.provider).compact) throw new Error(`${providerLabel(thread.provider)} threads can't be compacted.`);
     // send_message takes the override; the paired lead's steering doesn't (see steerDesktopWorker).
@@ -5273,7 +5273,7 @@ export class Backend {
     }
     // Whatever it is waits for the user, who may not have seen yet that the files are from two turns.
     const stuck = this.rollbacks.stuck(threadId);
-    if (how.steer && !stuck) return this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
+    if (how.steer && !stuck) return this.sendNow(threadId, trimmed, attachments, { ...how, plainNames, delegatedBy });
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
@@ -5283,7 +5283,7 @@ export class Backend {
       // it so that a withdrawal reaches the session before a turn on that news.
       const ahead = !how.watch && (this.holdingForHandoff(threadId) || this.handoffs.has(threadId));
       const id = randomUUID();
-      const origin = { ...(how.plainNames && { plainNames: how.plainNames }), ...(how.targetPr && { targetPr: how.targetPr }), ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }),
+      const origin = { ...(plainNames && { plainNames }), ...(how.targetPr && { targetPr: how.targetPr }), ...(how.enqueue && thread.snoozedUntil !== null && { waitForWake: true }), ...(how.scheduled && { scheduled: how.scheduled }), ...(how.note && { fromNimis: true as const }),
         ...(this.updatesOnly(threadId, how) && { fromUpdates: true as const }) };
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(Object.keys(origin).length && { origin }) });
       if (how.enqueue && !this.queuePaused.has(threadId) && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))
@@ -5297,7 +5297,7 @@ export class Backend {
       this.drainQueue(threadId);
       return id;
     }
-    return this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
+    return this.sendNow(threadId, trimmed, attachments, { ...how, plainNames, delegatedBy });
   }
 
   /**
@@ -5823,7 +5823,8 @@ export class Backend {
       if (saving) {
         // Unchanged text stays as it was, with the space that keeps a thread's rewrite plain text (see asPlainText).
         // Text the user changed is theirs, and so is a command it starts with.
-        const edited = patch.text?.trim();
+        const draft = patch.text === undefined ? undefined : trimMessage({ text: patch.text, plainNames: patch.plainNames });
+        const edited = draft?.text;
         const text = edited === undefined || edited === item.text.trim() ? item.text : edited;
         if (isCompactCommand(text) && this.mustThread(item.threadId).provider === "codex") {
           checkCompactArguments(text, "codex", (patch.attachments ?? item.attachments).length > 0);
@@ -5839,8 +5840,7 @@ export class Backend {
           let origin = item.origin;
           if (text !== item.text && (origin?.plainNames || text.includes("$"))) {
             const names = origin?.plainNames ?? (item.fromUser ? [] : plainNames(item.text));
-            const offset = patch.text ? patch.text.length - patch.text.trimStart().length : 0;
-            origin = { ...origin, plainNames: patch.plainNames?.map(pos => pos - offset) ?? editedNames({ text: item.text, plainNames: names }, text) };
+            origin = { ...origin, plainNames: patch.plainNames ? draft?.plainNames ?? [] : editedNames({ text: item.text, plainNames: names }, text) };
           }
           this.store.updateQueuedMessage(id, text, attachments, changed, origin);
           // Apply only changed instructions.

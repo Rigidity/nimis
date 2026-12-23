@@ -1,4 +1,4 @@
-import { editedNames, joinMessage, type MessageText } from "@shared/plainNames";
+import { editedNames, joinMessage, trimMessage, type MessageText } from "@shared/plainNames";
 import type { ProviderId } from "@shared/providers";
 import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, upgradePermissionMode, PERMISSION_MODES } from "@shared/types";
@@ -107,10 +107,7 @@ export class DraftStore {
   }
 
   trimmed(key: string): MessageText {
-    const message = this.message(key);
-    const text = message.text.trim();
-    const offset = message.text.length - message.text.trimStart().length;
-    return message.plainNames?.length ? { text, plainNames: message.plainNames.map(pos => pos - offset) } : { text };
+    return trimMessage(this.message(key));
   }
 
   /** Older desktops take only text. A marked Codex draft needs a newer owner. */

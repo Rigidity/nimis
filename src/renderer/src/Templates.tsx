@@ -9,7 +9,7 @@ import { FileText, MessageSquareQuote, Pencil, Plus, Trash2 } from "lucide-react
 import { createContext, type FormEvent, type ReactNode, useContext, useRef, useState } from "react";
 import { type ApprovalRequest, EFFORT_LEVELS, modelOptions, permissionModeLabel, permissionModes, permissionWithin, providerOfModel, type Project, WORKSPACES } from "@shared/types";
 import type { ProviderId } from "@shared/providers";
-import { editedNames } from "@shared/plainNames";
+import { editedNames, plainNames } from "@shared/plainNames";
 import { duplicateRole, ROLE_CONTEXT, roleSummary, exportRoleSettings, fillTemplate, presetSummary, type PromptTemplate, type TemplateInput, type TemplateKind, templateFields } from "@shared/templates";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -340,7 +340,7 @@ export function RoleReview({ id, proposal }: RoleReviewProps) {
 function TemplateEditor({ id, initial, missing, projects, providers, onClose, syncTemplate, review }: {
   review?: { id: string; previous?: PromptTemplate; cancel: () => void }; missing: boolean; syncTemplate?: SyncTemplate; id: string | null; initial: TemplateInput; projects: Project[]; providers: readonly ProviderId[]; onClose: () => void }) {
   const codexModels = useCodexModels();
-  const [created, setCreated] = useState(initial);
+  const [created, setCreated] = useState(() => review ? { ...initial, plainNames: plainNames(initial.text) } : initial);
   // The backend trims names. Keep the space between words during typing pauses.
   const [typedName, setTypedName] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -354,7 +354,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
   if (!missing) last.current = initial;
   const draft = id ? { ...(missing ? last.current : initial), ...patch } : created;
   const set = <K extends keyof TemplateInput>(key: K, value: TemplateInput[K]) => {
-    if (id && syncTemplate) queue.edit(initial, key, value, change => syncTemplate(id, change));
+    if (id && syncTemplate) queue.edit(initial, key, value, change => syncTemplate(id, change), key === "plainNames" ? "text" : key);
     else setCreated(d => ({ ...d, [key]: value }));
   };
   const isRole = draft.kind === "role";
@@ -371,7 +371,7 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
     setSaving(true);
     try {
       if (review) await window.nimis.approveWorkerRole(review.id, draft);
-      else await window.nimis.createTemplate({ ...draft, plainNames: editedNames(last.current, draft.text) });
+      else await window.nimis.createTemplate(draft);
       onClose();
     } catch (err) {
       showError(err);
@@ -441,7 +441,10 @@ function TemplateEditor({ id, initial, missing, projects, providers, onClose, sy
               id="template-text"
               rows={6}
               value={draft.text}
-              onChange={(e) => set("text", e.target.value)}
+              onChange={(e) => {
+                if (draft.plainNames?.length) set("plainNames", editedNames(draft, e.target.value, e.target.selectionStart));
+                set("text", e.target.value);
+              }}
               placeholder={isRole ? "Compare primary sources and cite each finding." : isTemplate ? "Review PR #{{pr}} and take it through the review loop." : "Run the tests and fix anything that fails."}
             />
             <p className={cn("text-xs text-muted-foreground", !fields.length && "opacity-80")}>

@@ -10,6 +10,12 @@ export function plainNames(text: string): number[] {
   return Array.from(text.matchAll(namePrefix), m => m.index);
 }
 
+/** Keep the positions relative to the same text the receiver stores. */
+export function trimMessage({ text, plainNames }: MessageText): MessageText {
+  const offset = text.length - text.trimStart().length;
+  return { text: text.trim(), ...(plainNames?.length && { plainNames: plainNames.map(pos => pos - offset) }) };
+}
+
 /** Strings are quoted text. The user's words carry any names already marked in the draft. */
 export function joinMessage(parts: (string | MessageText)[], separator = "\n\n"): MessageText {
   let text = "";
@@ -24,6 +30,13 @@ export function joinMessage(parts: (string | MessageText)[], separator = "\n\n")
   return names.length ? { text, plainNames: names } : { text };
 }
 
+/** A colon after the name can be punctuation. */
+function nameOf(token: string) {
+  let end = token.length;
+  while (token[end - 1] === ":") end--;
+  return token.slice(0, end);
+}
+
 /** A textarea gives us the end of the changed range, even when the same name occurs twice. */
 export function editedNames(before: MessageText, text: string, cursor?: number): number[] {
   const { text: old, plainNames: names } = before;
@@ -34,7 +47,15 @@ export function editedNames(before: MessageText, text: string, cursor?: number):
   while (start < old.length && old[start] === text[start]) start++;
   if (cursor !== undefined && cursor >= delta && text.slice(cursor) === old.slice(cursor - delta)) {
     const left = Math.min(start, cursor, cursor - delta);
-    return names.flatMap(pos => pos < left ? [pos] : pos >= cursor - delta ? [pos + delta] : []);
+    const token = /\$[\w:-]+/y;
+    function at(value: string, pos: number) {
+      token.lastIndex = pos;
+      return nameOf(token.exec(value)?.[0] ?? "");
+    }
+    return names.flatMap(pos => {
+      if (pos >= cursor - delta) return [pos + delta];
+      return pos < left && at(old, pos) === at(text, pos) ? [pos] : [];
+    });
   }
 
   // A single save can include several edits. Match intact lines first, then identical names
@@ -43,7 +64,7 @@ export function editedNames(before: MessageText, text: string, cursor?: number):
     let offset = 0;
     return value.split("\n").flatMap(line => {
       const found = Array.from(line.matchAll(/\$[\w:-]+/g), m =>
-        ({ pos: offset + m.index, distance: value.length - offset - m.index, name: m[0].replace(/:+$/, ""), line }));
+        ({ pos: offset + m.index, distance: value.length - offset - m.index, name: nameOf(m[0]), line }));
       offset += line.length + 1;
       return found;
     });

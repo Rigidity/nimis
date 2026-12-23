@@ -390,6 +390,22 @@ it("keeps the user's names beside a handoff, reply, quoted text and file paths",
   expect(t.stored(id).at(-1)).toBe(mixed.text);
 });
 
+it("keeps the names aligned when trimming an immediate or queued quote", async () => {
+  const t = await fixture();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const id = await t.start("hello", codex);
+  const mixed = joinMessage(["  $docs.ts:1-1\necho $HOME", { text: "Use $mine" }]);
+  t.backend.sendUserMessage(id, mixed.text, [], false, mixed.plainNames);
+  await t.idle(id);
+  t.backend.sendUserMessage(id, "slow");
+  t.backend.sendUserMessage(id, mixed.text, [], false, mixed.plainNames);
+  await waitFor(() => t.sent(id).length === 4, "the queued quote");
+  for (const index of [1, 3]) {
+    expect(t.names(id, index)).toEqual(["$mine"]);
+    expect(t.parts(id, index).join("")).toContain(mixed.text.trim());
+  }
+});
+
 it("keeps plain names through queue edits and steering", async () => {
   const t = await fixture();
   await t.backend.updateSettings({ providers: ["claude", "codex"] });
