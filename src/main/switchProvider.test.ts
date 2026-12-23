@@ -183,6 +183,22 @@ describe("continuing a thread on another provider", { timeout: 60_000 }, () => {
     expect(second.text).toBe("second");
   });
 
+  it("waits for a resume before sending the new session what a failure left queued", async () => {
+    const t = await setup();
+    const id = await t.start();
+    t.backend.sendMessage(id, "slow apierror");
+    t.backend.sendMessage(id, "for claude");
+    await waitFor(() => t.statusOf(id) === "error", "the failure");
+    expect(t.backend.getQueue(id).paused).toMatch(/continues/);
+    await t.backend.switchProvider(id, { provider: "codex", model: CODEX });
+    const paused = "The thread moved to Codex. Resume to send these.";
+    expect(t.backend.getQueue(id).paused).toBe(paused);
+    t.backend.sendMessage(id, "carry on");
+    await t.done(id, 3);
+    expect(t.queued(id)).toEqual(["for claude"]);
+    expect(t.backend.getQueue(id).paused).toBe(paused);
+  });
+
   it("holds a message sent during the switch for the new session", async () => {
     const t = await setup();
     const id = await t.start();

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
+import { feedSdk } from "../test/sdkEvents";
 import { claudeContent } from "./claude/runner";
 import { codexInput } from "./codex/events";
 import { agentTime } from "./agentTime";
@@ -401,13 +402,61 @@ describe("message queue", () => {
       expect(t.userTexts().slice(-2)).toEqual(["two", "one"]);
     });
 
+    it("doesn't take a turn stopped to send a message now for a success, even one reported as ok", async () => {
+      const t = await failed();
+      t.backend.sendMessage(t.id, "slow");
+      await waitFor(() => t.statusOf(t.id) === "running", "running");
+      const [one] = t.items();
+      vi.spyOn(t.runners.at(-1)!, "interrupt").mockResolvedValue();
+      const send = vi.spyOn(t.runners.at(-1)!, "send").mockResolvedValue(undefined as never);
+      await t.backend.sendQueuedMessage(one.id, "now");
+      feedSdk(t.backend, t.id, { type: "result", subtype: "success", is_error: false });
+      expect(send).toHaveBeenCalledOnce();
+      expect(t.queued(t.id)).toEqual(["two"]);
+      expect(t.paused()).toMatch(/continues/);
+      t.backend.shutdown();
+    });
+
+    it("stays paused after a session that ended partway through a turn", async () => {
+      const t = await failed();
+      t.backend.sendMessage(t.id, "slow");
+      await waitFor(() => t.statusOf(t.id) === "running", "running");
+      await t.runners.at(-1)!.stop();
+      await waitFor(() => t.statusOf(t.id) === "idle", "the session's end");
+      await staysPaused(t, t.id, /ended before the turn finished/);
+    });
+
+    it("stays paused once a queued message couldn't be sent", async () => {
+      const t = await failed();
+      vi.spyOn(t.backend as unknown as { dispatchQueued(): void }, "dispatchQueued").mockImplementationOnce(() => { throw new Error("Couldn't send it."); });
+      t.backend.sendMessage(t.id, "first try");
+      await waitFor(() => t.statusOf(t.id) === "idle", "the successful turn");
+      expect(t.paused()).toBe("Couldn't send it.");
+      await staysPaused(t, t.id, /Couldn't send it/);
+    });
+
+    it("stays paused for an older PR report", async () => {
+      const t = await busyThread("slow apierror");
+      const text = "From Nimis: PR acme/project#12 check details from an old report";
+      t.store.enqueue({ id: "report", threadId: t.id, text, attachments: [], createdAt: 1 });
+      t.backend.sendMessage(t.id, "one");
+      await waitFor(() => t.statusOf(t.id) === "error", "the failure");
+      for (const [i, message] of ["hello", "again"].entries()) {
+        t.backend.sendMessage(t.id, message);
+        await waitFor(() => t.results(t.id).length === 3 + i && t.statusOf(t.id) === "idle", "the turns");
+        expect(t.queued(t.id)).toEqual([text]);
+        expect(t.paused()).toMatch(/^Inspect the older PR report/);
+      }
+    });
+
     it("waits for an open editor, then continues in order", async () => {
       const t = await failed();
       const [one] = t.items();
       t.backend.updateQueuedMessage(one.id, { editing: true, editor: "w" });
       t.backend.sendMessage(t.id, "hello");
       await waitFor(() => t.statusOf(t.id) === "idle", "the successful turn");
-      expect(t.paused()).toBeNull();
+      // The window is told, though nothing is sent yet.
+      expect(t.events.findLast((e) => e.type === "queue-updated")).toMatchObject({ queue: { threadId: t.id, paused: null } });
       expect(t.queued(t.id)).toEqual(["one", "two"]);
       t.backend.updateQueuedMessage(one.id, { editing: false, editor: "w" });
       await drained(t, t.id);

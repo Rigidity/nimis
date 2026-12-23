@@ -73,14 +73,12 @@ They work on a paired phone too. A linked Mac's thread has side chats only on th
 
 ## When a queue pauses
 
-Messages sent while a thread works wait in its queue and go one at a time, each after the turn before it. When something goes wrong the queue pauses and says why. New messages to the idle thread still go straight away.
+Messages sent while a thread works wait in its queue and go one at a time. A paused queue says why, and new messages to the idle thread still go straight away.
 
-- **A failed turn or a crashed session** pauses it until a later turn in the thread succeeds. The queue then continues in order. If the next turn fails too, it stays paused.
-- **Any other pause** lasts until you choose **Resume**: a Stop, the weekly usage limit, settling the thread, a session that ended partway through a turn, an interrupted turn that wasn't resumed after a restart, or a message that couldn't be sent. That includes one that comes after a failure.
+- **A failed turn or a crashed session** pauses it until a later turn succeeds. It then continues in order.
+- **Any other pause**, including one that comes after a failure, lasts until you choose **Resume**: a Stop, the weekly usage limit, settling the thread, a switch to the other provider, a session that ended partway through a turn, a turn a restart cut off that wasn't resumed because resuming is off or was interrupted again, or a message that couldn't be sent.
 
-Both survive a restart. Queues paused before Nimis was updated to do this wait for **Resume**, since their messages may be out of date. Edit or remove a waiting message at any time.
-
-This works the same for a thread on a linked desktop, whose own Nimis version decides.
+Pauses survive a restart. Those from before this Nimis version wait for **Resume**, since their messages may be out of date. Linked desktops work the same, following the owning Mac's version.
 
 ## Tasks without a project
 

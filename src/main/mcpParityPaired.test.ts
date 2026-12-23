@@ -464,6 +464,14 @@ for (const path of ["server", "direct"] as const)
       expect(await record("edit_queued", { messageId: third, revision: await revision(), text: "again" })).toMatch(/did not create this pause/);
       expect(await record("remove_queued", { messageId: third, revision: await revision() })).toMatchObject({ messageId: third });
       log.push(["withdrawn", backend.getQueue(worker).items.map((m) => m.text), backend.getQueue(worker).paused]);
+      // Interrupting a failed thread keeps its queue from going on by itself.
+      backend.resumeQueue(worker);
+      await waitFor(() => backend.getThread(worker)!.status === "running", "resumed by the user");
+      await record("send_message", { text: "fourth" });
+      feedSdk(backend, worker, { type: "result", subtype: "error_during_execution", is_error: true });
+      await waitFor(() => backend.getThread(worker)!.status === "error", "failed");
+      expect(await record("interrupt_thread", {})).toMatch(/stays paused until the user resumes it/);
+      log.push(["kept", backend.getQueue(worker).paused]);
 
       // Another thread's background task: only at the user's request, and only a matching one.
       const stopTask = vi.spyOn((backend as unknown as { runners: Map<string, { stopTask(id: string): Promise<void> }> }).runners.get(worker)!, "stopTask").mockResolvedValue();

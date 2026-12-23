@@ -880,6 +880,24 @@ it("lets the message owner only withdraw under another thread's stop", async () 
   expect(statusOf(threadId)).toBe("idle");
 });
 
+it("keeps a queue a failure paused from continuing by itself when an agent interrupts the failed thread", async () => {
+  const t = await fixture();
+  const { backend, threadId } = t;
+  await t.send("stale order");
+  feedSdk(backend, threadId, { type: "result", subtype: "error_during_execution", is_error: true });
+  expect(t.queue().paused).toMatch(/continues/);
+  const interrupt = async () => (await t.tools.call("interrupt_thread", { threadId })).content[0].text;
+  expect(await interrupt()).toBe("Nothing to stop: the thread is error. Its queue now stays paused until the user resumes it.");
+  expect(await interrupt()).toBe("Nothing to stop: the thread is error.");
+  // It gains no right to resume.
+  expect((await t.tools.call("resume_queue", { threadId, revision: (await t.call("get_queue", {})).revision })).isError).toBe(true);
+  backend.sendUserMessage(threadId, "try again");
+  feedSdk(backend, threadId, { type: "result", subtype: "success", is_error: false });
+  expect(t.statusOf(threadId)).toBe("idle");
+  expect(t.queue()).toMatchObject({ paused: "You stopped the turn.", items: [{}] });
+  backend.shutdown();
+});
+
 it("withdraws only its own message under a user's pause, with every other check in place", async () => {
   const t = await fixture();
   const { backend, threadId, self } = t;

@@ -660,7 +660,7 @@ const TOOLS = {
       const paired = backend.desktops.pairedTarget(args.threadId);
       if (paired) return (await backend.desktops.agent(self, paired, { kind: "interrupt" })).result;
       const target = mustThread(backend, args.threadId);
-      if (!isBusy(target.status)) return `Nothing to stop: the thread is ${target.status}.`;
+      if (!isBusy(target.status)) return backend.interruptIdle(target.id, self);
       await backend.interruptThread(target.id, self);
       return "Stopped its current turn.";
     },
