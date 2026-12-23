@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoredEvent, Thread, ThreadEvent } from "@shared/types";
+import { referenceText, replyBlock } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 import { asksForWork, buildTitleContext, fitTitle, promptTitle, parseBranchReply, parseTitleReply, renderTitlePrompt, titleDue, titleSystemPrompt } from "./titler";
 import { fromSdk } from "../test/sdkEvents";
@@ -21,6 +22,14 @@ const assistant = (content: Record<string, unknown>[], parent: string | null = n
   fromSdk({ type: "assistant", parent_tool_use_id: parent, message: { role: "assistant", content } });
 const tool = (name: string, input: Record<string, unknown>) => ({ type: "tool_use", id: name, name, input });
 const text = (t: string) => ({ type: "text", text: t });
+
+it("names a thread by what was asked, not by the message it quotes", () => {
+  const quoted = { threadId: "t", seq: 1, title: "Old work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "the login bug" };
+  expect(promptTitle(`Fix ${referenceText(quoted)}`)).toBe("Fix “the login bug”");
+  const ctx = buildTitleContext(thread, "p", stored([user("Start"), user(`${replyBlock({ ...quoted, text: "Refactor the whole backend" })}\n\nJust the tests`)]), false, 4);
+  expect(ctx.conversation).toEqual([{ role: "user", text: "Just the tests" }]);
+  expect(asksForWork(`${replyBlock({ ...quoted, text: "Refactor the whole backend and add tests" })}\n\nOk`)).toBe(asksForWork("Ok"));
+});
 
 describe("buildTitleContext", () => {
   it("collects what Claude did, with paths relative to the worktree and the latest first-hand detail", () => {
