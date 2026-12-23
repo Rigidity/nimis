@@ -130,7 +130,7 @@ export class Rollbacks {
       if (other.id === thread.id) continue;
       const path = realPath(other.worktreePath ?? other.cwd);
       if (other.worktreePath ? path !== folder : !withinFolder(path, folder)) continue;
-      // A private thread's title stays its own.
+      // One withheld since private threads were removed keeps its title to itself.
       const name = this.store.isLocalOnly(other.id) ? "Another thread" : `The thread “${other.title}”`;
       if (this.host.working(other.id)) throw new Refused(`${name} is working in this folder.`);
       if (this.store.workedAfter(other.id, turn.at)) throw new Refused(`${name} has worked in this folder since then, and this would undo that too.`);

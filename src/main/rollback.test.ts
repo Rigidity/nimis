@@ -382,7 +382,10 @@ describe("a rollback is refused", { timeout: 90_000 }, () => {
     await refused(t, id, point.seq, /^The thread “.*” is working in this folder. You can use Fork from here instead/);
     release!();
     await t.idle(earlier, 2);
-    await refused(t, id, point.seq, /has worked in this folder since then.*Fork from here/);
+    await refused(t, id, point.seq, /^The thread “.*” has worked in this folder since then.*Fork from here/);
+    const withheld = vi.spyOn(t.store, "isLocalOnly").mockImplementation((other) => other === earlier);
+    await refused(t, id, point.seq, /^Another thread has worked in this folder since then/);
+    withheld.mockRestore();
     // Its own folder is only its own.
     await t.turn(elsewhere, write("w.txt", "one\n"));
     await t.turn(elsewhere, write("w.txt", "two\n"));
