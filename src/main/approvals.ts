@@ -14,6 +14,8 @@ import { WATCH_CIRCLE, type WatchNews } from "./watches";
 export interface ApprovalHost {
   /** The thread, withheld ones included. Throws if there's none. */
   thread(id: string): Thread;
+  /** Whether the thread is withheld from everything outside the backend. */
+  isLocalOnly(id: string): boolean;
   /** What answers Claude Code's safety checks in bypass permissions mode. */
   bypassAsks(): Settings["bypassAsks"];
   inTurn(threadId: string): boolean;
@@ -66,7 +68,7 @@ interface PendingApproval {
 export class Approvals {
   private pending = new Map<string, PendingApproval>();
 
-  constructor(private store: Pick<Store, "getThread" | "isLocalOnly" | "watching">, private host: ApprovalHost) {}
+  constructor(private store: Pick<Store, "getThread" | "watching">, private host: ApprovalHost) {}
 
   // Share only a generic notice. Keep the schema and answers off the event stream,
   // and let the first valid watcher or desktop answer close both routes.
@@ -110,13 +112,14 @@ export class Approvals {
   pendingFormIds(): Record<string, string[]> {
     const forms: Record<string, string[]> = {};
     for (const { form, request } of this.pending.values()) {
-      if (form && !this.store.isLocalOnly(request.threadId)) (forms[request.threadId] ??= []).push(request.id);
+      if (form && !this.host.isLocalOnly(request.threadId)) (forms[request.threadId] ??= []).push(request.id);
     }
     return forms;
   }
 
+  /** What waits for the user, without server forms and withheld threads' requests. */
   list(): ApprovalRequest[] {
-    return [...this.pending.values()].filter(a => !a.form).map((a) => a.request).filter((r) => !this.store.isLocalOnly(r.threadId));
+    return [...this.pending.values()].filter(a => !a.form).map((a) => a.request).filter((r) => !this.host.isLocalOnly(r.threadId));
   }
 
   /** The pending request, withheld threads' and forms included. */
@@ -125,16 +128,16 @@ export class Approvals {
   }
 
   /** The assistant settings change a pending request proposes. */
-  proposal(id: string): AssistantProposal | undefined {
+  assistantProposal(id: string): AssistantProposal | undefined {
     return this.pending.get(id)?.assistantProposal;
   }
 
   /** Whether any assistant settings proposal waits for the user. */
-  proposing(): boolean {
+  hasAssistantProposal(): boolean {
     return [...this.pending.values()].some(a => a.assistantProposal);
   }
 
-  /** Declines the thread's proposals, once its turn ends. */
+  /** Declines the thread's assistant settings and worker role proposals, once its turn ends. */
   endProposals(threadId: string): void {
     for (const [id, { request }] of this.pending) {
       if (request.threadId === threadId && (request.roleProposal || request.assistantProposal)) this.settle(id, false, "Turn ended.", false);
@@ -200,7 +203,7 @@ export class Approvals {
 
   /**
    * Answers a pending approval or question of `threadId`'s for the agent of `fromThread`, which must
-   * watch it for "needs-input" (see watchThread): allows or denies the call, or answers its questions
+   * watch it for "needs-input" (see Backend.watchThread): allows or denies the call, or answers its questions
    * (`answers`) or dismisses them. Its own permission mode already decided whether it could make the
    * call that asks this, which names `threadId` so that decision can see whose it is. It can deny, but
    * not allow, what only the user should (see userOnlyReason).
@@ -360,6 +363,7 @@ export class Approvals {
   }
 
   /**
+   * Ends a request without checking who may answer or how: resolve, answerQuestion and answerForThread do that.
    * `by` is true when the user answered, a thread's id when that thread's agent did (see
    * answerForThread), and false when nimis declines on its own (session ended or cancelled), which
    * isn't a denial.

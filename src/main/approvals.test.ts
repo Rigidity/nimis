@@ -79,7 +79,7 @@ describe("approvals", () => {
     return t.events.slice(from).flatMap((e) => {
       if (e.type === "approval-requested") return [`requested ${e.request.toolUseId}`];
       if (e.type === "approval-resolved") return ["resolved"];
-      if (e.type === "thread-event" && (e.event.event.kind === "denied" || e.event.event.kind === "auto-answered")) return [`${e.event.event.kind} ${e.event.event.toolUseId}`];
+      if (e.type === "thread-event" && e.event.event.kind === "denied") return [`denied ${e.event.event.toolUseId}`];
       if (e.type !== "thread-updated" || e.thread.status === status) return [];
       return [(status = e.thread.status)];
     });
@@ -115,18 +115,29 @@ describe("approvals", () => {
     expect(told(t, from)).toEqual(["awaiting-approval", "requested late", "resolved", "error"]);
   });
 
-  it.each(["approve", "reject"] as const)("answers safety checks in bypass mode without asking when set to %s", async (bypassAsks) => {
+  it("sends what's queued once the last request of an idle thread is answered", async () => {
     const t = await localThread();
     await waitFor(() => t.statusOf(t.created.id) === "idle", "the first turn");
-    await t.backend.setPermissionMode(t.created.id, "bypassPermissions");
-    t.backend.updateSettings({ bypassAsks });
-    const from = t.events.length;
     const signal = new AbortController().signal;
-    const check = await t.backend["requestApproval"](t.created.id, "Bash", {}, "check", undefined, signal, undefined, "check");
-    expect(check).toMatchObject(bypassAsks === "approve" ? { allow: true } : { allow: false, bypassDenied: true });
-    expect(told(t, from)).toEqual(["auto-answered check"]);
-    // What only the user should allow still asks them.
-    void t.backend["requestApproval"](t.created.id, "Bash", {}, "theirs", undefined, signal, undefined, "check", true);
-    expect(t.backend.pendingApprovals().map((a) => a.toolUseId)).toEqual(["theirs"]);
+    for (const id of ["one", "two"]) void t.backend["requestApproval"](t.created.id, "Bash", {}, id, undefined, signal);
+    const [one, two] = t.backend.pendingApprovals();
+    t.backend.sendMessage(t.created.id, "next");
+    t.backend.resolveApproval(one.id, true);
+    expect(t.queued(t.created.id)).toEqual(["next"]);
+    t.backend.resolveApproval(two.id, true);
+    expect(t.queued(t.created.id)).toEqual([]);
+    await waitFor(() => t.results(t.created.id).length === 2, "the queued turn");
+  });
+
+  it("holds what's queued when answering leaves the thread with its failed turn", async () => {
+    const t = await localThread("apierror");
+    await waitFor(() => t.statusOf(t.created.id) === "error", "the failed turn");
+    void t.backend["requestApproval"](t.created.id, "Bash", {}, "late", undefined, new AbortController().signal);
+    t.backend.sendMessage(t.created.id, "next");
+    expect(t.backend.getQueue(t.created.id).paused).toBeNull();
+    t.backend.resolveApproval(t.backend.pendingApprovals()[0].id, true);
+    expect(t.statusOf(t.created.id)).toBe("error");
+    expect(t.queued(t.created.id)).toEqual(["next"]);
+    expect(t.backend.getQueue(t.created.id).paused).toMatch(/failed/);
   });
 });

@@ -2840,7 +2840,7 @@ export class Backend {
     signal.throwIfAborted();
     const bypass = this.mustThread(self).permissionMode === "bypassPermissions";
     // @prompt Another assistant settings proposal pending
-    if (!bypass && this.approvals.proposing()) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
+    if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
     // @endprompt
     let proposal: AssistantProposal;
     if (change.action === "create" && primaryId === null) proposal = this.creationProposal(self, change);
@@ -2897,7 +2897,7 @@ export class Backend {
   remoteProposal(id: string): { threadId: string; browserProfile: boolean } | undefined {
     const request = this.approvals.get(id);
     if (!request?.assistantProposal && !request?.roleProposal) return undefined;
-    return { threadId: request.threadId, browserProfile: !!this.approvals.proposal(id)?.browserProfile };
+    return { threadId: request.threadId, browserProfile: !!this.approvals.assistantProposal(id)?.browserProfile };
   }
 
   private checkFollowUpWorkspace(owner: Thread, target?: Thread | null) {
@@ -3209,7 +3209,7 @@ export class Backend {
   }
 
   reviewAssistantSettings(id: string) {
-    const proposal = this.approvals.proposal(id);
+    const proposal = this.approvals.assistantProposal(id);
     if (!proposal) throw new Error("This proposal is no longer pending.");
     const preview = proposal.review();
     proposal.reviewed = true;
@@ -3217,14 +3217,14 @@ export class Backend {
   }
 
   cancelAssistantSettings(id: string) {
-    const proposal = this.approvals.proposal(id);
+    const proposal = this.approvals.assistantProposal(id);
     if (!proposal) throw new Error("This proposal is no longer pending.");
     if (proposal.profile && proposal.applying) throw new Error("The approved change is already being applied.");
     this.approvals.settle(id, false, undefined, true);
   }
 
   approveAssistantSettings(id: string, text: string, creationName?: string) {
-    const proposal = this.approvals.proposal(id);
+    const proposal = this.approvals.assistantProposal(id);
     if (!proposal?.reviewed || proposal.applying) throw new Error("No reviewed proposal pending.");
     const saving = proposal.apply(text, creationName);
     if (saving && !("cleanup" in saving)) {
@@ -8719,6 +8719,7 @@ export class Backend {
   private approvalHost(): ApprovalHost {
     return {
       thread: (id) => this.mustThread(id),
+      isLocalOnly: (id) => this.isLocalOnly(id),
       bypassAsks: () => this.getSettings().bypassAsks,
       inTurn: (id) => this.inTurn(id),
       hasSession: (id) => !this.quitting && this.runners.has(id),

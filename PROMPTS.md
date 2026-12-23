@@ -870,7 +870,7 @@ throw new Error(fromThread === undefined ? why : `${why} Report the blocked work
 [`src/main/backend.ts`](src/main/backend.ts)
 
 ~~~~ts
-if (!bypass && this.approvals.proposing()) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
+if (!bypass && this.approvals.hasAssistantProposal()) throw new Error("Another assistant settings proposal is waiting for the user. Tell them they can approve or cancel it in Nimis on the computer running it or from a paired phone, then stop. Don't retry until they've decided.");
 ~~~~
 
 ### Assignment origin
