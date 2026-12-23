@@ -6312,9 +6312,8 @@ export class Backend {
         return;
       }
       case "codex-tokens":
-        {
-          const thread = this.store.getThread(threadId);
-          if (thread?.provider === "codex" && this.store.insertCodexRequest(threadId, event, Date.now(), thread.model)) this.emit({ type: "codex-tokens-updated" });
+        if (this.store.getThread(threadId)?.provider === "codex" && this.store.insertCodexRequest(threadId, event, Date.now())) {
+          this.emit({ type: "codex-tokens-updated" });
         }
         return;
       case "plan-usage":
@@ -6638,8 +6637,7 @@ export class Backend {
     // A turn of unknown cost has nothing to add to the history. Late results from a deleted thread aren't kept either.
     if (cost === null || !thread) return;
     const at = Date.now();
-    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, at, costUsd: cost, shares,
-      model: thread.model, startedAt: at - end.durationMs });
+    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, at, costUsd: cost, shares, startedAt: at - end.durationMs });
   }
 
   private setCalibration(provider: ProviderId, calibration: Calibration): void {

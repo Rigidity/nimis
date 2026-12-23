@@ -27,18 +27,23 @@ function makeStore(migrations?: readonly string[], file = join(tempDir(), "nimis
       updatedAt: at, ...change,
     });
   };
+  /** Links `threadId` to issue `n`, which isn't a PR and takes no usage. */
+  const issue = (threadId: string, n: number, at: number) => link(threadId, n, at, { ...githubLink("o/r", "github-issue", n) });
   /** A Claude turn of `threadId`'s that ran from `from` to `to`. */
-  const turn = (threadId: string, from: number, to: number, costUsd: number, model: string | null = OPUS) =>
-    store.insertTurnUsage({ threadId, projectId: "p", threadTitle: threadId, provider: "claude", at: to, startedAt: from, costUsd, shares: null, model });
+  const turn = (threadId: string, from: number, to: number, costUsd: number, model: string | null = OPUS) => {
+    store.updateThread(threadId, { model });
+    store.insertTurnUsage({ threadId, projectId: "p", threadTitle: threadId, provider: "claude", at: to, startedAt: from, costUsd, shares: null });
+  };
   const work = (since = 0) => Object.fromEntries(store.prs.list(since).map((p) => [p.ref, p.work.map((w) => [w.model, w.role, w.amount])]));
   const record = (report: Parameters<typeof store.prs.record>[0]) => store.prs.record(report, (ref) => githubLink("o/r", "github-issue", ref.replace(/^.*#/, "")));
-  return { store, file, thread, link, turn, work, record };
+  return { store, file, thread, link, issue, turn, work, record };
 }
 
 describe("usage per merged PR", () => {
   it("counts a turn toward the PRs open during it, evenly, and earlier work toward the next PR", () => {
     const t = makeStore();
     t.thread("a");
+    t.issue("a", 50, 0);
     t.turn("a", 0, 10, 1); // before any PR
     t.link("a", 1, 15);
     t.turn("a", 11, 20, 2); // opened PR 1
@@ -86,6 +91,7 @@ describe("usage per merged PR", () => {
     t.turn("assistant", 3, 4, 100);
     t.turn("a", 3, 4, 2);
     t.link("a", 2, 5, { state: "closed" });
+    expect(() => t.record({ pr: "#2", reviewRounds: 1 })).toThrow(/No thread on this computer has worked on o\/r#2/);
     t.turn("a", 6, 7, 4); // PR 2 no longer takes a share
     for (const n of [1, 3]) t.link("a", n, 8, { state: "merged" });
     // All of its work goes to the one PR it kept.
@@ -102,8 +108,11 @@ describe("usage per merged PR", () => {
     t.link("settled", 1, 11, { role: "reviewing" }); // still says open
     t.link("a", 2, 12);
     t.turn("a", 13, 14, 1);
+    t.turn("settled", 13, 14, 2);
+    t.link("settled", 2, 14);
     t.link("a", 2, 15, { state: "merged" });
-    expect(t.work()).toEqual({ "o/r#2": [[OPUS, "implementing", 1]] });
+    // Closed for both threads, though only one of them saw it.
+    expect(t.work()).toEqual({ "o/r#2": [[OPUS, "implementing", 3]] });
     t.link("a", 1, 20, { state: "open" });
     t.link("a", 1, 30, { state: "merged" });
     t.link("settled", 1, 40, { state: "merged" });
@@ -124,6 +133,19 @@ describe("usage per merged PR", () => {
     expect(t.work()).toEqual({ "o/r#1": [[HAIKU, "implementing", 2], [OPUS, "implementing", 1]] });
   });
 
+  it("dates a merge from when it was seen, even through a link made after the last look", () => {
+    const t = makeStore();
+    t.thread("a");
+    t.thread("reviewer");
+    t.link("a", 1, 1);
+    t.link("reviewer", 1, 5, { role: "reviewing", state: null });
+    t.turn("a", 4, 8, 7);
+    t.turn("reviewer", 5, 8, 3);
+    t.link("reviewer", 1, 9, { state: "merged" });
+    t.link("a", 1, 10, { state: "merged" });
+    expect(t.work()).toEqual({ "o/r#1": [[OPUS, "implementing", 7], [OPUS, "reviewing", 3]] });
+  });
+
   it("follows a link's role, and learns of a merge from an assistant's link", () => {
     const t = makeStore();
     t.thread("assistant", { assistant: true });
@@ -141,9 +163,10 @@ describe("usage per merged PR", () => {
     const t = makeStore();
     t.thread("a", { provider: "codex" });
     t.link("a", 1, 1);
+    t.store.updateThread("a", { model: "gpt-6.3-astra" });
     const request = { turnId: "one", input: 90, output: 10, cached: 50, reasoning: 5 };
-    t.store.insertCodexRequest("a", { ...request, cumulative: 100 }, 2, "gpt-6.3-astra");
-    t.store.insertCodexRequest("a", { ...request, cumulative: 200 }, 3, "gpt-6.3-astra");
+    t.store.insertCodexRequest("a", { ...request, cumulative: 100 }, 2);
+    t.store.insertCodexRequest("a", { ...request, cumulative: 200 }, 3);
     t.turn("a", 4, 5, 3); // after switching provider
     t.link("a", 1, 9, { state: "merged" });
     expect(t.store.prs.list(0)[0].work).toEqual([
@@ -153,6 +176,33 @@ describe("usage per merged PR", () => {
     expect(modelOutcomes(t.store.prs.list(0)).map((m) => [m.provider, m.usage])).toEqual([["claude", { average: 3, prs: 1 }], ["codex", { average: 200, prs: 1 }]]);
   });
 
+  it("splits Codex tokens by turn and model", () => {
+    const t = makeStore();
+    t.thread("a", { provider: "codex" });
+    const request = (turnId: string, at: number, tokens: number, model: string) => {
+      t.store.updateThread("a", { model });
+      t.store.insertCodexRequest("a", { turnId, input: tokens, output: 0, cached: 0, reasoning: 0, cumulative: at }, at);
+    };
+    t.link("a", 1, 1);
+    request("one", 2, 100, "gpt-6.3-astra");
+    request("one", 10, 20, "gpt-6.3-astra"); // the turn that merged PR 1
+    t.link("a", 1, 8, { state: "merged" });
+    t.link("a", 2, 9);
+    request("two", 12, 3, "gpt-6.3-astra");
+    request("two", 13, 4, "gpt-6.2-sol");
+    t.link("a", 2, 20, { state: "merged" });
+    expect(t.work()).toEqual({
+      "o/r#1": [["gpt-6.3-astra", "implementing", 60]],
+      "o/r#2": [["gpt-6.3-astra", "implementing", 63], ["gpt-6.2-sol", "implementing", 4]],
+    });
+    const backend = { now: () => 90 * 86_400_000 + 15, getPrOutcomes: (since: number) => t.store.prs.list(since) } as unknown as Backend;
+    // Only PR 2 merged in the last 90 days.
+    expect(outcomeSummary(backend)).toMatchObject({ mergedPrs: { note: expect.stringContaining("don't compare models directly"), models: [
+      { model: "gpt-6.2-sol", prs: 1, usagePerPr: { tokens: 4, prs: 1 }, reviewRounds: "not reported", prsWithReportedFix: 0 },
+      { model: "gpt-6.3-astra", prs: 1, usagePerPr: { tokens: 63, prs: 1 }, reviewRounds: "not reported", prsWithReportedFix: 0 },
+    ] } });
+  });
+
   it("carries open PRs and workers over an upgrade, without guessing earlier models or old PRs", () => {
     const old = makeStore(MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE pr_threads"))));
     const db = old.store["db"];
@@ -160,22 +210,37 @@ describe("usage per merged PR", () => {
     old.thread("worker", { parentId: "a" });
     db.exec("INSERT INTO turn_usage (thread_id, project_id, thread_title, at, cost_usd) VALUES ('a', 'p', 'a', 5, 50)");
     for (const [n, state] of [[1, "open"], [2, "merged"], [3, "closed"]] as const) old.link("a", n, 1, { state });
+    old.issue("a", 50, 1);
+    old.thread("assistant", { assistant: true });
+    old.link("assistant", 1, 1);
+    old.thread("private");
+    db.exec("UPDATE threads SET privacy = 'private' WHERE id = 'private'");
+    old.link("private", 4, 1);
+    old.link("a", 5, 1, { dismissed: true });
+    old.link("worker", 6, 1, { state: null, role: "reviewing" });
     db.close();
     const t = makeStore(undefined, old.file);
+    expect(t.store["db"].prepare("SELECT pr, thread_id AS thread, role FROM pr_threads ORDER BY pr").all()).toEqual([
+      { pr: "o/r#1", thread: "a", role: "implementing" }, { pr: "o/r#6", thread: "worker", role: "reviewing" },
+    ]);
+    expect(t.store["db"].prepare("SELECT count(*) AS n FROM prs").get()).toEqual({ n: 2 });
+    t.link("worker", 6, 2, { dismissed: true });
     expect(t.record({ pr: "#1", reviewRounds: 2 })).toBe("Recorded for o/r#1.");
     expect(() => t.record({ pr: "#2", reviewRounds: 2 })).toThrow(/No thread on this computer/);
     t.link("a", 2, 6, { role: "reviewing" }); // saving an old link again doesn't make it open
     t.link("a", 3, 6, { role: "reviewing" });
-    t.turn("a", 6, 7, 2, null);
+    t.turn("a", 6, 7, 2);
     t.turn("worker", 6, 7, 4, HAIKU);
     expect(t.store.prs.list(0)).toEqual([]);
     t.link("a", 1, 9, { state: "merged" });
     const [pr, ...others] = t.store.prs.list(0);
     expect(others).toEqual([]);
     expect(pr).toMatchObject({ partial: true, reviewRounds: 2 });
-    expect(pr.work.map((w) => [w.model, w.amount]).sort()).toEqual([[null, 2], [HAIKU, 4]]);
+    expect(pr.work.map((w) => [w.model, w.amount]).sort()).toEqual([[HAIKU, 4], [OPUS, 2]]);
     // An incomplete figure stays out of the averages.
-    expect(modelOutcomes([pr]).find((m) => m.model === null)).toEqual({ provider: "claude", model: null, prs: 1, usage: null, reviewRounds: { average: 2, prs: 1 }, fixedLater: 0 });
+    const backend = { now: () => 0, getPrOutcomes: () => [pr] } as unknown as Backend;
+    expect(outcomeSummary(backend)).toMatchObject({ mergedPrs: { models: [{ usagePerPr: "unknown" }, { usagePerPr: "unknown" }] } });
+    expect(modelOutcomes([pr]).find((m) => m.model === OPUS)).toEqual({ provider: "claude", model: OPUS, prs: 1, usage: null, reviewRounds: { average: 2, prs: 1 }, fixedLater: 0 });
   });
 
   it("gives a turn no PR when its thread has none coming", () => {
@@ -213,6 +278,18 @@ describe("what agents report", () => {
     expect(shown()).toEqual([["o/r#2", 5, []], ["o/r#1", 0, []]]);
   });
 
+  it("takes a repository's name in any case", () => {
+    const t = makeStore();
+    t.thread("a");
+    t.link("a", 1, 1, githubLink("O/R", "github-pr", 1));
+    t.link("a", 2, 1);
+    t.record({ pr: "#1", reviewRounds: 2 });
+    t.store.prs.record({ pr: "#2", fixes: ["#1"] }, (ref) => githubLink("O/r", "github-pr", ref.replace("#", "")));
+    t.store.saveLink({ ...t.store.findLink("a", "O/R#1")!, state: "merged", updatedAt: 3 });
+    t.link("a", 2, 3, { state: "merged" });
+    expect(t.store.prs.list(0).find((p) => p.ref === "O/R#1")).toMatchObject({ reviewRounds: 2, fixedBy: ["o/r#2"] });
+  });
+
   it("averages over the PRs that have a report, and says how many", () => {
     const t = merged();
     t.record({ pr: "#1", reviewRounds: 3 });
@@ -234,7 +311,12 @@ describe("what agents report", () => {
     expect(() => t.record({ pr: "#1", reviewRounds: 1, fixes: ["#1"] })).toThrow(/can't fix itself/);
     expect(() => t.store.prs.record({ pr: "ABC-1", reviewRounds: 1 }, () => ({ kind: "jira", ref: "ABC-1", url: null }))).toThrow(/Jira ticket/);
     expect(t.store.prs.list(0).map((p) => p.reviewRounds)).toEqual([null, null]);
-    expect(t.record({ pr: "#1", fixes: ["#77"] })).toMatch(/no record of o\/r#77/);
+    t.link("a", 50, 100, { state: "merged" }); // linked for reference
+    t.thread("assistant", { assistant: true });
+    t.link("assistant", 51, 100);
+    expect(t.record({ pr: "#1", fixes: ["#50", "#77"] })).toMatch(/No thread on this computer has worked on o\/r#50, o\/r#77, so/);
+    expect(() => t.record({ pr: "#51", reviewRounds: 1 })).toThrow(/No thread on this computer/);
+    expect(t.store.prs.unreported("a")).not.toContain("o/r#50");
   });
 });
 
@@ -250,6 +332,9 @@ it("records a thread's PR from its own turns, through its tools", async () => {
   await t.backend.refreshLinks(id);
   const [{ ref }] = t.thread(id)!.links;
   await send(`recordpr ${ref} 3`);
+  const before = t.events.length;
+  await t.backend.recordPrOutcome(id, { pr: ref, reviewRounds: 3 });
+  expect(t.events.slice(before).map((e) => e.type)).toContain("thread-updated"); // refreshes an open history
   expect(t.backend.getPrOutcomes(0)).toEqual([]);
   await send("mergepr");
   await t.backend.refreshLinks(id);

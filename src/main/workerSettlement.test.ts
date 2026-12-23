@@ -404,9 +404,9 @@ it.each(["commentary", undefined, "unknown", "final_answer"])("checks Codex assi
 
 it("asks for the review rounds of the PRs a worker implemented, until they're recorded", async () => {
   const t = await setup();
-  const link = (n: number, role: LinkRecord["role"]) => t.store.saveLink({
-    ...githubLink("o/r", "github-pr", n), id: `link-${n}`, threadId: t.threadId, role, source: "agent", title: null, state: "merged", pr: null, createdAt: n, updatedAt: n, dismissed: false,
-  });
+  const link = (n: number, role: LinkRecord["role"]) => ["open", "merged"].forEach((state, i) => t.store.saveLink({
+    ...githubLink("o/r", "github-pr", n), id: `link-${n}`, threadId: t.threadId, role, source: "agent", title: null, state, pr: null, createdAt: n, updatedAt: n + i, dismissed: false,
+  }));
   link(1, "implementing");
   link(2, "reviewing");
   t.backend.sendMessage(t.id, "slow report");

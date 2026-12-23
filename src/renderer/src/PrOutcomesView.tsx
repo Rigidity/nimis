@@ -1,5 +1,5 @@
-import { modelLabel, type ProviderId, providerLabel } from "@shared/providers";
-import { modelOutcomes, type PrAverage, type PrOutcome, type PrWork } from "@shared/prOutcomes";
+import { modelLabel, type ProviderId } from "@shared/providers";
+import { modelOutcomes, type PrAverage, type PrOutcome } from "@shared/prOutcomes";
 import { Card } from "@/components/ui/card";
 import { count } from "./activity";
 import { useCodexModels } from "./codexModels";
@@ -51,16 +51,13 @@ function ByModel({ prs }: { prs: PrOutcome[] }) {
             <th scope="col">Implemented by</th>
             <th scope="col">Usage per PR</th>
             <th scope="col">Review rounds</th>
-            <th scope="col">Fixed later</th>
+            <th scope="col">Reported fixes</th>
           </tr>
         </thead>
         <tbody>
           {models.map((m) => (
             <tr key={JSON.stringify([m.provider, m.model])} className="border-t *:px-2 *:py-2.5 *:align-top *:first:pl-4.5 *:last:pr-4.5">
-              <th scope="row" className="font-normal">
-                {name(m, codexModels)}
-                <Covers>{count(m.prs, "PR")}</Covers>
-              </th>
+              <th scope="row" className="font-normal">{modelLabel(m.model, codexModels)}</th>
               <td><Average of={m.usage} none="Unknown" format={(n) => formatAmount(m.provider, n)} /></td>
               <td><Average of={m.reviewRounds} none="Not reported" format={(n) => n.toFixed(1)} /></td>
               <td>
@@ -77,9 +74,6 @@ function ByModel({ prs }: { prs: PrOutcome[] }) {
     </Card>
   );
 }
-
-const name = ({ provider, model }: Pick<PrWork, "provider" | "model">, codexModels: ReturnType<typeof useCodexModels>) =>
-  model ? modelLabel(model, codexModels) : `Unknown ${providerLabel(provider)} model`;
 
 const Covers = ({ children }: { children: React.ReactNode }) => <span className="block text-xs text-muted-foreground">{children}</span>;
 
@@ -106,7 +100,7 @@ function PrRow({ pr }: { pr: PrOutcome }) {
       <ul className="flex flex-wrap gap-x-4 tabular-nums">
         {pr.work.map((w) => (
           <li key={JSON.stringify([w.provider, w.model, w.role])}>
-            {name(w, codexModels)} {formatAmount(w.provider, w.amount)}
+            {modelLabel(w.model, codexModels)} {formatAmount(w.provider, w.amount)}
             {w.role === "reviewing" && <span className="text-muted-foreground"> reviewing</span>}
           </li>
         ))}
@@ -115,7 +109,7 @@ function PrRow({ pr }: { pr: PrOutcome }) {
       <p className="text-xs text-muted-foreground">
         {pr.reviewRounds === null ? "Review rounds not reported" : count(pr.reviewRounds, "review round")}
         {pr.fixedBy.length > 0 && ` · Fixed later by ${pr.fixedBy.join(", ")}`}
-        {pr.partial && " · Earlier usage not recorded by model"}
+        {pr.partial && " · Some usage not recorded by model"}
       </p>
     </div>
   );

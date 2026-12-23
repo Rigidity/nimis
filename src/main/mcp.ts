@@ -834,7 +834,7 @@ const TOOLS = {
   ...outcomeTools(def),
   get_usage: def({
     description:
-      "Last reported provider limits, resets, weekly stop threshold, worker model routing and thread cost, and usage, review rounds and later fixes per merged PR by model. API keys show cost only.",
+      "Last reported provider limits, resets, weekly stop threshold, worker model routing, thread cost and what merged PRs took by model. API keys show cost only.",
     shape: {},
     readOnly: true,
     run: async ({ backend, self }) => {

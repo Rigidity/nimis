@@ -1552,7 +1552,7 @@ Thread status, links, pending input and recent messages, on this or a paired des
 
 ### get_usage
 
-Last reported provider limits, resets, weekly stop threshold, worker model routing and thread cost, and usage, review rounds and later fixes per merged PR by model. API keys show cost only.
+Last reported provider limits, resets, weekly stop threshold, worker model routing, thread cost and what merged PRs took by model. API keys show cost only.
 
 ### git_log
 

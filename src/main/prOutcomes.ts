@@ -32,7 +32,7 @@ interface Linked {
 interface Turn {
   threadId: string;
   provider: ProviderId;
-  /** Null for a turn from before models were recorded, "" when it wasn't known. */
+  /** Null when it wasn't recorded, as for turns from before this. */
   model: string | null;
   startedAt: number;
   at: number;
@@ -40,7 +40,7 @@ interface Turn {
 }
 
 /** Links to PRs a thread worked on. One made only after the PR merged is just a reference. */
-const WORKED = "pr_threads JOIN prs USING (pr) WHERE (merged_at IS NULL OR linked_at < merged_at)";
+const WORKED = "pr_threads JOIN prs USING (pr) WHERE state IS NOT 'closed' AND (merged_at IS NULL OR linked_at < merged_at)";
 
 /** The PRs a turn counts toward, given its thread's in the order they were linked. */
 export function prsOfTurn(turn: Pick<Turn, "startedAt" | "at">, linked: readonly Linked[]): Linked[] {
@@ -51,17 +51,22 @@ export function prsOfTurn(turn: Pick<Turn, "startedAt" | "at">, linked: readonly
 export class PrOutcomes {
   constructor(private readonly db: DatabaseSync) {}
 
-  /** Follows a thread's link as it's saved. `before` is the state it had, undefined for a new link. */
-  track(link: LinkRecord, before: string | null | undefined): void {
+  /** Follows a thread's link. Call it just before the link is saved. */
+  track(link: LinkRecord): void {
     if (link.kind !== "github-pr") return;
     const pr = prIdentity(link.ref)!;
-    // Already merged when first looked at, or before this was recorded: that came before the thread could work on it.
-    const mergedAt = link.state !== "merged" ? null : before && before !== "merged" ? link.updatedAt : link.createdAt;
+    const { before, seen } = this.db
+      .prepare("SELECT (SELECT state FROM thread_links WHERE id = ?) AS before, (SELECT state FROM prs WHERE pr = ?) AS seen")
+      .get(link.id, pr) as Record<"before" | "seen", string | null>;
+    // Never seen unmerged, or merged before this was recorded: that came before the thread could work on it.
+    const mergedAt = link.state !== "merged" ? null : [before, seen].some((s) => s && s !== "merged") ? link.updatedAt : link.createdAt;
+    // A settled thread's link can be out of date, so only a change in it says anything new.
     this.db
-      .prepare(`INSERT INTO prs (pr, ref, title, merged_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT (pr) DO UPDATE SET title = coalesce(excluded.title, title), merged_at = coalesce(merged_at, excluded.merged_at)`)
-      .run(pr, link.ref, link.title, mergedAt);
-    if (link.dismissed || link.state === "closed") {
+      .prepare(`INSERT INTO prs (pr, ref, title, state, merged_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (pr) DO UPDATE SET title = coalesce(excluded.title, title), merged_at = coalesce(merged_at, excluded.merged_at),
+          state = CASE WHEN ? THEN excluded.state ELSE state END`)
+      .run(pr, link.ref, link.title, link.state, mergedAt, link.state && link.state !== before ? 1 : 0);
+    if (link.dismissed) {
       this.db.prepare("DELETE FROM pr_threads WHERE pr = ? AND thread_id = ?").run(pr, link.threadId);
       return;
     }
@@ -102,10 +107,9 @@ export class PrOutcomes {
           outcome.partial = true;
           continue;
         }
-        const model = turn.model || null;
-        const work = outcome.work.find((w) => w.provider === turn.provider && w.model === model && w.role === role);
+        const work = outcome.work.find((w) => w.provider === turn.provider && w.model === turn.model && w.role === role);
         if (work) work.amount += turn.amount / prs.length;
-        else outcome.work.push({ provider: turn.provider, model, role, amount: turn.amount / prs.length });
+        else outcome.work.push({ provider: turn.provider, model: turn.model, role, amount: turn.amount / prs.length });
       }
     }
     return [...outcomes.values()];
@@ -130,7 +134,7 @@ export class PrOutcomes {
   /** The PRs a thread implements whose review rounds nobody has reported. */
   unreported(threadId: string): string[] {
     return this.db
-      .prepare("SELECT ref FROM pr_threads JOIN prs USING (pr) WHERE thread_id = ? AND role = 'implementing' AND review_rounds IS NULL ORDER BY linked_at")
+      .prepare(`SELECT ref FROM ${WORKED} AND thread_id = ? AND role = 'implementing' AND review_rounds IS NULL ORDER BY linked_at`)
       .all(threadId)
       .map((r) => String(r.ref));
   }
@@ -145,8 +149,8 @@ export class PrOutcomes {
       return { ref: found.ref, pr: prIdentity(found.ref)! };
     };
     const { ref, pr } = github(report.pr);
-    const known = (key: string) => this.db.prepare("SELECT 1 FROM prs WHERE pr = ?").get(key) !== undefined;
-    if (!known(pr)) throw new Error(`No thread on this computer has worked on ${ref}. Link it first with link, or record it on the computer whose thread did.`);
+    const known = (key: string) => this.db.prepare(`SELECT 1 FROM ${WORKED} AND pr = ?`).get(key) !== undefined;
+    if (!known(pr)) throw new Error(`No thread on this computer has worked on ${ref}. Link a PR while it's open with link, or record this on the computer whose thread worked on it.`);
     const fixed = fixes && [...new Map(fixes.map(github).map((f) => [f.pr, f])).values()];
     if (fixed?.some((f) => f.pr === pr)) throw new Error("A PR can't fix itself. fixes lists earlier PRs.");
     if (reviewRounds !== undefined) this.db.prepare("UPDATE prs SET review_rounds = ? WHERE pr = ?").run(reviewRounds, pr);
@@ -154,7 +158,7 @@ export class PrOutcomes {
     const untracked = fixed?.filter((f) => !known(f.pr)).map((f) => f.ref) ?? [];
     return [
       `Recorded for ${ref}.`,
-      ...(untracked.length ? [`Nimis has no record of ${untracked.join(", ")}, so the fix won't show there. Check the number.`] : []),
+      ...(untracked.length ? [`No thread on this computer has worked on ${untracked.join(", ")}, so the fix won't show there. Check the number.`] : []),
     ].join(" ");
   }
 }
@@ -188,9 +192,9 @@ export function outcomeSummary(backend: Backend) {
   return {
     mergedPrs: {
       days: SUMMARY_DAYS,
-      note: "By the model that implemented them, each figure with how many PRs it covers. Harder tasks go to stronger models, so don't compare models directly. Dollars and tokens aren't comparable. Claude sub-agents count under their thread's model. Codex sub-agents and turns that ended without a cost aren't included.",
+      note: "By the model that implemented them. Harder tasks go to stronger models, so don't compare models directly. Claude sub-agents count under their thread's model. Codex sub-agents and turns that ended without a cost aren't included.",
       models: models.map((m) => ({
-        model: m.model ?? "unknown",
+        model: m.model,
         prs: m.prs,
         usagePerPr: m.usage ? { [m.provider === "codex" ? "tokens" : "usd"]: round(m.usage.average, m.provider === "codex" ? 0 : 2), prs: m.usage.prs } : "unknown",
         reviewRounds: m.reviewRounds ? { average: round(m.reviewRounds.average, 1), prs: m.reviewRounds.prs } : "not reported",

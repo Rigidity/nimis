@@ -4,8 +4,7 @@ import type { LinkRole } from "./types";
 /** What one model used on a PR in one role. */
 export interface PrWork {
   provider: ProviderId;
-  /** Null when Nimis couldn't tell. */
-  model: string | null;
+  model: string;
   role: LinkRole;
   /** Dollars at API prices for Claude, tokens for Codex. The two are never added together. */
   amount: number;
@@ -20,7 +19,7 @@ export interface PrOutcome {
   /** When Nimis saw it merged. */
   mergedAt: number;
   work: PrWork[];
-  /** Some of its usage is from before Nimis recorded models, and isn't in `work`. */
+  /** Some of its usage has no recorded model, mostly from before Nimis kept it, and isn't in `work`. */
   partial: boolean;
   /** As agents reported it. Null when none did. */
   reviewRounds: number | null;
@@ -37,7 +36,7 @@ export interface PrAverage {
 /** The merged PRs a model implemented. One that several models worked on counts under each. */
 export interface ModelOutcome {
   provider: ProviderId;
-  model: string | null;
+  model: string;
   prs: number;
   /** The model's own usage per PR, over the PRs whose usage was all recorded. Null when there are none. */
   usage: PrAverage | null;
@@ -69,5 +68,5 @@ export function modelOutcomes(prs: readonly PrOutcome[]): ModelOutcome[] {
       reviewRounds: average(rows.flatMap((r) => r.pr.reviewRounds ?? [])),
       fixedLater: rows.filter((r) => r.pr.fixedBy.length).length,
     }))
-    .sort((a, b) => a.provider.localeCompare(b.provider) || b.prs - a.prs || (a.model ?? "").localeCompare(b.model ?? ""));
+    .sort((a, b) => a.provider.localeCompare(b.provider) || b.prs - a.prs || a.model.localeCompare(b.model));
 }
