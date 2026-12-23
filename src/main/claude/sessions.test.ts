@@ -1,0 +1,192 @@
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ImportedMessage } from "@shared/types";
+import { claudeHome, type SessionRows } from "../../test/claudeSessions";
+import { tempDir } from "../../test/helpers";
+import { copyClaudeSession, findClaudeSessions, HISTORY_LIMITS, readClaudeSession } from "./sessions";
+
+let claude: ReturnType<typeof claudeHome>;
+let folder: string;
+beforeEach(() => {
+  claude = claudeHome();
+  folder = tempDir();
+});
+afterEach(() => void vi.unstubAllEnvs());
+
+const chat = (s: SessionRows) => {
+  s.user("Water the ferns");
+  s.reply("Watered.");
+};
+/** Each message in short: what was said, or the calls and results. */
+const said = (messages: { message: ImportedMessage }[]) => messages.map(({ message: m }) =>
+  m.kind === "user" ? `user: ${m.text}` : m.kind === "compacted" ? "compacted"
+    : m.kind === "tool-results" ? m.results.map((r) => `result ${r.toolId}: ${r.text}`).join(", ")
+    : m.blocks.map((b) => (b.type === "tool" ? `call ${b.id}` : `agent: ${b.text}`)).join(", "));
+const read = async (build: (s: SessionRows) => void, raw: string[] = []) => readClaudeSession(claude.write(folder, build, { raw }).id, folder);
+
+describe("finding sessions", () => {
+  it("lists those started in the folder, with what a running one has open", async () => {
+    const open = claude.write(folder, chat);
+    const closed = claude.write(folder, (s) => s.user("Rake the\n\nleaves"));
+    claude.open(open.id);
+    const found = await findClaudeSessions(folder);
+    expect(found.map((s) => [s.id, s.title, s.open]).sort()).toEqual([[open.id, "Water the ferns", true], [closed.id, "Rake the leaves", false]].sort());
+    expect(found.every((s) => s.bytes > 0 && s.updatedAt > 0)).toBe(true);
+  });
+
+  it("leaves out sessions an SDK started, sub-agents' and those of a folder whose name only looks the same", async () => {
+    claude.write(folder, chat, { entrypoint: "sdk-ts" });
+    claude.write(folder, chat, { isSidechain: true });
+    claude.write(folder, chat, { cwd: `${folder}-elsewhere` });
+    expect(await findClaudeSessions(folder)).toEqual([]);
+  });
+
+  it("finds nothing where there's nothing, and takes a dead or unreadable record for closed", async () => {
+    expect(await findClaudeSessions(folder)).toEqual([]);
+    const { id } = claude.write(folder, chat);
+    claude.open(id, 2 ** 30);
+    writeFileSync(join(claude.home, "sessions", "1.json"), "{");
+    expect(await findClaudeSessions(folder)).toMatchObject([{ id, open: false }]);
+  });
+});
+
+describe("reading a session", () => {
+  it("gives the conversation with its times and the model that wrote the last reply", async () => {
+    const history = await read((s) => {
+      chat(s);
+      s.user([{ type: "text", text: "And this?" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }]);
+      s.reply([{ type: "thinking", thinking: "Hmm" }, { type: "text", text: "A fern." }], { model: "claude-opus-5-6" });
+      s.reply("API error", { model: "<synthetic>" });
+    });
+    expect(said(history.messages)).toEqual(["user: Water the ferns", "agent: Watered.", "user: And this?\n[image]", "agent: Hmm, agent: A fern.", "agent: API error"]);
+    expect(history).toMatchObject({ cut: false, model: "claude-opus-5-6" });
+    expect(history.messages[0]!.at).toBe(Date.UTC(2026, 10, 2, 9, 1));
+  });
+
+  it("keeps parallel calls with all their results", async () => {
+    const { messages } = await read((s) => {
+      s.user("Look around");
+      const a = s.call("t1", "Read", { file_path: "a" }, { id: "m1" });
+      const b = s.call("t2", "Read", { file_path: "b" }, { id: "m1" });
+      s.result("t1", "one", a);
+      s.result("t2", [{ type: "text", text: "two" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }], b);
+      s.reply("Done");
+    });
+    expect(said(messages)).toEqual(["user: Look around", "call t1", "call t2", "result t1: one", "result t2: two\n[image]", "agent: Done"]);
+  });
+
+  it("leaves out what the user rewound past", async () => {
+    const { messages } = await read((s) => {
+      chat(s);
+      const { last } = s;
+      s.user("Cut them all down");
+      s.reply("Cut.");
+      s.user("Just trim them", {}, last);
+      s.reply("Trimmed.");
+    });
+    expect(said(messages)).toEqual(["user: Water the ferns", "agent: Watered.", "user: Just trim them", "agent: Trimmed."]);
+  });
+
+  it("goes back past a compaction, without the summary", async () => {
+    const { messages } = await read((s) => {
+      chat(s);
+      s.add({ type: "system", subtype: "compact_boundary", logicalParentUuid: s.last, compactMetadata: { trigger: "auto", preTokens: 9000 } }, null);
+      s.user("A summary", { isCompactSummary: true, isVisibleInTranscriptOnly: true });
+      s.user("Now the moss");
+      s.reply("Misted.");
+    });
+    expect(said(messages)).toEqual(["user: Water the ferns", "agent: Watered.", "compacted", "user: Now the moss", "agent: Misted."]);
+    expect(messages[2]!.message).toEqual({ kind: "compacted", auto: true, preTokens: 9000, postTokens: null });
+  });
+
+  it("shows commands as they were typed, and none of what Claude Code added", async () => {
+    const { messages } = await read((s) => {
+      s.user("Caveat", { isMeta: true });
+      s.user("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>");
+      s.user("<local-command-stdout>Set model</local-command-stdout>");
+      s.user("<bash-input>ls -a</bash-input>");
+      s.user("<bash-stdout>.git</bash-stdout><bash-stderr></bash-stderr>");
+      s.user("<system-reminder>Be brief</system-reminder>\nPrune it<system-reminder>x</system-reminder>");
+      s.user("A background agent finished", { origin: { kind: "task-notification" } });
+      s.user("Typed here", { origin: { kind: "human" } });
+      s.reply("Pruned.");
+    });
+    expect(said(messages)).toEqual(["user: /model opus", "user: ! ls -a", "user: Prune it", "user: Typed here", "agent: Pruned."]);
+  });
+
+  it("reads what it can of a damaged transcript, and says the start is missing", async () => {
+    const { messages, cut } = await read((s) => {
+      s.user("Orphan", {}, "00000000-0000-4000-8000-000000000000");
+      s.add({ type: "assistant", message: "nonsense" });
+      s.add({ type: "user", message: { content: [null, 7, { type: "text" }] }, timestamp: "never" });
+      s.reply("Still here.");
+    }, ["not json", "[]", "null", '{"uuid":', '{"uuid":"x"}', "\u0000\u0000"]);
+    expect(said(messages)).toEqual(["user: Orphan", "agent: Still here."]);
+    expect(cut).toBe(true);
+  });
+
+  it("ends when a transcript's messages follow each other in a circle", async () => {
+    const { messages } = await read((s) => {
+      s.user("Round");
+      s.reply("And round");
+      s.all[0]!.parentUuid = s.last;
+    });
+    expect(said(messages)).toEqual(["user: Round", "agent: And round"]);
+  });
+
+  it("refuses one with no messages, or that's gone", async () => {
+    await expect(read(() => {}, ['{"type":"summary"}'])).rejects.toThrow("no messages");
+    await expect(readClaudeSession("00000000-0000-4000-8000-000000000000", folder)).rejects.toThrow("no longer has this session");
+  });
+
+  it("keeps the newest messages of a long session, and cuts long or deep ones", async () => {
+    const long = await read((s) => {
+      for (let i = 0; i < HISTORY_LIMITS.messages + 10; i++) s.user(`n${i}`);
+    });
+    expect(long).toMatchObject({ cut: true });
+    expect(long.messages).toHaveLength(HISTORY_LIMITS.messages);
+    expect(said(long.messages)[0]).toBe("user: n10");
+
+    let deep: unknown = "end";
+    for (let i = 0; i < 1500; i++) deep = { deep };
+    const { messages } = await read((s) => {
+      s.user("x".repeat(HISTORY_LIMITS.text + 1));
+      s.call("t1", "Odd", deep);
+    });
+    expect((messages[0]!.message as { text: string }).text).toHaveLength(HISTORY_LIMITS.text + "\n… (cut)".length);
+    expect(JSON.stringify(messages[1]).length).toBeLessThan(1000);
+  });
+
+  it("keeps the newest messages within the size limit", async () => {
+    const text = "y".repeat(HISTORY_LIMITS.text);
+    const count = Math.ceil(HISTORY_LIMITS.chars / text.length) + 5;
+    const { messages, cut } = await read((s) => {
+      for (let i = 0; i < count; i++) s.user(text);
+    });
+    expect(cut).toBe(true);
+    expect(messages.length).toBeLessThan(count);
+    expect(JSON.stringify(messages.map((m) => m.message)).length).toBeLessThan(HISTORY_LIMITS.chars * 1.01);
+  });
+});
+
+it("copies a session under a new ID, leaving the original's file alone", async () => {
+  const { id, path } = claude.write(folder, chat, { raw: ['{"cut sho'] });
+  const before = { bytes: readFileSync(path, "utf8"), mtime: statSync(path).mtimeMs };
+  const { last } = await readClaudeSession(id, folder);
+  const copy = await copyClaudeSession(id, folder, last, "Ferns (Nimis)");
+  expect(copy).not.toBe(id);
+  expect({ bytes: readFileSync(path, "utf8"), mtime: statSync(path).mtimeMs }).toEqual(before);
+  expect(said((await readClaudeSession(copy, folder)).messages)).toEqual(["user: Water the ferns", "agent: Watered."]);
+  expect((await findClaudeSessions(folder)).find((s) => s.id === copy)?.title).toBe("Ferns (Nimis)");
+});
+
+it("handles a folder with a very long name, whose transcripts' folder is cut short", async () => {
+  const deep = join(folder, "a".repeat(120), "b".repeat(120));
+  mkdirSync(deep, { recursive: true });
+  const { id } = claude.write(deep, chat);
+  expect(await findClaudeSessions(deep)).toMatchObject([{ id }]);
+  const { last, messages } = await readClaudeSession(id, deep);
+  expect(messages).toHaveLength(2);
+  expect(await copyClaudeSession(id, deep, last, "Copy")).not.toBe(id);
+});

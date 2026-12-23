@@ -3,6 +3,7 @@
 
 import {
   type ApprovalRequest,
+  importedMessage,
   isAgentTask,
   type LostTask,
   type MessageAttachment,
@@ -14,7 +15,7 @@ import {
   type ToolImage,
   toolResultImages,
 } from "@shared/types";
-import type { ProviderId } from "@shared/providers";
+import { type ProviderId, providerLabel } from "@shared/providers";
 import { sameDay } from "./time";
 import { inputSummary, type InputOrigin } from "./turnTrigger";
 
@@ -235,10 +236,15 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
   for (const { event } of events) {
     if (event.kind === "error" && event.restoredSeqs) for (const seq of event.restoredSeqs) restored.add(seq);
   }
-  for (const { seq, at, threadId, event } of events) {
+  for (const { seq, at, threadId, event: stored } of events) {
     const key = String(seq);
+    const event = importedMessage(stored);
     switch (event.kind) {
       case "user": {
+        if (stored !== event) {
+          items.push({ kind: "user", key, text: event.text, imported: true });
+          break;
+        }
         const origin = { ...(event.delegatedBy && { delegatedBy: event.delegatedBy }), ...(event.fromUser && { fromUser: true as const }), ...(event.directEdit && { directEdit: true as const }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }) };
         items.push({ kind: "user", key, text: event.text, ...origin, ...(event.sentAt !== undefined && { sentAt: event.sentAt }), ...(restored.has(seq) && { restored: true as const }), ...(event.watchUpdates && { watchUpdates: event.watchUpdates }), ...(event.attachments?.length ? { attachments: event.attachments } : {}) });
         if (event.uuid) awaiting.push({ uuid: event.uuid, input: { text: event.text, ...origin } });
@@ -284,6 +290,16 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         awaiting.length = 0;
         between = null;
         items.push({ kind: "rolled-back", key, prompt: event.prompt, undo: !!event.undo, cutShort: event.cutShort, provider: event.provider });
+        break;
+      case "imported":
+        break; // importedMessage has unwrapped it.
+      case "import-end":
+        // Calls the session was cut off in have no result, and no agent it started runs here.
+        for (const agent of agents.values()) if (!agent.ended) end(agent, "stopped", agent.lastAt);
+        items.push({ kind: "event", key, heading: `Imported from ${providerLabel(event.provider)}`, rows: [
+          ...(event.cut ? ["The start of the session isn't shown."] : []),
+          "This thread continues in a copy. The original session is unchanged, and what's added to it from now on won't show here.",
+        ] });
         break;
       case "handoff":
         // The fresh session gets only notes and recent messages, so it answers none of these.

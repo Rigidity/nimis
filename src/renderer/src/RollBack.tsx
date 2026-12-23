@@ -67,7 +67,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
         <DialogDescription>
           {undo
             ? "Puts the files and the conversation back to how they were just before the rollback."
-            : `Puts the files in ${local ? "the project folder" : "this thread's worktree"} and the conversation back to how they were after this reply. Later turns stay in the timeline, marked by a line beside them. You can undo this until the thread's next turn or rollback.`}
+            : `Puts the files in ${local ? "the folder this thread works in" : "this thread's worktree"} and the conversation back to how they were after this reply. Later turns stay in the timeline, marked by a line beside them. You can undo this until the thread's next turn or rollback.`}
         </DialogDescription>
         {!preview && <p className="text-sm text-muted-foreground">Checking the files…</p>}
         {ready && (

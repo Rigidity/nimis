@@ -912,7 +912,7 @@ const ItemList = memo(function ItemList({
     switch (item.kind) {
       case "user": {
         // Watch reports are never returned to the queue, so a restored message is never one.
-        const updates = !item.attachments && !item.restored && !item.fromUser && !item.directEdit && !item.scheduled && (item.watchUpdates ?? parseThreadNews(item.text));
+        const updates = !item.attachments && !item.restored && !item.fromUser && !item.directEdit && !item.scheduled && !item.imported && (item.watchUpdates ?? parseThreadNews(item.text));
         if (updates) return <ThreadNews key={item.key} seq={item.key} at={item.at} sentAt={item.sentAt} updates={updates} text={item.text} />;
         const card = describeInput(item);
         const restored = item.restored && <div className="pb-0.5 text-muted-foreground">Returned to the queue</div>;

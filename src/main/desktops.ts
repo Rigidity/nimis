@@ -6,7 +6,7 @@ import { desktopName, PAIRED_TEXT_MAX, PAIRED_TURN_NEWS, type DesktopDirectory, 
 import { PairedThreads } from "./pairedThreads";
 import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection";
 import { wakeTimes } from "./agentTime";
-import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, ROLLBACK_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
+import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import type { addProject } from "./mcp";
 import { WATCH_EVENTS, ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
@@ -205,16 +205,27 @@ const key = "pairedDesktops.v1";
 const alertStamp = (base: string, wake?: string) => wake ? wake + "/" + base : base;
 /** A sealed request is base64url, a third larger, within the 512 KiB a desktop reads. */
 const MAX_REQUEST_BYTES = 360_000;
-/** An older Nimis can't show a provider switch or a rollback, and its window fails on an event it doesn't know. A new session is the closest it has. */
+/**
+ * An older Nimis can't show a provider switch, a rollback or an imported session, and its window fails on an
+ * event it doesn't know. A new session is the closest it has to each, and imported messages show as plain ones.
+ */
 function forOlder(response: DesktopResponse, features: string[]): DesktopResponse {
-  const switches = features.includes(PROVIDER_FEATURE);
-  const rollbacks = features.includes(ROLLBACK_FEATURE);
-  if (!response.events || (switches && rollbacks)) return response;
-  return { ...response, events: response.events.map((e) => (e.event.kind === "provider-switched" && !switches) || (e.event.kind === "rolled-back" && !rollbacks)
-    ? { ...e, event: { kind: "new-session", provider: e.event.provider ?? response.conversation?.thread.provider ?? "claude", model: e.event.model ?? null } } : e) };
+  const unknown = new Set<string>([
+    ...(features.includes(PROVIDER_FEATURE) ? [] : ["provider-switched"]),
+    ...(features.includes(ROLLBACK_FEATURE) ? [] : ["rolled-back"]),
+    ...(features.includes(IMPORT_FEATURE) ? [] : ["imported", "import-end"]),
+  ]);
+  if (!response.events || !unknown.size) return response;
+  return { ...response, events: response.events.map((e) => {
+    const { event } = e;
+    if (!unknown.has(event.kind)) return e;
+    if (event.kind === "imported") return { ...e, event: event.message };
+    if (event.kind !== "provider-switched" && event.kind !== "rolled-back" && event.kind !== "import-end") return e;
+    return { ...e, event: { kind: "new-session", provider: event.provider ?? response.conversation?.thread.provider ?? "claude", model: ("model" in event && event.model) || null } };
+  }) };
 }
 
-const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE];
+const capabilities = ["work/1", "decisions/1", "management/1", "threads/1", AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, QUEUE_FEATURE, PR_FEATURE, CREATE_FEATURE, SCHEDULE_FEATURE, LEAD_FEATURE, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, PROJECT_FEATURE, ROLLBACK_FEATURE, IMPORT_FEATURE];
 const token = (secret: string, channel: string, to: string) =>
   createHmac("sha256", secret)
     .update(channel + "/" + to)

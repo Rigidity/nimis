@@ -21,7 +21,7 @@ In **Settings → Appearance → Timeline**, use the **Tool calls** dropdown to 
 
 **Intermediate text** controls provider reasoning and progress messages separately. **Always show** is the default. **Hide after the turn** keeps live updates visible until the turn ends. **Always hide** keeps a one-line status while work is in progress. Expand the adjacent tool group or select **Show messages** to read hidden text in order. Final replies, questions and pending decisions stay visible.
 
-- **Claude Code and Codex threads**, each in a fresh worktree or your existing checkout, with its own model, effort and permission mode. Continue an idle thread on the other provider, or roll its files and conversation back to an earlier turn. Ask about a running thread in a side chat that never adds to it.
+- **Claude Code and Codex threads**, each in a fresh worktree or your existing checkout, with its own model, effort and permission mode. Continue an idle thread on the other provider, or roll its files and conversation back to an earlier turn. [Import a session](docs/conversations.md#importing-a-claude-code-session) you started in a terminal. Ask about a running thread in a side chat that never adds to it.
 - **A Changes panel and a built-in browser** in every thread, for reviewing the diff (the whole branch's, or [one turn's](docs/turn-changes.md)) and trying out a local web app.
 - **GitHub and Jira links.** Threads track their pull requests and tickets, can watch CI and reviews, and can resolve base conflicts automatically.
 - **An assistant** that hands work to other threads, follows it until the PR is merged, remembers notes and preferences, and can send morning and evening briefings.

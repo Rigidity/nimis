@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { withSenderNote } from "@shared/threadRefs";
 import type { ThreadEvent } from "@shared/types";
 import { insertLegacyEvent } from "../test/legacyEvents";
@@ -1052,4 +1052,23 @@ it("keeps where an automated message came from when an interrupted turn puts it 
   ]);
   store["db"].close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+it("counts every session a thread had before importing came as Nimis's own", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "nimis.db");
+  const old = new Store(file, MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.includes("own_sessions"))));
+  const db = old["db"];
+  db.exec("INSERT INTO projects (id, name, path, setup_script, created_at) VALUES ('p', 'p', '/tmp/p', '', 0)");
+  for (const [id, session] of [["a", "'s1'"], ["b", "NULL"]]) {
+    db.exec(`INSERT INTO threads (id, project_id, title, status, workspace, cwd, session_id, permission_mode, cost_usd, created_at, updated_at) VALUES ('${id}', 'p', 'T', 'idle', 'local', '/tmp/p', ${session}, 'auto', 0, 0, 0)`);
+  }
+  db.close();
+  const store = new Store(file);
+  expect(store.takenSessions()).toEqual(new Set(["s1"]));
+  store.updateThread("b", { sessionId: "s2" });
+  store.updateThread("b", { sessionId: null });
+  store.deleteThread("a");
+  expect(store.takenSessions()).toEqual(new Set(["s1", "s2"]));
 });
