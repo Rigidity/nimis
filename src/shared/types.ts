@@ -2347,6 +2347,8 @@ export interface NimisApi {
   /** Usage history: the turns that finished at or after `since` (ms since the epoch), oldest first. */
   getUsageHistory(since: number): Promise<TurnUsage[]>;
   getCodexHistory(since: number): Promise<CodexHistory>;
+  /** What each PR seen merged at or after `since` took, newest first. */
+  getPrOutcomes(since: number): Promise<import("./prOutcomes").PrOutcome[]>;
 
   /** The thread's browser page, or null if it has none open. */
   getBrowser(threadId: string): Promise<BrowserState | null>;

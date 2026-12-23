@@ -46,6 +46,7 @@ import { followCodingPreset, fromCodingPreset, textHash } from "./codingPreset";
 import { MAX_CHECKLIST, type ChecklistItem } from "@shared/checklist";
 import { threadMatched } from "@shared/types";
 import { type LinkRecord } from "./links";
+import { PrOutcomes } from "./prOutcomes";
 import { parseQuery, snippet } from "./search";
 import { eventSentAt } from "./agentTime";
 import { isWatchEvent, type WatchEvent } from "./watches";
@@ -1023,6 +1024,35 @@ export const MIGRATIONS = [
      INSERT OR IGNORE INTO hidden_deleted_threads (id) VALUES (OLD.id);
    END;`,
   FEWER_SETTINGS,
+  // What merged PRs took (see prOutcomes.ts). None of it has foreign keys, as it outlives its threads.
+  // `model` is NULL on turns from before this, and '' when it isn't known. `fixes` lists the PRs whose
+  // bugs an agent said this one fixes. Rows start with links and threads saved from here on, and links
+  // that change.
+  `ALTER TABLE turn_usage ADD COLUMN model TEXT;
+   ALTER TABLE turn_usage ADD COLUMN started_at INTEGER;
+   ALTER TABLE codex_requests ADD COLUMN model TEXT;
+   CREATE TABLE prs (
+     pr TEXT PRIMARY KEY,
+     ref TEXT NOT NULL,
+     url TEXT,
+     title TEXT,
+     merged INTEGER NOT NULL DEFAULT 0,
+     ended_at INTEGER,
+     review_rounds INTEGER,
+     fixes TEXT NOT NULL DEFAULT '[]'
+   );
+   CREATE TABLE pr_threads (
+     pr TEXT NOT NULL,
+     thread_id TEXT NOT NULL,
+     role TEXT NOT NULL,
+     linked_at INTEGER NOT NULL,
+     PRIMARY KEY (pr, thread_id)
+   );
+   CREATE TABLE thread_leads (thread_id TEXT PRIMARY KEY, lead_id TEXT NOT NULL);
+   INSERT INTO thread_leads SELECT id, parent_id FROM threads WHERE parent_id IS NOT NULL;
+   CREATE TRIGGER threads_lead AFTER INSERT ON threads WHEN new.parent_id IS NOT NULL BEGIN
+     INSERT OR REPLACE INTO thread_leads VALUES (new.id, new.parent_id);
+   END;`,
 ];
 
 /**
@@ -1584,11 +1614,16 @@ export class Store {
   }
 
   private readonly conflictJoin: string;
+  /** What merged PRs took, and what agents reported about them. */
+  readonly prs: PrOutcomes;
+  private readonly tracksPrs: boolean;
 
   /** `migrations` is for tests, which play a database's history forward; nimis always runs them all. */
   constructor(readonly file: string, migrations: readonly string[] = MIGRATIONS) {
     this.conflictJoin = migrations.some(m => m.includes("CREATE TABLE conflict_resolution")) ? "LEFT JOIN conflict_resolution ON pr = pr_key(ref)" : "";
+    this.tracksPrs = migrations.some(m => m.includes("CREATE TABLE pr_threads"));
     this.db = new DatabaseSync(file);
+    this.prs = new PrOutcomes(this.db);
     this.db.function("holds_pr_work", { deterministic: true }, text => Number(typeof text === "string" && holdsPrWork(text)));
     this.db.function("pr_key", { deterministic: true }, ref => prIdentity(String(ref))!);
     // Every write runs on Electron's main thread, which also draws the window and routes its input,
@@ -2565,6 +2600,7 @@ export class Store {
 
   /** Inserts a link, or replaces the stored one with the same id. */
   saveLink(l: LinkRecord): void {
+    const before = this.db.prepare("SELECT state FROM thread_links WHERE id = ?").get(l.id)?.state as string | null | undefined;
     this.db
       .prepare(
         `INSERT INTO thread_links (id, thread_id, kind, ref, url, role, source, title, state, pr_status, dismissed, created_at, updated_at, review_head)
@@ -2573,6 +2609,7 @@ export class Store {
            title = excluded.title, state = excluded.state, pr_status = excluded.pr_status, dismissed = excluded.dismissed, updated_at = excluded.updated_at`,
       )
       .run(l.id, l.threadId, l.kind, l.ref, l.url, l.role, l.source, l.title, l.state, l.pr ? JSON.stringify(l.pr) : null, l.dismissed ? 1 : 0, l.createdAt, l.updatedAt, l.reviewHead ?? null);
+    if (this.tracksPrs) this.prs.track(l, before);
   }
 
   /** Gives Jira links stored without a URL (no site was known) one on `site`. Returns the threads it changed. */
@@ -3220,11 +3257,11 @@ export class Store {
 
   // Usage history
 
-  insertCodexRequest(threadId: string, request: Pick<CodexHistory["tokens"][number], "turnId" | "input" | "output" | "cached" | "reasoning"> & { cumulative: number }, at: number): boolean {
+  insertCodexRequest(threadId: string, request: Pick<CodexHistory["tokens"][number], "turnId" | "input" | "output" | "cached" | "reasoning"> & { cumulative: number }, at: number, model: string | null = null): boolean {
     if (this.isLocalOnly(threadId)) return false;
-    return this.db.prepare(`INSERT INTO codex_requests (thread_id, turn_id, cumulative, at, input, output, cached, reasoning) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    return this.db.prepare(`INSERT INTO codex_requests (thread_id, turn_id, cumulative, at, input, output, cached, reasoning, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(thread_id, turn_id, cumulative) DO NOTHING`)
-      .run(threadId, request.turnId, request.cumulative, at, request.input, request.output, request.cached, request.reasoning).changes === 1;
+      .run(threadId, request.turnId, request.cumulative, at, request.input, request.output, request.cached, request.reasoning, model ?? "").changes === 1;
   }
 
   /** Keep the last observation per minute and window, even when several threads report it. */
@@ -3246,12 +3283,12 @@ export class Store {
     return { tokens, snapshots };
   }
 
-  /** Records a finished turn's usage (see the turn_usage migration). */
-  insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists">): void {
+  /** Records a finished turn's usage (see the turn_usage migration), with the model its thread was on and when it started. */
+  insertTurnUsage(usage: Omit<TurnUsage, "projectName" | "threadExists"> & { model?: string | null; startedAt?: number }): void {
     if (this.isLocalOnly(usage.threadId)) return;
     this.db
-      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.provider, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares));
+      .prepare("INSERT INTO turn_usage (thread_id, project_id, thread_title, provider, at, cost_usd, shares, model, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(usage.threadId, usage.projectId, usage.threadTitle, usage.provider, usage.at, usage.costUsd, usage.shares === null ? null : JSON.stringify(usage.shares), usage.model ?? "", usage.startedAt ?? usage.at);
   }
 
   /**

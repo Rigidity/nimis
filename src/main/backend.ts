@@ -190,6 +190,8 @@ import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./ass
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { Themes } from "./themes";
+import type { OutcomeReport } from "./prOutcomes";
+import type { PrOutcome } from "@shared/prOutcomes";
 import { THEME_IMAGES_DIR, ThemeImages } from "./themeImages";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
@@ -2279,6 +2281,23 @@ export class Backend {
   /** The usage history since `since`, oldest first (see TurnUsage). */
   getUsageHistory(since: number): TurnUsage[] {
     return this.store.listTurnUsage(since);
+  }
+
+  getPrOutcomes(since: number): PrOutcome[] {
+    return this.store.prs.list(since);
+  }
+
+  /** The PRs a thread implements whose review rounds nobody has reported. */
+  unreportedPrs(threadId: string): string[] {
+    return this.store.prs.unreported(threadId);
+  }
+
+  /** Saves what a thread's agent reported about a PR (see record_pr_outcome). */
+  async recordPrOutcome(threadId: string, report: OutcomeReport): Promise<string> {
+    const ctx = await this.linkContext(this.mustThread(threadId).projectId);
+    const said = this.store.prs.record(report, (target) => mustLinkTarget(target, ctx));
+    this.emitThread(threadId);
+    return said;
   }
 
   /** The provider and model nimis's own one-shot calls use (Settings.utilityModel). */
@@ -6293,8 +6312,9 @@ export class Backend {
         return;
       }
       case "codex-tokens":
-        if (this.store.getThread(threadId)?.provider === "codex" && this.store.insertCodexRequest(threadId, event, Date.now())) {
-          this.emit({ type: "codex-tokens-updated" });
+        {
+          const thread = this.store.getThread(threadId);
+          if (thread?.provider === "codex" && this.store.insertCodexRequest(threadId, event, Date.now(), thread.model)) this.emit({ type: "codex-tokens-updated" });
         }
         return;
       case "plan-usage":
@@ -6617,7 +6637,9 @@ export class Backend {
     }
     // A turn of unknown cost has nothing to add to the history. Late results from a deleted thread aren't kept either.
     if (cost === null || !thread) return;
-    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, at: Date.now(), costUsd: cost, shares });
+    const at = Date.now();
+    this.store.insertTurnUsage({ threadId, projectId: thread.projectId, threadTitle: thread.title, provider: thread.provider, at, costUsd: cost, shares,
+      model: thread.model, startedAt: at - end.durationMs });
   }
 
   private setCalibration(provider: ProviderId, calibration: Calibration): void {

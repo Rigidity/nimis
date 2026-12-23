@@ -32,6 +32,18 @@ Each conflict can start up to three paid attempts with the worker’s current pe
 
 The conflict prompt asks the worker to verify the PR and revisions, preserve both sides, retest and get independent review of substantive resolutions. The user’s instructions determine what happens next.
 
+## What merged PRs took
+
+**Usage history → Merged PRs** shows each PR Nimis saw merge in the last 7, 30 or 90 days: what each model used on it, how many review rounds it took and which later PRs fixed a bug it introduced. **By model** averages those over the PRs each model implemented, with the number of PRs behind every figure. Harder tasks go to stronger models, so a difference between two models can come from the tasks.
+
+**How usage is split.** A turn counts toward the PRs its thread had linked and open while it ran, evenly. Work done with none open counts toward the thread's next PR, and work after the last one merges counts toward nothing. A thread without PRs of its own counts as the thread that started it, so link reviewers to the PR as **reviewing** to keep their usage apart. The assistant's own turns aren't counted. A turn counts under the model its thread has when it ends, including any sub-agents.
+
+**What isn't known** says so. Claude usage is in dollars at API prices and Codex usage is in tokens, never added together. Codex's sub-agents and turns that ended without reporting a cost aren't included. History starts with the version that added this: a PR with earlier usage says so and stays out of the usage averages.
+
+**Review rounds and fixes come from agents**, through [`record_pr_outcome`](agent-tools.md#worker-models-and-routing). Nimis never works them out from titles or dates. A fix counts once its own PR merges, and a bug nobody reported doesn't show.
+
+Nimis sees a merge while a thread that links the PR is unsettled. Work done on a linked Mac shows in that Mac's own history.
+
 ## Watch PR changes
 
 A thread can opt into `pr-ci` and `pr-review` separately through `create_thread` or `watch_thread`. These follow explicitly linked PRs and PRs found on the watched thread’s own branch. The existing `pr` watch still covers merges, closures and new conflicts on implementation work.

@@ -155,7 +155,7 @@ import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
 import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
 import { AutoReadButton, ReadAloudBar, ReadAloudDeviceSettings, useReadAloudCleanup, useReadAloudState } from "./ReadAloud";
-import { UsageHistoryView } from "./UsageHistoryView";
+import { HISTORY_SUBTITLES, type HistoryTab, UsageHistoryView } from "./UsageHistoryView";
 import { UsageMeter, UsageStopBanner } from "./UsageMeter";
 import { recheckUsageOnFocus } from "./usageRecheck";
 import { WorkerModelsCard } from "./WorkerModelsCard";
@@ -203,7 +203,7 @@ type View =
   | { kind: "settings"; section?: SettingsSection }
   | { kind: "schedules" }
   | PeerView
-  | { kind: "usage-history"; provider: ProviderId };
+  | { kind: "usage-history"; provider: HistoryTab };
 
 /** Where the open thread is kept for the tab (sessionStorage), to open it again after a reload. */
 const OPEN_THREAD_KEY = "nimis:open-thread";
@@ -1744,7 +1744,7 @@ export function App() {
           />
         )}
         {view.kind === "usage-history" && (
-          <FormPage title="Usage history" subtitle={view.provider === "codex" ? "Codex requests and ChatGPT subscription limits." : "Where Claude usage went by day, project and thread."}>
+          <FormPage title="Usage history" subtitle={HISTORY_SUBTITLES[view.provider]}>
             <UsageHistoryView provider={view.provider} onProviderChange={(provider) => setView({ kind: "usage-history", provider })} onOpenThread={(threadId) => setView({ kind: "thread", threadId })} />
           </FormPage>
         )}

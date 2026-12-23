@@ -233,6 +233,31 @@ it("keeps a hidden thread out of what Nimis writes in visible threads", async ()
     .toEqual(["From Nimis: About a thread hidden from this computer.", "hello"]);
 });
 
+it("keeps what a hidden thread's PRs took out of usage and reports in visible threads", async () => {
+  const { b, x, ask, start, idle } = await linked();
+  const visible = await start("hello", "Visible work");
+  await idle(visible);
+  const append = (event: StoredEvent["event"]) => b.store.appendEvent(visible, event);
+  append({ kind: "reply", blocks: [{ type: "tool", id: "usage", name: "mcp__nimis__get_usage", input: {} }, { type: "tool", id: "report", name: "mcp__nimis__record_pr_outcome", input: { pr: "acme/heron#1", reviewRounds: 2 } }] });
+  append({ kind: "tool-results", results: [{ toolId: "usage", text: JSON.stringify({ plans: "limits", mergedPrs: { models: [{ prs: 7331 }] } }), isError: false },
+    { toolId: "report", text: "Recorded for acme/heron#1.", isError: false }] });
+  const shown = async () => {
+    await x.poll();
+    return JSON.stringify((await ask({ kind: "read", id: visible, after: 0 })).events);
+  };
+  for (const part of ["7331", "limits", "acme/heron"]) expect(await shown()).toContain(part);
+  const secret = await start("hello", TITLE, undefined, { hideFromComputers: true });
+  await idle(secret);
+  const check = async () => {
+    const text = await shown();
+    expect(text).toContain("limits");
+    for (const part of ["7331", "mergedPrs", "acme/heron"]) expect(text).not.toContain(part);
+  };
+  await check();
+  await b.backend.deleteThread(secret, false);
+  await check();
+});
+
 it("takes a thread off a linked desktop when hidden, ends its watches and brings it back when shown", async () => {
   const { a, b, x, y, tool, ask, start, idle, lead } = await linked();
   const id = await start("hello", TITLE);

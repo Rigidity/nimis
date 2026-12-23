@@ -123,6 +123,7 @@ const methods = {
   getUsage: true,
   getUsageHistory: true,
   getCodexHistory: true,
+  getPrOutcomes: true,
   respondDecision: true,
   listPrAssignments: true,
   getSettings: true,
