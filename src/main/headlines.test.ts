@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { SPOKEN_BRIEF_PROMPT } from "@shared/brief";
+import { replyBlock } from "@shared/messageRefs";
 import { DatabaseSync } from "node:sqlite";
 import { resetFakeUsage } from "../sandbox/fakeRunner";
 import { FakeTitler } from "../sandbox/fakeTitler";
@@ -128,6 +129,17 @@ describe("reply headlines", () => {
       await new Promise((r) => setTimeout(r, 100));
       expect(t.thread(thread.id)!.headline?.source).toBe("rule");
       expect(titler.headlineRequests).toEqual([]);
+      t.backend.shutdown();
+    });
+
+    it("gives the model only the reply, not a message the user quoted", async () => {
+      const { t, titler, id } = await assistant();
+      const quote = replyBlock({ threadId: id, seq: 1, title: "Assistant", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "The private part" });
+      t.backend.sendUserMessage(id, `${quote}\n\ncodeonly`);
+      await waitFor(() => t.thread(id)!.headline?.source === "model", "the model's headline");
+      expect(titler.headlineRequests).toHaveLength(1);
+      expect(titler.headlineRequests[0]).toMatch(/^<reply>/);
+      expect(titler.headlineRequests[0]).not.toContain("private part");
       t.backend.shutdown();
     });
 

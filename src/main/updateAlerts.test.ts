@@ -1,6 +1,7 @@
 // During phone quiet hours, updates from GitHub still reach the assistant, but nothing they lead to may
 // alert the user until quiet hours end (see Backend.quietTurn). One test per route to an alert.
 import { expect, it, vi } from "vitest";
+import { replyBlock } from "@shared/messageRefs";
 import type { BackendEvent, ThreadEvent } from "@shared/types";
 import { makeBackend, makeProject, waitFor } from "../test/helpers";
 import { RESUME_NUDGE } from "./resume";
@@ -124,6 +125,19 @@ it("alerts at once when quiet hours are off, or the user asked", async () => {
   sendUpdate(t, t.assistant, "hello");
   await idle(t, t.assistant, 2);
   expect(alerts(t)).toHaveLength(2);
+  await t.backend.shutdown();
+});
+
+it("alerts at once for the user's reply that quotes an update", async () => {
+  const t = await atNight();
+  sendUpdate(t, t.assistant, "hello");
+  await idle(t, t.assistant);
+  expect(alerts(t)).toEqual([]);
+  const { seq } = t.backend.getEvents(t.assistant).find((e) => e.event.kind === "user")!;
+  const quote = replyBlock({ threadId: t.assistant, seq, title: "Assistant", author: "Nimis", sent: "Thu, Jan 1, 2026, 11:00 PM EST", text: "hello" });
+  t.backend.sendUserMessage(t.assistant, `${quote}\n\nWhat does this mean?`);
+  await idle(t, t.assistant, 2);
+  expect(alerts(t)).toEqual([`${t.assistant}:finished`]);
   await t.backend.shutdown();
 });
 
