@@ -25,7 +25,7 @@ export const REF_CHARS = 500;
 export const REPLY_CHARS = 2000;
 
 const SOURCE = String.raw`([^“”[\]\n]+) in “([^“”\n]*)”, ([^“”\n]+?)`;
-const PLACE = String.raw`\(Nimis thread ([\w-]+), seq (\d+)\)\]`;
+const PLACE = String.raw`\(Nimis thread ([\w-]+), seq (\d{1,15})\)\]`;
 const REFERENCE = new RegExp(String.raw`\[Message from ${SOURCE}: “([^“”\n]*)” ${PLACE}`, "g");
 const REPLY = new RegExp(String.raw`^\[Replying to ${SOURCE} ${PLACE}((?:\n>[^\n]*)+)(?:\n\n|$)`);
 
@@ -97,14 +97,12 @@ export function messageRefs(text: string): MessageRef[] {
 export const joinReply = (block: string, text: string) => [block, text].filter(Boolean).join("\n\n");
 
 /**
- * A message's own words: without the reply block it starts with, and with `quoted` for each reference.
+ * A message's own words: without the reply block it starts with, and with `quoted` for each reference
+ * ("" for reading what it asks for).
  * What those quote stays out of titles and further quotes, which don't say whose it is: it can come from
  * a thread hidden from linked desktops, and only a reference names its thread.
  */
 export const ownWords = (text: string, quoted = "[quoted message]") => splitReply(text).text.replace(REFERENCE, quoted);
-
-/** A message without anything it quotes, for reading what it asks for. */
-export const withoutQuotes = (text: string) => ownWords(text, "");
 
 /** A message with at most `max` characters of each message it quotes, for a preview with room for its own words. */
 export function shortQuotes(text: string, max = 100): string {

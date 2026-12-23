@@ -7,16 +7,16 @@ export { githubLink, parseGitHubRef } from "@shared/links";
 import { githubLink, parseGitHubRef, GITHUB_URL_SOURCE, GITHUB_URL_TARGET, JIRA_URL_SOURCE, JIRA_URL_TARGET } from "@shared/links";
 import type { GitHubState, LinkKind, LinkRole, LinkSource, PrStatus, ThreadLink } from "@shared/types";
 import { prIdentity } from "@shared/workDecision";
-import { withoutQuotes } from "@shared/messageRefs";
+import { ownWords } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
 import type { Remote } from "./git";
 
 /** What a message itself asks for, without the note naming its sender or the messages it quotes. */
-export const ownRequest = (text: string) => withoutQuotes(parseSenderNote(text)?.text ?? text).trim();
+export const ownRequest = (text: string) => ownWords(parseSenderNote(text)?.text ?? text, "").trim();
 
 // Match explicit requests to pause conflict resolution for a single PR.
 export function scopedConflictPause(text: string) {
-  const words = withoutQuotes(text).trim().replace(/\s+/g, " ").toLowerCase();
+  const words = ownWords(text, "").trim().replace(/\s+/g, " ").toLowerCase();
   const match = /^(?:please )?(?:pause conflict resolution|stop resolving conflicts)(?: on| for)? ([\w.-]+\/[\w.-]+#\d+)[.!]?$/.exec(words)
     ?? /^(?:please )?(?:stop|hold) \w+(?: on| for)? ([\w.-]+\/[\w.-]+#\d+) and (?:pause conflict resolution|stop resolving conflicts)(?: on that PR)?[.!]?$/i.exec(words);
   if (match) return { pr: prIdentity(match[1])! };

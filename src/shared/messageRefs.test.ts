@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinReply, type MessageRef, messageRefs, ownWords, REF_CHARS, refTime, referenceText, REPLY_CHARS, replyBlock, shortQuotes, splitReply, textWithRefs, withoutHiddenRefs, withoutQuotes } from "./messageRefs";
+import { joinReply, type MessageRef, messageRefs, ownWords, REF_CHARS, refTime, referenceText, REPLY_CHARS, replyBlock, shortQuotes, splitReply, textWithRefs, withoutHiddenRefs } from "./messageRefs";
 
 const id = "264c974b-3619-4b0b-b242-380f50b15725";
 const ref: MessageRef = { threadId: id, seq: 42, title: "Fix login", author: "Claude", sent: refTime(Date.UTC(2026, 11, 22, 20, 14)), text: "The cookie expires early." };
@@ -39,7 +39,7 @@ describe("replies", () => {
   });
 
   it("is only what a message starts with", () => {
-    for (const text of ["Hello", `Hi\n${replyBlock(ref)}`, `${replyBlock(ref)}\nrun on`, "[Replying to me]\n> x"]) expect(splitReply(text)).toEqual({ block: "", reply: null, text });
+    for (const text of ["Hello", replyBlock({ ...ref, seq: "1".repeat(32) as never }), `Hi\n${replyBlock(ref)}`, `${replyBlock(ref)}\nrun on`, "[Replying to me]\n> x"]) expect(splitReply(text)).toEqual({ block: "", reply: null, text });
   });
 
   it("bounds a long message", () => {
@@ -65,7 +65,7 @@ it("tells a message's own words from what it quotes", () => {
   expect(messageRefs(message)).toEqual([ref, ref]);
   expect(messageRefs("Plain")).toEqual([]);
   expect(ownWords(message)).toBe("See [quoted message] too");
-  expect(withoutQuotes(message)).toBe("See  too");
+  expect(ownWords(message, "")).toBe("See  too");
 });
 
 it("takes out only the messages quoted from hidden threads", () => {

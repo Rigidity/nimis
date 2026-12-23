@@ -22,7 +22,7 @@ import { accessSync, constants, rmdirSync, copyFileSync, lstatSync, mkdirSync, m
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { messageRefs, withoutQuotes } from "@shared/messageRefs";
+import { messageRefs } from "@shared/messageRefs";
 import { FORKED_FROM, parseSenderNote, WATCHER_ANSWER, WATCHER_DENIAL, withSenderNote } from "@shared/threadRefs";
 import { GITHUB_URL_TARGET } from "@shared/links";
 import {
@@ -307,7 +307,7 @@ const TITLE_BRANCH_CHARS = 40;
  */
 function fallbackBranchName(thread: Pick<Thread, "title" | "titleSource">, prompt: string): string {
   return thread.titleSource === "prompt"
-    ? wordSlug(withoutQuotes(prompt).trim().slice(0, 80).split("\n", 1)[0], { maxWords: FALLBACK_BRANCH_WORDS, maxChars: BRANCH_CHARS, dropFiller: true })
+    ? wordSlug(ownRequest(prompt).slice(0, 80).split("\n", 1)[0], { maxWords: FALLBACK_BRANCH_WORDS, maxChars: BRANCH_CHARS, dropFiller: true })
     : wordSlug(thread.title, { maxChars: TITLE_BRANCH_CHARS });
 }
 

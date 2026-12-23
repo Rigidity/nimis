@@ -325,6 +325,7 @@ it("reads messages that quote others, still withholding ones that look like they
   say(`zebra ${referenceText(ref({ text: opaque }))}`);
   say(`zebra ${referenceText(ref({ title: opaque }))}`);
   say(`zebra ${referenceText(ref({ threadId: opaque }))}`);
+  say(`zebra ${referenceText(ref({ seq: "7".repeat(40) as never }))}`);
   say(`${replyBlock(ref({ text: "password = 'hidden'" }))}\n\nzebra`);
   say(`zebra ${referenceText(ref({ author: "another thread", text: path }))}`);
   say(`zebra ${t.id}`);
@@ -337,6 +338,12 @@ it("reads messages that quote others, still withholding ones that look like they
   say(`${replyBlock(ref({ text: "More. ".repeat(300) }))}\n\nzebra last`);
   const [last] = (await t.call("get_thread")).recentMessages.slice(-1);
   expect(last.text).toMatch(/^\[Replying to Claude.*\n> More\..*…\n\nzebra last$/);
+  const own = "zebra ".repeat(60).trim();
+  say(`${replyBlock(ref())}\n\n${own}`);
+  say(`${`${referenceText(ref({ text: "More. ".repeat(60) }))} `.repeat(5)}${own}`);
+  const [one, many] = (await t.call("get_thread")).recentMessages.slice(-2);
+  expect(one.text).toMatch(new RegExp(`^\\[Replying to .*\n> pick A or B\n\n${own}$`));
+  expect(many.text).toBe(`${"[quoted message] ".repeat(5)}${own}`);
 });
 
 it("allows ordinary names containing token but withholds credential-bearing patches", async () => {

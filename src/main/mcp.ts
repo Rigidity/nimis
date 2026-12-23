@@ -20,7 +20,7 @@ import { type EffortLevel, formatPercent, isBusy, leastPermissive, PERMISSION_VA
 import { allModels, providerOfModel, PROVIDER_IDS, type ProviderId } from "@shared/providers";
 import { choiceStateLabel, PACE_SLACK, type TaskComplexity } from "@shared/workerModels";
 import { questionsIn } from "@shared/questions";
-import { messageRefs, shortQuotes } from "@shared/messageRefs";
+import { messageRefs, ownWords, shortQuotes } from "@shared/messageRefs";
 import { withSenderNote } from "@shared/threadRefs";
 import { toolLabel, toolSummary } from "@shared/tools";
 import { queueTools } from "./mcpQueue";
@@ -1222,8 +1222,10 @@ export function recentMessages(events: StoredEvent[], compact = false) {
   });
   return messages.map(({ from, text, threadId, seq, at }, i) => {
     if (i === messages.length - 1 && from === "assistant" && !compact) return { from, at, ...replyPage(text, threadId, seq) };
-    // What a message quotes mustn't take the room its own words need.
-    return { from, at, text: truncate(shortQuotes(text), messageRefs(text).length ? 2 * RECENT_CHARS : RECENT_CHARS) };
+    if (!messageRefs(text).length) return { from, at, text: truncate(text, RECENT_CHARS) };
+    // What a message quotes gets room of its own, and none if the message's own words wouldn't fit.
+    const short = shortQuotes(text);
+    return { from, at, text: truncate(short.length > 2 * RECENT_CHARS ? ownWords(text) : short, 2 * RECENT_CHARS) };
   });
 }
 
