@@ -256,6 +256,29 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(read(t.cwd(id), "theirs.txt")).toBe("x\n");
   });
 
+  it("names only the user's edits that are still there", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const [first] = t.points(id);
+    write("a.txt", "mine\n")(t.cwd(id));
+    const between = async (seq = first.seq) => {
+      const preview = await t.preview(id, seq);
+      return preview.blocked ?? preview.between;
+    };
+    expect(await between()).toEqual(["a.txt"]);
+    await t.rollBack(id, first.seq);
+    await t.undo(id);
+    expect(await between()).toEqual(["a.txt"]);
+    await t.rollBack(id, first.seq);
+    await t.turn(id, write("a.txt", "three\n"));
+    expect(await between()).toEqual([]);
+    // Nor when going forward to a turn that was undone.
+    expect(await between(t.points(id)[1].seq)).toEqual([]);
+    write("a.txt", "mine again\n")(t.cwd(id));
+    expect([await between(), await between(t.points(id)[1].seq)]).toEqual([["a.txt"], ["a.txt"]]);
+  });
+
   it("carries over what a turn that ended compacted was given", async () => {
     const t = await setup();
     const id = await t.start(undefined, { prompt: "Never touch the docs, autocompact" });

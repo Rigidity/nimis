@@ -7,7 +7,7 @@
 
 import { existsSync, mkdirSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { rollbackPoints, stuckRollback, undoableRollback } from "@shared/rollback";
+import { isUndone, rollbackPoints, stuckRollback, undoableRollback } from "@shared/rollback";
 import { type FinishedTurn, type ForkPoint, forkPoints } from "@shared/forks";
 import { providerLabel, type ProviderId } from "@shared/providers";
 import type { RollbackPreview, StoredEvent, Thread } from "@shared/types";
@@ -239,13 +239,21 @@ export class Rollbacks {
 
   /** The files to change that also changed outside the thread's turns since the snapshot: between two of them, or after the last. */
   private async between(target: Target, plan: RestorePlan): Promise<string[]> {
-    const { cwd } = target.thread;
-    const later = this.store.turnSnapshots(target.thread.id).filter((t) => t.at > target.turn.at).reverse();
+    const { cwd, id } = target.thread;
+    // Edits made between turns that were undone are gone already.
+    const undone = this.store.undone(id);
+    const later = this.store.turnSnapshots(id).filter((t) => t.at > target.turn.at && !isUndone(undone, t.seq)).reverse();
     const paths = new Set<string>();
     let from = target.turn.end;
-    for (const { start, end } of [...later, { start: plan.before, end: null }]) {
+    for (const { seq, start, end, since } of [...later, { seq: 0, start: plan.before, end: null, since: null }]) {
+      let then = start;
+      if (since === "rollback") {
+        const event = this.store.getEvent(id, seq)?.event;
+        // Undoing one brought back what was edited before it. Going back left nothing of that.
+        then = event?.kind === "rolled-back" && event.undo ? end : null;
+      }
       // A gap in what was recorded says nothing about whose changes those are.
-      if (from && start) for (const path of await changedPaths(cwd, from, start)) paths.add(path);
+      if (from && then) for (const path of await changedPaths(cwd, from, then)) paths.add(path);
       from = end;
     }
     return plan.files.flatMap((f) => (paths.has(f.path) || (f.oldPath && paths.has(f.oldPath)) ? [f.path] : []));
