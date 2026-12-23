@@ -163,6 +163,8 @@ import { WorkerModelsCard } from "./WorkerModelsCard";
 import { onProfilerRender } from "./perfMonitor";
 import { PerfOverlay } from "./PerfOverlay";
 import { forkPoints } from "@shared/forks";
+import { rollbackPoints, undoableRollback } from "@shared/rollback";
+import { RollBackDialog } from "./RollBack";
 import { type ForkRef, replyText, type ThreadFamily, threadFamily } from "./forkView";
 import {
   autoSettleDefault,
@@ -2071,6 +2073,17 @@ const ThreadView = memo(function ThreadView({
     tab,
   };
   const turns = useTurnChanges(thread.id);
+  // The replies it can be rolled back to, and the rollback it can undo: ones whose files are kept.
+  const { rollbackSeqs, undoSeq } = useMemo(() => {
+    const kept = new Map(turns?.map((t) => [t.seq, t.problem === null]));
+    const last = undoableRollback(events);
+    return {
+      rollbackSeqs: new Set(kept.size ? rollbackPoints(events, thread.provider).flatMap((p) => (kept.get(p.resultSeq) ? [p.seq] : [])) : []),
+      undoSeq: last !== null && kept.has(last) ? last : null,
+    };
+  }, [events, turns, thread.provider]);
+  const [rollingBack, setRollingBack] = useState<{ seq: number; undo: boolean } | null>(null);
+  const rollBackTo = useCallback((seq: number) => setRollingBack({ seq, undo: seq === undoSeq }), [undoSeq]);
   // What the changes panel shows (see ChangesPanel), until it's hidden.
   const [pickedChanges, pickChanges] = useState("");
   const apply = (change: PanelChange) => {
@@ -2362,6 +2375,9 @@ const ThreadView = memo(function ThreadView({
             forkSeqs={forkSeqs}
             forks={family?.forks ?? NO_FORKS}
             onFork={forkAt}
+            rollbackSeqs={rollbackSeqs}
+            undoSeq={undoSeq}
+            onRollBack={rollBackTo}
             turns={turns}
             onOpenTurn={onOpenTurn}
             onDraftReply={canCompose ? draftReply : undefined}
@@ -2450,6 +2466,7 @@ const ThreadView = memo(function ThreadView({
       )}
 
       {commitPrOpen && <CommitPrDialog thread={thread} onClose={() => setCommitPrOpen(false)} />}
+      {rollingBack && <RollBackDialog thread={thread} {...rollingBack} onClose={() => setRollingBack(null)} />}
       {switchingTo && settings && <SwitchProviderDialog thread={thread} to={switchingTo} settings={settings} onClose={() => setSwitchingTo(null)} />}
       <ThreadStorageDialog thread={thread} open={storageOpen} onOpenChange={setStorageOpen} onOpenStorage={onOpenStorage} />
       <AlertDialog open={deleting} onOpenChange={setDeleting}>

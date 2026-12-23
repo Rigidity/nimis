@@ -816,6 +816,15 @@ export type ThreadEvent =
    * thread went back to the session it had, since the other provider's never got to work.
    */
   | { kind: "provider-switched"; from: { provider: ProviderId; model: string | null }; provider: ProviderId; model: string | null; resumed?: true }
+  /**
+   * The thread went back to an earlier turn (see main/rollback.ts): the conversation carries on from the
+   * event `to`, and what came between is undone (see undoneRanges). `prompt` is the start of the message
+   * that turn answered. `from`, `provider` and `model` are set when that turn ran on another provider,
+   * which the thread then returned to. `undo`: this put back what the rollback just before it undid.
+   * `cutShort`: restoring the files failed partway, or Nimis closed during it, and says why. The
+   * conversation didn't go back then, so `to` is the event before this one.
+   */
+  | { kind: "rolled-back"; to: number; prompt: string | null; undo?: true; cutShort?: string; from?: { provider: ProviderId; model: string | null }; provider?: ProviderId; model?: string | null }
   /** Direct answers on the assistant. Only the answer is the user's. Never a resumable message. */
   | { kind: "user-answer"; uuid: string; choices: { question: string; answer: string }[] };
 
@@ -825,6 +834,25 @@ export interface ProviderSwitch {
   model?: string;
   effort?: EffortLevel;
 }
+
+/** What rolling a thread back would do (see NimisApi.previewRollback), or why it can't be done now. */
+export type RollbackPreview = { blocked: string } | {
+  blocked: null;
+  /** For NimisApi.rollBack, to tell whether anything changed since. */
+  state: string;
+  /** The files that would change, and how. */
+  files: FileChange[];
+  /** Those of them that changed outside this thread's turns, so are probably the user's own edits. */
+  between: string[];
+  /** Files that differ from how they were at that turn but can't be put back, so stay as they are. */
+  left: string[];
+  /** Titles of the commits made since that turn, newest first. They stay on the branch. */
+  commits: string[];
+  /** Whether anything is staged, which the rollback unstages. */
+  staged: boolean;
+  /** The provider the thread would go back to, if it's on another now. */
+  returnsTo: ProviderId | null;
+};
 
 /** The model a thread would get on another provider, keeping its effort and permission mode, and why it can't switch now, or null. */
 export interface ProviderSwitchPreview {
@@ -1867,9 +1895,10 @@ export interface TurnChanges {
    * Where the changes are counted from, when not from the turn's own start: an earlier turn (the end of
    * the one before if it left work running in the background or this one's start was missed, or the start
    * of the first one since that couldn't be recorded), before a quit that it was resumed after, or for a
-   * first turn whose start was missed, the commit the thread was on.
+   * first turn whose start was missed, the commit the thread was on. "rollback": this isn't a turn but
+   * what rolling the thread back changed, from just before to just after.
    */
-  since: "last-turn" | "resumed" | "commit" | null;
+  since: "last-turn" | "resumed" | "commit" | "rollback" | null;
   /** Nimis closed during the turn, so its end is what the folder held when Nimis opened again. */
   reopened: boolean;
   /** Changed files too large to show. */
@@ -2195,6 +2224,17 @@ export interface NimisApi {
    * message starts its session with a handoff, or takes the thread back if that can't start.
    */
   switchProvider(threadId: string, to: ProviderSwitch): Promise<void>;
+  /**
+   * What rollBack would do. `seq` is the last reply of the turn to go back to (see rollbackPoints), or a
+   * rollback's own event to undo it.
+   */
+  previewRollback(threadId: string, seq: number): Promise<RollbackPreview>;
+  /**
+   * Puts an idle thread's files and conversation back to how they were at the end of an earlier turn, or
+   * undoes the last rollback. Its branch and commits stay. If the conversation can't go back, or the folder
+   * no longer has the preview's `state`, nothing changes.
+   */
+  rollBack(threadId: string, seq: number, state: string): Promise<void>;
   /** An empty title hands naming back to nimis, which generates a new one. */
   renameThread(threadId: string, title: string): Promise<void>;
   /** Generates a new title now, even for a thread you named, and lets nimis keep it current. */

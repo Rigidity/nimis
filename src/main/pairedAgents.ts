@@ -159,6 +159,8 @@ export const PROJECT_FEATURE = "agent-projects/1";
 export const WORKER_MODEL_FEATURE = "agent-worker-model/1";
 /** manage_thread's provider change. Earlier owners refuse it. */
 export const PROVIDER_FEATURE = "agent-provider/1";
+/** Can show a rolled-back thread's timeline. Rolling back itself is only for the thread's own desktop. */
+export const ROLLBACK_FEATURE = "rollback-events/1";
 /** Agent requests that change nothing, so a lost reply can be retried and replayed. */
 export const READ_KINDS: readonly string[] = Object.freeze(["read", "changes", "inspect"]);
 /** The tool that shows whether a change whose reply was lost landed, where get_thread doesn't. */

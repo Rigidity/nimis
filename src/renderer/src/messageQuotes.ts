@@ -7,7 +7,10 @@ import { describeInput } from "./turnTrigger";
 
 /** The agent that wrote the reply at `seq`: `current` unless the thread has moved between providers since. */
 function agentAt(events: readonly StoredEvent[], seq: number, current: string): string {
-  for (const { seq: at, event } of events) if (at > seq && event.kind === "provider-switched") return agentName(event.from.provider);
+  for (const { seq: at, event } of events) {
+    // A rollback says so too when it changed provider.
+    if (at > seq && (event.kind === "provider-switched" || event.kind === "rolled-back") && event.from) return agentName(event.from.provider);
+  }
   return current;
 }
 

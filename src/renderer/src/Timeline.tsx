@@ -1,12 +1,14 @@
 import {Owner, useDecisionOwner} from "./decisionOwner";
 import { useCodexModels } from "./codexModels";
-import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, XCircle, type LucideIcon } from "lucide-react";
+import { AlertCircle, ArrowRightLeft, Bot, ChevronRight, CircleStop, FilePen, FileText, FoldVertical, FolderGit2, GitFork, Globe, HardDrive, ListTodo, LoaderCircle, MessageCircleQuestion, RotateCcw, Search, ShieldAlert, ShieldCheck, ShieldX, SquareTerminal, Undo2, XCircle, type LucideIcon } from "lucide-react";
 import { type ComponentProps, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { withoutMentions } from "@shared/mentions";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent, type TurnChanges } from "@shared/types";
+import { isUndone, undoneIn } from "@shared/rollback";
 import { TurnLink } from "./turnChanges";
+import { RolledBackRow } from "./RollBack";
 import { AssistantSettingsReview } from "./AssistantSettingsReview";
 import { ReplyMemoryButton, useLocalMemoryOwner } from "./ReplyMemory";
 import { RoleReview } from "./Templates";
@@ -71,6 +73,8 @@ import { QuestionForm, QuestionList } from "./Question";
 import { forkAnchors as anchorsFor, type ForkRef, forksByReply } from "./forkView";
 import { ReadAloudButton, useAutoRead } from "./ReadAloud";
 import { type TurnReply, turnReplies } from "./readAloudView";
+
+const NONE: ReadonlySet<number> = new Set();
 
 const TOOL_ICONS: Record<string, LucideIcon> = {
   Bash: SquareTerminal,
@@ -343,6 +347,16 @@ function ScrollToMessage({ focus }: { focus: MessageFocus | undefined }) {
   return null;
 }
 
+/** Shows the end once the thread has just been rolled back, where that says so and can be undone. */
+function ShowRollback({ last }: { last: StoredEvent | undefined }) {
+  const { moveTo } = useConversation();
+  const seq = last?.event.kind === "rolled-back" && Date.now() - last.at < 5000 ? last.seq : null;
+  useEffect(() => {
+    if (seq !== null) moveTo("bottom");
+  }, [seq, moveTo]);
+  return null;
+}
+
 /**
  * Mounts the rows above the ones shown once the reader scrolls within a screen or so of them, and
  * keeps what's on screen where it was while they push the content down.
@@ -395,6 +409,9 @@ export const Timeline = memo(function Timeline({
   forkSeqs,
   forks,
   onFork,
+  rollbackSeqs = NONE,
+  undoSeq = null,
+  onRollBack,
   turns,
   onOpenTurn,
   onDraftReply,
@@ -440,6 +457,11 @@ export const Timeline = memo(function Timeline({
   forks: ForkRef[];
   /** Starts a fork after the reply at `seq`. */
   onFork: (seq: number) => void;
+  /** The replies the thread can be rolled back to (see rollbackPoints), and its last rollback if that can be undone, by seq. */
+  rollbackSeqs?: ReadonlySet<number>;
+  undoSeq?: number | null;
+  /** Asks about rolling back to the reply, or undoing the rollback, at `seq`. */
+  onRollBack?: (seq: number) => void;
   /** What the thread's turns changed, and showing one's changes by the seq of the event that ended it. */
   turns?: TurnChanges[];
   onOpenTurn?: (seq: number) => void;
@@ -472,6 +494,8 @@ export const Timeline = memo(function Timeline({
   }, [events, liveTasks]);
   // Each reply a fork can start from shows Fork under its last block.
   const forkAnchors = useMemo(() => anchorsFor(timeline.items, forkSeqs), [timeline, forkSeqs]);
+  const rollbackAnchors = useMemo(() => anchorsFor(timeline.items, rollbackSeqs), [timeline, rollbackSeqs]);
+  const undone = useMemo(() => undoneIn(events), [events]);
   // Each reply that ends a turn can be read aloud, from under its last block.
   const replies = useMemo(() => (readAloud ? turnReplies(events) : []), [events, readAloud]);
   const readAnchors = useMemo(() => {
@@ -531,6 +555,10 @@ export const Timeline = memo(function Timeline({
       title,
       forksAt: forksByReply(forks),
       onFork,
+      rollbackAnchors,
+      undone,
+      undoSeq,
+      onRollBack,
       turnLink: (key) => <TurnLink turn={turns?.find((t) => t.seq === Number(key))} onOpen={onOpenTurn} />,
       onDraftReply,
       // Not in a linked desktop's threads: references are for this computer's.
@@ -539,7 +567,7 @@ export const Timeline = memo(function Timeline({
       onOpenThread,
       onOpenLocal,
     };
-  }, [events, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, turns, onOpenTurn, onDraftReply, onReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
+  }, [events, assistantId, remote, collapseToolCalls, intermediateText, toolOverrides, revealed, threadId, agent, onError, timeline, approvals, liveTasks, running, turnStartSeq, forkAnchors, readAnchors, title, forks, onFork, rollbackAnchors, undone, undoSeq, onRollBack, turns, onOpenTurn, onDraftReply, onReply, onOpenThread, onOpenLocal, onOpenAgent, openAgent]);
 
   // The first row mounted. Opening a long thread used to build every message and tool call in it at
   // once, freezing the window for a second or more; only the latest rows go in at first, and the
@@ -622,6 +650,7 @@ export const Timeline = memo(function Timeline({
           </ConversationContent>
           <ScrollMemory threadId={threadId} from={from} />
           <ScrollToMessage focus={focus} />
+          <ShowRollback last={events.at(-1)} />
           <ConversationScrollButton />
         </Conversation>
       )}
@@ -656,12 +685,13 @@ export const Timeline = memo(function Timeline({
 
 /**
  * Under a reply: its time and quoting it (`children`). Under a turn's last one also Read aloud, Fork
- * from here (each shown on hover), and the forks already started from it, which open them. `seq` is set
- * when a fork can start from it, `reply` when it can be read aloud.
+ * from here, Roll back to here (each shown on hover), and the forks already started from it, which open
+ * them. `seq` is set when a fork can start from it, `backTo` when the thread can be rolled back to it,
+ * `reply` when it can be read aloud.
  */
-function ReplyActions({ at, seq, reply, ctx, children }: { children: ReactNode; at: number | undefined; seq: number | undefined; reply: TurnReply | undefined; ctx: Ctx }) {
+function ReplyActions({ at, seq, backTo, reply, ctx, children }: { children: ReactNode; at: number | undefined; seq: number | undefined; backTo: number | undefined; reply: TurnReply | undefined; ctx: Ctx }) {
   const forks = seq === undefined ? [] : (ctx.forksAt.get(seq) ?? []);
-  const { onFork, onOpenThread } = ctx;
+  const { onFork, onOpenThread, onRollBack } = ctx;
   return (
     <div data-unringed className="-mt-1 flex min-h-4 flex-wrap items-center gap-1 text-xs text-muted-foreground">
       <Timestamp at={at} className="mr-1" />
@@ -681,6 +711,17 @@ function ReplyActions({ at, seq, reply, ctx, children }: { children: ReactNode; 
           onClick={() => onFork(seq)}
         >
           <GitFork /> Fork from here
+        </Button>
+      )}
+      {backTo !== undefined && onRollBack && (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="text-muted-foreground opacity-0 transition-opacity group-hover/reply:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+          title="Put this thread's files and conversation back to how they were after this reply"
+          onClick={() => onRollBack(backTo)}
+        >
+          <Undo2 /> Roll back to here
         </Button>
       )}
       {children}
@@ -753,6 +794,12 @@ type Ctx = {
   /** The forks started after each reply, by its seq. */
   forksAt: Map<number, ForkRef[]>;
   onFork: (seq: number) => void;
+  /** As forkAnchors, for the replies the thread can be rolled back to. */
+  rollbackAnchors: Map<string, number>;
+  /** The stretches of events that rollbacks undid. */
+  undone: ReturnType<typeof undoneIn>;
+  undoSeq: number | null;
+  onRollBack?: (seq: number) => void;
   /** The link to what the turn changed that the row with this key ended. */
   turnLink: (key: string) => ReactNode;
   onDraftReply?: (text: string) => void;
@@ -856,7 +903,8 @@ const ItemList = memo(function ItemList({
     return days && quote ? { quote: (selected: string | null) => quote(seq, selected), onReply } : null;
   };
   return timelineRows(items, from, liveAfter, ctx.intermediateText, starts).flatMap((item) => {
-    const row = item.kind === "activity" ? <ToolRow key={item.key} row={item} ctx={ctx} renderText={renderItem} /> : renderItem(item);
+    let row = item.kind === "activity" ? <ToolRow key={item.key} row={item} ctx={ctx} renderText={renderItem} /> : renderItem(item);
+    if (isUndone(ctx.undone, Number.parseInt(item.key, 10))) row = <div key={item.key} data-undone className="flex min-w-0 flex-col border-l-2 pl-3 opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100">{row}</div>;
     return starts.has(item.key) && item.at !== undefined ? [<DaySeparator key={`day-${item.key}`} at={item.at} />, row] : [row];
   });
 
@@ -934,7 +982,7 @@ const ItemList = memo(function ItemList({
                 {ctx.onDraftReply && <span className="text-xs text-muted-foreground">Adds to your draft. Review and send in the composer.</span>}
               </div>
             ))}
-            <ReplyActions at={item.at} seq={forkSeq} reply={reply} ctx={ctx}>{actions}</ReplyActions>
+            <ReplyActions at={item.at} seq={forkSeq} backTo={ctx.rollbackAnchors.get(item.key)} reply={reply} ctx={ctx}>{actions}</ReplyActions>
             </>}
           </TimelineMessage>
         );
@@ -960,6 +1008,10 @@ const ItemList = memo(function ItemList({
               </span>
             </div>
           </TimedRow>
+        );
+      case "rolled-back":
+        return (
+          <RolledBackRow key={item.key} item={item} link={ctx.turnLink(item.key)} onUndo={ctx.onRollBack && ctx.undoSeq === Number(item.key) ? () => ctx.onRollBack!(ctx.undoSeq!) : undefined} />
         );
       case "new-session":
       case "provider-switched":

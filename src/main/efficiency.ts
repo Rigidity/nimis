@@ -25,10 +25,10 @@ interface Turn {
 }
 
 // A thread can move between providers. Each switch names the one that did the work since the switch before.
-// One that never got to work and went back (resumed) did none.
+// So does a rollback to before one. One that never got to work and went back (resumed) did none.
 const switches = `switches AS MATERIALIZED (
     SELECT thread_id, seq, json_extract(json,'$.from.provider') provider, json_extract(json,'$.resumed') resumed
-    FROM events WHERE json_extract(json,'$.kind')='provider-switched'
+    FROM events WHERE json_extract(json,'$.kind') IN ('provider-switched','rolled-back') AND json_extract(json,'$.from.provider') IS NOT NULL
   )`;
 const providerThen = `coalesce((SELECT s.provider FROM switches s WHERE s.thread_id=e.thread_id AND s.seq>e.seq ORDER BY s.seq LIMIT 1), t.provider)`;
 

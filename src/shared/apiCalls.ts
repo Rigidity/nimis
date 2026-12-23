@@ -63,6 +63,8 @@ const methods = {
   setModel: true,
   previewProviderSwitch: true,
   switchProvider: true,
+  previewRollback: true,
+  rollBack: true,
   renameThread: true,
   regenerateTitle: true,
   regenerateOpenTitles: true,

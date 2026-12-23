@@ -40,8 +40,8 @@ export function replyText(events: readonly StoredEvent[], seq: number): string |
 }
 
 /**
- * Where the timeline shows Fork and a reply's forks: the last text row of each reply a fork can start
- * from (a reply with several text blocks has a row for each, keyed "<seq>.<block>"). By row key, the
+ * Where the timeline shows Fork, a reply's forks or Roll back: the last text row of each reply those can
+ * start from (a reply with several text blocks has a row for each, keyed "<seq>.<block>"). By row key, the
  * reply's seq.
  */
 export function forkAnchors(items: readonly { kind: string; key: string }[], forkSeqs: ReadonlySet<number>): Map<string, number> {

@@ -775,6 +775,23 @@ it("divides the timeline where the thread moved to another provider or back, and
   ]);
 });
 
+it("divides the timeline where the thread was rolled back, keeping what that undid", () => {
+  const items = buildItems(stored(
+    { kind: "user", text: "left unanswered", uuid: "u" },
+    { kind: "rolled-back", to: 0, prompt: "Add things", from: { provider: "codex", model: null }, provider: "claude", model: null },
+    { kind: "rolled-back", to: 1, prompt: null, undo: true },
+    { kind: "rolled-back", to: 3, prompt: null, cutShort: "Stopped." },
+    { kind: "reply", blocks: [{ type: "text", text: "Hi" }] },
+  ));
+  expect(items.map(({ at: _, key: __, ...item }) => item)).toEqual([
+    { kind: "user", text: "left unanswered" },
+    { kind: "rolled-back", prompt: "Add things", undo: false, cutShort: undefined, provider: "claude" },
+    { kind: "rolled-back", prompt: null, undo: true, cutShort: undefined, provider: undefined },
+    { kind: "rolled-back", prompt: null, undo: false, cutShort: "Stopped.", provider: undefined },
+    { kind: "assistant-text", text: "Hi" },
+  ]);
+});
+
 it("times derived and divider rows from the event each comes from", () => {
   const events: StoredEvent[] = [
     { seq: 1, threadId: "t", at: 1_000, event: { kind: "resumed", uuid: "n", covers: [] } },

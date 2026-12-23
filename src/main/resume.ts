@@ -171,6 +171,7 @@ export function inOwnTurn(events: StoredEvent[]): boolean {
  * A message counts as answered when a result lists it, or when a turn that ended without a result
  * gave it up. A nudge stands for the messages it covers: they aren't listed on their own, and they're
  * answered when the nudge is. A message sent again by a resume was last sent there, after its nudge.
+ * A rollback gives up every message before it.
  */
 export function unansweredMessages(events: StoredEvent[]): Unanswered[] | null {
   const answered = new Set<string>();
@@ -188,6 +189,9 @@ export function unansweredMessages(events: StoredEvent[]): Unanswered[] | null {
       for (const uuid of event.closes ?? []) answered.add(uuid);
       // A failed setup never sent the first message; a later turn starts from the user's next one.
       if (event.during === "setup") for (const uuid of texts.keys()) answered.add(uuid);
+    } else if (event.kind === "rolled-back") {
+      lastResult = i;
+      for (const uuid of [...texts.keys(), ...nudges.keys()]) answered.add(uuid);
     } else if (event.kind === "resumed") {
       for (const uuid of event.covers) covered.add(uuid);
       if (event.uuid) nudges.set(event.uuid, event.covers);

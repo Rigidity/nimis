@@ -100,6 +100,8 @@ import { MAX_TIMER_MS, sameRepository, scheduleDirectory, Scheduler } from "./sc
 import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DEFAULT_ASSISTANT_UPDATES, MAX_QUIET_MS, updatesActive, updatesQuiet } from "./proactive";
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
+import { HALF_ROLLED_BACK, type RollbackHost, Rollbacks, UNDO_FIRST } from "./rollback";
+import { liveEvents } from "@shared/rollback";
 import type { PullReview } from "./github";
 import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -201,7 +203,7 @@ import { findCodex } from "./codex/rpc";
 import { answers as formAnswers, watcherForm, type Form, type Reply as FormReply } from "@shared/elicitation";
 import { checkAnswers, DISMISSED_BY_THREAD, QUESTION_TOOL, questionsIn, type QuestionAnswers } from "@shared/questions";
 import { type AgentEvent, type AgentRecord, type AgentRunner, type ApprovalDecision, deferredRunner, type PlanUsageReport, type RunnerFactory, type RunnerHooks, type SafetyCheck, type TranscriptReader, type UserOnly } from "./runner";
-import { createRunner as providerRunner, ProviderTitler, readTranscript } from "./providers";
+import { createRunner as providerRunner, forkSessionAt, ProviderTitler, readTranscript } from "./providers";
 import { type UsageReader, UsageRefresher } from "./usageRefresh";
 import { agentName, capabilities, DEFAULT_PROVIDER, enabledModel, enabledProviders, isProviderId, modelFits, modelLabel, modelOptions, type ModelChoice, PROVIDER_IDS, PROVIDERS, type ProviderId, providerLabel, providerOfModel } from "@shared/providers";
 import { DesktopView, othersWorking } from "./desktopView";
@@ -560,6 +562,8 @@ export interface BackendOptions {
   partialIntervalMs?: number;
   /** Reads a session's transcript; the sandbox and tests read the fake agent's. */
   readTranscript?: TranscriptReader;
+  /** Copies part of a session for a rollback (see forkSessionAt); the sandbox and tests copy the fake agent's. */
+  forkSession?: typeof forkSessionAt;
   /** The host's embedded browser. Without one, sessions get no browser tools and the browser calls fail. */
   browser?: BrowserHost;
   /** Finds a provider's agent where it isn't bundled (Codex's CLI); the sandbox's fake agent stands in for all of them. */
@@ -1359,6 +1363,7 @@ export class Backend {
   private sizes: SizeCache;
   private changes: ChangeTracker;
   private turns: TurnSnapshots;
+  readonly rollbacks: Rollbacks;
   private scheduler: Scheduler;
   /** Tells the assistant what's new in the user's GitHub repositories (see proactive.ts). */
   readonly assistantUpdater: AssistantUpdater;
@@ -1412,6 +1417,7 @@ export class Backend {
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());
+    this.rollbacks = new Rollbacks(store, this.turns, this.rollbackHost());
     for (const provider of PROVIDER_IDS) {
       const usage = store.getValue<PlanUsage>(usageKey(provider));
       if (usage) this.usage[provider] = usage;
@@ -1506,6 +1512,7 @@ export class Backend {
     const freshCodex = new Set(store.getValue<string[]>(FRESH_CODEX_KEY) ?? []);
     // Read before any setup drops the ones no longer being created.
     const halfMade = store.getValue<PendingWorktrees>(PENDING_WORKTREES_KEY) ?? {};
+    this.rollbacks.recover();
     // Turns that had ended go first, before their threads are resumed or cut off below.
     for (const id of store.runningTurns()) this.recordLeftTurn(id, lost[id]?.turnEnded);
     for (const t of startupThreads) {
@@ -4442,14 +4449,22 @@ export class Backend {
 
   // Switching provider
 
-  /** How often each thread has changed provider in this run, so a session it left can't report into the next one. */
+  /** How often each thread has switched session in this run, so a session it left can't report into the next one. */
   private switches = new Map<string, number>();
 
-  /** Why the thread can't leave its session now, or null. Queued messages are kept, so they don't stop it. */
   private switchBlocked(thread: Thread, to: ProviderId, switching = false): string | null {
-    const id = thread.id;
-    if (!switching && this.handoffs.has(id)) return "This thread is already switching.";
     if (thread.assistant) return "Switch an assistant's provider in Settings → Assistant.";
+    const blocked = this.sessionBlocked(thread, switching);
+    if (blocked) return blocked;
+    if (this.rollbacks.stuck(thread.id)) return UNDO_FIRST;
+    const unavailable = this.providerUnavailable(to);
+    return unavailable && `${unavailable}.`;
+  }
+
+  /** Why the thread can't leave its session now, or null. Queued messages are kept, so they don't stop it. */
+  private sessionBlocked(thread: Thread, switching: boolean): string | null {
+    const id = thread.id;
+    if (!switching && this.handoffs.has(id)) return "This thread is already switching or being rolled back.";
     if (thread.settledAt !== null) return "Unsettle this thread first.";
     try {
       this.checkCanSend(thread);
@@ -4463,8 +4478,44 @@ export class Backend {
     }
     if (this.hasActiveTasks(id)) return "Background work is still running. Stop it or wait for it to finish.";
     if (this.changingPermissions.has(id)) return "A permission change is in progress.";
-    const unavailable = this.providerUnavailable(to);
-    return unavailable && `${unavailable}.`;
+    return null;
+  }
+
+  private rollbackHost(): RollbackHost {
+    return {
+      thread: (id) => {
+        const device = this.desktops.threadDevice(id);
+        if (device) throw new Error(`That thread is on ${device}, and rolling back works only with threads on this desktop.`);
+        return this.mustThread(id);
+      },
+      blocked: (thread, switching) => this.sessionBlocked(thread, switching),
+      // Its folder can be another project's in the same checkout, and it commits all of that.
+      committing: (folder) => [...this.committing].some((path) => withinFolder(path, folder)),
+      unavailable: (provider) => this.providerUnavailable(provider),
+      working: (id) => isBusy(this.mustThread(id).status) || this.inTurn(id) || this.hasActiveTasks(id) || this.handoffs.has(id),
+      duringSwitch: (id, change) => this.duringSwitch(id, change),
+      forkSession: this.options.forkSession ?? forkSessionAt,
+      compactionNote: (id, at) => {
+        const last = this.store.listEvents(id).findLast(({ seq, event }) => seq <= at.resultSeq && (event.kind === "user" || (event.kind === "compacted" && !event.agent)));
+        const history = last?.event.kind === "compacted" && this.assignmentHistory(id, 0, last.seq);
+        return history ? "\n" + compactionSeed(history) : "";
+      },
+      published: (id, stored, why, seq) => {
+        this.publishEvent(stored);
+        const reply = seq === undefined ? undefined : this.store.getEvent(id, seq);
+        if (reply?.event.kind === "reply") {
+          this.store.setHeadline(id, { seq: reply.seq, text: replyHeadline(parseReply(replyText(reply.event, "\n\n"))), source: "rule" });
+        }
+        const stopped = stored.event.kind === "rolled-back" && stored.event.cutShort;
+        // The turn it's back at may have come from someone else, and ended differently.
+        if (!stopped) this.reportOrigins.delete(id);
+        if (this.store.stoppedSinceMessage(id)) this.lastTurnStopped.add(id);
+        else this.lastTurnStopped.delete(id);
+        this.update(id, stopped ? { status: "error", error: stopped } : { status: "idle", error: null });
+        this.repauseQueue(id, why);
+        this.changes.schedule(id);
+      },
+    };
   }
 
   /** What the thread would run with on another provider. Throws if it can't use that provider at all. */
@@ -4505,7 +4556,11 @@ export class Backend {
       if (from?.provider === target.provider && !this.store.workedSince(threadId, from.seq)) this.returnTo(threadId, "", target);
       else {
         const { recent, earlier } = this.handoffHistory(threadId, this.store.lastEventSequence(threadId));
-        const event = this.store.switchProvider(threadId, target, providerSeed(old.provider, target.provider, workState(old, changes, commits.map(c => c.title)), recent, earlier));
+        const seed = providerSeed(old.provider, target.provider, workState(old, changes, commits.map(c => c.title)), recent, earlier);
+        // What a rollback left for the session to be told, if no turn has got it across yet.
+        const pending = this.store.continuity(threadId);
+        const rolledBack = pending?.pending && this.store.getEvent(threadId, pending.seq)?.event.kind === "rolled-back";
+        const event = this.store.switchProvider(threadId, target, seed, rolledBack ? pending.summary : pending?.pending ? pending.note : undefined);
         this.publishEvent(event);
       }
       // The old provider's limit no longer explains it, and the user decides when these go to the new one.
@@ -4514,7 +4569,7 @@ export class Backend {
     });
   }
 
-  /** Stops the thread's session, then changes its provider with `change`. Messages sent meanwhile wait in the queue. */
+  /** Stops the thread's session, then runs `change`, which gives it another. Messages sent meanwhile wait in the queue. */
   private async duringSwitch(threadId: string, change: () => void | Promise<void>): Promise<void> {
     this.handoffs.set(threadId, null);
     try {
@@ -5158,11 +5213,13 @@ export class Backend {
       this.wake(thread, false, true);
       this.scheduleWake();
     }
-    if (how.steer) return this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
+    // Whatever it is waits for the user, who may not have seen yet that the files are from two turns.
+    const stuck = this.rollbacks.stuck(threadId);
+    if (how.steer && !stuck) return this.sendNow(threadId, trimmed, attachments, { ...how, delegatedBy });
     const hasQueued = this.store.listQueue(threadId).length > 0;
     const waiting = hasQueued && !this.queuePaused.has(threadId);
     // During the assistant's switch to a new session, messages wait for the new one (see startNewSession).
-    if (how.enqueue || queueForSetup || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
+    if (how.enqueue || stuck || queueForSetup || waiting || (how.watch && this.awaitingPrReport(threadId)) || (!this.resumes.has(threadId) && (isBusy(thread.status) || this.handoffs.has(threadId)))
       || (how.watch && this.holdingForHandoff(threadId))) {
       // News held for a handoff (see holdingForHandoff) waited on purpose, so anything else goes ahead of
       // it so that a withdrawal reaches the session before a turn on that news.
@@ -5173,6 +5230,7 @@ export class Backend {
       this.store.enqueue({ id, threadId, text: trimmed, attachments, createdAt: Date.now(), ...(how.fromUser && { fromUser: true }), ...(Object.keys(origin).length && { origin }) });
       if (how.enqueue && !this.queuePaused.has(threadId) && (this.lastTurnStopped.has(threadId) || this.store.stoppedSinceMessage(threadId)))
         this.pauseQueue(threadId, QUEUE_PAUSED.stopped);
+      if (stuck) this.pauseQueue(threadId, HALF_ROLLED_BACK);
       if (ahead) this.putNewsLast(threadId);
       if (how.watch) this.recordWatchNote(id, trimmed, how.watch);
       else if (fromThread && !attachments.length) this.queueAuthors.set(id, { sender: fromThread, correction: !!how.correction, agentMessage: !!delegatedBy });
@@ -5305,6 +5363,11 @@ export class Backend {
 
   inspectionWindow(threadId: string, seq: number, newer = false) {
     return this.store.inspectionWindow(threadId, seq, newer);
+  }
+
+  /** See Store.undone. */
+  undoneEvents(threadId: string) {
+    return this.store.undone(threadId);
   }
 
   inspectQueue(threadId: string, limit: number, offset: number) {
@@ -7234,7 +7297,7 @@ export class Backend {
     const project = this.store.getProject(thread.projectId);
     // A placeholder or a name the user is replacing must change; a generated one may stand.
     const allowKeep = !force && thread.titleSource === "auto" && fitTitle(thread.title) === thread.title;
-    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep);
+    const context = buildTitleContext(thread, project?.name ?? "", liveEvents(this.store.listEvents(threadId)), allowKeep);
     let title: string | null;
     let branchName: string | null;
     try {
@@ -9033,7 +9096,7 @@ export class Backend {
     if (!this.titler.complete) return { ...draft, ...fallback, note: "The utility model isn't available, so these start from the thread's title." };
     if (this.stopped(utility.provider)) return { ...draft, ...fallback, note: "The utility model's provider is stopped at its usage limit, so these start from the thread's title." };
     const project = this.store.getProject(thread.projectId);
-    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), false);
+    const context = buildTitleContext(thread, project?.name ?? "", liveEvents(this.store.listEvents(threadId)), false);
     const input = commitPrInput(threadSections(context).join("\n\n"), await changeSummary(cwd, state), await prTemplate(cwd), this.getSettings().commitInstructions);
     const abort = new AbortController();
     this.commitPrCalls.add(abort);
@@ -9064,6 +9127,8 @@ export class Backend {
   async commitAndPr(threadId: string, request: CommitPrRequest): Promise<CommitPrResult> {
     const { cwd } = this.commitPrCwd(threadId);
     const key = realPath(cwd);
+    if (this.handoffs.has(threadId)) throw new Error("This thread is switching or being rolled back. Try again in a moment.");
+    if (this.rollbacks.stuck(threadId)) throw new Error(UNDO_FIRST);
     if (this.committing.has(key)) throw new Error("Commit & PR is already running in this thread's folder.");
     this.committing.add(key);
     try {

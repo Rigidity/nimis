@@ -4,6 +4,7 @@ import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
 import { type MessageRef, messageRefs, ownWords, unsplit } from "@shared/messageRefs";
 import { agentName, PROVIDER_IDS } from "@shared/providers";
+import { isUndone } from "@shared/rollback";
 import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
 import type { Backend } from "./backend";
@@ -93,6 +94,8 @@ function messages(backend: Backend, { threadId: id, limit = 10, beforeSeq, after
   const newer = afterSeq !== undefined;
   if (newer && beforeSeq !== undefined) throw new InspectionError("Pass beforeSeq or afterSeq, not both.");
   const rows = backend.inspectionWindow(id, afterSeq ?? beforeSeq ?? Number.MAX_SAFE_INTEGER, newer);
+  // The user rolled the thread back past these, so they're no longer part of its work.
+  const undone = backend.undoneEvents(id);
   const next = newer ? "nextAfterSeq" : "nextBeforeSeq";
   const items = [];
   const fromHidden = cutFromHidden(backend);
@@ -108,7 +111,7 @@ function messages(backend: Backend, { threadId: id, limit = 10, beforeSeq, after
     const match = query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;
     if (match < 0) continue;
     const start = text.length <= 600 ? 0 : Math.max(0, match - 120);
-    items.push({ seq, at: agentTime(eventSentAt({ at, event })), from, text: text.slice(start, start + 600), truncated: start > 0 || text.length > 600,
+    items.push({ seq, at: agentTime(eventSentAt({ at, event })), from, text: text.slice(start, start + 600), truncated: start > 0 || text.length > 600, ...(isUndone(undone, seq) && { rolledBack: true }),
       ...(text.length > 600 && { read_message: replyCursor(id, seq, 0) }) });
   }
   return { items, [next]: null };

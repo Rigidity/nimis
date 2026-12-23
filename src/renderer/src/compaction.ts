@@ -2,6 +2,7 @@
 // Claude Code's prompt cache for it has expired. Kept free of React so it can be unit tested.
 
 import type { ProviderId } from "@shared/providers";
+import { liveEvents } from "@shared/rollback";
 import type { StoredEvent } from "@shared/types";
 
 /**
@@ -35,7 +36,7 @@ export type ContextSize = {
 export function contextSize(events: StoredEvent[]): ContextSize {
   let tokens: number | null = null;
   let lastRequestAt: number | null = null;
-  for (const { at, event } of events) {
+  for (const { at, event } of liveEvents(events)) {
     if ((event.kind === "session" && event.toolsRefreshed) || event.kind === "handoff" || event.kind === "provider-switched") {
       tokens = null;
       lastRequestAt = null;

@@ -73,6 +73,14 @@ describe("quoteMessage", () => {
     expect([quote(8)!.text, quote(9)!.text]).toEqual(["Compare [quoted message]", "You said [quoted message]"]);
     expect([quote(3), quote(99)]).toEqual([null, null]);
   });
+
+  it("names the agent that wrote a reply the thread went back past, to another provider", () => {
+    const reply = (text: string): ThreadEvent => ({ kind: "reply", blocks: [{ type: "text", text }] });
+    const history = events(reply("One"), switched, reply("Two"),
+      { kind: "rolled-back", to: 1, prompt: null, from: { provider: "codex", model: null }, provider: "claude", model: null }, reply("Three"));
+    const author = (seq: number) => quoteMessage({ threadId: "t", title: "Work", agent: "Claude", events: history }, seq, null)!.author;
+    expect([1, 3, 5].map(author)).toEqual(["Claude", "Codex", "Claude"]);
+  });
 });
 
 it("offers Reply and the menu on this computer's messages, not on a linked desktop's or where nothing can be sent", () => {

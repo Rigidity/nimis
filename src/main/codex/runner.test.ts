@@ -14,7 +14,7 @@ import { nimisMcp, type NimisMcp } from "../mcp";
 import type { AgentEvent, AgentTool, ApprovalDecision, RunnerHooks } from "../runner";
 import { FakeCodexServer } from "./fakeServer";
 import { codexInput } from "./events";
-import { CodexRunner, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, readCodexTranscript } from "./runner";
+import { CodexRunner, forkCodexSession, NAMESPACE_DESCRIPTION_LIMIT, codexPolicy, dynamicTools, gitDirs, readCodexTranscript } from "./runner";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { makeBackend, makeProject, makeRepo, sh, tempDir, waitFor } from "../../test/helpers";
@@ -195,6 +195,23 @@ describe("Codex forks", () => {
     expect(resumed.server.last("thread/resume")).toMatchObject({ threadId: "child" });
     expect(resumed.server.count("thread/fork")).toBe(0);
     await resumed.runner.stop();
+  });
+
+  it("copies a session up to a turn for a rollback, and only trusts a copy that ends there", async () => {
+    const at = { sessionId: "parent", codexTurnId: "selected" };
+    let server = new FakeCodexServer({ "thread/fork": (p) => ({ thread: child, cwd: p.cwd }) });
+    expect(await forkCodexSession("/work/tree", at, () => server)).toBe("child");
+    expect(server.last("thread/fork")).toEqual({ threadId: "parent", lastTurnId: "selected", cwd: "/work/tree" });
+    expect(server.count("turn/start") + server.count("thread/resume")).toBe(0);
+    expect(server.closed).toBe(true);
+    for (const bad of [{ thread: { ...child, id: "parent" } }, { thread: { ...child, turns: [turn, { id: "later", status: "completed" }] } }, { thread: { ...child, turns: [{ ...turn, status: "interrupted" }] } }, { thread: child, cwd: "/elsewhere" }]) {
+      server = new FakeCodexServer({ "thread/fork": (p) => ({ cwd: p.cwd, ...bad }) });
+      await expect(forkCodexSession("/work/tree", at, () => server)).rejects.toThrow(/did not confirm/);
+      expect(server.closed).toBe(true);
+    }
+    server = new FakeCodexServer({ "thread/fork": () => new Promise(() => {}) });
+    await expect(forkCodexSession("/work/tree", at, () => server, 20)).rejects.toThrow(/took too long/);
+    await expect(forkCodexSession("/work/tree", { sessionId: "parent" }, () => server)).rejects.toThrow(/no recorded Codex turn/);
   });
 
   it.each(["none", "live", "restart"])("without its source thread, refreshes only after the child accepts its first turn (retry=%s)", async retry => {

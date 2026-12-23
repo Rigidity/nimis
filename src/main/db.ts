@@ -40,6 +40,7 @@ import type {
   TitleSource,
   Workspace,
 } from "@shared/types";
+import { undoneRanges } from "@shared/rollback";
 import { byName, type PromptTemplate, type TemplateKind } from "@shared/templates";
 import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { followCodingPreset, fromCodingPreset, textHash } from "./codingPreset";
@@ -1058,6 +1059,8 @@ export const MIGRATIONS = [
    CREATE TRIGGER threads_lead AFTER INSERT ON threads WHEN new.parent_id IS NOT NULL BEGIN
      INSERT OR REPLACE INTO thread_leads VALUES (new.id, new.parent_id);
    END;`,
+  // What a thread was before its last rollback, for undoing it (see Store.rollBack). Never NULL again after the first (see wasRolledBack).
+  `ALTER TABLE threads ADD COLUMN rolled_back_from TEXT;`,
 ];
 
 /**
@@ -1479,6 +1482,20 @@ function toQueued(r: Row): StoredQueuedMessage {
     ...(typeof r.origin === "string" && { origin: JSON.parse(r.origin) as QueuedOrigin }),
   };
 }
+
+/**
+ * The tools a thread's Codex session was started with, which it keeps: a fingerprint of them, the last
+ * event a new session's history is still to be sent up to, and the thread's earlier sessions with the same ones.
+ */
+interface CodexTools {
+  sessionId: string;
+  fingerprint: string;
+  end?: number;
+  alike?: string[];
+}
+
+/** What a rollback, or a provider switch since, changes of a thread, and undoing it puts back. */
+const SESSION_COLUMNS = ["provider", "model", "effort", "session_id", "cost_usd", "assistant_continuity", "switched_from", "codex_tools", "session_instructions", "headline"];
 
 // A thread's provider changes only with its session (see switchProvider), so it isn't one of the columns an update can change.
 const THREAD_COLUMNS: Record<keyof Omit<Thread, "privacy" | "id" | "projectId" | "workspace" | "provider" | "position" | "createdAt" | "links" | "forkedFrom" | "parentId" | "assistant" | "assistantId" | "activeSettings" | "permissionChange" | "listeningPorts" | "watchedThreadIds" | "assistantDisabled" | "headline">, string> = {
@@ -2117,7 +2134,8 @@ export class Store {
     }
   }
 
-  continuity(id: string): { seq: number; summary: string; pending?: boolean; kind?: "compaction" } | null {
+  /** `note` is the part of a switch's seed that a rollback left, for the next switch if this session never gets it across. */
+  continuity(id: string): { seq: number; summary: string; pending?: boolean; note?: string; kind?: "compaction" } | null {
     const json = this.db.prepare("SELECT assistant_continuity FROM threads WHERE id = ?").get(id)?.assistant_continuity;
     return typeof json === "string" ? JSON.parse(json) : null;
   }
@@ -2166,7 +2184,7 @@ export class Store {
    * What it had is kept until the new session gets to work, for goBack. The running cost starts again,
    * since it's the session's.
    */
-  switchProvider(id: string, to: { provider: ProviderId; model: string; effort: EffortLevel }, seed: string): StoredEvent {
+  switchProvider(id: string, to: { provider: ProviderId; model: string; effort: EffortLevel }, seed: string, note?: string): StoredEvent {
     this.db.exec("BEGIN");
     try {
       const { provider, model } = this.getThread(id)!;
@@ -2174,7 +2192,7 @@ export class Store {
       this.db.prepare(`UPDATE threads SET switched_from = json_object('seq', ?1, 'provider', provider, 'model', model, 'effort', effort,
           'sessionId', session_id, 'costUsd', cost_usd, 'continuity', assistant_continuity),
         provider = ?2, model = ?3, effort = ?4, session_id = NULL, cost_usd = 0, assistant_continuity = ?5, updated_at = ?6 WHERE id = ?7`)
-        .run(event.seq, to.provider, to.model, to.effort, JSON.stringify({ seq: event.seq, summary: seed, pending: true }), Date.now(), id);
+        .run(event.seq, to.provider, to.model, to.effort, JSON.stringify({ seq: event.seq, summary: note ? `${note}\n\n${seed}` : seed, pending: true, note }), Date.now(), id);
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
       return event;
@@ -2193,7 +2211,7 @@ export class Store {
   /** The provider the thread ran on when it had this event. */
   private providerAt(id: string, seq: number): ProviderId | undefined {
     const next = this.db.prepare(`SELECT json_extract(json, '$.from.provider') AS provider FROM events WHERE thread_id = ? AND seq > ?
-      AND json_extract(json, '$.kind') = 'provider-switched' ORDER BY seq LIMIT 1`).get(id, seq);
+      AND json_extract(json, '$.kind') IN ('provider-switched', 'rolled-back') AND json_extract(json, '$.from.provider') IS NOT NULL ORDER BY seq LIMIT 1`).get(id, seq);
     return (next?.provider as ProviderId | undefined) ?? this.getThread(id)?.provider;
   }
 
@@ -2205,7 +2223,7 @@ export class Store {
   /** The model the thread last worked with on a provider it has left. */
   lastModelOn(id: string, provider: ProviderId): string | null {
     const row = this.db.prepare(`SELECT json_extract(json, '$.from.model') AS model FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.kind') = 'provider-switched' AND json_extract(json, '$.from.provider') = ? AND json_extract(json, '$.resumed') IS NULL ORDER BY seq DESC LIMIT 1`).get(id, provider);
+      AND json_extract(json, '$.kind') IN ('provider-switched', 'rolled-back') AND json_extract(json, '$.from.provider') = ? AND json_extract(json, '$.resumed') IS NULL ORDER BY seq DESC LIMIT 1`).get(id, provider);
     return typeof row?.model === "string" ? row.model : null;
   }
 
@@ -2254,6 +2272,89 @@ export class Store {
   }
 
   /**
+   * Moves the thread's conversation back, to the session `to` names. `note` goes ahead of its next
+   * message. What it had is kept for undoRollback. The running cost starts again, since it's the
+   * session's. Without `to`, only the files changed, so what an earlier rollback kept stays.
+   */
+  rollBack(id: string, rolled: Omit<Extract<ThreadEvent, { kind: "rolled-back" }>, "kind" | "undo">, to: { provider: ProviderId; model: string | null; sessionId: string; from: string; note: string } | null): StoredEvent {
+    this.db.exec("BEGIN");
+    try {
+      const event = this.appendEvent(id, { kind: "rolled-back", ...rolled });
+      if (!to) this.db.prepare("UPDATE threads SET rolled_back_from = COALESCE(rolled_back_from, '{}') WHERE id = ?").run(id);
+      // What the copy was last told of Nimis's instructions isn't known, so it's told them again.
+      else this.db.prepare(`UPDATE threads SET rolled_back_from = json_object('seq', ?1, ${SESSION_COLUMNS.map((c) => `'${c}', ${c}`).join(", ")}),
+        provider = ?2, model = ?3, session_id = ?4, cost_usd = 0, assistant_continuity = ?5, switched_from = NULL, session_instructions = NULL, headline = NULL,
+        codex_tools = ?6, updated_at = ?7 WHERE id = ?8`)
+        .run(event.seq, to.provider, to.model, to.sessionId, JSON.stringify({ seq: event.seq, summary: to.note, pending: true }), this.copiedCodexTools(id, to.from, to.sessionId), Date.now(), id);
+      this.db.exec("COMMIT");
+      this.invalidateProposals(id);
+      return event;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** What the thread ran on before its last rollback that can be undone, if any. */
+  rolledBackFrom(id: string): { provider: ProviderId; model: string | null } | null {
+    const row = this.db.prepare("SELECT rolled_back_from ->> '$.provider' AS provider, rolled_back_from ->> '$.model' AS model FROM threads WHERE id = ?").get(id);
+    return row?.provider ? (row as { provider: ProviderId; model: string | null }) : null;
+  }
+
+  /** Gives the thread back the session it had before the rollback at `seq`. Throws if that isn't its last one. */
+  undoRollback(id: string, seq: number): StoredEvent {
+    const undone = this.getEvent(id, seq)?.event;
+    // Its session never changed.
+    if (undone?.kind === "rolled-back" && undone.cutShort) return this.appendEvent(id, { kind: "rolled-back", to: seq - 1, prompt: null, undo: true });
+    this.db.exec("BEGIN");
+    try {
+      const was = this.getThread(id);
+      const { changes } = this.db.prepare(`UPDATE threads SET ${SESSION_COLUMNS.map((c) => `${c} = rolled_back_from ->> '$.${c}'`).join(", ")}, rolled_back_from = '{}', updated_at = ?
+        WHERE id = ? AND rolled_back_from ->> '$.seq' = ?`).run(Date.now(), id, seq);
+      const now = this.getThread(id);
+      if (!changes || !was || !now) throw new Error("The thread changed meanwhile.");
+      const event = this.appendEvent(id, { kind: "rolled-back", to: seq - 1, prompt: null, undo: true,
+        ...(was.provider !== now.provider && { from: { provider: was.provider, model: was.model }, provider: now.provider, model: now.model }) });
+      this.db.exec("COMMIT");
+      this.invalidateProposals(id);
+      return event;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /**
+   * SQL leaving out the events a rollback undid (see undoneRanges), for a query of the thread's events up
+   * to `end`. Rollbacks after that don't count, so a fork keeps what its source had when it was made.
+   */
+  private notUndone(id: string, end?: number): string {
+    return this.undone(id, end).map((r) => ` AND NOT (seq > ${r.after} AND seq < ${r.before})`).join("");
+  }
+
+  /** undoneRanges for the thread's events up to `end`. */
+  undone(id: string, end = Number.MAX_SAFE_INTEGER) {
+    if (!this.wasRolledBack(id)) return [];
+    const rows = this.db.prepare("SELECT seq, json_extract(json, '$.to') AS target FROM events WHERE thread_id = ? AND seq <= ? AND json_extract(json, '$.kind') = 'rolled-back'").all(id, end) as Row[];
+    return undoneRanges(rows.map((r) => ({ seq: Number(r.seq), to: Number(r.target) })));
+  }
+
+  /** Whether the thread ever was. Few are, and finding out from the events means reading them all. */
+  wasRolledBack(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM threads WHERE id = ? AND rolled_back_from IS NOT NULL").get(id);
+  }
+
+  /** Whether the thread's agent did anything after `at`. */
+  workedAfter(id: string, at: number): boolean {
+    return !!this.db.prepare("SELECT 1 FROM events WHERE thread_id = ? AND at > ? AND json_extract(json, '$.kind') IN ('reply', 'tool-results', 'turn-end', 'task') LIMIT 1").get(id, at);
+  }
+
+  /** The threads whose files were being rolled back when Nimis closed. */
+  brokenRollbacks(): string[] {
+    return this.db.prepare("SELECT thread_id FROM turn_snapshots WHERE seq = 0 AND snapshot ->> '$.rollback' IS NOT NULL").all().map((r) => r.thread_id as string);
+  }
+
+  /**
    * A fingerprint of the instructions nimis last gave the thread's Codex session, which keeps those it
    * was started with when it's resumed (see CodexRunner). Null for one started before nimis kept them.
    */
@@ -2262,15 +2363,32 @@ export class Store {
     return row?.session_instructions ?? null;
   }
 
-  codexTools(id: string): { sessionId: string; fingerprint: string; end?: number } | null {
+  codexTools(id: string): CodexTools | null {
     const row = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ? AND session_id = json_extract(codex_tools, '$.sessionId')").get(id);
     return typeof row?.codex_tools === "string" ? JSON.parse(row.codex_tools) : null;
   }
 
+  /** Of the thread's last Codex session, though it may have moved on to another. */
+  private lastCodexTools(id: string): CodexTools | null {
+    const json = this.db.prepare("SELECT codex_tools FROM threads WHERE id = ?").get(id)?.codex_tools;
+    return typeof json === "string" ? JSON.parse(json) : null;
+  }
+
+  /** What codex_tools is to be for `copy`, a copy of the thread's session `from`, which has the same tools. Null if those aren't known. */
+  private copiedCodexTools(id: string, from: string, copy: string): string | null {
+    const last = this.lastCodexTools(id);
+    if (!last) return null;
+    const { sessionId, fingerprint, alike = [] } = last;
+    const sessions = [...alike, sessionId];
+    return sessions.includes(from) ? JSON.stringify({ sessionId: copy, fingerprint, alike: sessions } satisfies CodexTools) : null;
+  }
+
   /** Switch only once Codex started successfully. Keep the history boundary through failed sends. */
   startCodexSession(id: string, previous: string | null, sessionId: string, fingerprint: string, end?: number): void {
+    const last = this.lastCodexTools(id);
+    const alike = last?.fingerprint === fingerprint ? [...new Set([...(last.alike ?? []), last.sessionId])].filter((s) => s !== sessionId) : [];
     const result = this.db.prepare("UPDATE threads SET session_id = ?, codex_tools = ? WHERE id = ? AND session_id IS ? AND provider = 'codex'")
-      .run(sessionId, JSON.stringify({ sessionId, fingerprint, end }), id, previous);
+      .run(sessionId, JSON.stringify({ sessionId, fingerprint, end, ...(alike.length && { alike }) } satisfies CodexTools), id, previous);
     if (!result.changes) throw new Error("The Codex session changed during startup.");
   }
 
@@ -2685,7 +2803,8 @@ export class Store {
 
   /** Whether only GitHub updates led to the thread's latest input (see the "user" event): not once the user answered its question. */
   lastInputFromUpdates(threadId: string): boolean {
-    return !!this.db.prepare("SELECT json_extract(json, '$.fromUpdates') AS updates FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') IN ('user', 'user-answer') ORDER BY seq DESC LIMIT 1").get(threadId)?.updates;
+    return !!this.db.prepare(`SELECT json_extract(json, '$.fromUpdates') AS updates FROM events WHERE thread_id = ?
+      AND json_extract(json, '$.kind') IN ('user', 'user-answer')${this.notUndone(threadId)} ORDER BY seq DESC LIMIT 1`).get(threadId)?.updates;
   }
 
   /** How many messages the user has sent in a thread. */
@@ -2718,7 +2837,7 @@ export class Store {
    */
   *recentEvents(threadId: string, end: number, since = this.lastAssistantReset(threadId, 0)): IterableIterator<StoredEvent> {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq <= ?
-      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','user-answer')
+      AND json_extract(json,'$.agent') IS NULL AND json_extract(json,'$.kind') IN ('user','reply','user-answer')${this.notUndone(threadId, end)}
       ORDER BY seq DESC`).iterate(threadId, since, end);
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
@@ -2726,6 +2845,7 @@ export class Store {
   /** Retain both ends of each origin around a gap, up to twenty-four events. Never infer origin from text. */
   assignmentMessages(threadId: string, after: number, before: number): StoredEvent[] {
     const messages = new Map<number, StoredEvent>();
+    const live = this.notUndone(threadId, before);
     for (const filter of [
       "json_extract(json,'$.fromUser') = 1",
       "json_extract(json,'$.delegatedBy') IS NOT NULL",
@@ -2734,7 +2854,7 @@ export class Store {
     ]) {
       for (const order of ["ASC", "DESC"]) {
         const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
-          AND json_extract(json,'$.kind') IN ('user', 'user-answer') AND ${filter}
+          AND json_extract(json,'$.kind') IN ('user', 'user-answer') AND ${filter}${live}
           ORDER BY seq ${order} LIMIT 3`).all(threadId, after, before);
         for (const row of rows) messages.set(Number(row.seq), storedEvent(threadId, row as Row));
       }
@@ -2747,7 +2867,7 @@ export class Store {
     const rows = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND seq > ? AND seq < ?
       AND ((json_extract(json,'$.kind') = 'user' AND (json_extract(json,'$.fromUser') = 1 OR json_extract(json,'$.directEdit') = 1
         OR (? AND json_extract(json,'$.delegatedBy') IS NOT NULL)))
-        OR json_extract(json,'$.kind') = 'user-answer')
+        OR json_extract(json,'$.kind') = 'user-answer')${this.notUndone(threadId, before)}
       ORDER BY seq DESC`).iterate(threadId, after, before, Number(includeDelegated));
     for (const row of rows) yield storedEvent(threadId, row as Row);
   }
@@ -2812,7 +2932,7 @@ export class Store {
   /** Whether the user stopped the thread's turn since the last message it was sent: kept across a restart. */
   stoppedSinceMessage(threadId: string): boolean {
     const row = this.db.prepare(`SELECT json_extract(json, '$.kind') AS kind FROM events WHERE thread_id = ?
-      AND json_extract(json, '$.agent') IS NULL AND json_extract(json, '$.kind') IN ('user', 'interrupted')
+      AND json_extract(json, '$.agent') IS NULL AND json_extract(json, '$.kind') IN ('user', 'interrupted')${this.notUndone(threadId)}
       ORDER BY seq DESC LIMIT 1`).get(threadId);
     return row?.kind === "interrupted";
   }
@@ -2841,7 +2961,7 @@ export class Store {
     const row = this.db.prepare(
       `SELECT seq, json_extract(json, '$.kind') AS kind, json_extract(json, '$.ok') AS ok
        FROM events WHERE thread_id = ? AND json_extract(json, '$.agent') IS NULL
-         AND json_extract(json, '$.kind') IN ('user', 'error', 'interrupted', 'turn-end')
+         AND json_extract(json, '$.kind') IN ('user', 'error', 'interrupted', 'turn-end')${this.notUndone(threadId)}
        ORDER BY seq DESC LIMIT 1`,
     ).get(threadId);
     return row?.kind === "turn-end" && row.ok === 1 ? Number(row.seq) : undefined;
@@ -2849,7 +2969,7 @@ export class Store {
 
   /**
    * The last `limit` events that can hold a message to read: the user's messages, nimis's errors, and
-   * the agent's own messages with text (not a subagent's), oldest first.
+   * the agent's own messages with text (not a subagent's), oldest first. Those a rollback undid are left out.
    */
   listMessageEvents(threadId: string, limit: number, before = Number.MAX_SAFE_INTEGER): StoredEvent[] {
     return this.db
@@ -2859,7 +2979,7 @@ export class Store {
           OR (json_extract(json, '$.kind') = 'reply' AND json_extract(json, '$.agent') IS NULL AND json_type(json, '$.blocks') = 'array'
             AND EXISTS (SELECT 1 FROM json_each(events.json, '$.blocks') AS block
               WHERE block.type = 'object' AND json_extract(block.value, '$.type') = 'text' AND trim(json_extract(block.value, '$.text'), char(32, 9, 10, 13)) <> ''))
-        ) ORDER BY seq DESC LIMIT ?`,
+        )${this.notUndone(threadId, before)} ORDER BY seq DESC LIMIT ?`,
       )
       .all(threadId, before, limit)
       .reverse()
@@ -3167,7 +3287,7 @@ export class Store {
     let wanted = pending?.length ? new Set(pending.map(m => m.uuid)) : undefined;
     const rows = this.db.prepare(`SELECT at, json FROM events WHERE thread_id = ?
       AND json_extract(json, '$.kind') IN ('user', 'resumed', 'turn-end')
-      AND json_extract(json, '$.agent') IS NULL ORDER BY seq DESC`).iterate(threadId);
+      AND json_extract(json, '$.agent') IS NULL${this.notUndone(threadId)} ORDER BY seq DESC`).iterate(threadId);
     let input = false;
     let lostAt = 0;
     for (const row of rows) {

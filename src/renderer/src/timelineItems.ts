@@ -56,6 +56,8 @@ export type Item = { at?: number } & (
   | { kind: "new-session"; key: string; toolsRefreshed?: boolean; provider: ProviderId; model: string | null }
   /** The thread continues on this provider from here. `back`: on the session it had there before. */
   | { kind: "provider-switched"; key: string; provider: ProviderId; model: string | null; back: boolean }
+  /** The thread went back to an earlier turn, and everything between that and here is undone (see @shared/rollback). */
+  | { kind: "rolled-back"; key: string; prompt: string | null; undo: boolean; cutShort?: string; provider?: ProviderId }
   /**
    * Something that isn't a message but changes what the agent works from: an automatic handoff to a
    * fresh session, or a turn that began with no message of its own before it (the session carried on
@@ -277,6 +279,11 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
         awaiting.length = 0;
         between = null;
         items.push({ kind: "provider-switched", key, provider: event.provider, model: event.model, back: !!event.resumed });
+        break;
+      case "rolled-back":
+        awaiting.length = 0;
+        between = null;
+        items.push({ kind: "rolled-back", key, prompt: event.prompt, undo: !!event.undo, cutShort: event.cutShort, provider: event.provider });
         break;
       case "handoff":
         // The fresh session gets only notes and recent messages, so it answers none of these.

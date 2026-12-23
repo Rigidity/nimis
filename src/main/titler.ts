@@ -163,7 +163,7 @@ function pushRecent(list: string[], item: string): void {
 export function buildTitleContext(
   thread: Thread,
   projectName: string,
-  events: StoredEvent[],
+  events: readonly StoredEvent[],
   allowKeep: boolean,
 ): TitleContext {
   const roots = [thread.worktreePath, thread.cwd].filter((p): p is string => !!p).map((p) => p.replace(/\/+$/, "") + "/");

@@ -334,6 +334,16 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 > From Nimis: Your context was compacted. These messages and summaries are history only. Continue the current assignment, direct or delegated. Check live progress and apply the latest corrections before acting.\
 > \<history\>
 
+### Rolled back
+
+[`src/main/rotation.ts`](src/main/rotation.ts)
+
+> From Nimis: The user rolled this thread back to here. Later turns were undone, and the folder's files were put back to how they were. What was done outside the folder, such as pushes, PRs and comments, still stands. Files may have been edited since.\
+> Commits made since stay on the branch, so the files undo them as uncommitted changes. Committing everything reverts them:\
+> \> \<commit\>\
+> Not put back, so check before relying on them:\
+> \> \<file\>
+
 ### Provider switch
 
 [`src/main/rotation.ts`](src/main/rotation.ts)

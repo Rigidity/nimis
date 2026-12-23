@@ -49,6 +49,11 @@ describe("contextSize", () => {
     expect(contextSize(stored([10, reply(2, 150_000, 0)], [20, moved]))).toEqual({ tokens: null, lastRequestAt: null });
   });
 
+  it("is the earlier turn's again after a rollback to it", () => {
+    const back = { kind: "rolled-back" as const, to: 1, prompt: null };
+    expect(contextSize(stored([10, reply(2, 1000, 0)], [20, reply(2, 150_000, 0)], [30, back]))).toEqual({ tokens: 1002, lastRequestAt: 10 });
+  });
+
   it("is unknown before the session has made a request", () => {
     expect(contextSize(stored([1, { kind: "user", text: "hi" }]))).toEqual({ tokens: null, lastRequestAt: null });
   });

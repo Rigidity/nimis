@@ -16,8 +16,10 @@ If Nimis closes during a turn that isn't resumed, the turn's changes run up to w
 
 Files over 10 MB aren't recorded. The panel names those that changed. A turn isn't recorded if the folder has more than 200 MB, or 20,000 files, of uncommitted work (ignored files don't count), if Git takes too long to read it, or if it's gone by the end. The turn's entry in the list says why. Folders that aren't Git repositories, assistants and turns from before this feature have nothing to show.
 
+These recordings are also what [rolling back](conversations.md#rolling-back-to-an-earlier-turn) restores. A rollback has an entry of its own in the list, showing what it changed.
+
 ## Where it's kept
 
-Each turn is a commit under `refs/nimis/checkpoints/<thread>/` in the project's repository. Your branch, commits and staged files are never touched, but `git log --all` lists these commits and `git push --mirror` sends them. Unchanged files take no extra space.
+Each turn is a commit under `refs/nimis/checkpoints/<thread>/` in the project's repository. Recording never touches your branch, commits or staged files, but `git log --all` lists these commits and `git push --mirror` sends them. Unchanged files take no extra space.
 
 Nimis keeps the last 50 turns of each thread for up to 30 days, and removes them when the thread or its project is deleted. Git frees the space the next time it cleans up.

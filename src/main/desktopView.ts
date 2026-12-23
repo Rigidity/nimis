@@ -125,15 +125,17 @@ export class DesktopView {
   /** What a thread's turns changed. Each is listed by the start of a message, too short to tell what it names, so the whole message is looked at. */
   turns(threadId: string, all: TurnChanges[]): TurnChanges[] {
     if (!this.store.hasHiddenThreads()) return all;
-    return all.map((turn) => {
-      if (turn.prompt === null) return turn;
-      const key = `${threadId}:${turn.seq}`;
-      if (!this.openings.has(key)) this.openings.set(key, this.store.turnMessage(threadId, turn.seq));
-      const seq = this.openings.get(key);
-      const message = seq === undefined ? undefined : this.store.getEvent(threadId, seq);
-      const shown = message && this.event(message).event;
-      return { ...turn, prompt: shown?.kind === "user" ? promptStart(shown.text.replace(`${HIDDEN_QUOTE}\n\n`, "")) : null };
-    });
+    return all.map((turn) => (turn.prompt === null ? turn : { ...turn, prompt: this.prompt(threadId, turn.seq) }));
+  }
+
+  /** The start of the message that began the turn `end` ended, as it's shown here. */
+  private prompt(threadId: string, end: number): string | null {
+    const key = `${threadId}:${end}`;
+    if (!this.openings.has(key)) this.openings.set(key, this.store.turnMessage(threadId, end));
+    const seq = this.openings.get(key);
+    const message = seq === undefined ? undefined : this.store.getEvent(threadId, seq);
+    const shown = message && this.event(message).event;
+    return shown?.kind === "user" ? promptStart(shown.text.replace(`${HIDDEN_QUOTE}\n\n`, "")) : null;
   }
 
   /** A message without what it quotes from hidden threads. */
@@ -193,6 +195,9 @@ export class DesktopView {
         const choices = event.choices.map((c) => ({ ...c, answer: this.quotes(c.answer) }));
         return choices.some((c, i) => c.answer !== event.choices[i].answer) ? { ...event, choices } : event;
       }
+      // Where it went back to is listed as a turn is (see turns).
+      case "rolled-back":
+        return event.prompt === null ? event : { ...event, prompt: this.prompt(threadId, event.to) };
       case "error":
         return this.mentions(event.text) ? { ...event, text: HIDDEN_NOTE } : event;
       default:
