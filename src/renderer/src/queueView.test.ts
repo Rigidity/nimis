@@ -23,6 +23,17 @@ describe("queueHint", () => {
     expect(queueHint(queue([item({ editor: "e" })]), true).text).toMatch(/wait until you're done/);
   });
 
+  it("says why thread updates are held for a fresh session, until a turn runs or the hold ends", () => {
+    const held = { ...queue([item()]), holdingForHandoff: true };
+    expect(queueHint(held, false)).toEqual({ text: "Waiting up to 10 minutes for background work before moving to a fresh session. Your messages still send right away.", tone: "muted" });
+    expect(queueHint(held, true).text).toMatch(/one at a time/);
+    expect(queueHint({ ...held, holdingForHandoff: false }, false).text).toBe("Sending…");
+  });
+
+  it("says an idle thread's queue is being sent", () => {
+    expect(queueHint(queue([item()]), false)).toEqual({ text: "Sending…", tone: "muted" });
+  });
+
   it("otherwise says messages go one turn at a time", () => {
     expect(queueHint(queue([item(), item({ id: "n", editor: "e" })]), true).text).toMatch(/one at a time/);
   });
