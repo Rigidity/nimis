@@ -11,7 +11,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowRightLeft, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, Pin, ListChecks, MessageSquare, MessagesSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowRightLeft, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, Pin, ListChecks, MessageSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -3160,12 +3160,12 @@ function ProjectSettings({
 /** The parts of the Settings page, in the order its side menu lists them. */
 const SETTINGS_SECTIONS = [
   { id: "general", label: "General", icon: SlidersHorizontal, description: "Providers, new threads, apps, startup, names and folders." },
-  { id: "appearance", label: "Appearance", icon: Palette, description: "Themes, tool calls, updates in replies and web images." },
+  { id: "appearance", label: "Appearance", icon: Palette, description: "Themes, tool calls, progress messages and web images." },
   { id: "notifications", label: "Notifications", icon: Bell, description: "Desktop alerts, phone notifications, quiet hours and alarms." },
   { id: "assistant", label: "Assistant", icon: Sparkles, description: "Preferences, memory, updates and handoffs." },
   { id: "github", label: "GitHub and Jira", icon: GitPullRequest, description: "Links, settling, PR follow-up, re-reviews and PR writing." },
   { id: "usage", label: "Usage and limits", icon: Gauge, description: "Weekly limits, workers' models, bypass checks and relaunches." },
-  { id: "templates", label: "Templates", icon: MessagesSquare, description: "Templates, snippets and worker roles." },
+  { id: "templates", label: "Templates", icon: FileText, description: "Templates, snippets and worker roles." },
   { id: "voice", label: "Voice", icon: Mic, description: "Dictation, read aloud, Siri and Even G2 glasses." },
   { id: "storage", label: "Storage and maintenance", icon: HardDrive, description: "Cleanup, disk use, build turns and relaunching." },
   { id: "remote-access", label: "Remote access", icon: Smartphone, description: "Use Nimis from your phone or another computer. Changes apply at once." },
@@ -3861,7 +3861,7 @@ function SettingsView({
       preferences.flush();
       if (event.relatedTarget?.id !== "ntfy-topic" && event.relatedTarget?.id !== "ntfy-token") destinations.flush();
     }} className="overflow-y-auto pointer-coarse:overscroll-none">
-      <div className="mx-auto flex w-full max-w-236 items-start gap-10 px-6 pt-13 pb-10 max-lg:gap-4 max-md:flex-col max-md:items-stretch max-md:gap-4 max-md:px-4 max-md:pt-4">
+      <div className="mx-auto flex w-full max-w-242 items-start gap-10 px-6 pt-13 pb-10 max-xl:gap-4 max-md:flex-col max-md:items-stretch max-md:px-4 max-md:pt-4">
         {!narrow && (
           <nav aria-label="Settings sections" className="sticky top-13 w-54 shrink-0">
             <h1 className="mb-4 px-2.5 text-xl font-semibold tracking-tight">Settings</h1>

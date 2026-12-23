@@ -374,7 +374,7 @@ it("starts with the app, has a page in Settings, and is used by its panels, code
   ]) expect(source(file), file).toContain(solid);
   expect(source("main.tsx")).toMatch(/^startAppearance\(\);$/m);
   expect(source("components/ai-elements/code-block.tsx")).toContain("codeColors(useAppearance())");
-  expect(source("App.tsx")).toContain("<AppearanceSettings />");
+  expect(source("App.tsx")).toMatch(/case "appearance":\s+return \(\s+<>\s+<AppearanceSettings \/>/);
   expect(source("ChangesPanel.tsx")).toContain("codeColors(useAppearance())");
   expect(source("ReviewDiff.tsx")).toContain("...colors, tokenizeMaxLineLength");
   // Open code is highlighted again when they change.
