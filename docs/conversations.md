@@ -49,6 +49,10 @@ Conversations from the even older private window are included, in No project. A 
 
 Going back to a version that had private threads shows the unanswered ones there again. Kept ones stay ordinary, and a version from before **Hide from other computers** shows them on linked computers. Incognito never saved conversations, so one that's open when Nimis restarts for the update ends there and can't be brought back. Finish or copy it first. Nimis deletes any temporary files it left at the next start.
 
+## Hiding the sidebar
+
+Select the sidebar button at the top left (by the window controls on a Mac, beside the sidebar elsewhere), or press ⌘B (Ctrl+B on Linux), to hide the sidebar and give its space to the conversation. The same button and shortcut bring it back at the width it had. Each window's device remembers this for itself. While the sidebar is hidden, **needs you** in the top bar still counts this computer's threads, and a dot on the button means something is waiting on a linked device. On a phone the sidebar already has a screen of its own, so there's no button.
+
 ## Performance recordings
 
 Open the performance monitor from the command palette and select **Trace 10 s** to record what Nimis is doing, in the desktop app or on a paired phone. One recording runs at a time. The files stay on the computer that made them, and a phone only gets the path. A trace covers everything Nimis does meanwhile, so check it before sharing.
