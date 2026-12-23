@@ -53,6 +53,21 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
     setEditing(null);
   }, [closed, takenOver]);
 
+  // The list scrolls, so a message is brought into view when it's moved, and when its editor opens or closes.
+  const list = useRef<HTMLOListElement>(null);
+  const moved = useRef<string | null>(null);
+  const reveal = (id: string) => list.current?.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "nearest" });
+  useEffect(() => {
+    if (moved.current) reveal(moved.current);
+    moved.current = null;
+  }, [queue]);
+  const editingId = editing?.id;
+  useEffect(() => {
+    if (!editingId) return;
+    reveal(editingId);
+    return () => reveal(editingId);
+  }, [editingId]);
+
   if (!queue || !items.length) return null;
 
   const run = (p: Promise<unknown>) => void p.catch(onError);
@@ -84,7 +99,9 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
   const move = (id: string, by: -1 | 1) => {
     const i = ids.indexOf(id);
     const target = ids[i + by];
-    if (target) reorder(moveId(ids, id, target, by < 0 ? "before" : "after"));
+    if (!target) return;
+    moved.current = id;
+    reorder(moveId(ids, id, target, by < 0 ? "before" : "after"));
   };
 
   const onDragOver = (e: DragEvent<HTMLElement>, id: string) => {
@@ -108,9 +125,11 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
 
   const anySending = items.some((m) => m.sending);
   const hint = queueHint(queue, busy, canSend);
+  // Shrinks when space is short, but not with an editor open or a long hint, which would leave the list no room.
+  const shrinks = !editing && !queue.paused && !items[0]?.editor;
   return (
-    <div className="mb-2 rounded-xl border bg-muted/40 p-1.5 shadow-sm" aria-label="Queued messages">
-      <div className="flex items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
+    <div className={cn("mb-2 flex flex-col rounded-xl border bg-muted/40 p-1.5 shadow-sm", shrinks ? "min-h-20" : "shrink-0")} aria-label="Queued messages">
+      <div className="flex shrink-0 items-center gap-2 px-2 pt-0.5 pb-1.5 text-xs">
         <span className="flex shrink-0 items-center gap-1.5 font-medium text-foreground">
           <ListOrdered className="size-3.5" />
           {items.length} queued
@@ -125,11 +144,17 @@ export function QueuePanel({ threadId, codex, busy, canSend, onError }: { thread
           </Button>
         )}
       </div>
-      <ol className="flex flex-col gap-1" onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDrop(null)}>
+      {/* Scrolls by itself, without passing the scroll on at its ends. The padding keeps the drop line at either end from being clipped. */}
+      <ol
+        ref={list}
+        className={cn("-my-[3px] flex min-h-0 flex-col gap-1 overflow-y-auto overscroll-contain py-[3px]", editing ? "max-h-44 md:max-h-80" : "max-h-24 md:max-h-48")}
+        onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDrop(null)}
+      >
         {items.map((m, i) => (
           <li
             key={m.id}
-            className={cn("relative flex items-start gap-1 rounded-lg border bg-card py-1.5 pr-1.5 pl-0.5 text-sm", dragging === m.id && "opacity-50")}
+            data-id={m.id}
+            className={cn("relative flex shrink-0 items-start gap-1 rounded-lg border bg-card py-1.5 pr-1.5 pl-0.5 text-sm", dragging === m.id && "opacity-50")}
             onDragOver={(e) => onDragOver(e, m.id)}
             onDrop={onDrop}
           >
@@ -283,6 +308,7 @@ function QueueEditor({
   onCancel: () => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
+  const buttons = useRef<HTMLDivElement>(null);
   /** How far each add whose files are still being read or copied has got; saving waits for them, so none is left out. */
   const adding = useRef(new Map<number, UploadProgress>());
   const nextAdd = useRef(0);
@@ -292,6 +318,12 @@ function QueueEditor({
     else adding.current.delete(key);
     setProgress(adding.current.size ? totalProgress(adding.current.values()) : null);
   };
+  // The editor grows as it fills, which would push Save past the end of the queue's list.
+  const copying = !!progress;
+  useEffect(() => {
+    // Braces, because newer browsers return a promise here, which React would call as the effect's cleanup.
+    buttons.current?.scrollIntoView({ block: "nearest" });
+  }, [text, attachments, copying]);
   const canSave = !progress && (!!text.trim() || attachments.length > 0);
   /** Files still being added, so files added meanwhile count them against MAX_ATTACHMENTS. */
   const addingFiles = useRef(0);
@@ -387,7 +419,7 @@ function QueueEditor({
       {progress && <UploadProgressLine progress={progress} />}
       <Textarea
         autoFocus
-        className="max-h-60 min-h-14 bg-background text-sm"
+        className="max-h-24 min-h-14 bg-background text-sm md:max-h-60"
         value={text}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
@@ -395,7 +427,7 @@ function QueueEditor({
         onFocus={(e) => e.currentTarget.setSelectionRange(e.currentTarget.value.length, e.currentTarget.value.length)}
         aria-label="Edit queued message"
       />
-      <div className="flex items-center justify-end gap-1.5">
+      <div ref={buttons} className="flex items-center justify-end gap-1.5">
         <input
           ref={fileInput}
           type="file"
