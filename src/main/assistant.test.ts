@@ -457,6 +457,75 @@ describe("the assistant", () => {
     await u.backend.shutdown();
   });
 
+  it("updates checklist items in place, all or nothing, and returns only what changed", async () => {
+    let now = Date.now();
+    const t = await setUp(undefined, () => now);
+    const { id } = await t.backend.createAssistant({});
+    const edit = (input: Record<string, unknown>) => t.call(id, "edit_checklist", input);
+    const ok = async (input: Record<string, unknown>) => {
+      const result = await edit(input);
+      expect(result.error, result.text).toBe(false);
+      return JSON.parse(result.text);
+    };
+    const { added: [docs, logo, last], ...rest } = await ok({ add: ["Docs", "Logo", "Last"] });
+    expect(rest).toEqual({ updated: [], removed: [], total: 3 });
+
+    now += 60_000;
+    // Removing the newest item in the same call doesn't hand its id to the new one.
+    const mixed = await ok({ add: ["New"], update: [{ id: docs.id, text: "  Docs, after #12  " }], remove: [last.id, last.id] });
+    expect(mixed).toEqual({
+      added: [{ id: expect.any(Number), text: "New", createdAt: now }],
+      updated: [{ id: docs.id, text: "Docs, after #12", createdAt: docs.createdAt }],
+      removed: [last.id], total: 3,
+    });
+    expect(mixed.added[0].id).not.toBe(last.id);
+    const list = [...mixed.updated, logo, ...mixed.added];
+    expect(t.backend.listChecklist(id)).toEqual(list);
+
+    const changes = () => t.events.filter((e) => e.type === "assistant-tracking-changed").length;
+    const before = changes();
+    const update = [{ id: docs.id, text: "Changed" }];
+    for (const [input, error] of [
+      [{ add: ["x"], update: [...update, { id: 9999, text: "x" }], remove: [logo.id] }, "item 9999 isn't on your checklist"],
+      [{ add: ["x"], update, remove: [logo.id, 9999] }, "item 9999 isn't on your checklist"],
+      [{ add: ["x"], update, remove: [docs.id] }, `item ${docs.id} is in both update and remove`],
+      [{ add: ["x"], update: [...update, ...update] }, "the same item twice"],
+    ] as const) {
+      const result = await edit(input);
+      expect(result.error).toBe(true);
+      expect(result.text).toContain("Nothing changed");
+      expect(result.text).toContain(error);
+      expect(t.backend.listChecklist(id)).toEqual(list);
+    }
+    expect(changes()).toBe(before);
+    await t.backend.shutdown();
+  });
+
+  it("keeps the checklist's limits for updates and mixed calls", async () => {
+    const t = await setUp();
+    const { id } = await t.backend.createAssistant({});
+    const edit = (input: Record<string, unknown>) => t.call(id, "edit_checklist", input);
+    const { added } = t.backend.editChecklist(id, Array.from({ length: 50 }, (_, i) => `Item ${i}`), []);
+    const full = t.backend.listChecklist(id);
+    const update = [{ id: added[0].id, text: "x".repeat(500) }];
+    for (const input of [
+      { add: ["One more"], update },
+      { add: ["One", "Two"], update, remove: [added[1].id] },
+      { update: [{ id: added[0].id, text: "x".repeat(501) }] },
+      { update: [{ id: added[0].id, text: "  " }] },
+    ]) {
+      expect((await edit(input)).error).toBe(true);
+      expect(t.backend.listChecklist(id)).toEqual(full);
+    }
+    const swapped = await edit({ add: ["One"], update, remove: [added[1].id] });
+    expect(JSON.parse(swapped.text)).toMatchObject({ updated: update, removed: [added[1].id], total: 50 });
+    // An upgrade can leave more than the limit. Those lists can still be updated and shortened.
+    t.store["db"].prepare("INSERT INTO checklist (owner_id, text, created_at) VALUES (NULL, 'Extra', 1), (NULL, 'Extra', 1)").run();
+    expect(JSON.parse((await edit({ update, remove: [added[2].id] })).text).total).toBe(51);
+    expect((await edit({ add: ["Another"] })).text).toContain("at most 50");
+    await t.backend.shutdown();
+  });
+
   // Pin the shipped text independently of the upgrade matcher.
   const previousBriefing = `# The user's assistant
 

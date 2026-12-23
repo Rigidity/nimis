@@ -1499,9 +1499,10 @@ Check paired desktop routing and availability before dispatch. Read assignment s
 
 ### edit_checklist
 
-Track commitments until watched or linked, completed or dropped.
+Track commitments until watched or linked, completed or dropped. Applies all or nothing. Returns only what changed and the total.
 
 - `add` — New items, each one short line with the project.
+- `update` — Items to reword in place, with their full new text.
 - `remove` — Ids of items to remove, from list_checklist.
 
 ### edit_queued

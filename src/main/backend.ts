@@ -13,7 +13,7 @@ import { removeIncognitoLeftovers } from "./incognitoLeftovers";
 import { foldLegacyPrivateThreads } from "./privateFold";
 import { NO_PROJECT, generalTasks } from "@shared/types";
 import { newThreadDefaults, type NewThreadDefaults } from "@shared/projectDefaults";
-import type { AssistantTracking, ChecklistItem } from "@shared/checklist";
+import type { AssistantTracking, ChecklistChange, ChecklistItem } from "@shared/checklist";
 import { STALE_DECISION, prIdentity, workDecision, type DecisionResponse, type PrAssignment } from "@shared/workDecision";
 import { notificationOrigin } from "../shared/notificationOrigin";
 import { mergeEdits } from "../shared/mergeSettings";
@@ -10934,12 +10934,11 @@ export class Backend {
     return this.store.listChecklist(this.checklistOwner(thread));
   }
 
-  editChecklist(self: string, add: string[], remove: number[]): ChecklistItem[] {
+  editChecklist(self: string, add: string[], remove: number[], update: Pick<ChecklistItem, "id" | "text">[] = []): ChecklistChange {
     const thread = this.activeCaller(self, true);
-    const owner = this.checklistOwner(thread);
-    this.store.editChecklist(owner, add, remove, this.now());
+    const change = this.store.editChecklist(this.checklistOwner(thread), add, remove, this.now(), update);
     this.trackingChanged(self);
-    return this.store.listChecklist(owner);
+    return change;
   }
 
   /** For the user's view of an assistant, whatever state its thread is in. Agents read their own with listChecklist. */

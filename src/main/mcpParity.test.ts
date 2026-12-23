@@ -1574,14 +1574,19 @@ for (const path of ["server", "direct"] as const) {
     expect(stop).toHaveBeenCalledExactlyOnceWith(task.taskId);
 
     const listed = (text: string) => JSON.parse(text).items.map((i: { text: string }) => i.text);
-    const added = JSON.parse(await invoke("edit_checklist", { add: ["Start docs once the parser lands"] })).items;
-    const secret = backend.editChecklist(other, ["Other coordinator's item"], []);
+    const added = JSON.parse(await invoke("edit_checklist", { add: ["Start docs once the parser lands"] })).added;
+    const secret = backend.editChecklist(other, ["Other coordinator's item"], []).added;
     expect(listed(await invoke("list_checklist"))).toEqual(["Start docs once the parser lands"]);
     expect(JSON.parse(await invoke("list_checklist")).note).toBe("Your own checklist notes.");
-    // Another coordinator's ids are not this caller's to remove.
-    await invoke("edit_checklist", { remove: [secret[0].id] });
+    // Another coordinator's ids are not this caller's to change, and fail like ids that don't exist.
+    await invoke("edit_checklist", { remove: [secret[0].id] }, /isn't on your checklist/);
+    await invoke("edit_checklist", { update: [{ id: secret[0].id, text: "Mine now" }] }, /isn't on your checklist/);
+    await invoke("edit_checklist", { remove: [999_999] }, /isn't on your checklist/);
     expect(backend.listChecklist(other).map(i => i.text)).toEqual(["Other coordinator's item"]);
-    await invoke("edit_checklist", {}, /add or ids to remove/);
+    await invoke("edit_checklist", {}, /add or update, or ids to remove/);
+    expect(JSON.parse(await invoke("edit_checklist", { update: [{ id: added[0].id, text: "Start docs now" }] })))
+      .toEqual({ added: [], updated: [{ ...added[0], text: "Start docs now" }], removed: [], total: 1 });
+    expect(listed(await invoke("list_checklist"))).toEqual(["Start docs now"]);
     for (const name of ["grant_work_mode", "end_work_mode", "track_work", "list_work", "close_work"]) {
       expect(t.session(self).server().tools.map(tool => tool.name)).not.toContain(name);
       const result = await t.session(self).call(name as NimisToolName, { id: "w1", words: "ship docs", mode: "ship" });
