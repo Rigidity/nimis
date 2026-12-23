@@ -153,7 +153,11 @@ describe("a thread's listening ports", () => {
       fake: { timeScale: 1 },
       onEvent: (e) => void (e.type === "thread-updated" && updates.push(e.thread)),
     });
-    shutdown = () => t.backend.shutdown();
+    shutdown = async () => {
+      await t.backend.shutdown();
+      // Shutting down doesn't wait for git to finish recording the turn in the test's repository.
+      await t.backend.turnsRecorded();
+    };
     const thread = await t.backend.createThread({ projectId: t.project.id, prompt: "slow", workspace: "local" });
     await waitFor(() => t.runners.length === 1, "the session");
     await (t.runners[0] as unknown as { hooks: RunnerHooks }).hooks.track!({ pid: 100, once: () => {} });

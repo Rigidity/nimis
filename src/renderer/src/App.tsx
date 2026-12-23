@@ -1,5 +1,5 @@
 import { autoReadAllowed, defaultAttentionRules, deliveries, rulesFor, type Delivery } from "@shared/attention";
-import { foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout } from "./sidebarLayout";
+import { ASSISTANT_ORDER, foldedMacs, machines, macSection, ordered, organize, remoteClient, searchMacs, useLayout, withAssistantOrder } from "./sidebarLayout";
 import { desktopName, type DesktopState, type SidebarAction } from "@shared/desktop";
 import { PrivateThreads } from "./PrivateThreads";
 import { ComposerSend } from "./ComposerSend";
@@ -355,8 +355,8 @@ function ModelRadioGroups({ value, onChange, providers }: { value: string; onCha
   });
 }
 
-/** What's being dragged in the sidebar. A thread can only move among its own project's threads. */
-type Dragging = { kind: "project"; id: string } | { kind: "thread"; id: string; projectId: string };
+/** What's being dragged in the sidebar; an assistant by its home's id. A thread can only move among its own project's threads. */
+type Dragging = { kind: "project"; id: string } | { kind: "assistant"; id: string } | { kind: "thread"; id: string; projectId: string };
 
 /** Where a dragged item would land: before or after the item with this id. */
 type DropTarget = { id: string; place: DropPlace };
@@ -745,7 +745,7 @@ const ActiveThreadRow = memo(function ActiveThreadRow({
       // Not on a busy thread, where a stray click would cut its turn off; the menu and header still offer it.
       action={t.assistant || isWorking(t, tasks) || isBusy(t.status) ? undefined : { label: "Settle", icon: <CircleCheck />, onClick: () => actions.mutate(t.id, { action: "settle" }) }}
       depth={depth}
-      // The assistant is pinned above the projects.
+      // An assistant is dragged by the element around its row (see MacRows).
       drag={recentFirst || depth > 0 || t.assistant ? undefined : {
         dragging,
         anyDragging,
@@ -975,10 +975,11 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
     setDropTarget(null);
   };
 
-  /** The ids `item` is reordered among: every project, or its project's active (unsettled, unsnoozed) threads. */
+  /** The ids `item` is reordered among: every project, every assistant's home, or its project's active (unsettled, unsnoozed) threads. */
   const siblingIds = (item: Dragging) =>
     item.kind === "project"
       ? projects.map((p) => p.id)
+      : item.kind === "assistant" ? assistants.map(t => t.projectId)
       : threads.filter(t => t.projectId === item.projectId && !t.snoozedUntil && !t.settledAt && !t.assistant).map(t => t.id);
 
   /** Accepts the drag over `targetId` if `accepts`, marking where it would land when that moves anything. */
@@ -1000,7 +1001,7 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
     const ids = siblingIds(dragging);
     const next = moveId(ids, dragging.id, targetId, dropPlace(e));
     if (next !== ids) {
-      layout.order(dragging.kind === "project" ? mac : mac + "/threads/" + dragging.projectId, next);
+      layout.order(dragging.kind === "project" ? mac : dragging.kind === "assistant" ? ASSISTANT_ORDER : mac + "/threads/" + dragging.projectId, next);
     }
     endDrag();
   };
@@ -1182,7 +1183,14 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
   };
   return <div onDragOver={() => dropTarget && setDropTarget(null)}
     onDragLeave={e => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}>
-    {assistants.map(assistant => <div key={assistant.id} className="pt-1">
+    {/* A linked Mac's assistants can't be arranged from here. While one is renamed, dragging the field's text isn't a move. */}
+    {assistants.map(assistant => <div key={assistant.id}
+      className={cn("relative pt-1", dragging?.kind === "assistant" && dragging.id === assistant.projectId && "opacity-50")}
+      draggable={!host && editingId !== assistant.id}
+      onDragStart={e => !host && editingId !== assistant.id && startDrag(e, { kind: "assistant", id: assistant.projectId })} onDragEnd={endDrag}
+      onDragOver={e => dragOver(e, assistant.projectId, dragging?.kind === "assistant")}
+      onDrop={e => drop(e, assistant.projectId, dragging?.kind === "assistant")}>
+      {dragging?.kind === "assistant" && dropTarget?.id === assistant.projectId && <DropLine place={dropTarget.place} />}
       {assistant.snoozedUntil !== null ? (
         <SnoozedThreadRow thread={assistant} repo={null} titling={false} active={openThreadId === assistant.id}
           renaming={editingId === assistant.id} wake={wakeText(assistant)} wakeLong={wakeText(assistant, true)}
@@ -1220,7 +1228,13 @@ export function MacRows({ mac, host, source, rows, tasks, openThreadId, live, fo
 export function App() {
   const [editingLengths, setEditingLengths] = useState(false);
   const editLengths = useCallback(() => setEditingLengths(true), []);
-  const { refreshUsage, projects: registered, threads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  const layout = useLayout();
+  const { refreshUsage, projects: savedProjects, threads: savedThreads, approvals, titling, compacting, tasks, settings, attentionSettings, loadRemoteImages, usage, templates, templatesLoaded, retryTemplates, syncTemplate, syncSettings, syncProject, upsertProject, upsertThread } = useBackendState();
+  // Everything below lists the assistants in the order the user dragged them into. It's only for show:
+  // the default one is marked on its home, never the first (see defaultAssistantHome).
+  const assistantOrder = layout.orders[ASSISTANT_ORDER];
+  const registered = useMemo(() => ordered(savedProjects, assistantOrder), [savedProjects, assistantOrder]);
+  const threads = useMemo(() => withAssistantOrder(savedThreads, registered), [savedThreads, registered]);
   const codexModels = useModelDiscovery(settings?.providers.includes("codex") ?? false);
   // refreshUsage is a new function each render but always does the same, so the first one is enough.
   useEffect(() => recheckUsageOnFocus(refreshUsage), []);
@@ -1245,7 +1259,6 @@ export function App() {
   const narrow = useNarrow();
   /** The sidebar thread whose name is being edited. */
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const layout = useLayout();
   /** A settle waiting on the user's answer about the threads it started. */
   const [settleAsk, setSettleAsk] = useState<{ thread: Thread; children: Thread[] } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);

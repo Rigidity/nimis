@@ -165,6 +165,27 @@ describe("the assistant", () => {
     await t.backend.shutdown();
   });
 
+  it("keeps the default assistant and the projects' order when homes are reordered, even by a stale or partial list", async () => {
+    const t = await setUp();
+    const first = await t.backend.createAssistant({});
+    const second = await t.backend.createAssistant({ profile: { name: "Research", instructions: "" } });
+    const third = await t.backend.createAssistant({ profile: { name: "Editor", instructions: "" } });
+    const repos = t.backend.listProjects().filter(p => !p.assistant).map(p => p.id);
+    const homes = () => t.backend.listProjects().filter(p => p.assistant).map(p => p.id);
+    for (const [ids, expected] of [
+      [[third.projectId, second.projectId, first.projectId], [third, second, first]],
+      [["removed", second.projectId], [second, third, first]],
+    ] as const) {
+      t.backend.reorderProjects([...ids]);
+      expect(homes()).toEqual(expected.map(a => a.projectId));
+      expect(t.backend.listProjects().filter(p => !p.assistant).map(p => p.id)).toEqual(repos);
+      // The voice shortcut and the glasses ask this one.
+      expect(t.store.getAssistantHome()?.id).toBe(first.projectId);
+      expect(t.store.getAssistantThread()?.id).toBe(first.id);
+    }
+    await t.backend.shutdown();
+  });
+
   it("rejects restoration when a retired home points into a different home", async () => {
     const t = await setUp();
     const first = await t.backend.createAssistant({});

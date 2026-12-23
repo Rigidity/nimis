@@ -2855,7 +2855,7 @@ it("checks paired create requests on the owning desktop as for a local caller", 
   expect(created).toMatchObject({ projectId: b.project.id, parentId: null, permissionMode: "auto" });
   expect(b.backend.getEvents(created.id).find((e) => e.event.kind === "user")!.event).toMatchObject({ delegatedBy: sender.thread });
   // The sender's mode caps the new thread's, and only this Mac's projects and roles count.
-  await expect(start({ args: { ...args, permissionMode: "bypassPermissions" } })).rejects.toThrow(/can't start a thread in "Bypass permissions" mode/);
+  await expect(start({ args: { ...args, permissionMode: "bypassPermissions" } })).rejects.toThrow(/can't start a thread in "Bypass" mode/);
   await expect(start({ project: "missing" })).rejects.toThrow('No project is "missing" on that desktop.');
   await expect(start({ args: { ...args, roleId: "role" } })).rejects.toThrow("Worker role unavailable for this project.");
   // Never as one of this Mac's threads, and never with arguments it doesn't know.

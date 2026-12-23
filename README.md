@@ -45,7 +45,7 @@ On Linux, follow [Nimis on Linux](docs/linux.md) to install it as an app or run 
 ### Your first thread
 
 1. Choose **Add project** and pick a local Git repository.
-2. Select **+** next to the project in the sidebar to start a new thread. Choose **Worktree** to work on a fresh branch from the remote default branch (worktrees go under `~/.nimis/worktrees/`), or **Local** to work in your existing checkout. Pick a model and choose **Plan**, **Auto** (the default) or **Bypass permissions**, then describe the task. Auto uses Claude Code’s classifier or gives Codex workspace writes and network access with approval for escalations. Existing Ask before tools and Accept edits selections migrate to Auto.
+2. Select **+** next to the project in the sidebar to start a new thread. Choose **Worktree** to work on a fresh branch from the remote default branch (worktrees go under `~/.nimis/worktrees/`), or **Local** to work in your existing checkout. Pick a model and choose **Plan**, **Auto** (the default) or **Bypass**, then describe the task. Auto uses Claude Code’s classifier or gives Codex workspace writes and network access with approval for escalations. Existing Ask before tools and Accept edits selections migrate to Auto.
 3. Let the agent work. When it asks a question or wants permission to run a tool, answer it in the thread.
 4. Check the agent's changes in the **Changes** tab, and use the **Browser** tab to try a local app.
 5. Ask the agent to open a pull request. The thread links to it and shows its CI and review status. Nimis doesn't merge pull requests on its own.

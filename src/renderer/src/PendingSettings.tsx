@@ -4,16 +4,12 @@ import { touchScreen } from "./narrow";
 import { memo } from "react";
 import { EffortSelect, PermissionSelect } from "./FormParts";
 import { setEffort, setPermissionMode } from "./threadActions";
-import { effortLabel, modelLabel, permissionModeLabel, type PermissionMode, type Thread } from "@shared/types";
+import { effortLabel, modelLabel, permissionModeLabel, type Thread } from "@shared/types";
 import { useCodexModels } from "./codexModels";
 import { PendingTooltip, pillTrigger, type PendingOption } from "./OptionSelect";
 import { cn } from "@/lib/utils";
 
 export type ComposerSettings = Pick<Thread, "provider" | "model" | "permissionMode" | "effort" | "activeSettings" | "permissionChange">;
-
-function shortMode(mode: PermissionMode) {
-  return mode === "bypassPermissions" ? "Bypass" : mode === "auto" ? "Auto" : "Plan";
-}
 
 function nextTurn(setting: string, from: string, to: string): PendingOption {
   return { label: `${from} → ${to}`, hint: `${setting} this turn: ${from}. Next turn: ${to}.` };
@@ -26,18 +22,18 @@ function usePendingSettings(thread: ComposerSettings, legacyPolicyChange = false
   if (thread.permissionChange) {
     const { from, to } = thread.permissionChange;
     // Different modes on older desktops can both map to Auto.
-    const change = from === to ? "a permission change" : `${permissionModeLabel(from, "claude")} → ${permissionModeLabel(to, "claude")}`;
+    const change = from === to ? "a permission change" : `${permissionModeLabel(from)} → ${permissionModeLabel(to)}`;
     pending.permission = {
-      label: from === to ? "Pending…" : `${shortMode(from)} → ${shortMode(to)}…`,
+      label: from === to ? "Pending…" : `${permissionModeLabel(from)} → ${permissionModeLabel(to)}…`,
       hint: `Waiting for Claude to confirm ${change}. Previous access may still apply.`,
     };
   } else if (active && (legacyPolicyChange || active.permissionMode !== thread.permissionMode)) {
     const from = active.permissionMode;
     const to = thread.permissionMode;
     const policy = legacyPolicyChange ? "The permission change applies next turn."
-      : nextTurn("Sandbox", permissionModeLabel(from, "codex"), permissionModeLabel(to, "codex")).hint;
+      : nextTurn("Sandbox", permissionModeLabel(from), permissionModeLabel(to)).hint;
     pending.permission = {
-      label: legacyPolicyChange ? "Pending…" : `${shortMode(from)} → ${shortMode(to)}`,
+      label: legacyPolicyChange ? "Pending…" : `${permissionModeLabel(from)} → ${permissionModeLabel(to)}`,
       hint: `${policy} Nimis approval rules can change immediately. Codex keeps its current access until this turn ends. ${control ? "The composer’s Stop button ends the turn." : "Use Stop on the controlling desktop to end the turn."}`,
     };
   }

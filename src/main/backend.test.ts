@@ -4200,12 +4200,16 @@ describe("link status and auto-settle", () => {
     const stopped = await t.start("fix PR #1", "local");
     const failed = await t.start("fix PR #2", "local");
     await t.backend.refreshLinks();
+    // Both turns are still going when the merges are seen: only Stop ends the first, and the second is held.
+    t.runners[0]["timeScale"] = 1000;
+    const release = holdNextTurn(t.runners[1]);
     t.backend.sendMessage(stopped, "slow");
-    t.backend.sendMessage(failed, "slow fail");
+    t.backend.sendMessage(failed, "fail");
     await waitFor(() => t.statusOf(stopped) === "running" && t.statusOf(failed) === "running", "the turns");
     t.github.setState("acme/app", 1, "merged");
     t.github.setState("acme/app", 2, "merged");
     await t.backend.refreshLinks();
+    release();
     await t.backend.interruptThread(stopped);
     await waitFor(() => t.statusOf(stopped) === "idle" && t.statusOf(failed) === "error", "the turns to end");
     await t.backend.refreshLinks();
@@ -4472,12 +4476,15 @@ describe("link status and auto-settle", () => {
   it("settles a thread whose PR was merged while it worked as its turn ends, without calling the user over", async () => {
     const t = await ghProject();
     const id = await t.start("openpr");
-    t.backend.sendMessage(id, "slow");
+    // Held, since checking its PR can outlast a "slow" turn on a busy machine.
+    const release = holdNextTurn(t.runners[0]);
+    t.backend.sendMessage(id, "work");
     await waitFor(() => t.statusOf(id) === "running", "the turn");
     const before = t.events.length;
     t.github.setState("acme/app", t.pr(id).number, "merged");
     await t.backend.refreshLinks();
     expect(t.thread(id)!.settledAt).toBeNull();
+    release();
     await waitFor(() => t.thread(id)!.settledAt !== null, "the thread to settle");
     await new Promise((r) => setTimeout(r, 20));
     expect(t.events.slice(before).some((e) => e.type === "thread-attention")).toBe(false);
@@ -4533,6 +4540,8 @@ describe("link status and auto-settle", () => {
     t.github.put("acme/app", { kind: "github-pr", number: 1, title: "One", state: "open" });
     const id = await t.start("fix PR #1", "local");
     await t.backend.refreshLinks();
+    // Only settling ends this turn.
+    t.runners[0]["timeScale"] = 1000;
     t.backend.sendMessage(id, "slow");
     await waitFor(() => t.statusOf(id) === "running", "the turn");
     t.github.setState("acme/app", 1, "merged");

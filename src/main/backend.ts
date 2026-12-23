@@ -6907,12 +6907,12 @@ export class Backend {
     const effective = PERMISSION_MODES.find(m => m.value === reported)?.value;
     if (!effective || !permissionWithin(effective, mode)) {
       await runner.stop();
-      const saved = permissionModeLabel(tightening ? mode : before, thread.provider);
+      const saved = permissionModeLabel(tightening ? mode : before);
       throw new Error(`The provider did not confirm the requested limits. Nimis stopped the session to prevent broader access. Selected for the next session: ${saved}.`);
     }
     if (!tightening || effective !== mode) this.update(id, { permissionMode: effective });
     if (effective !== mode) {
-      throw new Error(`The provider applied “${permissionModeLabel(effective, thread.provider)}” instead of “${permissionModeLabel(mode, thread.provider)}”. Nimis kept the stricter mode.`);
+      throw new Error(`The provider applied “${permissionModeLabel(effective)}” instead of “${permissionModeLabel(mode)}”. Nimis kept the stricter mode.`);
     }
   }
 

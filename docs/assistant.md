@@ -30,7 +30,7 @@ Nimis leaves existing Markdown notes in place. The assistant is instructed to ig
 
 ### Proposals
 
-An agent can propose a new assistant, an instructions, preference or profile change, automatic saving or a follow-up draft (`propose_assistant_settings`), or a shared worker role (`propose_worker_role`). In [Bypass permissions](agent-tools.md#thread-permissions), these changes apply immediately, including browser switches that can expose saved logins and follow-ups that can spend usage. In other modes the proposal shows in the thread with **Cancel** and **Review and edit**, on the Mac or on a paired phone. With phone notifications set up, Nimis also sends one under your attention settings. It waits with no timeout until you approve or cancel it, or the turn ends. Only one assistant settings proposal waits at a time. Review browser profile switches on the Mac; a paired phone can only cancel them.
+An agent can propose a new assistant, an instructions, preference or profile change, automatic saving or a follow-up draft (`propose_assistant_settings`), or a shared worker role (`propose_worker_role`). In [Bypass](agent-tools.md#thread-permissions), these changes apply immediately, including browser switches that can expose saved logins and follow-ups that can spend usage. In other modes the proposal shows in the thread with **Cancel** and **Review and edit**, on the Mac or on a paired phone. With phone notifications set up, Nimis also sends one under your attention settings. It waits with no timeout until you approve or cancel it, or the turn ends. Only one assistant settings proposal waits at a time. Review browser profile switches on the Mac; a paired phone can only cancel them.
 
 ## Browser profile and managed accounts
 
