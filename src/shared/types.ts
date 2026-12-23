@@ -856,7 +856,7 @@ export type ThreadEvent =
 /** What an imported session's history can hold. The user's messages have only their text: who really wrote it can't be checked. */
 export type ImportedMessage =
   | { kind: "user"; text: string }
-  | { kind: "reply"; blocks: ReplyBlock[] }
+  | { kind: "reply"; blocks: ReplyBlock[]; contextTokens?: number }
   | { kind: "tool-results"; results: ToolResult[] }
   | { kind: "compacted"; auto: boolean; preTokens: number | null; postTokens: number | null };
 

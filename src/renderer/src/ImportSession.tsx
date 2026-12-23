@@ -89,6 +89,9 @@ export function ImportSessionView({ projectName, sessions, error, search, onSear
         <DialogDescription>
           Sessions started outside Nimis in {projectName} or one of its worktrees. The thread works in the same folder on a copy of the session, and the original stays as it is. Nothing runs until you send a message.
         </DialogDescription>
+        {sessions?.some((s) => s.open) && (
+          <p className="text-xs text-muted-foreground">You can import a session that's still open in a terminal. The two then carry on separately, but both change files in the same folder.</p>
+        )}
         {error && <div role="alert" className="text-sm"><SettingWarning>{error}</SettingWarning></div>}
         {!sessions ? !error && <p role="status" className="py-6 text-center text-sm text-muted-foreground">Looking for sessions…</p>
           : sessions.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No sessions to import. Those that already have a thread aren't listed.</p>
@@ -109,7 +112,7 @@ export function ImportSessionView({ projectName, sessions, error, search, onSear
                       </span>
                     </div>
                     {importing === s.id ? <span role="status" className="shrink-0 text-xs text-muted-foreground">Importing…</span>
-                      : s.open && <Badge variant="outline" title="You can still import it. The terminal and the thread then carry on separately, but both change files in this folder.">Open in a terminal</Badge>}
+                      : s.open && <Badge variant="outline">Open in a terminal</Badge>}
                   </CommandItem>
                 ))}
               </CommandList>

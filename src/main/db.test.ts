@@ -1072,3 +1072,18 @@ it("counts every session a thread had before importing came as Nimis's own", () 
   store.deleteThread("a");
   expect(store.takenSessions()).toEqual(new Set(["s1", "s2"]));
 });
+
+it("adds an imported thread with all its history, or nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(join(dir, "nimis.db"));
+  store.insertProject({ id: "p", name: "p", path: dir, setupScript: "", createdAt: 0 });
+  const thread = (id: string) => ({ id, projectId: "p", title: "T", titleSource: "auto", titledAtTurn: 1, status: "idle", workspace: "local", cwd: dir, worktreePath: null, branch: null,
+    sessionId: `copy-${id}`, provider: "claude", model: null, permissionMode: "auto", effort: "medium", costUsd: 0, error: null, createdAt: 0, updatedAt: 0 }) as Parameters<Store["importThread"]>[0];
+  const history = [{ at: 1, event: { kind: "imported" as const, message: { kind: "user" as const, text: "fern" } } }];
+  store.importThread(thread("a"), "original", history);
+  expect(() => store.importThread(thread("b"), "original", history)).toThrow();
+  expect(store.listThreads().map((t) => t.id)).toEqual(["a"]);
+  expect([store.listEvents("a").length, store.listEvents("b").length, store.search("fern").length]).toEqual([1, 0, 1]);
+  expect(store.takenSessions()).toEqual(new Set(["copy-a", "original"]));
+});

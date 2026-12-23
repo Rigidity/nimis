@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mapLimit } from "@shared/mapLimit";
-import { modelFits, PROVIDERS, providerLabel } from "@shared/providers";
+import { PROVIDERS, providerLabel } from "@shared/providers";
 import type { NewThreadDefaults } from "@shared/projectDefaults";
 import { type ImportableSession, NO_PROJECT, type Project, type Settings, type Thread } from "@shared/types";
 import { copyClaudeSession, findClaudeSessions, readClaudeSession } from "./claude/sessions";
@@ -22,6 +22,10 @@ export interface ImportHost {
   defaults(projectId: string): NewThreadDefaults;
   /** Throws if the folder is one a withheld private thread uses. */
   checkFolder(path: string): void;
+  /** The model asked for, or without one the user's default for Claude Code in the project. */
+  model(projectId: string, model?: string): string;
+  /** Whether a thread in the folder starts out hidden from other computers, as one hidden there makes it. */
+  hidden(path: string): boolean | null;
   /** Whether the folder is being removed. */
   removing(path: string): boolean;
   imported(thread: Thread): void;
@@ -67,8 +71,8 @@ export class SessionImports {
 
       // Any of this can have changed while the session was copied.
       const project = this.project(projectId);
-      if (!existsSync(folder) || this.host.removing(folder)) throw new Error("Its folder no longer exists.");
-      this.host.checkFolder(folder);
+      if (!existsSync(folder)) throw new Error("Its folder no longer exists.");
+      if (this.host.removing(folder)) throw new Error("Its worktree is being removed, or the thread it belongs to is being deleted.");
       const defaults = this.host.defaults(projectId);
       const now = Date.now();
       const listed = PROVIDERS.claude.models.some((m) => m.value === history.model);
@@ -80,7 +84,8 @@ export class SessionImports {
         // Never a worktree of its own, even in one: Nimis would delete that with the thread.
         workspace: "local", cwd: folder, worktreePath: null, branch: null,
         sessionId: copy, provider: "claude",
-        model: listed ? history.model : modelFits(defaults.defaultModel, "claude") ? defaults.defaultModel : PROVIDERS.claude.defaultModel,
+model: this.host.model(projectId, listed ? history.model! : undefined),
+        hideFromComputers: this.host.hidden(folder),
         // Never what the session ran with: that's for the user to choose here.
         permissionMode: defaults.defaultPermissionMode, effort: defaults.defaultEffort,
         costUsd: 0, error: null, createdAt: now, updatedAt: now,
@@ -105,7 +110,7 @@ export class SessionImports {
 
   /** The project's folder and its repository's worktrees, whoever made them. */
   private async folders(project: Project): Promise<{ path: string; branch: string | null }[]> {
-    // The first is the main checkout, which is the project's folder or, if that's inside it or a worktree, another place.
+    // Without the main checkout: it's the project's folder, or one this project is only part of or a worktree of.
     const worktrees = (await listWorktrees(project.path).catch(() => [])).slice(1);
     const root = realPath(project.path);
     return [{ path: project.path, branch: null }, ...worktrees.filter((w) => realPath(w.path) !== root)].filter(({ path }) => {

@@ -1441,6 +1441,8 @@ export class Backend {
       settings: () => this.getSettings(),
       defaults: (projectId) => this.newThreadDefaults(projectId),
       checkFolder: (path) => this.checkProtectedFolder(path),
+      model: (projectId, model) => threadModel({ provider: "claude", model }, this.newThreadDefaults(projectId), undefined, this.getSettings().defaultModel).model,
+      hidden: (path) => this.startsHidden(undefined, this.usedPaths().flatMap((u) => (u.threadId && u.key === diskPathKey(path) ? [u.threadId] : []))),
       removing: (path) => this.removingFolder(path),
       imported: (thread) => this.emit({ type: "thread-updated", thread }),
     });
@@ -8409,9 +8411,11 @@ export class Backend {
     const project = this.store.getProject(thread.projectId);
     // A private thread's own worktree is protected only from others.
     // An imported session's thread can work in another thread's worktree (see sessionImport.ts).
-    const inUse = () => [...this.protectedPaths(thread.id), ...this.localFolders()];
-    if (removeWorktreeToo && thread.worktreePath && usedByOthers(thread.worktreePath, thread, inUse())) {
-      throw new ThreadKeptError("The worktree is in use.");
+    if (removeWorktreeToo && thread.worktreePath) {
+      if (usedByOthers(thread.worktreePath, null, this.protectedPaths(thread.id))) throw new ThreadKeptError("The worktree is in use.");
+      if (usedByOthers(thread.worktreePath, thread, this.usedPaths().filter((u) => u.threadId))) {
+        throw new ThreadKeptError("Another thread works in this worktree. Delete that thread first.");
+      }
     }
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;
     // A thread waiting to be resumed or set up again stays waiting until the delete is done (the
@@ -8568,11 +8572,6 @@ export class Backend {
     return null;
   }
 
-  /** The folders threads without a worktree of their own run in. */
-  private localFolders(): UsedPath[] {
-    return this.store.listThreads().flatMap((t) => (t.workspace === "local" && t.cwd ? [{ key: diskPathKey(t.cwd), threadId: t.id }] : []));
-  }
-
   /** Whether the worktree at `path` is on its way out, with its thread or on its own. */
   private removingFolder(path: string): boolean {
     const key = diskPathKey(path);
@@ -8648,7 +8647,7 @@ export class Backend {
     /** Each worktree once, by its folderKey, for totals. */
     const worktrees = new Map<string, StorageSize>();
     const threadStorage: ThreadStorage[] = threads.map((t) => {
-      // A local thread has no worktree of its own: it runs in its project's folder, which isn't Nimis's to count.
+      // A local thread has no worktree of its own: it runs in its project's folder, or one an imported session was started in, which isn't Nimis's to count.
       const own = t.worktreePath && existsSync(t.worktreePath) ? measured(t.worktreePath) : null;
       if (own) worktrees.set(own.key, own.size);
       const worktree = own?.size ?? null;

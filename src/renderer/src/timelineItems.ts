@@ -64,7 +64,7 @@ export type Item = { at?: number } & (
    * fresh session, or a turn that began with no message of its own before it (the session carried on
    * by itself, to report background work that ended or to answer a message sent during the turn before).
    */
-  | { kind: "event"; key: string; heading: string; rows: string[] }
+  | { kind: "event"; key: string; heading: string; rows: string[]; imported?: true }
   /** `setup` is true for a failure to create or set up the worktree. */
   | { kind: "error"; key: string; text: string; setup: boolean }
   /**
@@ -296,7 +296,7 @@ export function buildTimeline(events: StoredEvent[], liveTasks?: ReadonlySet<str
       case "import-end":
         // Calls the session was cut off in have no result, and no agent it started runs here.
         for (const agent of agents.values()) if (!agent.ended) end(agent, "stopped", agent.lastAt);
-        items.push({ kind: "event", key, heading: `Imported from ${providerLabel(event.provider)}`, rows: [
+        items.push({ kind: "event", key, imported: true, heading: `Imported from ${providerLabel(event.provider)}`, rows: [
           ...(event.cut ? ["The start of the session isn't shown."] : []),
           "This thread continues in a copy. The original session is unchanged, and what's added to it from now on won't show here.",
         ] });
@@ -585,11 +585,11 @@ export function agentChain(timeline: Pick<Timeline, "agents" | "toolOwner">, too
 /**
  * Where the turn in progress starts: just after the last turn's end. A turn ends with its result,
  * or with an error when the session crashed or nimis quit mid-turn; when nimis resumes a turn after a
- * restart, the part before the restart has ended too. Tool calls after that can still be running
+ * restart, the part before the restart has ended too, as has an imported session's history. Tool calls after that can still be running
  * while the thread is busy, even if the user has sent a follow-up since.
  */
 export function currentTurnStart(items: Item[]): number {
-  return items.findLastIndex((i) => i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup));
+  return items.findLastIndex((i) => i.kind === "result" || i.kind === "resumed" || (i.kind === "error" && !i.setup) || (i.kind === "event" && i.imported));
 }
 
 /** A token count, compactly: "850", "6.3k", "142k", "1.2M". */

@@ -2148,12 +2148,14 @@ export class Store {
       const thread = this.insertThread(t);
       this.db.prepare("UPDATE threads SET imported_session = ? WHERE id = ?").run(source, t.id);
       const event = this.db.prepare("INSERT INTO events (thread_id, seq, at, json) VALUES (?, ?, ?, ?)");
-      const search = this.db.prepare("INSERT INTO message_text (thread_id, seq, text) VALUES (?, ?, ?)");
+      const search = this.db.prepare("INSERT INTO message_text (id, thread_id, seq, text) VALUES (?, ?, ?, ?)");
+      // Numbered before every other message: search looks at the highest numbers first, as the most recent.
+      const { first } = this.db.prepare("SELECT coalesce(min(id), 1) AS first FROM message_text").get() as { first: number };
       history.forEach(({ at, event: e }, i) => {
         event.run(t.id, i + 1, at, JSON.stringify(e));
         const message = importedMessage(e);
         const text = message.kind === "user" ? message.text : eventReplyText(message, "\n\n");
-        if (text.trim()) search.run(t.id, i + 1, text);
+        if (text.trim()) search.run(first - history.length + i, t.id, i + 1, text);
       });
       this.db.exec("COMMIT");
       return thread;

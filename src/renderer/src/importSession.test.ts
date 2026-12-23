@@ -4,9 +4,10 @@ import { expect, it, vi } from "vitest";
 import { handoffOutNote } from "@shared/notices";
 import { withSenderNote } from "@shared/threadRefs";
 import type { ImportableSession, ImportedMessage, StoredEvent, ThreadEvent } from "@shared/types";
+import { contextSize } from "./compaction";
 import { ImportSessionView } from "./ImportSession";
 import { quoteMessage } from "./messageQuotes";
-import { buildTimeline } from "./timelineItems";
+import { buildTimeline, currentTurnStart } from "./timelineItems";
 import { describeInput } from "./turnTrigger";
 
 // The dialog's portal doesn't render on the server.
@@ -32,6 +33,9 @@ it("says where each session was started, how long ago, and what to know before p
   expect(said).toContain("Prune greenhouse · 3h Open in a terminal");
   expect(said).toContain("Rake shed · 3h · Its folder no longer exists.");
   expect(said).toContain("Nothing runs until you send a message.");
+  // Said in words, not a tooltip: a phone has none.
+  expect(said).toContain("both change files in the same folder");
+  expect(text(view())).not.toContain("both change files");
   expect(view({ sessions: [session({ blocked: "Its folder no longer exists." })] })).toContain('aria-disabled="true"');
 });
 
@@ -90,4 +94,15 @@ it("quotes an imported message as the session's, not the user's", () => {
   const thread = { threadId: "t", title: "T", agent: "Claude", events };
   expect(quoteMessage(thread, 1, null)).toMatchObject({ author: "the imported session", text: "Look around" });
   expect(quoteMessage(thread, 2, null)).toMatchObject({ author: "Claude", text: "Found moss." });
+});
+
+it("counts imported history as over while a turn runs, and its context for the offer to compact", () => {
+  const events = stored(
+    imported({ kind: "reply", blocks: [{ type: "tool", id: "t1", name: "Bash", input: {} }], contextTokens: 150_000 }),
+    { kind: "import-end", provider: "claude" },
+    { kind: "user", text: "Go on", fromUser: true, uuid: "u" },
+  );
+  const { items } = buildTimeline(events);
+  expect(currentTurnStart(items)).toBe(items.findIndex((i) => i.kind === "event"));
+  expect(contextSize(events)).toEqual({ tokens: 150_000, lastRequestAt: 0 });
 });

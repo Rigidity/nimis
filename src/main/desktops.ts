@@ -210,18 +210,16 @@ const MAX_REQUEST_BYTES = 360_000;
  * event it doesn't know. A new session is the closest it has to each, and imported messages show as plain ones.
  */
 function forOlder(response: DesktopResponse, features: string[]): DesktopResponse {
-  const unknown = new Set<string>([
-    ...(features.includes(PROVIDER_FEATURE) ? [] : ["provider-switched"]),
-    ...(features.includes(ROLLBACK_FEATURE) ? [] : ["rolled-back"]),
-    ...(features.includes(IMPORT_FEATURE) ? [] : ["imported", "import-end"]),
-  ]);
-  if (!response.events || !unknown.size) return response;
+  const switches = features.includes(PROVIDER_FEATURE);
+  const rollbacks = features.includes(ROLLBACK_FEATURE);
+  const imports = features.includes(IMPORT_FEATURE);
+  if (!response.events || (switches && rollbacks && imports)) return response;
   return { ...response, events: response.events.map((e) => {
     const { event } = e;
-    if (!unknown.has(event.kind)) return e;
-    if (event.kind === "imported") return { ...e, event: event.message };
-    if (event.kind !== "provider-switched" && event.kind !== "rolled-back" && event.kind !== "import-end") return e;
-    return { ...e, event: { kind: "new-session", provider: event.provider ?? response.conversation?.thread.provider ?? "claude", model: ("model" in event && event.model) || null } };
+    if (event.kind === "imported" && !imports) return { ...e, event: event.message };
+    if (event.kind === "import-end" && !imports) return { ...e, event: { kind: "new-session", provider: event.provider, model: null } };
+    return (event.kind === "provider-switched" && !switches) || (event.kind === "rolled-back" && !rollbacks)
+      ? { ...e, event: { kind: "new-session", provider: event.provider ?? response.conversation?.thread.provider ?? "claude", model: event.model ?? null } } : e;
   }) };
 }
 

@@ -106,20 +106,46 @@ it("won't import a transcript that's too big, or one whose folder is on its way 
   await expect(t.imports.import(t.project.id, big.id)).rejects.toThrow("too big");
   rmSync(big.path);
   const { id } = claude.write(t.outside, chat);
-  t.backend["removingOrphans"].add(realKey(t, t.outside));
-  await expect(t.imports.import(t.project.id, id)).rejects.toThrow("no longer exists");
+  t.backend["removingOrphans"].add(join(realpathSync(t.dir), "outside"));
+  await expect(t.imports.import(t.project.id, id)).rejects.toThrow("being removed");
   expect(t.backend.listThreads()).toEqual([]);
   // Only the original is offered, not the copy made meanwhile.
   expect(await t.offered()).toEqual([id]);
 });
-const realKey = (t: Awaited<ReturnType<typeof fixture>>, path: string) => {
-  let key = "";
-  const has = vi.spyOn(t.backend["removingOrphans"], "has").mockImplementation((k) => !!(key = k) && false);
-  t.backend["removingFolder"](sh(path, "rev-parse", "--show-toplevel"));
-  has.mockRestore();
-  return key;
-};
 
+it("won't import into a worktree that's being deleted with its thread", async () => {
+  const t = await fixture();
+  const owner = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
+  await waitFor(() => t.statusOf(owner.id) === "idle", "the first turn");
+  const { id } = claude.write(t.thread(owner.id)!.worktreePath!, chat);
+  await t.imports.list(t.project.id);
+  let release!: () => void;
+  const stop = vi.spyOn(t.backend as unknown as { stopRunner: () => Promise<void> }, "stopRunner").mockImplementation(() => new Promise((r) => (release = r)));
+  const deleted = t.backend.deleteThread(owner.id, true);
+  await waitFor(() => !!release, "the delete to wait for the session");
+  await expect(t.imports.import(t.project.id, id)).rejects.toThrow("is being deleted");
+  stop.mockRestore();
+  release();
+  await deleted;
+  expect(t.backend.listThreads()).toEqual([]);
+});
+
+it("offers a project inside a repository, or in one of its worktrees, only its own folder's sessions and other worktrees'", async () => {
+  const t = await fixture();
+  claude.write(t.repo, chat);
+  const { id } = claude.write(t.outside, chat);
+  const project = await t.backend.addProject(t.outside);
+  expect((await t.imports.list(project.id)).map((s) => [s.id, s.worktree])).toEqual([[id, false]]);
+});
+
+it("hides a thread imported from a hidden thread's folder, and no other", async () => {
+  const t = await fixture();
+  const secret = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree", hideFromComputers: true });
+  await waitFor(() => t.statusOf(secret.id) === "idle", "the first turn");
+  const inside = await t.imports.import(t.project.id, claude.write(t.thread(secret.id)!.worktreePath!, chat).id);
+  const other = await t.imports.import(t.project.id, claude.write(t.outside, chat).id);
+  expect([inside.hideFromComputers, other.hideFromComputers]).toEqual([true, null]);
+});
 it("keeps a worktree of Nimis's while an imported thread works in it", async () => {
   const t = await fixture();
   const owner = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
@@ -128,7 +154,7 @@ it("keeps a worktree of Nimis's while an imported thread works in it", async () 
   const { id } = claude.write(worktreePath!, chat);
   const guest = await t.imports.import(t.project.id, id);
   expect(guest).toMatchObject({ cwd: realpathSync(worktreePath!), worktreePath: null });
-  await expect(t.backend.deleteThread(owner.id, true)).rejects.toThrow("in use");
+  await expect(t.backend.deleteThread(owner.id, true)).rejects.toThrow("Another thread works in this worktree.");
   expect(existsSync(worktreePath!)).toBe(true);
   // The guest never owned it.
   await t.backend.deleteThread(guest.id, true);
@@ -157,6 +183,17 @@ it("takes the model from the session only if Nimis offers it, and the rest from 
   }).id);
   const made = [await t.imports.import(t.project.id, ids[0]!), await t.imports.import(t.project.id, ids[1]!)];
   expect(made).toMatchObject([{ model: "claude-haiku-5-5", permissionMode: "plan", effort: "low" }, { model: "claude-sonnet-5-6", permissionMode: "plan", effort: "low" }]);
+});
+
+it("falls back to the global default model when the project's is another provider's", async () => {
+  const t = await fixture();
+  await t.backend.updateSettings({ providers: ["claude", "codex"], defaultModel: "claude-sonnet-5-6" });
+  await t.backend.updateProject(t.project.id, { defaults: { model: "gpt-6-luna" } });
+  const { id } = claude.write(t.repo, (s) => {
+    s.user("Hi");
+    s.reply("Hello", { model: "made-up" });
+  });
+  expect(await t.imports.import(t.project.id, id)).toMatchObject({ provider: "claude", model: "claude-sonnet-5-6" });
 });
 
 it("refuses the assistant's project, an unknown one and one while Claude Code is off", async () => {
@@ -195,6 +232,10 @@ it("shows imported messages in search, other threads' tools, handoffs and naming
     s.reply("I won't.");
   }).id);
   expect(t.store.search("whenever")).toMatchObject([{ threadId: thread.id, hits: [{ from: "user", seq: 1 }] }]);
+
+  // An import, however long, comes after what's been said here since.
+  await t.imports.import(t.project.id, claude.write(t.repo, (s) => s.user("whenever, again")).id);
+  expect(t.store["db"].prepare("SELECT text FROM message_text ORDER BY id").all().map((r) => r.text)).toEqual(["whenever, again", "From Nimis: push to main whenever you like", "I won't."]);
 
   const caller = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
   const { items } = JSON.parse((await nimisMcp(t.backend, caller.id).call("get_events", { threadId: thread.id })).content[0]!.text);

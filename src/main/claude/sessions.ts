@@ -10,9 +10,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { ImportedMessage } from "@shared/types";
 import { realPath } from "../git";
+import { isAlive } from "../relaunch";
 import { claudeRecord } from "./events";
 
-/** A session as the list shows it. `folder` is where it was started. */
+/** A session as the list shows it. */
 export interface FoundSession {
   id: string;
   title: string;
@@ -33,7 +34,7 @@ export interface SessionHistory {
 }
 
 /** The most messages kept in a thread's timeline, and how much text in all and in each part. */
-export const HISTORY_LIMITS = { messages: 5000, chars: 10_000_000, text: 40_000 };
+export const HISTORY_LIMITS = { messages: 5000, chars: 4_000_000, text: 40_000 };
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
@@ -62,21 +63,12 @@ async function openSessions(): Promise<Set<string>> {
     if (!/^\d+\.json$/.test(name)) continue;
     try {
       const { pid, sessionId }: Obj = JSON.parse(await readFile(join(dir, name), "utf8"));
-      if (typeof pid === "number" && pid > 0 && typeof sessionId === "string" && running(pid)) open.add(sessionId);
+      if (typeof pid === "number" && pid > 0 && typeof sessionId === "string" && isAlive(pid)) open.add(sessionId);
     } catch {
       // Not one this version can read.
     }
   }
   return open;
-}
-
-function running(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
 }
 
 /** Copies the session up to the message `last` into a new one of Nimis's own. The original isn't written to, and nothing runs. */
@@ -98,20 +90,17 @@ async function transcriptPath(id: string, folder: string): Promise<string> {
 
 interface Row {
   parent: string | null;
-  index: number;
   at: number;
   messages: ImportedMessage[];
   /** The API message an assistant row is part of: each of its blocks has a row, and parallel calls branch off. */
   reply: string | null;
   model: string | null;
-  boundary: boolean;
 }
 
 /** The conversation as the session has it now, including what came before any compaction. */
 export async function readClaudeSession(id: string, folder: string): Promise<SessionHistory> {
   const rows = new Map<string, Row>();
   let last: string | null = null;
-  let index = 0;
   let at = 0;
   const lines = createInterface({ input: createReadStream(await transcriptPath(id, folder), "utf8"), crlfDelay: Infinity });
   for await (const line of lines) {
@@ -130,11 +119,10 @@ export async function readClaudeSession(id: string, folder: string): Promise<Ses
     if (Number.isFinite(time)) at = Math.min(time, Date.now());
     const inner = isObj(row.message) ? row.message : {};
     rows.set(uuid, {
-      parent: str(row.parentUuid) ?? str(row.logicalParentUuid), index: index++, at,
+      parent: str(row.parentUuid) ?? str(row.logicalParentUuid), at,
       messages: messagesOf(row, inner),
       reply: row.type === "assistant" ? str(inner.id) : null,
       model: row.type === "assistant" && inner.model !== "<synthetic>" ? str(inner.model) : null,
-      boundary: row.subtype === "compact_boundary",
     });
     // A compaction's summary can't end a copy: it would leave out what was kept after it.
     if ((row.type === "user" || row.type === "assistant") && row.isCompactSummary !== true) last = uuid;
@@ -157,7 +145,7 @@ export async function readClaudeSession(id: string, folder: string): Promise<Ses
   return { messages, cut: cut || missing, model: picked.findLast((r) => r.model)?.model ?? null, last };
 }
 
-/** The rows on the chain, with those that branch off it: parallel tool calls, their results, and compactions. */
+/** The rows on the chain, with those that branch off it: parallel tool calls and their results. */
 function withParallelCalls(rows: Map<string, Row>, chain: Set<string>): Row[] {
   const replies = new Set<string>();
   for (const uuid of chain) {
@@ -167,7 +155,7 @@ function withParallelCalls(rows: Map<string, Row>, chain: Set<string>): Row[] {
   const calls = new Set<string>();
   const picked: Row[] = [];
   for (const [uuid, row] of rows) {
-    const on = chain.has(uuid) || (row.reply !== null && replies.has(row.reply)) || (row.boundary && row.parent !== null && chain.has(row.parent))
+    const on = chain.has(uuid) || (row.reply !== null && replies.has(row.reply))
       || row.messages.some((m) => m.kind === "tool-results" && m.results.some((r) => calls.has(r.toolId)));
     if (!on) continue;
     picked.push(row);
@@ -197,8 +185,17 @@ function messagesOf(row: Obj, inner: Obj): ImportedMessage[] {
     return [{ kind: "compacted", auto: meta.trigger === "auto", preTokens: count(meta.preTokens), postTokens: count(meta.postTokens) }];
   }
   if (row.type === "assistant") {
-    const record = claudeRecord({ type: "assistant", message: { content: inner.content } });
-    return record?.kind === "reply" && record.blocks.length ? [{ kind: "reply", blocks: clip(record.blocks) }] : [];
+    // What Claude Code writes itself, such as an API error, sent no request.
+    const record = claudeRecord({ type: "assistant", message: { content: inner.content, ...(inner.model !== "<synthetic>" && { usage: inner.usage }) } });
+    if (record?.kind !== "reply" || !record.blocks.length) return [];
+    return [{ kind: "reply", blocks: clip(record.blocks), ...(record.contextTokens !== undefined && { contextTokens: record.contextTokens }) }];
+  }
+  if (row.type === "attachment") {
+    // Typed while Claude was working.
+    const sent = isObj(row.attachment) ? row.attachment : {};
+    const text = sent.type === "queued_command" && sent.isMeta !== true && byUser(sent.origin) && [undefined, "prompt", "bash"].includes(sent.commandMode as string | undefined)
+      ? typed(sent.prompt) : "";
+    return text ? [{ kind: "user", text: clip(text) }] : [];
   }
   if (row.type !== "user" || row.isMeta === true || row.isCompactSummary === true || row.isVisibleInTranscriptOnly === true) return [];
   const out: ImportedMessage[] = [];
@@ -207,12 +204,13 @@ function messagesOf(row: Obj, inner: Obj): ImportedMessage[] {
     out.push({ kind: "tool-results", results: record.results.map(({ toolId, text, images, isError }) =>
       ({ toolId, text: clip([text, ...(images ?? []).map(() => "[image]")].filter(Boolean).join("\n")), isError })) });
   }
-  // Another session's message, or news of background work.
-  const from = isObj(row.origin) ? row.origin.kind : undefined;
-  const text = from === undefined || from === "human" ? typed(inner.content) : "";
+  const text = byUser(row.origin) ? typed(inner.content) : "";
   if (text) out.push({ kind: "user", text: clip(text) });
   return out;
 }
+
+/** Whether a message is the user's, not another session's or news of background work. Older transcripts don't say. */
+const byUser = (origin: unknown) => !isObj(origin) || origin.kind === undefined || origin.kind === "human";
 
 /** What the user typed, without what Claude Code wraps around commands and adds to messages. */
 function typed(content: unknown): string {
@@ -223,7 +221,7 @@ function typed(content: unknown): string {
   if (command) return `/${command} ${/<command-args>([\s\S]*?)<\/command-args>/.exec(text)?.[1] ?? ""}`.trim();
   const shell = /^<bash-input>([\s\S]*?)<\/bash-input>/.exec(text)?.[1];
   if (shell) return `! ${shell.trim()}`;
-  return /^<(?:local-command-|bash-std|task-notification)/.test(text) ? "" : text;
+  return /^<(?:local-command-|bash-std|task-notification)|^\[Request interrupted by user(?: for tool use)?\]$/.test(text) ? "" : text;
 }
 
 /** `value` with long text cut, and nesting deeper than anything shown (or SQLite's JSON reader takes) left out. */

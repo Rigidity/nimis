@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImportedMessage } from "@shared/types";
@@ -115,6 +116,55 @@ describe("reading a session", () => {
     expect(said(messages)).toEqual(["user: /model opus", "user: ! ls -a", "user: Prune it", "user: Typed here", "agent: Pruned."]);
   });
 
+  it("keeps what the user typed while Claude was working, and leaves out interruptions and other messages sent then", async () => {
+    const sent = (s: SessionRows, attachment: object) => s.add({ type: "attachment", attachment: { type: "queued_command", commandMode: "prompt", ...attachment } });
+    const { messages } = await read((s) => {
+      s.user("Trim them all");
+      s.call("t1", "Bash", {});
+      s.result("t1", "ok");
+      sent(s, { prompt: "Not the cactus!", origin: { kind: "human" } });
+      sent(s, { prompt: [{ type: "text", text: "Nor the ivy" }] });
+      sent(s, { prompt: "Task done", commandMode: "task-notification" });
+      sent(s, { prompt: "From elsewhere", origin: { kind: "peer" } });
+      sent(s, { prompt: "Added", isMeta: true });
+      s.add({ type: "attachment", attachment: { type: "date", prompt: "today" } });
+      s.reply("Skipping the cactus.");
+      s.user([{ type: "text", text: "[Request interrupted by user]" }]);
+      s.user("[Request interrupted by user for tool use]");
+    });
+    expect(said(messages)).toEqual(["user: Trim them all", "call t1", "result t1: ok", "user: Not the cactus!", "user: Nor the ivy", "agent: Skipping the cactus."]);
+  });
+
+  it("keeps sub-agents' messages out, and times no later than now", async () => {
+    const { messages } = await read((s) => {
+      const asked = s.user("Dig", { timestamp: "2999-01-01T00:00:00.000Z" });
+      s.user("Sub-agent's prompt", { isSidechain: true });
+      s.reply("Dug.", { parent: asked });
+    });
+    expect(said(messages)).toEqual(["user: Dig", "agent: Dug."]);
+    expect(messages[0]!.at).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("shows no compaction that the copy ends before", async () => {
+    const { id } = claude.write(folder, (s) => {
+      chat(s);
+      s.add({ type: "system", subtype: "compact_boundary", logicalParentUuid: s.last, compactMetadata: { trigger: "auto" } }, null);
+      s.user("A summary", { isCompactSummary: true, isVisibleInTranscriptOnly: true });
+    });
+    const { messages, last } = await readClaudeSession(id, folder);
+    const copy = await readClaudeSession(await copyClaudeSession(id, folder, last, "Copy"), folder);
+    expect(said(messages)).toEqual(["user: Water the ferns", "agent: Watered."]);
+    expect(said(copy.messages)).toEqual(said(messages));
+  });
+
+  it("notes how big the context was at each reply", async () => {
+    const { messages } = await read((s) => {
+      s.user("Hi");
+      s.add({ type: "assistant", message: { id: "m", model: "claude-haiku-5-5", content: [{ type: "text", text: "Hello" }], usage: { input_tokens: 10, cache_read_input_tokens: 90_000, output_tokens: 5 } } });
+    });
+    expect(messages[1]!.message).toMatchObject({ kind: "reply", contextTokens: expect.any(Number) });
+  });
+
   it("reads what it can of a damaged transcript, and says the start is missing", async () => {
     const { messages, cut } = await read((s) => {
       s.user("Orphan", {}, "00000000-0000-4000-8000-000000000000");
@@ -174,9 +224,12 @@ it("copies a session under a new ID, leaving the original's file alone", async (
   const { id, path } = claude.write(folder, chat, { raw: ['{"cut sho'] });
   const before = { bytes: readFileSync(path, "utf8"), mtime: statSync(path).mtimeMs };
   const { last } = await readClaudeSession(id, folder);
+  await copyClaudeSession(id, folder, last, "First");
+  expect({ bytes: readFileSync(path, "utf8"), mtime: statSync(path).mtimeMs }).toEqual(before);
+  // What a terminal adds after it was read isn't in the timeline, so it isn't in the copy either.
+  appendFileSync(path, `\n${JSON.stringify({ type: "user", uuid: randomUUID(), parentUuid: last, sessionId: id, cwd: folder, message: { role: "user", content: "Later" } })}\n`);
   const copy = await copyClaudeSession(id, folder, last, "Ferns (Nimis)");
   expect(copy).not.toBe(id);
-  expect({ bytes: readFileSync(path, "utf8"), mtime: statSync(path).mtimeMs }).toEqual(before);
   expect(said((await readClaudeSession(copy, folder)).messages)).toEqual(["user: Water the ferns", "agent: Watered."]);
   expect((await findClaudeSessions(folder)).find((s) => s.id === copy)?.title).toBe("Ferns (Nimis)");
 });
