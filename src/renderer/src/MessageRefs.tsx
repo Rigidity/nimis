@@ -14,7 +14,6 @@ import { RemoveButton } from "./Attachments";
 import { copyText } from "./copyText";
 import { showError } from "./errors";
 import { selectedWithin } from "./messageQuotes";
-import { touchScreen } from "./narrow";
 import { findThread, ThreadNavContext } from "./ThreadRefs";
 
 const UNAVAILABLE = "This message was deleted, or isn't on this computer";
@@ -237,9 +236,10 @@ export function QuotableMessage({ quote, onReply, children, ...props }: Omit<Com
         >
           <Link2 /> Copy reference
         </ContextMenuItem>
-        {!selected && touchScreen() && (
+        {!selected && (
           // A long press opens this menu, so it's also how to start selecting a part.
           <ContextMenuItem
+            className="hidden pointer-coarse:flex"
             onSelect={() => {
               const text = root.current?.querySelector("[data-quotable]");
               if (text) afterClose.current = () => window.getSelection()?.selectAllChildren(text);

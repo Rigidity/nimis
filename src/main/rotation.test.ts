@@ -1427,7 +1427,7 @@ it("dates get_thread's messages and shortened history from when they were sent",
 it("keeps the user's words over what they quote when it shortens a message", () => {
   const quoted = { threadId: "a", seq: 1, title: "Work", author: "Claude", sent: "Tue, Dec 22, 2026, 3:14 PM EST", text: "word ".repeat(380) };
   const reply = (text: string): StoredEvent => ({ threadId: "a", seq: 2, at: 0, event: { kind: "user", text: `${replyBlock(quoted)}\n\n${text}`, fromUser: true, sentAt: 0 } });
-  expect(omittedAssignments([reply("Stop, revert that")])).toMatch(/word…\n>\n> Stop, revert that\n/);
+  expect(omittedAssignments([reply("Stop, revert that")])).toMatch(/word…\n> \n> Stop, revert that\n/);
   expect(omittedAssignments([reply(`Stop, revert that. ${"Because. ".repeat(100)}`)])).toMatch(/\n> Stop, revert that\. Because/);
-  expect(recentMessages([reply(`Stop, revert that. ${"Because. ".repeat(20)}`)]).text).toMatch(/word…\n>\n> Stop, revert that/);
+  expect(recentMessages([reply(`Stop, revert that. ${"Because. ".repeat(20)}`)]).text).toMatch(/word…\n> \n> Stop, revert that/);
 });
