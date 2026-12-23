@@ -39,3 +39,17 @@ it("doesn't ask while an answer is on its way, or once it's stopped", async () =
   expect(ask).toHaveBeenCalledTimes(2);
   expect(show).toHaveBeenCalledTimes(1);
 });
+
+it("keeps asking every 15 seconds, until it's stopped", async () => {
+  const ask = vi.fn(async (): Promise<RollbackPreview> => ({ blocked: "Commit & PR is running." }));
+  const stop = watchPreview(ask, vi.fn());
+  for (const [i, wait] of [2, 4, 8, 15, 15].entries()) {
+    await vi.advanceTimersByTimeAsync(wait * 1000 - 1);
+    expect(ask).toHaveBeenCalledTimes(i + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ask).toHaveBeenCalledTimes(i + 2);
+  }
+  stop();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(ask).toHaveBeenCalledTimes(6);
+});

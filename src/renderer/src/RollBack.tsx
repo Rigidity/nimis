@@ -19,17 +19,13 @@ import type { Item } from "./timelineItems";
 /** Asks before NimisApi.rollBack, showing what it would do. `undo`: `seq` is a rollback to undo. */
 export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread; seq: number; undo: boolean; onClose: () => void }) {
   const [preview, setPreview] = useState<RollbackPreview | null>(null);
-  const [error, setError] = useState<{ text: string; answered: boolean } | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const [attempts, setAttempts] = useState(0);
 
   // Afresh when the thread starts or stops working, since that decides whether it can be done, and after a
   // try that failed, perhaps since files changed. Not on every update: reading the folder takes git a moment.
-  useEffect(() => watchPreview(() => window.nimis.previewRollback(thread.id, seq), (next) => {
-    setPreview(next);
-    // Why a try failed stays beside the first answer after it. By the next, it may no longer be what stops it.
-    setError((last) => (last && !last.answered ? { ...last, answered: true } : null));
-  }), [thread.id, thread.status, seq, attempts]);
+  useEffect(() => watchPreview(() => window.nimis.previewRollback(thread.id, seq), setPreview), [thread.id, thread.status, seq, attempts]);
 
   const submit = async () => {
     if (!preview || preview.blocked !== null) return;
@@ -39,7 +35,7 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
       await window.nimis.rollBack(thread.id, seq, preview.state);
       onClose();
     } catch (err) {
-      setError({ text: errorText(err), answered: false });
+      setError(errorText(err));
       setPreview(null);
       setAttempts((n) => n + 1);
       setWorking(false);
@@ -48,7 +44,7 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
 
   return (
     <RollBackView undo={undo} local={thread.workspace === "local"} preview={preview} ports={thread.listeningPorts ?? []} queued={useThreadQueue(thread.id)?.items.length ?? 0}
-      error={error?.text ?? null} working={working} onSubmit={() => void submit()} onClose={onClose} />
+      error={error} working={working} onSubmit={() => void submit()} onClose={onClose} />
   );
 }
 
@@ -59,7 +55,9 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
   undo: boolean; local: boolean; preview: RollbackPreview | null; ports: number[]; queued: number;
   error: string | null; working: boolean; onSubmit: () => void; onClose: () => void;
 }) {
-  const problem = error ?? (working ? null : preview?.blocked);
+  const blocked = working ? null : preview?.blocked;
+  // Why a try failed stays until the next one, though by then something else may stop it, or nothing.
+  const failed = error && error !== blocked ? `The last try failed. ${error}` : null;
   const ready = preview?.blocked === null ? preview : null;
   const action = undo ? "Undo rollback" : "Roll back";
   return (
@@ -97,7 +95,12 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
             {!undo && <p className="text-xs text-muted-foreground">Ignored files and other repositories in the folder are never changed, and changes in them aren’t listed.</p>}
           </div>
         )}
-        {problem && <div role="alert" className="text-sm"><SettingWarning>{problem}</SettingWarning></div>}
+        {(failed || blocked) && (
+          <div role="alert" className="text-sm">
+            {failed && <SettingWarning>{failed}</SettingWarning>}
+            {blocked && <SettingWarning>{blocked}</SettingWarning>}
+          </div>
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={working}>Cancel</Button>
           <Button onClick={onSubmit} disabled={!ready || working}>{working ? (undo ? "Undoing…" : "Rolling back…") : action}</Button>
