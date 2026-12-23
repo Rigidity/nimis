@@ -69,7 +69,7 @@ describe("the review queue", () => {
     const edit = (input: Record<string, unknown>) => t.call(t.worker, "edit_review_queue", input);
     const whole = { action: "Review", changed: "x", tested: "y" };
     for (const [input, error] of [
-      [{}, /Give an entry to write/], [{ entryId: 1 }, /Give the fields/], [{ action: "Review" }, /needs action, changed and tested/],
+      [{}, /Give an entry to write/], [{ entryId: 1 }, /Give the fields/], [{ action: "Review" }, /needs action, changed and tested. Missing: changed, tested\.$/],
       [{ ...whole, action: "x".repeat(MAX_REVIEW_ACTION + 1) }, /action/], [{ ...whole, action: " " }, /action/],
       [{ ...whole, threadId: "missing" }, /No thread has the id/],
       [{ ...whole, pr: "https://github.com/acme/app/issues/3" }, /isn't a GitHub pull request/], [{ ...whole, pr: "CLD-12" }, /isn't a GitHub pull request/],

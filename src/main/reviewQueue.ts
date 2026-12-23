@@ -55,7 +55,10 @@ export class ReviewQueue {
       const what = action?.replace(/\s+/g, " ") ?? before?.action;
       const change = changed ?? before?.changed;
       const tests = tested ?? before?.tested;
-      if (what === undefined || change === undefined || tests === undefined) throw new Error("A new entry needs action, changed and tested.");
+      if (what === undefined || change === undefined || tests === undefined) {
+        const missing = Object.entries({ action: what, changed: change, tested: tests }).filter(([, value]) => value === undefined).map(([name]) => name);
+        throw new Error(`A new entry needs action, changed and tested. Missing: ${missing.join(", ")}.`);
+      }
       write = {
         id: before?.id, threadId: threadId ?? (before ? before.threadId : self), action: what, changed: change, tested: tests,
         pr: pr === undefined ? before?.pr ?? null : pr === null ? null : prRef(pr),
