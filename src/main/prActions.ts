@@ -111,10 +111,10 @@ const names = (checks: Node[]) => checks.map((c) => text(c.name) ?? text(c.conte
 
 export function parseMergeStatus(output: string): MergeAnswer {
   const { pr, repository, rateLimit } = pullFrom(output);
-  const { title, state } = githubFields(pr);
+  const { state } = githubFields(pr);
   const id = text(pr.id);
   const base = text(pr.baseRefName);
-  if (!id || !base || title === undefined || state === undefined) throw new Error("GitHub didn’t return this PR.");
+  if (!id || !base || state === undefined) throw new Error("GitHub didn’t return this PR.");
   const contexts = checkContexts(pr);
   const checks = currentChecks(nodesOf(contexts));
   const required = checks.filter((c) => c.isRequired === true);
@@ -149,18 +149,17 @@ export function parseMergeStatus(output: string): MergeAnswer {
     status === "BEHIND" && `Its branch is behind ${base}, which has to be merged into it first.`,
     failed.length > 0 && `Required checks failed: ${names(failed)}.`,
     waiting.length > 0 && `Required checks haven’t passed yet: ${names(waiting)}.`,
-    status === "BLOCKED" && pr.reviewDecision === "REVIEW_REQUIRED" && "It needs an approving review.",
+    pr.reviewDecision === "REVIEW_REQUIRED" && "It needs an approving review.",
     ...(status === "BLOCKED" ? review : []),
   );
   if (queue) held.push(`${base} merges through a queue.`);
   else if (!held.length && !["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(status)) held.push(`The rules for ${base} block it, and GitHub didn’t say which. Open the PR on GitHub to see.`);
-  const methods = MERGE_METHODS.filter((m) => repository[METHOD_ALLOWED[m]] === true);
-  const preferred = String(repository.viewerDefaultMergeMethod).toLowerCase() as MergeMethod;
+  const preferred = String(repository.viewerDefaultMergeMethod).toLowerCase();
   return {
-    id, title, state, base, queue, unknown, methods,
+    id, state, base, queue, unknown,
+    methods: MERGE_METHODS.filter((m) => repository[METHOD_ALLOWED[m]] === true).sort((a, b) => Number(b === preferred) - Number(a === preferred)),
     auto: autoOf(pr),
     head: text(pr.headRefOid)!,
-    method: methods.includes(preferred) ? preferred : (methods[0] ?? "merge"),
     blocked: never ?? (held.join(" ") || null),
     autoBlocked: never
       ?? (queue ? null

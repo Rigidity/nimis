@@ -226,8 +226,8 @@ export const ReviewDiff = memo(function ReviewDiff({
         return;
       }
       const start = Math.min(n, first);
-      const removed = side === "old";
-      select([{ path: removed ? oldPath : path, start, removed, lines: model[side].slice(start - 1, Math.max(n, first)).map(text), ...(removed && sinceViewed && { sinceViewed }) }]);
+      const lines = model[side].slice(start - 1, Math.max(n, first));
+      select(diffQuotes(lines.map((l, i) => ({ line: start + i, removed: side === "old", text: text(l) })), path, oldPath, sinceViewed));
     },
     [result, path, oldPath, sinceViewed, select],
   );

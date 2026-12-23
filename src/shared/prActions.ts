@@ -49,12 +49,10 @@ export type MergeMethod = (typeof MERGE_METHODS)[number];
 
 /** Whether a PR can merge right now, as GitHub says. */
 export interface PrMergeStatus {
-  title: string;
   head: string;
   base: string;
-  /** The methods the repository allows, and the one to offer first. */
+  /** The methods the repository allows, its default first. */
   methods: MergeMethod[];
-  method: MergeMethod;
   /** The base branch merges through a queue, which picks the method. */
   queue: boolean;
   /** Why it can't merge now, or null if it can. */

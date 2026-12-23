@@ -2,8 +2,8 @@
 // go to the chat, and saved like the composers' drafts, so neither a failed post nor a restart loses it.
 // No React, so it can be tested on its own; PrReview.tsx renders it.
 
-import { type LineComment, type PostedReview, type PrReview, REVIEW_EVENTS, type ReviewEvent, reviewProblem } from "@shared/prActions";
-import { type FileChange, shortCommit } from "@shared/types";
+import { type DiffLine, type LineComment, type PostedReview, type PrReview, REVIEW_EVENTS, type ReviewEvent, reviewProblem } from "@shared/prActions";
+import { type DiffHunk, type FileChange, type NimisApi, shortCommit } from "@shared/types";
 import { type DiffQuote, quoteLabel } from "./diffQuotes";
 import { drafts, type DraftStore, prReviewDraftKey } from "./drafts";
 import { errorText } from "./errors";
@@ -35,7 +35,7 @@ interface ReviewState {
 }
 
 const EMPTY: ReviewDraft = { event: "comment", body: "", head: null, comments: [], approves: null, tried: [] };
-const isEmpty = (d: ReviewDraft) => d.event === "comment" && !d.body && !d.comments.length && !d.tried.length;
+export const isEmpty = (d: ReviewDraft) => d.event === "comment" && !d.body && !d.comments.length && !d.tried.length;
 const EDITED = "GitHub already has this review from an earlier try, without what you’ve changed since, or with its verdict dismissed. Submitting now adds another review, so discard what’s already there first.";
 
 function read(raw: string): ReviewDraft {
@@ -86,11 +86,18 @@ export class ReviewDrafts {
     this.edit(threadId, ref, { head, comments: [...this.get(threadId, ref).draft.comments, comment] });
   }
 
+  /** Empties the draft, forgetting what was sent too, and returns it to put back. */
+  discard(threadId: string, ref: string): ReviewDraft {
+    const { draft } = this.get(threadId, ref);
+    this.edit(threadId, ref, EMPTY);
+    return draft;
+  }
+
   /**
    * Posts the draft, which is cleared once GitHub has it and kept, with the reason, if that fails. `viewed`
    * is the commit on show. Null if it wasn't posted.
    */
-  async post(threadId: string, ref: string, viewed: string | null, send: (review: PrReview, tried: PrReview[]) => Promise<PostedReview>): Promise<PostedReview | null> {
+  async post(threadId: string, ref: string, viewed: string | null, send: NimisApi["submitPrReview"]): Promise<PostedReview | null> {
     const { draft, busy } = this.get(threadId, ref);
     const head = draft.event === "approve" ? draft.approves : (draft.head ?? viewed);
     if (busy || !head) return null;
@@ -99,7 +106,7 @@ export class ReviewDrafts {
     const same = (r: PrReview) => JSON.stringify(r) === JSON.stringify(review);
     this.set(threadId, ref, { busy: true, error: "", draft: { ...draft, tried: [...draft.tried.filter((r) => !same(r)), review] } });
     try {
-      const posted = await send(review, draft.tried);
+      const posted = await send(threadId, ref, review, draft.tried);
       if (posted.was === "older") this.set(threadId, ref, { busy: false, error: EDITED, draft: { ...draft, tried: [] } });
       else this.set(threadId, ref, { busy: false, draft: EMPTY });
       return posted.was === "older" ? null : posted;
@@ -112,7 +119,7 @@ export class ReviewDrafts {
 
 export const reviewDrafts = new ReviewDrafts();
 
-const PUSHED = "New commits were pushed to this PR. Refresh to see them first.";
+export const PUSHED = "New commits were pushed to this PR. Refresh to see them first.";
 
 /** Whether the user chose to approve the commit on show, not one since replaced. */
 export const approvesShown = ({ event, approves }: ReviewDraft, viewed: string | null) => event === "approve" && approves !== null && approves === viewed;
@@ -141,7 +148,7 @@ export function lineComment(quotes: DiffQuote[], files: FileChange[], viewed: st
   const start = { side: first.removed ? ("old" as const) : ("next" as const), line: first.start };
   const end = { side: last.removed ? ("old" as const) : ("next" as const), line: last.start + last.lines.length - 1 };
   if (start.side === "next" && end.side === "old") return "Select lines on one side of the diff.";
-  const within = ({ side, line }: LineComment["start"], hunk: NonNullable<FileChange["hunks"]>[number]) => line >= hunk[side][0] && line <= hunk[side][1];
+  const within = ({ side, line }: DiffLine, hunk: DiffHunk) => line >= hunk[side][0] && line <= hunk[side][1];
   if (file.hunks && !file.hunks.some((h) => within(start, h) && within(end, h))) return "GitHub only takes comments on changed lines and the three around them, in one place at a time.";
   return { path: file.path, start, end, body: "", label: quotes.map(quoteLabel).join(", "), code: quotes.flatMap((q) => q.lines.map((l) => (q.removed ? "−" : " ") + l)).join("\n"), ...(!file.hunks && { unchecked: true }) };
 }

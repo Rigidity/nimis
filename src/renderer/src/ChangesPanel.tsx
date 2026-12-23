@@ -24,7 +24,7 @@ import { ReviewDiff, type Display } from "./ReviewDiff";
 import type { PrThread } from "@shared/prDiscussion";
 import { PrDraftKey, PrOverview, SendFeedback, ThreadCount, Threads, usePrDiscussion } from "./PrDiscussion";
 import { CommentOnGitHub, PrActionButtons, ReviewComposer } from "./PrReview";
-import { pushedSince, showPr, type ShownPr, threadsByFile } from "./prThreads";
+import { showPr, type ShownPr, threadsByFile } from "./prThreads";
 import { generated } from "./reviewModel";
 import { useMemo, useSyncExternalStore } from "react";
 import { ChevronsDownUp, ChevronsUpDown, Columns2, WrapText, Space, ArrowUp, ArrowDown } from "lucide-react";
@@ -117,13 +117,13 @@ export function ChangesPanel({
   const discussed = usePrDiscussion(id, link, retry);
   const discussion = discussed?.discussion;
   const threads = discussion?.threads ?? NO_THREADS;
-  // The files are from when the PR was picked or refreshed; a push since then moves the comments' lines.
-  const pushed = !!discussion && !!remote && pushedSince(remote.revision, discussion.head);
   const { byFile, stray } = useMemo(() => threadsByFile(remote?.files ?? [], threads), [remote?.files, threads]);
   const shownPr = useMemo<ShownPr | undefined>(
     () => link && discussion && remote && showPr(id, link.ref, remote, discussion),
     [id, link, discussion, remote],
   );
+  // The files are from when the PR was picked or refreshed; a push since then moves the comments' lines.
+  const pushed = shownPr?.viewed === null;
   const [reviewing, review] = useState(false);
   const [commented, showCommented] = useState(false);
   const [problem, report] = useState("");
@@ -382,7 +382,7 @@ export function ChangesPanel({
         <ReviewComments {...{ id, selection, select, edit, editor, onQuote, pr: shownPr }} onReview={() => review(true)} source={turn ? `Changes in the turn that ended ${timeOnDay(turn.at)}` : source} />
         <PrDraftKey.Provider value={`${id} ${source}`}>
         {link && discussion && <SendFeedback threadId={id} prRef={source} discussion={discussion} />}
-        {shownPr && reviewing && <ReviewComposer pr={shownPr} onPosted={() => watcher.current?.refresh()} onClose={() => review(false)} />}
+        {shownPr && reviewing && <ReviewComposer key={shownPr.ref} pr={shownPr} onPosted={() => watcher.current?.refresh()} onClose={() => review(false)} />}
         <div
           ref={list}
           className="min-h-0 flex-1 overflow-y-auto pointer-coarse:overscroll-none"
@@ -651,7 +651,7 @@ function FileRow({
   }
 }
 
-function ReviewComments({
+export function ReviewComments({
   id,
   selection,
   select,
@@ -673,7 +673,8 @@ function ReviewComments({
   editor: (value: boolean) => void;
   onQuote: (q: DiffQuote[]) => void;
 }) {
-  const { pending, busy, error } = useSyncExternalStore(subscribe, () => drafts.get(id) ?? emptyBatch);
+  const get = () => drafts.get(id) ?? emptyBatch;
+  const { pending, busy, error } = useSyncExternalStore(subscribe, get, get);
   const save = (items: Pending[]) => updateBatch(id, items);
   return (
     <>

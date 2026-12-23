@@ -75,8 +75,8 @@ describe("whether a PR can merge", () => {
   } } }));
 
   it("offers the repository's methods, its default first", () => {
-    expect(status()).toMatchObject({ methods: ["merge", "squash"], method: "squash", blocked: null, autoBlocked: "Nothing is holding it back, so merge it now.", warnings: [] });
-    expect(status({}, { viewerDefaultMergeMethod: "REBASE" }).method).toBe("merge");
+    expect(status()).toMatchObject({ methods: ["squash", "merge"], blocked: null, autoBlocked: "Nothing is holding it back, so merge it now.", warnings: [] });
+    expect(status({}, { viewerDefaultMergeMethod: "REBASE" }).methods).toEqual(["merge", "squash"]);
   });
 
   it("holds an admin to the base branch's rules, and says which", () => {
@@ -88,6 +88,7 @@ describe("whether a PR can merge", () => {
     expect(status({ mergeStateStatus: "BLOCKED" }).blocked).toContain("GitHub didn’t say which");
     expect(status({ mergeStateStatus: "SOMETHING_NEW" }).blocked).toContain("GitHub didn’t say which");
     // Whatever GitHub calls the PR as a whole.
+    expect(status({ reviewDecision: "REVIEW_REQUIRED" }).blocked).toBe("It needs an approving review.");
     expect(status({ mergeStateStatus: "UNSTABLE" }, {}, [run("test", null)]).blocked).toContain("haven’t passed yet: test");
     expect(status({ mergeStateStatus: "UNSTABLE" }, {}, [run("test", "SKIPPED"), { __typename: "StatusContext", context: "ci/old", state: "EXPECTED", isRequired: true }]).blocked).toBe("Required checks haven’t passed yet: ci/old.");
   });
@@ -162,6 +163,7 @@ describe("PrActions", () => {
     t.github.setStatus("o/r", 1, { head: "c2" });
     expect(await t.prs.submitReview("o/r", 1, { ...second, head: "c2" }, [second])).toMatchObject({ was: "already" });
     expect(await t.prs.submitReview("o/r", 1, { ...second, body: "Second, fixed" }, [review({ body: "never arrived" }), second])).toMatchObject({ was: "older" });
+    expect(await t.prs.submitReview("o/r", 1, { ...second, body: "Second, fixed" }, [second, review({ body: "never arrived" })])).toMatchObject({ was: "older" });
     expect(await t.prs.submitReview("o/r", 1, { ...second, body: "" }, [second])).toMatchObject({ was: "older" });
     expect(t.github.writes).toHaveLength(2);
   });
@@ -343,6 +345,17 @@ it("acts only on PRs the thread links, and shows what came of it", async () => {
   expect((await t.backend.prDiscussion(id, ref)).threads[0]).toMatchObject({ path: "a.ts", line: 4, startLine: 3 });
   expect(await t.backend.mergePr(id, ref, request)).toBe("merged");
   await waitFor(() => t.backend.getThread(id)?.links[0].state === "merged", "the link to show it merged");
+});
+
+it("shows a PR merged from a settled thread, too", async () => {
+  const t = await makeProject();
+  const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+  await waitFor(() => t.backend.getThread(id)?.status === "idle", "the thread to finish");
+  t.github.put("octo/demo", { kind: "github-pr", number: 12, title: "Fees", state: "open", author: "dana" });
+  await t.backend.addLink(id, "https://github.com/octo/demo/pull/12", "reviewing");
+  await t.backend.settleThread(id);
+  await t.backend.mergePr(id, "octo/demo#12", { head: "c1", base: "main", method: "squash", auto: false });
+  expect(t.backend.getThread(id)).toMatchObject({ settledAt: expect.any(Number), links: [{ state: "merged" }] });
 });
 
 it("looks up earlier tries sent by the app before posting again", async () => {

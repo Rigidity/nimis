@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { FileChange } from "@shared/types";
 import type { DiffQuote } from "./diffQuotes";
 import { DraftStore } from "./drafts";
+import { ReviewComments } from "./ChangesPanel";
 import { CommentOnGitHub, MergePrompt, PrActionButtons, ReviewComposer } from "./PrReview";
 import type { ShownPr } from "./prThreads";
 import type { PrMergeStatus } from "@shared/prActions";
@@ -35,11 +36,11 @@ describe("ReviewDrafts", () => {
       return posted;
     });
     expect(await drafts.post("t", "o/r#1", "c2", send)).toEqual(posted);
-    expect(send.mock.calls).toEqual([[sent, [sent]]]);
+    expect(send.mock.calls).toEqual([["t", "o/r#1", sent, [sent]]]);
     expect(drafts.get("t", "o/r#1")).toEqual({ busy: false, error: "", draft: draft() });
     drafts.edit("t", "o/r#1", { event: "approve", approves: "c1" });
     await drafts.post("t", "o/r#1", "c2", send);
-    expect(send.mock.calls.at(-1)).toEqual([{ event: "approve", head: "c1", body: "", comments: [] }, []]);
+    expect(send.mock.calls.at(-1)).toEqual(["t", "o/r#1", { event: "approve", head: "c1", body: "", comments: [] }, []]);
   });
 
   it("remembers every send that may have arrived, through a restart, a push and edits", async () => {
@@ -50,15 +51,25 @@ describe("ReviewDrafts", () => {
     // Quits while it's being sent.
     void drafts.post("t", "o/r#1", "c1", () => new Promise(() => {}));
     const after = new ReviewDrafts(new DraftStore(() => disk));
-    const fail = vi.fn(async (_review: unknown, _tried: { head: string; body: string }[]) => Promise.reject(new Error("offline")));
+    const fail = vi.fn(async (_id: string, _ref: string, _review: unknown, _tried: { head: string; body: string }[]) => Promise.reject(new Error("offline")));
     await after.post("t", "o/r#1", "c2", fail);
     after.edit("t", "o/r#1", { body: "Two" });
     await after.post("t", "o/r#1", "c2", fail);
     await after.post("t", "o/r#1", "c2", fail);
-    expect(fail.mock.calls.map(([, tried]) => heads(tried))).toEqual([["c1 One"], ["c1 One", "c2 One"], ["c1 One", "c2 One", "c2 Two"]]);
+    expect(fail.mock.calls.map(([, , , tried]) => heads(tried))).toEqual([["c1 One"], ["c1 One", "c2 One"], ["c1 One", "c2 One", "c2 Two"]]);
     // GitHub turns out to have "One": the edited text stays, for the user to decide about.
     expect(await after.post("t", "o/r#1", "c2", async () => ({ url: "u", was: "older" }))).toBeNull();
     expect(after.get("t", "o/r#1")).toMatchObject({ error: expect.stringContaining("already has this review"), draft: { body: "Two", tried: [] } });
+  });
+
+  it("discards the whole review, with what was sent of it, until that's undone", async () => {
+    const drafts = new ReviewDrafts(new DraftStore(() => undefined));
+    drafts.add("t", "o/r#1", "c1", comment());
+    await drafts.post("t", "o/r#1", "c1", () => Promise.reject(new Error("offline")));
+    const was = drafts.discard("t", "o/r#1");
+    expect(drafts.get("t", "o/r#1")).toEqual({ busy: false, error: "", draft: draft() });
+    drafts.edit("t", "o/r#1", was);
+    expect(drafts.get("t", "o/r#1").draft).toMatchObject({ head: "c1", comments: [comment()], tried: [{ head: "c1" }] });
   });
 
   it("survives a restart, apart for each PR, and goes with its thread", () => {
@@ -167,13 +178,13 @@ describe("what the panel shows", () => {
   });
 
   it("offers only the merges that can happen, on the commit the user saw", () => {
-    const base: PrMergeStatus = { title: "Fees", head: "c1", base: "main", methods: ["merge", "squash"], method: "squash", queue: false, blocked: null, autoBlocked: "Nothing is holding it back, so merge it now.", auto: null, warnings: ["Failed, but not required: lint."] };
+    const base: PrMergeStatus = { head: "c1", base: "main", methods: ["squash", "merge"], queue: false, blocked: null, autoBlocked: "Nothing is holding it back, so merge it now.", auto: null, warnings: ["Failed, but not required: lint."] };
     /** What it says, then its buttons. */
     const show = (more: Partial<PrMergeStatus> | null, props: Partial<Parameters<typeof MergePrompt>[0]> = {}) => {
-      const html = renderToStaticMarkup(createElement(MergePrompt, { status: more ? { ...base, ...more } : undefined, viewed: "c1", busy: false, error: "", onMerge: none, onStop: none, onAgain: none, onRefresh: none, onClose: none, ...props }));
+      const html = renderToStaticMarkup(createElement(MergePrompt, { status: more ? { ...base, ...more } : undefined, viewed: "c1", busy: false, sending: false, error: "", onMerge: none, onStop: none, onAgain: none, onRefresh: none, onClose: none, ...props }));
       return [text(html.replace(/<button.*?<\/button>/g, "")), ...[...html.matchAll(/<button.*?<\/button>/g)].map(([b]) => text(b))];
     };
-    expect(show({})).toEqual(["Failed, but not required: lint. How Create a merge commit Squash into one commit", "Cancel", "Merge into main"]);
+    expect(show({})).toEqual(["Failed, but not required: lint. How Squash into one commit Create a merge commit", "Cancel", "Merge into main"]);
     const blocked = show({ blocked: "Required checks failed: test.", autoBlocked: null });
     expect(blocked[0]).toContain("It can’t merge right now. Required checks failed: test.");
     expect(blocked[0]).toContain("That can include commits pushed after c1.");
@@ -186,17 +197,18 @@ describe("what the panel shows", () => {
     for (const pushed of [show({ head: "c2" }), show({ head: "c2", autoBlocked: null }), show({ head: "c2", autoBlocked: null, auto: "auto-merge" })]) {
       expect(pushed).toEqual(["New commits were pushed to this PR, so c1 is no longer its latest. Refresh to see them before merging.", "Cancel", "Refresh the PR"]);
     }
+    expect(show(null, { busy: true })[0]).toBe("Asking GitHub whether it can merge…");
     expect(show(null, { error: "offline" })).toEqual(["offline", "Cancel", "Check again"]);
     expect(show({}, { error: "Merge commits are not allowed" })[0]).toContain("Merge commits are not allowed");
   });
 
   it("merges into the branch and from the commit it showed", () => {
     const onMerge = vi.fn();
-    const status: PrMergeStatus = { title: "Fees", head: "c1", base: "main", methods: ["squash"], method: "squash", queue: false, blocked: null, autoBlocked: null, auto: null, warnings: [] };
+    const status: PrMergeStatus = { head: "c1", base: "main", methods: ["squash"], queue: false, blocked: null, autoBlocked: null, auto: null, warnings: [] };
     // Rendered by hand, to press its buttons without a page.
     const press = (label: string) => {
       let tree: unknown;
-      const Probe = () => { tree = MergePrompt({ status, viewed: "c1", busy: false, error: "", onMerge, onStop: none, onAgain: none, onRefresh: none, onClose: none }); return null; };
+      const Probe = () => { tree = MergePrompt({ status, viewed: "c1", busy: false, sending: false, error: "", onMerge, onStop: none, onAgain: none, onRefresh: none, onClose: none }); return null; };
       renderToStaticMarkup(createElement(Probe));
       const find = (node: unknown): { onClick: () => void } | undefined => {
         if (Array.isArray(node)) return node.map(find).find(Boolean);
@@ -226,5 +238,12 @@ describe("what the panel shows", () => {
     const html = (p: ShownPr) => text(renderToStaticMarkup(createElement(CommentOnGitHub, { pr: p, selection: [{ path: "x", start: 1, removed: false, lines: ["a"] }], onAdded: none })));
     expect(html(pr())).toContain("Can’t comment on GitHub here: Select lines of one of the PR’s files.");
     expect(html(pr({ viewed: null }))).toContain("Refresh to see them first");
+  });
+
+  it("tells comments for the thread from those for GitHub", () => {
+    const html = (p?: ShownPr) => text(renderToStaticMarkup(createElement(ReviewComments, { pr: p, id: "ui", source: "", selection: [{ path: "x", start: 1, removed: false, lines: ["a"] }], select: none, edit: false, editor: none, onQuote: none, onReview: none })));
+    expect(html(pr())).toMatch(/Comment to thread Comment on GitHub/);
+    expect(html()).toContain("Comment to thread");
+    expect(html()).not.toContain("GitHub");
   });
 });

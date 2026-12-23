@@ -8835,6 +8835,13 @@ export class Backend {
   async mergePr(id: string, source: string, request: MergeRequest) {
     const { repo, number } = this.linkedPull(id, source);
     const outcome = await this.prActions.merge(repo, number, request);
+    const thread = this.store.getThread(id);
+    const link = outcome === "merged" && thread?.settledAt && thread.links.find((l) => l.ref === source);
+    if (link) {
+      // Settled threads' links aren't looked at.
+      this.store.saveLink({ ...this.store.getLink(link.id)!, state: "merged", pr: null, updatedAt: Date.now() });
+      this.emitThread(id);
+    }
     // Shows it merged, and settles the thread if that was its last open PR.
     void this.refreshLinks(id);
     return outcome;

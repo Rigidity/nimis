@@ -5,7 +5,7 @@
 import { stripVTControlCharacters } from "node:util";
 import { CHECK_STATES, type CheckLog, LOG_ERROR, type PrCheck, type PrComment, type PrDiscussion, type PrRemark, type PrThread } from "@shared/prDiscussion";
 import type { GitHub } from "./github";
-import { autoOf, checkContexts, currentChecks, failedCheck, isRunning, type Node, nodesOf, parseJson, pullQuery, rateLimitOf, REVIEW_STATE, text } from "./githubAnswers";
+import { CHECK_FIELDS, autoOf, checkContexts, currentChecks, failedCheck, isRunning, type Node, nodesOf, parseJson, pullQuery, rateLimitOf, REVIEW_STATE, text } from "./githubAnswers";
 import { githubFields } from "./links";
 
 export interface DiscussionAnswer extends PrDiscussion {
@@ -28,7 +28,7 @@ export function buildDiscussionQuery(repo: string, number: number) {
     reviews(last: ${PER_PR}) { totalCount nodes { ${COMMENT_FIELDS} submittedAt state } }
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: ${PER_PR}) { totalCount nodes { __typename
       ... on CheckRun { databaseId name status conclusion title summary detailsUrl startedAt completedAt checkSuite { databaseId app { slug name } workflowRun { event workflow { databaseId name } } } }
-      ... on StatusContext { context state description targetUrl createdAt } } } } } } }`);
+      ... on StatusContext { ${CHECK_FIELDS.status} } } } } } } }`);
 }
 
 const REVIEW_VERDICT: Record<string, PrRemark["review"]> = { APPROVED: "approved", CHANGES_REQUESTED: "changes-requested", COMMENTED: "commented", DISMISSED: "dismissed" };

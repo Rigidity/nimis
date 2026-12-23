@@ -24,7 +24,7 @@ export interface SelectedRow {
   removed: boolean;
   text: string;
 }
-export function diffQuotes(rows: SelectedRow[], path: string, oldPath?: string | null, sinceViewed = false) {
+export function diffQuotes(rows: SelectedRow[], path: string, oldPath: string | null, sinceViewed: boolean) {
   const quotes: DiffQuote[] = [];
   for (const { line, removed, text } of rows) {
     const last = quotes.at(-1);
