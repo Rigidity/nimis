@@ -545,6 +545,17 @@ it("renders the shared sidebar rows with the owning Mac's status and access", as
   thread.snoozedUntil = Date.now() + 3600000;
   expect(rows()).toContain('aria-label="Unsnooze"');
   expect(rows()).toContain("Back ");
+  // Only this Mac's assistants can be dragged, whether snoozed or not, except while being renamed.
+  const draggable = () => rows().includes('<div class="relative pt-1" draggable="true">');
+  for (const snoozedUntil of [thread.snoozedUntil, null]) {
+    thread.snoozedUntil = snoozedUntil;
+    for (const [machine, renamingId, expected] of [[host, null, false], [undefined, null, true], [undefined, "t", false]] as const) {
+      Object.assign(props, { host: machine, renamingId });
+      expect(draggable()).toBe(expected);
+    }
+  }
+  Object.assign(props, { host, renamingId: null });
+  thread.snoozedUntil = Date.now() + 3600000;
 
   props.source.push({ ...project, id: "other", name: "other", path: "/work/other" });
   thread.assistant = false;
