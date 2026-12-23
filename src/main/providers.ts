@@ -6,12 +6,15 @@ import type { Thread } from "@shared/types";
 import type { ForkPoint } from "@shared/forks";
 import type { ProviderId } from "@shared/providers";
 import { ClaudeRunner, readClaudeTranscript } from "./claude/runner";
+import { askClaudeSide } from "./claude/side";
 import { ClaudeTitler } from "./claude/titler";
 import { readClaudeUsage } from "./claude/usageReader";
 import { CodexRunner, forkCodexSession, readCodexTranscript } from "./codex/runner";
+import { askCodexSide } from "./codex/side";
 import { CodexTitler } from "./codex/titler";
 import { readCodexUsage } from "./codex/usageReader";
 import type { Transcript } from "./resume";
+import type { SideAsker } from "./sideChat";
 import type { AgentRunner, PlanUsageReport, RunnerHooks } from "./runner";
 import type { TitleContext, TitleReply, Titler } from "./titler";
 
@@ -47,6 +50,9 @@ export async function forkSessionAt(provider: ProviderId, cwd: string, at: Pick<
       return forkCodexSession(cwd, at);
   }
 }
+
+/** Asks a read-only copy of a session one question (see sideChat.ts). */
+export const askSide: SideAsker = (request, hooks) => (request.provider === "claude" ? askClaudeSide : askCodexSide)(request, hooks);
 
 /** Names threads with whichever provider the utility model belongs to. */
 export class ProviderTitler implements Titler {

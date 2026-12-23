@@ -11,7 +11,7 @@ import { AssistantUpdatesCard, ProjectUpdatesCard } from "./AssistantUpdates";
 import { checkCommand } from "./slashCommands";
 import { CommandTextarea } from "./CommandTextarea";
 import { CodexModels, useModelDiscovery, modelPickerOpen, useCodexModels } from "./codexModels";
-import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowRightLeft, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, Pin, ListChecks, MessageSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { AlarmClock, AlarmClockOff, ArrowDownWideNarrow, ArrowRightLeft, ArrowUp, Bell, Bot, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, Cpu, Ellipsis, FileDiff, FileText, FolderPlus, Gauge, GitBranch, GitFork, GitPullRequest, GitPullRequestArrow, Globe, HardDrive, Pin, ListChecks, MessageCircleQuestion, MessageSquare, Palette, Mic, Pencil, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Smartphone, Sparkles, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createContext, type CSSProperties, type DragEvent, Fragment, memo, Profiler, type ReactNode, type RefObject, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -97,9 +97,10 @@ import { type DiffQuote, quoteBlock, quoteLabel } from "./diffQuotes";
 import { joinReply, type MessageRef, replyBlock, splitReply } from "@shared/messageRefs";
 import { ReplyQuote, useQuoteCheck } from "./MessageRefs";
 import { ChangeCounts } from "./ChangeCounts";
-import { ChangesPanel, useChangesPanel } from "./ChangesPanel";
+import { ChangesPanel } from "./ChangesPanel";
+import { SideChatPanel } from "./SideChat";
 import { useTurnChanges } from "./turnChanges";
-import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelPlacement, useThreadTab } from "./panelLayout";
+import { type PanelChange, type PanelId, type PanelState, panelActionLabel, panelLayout, showPanel, type ThreadTab, togglePanel, usePanelOpen, usePanelPlacement, useThreadTab } from "./panelLayout";
 import { useChangeTotals } from "./changeTotals";
 import { defaultAssistantHome } from "./assistantHome";
 import { AssistantCard, GlassesCard, PhoneNotificationsCard, VoiceShortcutCard } from "./Assistant";
@@ -151,7 +152,7 @@ import { type MessageFocus, Timeline } from "./Timeline";
 import { SearchField, SearchResults, useSearch } from "./Search";
 import { resultMessage } from "./searchView";
 import { listenForStop } from "./stopShortcut";
-import { focusAtEnd, holdsKeys, shouldFocusComposer } from "./typeToFocus";
+import { focusAtEnd, holdsKeys, shouldFocusComposer, SIDE_CHAT, typingSideChat } from "./typeToFocus";
 import { voiceShortcutLabel } from "./voice";
 import { insertIntoDraft, useSpeechState, VoiceInput } from "./VoiceInput";
 import { useInConversation, VoiceConversationControl } from "./VoiceConversation";
@@ -1964,6 +1965,7 @@ const TAB_LABELS: Record<ThreadTab, { label: string; icon: ReactNode }> = {
   chat: { label: "Chat", icon: <MessageSquare /> },
   changes: { label: "Changes", icon: <FileDiff /> },
   browser: { label: "Browser", icon: <Globe /> },
+  sideChat: { label: "Side chat", icon: <MessageCircleQuestion /> },
   agent: { label: "Sub-agent", icon: <Bot /> },
 };
 
@@ -2052,11 +2054,13 @@ const ThreadView = memo(function ThreadView({
   const forkAt = useCallback((seq: number) => onFork(thread.projectId, thread.id, seq), [onFork, thread.projectId, thread.id]);
   const narrow = useNarrow();
   const browser = useBrowserPanel(thread.id);
-  const [changesOpen, setChangesOpen] = useChangesPanel(thread.id);
+  const [changesOpen, setChangesOpen] = usePanelOpen("changes", thread.id);
   const changeTotals = useChangeTotals(thread.id);
   // Each panel sits beside the chat or in a tab of its own (see panelLayout).
   const [changesPlacement, setChangesPlacement] = usePanelPlacement("changes");
   const [browserPlacement, setBrowserPlacement] = usePanelPlacement("browser");
+  const [sideChatPlacement, setSideChatPlacement] = usePanelPlacement("sideChat");
+  const [sideChatOpen, setSideChatOpen] = usePanelOpen("sideChat", thread.id);
   const [agentPlacement, setAgentPlacement] = usePanelPlacement("agent");
   const [openAgent, setOpenAgent] = useOpenSubagent(thread.id);
   // Where Timeline renders the open sub-agent, once its panel is on screen.
@@ -2066,9 +2070,11 @@ const ThreadView = memo(function ThreadView({
   const panelState: PanelState = {
     changesOpen,
     browserOpen: browser.open,
+    sideChatOpen,
     agentOpen: openAgent !== null,
     changes: narrow ? "tab" : changesPlacement,
     browser: narrow ? "tab" : browserPlacement,
+    sideChat: narrow ? "tab" : sideChatPlacement,
     agent: narrow ? "tab" : agentPlacement,
     tab,
   };
@@ -2090,6 +2096,7 @@ const ThreadView = memo(function ThreadView({
     if (change.changesOpen !== undefined) setChangesOpen(change.changesOpen);
     if (change.changesOpen === false) pickChanges("");
     if (change.browserOpen !== undefined) browser.setOpen(change.browserOpen);
+    if (change.sideChatOpen !== undefined) setSideChatOpen(change.sideChatOpen);
     if (change.agentOpen === false) setOpenAgent(null);
     if (change.tab !== undefined) setTab(change.tab);
   };
@@ -2117,10 +2124,25 @@ const ThreadView = memo(function ThreadView({
   /** Moves a panel beside the chat or into a tab, showing it there. */
   const place = (id: PanelId, inTab: boolean) => {
     const placement = inTab ? "tab" : "side";
-    ({ changes: setChangesPlacement, browser: setBrowserPlacement, agent: setAgentPlacement })[id](placement);
+    ({ changes: setChangesPlacement, browser: setBrowserPlacement, sideChat: setSideChatPlacement, agent: setAgentPlacement })[id](placement);
     apply(showPanel({ ...panelState, [id]: placement }, id, true));
   };
-  const toggle = (id: PanelId) => apply(togglePanel(panelState, id).change);
+  // Opening the side chat puts the cursor in it. One left open beside the chat doesn't take it when you come back.
+  const openingSideChat = useRef(false);
+  useEffect(() => {
+    openingSideChat.current = false;
+  });
+  /** Closes the side chat for good. Another panel opening over it only hides it. */
+  const endSideChat = () => {
+    apply(showPanel(panelState, "sideChat", false));
+    void window.nimis.closeSideChat(thread.id).catch(showError);
+  };
+  const toggle = (id: PanelId) => {
+    const { action, change } = togglePanel(panelState, id);
+    if (id === "sideChat" && action === "hide") return endSideChat();
+    openingSideChat.current = id === "sideChat";
+    apply(change);
+  };
   const panels = panelLayout(panelState);
   /** The panel on screen: beside the chat, or in place of it on its own tab. */
   const panel = panels.shown === "chat" ? panels.side : panels.shown;
@@ -2196,23 +2218,31 @@ const ThreadView = memo(function ThreadView({
     }, () => void interruptThread(thread.id));
   }, [busy, panels.shown, thread.id, lastMessage]);
 
-  // Typing anywhere else in the thread goes to the composer, so you don't have to click it first.
+  // Typing anywhere else in the thread goes to the composer, or in the side chat to its own box, so you don't have to click it first.
   // Capture phase, so the control that had focus never acts on the key (see shouldFocusComposer).
   useEffect(() => {
+    let clicked: Element | null = null;
+    const onPointerDown = (e: PointerEvent) => {
+      clicked = e.target instanceof Element ? e.target.closest(SIDE_CHAT) : null;
+    };
     const onKeyDown = (e: KeyboardEvent) => {
-      const el = composer.current;
+      const target = e.target instanceof Element ? e.target : null;
+      const el = typingSideChat(target === document.body ? null : target, clicked)?.querySelector("textarea") ?? composer.current;
       // Not while another tab hides the chat.
       if (!el || el.disabled || !el.offsetParent) return;
       const { key, ctrlKey, metaKey, isComposing } = e;
-      const target = e.target instanceof Element ? e.target : null;
       if (!shouldFocusComposer({ key, ctrlKey, metaKey, isComposing, target })) return;
       // Focusing during keydown sends the key's character to the composer.
       focusAtEnd(el);
       // Keep the key from the control that had focus; with none, leave it for document-level hotkeys.
       if (target && target !== document.body) e.stopPropagation();
     };
+    window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
   }, []);
   // What the command palette can do here, kept current as the browser panel opens and closes.
   useEffect(() => {
@@ -2316,11 +2346,11 @@ const ThreadView = memo(function ThreadView({
           </div>
         </div>
         {panels.tabs.length > 1 && <ThreadTabs tabs={panels.tabs} shown={panels.shown} onShow={setTab} />}
-        {(["changes", "browser"] as const).map((id) => {
+        {(["changes", "browser", "sideChat"] as const).map((id) => {
           if (id === "changes" && thread.projectId === NO_PROJECT) return null;
           const { action } = togglePanel(panelState, id);
           return (
-            <IconButton key={id} label={panelActionLabel(action, id)} onClick={() => toggle(id)} className={cn(action !== "show" && "bg-accent text-foreground")}>
+            <IconButton key={id} label={id === "sideChat" && action === "hide" ? "Close side chat" : panelActionLabel(action, TAB_LABELS[id].label.toLowerCase())} onClick={() => toggle(id)} className={cn(action !== "show" && "bg-accent text-foreground")}>
               {TAB_LABELS[id].icon}
             </IconButton>
           );
@@ -2445,6 +2475,21 @@ const ThreadView = memo(function ThreadView({
               setTab("chat");
               requestAnimationFrame(() => composer.current?.focus());
             }} thread={thread} turns={turns} picked={pickedChanges} onPick={pickChanges} tab={panels.shown === "changes"} onPlacement={narrow ? undefined : (inTab) => place("changes", inTab)} onHide={() => showChanges(false)} />
+          ) : panel === "sideChat" ? (
+            <LinksContext.Provider value={linksContext}>
+              <SideChatPanel
+                threadId={thread.id}
+                agent={agentName(thread.provider)}
+                tab={panels.shown === "sideChat"}
+                focus={openingSideChat.current || panels.shown === "sideChat"}
+                onSend={canCompose ? (text) => {
+                  setTab("chat");
+                  requestAnimationFrame(() => draftReply(text));
+                } : undefined}
+                onPlacement={narrow ? undefined : (inTab) => place("sideChat", inTab)}
+                onClose={endSideChat}
+              />
+            </LinksContext.Provider>
           ) : panel === "agent" ? (
             <SubagentPanel
               tab={panels.shown === "agent"}

@@ -29,20 +29,6 @@ const WIDTH_KEY = "nimis.changesPanelWidth";
 /** Where the panel's notices sit: below its header, in the scrolling list. */
 const NOTICE = "px-6 py-16";
 
-/** Threads whose changes panel is open, kept while the app runs so switching threads doesn't lose it. */
-const openPanels = new Set<string>();
-
-/** Whether the thread's changes panel is open. ThreadView is keyed by thread, so the id never changes under it. */
-export function useChangesPanel(threadId: string) {
-  const [open, setOpenState] = useState(() => openPanels.has(threadId));
-  const setOpen = (value: boolean) => {
-    if (value) openPanels.add(threadId);
-    else openPanels.delete(threadId);
-    setOpenState(value);
-  };
-  return [open, setOpen] as const;
-}
-
 const STATUS: Record<FileChangeStatus, { letter: string; label: string; className: string }> = {
   added: { letter: "A", label: "Added", className: "text-success" },
   modified: { letter: "M", label: "Modified", className: "text-warning" },

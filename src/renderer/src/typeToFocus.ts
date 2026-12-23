@@ -40,6 +40,18 @@ export function shouldFocusComposer(e: KeyLike): boolean {
   return !holdsKeys(e.target);
 }
 
+/** The side chat's panel, whose own text box takes what's typed in it. */
+export const SIDE_CHAT = "[data-side-chat]";
+
+/**
+ * The side chat typing should go to, if any: the one focus is in, or with focus nowhere (after clicking
+ * its text, or a button that went away) the one clicked last. `focused` is null when nothing has focus.
+ */
+export function typingSideChat<T extends { closest(selector: string): T | null; isConnected: boolean }>(focused: T | null, clicked: T | null): T | null {
+  if (focused) return focused.closest(SIDE_CHAT);
+  return clicked?.isConnected ? clicked : null;
+}
+
 /** Focuses a text field with the cursor after its text, where typing continues a draft. */
 export function focusAtEnd(el: HTMLTextAreaElement) {
   el.focus({ preventScroll: true });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type PanelAction, type PanelState, panelActionLabel, panelLayout, showPanel, togglePanel } from "./panelLayout";
 
-const closed: PanelState = { changesOpen: false, browserOpen: false, agentOpen: false, changes: "side", browser: "side", agent: "side", tab: "chat" };
+const closed: PanelState = { changesOpen: false, browserOpen: false, sideChatOpen: false, agentOpen: false, changes: "side", browser: "side", sideChat: "side", agent: "side", tab: "chat" };
 
 describe("panelLayout", () => {
   it("shows only the chat when no panel is open", () => {
@@ -16,6 +16,18 @@ describe("panelLayout", () => {
   it("puts a sub-agent beside the chat over the changes, but under the browser", () => {
     expect(panelLayout({ ...closed, changesOpen: true, agentOpen: true })).toEqual({ tabs: ["chat"], shown: "chat", side: "agent" });
     expect(panelLayout({ ...closed, browserOpen: true, agentOpen: true })).toEqual({ tabs: ["chat"], shown: "chat", side: "browser" });
+  });
+
+  it("keeps a side chat beside the chat over the others, even when the browser opens by itself", () => {
+    const open = { ...closed, changesOpen: true, agentOpen: true, sideChatOpen: true };
+    expect(panelLayout(open).side).toBe("sideChat");
+    const withBrowser = { ...open, browserOpen: true };
+    expect(panelLayout(withBrowser).side).toBe("sideChat");
+    // The browser is there once it's asked for.
+    const { action, change } = togglePanel(withBrowser, "browser");
+    expect(action).toBe("show");
+    expect(panelLayout({ ...withBrowser, ...change }).side).toBe("browser");
+    expect(panelLayout({ ...open, sideChat: "tab", tab: "sideChat" })).toEqual({ tabs: ["chat", "sideChat"], shown: "sideChat", side: null });
   });
 
   it("gives each open panel placed in a tab a tab of its own, in a fixed order", () => {

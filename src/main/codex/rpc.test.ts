@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "../../test/helpers";
@@ -21,6 +21,17 @@ describe("processTransport", () => {
     expect(tracked).toHaveLength(1);
     const pid = tracked[0].pid!;
     expect(Number(execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim())).toBe(pid);
+    await transport.close();
+  });
+
+  it("starts a particular binary with its arguments when it's given one", async () => {
+    const dir = tempDir();
+    const codex = join(dir, "other-codex");
+    writeFileSync(codex, `#!/bin/sh\necho "$@" > "${join(dir, "args")}"\ncat > /dev/null\n`);
+    chmodSync(codex, 0o755);
+    vi.stubEnv("NIMIS_CODEX", "/nowhere/codex");
+    const transport = processTransport(dir, undefined, { binary: codex, args: ["-c", "a=b"] });
+    await vi.waitFor(() => expect(readFileSync(join(dir, "args"), "utf8")).toBe("app-server -c a=b\n"));
     await transport.close();
   });
 });

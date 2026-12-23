@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { holdsKeys, type KeyLike, shouldFocusComposer } from "./typeToFocus";
+import { holdsKeys, type KeyLike, shouldFocusComposer, SIDE_CHAT, typingSideChat } from "./typeToFocus";
 
 /** A stand-in element that `closest` matches against any of the given selector parts. */
 const el = (...matches: string[]) => ({
@@ -80,5 +80,23 @@ describe("holdsKeys", () => {
     expect(holdsKeys(el("button"))).toBe(false);
     expect(holdsKeys(body)).toBe(false);
     expect(holdsKeys(null)).toBe(false);
+  });
+});
+
+describe("typingSideChat", () => {
+  interface Fake { closest(selector: string): Fake | null; isConnected: boolean }
+  const panel: Fake = { closest: (selector) => (selector === SIDE_CHAT ? panel : null), isConnected: true };
+  const inside: Fake = { closest: panel.closest, isConnected: true };
+  const outside: Fake = { closest: () => null, isConnected: true };
+
+  it("is the one focus is in, wherever was clicked last", () => {
+    expect(typingSideChat(inside, null)).toBe(panel);
+    expect(typingSideChat(outside, panel)).toBeNull();
+  });
+
+  it("is the one clicked last when nothing has focus, while it's open", () => {
+    expect(typingSideChat(null, panel)).toBe(panel);
+    expect(typingSideChat(null, null)).toBeNull();
+    expect(typingSideChat<Fake>(null, { ...panel, isConnected: false })).toBeNull();
   });
 });

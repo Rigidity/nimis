@@ -21,8 +21,14 @@ export interface CodexTransport {
   close(): Promise<void>;
 }
 
+/** A particular binary to start the app server from, and arguments for it. */
+export interface CodexLaunch {
+  binary: string;
+  args: string[];
+}
+
 /** `track` records the app server's process (see RunnerHooks.track). */
-export type TransportFactory = (cwd: string, track?: (child: SessionChild) => void) => CodexTransport;
+export type TransportFactory = (cwd: string, track?: (child: SessionChild) => void, launch?: CodexLaunch) => CodexTransport;
 
 /** An error the server answered a request with. */
 export class CodexRpcError extends Error {
@@ -70,11 +76,12 @@ export function findCodex(env: NodeJS.ProcessEnv = process.env): string | null {
 export function processTransport(
   cwd: string,
   track?: (child: SessionChild) => void,
+  launch?: CodexLaunch,
 ): CodexTransport {
-  const binary = findCodex();
+  const binary = launch?.binary ?? findCodex();
   if (!binary) throw new Error("Codex isn't installed: Nimis looks for the Codex app, or the codex command.");
   // In a process group of its own, so what it starts can be told from nimis's own processes and stopped with it.
-  const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server"], { cwd, stdio: ["pipe", "pipe", "pipe"], detached: true });
+  const child: ChildProcessByStdio<Writable, Readable, Readable> = spawn(binary, ["app-server", ...(launch?.args ?? [])], { cwd, stdio: ["pipe", "pipe", "pipe"], detached: true });
   track?.(child);
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {
@@ -139,13 +146,14 @@ export class CodexConnection {
     });
   }
 
-  /** Starts the session: what nimis is, and that it uses the experimental API (for nimis's own tools). */
-  async initialize(): Promise<void> {
-    await this.request("initialize", {
+  /** Starts the session: what nimis is, and that it uses the experimental API (for nimis's own tools). Returns what the server says it is. */
+  async initialize(): Promise<Record<string, unknown>> {
+    const server = await this.request<Record<string, unknown> | null>("initialize", {
       clientInfo: { name: "nimis", title: "Nimis", version: "1.0.0" },
       capabilities: { experimentalApi: true },
     });
     this.notify("initialized");
+    return server ?? {};
   }
 
   /** onResult observes a reply in wire order, before notifications in the same chunk. */

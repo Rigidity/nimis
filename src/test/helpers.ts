@@ -12,6 +12,7 @@ import { Backend, type BackendOptions } from "../main/backend";
 import { MIGRATIONS, Store } from "../main/db";
 import { FakeRunner, type FakeRunnerOptions, readFakeTranscript, forkFakeSession } from "../sandbox/fakeRunner";
 import { FakeGitHub } from "../sandbox/fakeGitHub";
+import { fakeAskSide } from "../sandbox/fakeSideChat";
 import { FakeTitler } from "../sandbox/fakeTitler";
 import type { Titler } from "../main/titler";
 import type { AgentRunner, RunnerHooks } from "../main/runner";
@@ -202,7 +203,7 @@ export async function makeBackend(dir: string, options: BackendTestOptions = {})
     const runner = new FakeRunner(thread, hooks, { timeScale: 0.02, github, ...options.fake });
     runners.push(runner);
     return runner;
-  }, titler, github, { readTranscript: readFakeTranscript, forkSession: forkFakeSession, resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, countChangesOnStart: false, changesDelayMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
+  }, titler, github, { readTranscript: readFakeTranscript, forkSession: forkFakeSession, askSide: fakeAskSide(0.02), resumeGapMs: 10, githubPollIntervalMs: 0, devServerPollMs: 0, countChangesOnStart: false, changesDelayMs: 20, imagesDir: join(dir, "images"), clones: { env: githubRemotes(dir).env }, ...options.backend });
   await backend.updateSettings({ worktreesDir: join(dir, "worktrees"), branchPrefix: "test/" });
   return {
     store,

@@ -57,6 +57,20 @@ The agent gets who wrote the message, when, the quoted text (up to 2,000 charact
 
 This works in threads on this computer and from a paired phone. Messages in a [linked desktop's](linked-devices.md) threads don't offer Reply or Copy reference yet. A reference pasted there is sent as text, and one to a [hidden thread](linked-devices.md#hide-threads-from-other-computers) in a visible thread is left out of what linked desktops see. A quoted assistant message is part of the message quoting it, so linked desktops see it there.
 
+## Side chats
+
+**Show side chat** in a thread's header opens a panel for questions about the thread. You can ask while its turn is running: the answer comes from the conversation so far, and the thread never sees it. **Send to thread** puts an answer in the thread's message box, as plain text, for you to edit and send.
+
+Each question goes to a new copy of the session as it is by then, so later questions see what the thread has done since. The copy uses the thread's model and effort. It's kept only in memory and ends with its answer.
+
+A side chat can read the thread's folder but change nothing, whatever the thread's permission mode. It can't reach the network or use Nimis's tools, your MCP servers or your hooks. With Claude Code it can read and search files. With Codex it can also run commands, such as `git log`, in a sandbox that only reads: the folder, the repository's history, your Git settings and the system files commands need. This needs Codex 0.177 or later, and the panel says so if yours is older.
+
+Closing the panel discards the chat, on every device. So does quitting Nimis, rolling the thread back or undoing that, starting an assistant's new session, deleting the thread, or removing its folder or project. Opening another panel over it, or switching threads, keeps it. Settling the thread stops an answer being written.
+
+Usage includes what each answer cost, except one you stop in Claude Code, which ends before its cost is known. In Claude Code, the first question can't use the thread's prompt cache, so on a long thread it costs more than the ones right after it. Side chats stop with the provider's threads at your usage limit.
+
+They work on a paired phone too. A linked Mac's thread has side chats only on that Mac. Agents can't use them.
+
 ## Tasks without a project
 
 On desktop or phone, use **No project → +** in the sidebar, or **New thread without a project** on the welcome screen. No repositories need to be registered. Each thread has its own folder under the app data directory (`general/<thread id>`) and its own browser partition. Reopening or resuming uses that same folder. Deleting the thread removes an empty folder and leaves saved files in place. Normal provider permissions still apply. The working directory alone does not restrict filesystem access.

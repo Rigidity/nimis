@@ -6,6 +6,7 @@ import { type ModelChoice, type ProviderId, providerLabel } from "./providers";
 import type { ScheduleWhen } from "./schedule";
 import type { ThemeChoice, ThemeState } from "./theme";
 import type { PromptTemplate, TemplateInput } from "./templates";
+import type { SideExchange } from "./sideChat";
 import type { PrAssignment } from "./workDecision";
 import type { MainPerfStats } from "./perf";
 import type { WorkerModels } from "./workerModels";
@@ -1950,6 +1951,8 @@ export type BackendEvent =
   | { type: "viewed-changed"; threadId: string; key: string; marked: boolean }
   /** A thread's change totals were counted again (and differ), or it no longer has any to show (null). Not persisted. */
   | { type: "changes-updated"; threadId: string; totals: ChangeTotals | null }
+  /** The thread's side chat changed. It was discarded if empty, and `ended` says why when the user didn't close it. With `from`, the exchanges before that one are as they were, and left out. Not persisted. */
+  | { type: "side-chat-updated"; threadId: string; exchanges: SideExchange[]; from?: number; ended?: string }
   /** Another of the thread's turns was recorded (see NimisApi.turnChanges). Not persisted. */
   | { type: "turn-changes-updated"; threadId: string }
   /**
@@ -2235,6 +2238,14 @@ export interface NimisApi {
    * no longer has the preview's `state`, nothing changes.
    */
   rollBack(threadId: string, seq: number, state: string): Promise<void>;
+  /** The thread's side chat so far (see src/main/sideChat.ts), empty without one. */
+  sideChat(threadId: string): Promise<SideExchange[]>;
+  /** Asks about the thread as it is now, without its session knowing. The answer comes in side-chat-updated events. */
+  askSideChat(threadId: string, question: string): Promise<void>;
+  /** Stops the answer being written, keeping what's there. */
+  stopSideChat(threadId: string): Promise<void>;
+  /** Discards the side chat, on every device showing it. */
+  closeSideChat(threadId: string): Promise<void>;
   /** An empty title hands naming back to nimis, which generates a new one. */
   renameThread(threadId: string, title: string): Promise<void>;
   /** Generates a new title now, even for a thread you named, and lets nimis keep it current. */
