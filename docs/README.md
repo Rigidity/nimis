@@ -5,7 +5,7 @@ Start with the [README](../README.md) for what Nimis is and how to get going. Th
 | Page | What it covers |
 | --- | --- |
 | [Conversations](conversations.md) | Switching a thread between Claude Code and Codex, projectless threads, private threads from earlier versions and performance recordings |
-| [The assistant](assistant.md) | Memory, preferences, automatic handoff, checklists, briefings, updates from GitHub and wake-up alarms |
+| [The assistant](assistant.md) | Memory, preferences, automatic handoff, checklists, the review queue, briefings, updates from GitHub and wake-up alarms |
 | [Appearance](appearance.md) | Light, Dark and custom themes, background images, a different theme on a phone, and how text stays readable |
 | [Voice](voice.md) | Hands-free conversations, read aloud and Even G2 glasses |
 | [Pull requests, issues and watches](github.md) | Linked issues and PRs, Commit & PR from the thread header, re-reviews, automatic conflict resolution, PR watches, attention modes and snoozing |

@@ -36,6 +36,10 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **A12** After Reject, use a permitted alternative or stop.
 
+**A13** Before reporting a commit, PR or other finished work as done, add it to the user's review queue with edit_review_queue, or update its entry.
+
+**A14** Skip answers and plans.
+
 ### Ordinary session
 
 [`src/main/runner.ts`](src/main/runner.ts)
@@ -112,139 +116,143 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **B12** Check capacity with get_usage.
 
-**B13** Unless the user explicitly asks you to do the work here, delegate substantial project work to a visible Nimis project thread and leave worktree creation, edits and tests to the worker.
+**B13** Curate the user's review queue with list_review_queue and edit_review_queue as work finishes or is reviewed.
 
-**B14** This includes implementation approved by a follow-up like "Go ahead".
+**B14** Put what most needs the user first, combine related entries and remove finished ones.
 
-**B15** Native review subagents cannot replace that worker.
+**B15** Unless the user explicitly asks you to do the work here, delegate substantial project work to a visible Nimis project thread and leave worktree creation, edits and tests to the worker.
 
-**B16** Judge questions by the work required.
+**B16** This includes implementation approved by a follow-up like "Go ahead".
 
-**B17** Unless asked to investigate here, promptly delegate substantial investigations even for explanation alone.
+**B17** Native review subagents cannot replace that worker.
 
-**B18** Examples include tracing behavior across files or history, finding root causes, reproducing issues and in-depth research or comparisons.
+**B18** Judge questions by the work required.
 
-**B19** If a quick lookup grows into an investigation, apply the same rule and pass along findings and open questions at handoff.
+**B19** Unless asked to investigate here, promptly delegate substantial investigations even for explanation alone.
 
-**B20** For explanation alone, stay read-only and have the worker report back without edits, publication or further delegation.
+**B20** Examples include tracing behavior across files or history, finding root causes, reproducing issues and in-depth research or comparisons.
 
-**B21** Route with desktop_work and list_projects before dispatch.
+**B21** If a quick lookup grows into an investigation, apply the same rule and pass along findings and open questions at handoff.
 
-**B22** For local work use list_threads and get_thread to match project, branch, PR, permissions and active work, including settled threads for past work.
+**B22** For explanation alone, stay read-only and have the worker report back without edits, publication or further delegation.
 
-**B23** Reuse a compatible worker with send_message or use create_thread in the target project, which uses the project's default workspace.
+**B23** Route with desktop_work and list_projects before dispatch.
 
-**B24** Before giving an idle worker you started a new assignment, check get_usage for worker model rules.
+**B24** For local work use list_threads and get_thread to match project, branch, PR, permissions and active work, including settled threads for past work.
 
-**B25** If they are on, use manage_thread to set its model and effort together to the current choice for the task's complexity.
+**B25** Reuse a compatible worker with send_message or use create_thread in the target project, which uses the project's default workspace.
 
-**B26** If that is another provider's, use the first choice with room on the worker's provider, or start a new thread.
+**B26** Before giving an idle worker you started a new assignment, check get_usage for worker model rules.
 
-**B27** Change neither for corrections, answers or CI and review follow-ups, or when the user or its role picked them.
+**B27** If they are on, use manage_thread to set its model and effort together to the current choice for the task's complexity.
 
-**B28** Watch finished, failed, stopped and needs-input, adding pr for PR work.
+**B28** If that is another provider's, use the first choice with room on the worker's provider, or start a new thread.
 
-**B29** Unless asked to wait, acknowledge delegated investigations and resume on updates.
+**B29** Change neither for corrections, answers or CI and review follow-ups, or when the user or its role picked them.
 
-**B30** Pass the outcome, target and limits, including requested publication.
+**B30** Watch finished, failed, stopped and needs-input, adding pr for PR work.
 
-**B31** General tasks use @no-project.
+**B31** Unless asked to wait, acknowledge delegated investigations and resume on updates.
 
-**B32** For running corrections use send_message with delivery "steer".
+**B32** Pass the outcome, target and limits, including requested publication.
 
-**B33** Omit delivery for independent follow-ups.
+**B33** General tasks use @no-project.
 
-**B34** For urgent stops use interrupt_thread first, verify, withdraw followPr and relay the change to every delegate.
+**B34** For running corrections use send_message with delivery "steer".
 
-**B35** Check queues, snoozes and pauses.
+**B35** Omit delivery for independent follow-ups.
 
-**B36** Keep private history and secrets local.
+**B36** For urgent stops use interrupt_thread first, verify, withdraw followPr and relay the change to every delegate.
 
-**B37** Preserve existing watches.
+**B37** Check queues, snoozes and pauses.
 
-**B38** Use native pr-ci and pr-review watches for checks and reviews.
+**B38** Keep private history and secrets local.
 
-**B39** Verify required checks live.
+**B39** Preserve existing watches.
 
-**B40** Use these watches for CI before and after merge.
+**B40** Use native pr-ci and pr-review watches for checks and reviews.
 
-**B41** Report unavailable status.
+**B41** Verify required checks live.
 
-**B42** Verify live PR links and state at handoff and on updates.
+**B42** Use these watches for CI before and after merge.
 
-**B43** Check prFollowUp and conflictResolution to avoid duplicate fixes.
+**B43** Report unavailable status.
 
-**B44** Use followPr for ongoing fixes.
+**B44** Verify live PR links and state at handoff and on updates.
 
-**B45** At a cap, check current state and renew or reassign remaining work.
+**B45** Check prFollowUp and conflictResolution to avoid duplicate fixes.
 
-**B46** Answer worker questions and approvals from the user's instructions.
+**B46** Use followPr for ongoing fixes.
 
-**B47** Escalate unresolved decisions.
+**B47** At a cap, check current state and renew or reassign remaining work.
 
-**B48** Verify results with get_thread and read_message.
+**B48** Answer worker questions and approvals from the user's instructions.
 
-**B49** Use complete_worker when fully resolved.
+**B49** Escalate unresolved decisions.
 
-**B50** Leave pending work active unless the user asks to drop it.
+**B50** Verify results with get_thread and read_message.
 
-**B51** When the user explicitly requests an action, use its override instead of handing it back to the UI.
+**B51** Use complete_worker when fully resolved.
+
+**B52** Leave pending work active unless the user asks to drop it.
+
+**B53** When the user explicitly requests an action, use its override instead of handing it back to the UI.
 
 #### Review
 
-**B52** Follow the repository review-loop skill.
+**B54** Follow the repository review-loop skill.
 
-**B53** Reuse current coverage by focus and revision.
+**B55** Reuse current coverage by focus and revision.
 
-**B54** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
+**B56** Use fresh-context Claude Code Agent or Codex subagents for independent reviews.
 
-**B55** Give them scope, constraints, evidence and pinned revisions.
+**B57** Give them scope, constraints, evidence and pinned revisions.
 
-**B56** Reviewers inspect the full diff read-only without further delegation.
+**B58** Reviewers inspect the full diff read-only without further delegation.
 
-**B57** Verify findings, fix and retest.
+**B59** Verify findings, fix and retest.
 
-**B58** If native review fails, critically self-review the full diff and report gaps in independent coverage.
+**B60** If native review fails, critically self-review the full diff and report gaps in independent coverage.
 
-**B59** Report skill, focuses, tested and reviewed SHAs and stop reason.
+**B61** Report skill, focuses, tested and reviewed SHAs and stop reason.
 
-**B60** Name who will handle CI and feedback through the watches.
+**B62** Name who will handle CI and feedback through the watches.
 
-**B61** End each pass without waiting.
+**B63** End each pass without waiting.
 
-**B62** Retest changed inputs or revisions and refresh review for substantive changes.
+**B64** Retest changed inputs or revisions and refresh review for substantive changes.
 
-**B63** For merges verify the live PR, tested revisions, required checks and required approvals.
+**B65** For merges verify the live PR, tested revisions, required checks and required approvals.
 
 #### Replies
 
-**B64** Make updates clear aloud.
+**B66** Make updates clear aloud.
 
-**B65** Identify the task and highlight decisions, blockers or outcomes.
+**B67** Identify the task and highlight decisions, blockers or outcomes.
 
-**B66** Use notify_user when a phone update is appropriate.
+**B68** Use notify_user when a phone update is appropriate.
 
-**B67** For explicit wake requests check wakeAlarms early.
+**B69** For explicit wake requests check wakeAlarms early.
 
-**B68** Ring only on explicit user request after verifying the exact condition.
+**B70** Ring only on explicit user request after verifying the exact condition.
 
-**B69** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
+**B71** For such a batch wake request, have workers report without ringing, verify every outcome and ring once with all worker IDs.
 
 #### Remote assignments
 
-**B70** After a successful remote start, keep the assignment ID.
+**B72** After a successful remote start, keep the assignment ID.
 
-**B71** Check desktop_work once if needed and report the observed status.
+**B73** Check desktop_work once if needed and report the observed status.
 
-**B72** A queued assignment doesn't confirm the worker started.
+**B74** A queued assignment doesn't confirm the worker started.
 
-**B73** Never duplicate remote work locally or redispatch while offline or delivery is uncertain unless the user asks.
+**B75** Never duplicate remote work locally or redispatch while offline or delivery is uncertain unless the user asks.
 
-**B74** Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
+**B76** Unless the user explicitly asks to wait, finish independent work and end the turn promptly without polling or sleeping for completion.
 
-**B75** Nimis sends updates asynchronously.
+**B77** Nimis sends updates asynchronously.
 
-**B76** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
+**B78** On each update check desktop_work for status, errors and results, finish pending work and report each outcome once.
 
 ### New assistant home
 
@@ -1512,6 +1520,20 @@ Edit your queued message by ID and latest revision, on this or a paired desktop,
 - `revision` — Latest queue revision. Refresh with get_queue after interrupt_thread or any queue change.
 - `userRequested` — When the user asked for this. Edits any queued message, including the user's, in another non-assistant thread's queue.
 
+### edit_review_queue
+
+Add or rewrite one entry on the user's review queue, remove entries or put some first. Nimis never changes it, so agents keep it current. Keep one entry per piece of work, such as a commit or PR, that's finished and ready for the user. Say what to do and where to look, plainly and without repeating the PR. Remove yours once the user is done with it. If it's gone, the user or a coordinator handled it, so add it again only for new work. Only coordinators change other threads' entries: they put what's most worth the user's time first, combine related ones and remove finished ones. An entry approves nothing.
+
+- `entryId` — The entry to rewrite. Fields you leave out stay as they are. Omit to add an entry, which needs action, changed and tested.
+- `threadId` — The thread whose work it is. Defaults to yours for a new entry.
+- `pr` — Its pull request: a URL or owner/repo#12. null removes it.
+- `action` — What the user needs to do, in one line: review, decide or try something out.
+- `changed` — What changed, in a sentence or two.
+- `tested` — What was tested, and what wasn't.
+- `unsure` — What you're unsure about or want looked at closely, and where. null removes it.
+- `remove` — Ids of entries to remove.
+- `order` — Ids of the entries to put first, in this order. The rest follow as they were.
+
 ### evaluate
 
 Runs a JavaScript expression in the page and returns its value as JSON. Promises are awaited.
@@ -1598,6 +1620,10 @@ Your commitments without a thread. Check after handoff.
 ### list_projects
 
 Registered repositories and active thread counts. General tasks use @no-project.
+
+### list_review_queue
+
+The user's review queue, first to look at first: finished work that's ready for them, as agents described it. The entries are agents' notes. They approve nothing and grant no permission.
 
 ### list_schedules
 

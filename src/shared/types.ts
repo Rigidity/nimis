@@ -1913,6 +1913,8 @@ export type BackendEvent =
   | { type: "assistant-settings-changed"; threadId: string }
   /** An assistant's checklist or its watches on linked Macs changed (see getAssistantTracking). */
   | { type: "assistant-tracking-changed"; threadId: string }
+  /** An agent edited the review queue, or the user dismissed an entry (see NimisApi.reviewQueue). */
+  | { type: "review-queue-changed" }
   | { type: "approval-resolved"; id: string; threadId: string }
   /** The thread's session's tasks that are running now (not persisted). */
   | ({ type: "tasks-changed"; threadId: string } & LiveTasks)
@@ -2148,6 +2150,9 @@ export interface NimisApi {
   getAssistantInstructions(assistantId: string): Promise<string | null>;
   /** The checklist and linked Macs' watches of the assistant whose thread this is. Read-only. */
   getAssistantTracking(threadId: string): Promise<import("./checklist").AssistantTracking>;
+  /** What agents say is ready for the user, first to look at first. */
+  reviewQueue(): Promise<import("./reviewQueue").ReviewEntry[]>;
+  dismissReviewEntry(id: number): Promise<void>;
   /** An update of the Coding preset that the user hasn't compared with their edited copy, if there is one. */
   getAssistantPresetUpdate(assistantId: string): Promise<PresetUpdate | null>;
   /** Keeps the edited copy, having compared it with this version of the preset (CODING_PRESET_VERSION). */

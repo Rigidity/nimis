@@ -71,7 +71,7 @@ function excerpt(text: string, max = 140): string {
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
 }
 
-function prUrl(ref: string): string {
+export function prUrl(ref: string): string {
   const parsed = parseGitHubRef(ref);
   return parsed ? githubLink(parsed.repo, "github-pr", parsed.number).url : ref;
 }

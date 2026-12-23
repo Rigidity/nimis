@@ -108,6 +108,8 @@ import { AssistantMemory } from "./AssistantMemory";
 import { AssistantTracking } from "./AssistantTracking";
 import { AssistantPreferencesCard } from "./AssistantPreferences";
 import { ActivitySummary } from "./ActivitySummary";
+import { useOpenChanges } from "./openChanges";
+import { ReviewQueue } from "./ReviewQueue";
 import { silentReplySequence, useAttentionAlerts, useWindowFocused } from "./alerts";
 import { Badge } from "@/components/ui/badge";
 import { AttentionBadge, STATUS, TONE } from "./status";
@@ -1457,6 +1459,7 @@ export function App() {
 
   const topStrip = (
     <>
+      <ReviewQueue threads={threads} projects={allProjects} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
       <ActivitySummary threads={threads} projects={allProjects} tasks={tasks} isSeen={isSeen} onOpen={(threadId) => setView({ kind: "thread", threadId })} />
       <UsageMeter usage={usage} stopPercent={settings?.usageStopPercent ?? null} onOpenHistory={(provider) => setView({ kind: "usage-history", provider })} />
     </>
@@ -2056,6 +2059,11 @@ const ThreadView = memo(function ThreadView({
     showChanges(true);
   };
   const onOpenTurn = useCallback((seq: number) => openTurnNow.current(seq), []);
+  const showAllChanges = () => {
+    pickChanges("");
+    showChanges(true);
+  };
+  useOpenChanges(thread.id, showAllChanges);
   const showBrowser = (open: boolean) => apply(showPanel(panelState, "browser", open));
   const openLocalNow = useRef((_url: string) => {});
   openLocalNow.current = (url) => {
@@ -2241,10 +2249,7 @@ const ThreadView = memo(function ThreadView({
               <button
                 className="no-drag flex items-center gap-1.5 hover:text-foreground"
                 title={`${changeTotals.files} ${changeTotals.files === 1 ? "file" : "files"} changed since the branch started. Click to see the changes.`}
-                onClick={() => {
-                  pickChanges("");
-                  showChanges(true);
-                }}
+                onClick={showAllChanges}
               >
                 <FileDiff />
                 <ChangeCounts totals={changeTotals} />

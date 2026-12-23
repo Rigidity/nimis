@@ -32,6 +32,8 @@ const methods = {
   inspectReplyMemory: true,
   getAssistantInstructions: true,
   getAssistantTracking: true,
+  reviewQueue: true,
+  dismissReviewEntry: true,
   getAssistantPresetUpdate: true,
   keepAssistantInstructions: true,
   getAssistantMemory: true,

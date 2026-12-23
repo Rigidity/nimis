@@ -1154,7 +1154,7 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
-  it.each(["change_settings", "change_theme"])("refuses %s with a field it doesn't list, rather than dropping it", async (name) => {
+  it.each(["change_settings", "change_theme", "edit_review_queue"])("refuses %s with a field it doesn't list, rather than dropping it", async (name) => {
     const { runner, server, tools } = setup({ thread: { permissionMode: "bypassPermissions" } });
     const settings = tool(name, { shape: { wakeAlarms: z.boolean().optional(), userRequested: z.boolean().optional() } });
     tools.push(settings);

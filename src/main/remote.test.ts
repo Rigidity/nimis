@@ -61,6 +61,8 @@ async function setup(options: { approvalThread?: (id: string) => string | undefi
     disconnectAssistantCalendar: vi.fn(),
     getAssistantTracking: vi.fn(() => ({ checklist: [], paired: [] })),
     getAssistantIntegrationAccess: vi.fn(),
+    reviewQueue: vi.fn(() => [{ id: 7, action: "Review the parser" }]),
+    dismissReviewEntry: vi.fn(),
     reviewAssistantSettings: vi.fn(),
     cancelAssistantSettings: vi.fn(),
     approveAssistantSettings: vi.fn(),
@@ -241,6 +243,19 @@ describe("RemoteAccess", () => {
     const args = ["q", { "Which?": "B", "Why?": "my choice" }];
     expect((await call(env, "answerQuestion", args, cookie)).status).toBe(200);
     expect(env.calls.answerQuestion).toHaveBeenCalledWith(...args);
+  });
+
+  it("lets a paired phone read the review queue and dismiss an entry, and hears of changes to it", async () => {
+    const env = await setup();
+    await env.enable();
+    const cookie = await paired(env);
+    const stream = await events(env, cookie);
+    expect(await (await call(env, "reviewQueue", [], cookie)).json()).toEqual([{ id: 7, action: "Review the parser" }]);
+    expect((await call(env, "dismissReviewEntry", [7], cookie)).ok).toBe(true);
+    expect(env.calls.dismissReviewEntry).toHaveBeenCalledExactlyOnceWith(7);
+    env.remote.broadcast({ type: "review-queue-changed" });
+    await waitFor(() => stream.text().includes('{"type":"review-queue-changed"}'), "the change");
+    stream.res.destroy();
   });
 
   it("answers nothing but the pairing page without a paired device", async () => {

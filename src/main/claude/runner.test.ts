@@ -125,6 +125,11 @@ describe("ClaudeRunner", () => {
       expect(await theme({ action: "apply", theme: "dark", css: "body{}", userRequested: true })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
       expect(await theme({ action: "apply", theme: "dark", userRequested: true })).toEqual({});
     }
+    // And edit_review_queue, where dropping a mistaken id would add an entry instead of rewriting one.
+    expect(matcher.test("mcp__nimis__edit_review_queue")).toBe(true);
+    const review = (tool_input: object) => guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__edit_review_queue", tool_input });
+    expect(await review({ id: 3, action: "Review" })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    expect(await review({ entryId: 3, action: "Review" })).toEqual({});
     const proposal = { primaryId: "target", change: { action: "instructions", text: "Draft" } };
     expect(await guard.hooks[0]({ ...parent, tool_name: "mcp__nimis__propose_assistant_settings",
       tool_input: { ...proposal, browserProfile: "alternate" } })).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });

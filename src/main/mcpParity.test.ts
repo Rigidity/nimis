@@ -1575,6 +1575,18 @@ for (const path of ["server", "direct"] as const) {
     await invoke("edit_checklist", { remove: [secret[0].id] });
     expect(backend.listChecklist(other).map(i => i.text)).toEqual(["Other coordinator's item"]);
     await invoke("edit_checklist", {}, /add or ids to remove/);
+
+    // One list for the user: either role curates what another thread wrote.
+    const work = { changed: "The parser", tested: "Unit tests" };
+    const { entryId: theirs } = JSON.parse((await t.session(other).call("edit_review_queue", { ...work, action: "Theirs" })).content[0].text);
+    const { entryId: mine } = JSON.parse(await invoke("edit_review_queue", { ...work, action: "Mine" }));
+    await invoke("edit_review_queue", { ...work, action: "Elsewhere", threadId: "missing" }, /No thread has the id/);
+    await invoke("edit_review_queue", { action: "Incomplete" }, /needs action, changed and tested/);
+    await invoke("edit_review_queue", { entryId: theirs, action: "Rewritten", order: [mine] });
+    expect(JSON.parse(await invoke("list_review_queue")).items).toMatchObject([
+      { entryId: mine, action: "Mine", thread: { id: self }, writtenBy: { id: self } },
+      { entryId: theirs, action: "Rewritten", thread: { id: other }, writtenBy: { id: self } },
+    ]);
     for (const name of ["grant_work_mode", "end_work_mode", "track_work", "list_work", "close_work"]) {
       expect(t.session(self).server().tools.map(tool => tool.name)).not.toContain(name);
       const result = await t.session(self).call(name as NimisToolName, { id: "w1", words: "ship docs", mode: "ship" });
@@ -1592,6 +1604,8 @@ for (const path of ["server", "direct"] as const) {
     expect(listed(await invoke("list_checklist"))).toEqual([]);
     t.store.updateThread(self, { permissionMode: "plan" });
     await invoke("edit_checklist", { add: ["planned"] }, /unavailable/);
+    await invoke("edit_review_queue", { remove: [mine] }, /unavailable/);
+    expect(JSON.parse(await invoke("list_review_queue")).items).toHaveLength(2);
     expect(listed(await invoke("list_checklist"))).toEqual([]);
     await invoke("snooze_thread", { threadId, minutes: 1 }, /unavailable/);
     await invoke("unsnooze_thread", target, /unavailable/);

@@ -12,6 +12,16 @@ A thread watching another for `needs-input` can answer its approvals and its Cla
 
 In bypass mode, **Safety and sandbox checks** defaults to **Ask**. You or a watcher with bypass permissions (including an assistant) can allow these requests and linked-account classifier asks. **Approve** automatically allows sandbox exceptions and Claude Code safety checks, even deletions of the home folder or filesystem root. **Reject** immediately denies both kinds of requests. The thread must work around the denial or stop. Saved Reject choices stay in effect. Linked-account classifier asks remain pending under all three settings. Outside bypass, these requests remain yours. Only you can allow pending schedule changes, relaunches, organization limits and calls that need you in person. Since an ask rule can hide a safety check, a rule's ask for a shell command that removes files, runs another command indirectly (such as `eval` or `bash -c`) or touches a path Claude Code protects (such as `.claude`, `.git`, `.husky` or a shell startup file), a file edit to such a path, or a command or path too long to check, also stays yours. A watcher can still deny them.
 
+## Review queue through Nimis MCP
+
+`list_review_queue()` returns the user's [review queue](assistant.md#review-queue) in order, with each entry's thread, author and PR state if Nimis knows it. `edit_review_queue` changes it in one step, whole or not at all:
+
+- To add an entry, give `action` (one line, up to 160 characters), `changed` and `tested` (up to 500 each), and `unsure`, `pr` and `threadId` where they apply. `threadId` defaults to the calling thread. A new entry goes last.
+- To rewrite one, give its `entryId` and only what changes. `null` clears `pr` or `unsure`.
+- `remove` takes ids to remove, and `order` the ids to put first. Ids that are already gone are skipped.
+
+Any thread can edit any entry, except in plan mode. By convention, threads look after their own entry and coordinators curate the list. It holds up to 30 entries. Both tools work only with threads on this computer.
+
 ## Settings through Nimis MCP
 
 `change_settings` shows the settings below. When you ask a thread to change them, it passes `userRequested`. It covers attention mode, phone quiet hours, wake alarms, auto-settle and [hiding from other computers](linked-devices.md#hide-threads-from-other-computers) (the default and a thread's), conflict resolution (the default and a PR's), a project's Beads access and which providers are on. At least one provider stays on. A PR's conflict resolution only pauses or resumes the default, so it needs the default on. Changes are made during the thread's turn, and a call that names a setting `change_settings` doesn't list is refused whole. A thread in plan mode can only read them. The usage stop and the automatic relaunch policy stay in **Settings**.

@@ -1296,12 +1296,14 @@ for (const path of ["server", "direct"] as const)
     const args: Partial<Record<NimisToolName, Record<string, unknown>>> = {
       link: { target: "ABC-1" }, unlink: { link: "ABC-1" }, set_link_role: { link: "ABC-1", role: "reviewing" },
       change_settings: { autoSettle: false, attentionMode: "focus", userRequested: true },
+      edit_review_queue: { action: "Try the parser", changed: "The parser", tested: "Unit tests" },
     };
     const declared = NIMIS_TOOL_NAMES.filter(name => thisDesktopOnly(name) !== undefined);
     expect(Object.keys(args).sort(), "Add arguments for the new tool").toEqual([...declared].sort());
     await b.backend.addLink(paired.idle, "ABC-1", "implementing");
     const device = a.backend.desktops.pairedTarget(paired.idle)!.device;
-    const state = () => [a.backend.getSettings(), b.backend.getSettings(), b.backend.getThread(paired.idle)];
+    const state = () => [a.backend.getSettings(), b.backend.getSettings(), b.backend.getThread(paired.idle),
+      a.backend.reviewQueue.list(), b.backend.reviewQueue.list()];
     const before = structuredClone(state());
     const refused = async () => {
       for (const name of declared)
@@ -1316,7 +1318,7 @@ for (const path of ["server", "direct"] as const)
     await refused();
     expect(state()).toEqual(before);
     // Threads here still work, and an unknown ID says nothing about other desktops.
-    for (const name of ["link", "set_link_role", "unlink", "change_settings"] as const) {
+    for (const name of ["link", "set_link_role", "unlink", "change_settings", "edit_review_queue"] as const) {
       const result = await call(name, { ...args[name], threadId: local.idle });
       expect(result.error, result.text).toBe(false);
       expect(await call(name, { ...args[name], threadId: "missing" })).toMatchObject({ error: true, text: expect.not.stringContaining(device) });

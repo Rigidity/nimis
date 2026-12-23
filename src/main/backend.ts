@@ -188,6 +188,7 @@ import { browserAccess, readAssistantBrowser, saveAssistantBrowser } from "./ass
 import { browserTools } from "./browserTools";
 import { ImageFiles } from "./images";
 import { Themes } from "./themes";
+import { ReviewQueue } from "./reviewQueue";
 import { THEME_IMAGES_DIR, ThemeImages } from "./themeImages";
 import { agentInput, BASE64, saveAttachments, withAttachments } from "./attachments";
 import { ChangeTracker } from "./changes";
@@ -1332,6 +1333,7 @@ export class Backend {
   private images: ImageFiles | null;
   /** The user's themes, and which each device shows. */
   readonly themes: Themes;
+  readonly reviewQueue: ReviewQueue;
   /** Sizes getStorage has measured (see storage.ts). */
   private sizes: SizeCache;
   private changes: ChangeTracker;
@@ -1386,6 +1388,7 @@ export class Backend {
     this.images = options.imagesDir ? new ImageFiles(options.imagesDir) : null;
     this.themes = new Themes(store, () => emit({ type: "themes-changed" }),
       options.imagesDir ? new ThemeImages(join(dirname(options.imagesDir), THEME_IMAGES_DIR)) : null);
+    this.reviewQueue = new ReviewQueue(store, this, this.emit, () => this.now());
     this.sizes = new SizeCache(() => this.now());
     this.changes = new ChangeTracker(store, emit, options.changesDelayMs);
     this.turns = new TurnSnapshots(store, (id) => (this.store.getThread(id)?.assistant ? null : this.changes.folder(id)), emit, () => this.now());

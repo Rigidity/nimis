@@ -707,6 +707,19 @@ export class FakeRunner implements AgentRunner {
         await callTool(id, "mcp__nimis__edit_checklist", input, () => this.hooks.nimis.call("edit_checklist", input));
         await wait(300);
         this.assistant([{ type: "text", text: "It's on my checklist." }]);
+      } else if (lower.startsWith("addreview ")) {
+        // Finished work goes on the user's review queue, with the thread's PR if it has one.
+        const { links } = JSON.parse((await this.hooks.nimis.call("current_thread", {})).content[0].text) as { links: { kind: string; ref: string; role: string }[] };
+        const pr = links.find((l) => l.kind === "PR" && l.role === "implementing")?.ref;
+        const input = {
+          action: incoming.trim().slice("addreview ".length).trim() || "Review the README change", ...(pr && { pr }),
+          changed: "The README explains the new option.", tested: "Unit tests pass. Not tried on Linux.", unsure: "Whether the example's wording is clear.",
+        };
+        const id = `toolu_${randomUUID().slice(0, 8)}`;
+        this.assistant([{ type: "tool_use", id, name: "mcp__nimis__edit_review_queue", input }]);
+        await callTool(id, "mcp__nimis__edit_review_queue", input, () => this.hooks.nimis.call("edit_review_queue", input));
+        await wait(300);
+        this.assistant([{ type: "text", text: "It's on your review queue." }]);
       } else if (lower.trim() === "checklist") {
         const id = `toolu_${randomUUID().slice(0, 8)}`;
         this.assistant([{ type: "tool_use", id, name: "mcp__nimis__list_checklist", input: {} }]);

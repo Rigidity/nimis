@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ApprovalRequest, Project, ProviderUsage, Settings, StoredEvent, TaskCounts, Thread, ThreadQueue } from "@shared/types";
 import type { AssistantTracking } from "@shared/checklist";
+import type { ReviewEntry } from "@shared/reviewQueue";
 import type { PromptTemplate } from "@shared/templates";
 import { taskCount } from "./activity";
 import { timelineSync } from "./mergeEvents";
@@ -333,6 +334,8 @@ export function useBackendState() {
           break; // Open assistant settings cards refresh their own home.
         case "assistant-tracking-changed":
           break; // Per-thread; handled by useAssistantTracking.
+        case "review-queue-changed":
+          break; // Handled by useReviewQueue.
         case "remote-access-updated":
           break; // Handled by the settings page's remote access section (RemoteAccess.tsx).
         default: {
@@ -461,6 +464,21 @@ export function useAssistantTracking(threadId: string): AssistantTracking | null
     return () => { sync.cancel(); off(); };
   }, [threadId]);
   return tracking;
+}
+
+/** The user's review queue, read again as it changes. Empty until it's first read. */
+export function useReviewQueue(): ReviewEntry[] {
+  const [entries, setEntries] = useState<ReviewEntry[]>([]);
+  useEffect(() => {
+    const sync = snapshot<ReviewEntry[]>([], setEntries);
+    const load = () => void sync.load(window.nimis.reviewQueue()).catch(showError);
+    const off = window.nimis.onEvent((e) => {
+      if (e.type === "resync" || e.type === "review-queue-changed") load();
+    });
+    load();
+    return () => { sync.cancel(); off(); };
+  }, []);
+  return entries;
 }
 
 /** The ids of the sub-agent tasks running right now in a thread's session. */

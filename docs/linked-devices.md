@@ -65,7 +65,7 @@ Opening Finder, editors or terminals, changing project settings, managing projec
 
 ## Where paired and local differ
 
-New features work with threads on this Mac first. Support for linked Macs is added when a feature needs it, and each feature's docs say whether it has it. A tool without it refuses a linked Mac's thread and names the Mac. `link`, `unlink`, `set_link_role` and `change_settings` work this way.
+New features work with threads on this Mac first. Support for linked Macs is added when a feature needs it, and each feature's docs say whether it has it. A tool without it refuses a linked Mac's thread and names the Mac. `link`, `unlink`, `set_link_role`, `change_settings` and `edit_review_queue` work this way.
 
 Schedules live on the desktop that runs them. Creation follows the target thread or assistant. For a new thread, specify `device` from `list_threads`. Use that same device for `preview_schedule`, `list_schedules`, edits, pause, Run now and deletion. The destination resolves its own projects, roles, clock and time zone. A project ID from here travels by name. An assistant and its watched thread must live on the same desktop. Older versions refuse paired scheduling. Delegated creation requires control sharing in both directions.
 

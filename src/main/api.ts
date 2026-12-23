@@ -204,6 +204,8 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     startNewSession: (...args) => backend.startNewSession(...args),
     getAssistantInstructions: id => backend.getAssistantInstructions(id),
     getAssistantTracking: id => backend.getAssistantTracking(id),
+    reviewQueue: async () => backend.reviewQueue.list(),
+    dismissReviewEntry: async (id) => backend.reviewQueue.dismiss(id),
     getAssistantPresetUpdate: id => backend.getAssistantPresetUpdate(id),
     keepAssistantInstructions: (id, version) => backend.keepAssistantInstructions(id, version),
     sendMessage: (threadId: string, text: string, attachments?: AttachmentUpload[], duringSetup?: boolean) => backend.sendUserMessage(threadId, text, attachments, duringSetup),

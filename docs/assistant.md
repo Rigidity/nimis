@@ -54,6 +54,14 @@ Upgrading preserves conversation history, watches, checklists and paused conflic
 
 When upgrading from assistant goals or tracked work, watches and PR links continue to represent active work. Other unfinished items move to the responsible coordinator’s private checklist. Former grants expire. Goal workers stay stopped with queued messages waiting for you, and the Codex assistant starts a fresh session to pick up the current tools.
 
+## Review queue
+
+Your agents keep one list of finished work that's ready for you, first to look at first. It's in the top bar beside **Needs you**, on this computer and on a paired phone, and shows as **2 to review**. Each entry says what to do, what changed, what was tested and what to look at closely, and names the thread that wrote it. From an entry you can open the thread, its changes or its PR on GitHub, or dismiss it.
+
+Threads add their own work when it's ready, and the assistant orders, rewrites, combines and removes entries. Nimis only stores and shows the list: finishing a turn, passing CI or merging a PR doesn't add, move or remove an entry. A PR's checks and reviews show beside its entry for your information while an unsettled thread is linked to it. An entry never approves anything. To change the list, tell the assistant.
+
+An entry stays if its thread is deleted, until you or an agent removes it. The queue doesn't support linked desktops: each keeps its own, and agents can't add another desktop's thread to it.
+
 ## Briefings
 
 **Schedules → Morning briefing** or **Evening briefing** opens a schedule draft with the **Briefing** box ticked. Set its time, project and prompt, then save. Each run starts a new thread in the project's folder. Nimis adds what it recorded since the project's previous briefing of either kind, or the last 24 hours before the first: threads waiting on you, other thread activity, and linked issues and PRs with their CI and review state and links. It says when GitHub status is stale or unavailable, so the briefing can tell unknown from unchanged. Nimis doesn't track releases, so the agent checks them itself. When phone notifications are set up, the briefing's reply goes to your phone once, or a short notice if its turn failed or was stopped. During phone quiet hours it waits for the quiet hours recap. A briefing cut off by quitting Nimis isn't sent. Times follow the Mac's time zone. Pause a briefing to turn it off. Briefings are set up in the app only, not through MCP.

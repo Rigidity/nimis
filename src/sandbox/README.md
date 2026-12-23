@@ -47,6 +47,7 @@ With `--fake`, threads are also named by a fake title model (`src/sandbox/fakeTi
 | `proposerole` or `replacerole <global role id>` | In bypass, saves a shared worker role immediately. Otherwise opens a proposal for review, editing and approval or cancellation on the Mac or a paired device. |
 | `addchecklist <task>` | In the assistant: puts `<task>` on its checklist (`edit_checklist`), as the assistant does with a commitment no thread represents yet. |
 | `checklist` | In the assistant: lists its checklist (`list_checklist`). |
+| `addreview <what to do>` | Adds an entry for the thread to your review queue (`edit_review_queue`), with the PR the thread implements, if any. |
 | `turncontext` | Replies with what Nimis sent ahead of the message (notices, the assistant's memory and preferences) and its size. |
 | `notify` | Sends you a phone notification with nimis's `notify_user` tool, as the assistant would. It needs an ntfy topic in Settings → Notifications; the sandbox prints the notification in its terminal rather than sending it. Needs approval in Auto. |
 | `lookup` | Answers from the first project's code without a thread, as the assistant would: `search_code`, `read_code` on `README.md` and `git_log` for the past week, through nimis's MCP tools. These shared tools read the project's remote default branch (fetching it first when it's more than 15 minutes old), so a project without a remote reports that instead. Each call needs approval in Auto. |

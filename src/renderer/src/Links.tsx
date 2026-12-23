@@ -69,7 +69,7 @@ const STATE_ICON: Partial<Record<`${Exclude<LinkKind, "jira">}:${GitHubState}`, 
 const KIND_ICON: Record<LinkKind, LucideIcon> = { "github-pr": GitPullRequest, "github-issue": CircleDot, jira: Ticket };
 
 /** The icon for an issue, PR or ticket, in its state's colour once its state is known. */
-function LinkIcon({ kind, state, className }: { kind: LinkKind; state?: string | null; className?: string }) {
+export function LinkIcon({ kind, state, className }: { kind: LinkKind; state?: string | null; className?: string }) {
   const github = githubState({ kind, state: state ?? null });
   const shown = github && kind !== "jira" ? STATE_ICON[`${kind}:${github}`] : undefined;
   const Icon = shown?.icon ?? KIND_ICON[kind];
@@ -93,7 +93,7 @@ const REVIEW_ICON: Partial<Record<ReviewState, { icon: LucideIcon; className: st
  * approved or changes were requested, its review, as icons; with `words`, the conflict and review in
  * words too ("conflicts", "approved").
  */
-function PrStatusIcons({ pr, words, className }: { pr: PrStatus; words?: boolean; className?: string }) {
+export function PrStatusIcons({ pr, words, className }: { pr: PrStatus; words?: boolean; className?: string }) {
   const checks = pr.checks && CHECKS_ICON[pr.checks];
   const review = pr.review && REVIEW_ICON[pr.review];
   return (

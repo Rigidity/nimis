@@ -14,6 +14,7 @@ Use current Settings → Assistant preferences as advice, even when empty. Ignor
 
 ## Coordination
 Track unassigned commitments on your checklist. Check capacity with get_usage.
+Curate the user's review queue with list_review_queue and edit_review_queue as work finishes or is reviewed. Put what most needs the user first, combine related entries and remove finished ones.
 Unless the user explicitly asks you to do the work here, delegate substantial project work to a visible Nimis project thread and leave worktree creation, edits and tests to the worker.
 This includes implementation approved by a follow-up like "Go ahead". Native review subagents cannot replace that worker.
 Judge questions by the work required. Unless asked to investigate here, promptly delegate substantial investigations even for explanation alone. Examples include tracing behavior across files or history, finding root causes, reproducing issues and in-depth research or comparisons.
@@ -73,6 +74,7 @@ export const CODING_PRESETS: readonly { length: number; sha256: string }[] = [
   { length: 4859, sha256: "bcf9bc8c5b99af6ab7888e498b57e17832ad53d1bde2691b0bc7f0f77ffaf66d" },
   { length: 5012, sha256: "dbb33a20236191cf9a51d60bd22676f126801b95f223d4f1aecc9ee90d9d0f3f" },
   { length: 5453, sha256: "b5158965ac5feafadd042c966f852aeca653ea5d0c9d7a8c0d7c213a95ccdc05" },
+  { length: 5648, sha256: "c9abc2d88f68f6277261716241d3dfa522a24466e0117001445ae5465c38b62e" },
 ];
 export const CODING_PRESET_VERSION = CODING_PRESETS.length;
 

@@ -43,6 +43,7 @@ import { byName, type PromptTemplate, type TemplateKind } from "@shared/template
 import { CODING_PRESET_VERSION } from "@shared/assistantPreset";
 import { followCodingPreset, fromCodingPreset, textHash } from "./codingPreset";
 import { MAX_CHECKLIST, type ChecklistItem } from "@shared/checklist";
+import { MAX_REVIEW_ENTRIES, type ReviewEntry } from "@shared/reviewQueue";
 import { threadMatched } from "@shared/types";
 import { type LinkRecord } from "./links";
 import { parseQuery, snippet } from "./search";
@@ -986,6 +987,20 @@ export const MIGRATIONS = [
    BEGIN
      INSERT OR IGNORE INTO hidden_deleted_threads (id) VALUES (OLD.id);
    END;`,
+  // The user's review queue (see ReviewEntry). An entry outlives its thread, which automatic cleanup may
+  // delete: only an agent or the user takes it off the list.
+  `CREATE TABLE review_queue (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+     author_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+     pr TEXT,
+     action TEXT NOT NULL,
+     changed TEXT NOT NULL,
+     tested TEXT NOT NULL,
+     unsure TEXT,
+     position INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );`,
 ];
 
 /**
@@ -3033,6 +3048,50 @@ export class Store {
       const insert = this.db.prepare("INSERT INTO checklist (owner_id, text, created_at) VALUES (?, ?, ?)");
       for (const text of add) insert.run(owner, text, now);
       this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  /** The user's review queue, in the order agents gave it. */
+  listReviewQueue(): ReviewEntry[] {
+    return this.db.prepare("SELECT * FROM review_queue ORDER BY position, id").all().map(r => ({
+      id: Number(r.id), threadId: r.thread_id as string | null, pr: r.pr as string | null,
+      action: String(r.action), changed: String(r.changed), tested: String(r.tested), unsure: r.unsure as string | null,
+      authorId: r.author_id as string | null, updatedAt: Number(r.updated_at),
+    }));
+  }
+
+  /**
+   * Removes, writes (one with an id is rewritten in place, one without goes last) and reorders in one
+   * transaction. Ids that are already gone are skipped in `remove` and `order`. Returns the written id.
+   */
+  editReviewQueue({ write, remove = [], order = [] }: { write?: Omit<ReviewEntry, "id"> & { id?: number }; remove?: readonly number[]; order?: readonly number[] }): number | undefined {
+    this.db.exec("BEGIN");
+    try {
+      const del = this.db.prepare("DELETE FROM review_queue WHERE id = ?");
+      for (const id of remove) del.run(id);
+      let ids = this.db.prepare("SELECT id FROM review_queue ORDER BY position, id").all().map(r => Number(r.id));
+      let written = write?.id;
+      if (write) {
+        const values = [write.threadId, write.authorId, write.pr, write.action, write.changed, write.tested, write.unsure, write.updatedAt];
+        if (written !== undefined) {
+          this.db.prepare(`UPDATE review_queue SET thread_id = ?, author_id = ?, pr = ?, action = ?, changed = ?, tested = ?, unsure = ?, updated_at = ?
+            WHERE id = ?`).run(...values, written);
+        } else {
+          if (ids.length >= MAX_REVIEW_ENTRIES) throw new Error(`The review queue holds at most ${MAX_REVIEW_ENTRIES} entries. Remove your own finished ones, or tell the user or your coordinator that it's full.`);
+          written = Number(this.db.prepare(`INSERT INTO review_queue (thread_id, author_id, pr, action, changed, tested, unsure, updated_at, position)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...values, ids.length).lastInsertRowid);
+          ids.push(written);
+        }
+      }
+      const first = [...new Set(order)].filter(id => ids.includes(id));
+      ids = [...first, ...ids.filter(id => !first.includes(id))];
+      const place = this.db.prepare("UPDATE review_queue SET position = ? WHERE id = ?");
+      ids.forEach((id, i) => place.run(i, id));
+      this.db.exec("COMMIT");
+      return written;
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;

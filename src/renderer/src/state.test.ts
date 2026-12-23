@@ -4,7 +4,7 @@ import type { Project, Thread } from "@shared/types";
 import { showError } from "./errors";
 import { drafts } from "./drafts";
 import { localWindow } from "./localWindow";
-import { useAssistantTracking, useBackendState, useLiveTasks, useThreadQueue } from "./state";
+import { useAssistantTracking, useBackendState, useLiveTasks, useReviewQueue, useThreadQueue } from "./state";
 
 // Run one mount and inspect state again after promise jobs drain. The actual
 // subscription, event handlers, snapshot reads and pruning run unchanged.
@@ -59,6 +59,7 @@ function mount() {
     liveTasks: vi.fn(async (): Promise<unknown> => ({})),
     getQueue: vi.fn(async (): Promise<unknown> => null),
     getAssistantTracking: vi.fn(async (): Promise<unknown> => ({ checklist: [], paired: [] })),
+    reviewQueue: vi.fn(async (): Promise<unknown> => []),
     getSettings: async () => ({}),
     updateProject: async () => {},
     reorderProjects: vi.fn(async () => {}),
@@ -69,7 +70,7 @@ function mount() {
   vi.stubGlobal("window", { nimis: api });
   function render() {
     hooks.index = 0;
-    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t") };
+    const state = { ...useBackendState(), queue: useThreadQueue("t"), live: useLiveTasks("t"), assistant: useAssistantTracking("t"), reviews: useReviewQueue() };
     hooks.mounted = true;
     return state;
   }
@@ -424,4 +425,19 @@ it("withholds automatic speech and metadata permissions until fresh settings arr
     { assistant: true, assistantId, snoozedUntil: null } as Thread);
   expect(eligible("a")).toBe(true);
   expect(eligible("b")).toBe(false);
+});
+
+it("reads the review queue again when it changes and after a reconnect", async () => {
+  const { api, render, emit } = mount();
+  const stale = delayed<unknown>();
+  api.reviewQueue.mockReturnValueOnce(stale.promise).mockResolvedValueOnce([{ id: 2 }]).mockResolvedValueOnce([]);
+  expect(render().reviews).toEqual([]);
+  emit({ type: "review-queue-changed" });
+  await drain();
+  stale.resolve([{ id: 1 }]);
+  await drain();
+  expect(render().reviews).toEqual([{ id: 2 }]);
+  emit({ type: "resync" });
+  await drain();
+  expect(render().reviews).toEqual([]);
 });
