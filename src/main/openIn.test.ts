@@ -162,7 +162,16 @@ describe("openThreadIn", () => {
   });
 
   it("says which system runs Nimis, for labels on every device", async () => {
-    expect(await (await setup()).handlers.hostPlatform()).toBe(process.platform);
+    const { handlers } = await setup();
+    const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+    try {
+      for (const value of ["linux", "darwin"]) {
+        Object.defineProperty(process, "platform", { ...real, value });
+        expect(await handlers.hostPlatform()).toBe(value);
+      }
+    } finally {
+      Object.defineProperty(process, "platform", real);
+    }
   });
 
   it.runIf(process.platform === "darwin")("offers and opens the same terminals as ever on macOS, and refuses Linux's", async () => {

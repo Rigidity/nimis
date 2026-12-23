@@ -26,7 +26,8 @@ function microphoneError(err: unknown): string {
   const name = err instanceof DOMException ? err.name : "";
   if (name === "NotAllowedError" || name === "SecurityError") {
     // The microphone is this device's, whichever computer runs Nimis.
-    if (navigator.platform.startsWith("Mac")) return "Nimis isn't allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone, then try again.";
+    // An iPad calls itself a Mac, but has a touchscreen.
+    if (navigator.platform.startsWith("Mac") && !navigator.maxTouchPoints) return "Nimis isn't allowed to use the microphone. Allow it in System Settings → Privacy & Security → Microphone, then try again.";
     if (viaHttp()) return "Nimis isn't allowed to use the microphone. Allow it for this site in your browser's settings, then try again.";
     // Linux Mint has no microphone permission for apps like this one.
     return "Nimis can't use the microphone. Check that the right one is selected under Input in your Sound settings, then try again.";

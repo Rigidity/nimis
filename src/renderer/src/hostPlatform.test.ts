@@ -10,7 +10,10 @@ vi.mock("@/components/ui/context-menu", () => ({
   ContextMenuSeparator: () => null,
 }));
 
-beforeEach(() => vi.resetModules());
+beforeEach(() => {
+  vi.resetModules();
+  http.on = true;
+});
 afterEach(() => vi.unstubAllGlobals());
 
 /** The page of a device on `device`, once it has asked a Nimis running on `host`. */
@@ -19,6 +22,18 @@ async function page(host: string, device: string) {
   vi.stubGlobal("window", { nimis: { hostPlatform: async () => host, openThreadIn: async () => {} } });
   await (await import("./hostPlatform")).loadHostPlatform();
 }
+
+it("asks again after a failure, and only until the host answers", async () => {
+  const ask = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue("darwin");
+  vi.stubGlobal("window", { nimis: { hostPlatform: ask } });
+  const { hostPlatform, loadHostPlatform } = await import("./hostPlatform");
+  await expect(loadHostPlatform()).rejects.toThrow("offline");
+  expect(hostPlatform()).toBeNull();
+  await loadHostPlatform();
+  await loadHostPlatform();
+  expect(hostPlatform()).toBe("darwin");
+  expect(ask).toHaveBeenCalledTimes(2);
+});
 
 it.each([
   ["linux", "iPhone", "your file manager"],
@@ -35,14 +50,15 @@ it.each([
 });
 
 it.each([
-  ["the Mac app", "MacIntel", false, /System Settings → Privacy & Security → Microphone/],
-  ["a Mac's browser", "MacIntel", true, /System Settings → Privacy & Security → Microphone/],
-  ["the Linux app", "Linux x86_64", false, /under Input in your Sound settings/],
-  ["a browser on Linux", "Linux x86_64", true, /for this site in your browser's settings/],
-  ["a phone", "iPhone", true, /for this site in your browser's settings/],
-])("says how to allow the microphone in %s", async (_, device, viaHttp, message) => {
+  ["the Mac app", "MacIntel", 0, false, /System Settings → Privacy & Security → Microphone/],
+  ["a Mac's browser", "MacIntel", 0, true, /System Settings → Privacy & Security → Microphone/],
+  ["the Linux app", "Linux x86_64", 0, false, /under Input in your Sound settings/],
+  ["a browser on Linux", "Linux x86_64", 0, true, /for this site in your browser's settings/],
+  ["a phone", "iPhone", 5, true, /for this site in your browser's settings/],
+  ["an iPad", "MacIntel", 5, true, /for this site in your browser's settings/],
+])("says how to allow the microphone in %s", async (_, device, maxTouchPoints, viaHttp, message) => {
   http.on = viaHttp;
-  vi.stubGlobal("navigator", { platform: device, mediaDevices: { getUserMedia: async () => { throw new DOMException("no", "NotAllowedError"); } } });
+  vi.stubGlobal("navigator", { platform: device, maxTouchPoints, mediaDevices: { getUserMedia: async () => { throw new DOMException("no", "NotAllowedError"); } } });
   const { openMicrophone } = await import("./audio");
   await expect(openMicrophone()).rejects.toThrow(message);
 });

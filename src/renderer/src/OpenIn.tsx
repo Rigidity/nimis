@@ -10,7 +10,7 @@ const ICONS: Record<OpenTarget, ReactNode> = { editor: <SquareCode />, terminal:
 
 /**
  * The entries for opening a thread's folder (worktree or project folder) in the editor, the terminal
- * and Finder, after a separator: in a sidebar row's right-click menu, or the thread header's More menu.
+ * and the file manager, after a separator: in a sidebar row's right-click menu, or the thread header's More menu.
  * From a phone too: they open on the Mac's screen.
  */
 export function OpenInMenuItems({ threadId, apps, menu = "context", folder }: { threadId: string; apps: OpenApps | null; menu?: "context" | "dropdown"; folder?: string }) {
