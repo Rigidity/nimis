@@ -66,7 +66,7 @@ export function ReplyQuote({ reply, onRemove, className }: { reply: MessageRef; 
         <span className="truncate">{writer(reply)}</span>
         {problem && <span className="shrink-0 font-normal italic">· unavailable</span>}
       </span>
-      <span className="line-clamp-2 wrap-anywhere whitespace-pre-line">{reply.text}</span>
+      <span className="line-clamp-2 wrap-anywhere whitespace-pre-line">{reply.text.replace(/\n\s*\n/g, "\n")}</span>
     </>
   );
   const box = "flex min-w-0 flex-1 flex-col gap-0.5 border-l-2 pl-2 text-left text-xs text-muted-foreground";
