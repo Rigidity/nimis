@@ -1542,7 +1542,7 @@ Start a visible paid session for separate work and return its ID. Use native sub
 
 ### current_thread
 
-Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides. Your replies show images written as `![alt](path)`, from any path on this computer.
+Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides. Your replies show images written as `![alt](path)`, from any path on this computer, with `%20` for spaces.
 
 - `roleProject` — Destination project ID, name or @no-project.
 

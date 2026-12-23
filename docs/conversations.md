@@ -102,9 +102,9 @@ Select the sidebar button at the top left (by the window controls on a Mac, besi
 
 ## Images in replies
 
-A reply shows an image file from this computer when the agent writes it as Markdown with its path, such as `![Before and after](/tmp/compare.png)`. Any path your account can read works, including hidden folders, `~/Library`, temporary folders and external drives. A relative path starts in the thread's own folder. A path with spaces needs `%20` for each, or `<` and `>` around it, and one with `..`, `#` or `?` doesn't work.
+A reply shows an image file from this computer when the agent writes it as Markdown with its path, such as `![Before and after](/tmp/compare.png)`. Any path your account can read works, including hidden folders, `~/Library`, temporary folders and external drives. A relative path starts in the thread's own folder. In the path, write a space as `%20`, `#` as `%23` and `?` as `%3F`. One with `..` doesn't work.
 
-The file must be a PNG, JPEG, GIF or WebP image, whatever its name, up to 8 MB. When an image can't be shown, the reply says why.
+The file must be a PNG, JPEG, GIF or WebP image, whatever its name, up to 8 MB. When such an image can't be shown, the reply says why.
 
 The agent picks the path, so a reply can show any image your account can read, on this computer and on your phone. Only you see it there: showing it doesn't send it to the agent.
 
