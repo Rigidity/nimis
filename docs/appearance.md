@@ -20,7 +20,7 @@ Theme colors are solid. Nimis works out the rest of the interface from them and 
 
 A color that falls short isn't refused. Nimis moves it just far enough to be readable and shows how many colors it adjusted under the theme's name. Dividers and disabled controls aren't held to a contrast.
 
-The built-in Light and Dark aren't adjusted.
+The built-in Light and Dark aren't adjusted. Light's own colors give interface text at least 4.5:1. Its code highlighting isn't held to that.
 
 ## Background images
 

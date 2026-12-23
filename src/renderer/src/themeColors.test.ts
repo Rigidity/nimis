@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BUILT_IN_PALETTES, CHART_DEFAULTS, contrast, derivePalette, type Hex, STATUS_DEFAULTS, TINTS } from "@shared/theme";
+import { TONE } from "./status";
+import { BUILT_IN_PALETTES, CHART_DEFAULTS, contrast, derivePalette, type Hex, mix, type PaletteMode, STATUS_DEFAULTS, TEXT_CONTRAST, TINTS } from "@shared/theme";
 
 const root = import.meta.dirname;
 const files = readdirSync(root, { recursive: true, encoding: "utf8" })
@@ -50,10 +51,13 @@ describe("the UI's colors", () => {
     const theirs = readdirSync(streamdown).filter((f) => f.endsWith(".js")).flatMap((f) => readFileSync(join(streamdown, f), "utf8").match(/[\w:-]*\btext-[a-z-]+\/\d+/g) ?? []);
     expect(theirs).toContain("before:text-muted-foreground/50");
     expect(theirs.filter((name) => !covered(name))).toEqual([]);
-    const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !covered(match[0]));
-    expect([...new Set(seeThrough.map((f) => f.where))].sort()).toEqual([
-      // Rows being dragged, and icons that only repeat what's beside them.
-      "App.tsx: opacity-50", "QueuePanel.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
+    // A row being dragged may be half see-through: `cn(…, dragging === id && "opacity-50")`, only while the drag's condition holds.
+    const whileDragged = ({ input, index }: RegExpMatchArray) =>
+      /,\s*(?:drag\?\.dragging|dragging\?\.kind === "\w+" && dragging\.id === [\w.]+|dragging === \w+\.id) && "$/.test(input!.slice(0, index)) && input!.startsWith('opacity-50"', index);
+    const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !covered(match[0]) && !whileDragged(match));
+    expect(seeThrough.map((f) => f.where).sort()).toEqual([
+      // Icons that only repeat what's beside them.
+      "App.tsx: opacity-50", "components/ui/command.tsx: opacity-50", "components/ui/select.tsx: opacity-50",
     ]);
     const rings = found(/(?<![\w-])[^\s"'`]*focus-visible[^\s"'`]*:(?:ring|outline)-[a-z]+\/\d+/g).filter(({ match }) => !covered(match[0]));
     expect(rings.map((f) => f.where)).toEqual([]);
@@ -137,6 +141,7 @@ describe("the UI's colors", () => {
     for (const file of ["components/ui/button.tsx", "components/ui/badge.tsx"]) {
       const { text } = sources.find((s) => s.file === file)!;
       expect(text, file).toMatch(/"bg-destructive-button text-destructive-foreground [^"]*dark:bg-destructive-button /);
+      expect(text.match(/hover:bg-destructive-button\/\d+/g), file).toEqual(["hover:bg-destructive-button/90"]);
     }
   });
 
@@ -150,33 +155,84 @@ describe("the UI's colors", () => {
   });
 });
 
-/** A built-in palette's solid colors as sRGB hex, read from styles.css. */
-function builtIn(block: ":root" | ".dark"): Record<string, Hex> {
-  const start = css.indexOf(`\n${block} {`);
-  const body = css.slice(start, css.indexOf("\n}", start));
-  return Object.fromEntries([...body.matchAll(/--([\w-]+): oklch\(([\d.]+) ([\d.]+) ([\d.]+)\);/g)].map(([, name, L, C, h]) => {
-    const [l, c, angle] = [Number(L), Number(C), (Number(h) * Math.PI) / 180];
+/** A built-in's solid colors as sRGB hex, read from styles.css. Dark starts from :root, as it does there. */
+function builtIn(mode: PaletteMode): Record<string, Hex> {
+  const block = (name: string) => css.slice(css.indexOf(`\n${name} {`), css.indexOf("\n}", css.indexOf(`\n${name} {`)));
+  const declared = new Map([":root", ...(mode === "dark" ? [".dark"] : [])].flatMap((name) =>
+    [...block(name).matchAll(/^ {2}--([\w-]+): ([^;]+);/gm)].map(([, key, value]) => [key, value] as const)));
+  const solid = (value: string): Hex[] => {
+    const alias = value.match(/^var\(--([\w-]+)\)$/);
+    if (alias) return solid(declared.get(alias[1])!);
+    const color = value.match(/^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/);
+    if (!color) return [];
+    const [l, c, angle] = [Number(color[1]), Number(color[2]), (Number(color[3]) * Math.PI) / 180];
     const [a, b] = [c * Math.cos(angle), c * Math.sin(angle)];
     const [x, y, z] = [l + 0.3963377774 * a + 0.2158037573 * b, l - 0.1055613458 * a - 0.0638541728 * b, l - 0.0894841775 * a - 1.291485548 * b].map((v) => v ** 3);
     const rgb = [4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z, -1.2684380046 * x + 2.6097574011 * y - 0.3413193965 * z, -0.0041960863 * x - 0.7034186147 * y + 1.707614701 * z];
     const channel = (v: number) => Math.round(255 * Math.min(1, Math.max(0, v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055)));
-    return [name, `#${rgb.map((v) => channel(v).toString(16).padStart(2, "0")).join("")}` as Hex];
-  }));
+    return [`#${rgb.map((v) => channel(v).toString(16).padStart(2, "0")).join("")}`];
+  };
+  return Object.fromEntries([...declared].flatMap(([name, value]) => solid(value).map((hex) => [name, hex])));
 }
 
-// The built-ins aren't corrected, and Light misses AA in places. These are its lowest contrasts, so an edit
-// can raise them but never lower them, or lower anything that passes today.
-it.each([
-  [":root", { primary: 3.07, success: 3.07, warning: 2.68, destructive: 3.99, "muted-foreground": 4.05, info: 4.41, "primary-foreground": 3.5 }],
-  [".dark", {}],
-] as const)("built-in contrast doesn't get worse: %s", (block, misses: Record<string, number>) => {
-  const colors = { ...builtIn(":root"), ...builtIn(block) };
-  const surfaces = ["background", "card", "popover", "muted", "accent", "sidebar", "sidebar-accent"];
-  for (const text of ["foreground", "muted-foreground", "primary", "success", "warning", "destructive", "info", "merged"]) {
-    const lowest = Math.min(...surfaces.map((s) => contrast(colors[text], colors[s])));
-    expect(lowest, text).toBeGreaterThanOrEqual((misses[text] ?? 4.5) - 0.01);
+const BUILT_IN_SURFACES = ["background", "card", "popover", "muted", "accent", "sidebar", "sidebar-accent"];
+
+// The built-ins aren't corrected as themes are, so their own values have to be readable.
+it.each(["light", "dark"] as const)("built-in text reads on every surface: %s", (mode) => {
+  const colors = builtIn(mode);
+  for (const text of ["foreground", "muted-foreground", "primary", "success", "warning", "warning-strong", "destructive", "destructive-strong", "info", "merged"]) {
+    for (const surface of BUILT_IN_SURFACES) expect(contrast(colors[text], colors[surface]), `${text} on ${surface}`).toBeGreaterThanOrEqual(TEXT_CONTRAST);
   }
-  expect(contrast(colors["primary-foreground"], colors.primary)).toBeGreaterThanOrEqual((misses["primary-foreground"] ?? 4.5) - 0.01);
+  expect(contrast(colors["primary-foreground"], colors["primary-fill"])).toBeGreaterThanOrEqual(TEXT_CONTRAST);
+});
+
+describe("the built-in Light", () => {
+  const colors = builtIn("light");
+  const reads = (what: string, text: Hex, under: Hex) => expect(contrast(text, under), what).toBeGreaterThanOrEqual(TEXT_CONTRAST);
+
+  it("has buttons that read, under the pointer too", () => {
+    for (const [label, fill] of [["primary-foreground", "primary-fill"], ["destructive-foreground", "destructive-button"]]) {
+      // hover:bg-primary/90 and the like let what's behind the button through.
+      for (const surface of BUILT_IN_SURFACES) for (const strength of [1, 0.9]) reads(`${label} at ${strength} on ${surface}`, colors[label], mix(colors[fill], colors[surface], strength));
+    }
+  });
+
+  it("has text that reads on the tints it's drawn on", () => {
+    const tint = (status: string, strength: number, surface: string) => mix(colors[`${status}-fill`], colors[surface], strength);
+    // Badges, which are on sidebar rows and in lists too, selected or under the pointer.
+    for (const [name, { badge }] of Object.entries(TONE)) {
+      const [, status, percent] = badge.match(/^bg-([a-z]+)\/(\d+) text-\1$/)!;
+      for (const surface of BUILT_IN_SURFACES) reads(`${name} badge on ${surface}`, colors[status], tint(status, Number(percent) / 100, surface));
+    }
+    reads("the conversation button under the pointer", colors.info, tint("info", 0.25, "background"));
+    // Notices and a diff's rows, with their quieter text.
+    for (const status of ["success", "warning", "destructive"]) {
+      for (const text of [status, "muted-foreground"]) reads(`${text} on a ${status} notice`, colors[text], tint(status, 0.1, "background"));
+    }
+  });
+
+  it("fades no text past reading", () => {
+    const rules = css.slice(css.indexOf("/* The built-in Light only"), css.indexOf("/* Custom themes only."));
+    // Each rule whole, so none can be weakened or reach another theme unnoticed.
+    expect(rules.replace(/\/\*.*?\*\//gs, "").replace(/\s+/g, " ").trim()).toBe([
+      "@layer utilities { :where(:root:not(.dark, [data-theme])) {",
+      String.raw`:is(.text-muted-foreground\/60, .text-muted-foreground\/70, .text-muted-foreground\/80):not(:where(svg)), .before\:text-muted-foreground\/50::before { color: var(--muted-foreground); }`,
+      String.raw`.text-sidebar-foreground\/55 { color: color-mix(in oklab, var(--sidebar-foreground) 60%, transparent); }`,
+      String.raw`:is(.opacity-60, .opacity-75, .opacity-80, .hover\:opacity-80:hover):not(:where(img)) { opacity: 1; }`,
+      "} } @layer base { :where(:root:not(.dark, [data-theme])) ::placeholder { color: var(--muted-foreground); } }",
+    ].join(" "));
+    const solid = new Set([...rules.matchAll(/\.((?:[\w-]|\\.)+)/g)].map(([, name]) => name.replaceAll("\\", "")));
+    const failing = found(/(?<![\w-])(?:[^\s"'`:]+:)*text-([a-z-]+)\/(\d+)/g).filter(({ match: [name, token, percent] }) =>
+      !solid.has(name) && BUILT_IN_SURFACES.some((s) => contrast(mix(colors[token], colors[s], Number(percent) / 100), colors[s]) < TEXT_CONTRAST));
+    expect(failing.map((f) => f.where).sort()).toEqual([
+      // Separators between counts, and a seen thread's icon.
+      "ActivitySummary.tsx: text-muted-foreground/50", "ActivitySummary.tsx: text-muted-foreground/50", "ThreadStatusIcon.tsx: text-muted-foreground/45",
+    ]);
+    const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "50", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !solid.has(match[0]));
+    // The X that closes a dialog or sheet. (Those at 50 are checked for custom themes, above.)
+    expect(seeThrough.map((f) => f.where).sort()).toEqual(["components/ui/dialog.tsx: opacity-70", "components/ui/sheet.tsx: opacity-70"]);
+    reads("a dimmed row", mix(colors["sidebar-foreground"], colors["sidebar-accent"], 0.6), colors["sidebar-accent"]);
+  });
 });
 
 it("lets an image through panels only as far as its theme allows", () => {
@@ -195,19 +251,21 @@ it("lets an image through panels only as far as its theme allows", () => {
 });
 
 it("knows the built-ins' own colors for what a theme leaves out", () => {
-  for (const [mode, block] of [["light", ":root"], ["dark", ".dark"]] as const) {
-    const { success, warning, destructive, info, merged } = { ...builtIn(":root"), ...builtIn(block) };
-    expect({ success, warning, error: destructive, info, merged }).toEqual(STATUS_DEFAULTS[mode]);
-    const { background, sidebar, card, foreground, "muted-foreground": mutedText, primary } = { ...builtIn(":root"), ...builtIn(block) };
-    expect({ background, sidebar, panel: card, text: foreground, mutedText, accent: primary }).toEqual(BUILT_IN_PALETTES[mode]);
+  for (const mode of ["light", "dark"] as const) {
+    const colors = builtIn(mode);
+    const { "success-fill": success, "warning-fill": warning, "destructive-fill": error, "info-fill": info, "merged-fill": merged } = colors;
+    expect({ success, warning, error, info, merged }).toEqual(STATUS_DEFAULTS[mode]);
+    // Light's own accent and muted text are darker now. Saved themes start from these, so they stay as they were.
+    const { mutedText, accent } = mode === "light" ? { mutedText: "#71717b", accent: "#009966" } : { mutedText: colors["muted-foreground"], accent: colors.primary };
+    expect({ background: colors.background, sidebar: colors.sidebar, panel: colors.card, text: colors.foreground, mutedText, accent }).toEqual(BUILT_IN_PALETTES[mode]);
   }
-  expect(CHART_DEFAULTS.map((_, i) => builtIn(":root")[`chart-${i + 1}`])).toEqual(CHART_DEFAULTS);
+  expect(CHART_DEFAULTS.map((_, i) => builtIn("light")[`chart-${i + 1}`])).toEqual(CHART_DEFAULTS);
 });
 
-// Light and Dark are to look as they did before there were themes. Changing one on purpose changes this too.
+// Dark is to look as it did before there were themes, and Light too but for the text and buttons darkened to read. Changing one on purpose changes this too.
 it("keeps every color of the built-ins", () => {
   // Tailwind's names for them too, which say what bg-success and the like draw.
   const declared = [":root", ".dark", "@theme inline"].flatMap((block) => css.slice(css.indexOf(`\n${block} {`), css.indexOf("\n}", css.indexOf(`\n${block} {`))).match(/--[\w-]+: [^;]+;/g) ?? []);
   expect(declared.length).toBeGreaterThan(80);
-  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("e3c5d7ffe020800d");
+  expect(createHash("sha256").update(declared.join("\n")).digest("hex").slice(0, 16)).toBe("af1f9543f7ea9ec5");
 });
