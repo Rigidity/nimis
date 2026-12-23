@@ -271,7 +271,7 @@ const TOOLS = {
       }, replaceRoleId, call.signal),
   }),
   current_thread: def({
-    description: "Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides. Your replies show images written as ![alt](path) from your working folder, projects, temporary folders such as /tmp and the home folder except ~/Library, never hidden or linked files.",
+    description: "Current thread ID, project, status, branch, links, watches and wake settings. Pass roleProject to preview shared worker roles without overrides. Your replies show images written as `![alt](path)` from your working folder, projects, temporary folders such as /tmp and the home folder except ~/Library, never hidden or linked files.",
     shape: { roleProject: z.string().optional().describe("Destination project ID, name or @no-project.") },
     readOnly: true,
     run: ({ backend, self }, { roleProject }) => {

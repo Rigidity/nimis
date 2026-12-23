@@ -134,11 +134,11 @@ describe("Markdown images", () => {
     expect(inThread("![Texture](/tmp/a.svg)")).toContain("Loading image");
   });
 
-  it("waits for an address that's still being written", () => {
+  it("shows only an image's text while its address is still being written", () => {
     for (const part of ["![Texture](/tmp/a.p", "![Texture](https://example.org/a.p"]) {
       const html = inThread(part);
-      expect(html, part).toContain("Loading image");
-      expect(html, part).not.toMatch(/unavailable|<img|src=/);
+      expect(html, part).toContain("Texture");
+      expect(html, part).not.toMatch(/unavailable|Loading|<img|src=/);
     }
   });
 
