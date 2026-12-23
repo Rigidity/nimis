@@ -58,6 +58,8 @@ describe("the rollback confirmation", () => {
     expect(said).toContain("Undo the rollback");
     expect(said).toContain("1 file can’t be put back");
     expect(said).toContain("No files change.");
+    // It does change those the rollback wrote.
+    expect(said).not.toContain("Ignored files");
   });
 });
 

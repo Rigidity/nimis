@@ -98,7 +98,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
                 <Names names={ready.left} mono />
               </SettingWarning>
             )}
-            <p className="text-xs text-muted-foreground">Ignored files and other repositories in the folder are never changed, and changes in them aren’t listed.</p>
+            {!undo && <p className="text-xs text-muted-foreground">Ignored files and other repositories in the folder are never changed, and changes in them aren’t listed.</p>}
           </div>
         )}
         {problem && <div role="alert" className="text-sm"><SettingWarning>{problem}</SettingWarning></div>}

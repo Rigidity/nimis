@@ -4418,7 +4418,7 @@ export class Backend {
 
   // Switching provider
 
-  /** How often each thread has changed provider in this run, so a session it left can't report into the next one. */
+  /** How often each thread has switched session in this run, so a session it left can't report into the next one. */
   private switches = new Map<string, number>();
 
   private switchBlocked(thread: Thread, to: ProviderId, switching = false): string | null {
@@ -4465,8 +4465,7 @@ export class Backend {
       duringSwitch: (id, change) => this.duringSwitch(id, change),
       forkSession: this.options.forkSession ?? forkSessionAt,
       compactionNote: (id, at) => {
-        const events = this.store.listEvents(id).filter((e) => e.seq <= at.resultSeq);
-        const last = events.findLast(({ event }) => event.kind === "user" || (event.kind === "compacted" && !event.agent));
+        const last = this.store.listEvents(id).findLast(({ seq, event }) => seq <= at.resultSeq && (event.kind === "user" || (event.kind === "compacted" && !event.agent)));
         const history = last?.event.kind === "compacted" && this.assignmentHistory(id, 0, last.seq);
         return history ? "\n" + compactionSeed(history) : "";
       },
@@ -4534,7 +4533,7 @@ export class Backend {
     });
   }
 
-  /** Stops the thread's session, then changes its provider with `change`. Messages sent meanwhile wait in the queue. */
+  /** Stops the thread's session, then runs `change`, which gives it another. Messages sent meanwhile wait in the queue. */
   private async duringSwitch(threadId: string, change: () => void | Promise<void>): Promise<void> {
     this.handoffs.set(threadId, null);
     try {

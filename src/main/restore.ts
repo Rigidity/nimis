@@ -1,7 +1,8 @@
 // Puts a checkout's files back to a snapshot of them (see turnSnapshots.ts). Only files that a
 // snapshot holds are ever written or deleted, so everything changed here can be put back again.
 // Whatever a snapshot can't hold in full stays as it is, even where the earlier one had something else:
-// ignored files, large ones, submodules, and files whose content a Git filter drops.
+// ignored files, large ones, submodules, and files whose content a Git filter drops. Undoing a rollback
+// also changes ignored files, but only those that are just as the rollback left them.
 
 import { existsSync } from "node:fs";
 import { access, constants, lstat, mkdir, rm } from "node:fs/promises";
@@ -90,12 +91,11 @@ export async function commitsSince(cwd: string, head: string | null, snapshot: S
   if (!(await hasCommit(snapshot.repo, snapshot.commit))) throw new Refused("What the files were then is no longer kept.");
   if (head === snapshot.head) return [];
   const then = snapshot.head;
-  const isAncestor = async () => (await gitBounded(cwd, ["merge-base", "--is-ancestor", then!, head!], { timeoutMs: 30_000, maxChars: 1024 })).code === 0;
-  if (!head || (then && !(await isAncestor()))) {
+  const count = async (...args: string[]) => Number(await run(cwd, ["rev-list", "--count", ...args]));
+  if (!head || (then && (await count(then, `^${head}`)) > 0)) {
     throw new Refused("The branch was switched, rebased or reset since then, so this would undo other work too.");
   }
   const since = [head, ...(then ? [`^${then}`] : [])];
-  const count = async (...args: string[]) => Number(await run(cwd, ["rev-list", "--count", ...args]));
   const titles = (await run(cwd, ["log", "--no-show-signature", "--format=%s", ...since])).split("\n").slice(0, -1);
   const remote = await defaultRemote(cwd);
   const main = remote && (await remoteDefaultRef(cwd, remote));
@@ -233,8 +233,8 @@ async function lossy(cwd: string, env: Record<string, string>, differs: Differen
 
 /**
  * What's on disk where a file would be written, though the snapshot of the files as they are doesn't
- * have it: null for nothing, "other" for something ignored or large, or
- * "same" if that's already just what would be written.
+ * have it: null for nothing, or something that's going anyway, "other" for something ignored or large,
+ * or "same" if that's already just what would be written.
  */
 async function inTheWay(cwd: string, { path, newId, newMode }: Difference, replaced: ReadonlyMap<string, string>, env: Record<string, string>): Promise<"same" | "other" | null> {
   const parts = path.split("/");
@@ -287,7 +287,7 @@ export async function planRestore(cwd: string, env: Record<string, string>, snap
   // A file that was ignored then may have been there already, so it isn't deleted, unless it's the rollback that made it.
   const going = differs.filter((d) => d.status === "D" && !keep.has(d.path));
   const unsure = going.filter((d) => written.get(d.path)?.newId !== d.oldId);
-  for (const path of await ignoredThen(cwd, snapshot.commit, unsure.map((d) => d.path))) keep.set(path, tell);
+  for (const path of await ignoredThen(cwd, snapshot.commit, unsure.map((d) => d.path))) keep.set(path, tell || written.has(path));
   const deleted = going.map((d) => d.path).filter((path) => !keep.has(path));
   const replaced = new Map([...deleted.map((path) => [foldPath(path), path] as const), ...deleted.map((path) => [path, path] as const)]);
   for (const d of differs) {

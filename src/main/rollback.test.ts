@@ -219,7 +219,7 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     const id = await t.start(write("a.txt", "one\n"));
     await t.turn(id, write("a.txt", "two\n"));
     const [point] = t.points(id);
-    for (const change of [() => write("b.txt", "mine\n")(t.cwd(id)), () => void sh(t.cwd(id), "add", "b.txt"), () => void sh(t.cwd(id), "commit", "-qm", "Mine")]) {
+    for (const change of [() => void sh(t.cwd(id), "commit", "-q", "--allow-empty", "-m", "x"), () => write("b.txt", "mine\n")(t.cwd(id)), () => void sh(t.cwd(id), "add", "b.txt"), () => void sh(t.cwd(id), "commit", "-qm", "Mine")]) {
       const seen = await t.preview(id, point.seq);
       if (seen.blocked !== null) throw new Error(seen.blocked);
       change();
@@ -253,6 +253,25 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(await t.preview(id, seq)).toMatchObject({ between: ["mine.txt"], commits: ["Change mine.txt"], files: [{ path: "a.txt" }, { path: "mine.txt", status: "deleted" }] });
     await t.turn(other, write("theirs.txt", "x\n"));
     await refused(t, id, seq, /has worked in this folder since then/);
+    expect(read(t.cwd(id), "theirs.txt")).toBe("x\n");
+  });
+
+  it("won't undo what another thread did while the files were being written", async () => {
+    const t = await setup();
+    const other = await t.start();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    const rollBack = t.store.rollBack.bind(t.store);
+    vi.spyOn(t.store, "rollBack").mockImplementationOnce((...args) => {
+      write("theirs.txt", "x\n")(t.cwd(id));
+      t.store.appendEvent(other, { kind: "turn-end", ok: true, durationMs: 0, turns: 1, sessionCostUsd: null });
+      // Later than its own work, however quick.
+      const until = Date.now() + 5;
+      while (Date.now() < until);
+      return rollBack(...args);
+    });
+    await t.rollBack(id, t.points(id)[0].seq);
+    await refused(t, id, t.rolledBack(id)[0].seq, /has worked in this folder since then/);
     expect(read(t.cwd(id), "theirs.txt")).toBe("x\n");
   });
 
@@ -913,6 +932,8 @@ describe("around a rollback", { timeout: 90_000 }, () => {
       });
       await expect(t.rollBack(id, point.seq)).rejects.toThrow("Killed.");
       write("a.txt", "one\n")(t.cwd(id));
+      // The user goes on working while it's closed.
+      write("mine.txt", "mine\n")(t.cwd(id));
     } else {
       if (when === "before recording") vi.spyOn(turns, "rolledBack").mockResolvedValue();
       // Its row is saved, but what `hold` kept is still there.
@@ -933,6 +954,7 @@ describe("around a rollback", { timeout: 90_000 }, () => {
       expect([u.queued(id), u.sent]).toEqual([["sent meanwhile", "sent after"], []]);
       expect(u.backend.getQueue(id).paused).toMatch(/Undo it first/);
     }
+    expect(await u.preview(id, u.rolledBack(id)[0].seq)).toMatchObject({ between: when === "partway" ? ["mine.txt"] : [] });
     await u.undo(id);
     expect(read(u.cwd(id), "a.txt")).toBe("two\n");
     expect(u.thread(id)?.sessionId).toBe(sessionId);

@@ -171,7 +171,7 @@ export function inOwnTurn(events: StoredEvent[]): boolean {
  * A message counts as answered when a result lists it, or when a turn that ended without a result
  * gave it up. A nudge stands for the messages it covers: they aren't listed on their own, and they're
  * answered when the nudge is. A message sent again by a resume was last sent there, after its nudge.
- * Nothing from before a rollback still waits, since a thread is rolled back only when nothing does.
+ * A rollback gives up every message before it.
  */
 export function unansweredMessages(events: StoredEvent[]): Unanswered[] | null {
   const answered = new Set<string>();

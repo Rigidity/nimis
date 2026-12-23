@@ -484,6 +484,16 @@ describe("refusing", { timeout: 60_000 }, () => {
     expect(files()).toEqual(["two\n", "two", "mine\n", false]);
   });
 
+  it("keeps and names a file that a rollback brought back and the user edited, though it was ignored before", async () => {
+    const t = checkout();
+    t.write("conf.json", "one\n");
+    const then = await t.snapshot();
+    rmSync(t.at("conf.json"));
+    t.write(".gitignore", "conf.json\n");
+    expect(await thereAndBack(t, then, () => t.write("conf.json", "mine\n"))).toEqual({ left: [], back: ["conf.json"] });
+    expect(t.read("conf.json")).toBe("mine\n");
+  });
+
   it("restores a .gitignore though a folder has only ignored files, or a repository of its own was ignored", async () => {
     const t = checkout();
     t.write(".gitignore", "node_modules/\nvendor/\n");

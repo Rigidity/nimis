@@ -409,11 +409,14 @@ export class TurnSnapshots {
     if (held) await this.remove([held]);
   }
 
-  /** Records what the rollback at `seq` changed, from what `hold` kept to what the checkout holds now. */
+  /**
+   * Records what the rollback at `seq` changed, from what `hold` kept to what the checkout holds now. It
+   * keeps the time of `hold`, since another thread's work from then on isn't the rollback's.
+   */
   async rolledBack(threadId: string, seq: number): Promise<void> {
     const held = this.store.turnSnapshot(threadId, 0);
     if (!held?.start) return;
-    const turn: TurnSnapshot = { ...held, seq, at: this.now(), running: false, skipped: [], since: "rollback" };
+    const turn: TurnSnapshot = { ...held, seq, running: false, skipped: [], since: "rollback" };
     try {
       const now = await this.capture(threadId);
       if (!now || now.repo !== turn.repo) throw new NoSnapshot("The folder was gone when this was recorded.");

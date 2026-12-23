@@ -98,10 +98,11 @@ export class Rollbacks {
   /** At startup: says so where Nimis closed partway through rolling a thread back, and makes that undoable. */
   recover(): void {
     for (const id of this.store.brokenRollbacks()) {
-      if (!this.store.hasThread(id)) continue;
+      const thread = this.store.getThread(id);
+      if (!thread) continue;
       const held = this.store.turnSnapshot(id, 0)!;
       // See carryOut. Not in a worktree that's gone altogether.
-      const { cwd, worktreePath } = this.store.getThread(id)!;
+      const { cwd, worktreePath } = thread;
       try {
         if (existsSync(worktreePath ?? held.repo)) mkdirSync(cwd, { recursive: true });
       } catch (err) {
@@ -249,6 +250,12 @@ export class Rollbacks {
   /** The files to change that also changed outside the thread's turns since the snapshot: between two of them, or after the last. */
   private async between(target: Target, plan: RestorePlan): Promise<string[]> {
     const { cwd, id } = target.thread;
+    const { written } = target.snapshot;
+    // Undoing one: whatever isn't as the rollback wrote it, even if Nimis was closed or still writing then.
+    if (written) {
+      const edited = new Set(await changedPaths(cwd, written, plan.before));
+      return plan.files.flatMap((f) => (edited.has(f.path) || (f.oldPath && edited.has(f.oldPath)) ? [f.path] : []));
+    }
     // Edits made between turns that were undone are gone already.
     const undone = this.store.undone(id);
     const later = this.store.turnSnapshots(id).filter((t) => t.at > target.turn.at && !isUndone(undone, t.seq)).reverse();
@@ -258,17 +265,13 @@ export class Rollbacks {
       let then = start;
       if (since === "rollback") {
         const event = this.store.getEvent(id, seq)?.event;
-        // Undoing one brought back what was edited before it. Going back left nothing of that.
-        then = event?.kind === "rolled-back" && event.undo ? end : null;
+        // Undoing one brought back what was edited before it. Going back left nothing of that, unless it stopped partway.
+        if (event?.kind === "rolled-back" && !event.cutShort) then = event.undo ? end : null;
       }
       // A gap in what was recorded says nothing about whose changes those are.
       if (from && then) for (const path of await changedPaths(cwd, from, then)) paths.add(path);
       from = end;
     }
-    // What the rollback itself wrote can have been out of sight since, if it's ignored.
-    const { written } = target.snapshot;
-    const edited = written && new Set(await changedPaths(cwd, written, plan.before));
-    if (edited) for (const path of paths) if (!edited.has(path)) paths.delete(path);
     return plan.files.flatMap((f) => (paths.has(f.path) || (f.oldPath && paths.has(f.oldPath)) ? [f.path] : []));
   }
 }
