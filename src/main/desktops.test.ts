@@ -1359,7 +1359,7 @@ for (const role of ["assistant", "ordinary"])
     expect(await call("unwatch_thread", { threadId: worker.id })).toMatchObject({ error: false, text: "You weren't watching it." });
     const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
     await x.poll();
-    expect(await call("watch_thread", { threadId: assistant.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/private/) });
+    expect(await call("watch_thread", { threadId: assistant.id, events: ["finished"] })).toMatchObject({ error: true, text: expect.stringMatching(/can't watch the assistant/) });
 
     // An older peer fails cleanly instead of falling back to this Mac.
     // (Group hellos are encrypted, so drop the feature as an older hello would leave it out.)
@@ -2601,7 +2601,7 @@ it("checks PR watches from other Macs on the owning Mac as local ones, and keeps
   // As watch_thread checks a local watch.
   expect(check({ verbosePr: "acme/app#1" })).toEqual({ items: [], error: "Choose a linked PR by owner/repo#number." });
   const assistant = await b.backend.createAssistant({ permissionMode: "auto" });
-  expect(check({ thread: assistant.id })).toEqual({ items: [], error: "The assistant conversation is private." });
+  expect(check({ thread: assistant.id })).toEqual({ items: [], error: "Other threads can't watch the assistant." });
   expect(check({ thread: "missing" })).toEqual({ items: [], error: 'No thread has the id "missing" on that desktop.' });
   expect(check({ watcher: worker.id })).toMatchObject({ error: "Sender unavailable." });
   const [peer] = (y as unknown as { peers: Map<string, { device: string }> }).peers.values();

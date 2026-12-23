@@ -175,7 +175,7 @@ import { BRIEF_WAIT_MS, replyBrief, SPOKEN_BRIEF_PROMPT, spokenBriefInput } from
 import { parseReply } from "@shared/speakable";
 import { HEADLINE_PROMPT, headlineInput, readHeadline, replyHeadline } from "@shared/headline";
 import { briefingContext, withoutBriefingContext } from "./briefing";
-import { WATCH_CIRCLE, newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
+import { ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, watchReport, type WatchEvent, type WatchNews } from "./watches";
 import { beadSetup, initializeBeads } from "./beadSetup";
 import { Beads, beadEdit, taskDigest, type BeadChange } from "./beads";
 import { COMPLETE_WORKER_TOOL, isScheduleMutation, nimisMcp, RELAUNCH_TOOL } from "./mcp";
@@ -10537,7 +10537,7 @@ export class Backend {
 
   private followProblem(parent: Thread | undefined, worker: Thread, requested = false, remote?: RemoteLead & { owner: string }) {
     if (!requested && !this.childOf(worker, remote?.owner ?? parent!.id, remote?.device)) return "Another thread delegated this worker. Take over only with userRequested.";
-    if (worker.assistant) return "Other threads can't follow the assistant's PRs.";
+    if (worker.assistant) return ASSISTANT_UNWATCHED;
     const mode = remote?.permissionMode ?? parent!.permissionMode;
     if (mode === "plan") return "The watcher is in plan mode.";
     if (!permissionWithin(worker.permissionMode, mode)) return "The worker exceeds the watcher's permissions.";
@@ -10907,7 +10907,7 @@ export class Backend {
     deferPaired = false, paired?: RemoteLead & { key: string; stale: boolean }): { exits?: string[]; tookOver?: boolean } {
     const parent = paired ? undefined : this.mustThread(watcherId);
     const worker = this.mustThread(watchedId);
-    if (worker.assistant) throw new Error("Other threads can't watch the assistant.");
+    if (worker.assistant) throw new Error(ASSISTANT_UNWATCHED);
     if (!events.length) throw new Error("Choose at least one kind of news to watch for (unwatch stops watching).");
     if (watcherId === watchedId) throw new Error("A thread can't watch itself.");
     const paths = this.watchPaths(watchedId);

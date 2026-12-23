@@ -287,12 +287,12 @@ for (const path of ["server", "direct"] as const)
       // Missing threads read as unavailable, wherever they'd be. So does a linked desktop's assistant. One
       // here shows other threads its messages, but not its changes.
       const unavailable = { error: true, text: "Inspection unavailable. No thread with that ID can be inspected from here. Check list_threads." };
-      const assistant = store.getAssistantThread() ?? await backend.createAssistant({});
+      const assistant = await backend.createAssistant(store.getAssistantThread() ? { profile: { name: "Second", instructions: "" } } : {});
       await sync();
       for (const name of ["get_events", "read_message", "get_diff"] as const) {
         const args = { ...cursors[0], section: "staged", path: "code.ts" };
         await record(name, args, "missing");
-        if (assistant.id !== lead && (side === "paired" || name === "get_diff"))
+        if (side === "paired" || name === "get_diff")
           expect(await call(name, { ...args, threadId: assistant.id })).toEqual(side === "paired" ? unavailable : { error: true, text: ASSISTANT_MESSAGES_ONLY });
       }
       const said = store.appendEvent(assistant.id, { kind: "user", text: "garden plan. ".repeat(100), fromUser: true });

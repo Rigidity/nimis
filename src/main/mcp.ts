@@ -907,7 +907,7 @@ export const NIMIS_TOOL_NAMES = Object.freeze(Object.keys(TOOLS) as NimisToolNam
 /** The reason a tool gives for refusing a linked desktop's threads, if it does. */
 export const thisDesktopOnly = (name: NimisToolName): string | undefined => (TOOLS[name] as ToolDef<z.ZodRawShape>).thisDesktopOnly;
 
-/** Only registered repositories, never an assistant's home. */
+/** Only registered repositories, never the private assistant home. */
 function lookupProject(backend: Backend, self: string, project: string): string {
   backend.activeCaller(self);
   return mustProject(backend, project).path;

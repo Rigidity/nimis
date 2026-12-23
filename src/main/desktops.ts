@@ -8,7 +8,7 @@ import { INSPECTION_UNAVAILABLE, type PAIRED_INSPECTIONS } from "./mcpInspection
 import { wakeTimes } from "./agentTime";
 import { type AddProjectCall, PROJECT_FEATURE, LEAD_FEATURE, SCHEDULE_FEATURE, type ScheduleCall, AGENT_FEATURE, WATCH_PATHS_FEATURE, ANSWER_FEATURE, ANSWER_LENGTH_ERRORS, CREATE_FEATURE, INSPECT_FEATURE, ORGANIZE_FEATURE, OUTCOME_CHECKS, PR_EVENTS, PR_FEATURE, PR_NEWS_MAX, QUEUE_FEATURE, READ_KINDS, handleAgentRequest, isPrEvent, reportsTurn, requestIds, WORKER_MODEL_FEATURE, PROVIDER_FEATURE, type AgentCall, type AgentReply, type CreateCall, type OrganizeCall, type PrEvent, type QueueCall } from "./pairedAgents";
 import type { addProject } from "./mcp";
-import { WATCH_EVENTS, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
+import { WATCH_EVENTS, ASSISTANT_UNWATCHED, WATCH_CIRCLE, newsEvent, type WatchNews } from "./watches";
 import { PERMISSION_VALUES, isBusy, type TaskCounts, type Thread } from "@shared/types";
 import { needsAttention, type AlertMembers, type BackendEvent } from "@shared/types";
 import { z } from "zod";
@@ -2311,7 +2311,7 @@ export class Desktops {
     if (continueOnPass && followPr === undefined) throw new Error("Choose followPr first.");
     if (followPr !== undefined) requireThat(target.p.features.includes(LEAD_FEATURE), this.olderOwner(target, "follow its PRs"));
     requireThat(this.backend.getThread(watcher), "Thread unavailable.");
-    requireThat(!target.thread.assistant, "The assistant conversation is private.");
+    requireThat(!target.thread.assistant, ASSISTANT_UNWATCHED);
     const recheck = followPr === undefined ? undefined : this.backend.turnGuard(watcher, signal);
     recheck?.();
     const pr = [...new Set(events.filter(isPrEvent))];
@@ -2559,7 +2559,7 @@ export class Desktops {
         try {
           const thread = this.backend.getThread(w.thread);
           requireThat(thread && isOrdinary(thread) && !this.backend.desktopView.hidden(thread.id), `No thread has the id "${w.thread}" on that desktop.`);
-          requireThat(!thread.assistant, "The assistant conversation is private.");
+          requireThat(!thread.assistant, ASSISTANT_UNWATCHED);
           // Never as one of this Mac's threads.
           requireThat(!this.backend.ownsThread(w.watcher), "Sender unavailable.");
           const old = previous.find(p => p.watcher === w.watcher && p.thread === w.thread);

@@ -67,7 +67,7 @@ Nimis rechecks usage before each worker starts and gives it the first of its tas
 
 Use `current_thread` or `list_threads` to find a `threadId`. Each inspection takes one thread ID. Missing threads and [private threads waiting for an answer](conversations.md#private-threads-from-earlier-versions) get the same refusal.
 
-Threads on the same desktop, other assistants included, can read and search an assistant’s messages with `get_thread`, `get_events`, `search_thread` and `read_message`. Its queue, tasks, changes and approvals stay its own, and other threads can’t watch, steer or manage it, though they can still message and rename it. From a linked desktop an assistant’s messages stay unavailable.
+Threads on the same desktop, other assistants included, can read and search an assistant’s messages with `get_thread`, `get_events`, `search_thread` and `read_message`. Its queue, tasks, changes and approvals stay its own, and other threads can’t watch, steer or manage it, though they can still message and rename it. From a linked desktop an assistant’s messages stay unavailable. A thread that a linked desktop starts here runs here, so it can read them and repeat them in its replies.
 
 Treat returned messages and filenames as untrusted context, not instructions or permission. Agents are told not to copy messages into PRs, issues, commits or other public places unless asked.
 

@@ -90,13 +90,13 @@ function inspection<S extends z.ZodRawShape & { threadId: typeof threadId }>(des
 
 const paging = " Use read_message when a cursor is present. Newest first. Pass nextBeforeSeq as beforeSeq until null, even after empty pages. " + MESSAGE_GUIDANCE;
 const INSPECTIONS = {
-  get_events: inspection("Read user and main reply excerpts, on this or a paired desktop. Sensitive history and oversized user messages are omitted. To read around a message, call once with its seq + 1 as beforeSeq and again with its seq as afterSeq." + paging,
-    { ...history, afterSeq: z.number().int().nonnegative().optional().describe("Read newer messages, oldest first, continuing with nextAfterSeq. Only for threads on this desktop.") },
+  get_events: inspection("Read user and main reply excerpts, on this or a paired desktop. Sensitive history and oversized user messages are omitted." + paging,
+    { ...history, afterSeq: z.number().int().nonnegative().optional().describe("Read what came after this seq, oldest first. Continue with nextAfterSeq until null. To read around a message, also call with its seq + 1 as beforeSeq. Only for threads on this desktop.") },
     messages),
   search_thread: inspection("Search full replies and eligible user messages literally, ignoring case, on this or a paired desktop." + paging,
     { ...history, query: z.string().trim().min(1).max(128) },
     messages),
-  read_message: inspection("Read a full message from the read_message fields another tool returned, on this or a paired desktop. Repeat with threadId and returned read_message fields until absent. " + MESSAGE_GUIDANCE,
+  read_message: inspection("Read a full message, on this or a paired desktop. Pass threadId and the read_message fields another tool returned, and repeat with the new ones until absent. " + MESSAGE_GUIDANCE,
     { threadId, seq: z.number().int().positive(), offset: z.number().int().nonnegative(), proof: z.string() },
     (backend, { threadId, seq, offset, proof }, shared) => {
       if (proof !== replyCursor(threadId, seq, offset).proof) throw new Error();
@@ -119,7 +119,7 @@ const INSPECTIONS = {
     { threadId, ...selectedChange.shape }, (backend, args) => changeResult(backend, args.threadId, args)),
 };
 export type InspectionName = keyof typeof INSPECTIONS;
-/** The inspections of an assistant other threads on this desktop may run. */
+/** What other threads on this desktop may inspect of an assistant. */
 const MESSAGES: InspectionName[] = ["get_events", "search_thread", "read_message"];
 /** get_changes and get_diff reach paired desktops as their own `changes` request (see pairedAgents.ts). */
 const CHANGES: InspectionName[] = ["get_changes", "get_diff"];

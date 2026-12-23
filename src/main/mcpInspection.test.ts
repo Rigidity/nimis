@@ -48,9 +48,10 @@ it("only registers read-only inspections, shows only an assistant's messages and
     expect(t.tools.server().tools.find((tool) => tool.name === name)?.readOnly).toBe(true);
     const args = { seq: 1, proof: "invalid", offset: 0, query: "hi", section: "staged", path: "README.md" };
     expect((await t.tools.call(name, { ...args, threadId: "missing" })).isError).toBe(true);
-    const result = await t.tools.call(name, { ...args, threadId: assistant.id });
-    if (name === "get_events" || name === "search_thread") expect(result.isError).toBeFalsy();
-    else expect(result).toMatchObject({ isError: true, content: [{ text: name === "read_message" ? INSPECTION_UNAVAILABLE : ASSISTANT_MESSAGES_ONLY }] });
+    const target = { ...args, threadId: assistant.id };
+    for (const result of [await t.tools.call(name, target), await t.tools.server().tools.find(tool => tool.name === name)!.run(target)])
+      if (name === "get_events" || name === "search_thread") expect(result.isError).toBeFalsy();
+      else expect(result).toMatchObject({ isError: true, content: [{ text: name === "read_message" ? INSPECTION_UNAVAILABLE : ASSISTANT_MESSAGES_ONLY }] });
   }
   t.store.appendEvent(assistant.id, { kind: "user", text: "welcome back", welcome: true, fromNimis: true });
   t.store.appendEvent(assistant.id, { kind: "reply", blocks: [{ type: "text", text: "compost ".repeat(1000) }] });
@@ -135,7 +136,7 @@ it("pages by exclusive sequence and only matches visible text before clipping", 
 it.each(["ordinary", "assistant"] as const)("reads around a message in an %s thread and a long user message in full", async kind => {
   const t = await fixture();
   const threadId = kind === "assistant" ? (await t.backend.createAssistant({})).id : t.id;
-  const read = async (name: "get_events" | "search_thread" | "read_message", args = {}) => {
+  const read = async (name: "get_events" | "read_message", args = {}) => {
     const result = await t.tools.call(name, { threadId, ...args });
     expect(result.isError, result.content[0].text).toBeFalsy();
     return JSON.parse(result.content[0].text);
@@ -145,6 +146,9 @@ it.each(["ordinary", "assistant"] as const)("reads around a message in an %s thr
   const target = t.store.appendEvent(threadId, { kind: "user", text: long, fromUser: true });
   // A long run of events with nothing to show still leads to what was said next.
   for (let n = 0; n < 150; n++) t.store.appendEvent(threadId, { kind: "tool-results", results: [] });
+  t.store.appendEvent(threadId, { kind: "user", text: "hello again", welcome: true, fromNimis: true });
+  t.store.appendEvent(threadId, { kind: "user", text: "withdrawn", requeued: true });
+  t.store.appendEvent(threadId, { kind: "user", text: "API_KEY=abc", fromUser: true });
   const after = ["first", "second", "third"].map(text => t.store.appendEvent(threadId, { kind: "reply", blocks: [{ type: "text", text }] }));
   const older = await read("get_events", { beforeSeq: target.seq + 1, limit: 2 });
   expect(older.items.map((e: { seq: number }) => e.seq)).toEqual([target.seq, before.seq]);
