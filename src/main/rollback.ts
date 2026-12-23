@@ -12,9 +12,9 @@ import type { RollbackPreview, StoredEvent, Thread } from "@shared/types";
 import type { Store } from "./db";
 import { privateIndex, realPath } from "./git";
 import { withinFolder } from "./insideFolder";
-import { apply, changedPaths, checkSettled, commitsSince, planRestore, putBack, Refused, type RestorePlan, setStaged, type Snapshot } from "./restore";
+import { apply, CHANGED_MEANWHILE, changedPaths, checkSettled, commitsSince, planRestore, putBack, Refused, type RestorePlan, setStaged, type Snapshot } from "./restore";
 import { rollbackNote } from "./rotation";
-import { commitTree, NoSnapshot, type TurnSnapshots } from "./turnSnapshots";
+import { commitTree, NoSnapshot, type TurnSnapshot, type TurnSnapshots } from "./turnSnapshots";
 
 /** What rolling back needs of the backend. */
 export interface RollbackHost {
@@ -40,20 +40,15 @@ export interface RollbackHost {
 /** Where the thread is to go back to. */
 interface Target {
   thread: Thread;
+  /** What was recorded of the turn to go back to, or of the rollback to undo. */
+  turn: TurnSnapshot;
   snapshot: Snapshot;
-  /** When the snapshot was taken. */
-  at: number;
-  /** Commits holding the files as the turn ended, from which later edits outside turns are told. */
-  settled: string | null;
-  /** The turn, and the provider the thread returns to if it isn't the one it's on. */
+  /** The turn, or null to undo a rollback. */
   point: RollbackPoint | null;
-  returnsTo: RollbackPreview["returnsTo"];
-  /** The rollback to undo. */
-  undo: { seq: number; index: string | null } | null;
-  prompt: string | null;
+  /** The provider the thread returns to, if it isn't the one it's on. */
+  returnsTo: { provider: ProviderId; model: string | null } | null;
 }
 
-const NOTHING: Omit<RollbackPreview, "blocked"> = { files: [], between: [], left: [], commits: [], commitCount: 0, staged: false, returnsTo: null };
 const CLOSED = "Nimis closed while this thread was being rolled back. Some files may be from the earlier turn, and the conversation didn't change.";
 const STUCK = "Rolling back stopped partway. Some files may be from the earlier turn, and the conversation didn't change.";
 
@@ -63,31 +58,44 @@ export class Rollbacks {
   async preview(threadId: string, seq: number): Promise<RollbackPreview> {
     try {
       const target = this.target(threadId, seq);
-      return await this.turns.after(threadId, () => this.prepare(target, false, async ({ plan, commits }) => ({
-        blocked: null, files: plan.files, left: plan.left, between: await this.between(target, plan), commits: commits.titles, commitCount: commits.count,
-        staged: plan.staged !== null, returnsTo: target.returnsTo,
+      return await this.turns.after(threadId, () => this.prepare(target, false, async ({ plan, commits, state }) => ({
+        blocked: null, state, files: plan.files, left: plan.left, between: await this.between(target, plan), commits, staged: plan.staged !== null, returnsTo: target.returnsTo,
       })));
     } catch (err) {
-      if (err instanceof Refused || err instanceof NoSnapshot) return { blocked: err.message, ...NOTHING };
+      if (err instanceof Refused || err instanceof NoSnapshot) return { blocked: err.message };
       throw err;
     }
   }
 
-  async run(threadId: string, seq: number): Promise<void> {
-    const target = this.target(threadId, seq);
+  /** Rolls the thread back, or undoes that. `state` is what the preview the user agreed to was of. */
+  async run(threadId: string, seq: number, state: string): Promise<void> {
+    const check = async (ready: Ready) => {
+      if (ready.state !== state) throw new Refused(CHANGED_MEANWHILE);
+    };
     // Everything that can be checked is, before the session is stopped.
-    await this.turns.after(threadId, () => this.prepare(target, false, async () => {}));
-    await this.host.duringSwitch(threadId, () => this.turns.after(threadId, () => this.prepare(target, true, (ready) => this.carryOut(target, ready))));
+    const first = this.target(threadId, seq);
+    await this.turns.after(threadId, () => this.prepare(first, false, check));
+    // A message may have been sent meanwhile.
+    const target = this.target(threadId, seq);
+    await this.host.duringSwitch(threadId, async () => {
+      // The conversation first: if it can't go back, the files don't either.
+      const session = target.point && (await this.copySession(target.thread, target.point));
+      // That took a while, so everything is worked out and checked again.
+      await this.turns.after(threadId, () => this.prepare(target, true, async (ready) => {
+        await check(ready);
+        await this.carryOut(target, session, ready);
+      }));
+    });
   }
 
   /** At startup: says so where Nimis closed partway through rolling a thread back, and makes that undoable. */
   recover(): void {
     for (const id of this.store.brokenRollbacks()) {
       if (!this.store.hasThread(id)) continue;
+      const held = this.store.turnSnapshot(id, 0)!;
       const last = this.store.listEvents(id).findLast(({ event }) => event.kind === "rolled-back");
       // It may have finished, but for recording what it changed.
-      const finished = last && !this.store.turnSnapshot(id, last.seq) && last.at >= this.store.turnSnapshot(id, 0)!.at;
-      const { seq } = finished ? last : this.cutShort(id, null, CLOSED);
+      const { seq } = last && last.at >= held.at ? last : this.cutShort(id, null, CLOSED);
       void this.turns.after(id, () => this.turns.rolledBack(id, seq)).catch(() => {});
     }
   }
@@ -96,13 +104,13 @@ export class Rollbacks {
     const thread = this.host.thread(threadId);
     const events = this.store.listEvents(threadId);
     const undoing = events.find((e) => e.seq === seq)?.event.kind === "rolled-back";
-    const last = undoing ? undoableRollback(events) : null;
-    if (undoing && last?.seq !== seq) throw new Refused("The thread has moved on since that rollback, so it can't be undone.");
+    if (undoing && undoableRollback(events) !== seq) throw new Refused("The thread has moved on since that rollback, so it can't be undone.");
     const point = undoing ? null : rollbackPoints(events, thread.provider).find((p) => p.seq === seq);
-    if (!undoing && !point) throw new Refused("A thread can only go back to an earlier turn that finished with a reply.");
-    const turn = this.store.turnSnapshot(threadId, undoing ? seq : point!.resultSeq);
-    const commit = undoing ? turn?.start : turn?.end;
-    if (!turn || !commit || (undoing && !turn.rollback)) throw new Refused("The files weren't recorded then, or are no longer kept.");
+    if (point === undefined) throw new Refused("A thread can only go back to an earlier turn that finished with a reply.");
+    const turn = this.store.turnSnapshot(threadId, point ? point.resultSeq : seq);
+    const commit = point ? turn?.end : turn?.start;
+    const skipped = point ? turn?.skipped.filter((f) => !f.gone) : turn?.rollback?.skipped;
+    if (!turn || !commit || !skipped) throw new Refused("The files weren't recorded then, or are no longer kept.");
     const blocked = this.host.blocked(thread, false);
     if (blocked) throw new Refused(blocked);
     let returnsTo: Target["returnsTo"] = null;
@@ -111,15 +119,11 @@ export class Rollbacks {
       if (why) throw new Refused(`${providerLabel(point.provider)} ran that turn, and only it can carry on from there. ${why}.`);
       returnsTo = { provider: point.provider, model: this.store.lastModelOn(threadId, point.provider) };
     }
-    return {
-      thread, point: point ?? null, returnsTo, at: turn.at, prompt: turn.prompt, settled: turn.end,
-      undo: undoing ? { seq, index: turn.rollback!.index } : null,
-      snapshot: { repo: turn.repo, commit, head: turn.head, skipped: undoing ? turn.rollback!.skipped : turn.skipped.filter((f) => !f.gone) },
-    };
+    return { thread, turn, point, returnsTo, snapshot: { repo: turn.repo, commit, head: turn.head, skipped } };
   }
 
   /** Throws if the thread or its folder is in use, or another thread worked in the folder since the snapshot. */
-  private checkFree({ thread, at }: Target, folder: string, switching: boolean): void {
+  private checkFree({ thread, turn }: Target, folder: string, switching: boolean): void {
     const blocked = this.host.blocked(this.host.thread(thread.id), switching);
     if (blocked) throw new Refused(blocked);
     for (const other of this.store.listThreads(undefined, true)) {
@@ -129,7 +133,7 @@ export class Rollbacks {
       // A private thread's title stays its own.
       const name = this.store.isLocalOnly(other.id) ? "Another thread" : `The thread “${other.title}”`;
       if (this.host.working(other.id)) throw new Refused(`${name} is working in this folder.`);
-      if (this.store.workedAfter(other.id, at)) throw new Refused(`${name} has worked in this folder since then, and this would undo that too.`);
+      if (this.store.workedAfter(other.id, turn.at)) throw new Refused(`${name} has worked in this folder since then, and this would undo that too.`);
     }
   }
 
@@ -145,30 +149,26 @@ export class Rollbacks {
       const commits = await commitsSince(at.cwd, at.head, snapshot);
       return await privateIndex(at.cwd, async (env) => {
         const plan = await planRestore(at.cwd, env, snapshot, at.head);
-        return use({ ...at, env, plan, commits });
+        return use({ ...at, env, plan, commits, state: [at.head, plan.before, plan.staged].join() });
       }, at.index);
     } catch (err) {
       // A fork starts from the turn's commit in a worktree of its own, so nothing here is in its way.
       const forkable = () => forkPoints(this.store.listEvents(thread.id), thread.provider).some((p) => p.seq === target.point?.seq);
-      if (err instanceof Refused && !switching && forkable()) throw new Refused(`${err.message} You can use Fork from here instead.`);
+      if (err instanceof Refused && err.message !== CHANGED_MEANWHILE && !switching && forkable()) throw new Refused(`${err.message} You can use Fork from here instead.`);
       throw err;
     }
   }
 
-  private async carryOut(target: Target, { cwd, repo, head, env, plan, commits }: Ready): Promise<void> {
-    const { thread: { id, cwd: folder }, point, undo } = target;
-    await apply(cwd, env, plan, true);
-    // The conversation first: if it can't go back, the files don't either.
-    let session: string | null = null;
-    if (point) {
-      try {
-        session = await this.host.forkSession(point.provider, folder, point);
-      } catch (err) {
-        throw new Refused(`The conversation can't go back to that turn, so nothing was changed. ${err instanceof Error ? err.message : err}`);
-      }
-      // That took a while.
-      this.checkFree(target, realPath(cwd), true);
+  private async copySession(thread: Thread, point: RollbackPoint): Promise<string> {
+    try {
+      return await this.host.forkSession(point.provider, thread.cwd, point);
+    } catch (err) {
+      throw new Refused(`The conversation can't go back to that turn, so nothing was changed. ${err instanceof Error ? err.message : err}`);
     }
+  }
+
+  private async carryOut({ thread, turn, snapshot, point, returnsTo }: Target, session: string | null, { cwd, repo, head, env, plan, commits }: Ready): Promise<void> {
+    const { id } = thread;
     const message = `Nimis snapshot: thread ${id}, before rolling back`;
     const index = plan.staged && (await commitTree(repo, plan.staged, [head], `${message} (staged)`));
     const start = await commitTree(repo, plan.before, [head, index], message);
@@ -177,12 +177,12 @@ export class Rollbacks {
       await this.turns.hold(id, { repo, head, start, skipped: plan.skipped, index });
       await apply(cwd, env, plan);
       // What was staged is of the files as they were. Undo brings it back, unless there are commits since.
-      await setStaged(cwd, undo?.index && head === target.snapshot.head ? undo.index : null);
-      if (undo) event = this.store.undoRollback(id, undo.seq);
+      await setStaged(cwd, head === snapshot.head ? (turn.rollback?.index ?? null) : null);
+      if (!point) event = this.store.undoRollback(id, turn.seq);
       else {
-        event = this.store.rollBack(id, { to: point!.resultSeq, prompt: target.prompt, ...(target.returnsTo && { from: { provider: target.thread.provider, model: target.thread.model }, ...target.returnsTo }) }, {
-          provider: point!.provider, model: target.returnsTo ? target.returnsTo.model : target.thread.model, sessionId: session!, from: point!.sessionId,
-          note: rollbackNote(commits.titles, commits.count, plan.left) + this.host.compactionNote(id, point!),
+        event = this.store.rollBack(id, { to: point.resultSeq, prompt: turn.prompt, ...(returnsTo && { from: { provider: thread.provider, model: thread.model }, ...returnsTo }) }, {
+          provider: point.provider, model: returnsTo ? returnsTo.model : thread.model, sessionId: session!, from: point.sessionId,
+          note: rollbackNote(commits, plan.left) + this.host.compactionNote(id, point),
         });
       }
       if (!event) throw new Error("The thread changed meanwhile.");
@@ -193,11 +193,11 @@ export class Rollbacks {
         throw err instanceof Refused ? err : new Error(`Rolling back failed, and everything is as it was. ${err instanceof Error ? err.message : err}`);
       }
       const why = `${STUCK} ${err instanceof Error ? err.message : err}`;
-      await this.turns.rolledBack(id, this.cutShort(id, target.prompt, why).seq);
+      await this.turns.rolledBack(id, this.cutShort(id, turn.prompt, why).seq);
       throw new Error(`${why} You can undo it from the timeline.`);
     }
     this.host.published(id, event, point?.seq);
-    this.host.holdQueue(id, undo ? "The rollback was undone. Resume to send these." : "The thread was rolled back. Resume to send these.");
+    this.host.holdQueue(id, point ? "The thread was rolled back. Resume to send these." : "The rollback was undone. Resume to send these.");
     await this.turns.rolledBack(id, event.seq);
   }
 
@@ -205,15 +205,17 @@ export class Rollbacks {
   private cutShort(id: string, prompt: string | null, why: string): StoredEvent {
     const event = this.store.rollBack(id, { to: this.store.lastEventSequence(id), prompt, cutShort: why }, null);
     this.host.published(id, event);
+    // One sent now would run on half-restored files, and end the chance to undo.
+    this.host.holdQueue(id, "Rolling back stopped partway. Undo it first, then resume to send these.");
     return event;
   }
 
   /** The files to change that also changed outside the thread's turns since the snapshot: between two of them, or after the last. */
   private async between(target: Target, plan: RestorePlan): Promise<string[]> {
     const { cwd } = target.thread;
-    const later = this.store.turnSnapshots(target.thread.id).filter((t) => t.at > target.at).reverse();
+    const later = this.store.turnSnapshots(target.thread.id).filter((t) => t.at > target.turn.at).reverse();
     const paths = new Set<string>();
-    let from = target.settled;
+    let from = target.turn.end;
     for (const { start, end } of [...later, { start: plan.before, end: null }]) {
       // A gap in what was recorded says nothing about whose changes those are.
       if (from && start) for (const path of await changedPaths(cwd, from, start)) paths.add(path);
@@ -229,5 +231,7 @@ interface Ready {
   head: string | null;
   env: Record<string, string>;
   plan: RestorePlan;
-  commits: { titles: string[]; count: number };
+  commits: string[];
+  /** Changes whenever what's in the folder, staged or committed does. */
+  state: string;
 }

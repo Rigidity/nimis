@@ -7,6 +7,7 @@ import { providerLabel } from "@shared/providers";
 import type { FileChange, RollbackPreview, Thread } from "@shared/types";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
+import { count } from "./activity";
 import { ChangeCounts } from "./ChangeCounts";
 import { errorText } from "./errors";
 import { SettingWarning } from "./FormParts";
@@ -19,32 +20,35 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
   const [preview, setPreview] = useState<RollbackPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
+  const [attempts, setAttempts] = useState(0);
 
-  // Again when the thread starts or stops working, since that decides whether it can be done. Not on
-  // every update: reading the folder takes git a moment.
+  // Again when the thread starts or stops working, since that decides whether it can be done, and after a
+  // try that failed, perhaps since files changed. Not on every update: reading the folder takes git a moment.
   useEffect(() => {
     let live = true;
     window.nimis.previewRollback(thread.id, seq).then(
       (p) => {
         if (!live) return;
         setPreview(p);
-        setError(null);
       },
       (err) => live && setError(errorText(err)),
     );
     return () => {
       live = false;
     };
-  }, [thread.id, thread.status, seq]);
+  }, [thread.id, thread.status, seq, attempts]);
 
   const submit = async () => {
+    if (!preview || preview.blocked !== null) return;
     setWorking(true);
     setError(null);
     try {
-      await window.nimis.rollBack(thread.id, seq);
+      await window.nimis.rollBack(thread.id, seq, preview.state);
       onClose();
     } catch (err) {
       setError(errorText(err));
+      setPreview(null);
+      setAttempts((n) => n + 1);
       setWorking(false);
     }
   };
@@ -57,14 +61,13 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
 
 const VERBS: Record<FileChange["status"], string> = { added: "Bring back", deleted: "Delete", modified: "Change back", renamed: "Rename back" };
 const total = (files: FileChange[], key: "added" | "removed") => files.reduce((sum, f) => sum + (f[key] ?? 0), 0);
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function RollBackView({ undo, local, preview, ports, queued, error, working, onSubmit, onClose }: {
   undo: boolean; local: boolean; preview: RollbackPreview | null; ports: number[]; queued: number;
   error: string | null; working: boolean; onSubmit: () => void; onClose: () => void;
 }) {
   const problem = error ?? (working ? null : preview?.blocked);
-  const ready = preview && !preview.blocked ? preview : null;
+  const ready = preview?.blocked === null ? preview : null;
   const action = undo ? "Undo rollback" : "Roll back";
   return (
     <Dialog open onOpenChange={(open) => !open && !working && onClose()}>
@@ -75,18 +78,18 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
             ? "Puts the files and the conversation back to how they were just before the rollback."
             : `Puts the files in ${local ? "the project folder" : "this thread's worktree"} and the conversation back to how they were after this reply. Later turns stay in the timeline, marked as undone. You can undo this until the thread's next turn.`}
         </DialogDescription>
-        {!preview && !error && <p className="text-sm text-muted-foreground">Checking the files…</p>}
+        {!preview && <p className="text-sm text-muted-foreground">Checking the files…</p>}
         {ready && (
           <div className="flex min-w-0 flex-col gap-3 text-sm">
             <Files files={ready.files} between={ready.between} />
             <ul className="flex list-disc flex-col gap-1.5 pl-4 marker:text-muted-foreground">
-              {ready.commitCount > 0 && (
+              {ready.commits.length > 0 && (
                 <li>
-                  {count(ready.commitCount, "commit")} made since {ready.commitCount === 1 ? "stays" : "stay"} on the branch. The files undo {ready.commitCount === 1 ? "it" : "them"} as uncommitted changes.
-                  <Names names={ready.commits} total={ready.commitCount} />
+                  {count(ready.commits.length, "commit")} made since {ready.commits.length === 1 ? "stays" : "stay"} on the branch. The files undo {ready.commits.length === 1 ? "it" : "them"} as uncommitted changes.
+                  <Names names={ready.commits} />
                 </li>
               )}
-              {ready.staged && <li>What’s staged is unstaged. The files themselves follow the list above.</li>}
+              {ready.staged && <li>Staged changes are unstaged.</li>}
               {ready.returnsTo && <li>The thread goes back to {providerLabel(ready.returnsTo.provider)}, which ran that turn.</li>}
               {queued > 0 && <li>{count(queued, "queued message")} {queued === 1 ? "waits" : "wait"} until you resume the queue.</li>}
               {ports.length > 0 && <li>Stops what this session is running on {ports.length === 1 ? "port" : "ports"} {ports.join(", ")}.</li>}
@@ -94,11 +97,11 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
             </ul>
             {ready.left.length > 0 && (
               <SettingWarning>
-                {count(ready.left.length, "file")} can’t be put back and {ready.left.length === 1 ? "stays as it is" : "stay as they are"} (ignored, over 10 MB, unreadable or a submodule):
-                <Names names={ready.left} total={ready.left.length} mono />
+                {count(ready.left.length, "file")} can’t be put back and {ready.left.length === 1 ? "stays as it is" : "stay as they are"}:
+                <Names names={ready.left} mono />
               </SettingWarning>
             )}
-            <p className="text-xs text-muted-foreground">Ignored files aren’t recorded, so they’re never changed, and changes in them aren’t listed.</p>
+            <p className="text-xs text-muted-foreground">Ignored files, files over 10 MB, submodules and files that Git filters alter are never changed. Changes in ignored files aren’t listed.</p>
           </div>
         )}
         {problem && <div role="alert" className="text-sm"><SettingWarning>{problem}</SettingWarning></div>}
@@ -138,12 +141,12 @@ function Files({ files, between }: { files: FileChange[]; between: string[] }) {
 }
 
 /** The first few names, and how many more there are. */
-function Names({ names, total, mono = false }: { names: string[]; total: number; mono?: boolean }) {
+function Names({ names, mono = false }: { names: string[]; mono?: boolean }) {
   const shown = names.slice(0, 5);
   return (
     <span className={`block text-xs break-all text-muted-foreground ${mono ? "font-mono" : ""}`}>
       {shown.map((name, i) => <span key={i} className="block">{name}</span>)}
-      {total > shown.length && <span className="block font-sans">and {total - shown.length} more</span>}
+      {names.length > shown.length && <span className="block font-sans">and {names.length - shown.length} more</span>}
     </span>
   );
 }

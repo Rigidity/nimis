@@ -4468,7 +4468,7 @@ export class Backend {
         return history ? "\n" + compactionSeed(history) : "";
       },
       holdQueue: (id, why) => {
-        if (this.store.listQueue(id).length) this.repauseQueue(id, why);
+        this.repauseQueue(id, why);
       },
       published: (id, stored, headline) => {
         this.publishEvent(stored);
@@ -7146,7 +7146,7 @@ export class Backend {
     // A placeholder or a name the user is replacing must change; a generated one may stand.
     const { titleMaxWords } = this.getSettings();
     const allowKeep = !force && thread.titleSource === "auto" && fitTitle(thread.title) === thread.title;
-    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), allowKeep, titleMaxWords);
+    const context = buildTitleContext(thread, project?.name ?? "", liveEvents(this.store.listEvents(threadId)), allowKeep, titleMaxWords);
     let title: string | null;
     let branchName: string | null;
     try {
@@ -8915,7 +8915,7 @@ export class Backend {
     if (!this.titler.complete) return { ...draft, ...fallback, note: "The utility model isn't available, so these start from the thread's title." };
     if (this.stopped(utility.provider)) return { ...draft, ...fallback, note: "The utility model's provider is stopped at its usage limit, so these start from the thread's title." };
     const project = this.store.getProject(thread.projectId);
-    const context = buildTitleContext(thread, project?.name ?? "", this.store.listEvents(threadId), false, this.getSettings().titleMaxWords);
+    const context = buildTitleContext(thread, project?.name ?? "", liveEvents(this.store.listEvents(threadId)), false, this.getSettings().titleMaxWords);
     const input = commitPrInput(threadSections(context).join("\n\n"), await changeSummary(cwd, state), await prTemplate(cwd), this.getSettings().commitInstructions);
     const abort = new AbortController();
     this.commitPrCalls.add(abort);

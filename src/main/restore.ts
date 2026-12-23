@@ -1,6 +1,7 @@
 // Puts a checkout's files back to a snapshot of them (see turnSnapshots.ts). Only files that a
 // snapshot holds are ever written or deleted, so everything changed here can be put back again.
-// Ignored files, large ones and submodules stay as they are, even where the snapshot had something else.
+// Whatever a snapshot can't hold in full stays as it is, even where the earlier one had something else:
+// ignored files, large ones, submodules, and files whose content a Git filter drops.
 
 import { existsSync } from "node:fs";
 import { lstat, mkdir } from "node:fs/promises";
@@ -82,9 +83,9 @@ export async function checkSettled(cwd: string): Promise<void> {
  * The titles of the commits made since the snapshot. Throws if going back would undo more than those:
  * the branch was rewritten or switched, or took in work from elsewhere.
  */
-export async function commitsSince(cwd: string, head: string | null, snapshot: Snapshot): Promise<{ titles: string[]; count: number }> {
+export async function commitsSince(cwd: string, head: string | null, snapshot: Snapshot): Promise<string[]> {
   if (!(await hasCommit(snapshot.repo, snapshot.commit))) throw new Refused("What the files were then is no longer kept.");
-  if (head === snapshot.head) return { titles: [], count: 0 };
+  if (head === snapshot.head) return [];
   const then = snapshot.head;
   const isAncestor = async () => (await gitBounded(cwd, ["merge-base", "--is-ancestor", then!, head!], { timeoutMs: 30_000, maxChars: 1024 })).code === 0;
   if (!head || (then && !(await isAncestor()))) {
@@ -97,11 +98,10 @@ export async function commitsSince(cwd: string, head: string | null, snapshot: S
   const total = await count(...since);
   if ((await count("--merges", ...since)) > 0) throw new Refused("Other work was merged in since then, and this would undo it too.");
   if (main && (await count(...since, `^${main}`)) < total) throw new Refused(`Some of the commits made since then are on ${main}, so this would undo work that's already there.`);
-  const titles = (await run(cwd, ["log", "--format=%s", "-n", "20", ...since])).split("\n").filter(Boolean);
-  return { titles, count: total };
+  return (await run(cwd, ["log", "--format=%s", ...since])).trimEnd().split("\n").map((title) => title || "(no title)");
 }
 
-/** Which of `paths` the snapshot's own ignore rules cover. */
+/** Which of `paths` (a folder's ends in "/") the ignore rules in the snapshot cover. */
 async function ignoredThen(cwd: string, commit: string, paths: string[]): Promise<Set<string>> {
   if (!paths.length) return new Set();
   // A checkout of only its .gitignore files, so git reads those and not the ones there now.
@@ -110,7 +110,8 @@ async function ignoredThen(cwd: string, commit: string, paths: string[]): Promis
     await run(cwd, ["read-tree", commit], env);
     const rules = (await run(cwd, ["ls-files", "-z"], env)).split("\0").filter((p) => p === ".gitignore" || p.endsWith("/.gitignore"));
     await run(cwd, ["checkout-index", "-z", "--stdin", `--prefix=${folder}/`], env, rules.map((p) => `${p}\0`).join(""));
-    await mkdir(folder, { recursive: true });
+    // A rule for folders matches only what is one.
+    for (const path of ["", ...paths.filter((p) => p.endsWith("/"))]) await mkdir(join(folder, path), { recursive: true });
     const gitDir = (await run(cwd, ["rev-parse", "--absolute-git-dir"])).trim();
     const found = await gitBounded(folder, ["--git-dir", gitDir, "--work-tree", folder, "check-ignore", "--no-index", "-z", "--stdin"],
       { timeoutMs: 30_000, maxChars: 64 * 1024 * 1024, env, input: paths.map((p) => `${p}\0`).join("") });
@@ -118,6 +119,41 @@ async function ignoredThen(cwd: string, commit: string, paths: string[]): Promis
     if (found.code !== 0 && found.code !== 1) throw new Error(found.stderr.trim() || "git check-ignore failed");
     return new Set(found.stdout.split("\0").filter(Boolean));
   }, NO_INDEX);
+}
+
+/**
+ * The `.gitignore` files that must stay as they are, since files they ignore now would no longer be
+ * ignored: a `.env` could then be committed, or installed packages be too much to snapshot, so that the
+ * rollback couldn't be undone.
+ */
+async function ignoresToKeep(cwd: string, env: Record<string, string>, commit: string, differs: Difference[]): Promise<string[]> {
+  const rules = differs.map((d) => d.path).filter((p) => p === ".gitignore" || p.endsWith("/.gitignore"));
+  if (!rules.length) return [];
+  const ignored = (await run(cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], env)).split("\0").filter(Boolean);
+  return (await ignoredThen(cwd, commit, ignored)).size === ignored.length ? [] : rules;
+}
+
+const FILE_MODES = new Set(["100644", "100755"]);
+/** For `--stdin-paths`, which reads a path a line, quoted if need be. */
+const lines = (paths: string[]) => paths.map((p) => `${/^"|[\n\\]/.test(p) ? JSON.stringify(p) : p}\n`).join("");
+
+/**
+ * The files among `differs` that `before`, the snapshot of the files as they are, can't give back just so:
+ * a Git filter dropped some of their content (a notebook's output, say) or changed their line endings.
+ */
+async function lossy(cwd: string, env: Record<string, string>, differs: Difference[]): Promise<string[]> {
+  const files = differs.filter((d) => FILE_MODES.has(d.oldMode));
+  const raw = async (paths: string[]) => (paths.length ? (await run(cwd, ["hash-object", "--no-filters", "--stdin-paths"], undefined, lines(paths))).split("\n") : []);
+  const ids = await raw(files.map((d) => d.path));
+  const filtered = files.flatMap((d, i) => (ids[i] === d.oldId ? [] : [{ path: d.path, id: ids[i] }]));
+  if (!filtered.length) return [];
+  const folder = join(env.GIT_INDEX_FILE!, "..", "filtered");
+  // A filter that fails (Git LFS without the file, say) leaves files out, which then can't be given back either.
+  await gitBounded(cwd, ["checkout-index", "-z", "--stdin", `--prefix=${folder}/`], { timeoutMs: APPLY_MS, maxChars: 16 * 1024 * 1024, env, input: filtered.map((f) => `${f.path}\0`).join("") });
+  const made = filtered.filter((f) => existsSync(join(folder, f.path)));
+  const back = await raw(made.map((f) => join(folder, f.path)));
+  const same = new Set(made.flatMap((f, i) => (back[i] === f.id ? [f.path] : [])));
+  return filtered.flatMap((f) => (same.has(f.path) ? [] : [f.path]));
 }
 
 /** The name as a disk that ignores case and accent forms has it. */
@@ -170,7 +206,12 @@ export async function planRestore(cwd: string, env: Record<string, string>, snap
     keep.set(path, !was || !is || was.size !== is.size || was.mtimeMs !== is.mtimeMs);
   }
   for (const d of differs) if (d.oldMode === SUBMODULE || d.newMode === SUBMODULE) keep.set(d.path, true);
-  // One that was ignored then was there then too, for all Nimis knows, so it isn't deleted.
+  // Files Git was told not to look at (assume-unchanged, skip-worktree) could have any content.
+  const unseen = new Set((await run(cwd, ["ls-files", "-v", "-z"], env)).split("\0").flatMap((l) => (/^[a-zS]/.test(l) ? [l.slice(2)] : [])));
+  for (const d of differs) if (unseen.has(d.path)) keep.set(d.path, true);
+  for (const path of await ignoresToKeep(cwd, env, snapshot.commit, differs)) keep.set(path, true);
+  for (const path of await lossy(cwd, env, differs.filter((d) => d.status !== "A" && !keep.has(d.path)))) keep.set(path, true);
+  // A file that was ignored then may have been there already, so it isn't deleted.
   const going = differs.filter((d) => d.status === "D" && !keep.has(d.path));
   for (const path of await ignoredThen(cwd, snapshot.commit, going.map((d) => d.path))) keep.set(path, true);
   const deleted = going.map((d) => d.path).filter((path) => !keep.has(path));
@@ -198,6 +239,8 @@ export async function planRestore(cwd: string, env: Record<string, string>, snap
   return { before, after, files: before === after ? [] : await diffFiles(cwd, [before, after]), left: [...left].sort(), skipped, staged: staged ? index : null };
 }
 
+export const CHANGED_MEANWHILE = "Something in the folder changed since you opened this, so nothing was changed. Check what would change and try again.";
+
 /** Git's words for finding, before it writes anything, that a file isn't as the plan has it. */
 const CHANGED = /not uptodate|would be overwritten|would be removed|Cannot merge|would lose/;
 
@@ -205,12 +248,22 @@ const CHANGED = /not uptodate|would be overwritten|would be removed|Cannot merge
  * Carries the plan out, on the index it was made with. Throws Refused if a file changed since, with
  * nothing touched. Any other error can leave some files written (see putBack).
  */
-export async function apply(cwd: string, env: Record<string, string>, { before, after }: Pick<RestorePlan, "before" | "after">, dryRun = false): Promise<void> {
-  const out = await gitBounded(cwd, ["-c", "core.hooksPath=/dev/null", "read-tree", "-m", "-u", ...(dryRun ? ["-n"] : []), before, after],
+export async function apply(cwd: string, env: Record<string, string>, { before, after }: Pick<RestorePlan, "before" | "after">): Promise<void> {
+  // In a sparse checkout, git would also delete files outside of it that aren't part of the plan.
+  const out = await gitBounded(cwd, ["-c", "core.hooksPath=/dev/null", "read-tree", "-m", "-u", "--no-sparse-checkout", before, after],
     { timeoutMs: APPLY_MS, maxChars: 16 * 1024 * 1024, env: { ...env, LC_ALL: "C" } });
-  if (out.code === 0) return;
-  if (CHANGED.test(out.stderr)) throw new Refused("Files in the folder changed while this was being prepared, so nothing was changed. Try again.");
-  throw new Error(out.timedOut ? "Writing the files took too long." : out.stderr.trim() || "Git couldn't write the files.");
+  if (out.code !== 0) {
+    if (CHANGED.test(out.stderr)) throw new Refused(CHANGED_MEANWHILE);
+    throw new Error(out.timedOut ? "Writing the files took too long." : out.stderr.trim() || "Git couldn't write the files.");
+  }
+  // Git only warns of a file it couldn't delete.
+  const changes = await differences(cwd, before, after);
+  const names = new Set(changes.flatMap((d) => (d.status === "D" ? [] : [folded(d.path)])));
+  for (const { path, status } of changes) {
+    if (status !== "D" || names.has(folded(path))) continue;
+    const info = await lstat(join(cwd, path)).catch(() => null);
+    if (info && !info.isDirectory()) throw new Error(`Git couldn't delete ${path}.`);
+  }
 }
 
 /** Sets what's staged to `tree`, or to nothing. The files stay as they are. */

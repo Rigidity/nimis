@@ -34,7 +34,9 @@ export function forkPoints(events: readonly StoredEvent[], provider: ProviderId 
   }
   // The earlier replies are in the other provider's sessions, which this one can't fork.
   const since = switches.at(-1) ?? 0;
-  return finishedTurns(live, provider).flatMap(({ provider: _, ...point }) => (point.seq > since ? [point] : []));
+  const standing = new Set(live.map((e) => e.seq));
+  // From all the events: an undone switch still tells which provider ran what.
+  return finishedTurns(events, provider).flatMap(({ provider: _, ...point }) => (point.seq > since && standing.has(point.seq) ? [point] : []));
 }
 
 /**

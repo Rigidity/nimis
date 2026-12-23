@@ -170,7 +170,7 @@ export function renderPrompts(): string {
   sessions.push(entry("Rotation and compaction", "main/rotation",
     continueConversation(handoffSeed(75, "<recent>", "<earlier>"), [], "<message>", true), handoffSeed(75, ""), compactionSeed("<history>")));
   const moved = { cwd: "<folder>", branch: "<branch>" };
-  sessions.push(entry("Rolled back", "main/rotation", rollbackNote(["<commit>"], 1, ["<file>"])));
+  sessions.push(entry("Rolled back", "main/rotation", rollbackNote(["<commit>"], ["<file>"])));
   sessions.push(entry("Provider switch", "main/rotation", providerSeed("claude", "codex", workState(moved, null, ["<commit>"]), "<recent>", "<earlier>")));
   sessions.push(entry("Codex tool handoff", "main/rotation",
     toolHistory("<recent>", "<earlier>", false), toolHistory("<recent>", "<earlier>", true)));

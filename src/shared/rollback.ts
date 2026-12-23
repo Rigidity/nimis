@@ -5,8 +5,6 @@ import { finishedTurns, type ForkPoint } from "./forks";
 import type { ProviderId } from "./providers";
 import type { StoredEvent, ThreadEvent } from "./types";
 
-type RolledBack = Extract<ThreadEvent, { kind: "rolled-back" }>;
-
 /**
  * The stretches of a thread that rollbacks undid, newest first: the events after `after` and before
  * `before` aren't part of its conversation. `rollbacks` are its rolled-back events, in any order. One
@@ -27,18 +25,12 @@ export function undoneRanges(rollbacks: readonly { seq: number; to: number }[]):
 export const isUndone = (ranges: readonly { after: number; before: number }[], seq: number) => ranges.some((r) => seq > r.after && seq < r.before);
 
 /** Those of a thread's events (oldest first). */
-const rollbacksIn = (events: readonly StoredEvent[]) => events.flatMap(({ seq, event }) => (event.kind === "rolled-back" ? [{ seq, to: event.to }] : []));
+export const rollbacksIn = (events: readonly StoredEvent[]) => events.flatMap(({ seq, event }) => (event.kind === "rolled-back" ? [{ seq, to: event.to }] : []));
 
 /** The events that are still part of the thread's conversation. */
 export function liveEvents<T extends StoredEvent>(events: readonly T[]): readonly T[] {
   const ranges = undoneRanges(rollbacksIn(events));
   return ranges.length ? events.filter((e) => !isUndone(ranges, e.seq)) : events;
-}
-
-/** The seqs of the events that rollbacks undid. */
-export function undoneSeqs(events: readonly StoredEvent[]): ReadonlySet<number> {
-  const ranges = undoneRanges(rollbacksIn(events));
-  return new Set(ranges.length ? events.flatMap(({ seq }) => (isUndone(ranges, seq) ? [seq] : [])) : []);
 }
 
 /** Events that mean the conversation went on: a message, or a turn that ran or was cut off. */
@@ -57,12 +49,8 @@ export function rollbackPoints(events: readonly StoredEvent[], provider: Provide
   return finishedTurns(events, provider).filter((p) => p.resultSeq !== last?.seq);
 }
 
-/** The thread's last rollback, if it can still be undone: nothing has happened in the conversation since. */
-export function undoableRollback(events: readonly StoredEvent[]): { seq: number; event: RolledBack } | null {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const { seq, event } = events[i]!;
-    if (event.kind === "rolled-back") return event.undo ? null : { seq, event };
-    if (PROGRESS.has(event.kind)) return null;
-  }
-  return null;
+/** The seq of the thread's last rollback, if it can still be undone: nothing has happened in the conversation since. */
+export function undoableRollback(events: readonly StoredEvent[]): number | null {
+  const last = events.findLast(({ event }) => event.kind === "rolled-back" || PROGRESS.has(event.kind));
+  return last?.event.kind === "rolled-back" && !last.event.undo ? last.seq : null;
 }

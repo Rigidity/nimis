@@ -2045,10 +2045,10 @@ const ThreadView = memo(function ThreadView({
   // The replies it can be rolled back to, and the rollback it can undo: ones whose files are kept.
   const { rollbackSeqs, undoSeq } = useMemo(() => {
     const kept = new Map(turns?.map((t) => [t.seq, t.problem === null]));
-    const last = undoableRollback(events)?.seq;
+    const last = undoableRollback(events);
     return {
       rollbackSeqs: new Set(kept.size ? rollbackPoints(events, thread.provider).flatMap((p) => (kept.get(p.resultSeq) ? [p.seq] : [])) : []),
-      undoSeq: last !== undefined && kept.has(last) ? last : null,
+      undoSeq: last !== null && kept.has(last) ? last : null,
     };
   }, [events, turns, thread.provider]);
   const [rollingBack, setRollingBack] = useState<{ seq: number; undo: boolean } | null>(null);

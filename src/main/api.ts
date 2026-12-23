@@ -223,7 +223,7 @@ export function createHandlers(backend: Backend, host: HostServices): Handlers {
     previewProviderSwitch: async (threadId, provider) => backend.previewProviderSwitch(threadId, provider),
     switchProvider: (threadId, to) => backend.switchProvider(threadId, to),
     previewRollback: (threadId, seq) => backend.rollbacks.preview(threadId, seq),
-    rollBack: (threadId, seq) => backend.rollbacks.run(threadId, seq),
+    rollBack: (threadId, seq, state) => backend.rollbacks.run(threadId, seq, state),
     renameThread: (threadId: string, title: string) => backend.renameThread(threadId, title),
     regenerateTitle: (threadId: string) => backend.regenerateTitle(threadId),
     regenerateOpenTitles: () => backend.regenerateOpenTitles(),

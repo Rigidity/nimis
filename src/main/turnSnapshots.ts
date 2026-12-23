@@ -159,7 +159,7 @@ export async function commitTree(repo: string, tree: string, parents: (string | 
   return (await run(repo, ["commit-tree", tree, ...args, "-m", message], IDENTITY)).trim();
 }
 
-export const refOf = (t: Pick<TurnSnapshot, "threadId" | "seq">) => `${REFS}/${t.threadId}/${t.seq || "start"}`;
+const refOf = (t: Pick<TurnSnapshot, "threadId" | "seq">) => `${REFS}/${t.threadId}/${t.seq || "start"}`;
 
 type SnapshotStore = Pick<
   Store,
@@ -401,22 +401,22 @@ export class TurnSnapshots {
   async rolledBack(threadId: string, seq: number): Promise<void> {
     const held = this.store.turnSnapshot(threadId, 0);
     if (!held?.start) return;
-    const turn: TurnSnapshot = { ...held, seq, at: this.now(), running: false, skipped: [], since: "rollback", problem: "Nimis closed before it could record what this changed." };
-    // First of all, so it can be undone whatever happens next.
-    this.store.saveTurnSnapshot(turn);
-    await run(turn.repo, ["update-ref", refOf(turn), held.start]);
+    const turn: TurnSnapshot = { ...held, seq, at: this.now(), running: false, skipped: [], since: "rollback" };
     try {
       const now = await this.capture(threadId);
       if (!now || now.repo !== turn.repo) throw new NoSnapshot("The folder was gone when this was recorded.");
       const end = await commitTree(now.repo, now.tree, [now.head, held.start], `Nimis snapshot: thread ${threadId}, after rolling back`);
       Object.assign(turn, { end, head: now.head, problem: null });
       await this.compare(turn, held.skipped, now);
-      await run(now.repo, ["update-ref", refOf(turn), end]);
     } catch (err) {
       turn.end = null;
       turn.problem = err instanceof NoSnapshot ? err.message : GIT_FAILED;
     }
-    if (this.store.hasThread(threadId)) this.store.saveTurnSnapshot(turn);
+    // Its start is kept for Undo even if the end wasn't recorded. Until both are saved, what `hold` kept stays.
+    if (this.store.hasThread(threadId)) {
+      await run(turn.repo, ["update-ref", refOf(turn), turn.end ?? held.start]);
+      this.store.saveTurnSnapshot(turn);
+    }
     await this.remove([held]);
     this.emit({ type: "turn-changes-updated", threadId });
   }

@@ -28,7 +28,6 @@ function checkout(path = makeRepo(join(tempDir(), "repo"))) {
   const plan = <T,>(to: Snapshot, use: (plan: RestorePlan, env: Record<string, string>) => Promise<T>) =>
     privateIndex(path, async (env) => use(await planRestore(path, env, to, head()), env));
   const restore = (to: Snapshot) => plan(to, async (p, env) => {
-    await apply(path, env, p, true);
     await apply(path, env, p);
     await setStaged(path, null);
     return p;
@@ -81,10 +80,7 @@ describe("putting a checkout back", { timeout: 60_000 }, () => {
     sh(t.path, "add", "staged.txt");
     const state = () => [t.status(), sh(t.path, "ls-files", "--stage"), sh(t.path, "for-each-ref"), t.read("README.md")];
     const before = state();
-    const plan = await t.plan(then, async (p, env) => {
-      await apply(t.path, env, p, true);
-      return p;
-    });
+    const plan = await t.plan(then, async (p) => p);
     expect(names(plan)).toEqual(["deleted staged.txt", "modified README.md"]);
     expect(state()).toEqual(before);
   });
@@ -95,7 +91,7 @@ describe("putting a checkout back", { timeout: 60_000 }, () => {
     commit(t.path, "one.txt", "1\n", "Add one");
     commit(t.path, "README.md", "changed\n", "Change the readme");
     const head = t.head();
-    expect(await commitsSince(t.path, head, then)).toEqual({ titles: ["Change the readme", "Add one"], count: 2 });
+    expect(await commitsSince(t.path, head, then)).toEqual(["Change the readme", "Add one"]);
     await t.restore(then);
     expect(t.head()).toBe(head);
     expect(t.status().split("\n").map((l) => l.trim())).toEqual(["M README.md", "D one.txt"]);
@@ -177,8 +173,9 @@ describe("files a snapshot doesn't hold", { timeout: 60_000 }, () => {
     t.write("dir", "a file\n");
     t.write("same", "tracked\n");
     const plan = await t.restore(then);
-    expect(plan.left).toEqual(["config", "dir/inner.txt", "out"]);
-    expect(names(plan)).toEqual(["deleted .gitignore"]);
+    // Without its .gitignore, the user's keys could be committed.
+    expect(plan.left).toEqual([".gitignore", "config", "dir/inner.txt", "out"]);
+    expect(names(plan)).toEqual([]);
     expect([t.read("config"), t.read("out/build.bin"), t.read("dir"), t.read("same")]).toEqual(["the user's keys\n", "built\n", "a file\n", "tracked\n"]);
   });
 
@@ -199,6 +196,89 @@ describe("files a snapshot doesn't hold", { timeout: 60_000 }, () => {
     expect(statSync(t.at("changed.bin")).size).toBe(MAX_FILE_BYTES + 2);
     expect(statSync(t.at("grew.txt")).size).toBe(MAX_FILE_BYTES + 1);
     expect(existsSync(t.at("new.bin"))).toBe(true);
+  });
+
+  it("leaves unreadable files, and those Git was told not to look at", async () => {
+    const t = checkout();
+    for (const name of ["assumed.txt", "skipped.txt", "locked.txt"]) commit(t.path, name, "then\n");
+    const then = await t.snapshot();
+    for (const name of ["assumed.txt", "skipped.txt"]) commit(t.path, name, "later\n");
+    sh(t.path, "update-index", "--assume-unchanged", "assumed.txt");
+    sh(t.path, "update-index", "--skip-worktree", "skipped.txt");
+    for (const name of ["assumed.txt", "skipped.txt", "locked.txt"]) t.write(name, "the user's own\n");
+    chmodSync(t.at("locked.txt"), 0);
+    t.write("README.md", "later\n");
+    const plan = await t.restore(then);
+    expect(plan.left).toEqual(["assumed.txt", "locked.txt", "skipped.txt"]);
+    expect(names(plan)).toEqual(["modified README.md"]);
+    chmodSync(t.at("locked.txt"), 0o644);
+    for (const name of ["assumed.txt", "skipped.txt", "locked.txt"]) expect(t.read(name)).toBe("the user's own\n");
+  });
+
+  it("keeps a .gitignore that still hides files, so that undoing works and secrets stay hidden", async () => {
+    const t = checkout();
+    const then = await t.snapshot();
+    t.write(".gitignore", "node_modules/\n*.env\n");
+    t.write("node_modules/a/index.js", "x\n");
+    t.write("key.env", "secret\n");
+    t.write("new.txt", "x\n");
+    const plan = await t.restore(then);
+    expect(plan.left).toEqual([".gitignore"]);
+    expect(names(plan)).toEqual(["deleted new.txt"]);
+    expect(t.status()).toBe("?? .gitignore");
+    // One that hides nothing goes.
+    rmSync(t.at("node_modules"), { recursive: true });
+    rmSync(t.at("key.env"));
+    expect(names(await t.restore(then))).toEqual(["deleted .gitignore"]);
+  });
+
+  it("leaves a file whose content a filter drops, and restores one that a filter gives back", async () => {
+    const t = checkout();
+    sh(t.path, "config", "filter.strip.clean", "grep -v OUTPUT || true");
+    sh(t.path, "config", "filter.rot.clean", "tr a-z b-za");
+    sh(t.path, "config", "filter.rot.smudge", "tr b-za a-z");
+    commit(t.path, ".gitattributes", "*.nb filter=strip\n*.rot filter=rot\n*.crlf text eol=crlf\n*.auto text=auto\n");
+    t.write("a.nb", "code1\n");
+    t.write("a.rot", "one\n");
+    t.write("a.crlf", "one\r\n");
+    t.write("a.auto", "one\n");
+    const then = await t.snapshot();
+    t.write("a.nb", "code2\nOUTPUT expensive\n");
+    t.write('new "quoted".nb', "OUTPUT too\n");
+    t.write("a.rot", "two\n");
+    t.write("a.crlf", "two\r\n");
+    t.write("a.auto", "two\r\n");
+    const plan = await t.restore(then);
+    expect(plan.left).toEqual(["a.auto", "a.nb", 'new "quoted".nb']);
+    expect(names(plan)).toEqual(["modified a.crlf", "modified a.rot"]);
+    expect(t.read("a.nb")).toBe("code2\nOUTPUT expensive\n");
+    expect([t.read("a.rot"), t.read("a.crlf"), t.read("a.auto")]).toEqual(["one\n", "one\r\n", "two\r\n"]);
+    // As Undo does.
+    await t.restore({ ...then, commit: await commitTree(then.repo, plan.before, [], "before") });
+    expect([t.read("a.rot"), t.read("a.crlf"), t.read("a.nb")]).toEqual(["two\n", "two\r\n", "code2\nOUTPUT expensive\n"]);
+  });
+
+  it("leaves files outside a sparse checkout alone", async () => {
+    const t = checkout();
+    t.write("in/a", "then\n");
+    t.write("out/tracked", "t\n");
+    sh(t.path, "add", ".");
+    sh(t.path, "commit", "-qm", "More");
+    sh(t.path, "sparse-checkout", "set", "in");
+    t.write("out/mine.txt", "mine\n");
+    const then = await t.snapshot();
+    t.write("in/a", "later\n");
+    const plan = await t.restore(then);
+    expect(names(plan)).toEqual(["modified in/a"]);
+    expect(t.read("out/mine.txt")).toBe("mine\n");
+    expect(existsSync(t.at("out/tracked"))).toBe(false);
+    expect(t.status()).toBe("?? out/mine.txt");
+    // One made since goes and comes back like any other.
+    t.write("out/new.txt", "new\n");
+    const gone = await t.restore(then);
+    expect(names(gone)).toEqual(["deleted out/new.txt"]);
+    await t.restore({ ...then, commit: await commitTree(then.repo, gone.before, [], "before") });
+    expect(t.read("out/new.txt")).toBe("new\n");
   });
 
   it("leaves submodules and nested repositories alone, telling of a submodule that moved", async () => {
@@ -250,6 +330,21 @@ describe("refusing", { timeout: 60_000 }, () => {
     expect([t.read("a.txt"), t.read("README.md")]).toEqual(["typed just now\n", "later\n"]);
   });
 
+  it("fails if a file can't be deleted, which git only warns of", async () => {
+    const t = checkout();
+    const then = await t.snapshot();
+    t.write("locked/new.txt", "new\n");
+    t.write("README.md", "later\n");
+    chmodSync(t.at("locked"), 0o555);
+    const plan = await t.plan(then, async (p, env) => {
+      await expect(apply(t.path, env, p)).rejects.toThrow("Git couldn't delete locked/new.txt.");
+      return p;
+    });
+    expect(await putBack(t.path, plan)).toBe(true);
+    chmodSync(t.at("locked"), 0o755);
+    expect([t.read("locked/new.txt"), t.read("README.md")]).toEqual(["new\n", "later\n"]);
+  });
+
   it("won't in the middle of a merge, or while git is busy", async () => {
     const t = checkout();
     await checkSettled(t.path);
@@ -279,7 +374,7 @@ describe("refusing", { timeout: 60_000 }, () => {
 
     sh(t.path, "reset", "-q", "--hard", "HEAD~1");
     commit(t.path, "c.txt", "1\n");
-    expect(await commitsSince(t.path, t.head(), then)).toMatchObject({ count: 1 });
+    expect(await commitsSince(t.path, t.head(), then)).toHaveLength(1);
     const origin = join(tempDir(), "origin.git");
     sh(t.path, "init", "-q", "--bare", "-b", "main", origin);
     sh(t.path, "remote", "add", "origin", origin);

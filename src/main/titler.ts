@@ -164,7 +164,7 @@ function pushRecent(list: string[], item: string): void {
 export function buildTitleContext(
   thread: Thread,
   projectName: string,
-  events: StoredEvent[],
+  events: readonly StoredEvent[],
   allowKeep: boolean,
   maxWords: number,
 ): TitleContext {

@@ -12,7 +12,7 @@ vi.mock("@/components/ui/dialog", () => {
 });
 
 const file = (path: string, status: FileChange["status"]): FileChange => ({ path, status, added: 2, removed: 1 }) as FileChange;
-const plain: RollbackPreview = { blocked: null, files: [file("a.txt", "modified")], between: [], left: [], commits: [], commitCount: 0, staged: false, returnsTo: null };
+const plain: Extract<RollbackPreview, { blocked: null }> = { blocked: null, state: "s", files: [file("a.txt", "modified")], between: [], left: [], commits: [], staged: false, returnsTo: null };
 const text = (html: string) => html.replace(/<[^>]*>/g, " ").replaceAll("&#x27;", "'").replace(/\s+/g, " ");
 const view = (over: Partial<Parameters<typeof RollBackView>[0]> = {}) => renderToStaticMarkup(createElement(RollBackView, {
   undo: false, local: false, preview: plain, ports: [], queued: 0, error: null, working: false, onSubmit: vi.fn(), onClose: vi.fn(), ...over,
@@ -23,24 +23,24 @@ describe("the rollback confirmation", () => {
   it("says what would change, and only what applies", () => {
     const html = view();
     expect(text(html)).toMatch(/1 file changes.*Change back a\.txt/);
-    expect(text(html)).toContain("Ignored files aren’t recorded, so they’re never changed");
-    expect(text(html)).not.toMatch(/commit|staged|goes back to|queued|Stops|Edited outside|can’t be put back/);
+    expect(text(html)).toContain("Ignored files, files over 10 MB, submodules and files that Git filters alter are never changed");
+    expect(text(html)).not.toMatch(/commit|[Ss]taged|goes back to|queued|Stops|Edited outside|can’t be put back/);
     expect(button(html, "Roll back")).not.toContain('disabled=""');
   });
 
   it("warns of the user's own edits, files it can't put back, commits, staging, the provider, the queue and servers", () => {
     const said = text(view({
       local: true, ports: [3000], queued: 2,
-      preview: { ...plain, files: [file("a.txt", "modified"), file("b.txt", "deleted")], between: ["a.txt"], left: ["big.bin"], commits: ["Add b"], commitCount: 7, staged: true, returnsTo: { provider: "codex", model: null } },
+      preview: { ...plain, files: [file("a.txt", "modified"), file("b.txt", "deleted")], between: ["a.txt"], left: ["big.bin"], commits: ["Add b", "2", "3", "4", "5", "6", "7"], staged: true, returnsTo: { provider: "codex", model: null } },
     }));
     for (const part of ["the project folder", "2 files change", "a.txt Edited outside a turn", "Delete b.txt", "1 file also changed outside this thread’s turns, probably by you. That edit is undone too.",
-      "1 file can’t be put back and stays as it is", "big.bin", "7 commits made since stay on the branch", "Add b and 6 more", "What’s staged is unstaged", "goes back to Codex", "2 queued messages wait", "port 3000"]) {
+      "1 file can’t be put back and stays as it is", "big.bin", "7 commits made since stay on the branch", "Add b 2 3 4 5 and 2 more", "Staged changes are unstaged", "goes back to Codex", "2 queued messages wait", "port 3000"]) {
       expect(said).toContain(part);
     }
   });
 
   it("says why it can't be done, and doesn't let it", () => {
-    const html = view({ preview: { ...plain, blocked: "Another thread is working in this folder." } });
+    const html = view({ preview: { blocked: "Another thread is working in this folder." } });
     expect(html).toMatch(/role="alert".*Another thread is working/);
     expect(text(html)).not.toContain("a.txt");
     expect(button(html, "Roll back")).toContain('disabled=""');

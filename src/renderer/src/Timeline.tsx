@@ -5,7 +5,7 @@ import { memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffe
 import { createPortal } from "react-dom";
 import { modelLabel, providerLabel } from "@shared/providers";
 import { type ApprovalRequest, BROWSER_TOOL_PREFIX, SESSION_OUTLIVED_QUIT, type Settings, type StoredEvent, type TurnChanges } from "@shared/types";
-import { undoneSeqs } from "@shared/rollback";
+import { isUndone, rollbacksIn, undoneRanges } from "@shared/rollback";
 import { TurnLink } from "./turnChanges";
 import { RolledBackRow } from "./RollBack";
 import { AssistantSettingsReview } from "./AssistantSettingsReview";
@@ -488,7 +488,7 @@ export const Timeline = memo(function Timeline({
   // Each reply a fork can start from shows Fork under its last block.
   const forkAnchors = useMemo(() => anchorsFor(timeline.items, forkSeqs), [timeline, forkSeqs]);
   const rollbackAnchors = useMemo(() => anchorsFor(timeline.items, rollbackSeqs), [timeline, rollbackSeqs]);
-  const undone = useMemo(() => undoneSeqs(events), [events]);
+  const undone = useMemo(() => undoneRanges(rollbacksIn(events)), [events]);
   // Each reply that ends a turn can be read aloud, from under its last block.
   const replies = useMemo(() => (readAloud ? turnReplies(events) : []), [events, readAloud]);
   const readAnchors = useMemo(() => {
@@ -784,8 +784,8 @@ type Ctx = {
   onFork: (seq: number) => void;
   /** As forkAnchors, for the replies the thread can be rolled back to. */
   rollbackAnchors: Map<string, number>;
-  /** The events that rollbacks undid, by seq. */
-  undone: ReadonlySet<number>;
+  /** The stretches of events that rollbacks undid. */
+  undone: ReturnType<typeof undoneRanges>;
   undoSeq: number | null;
   onRollBack?: (seq: number) => void;
   /** The link to what the turn changed that the row with this key ended. */
@@ -884,7 +884,7 @@ const ItemList = memo(function ItemList({
   const starts = useMemo(() => (days ? dayStarts(items, from) : new Set<string>()), [days, items, from]);
   return timelineRows(items, from, liveAfter, ctx.intermediateText, starts).flatMap((item) => {
     let row = item.kind === "activity" ? <ToolRow key={item.key} row={item} ctx={ctx} renderText={renderItem} /> : renderItem(item);
-    if (ctx.undone.has(Number.parseInt(item.key, 10))) row = <div key={item.key} data-undone className="flex min-w-0 flex-col opacity-50 transition-opacity focus-within:opacity-100 hover:opacity-100">{row}</div>;
+    if (isUndone(ctx.undone, Number.parseInt(item.key, 10))) row = <div key={item.key} data-undone className="flex min-w-0 flex-col opacity-50 transition-opacity focus-within:opacity-100 hover:opacity-100">{row}</div>;
     return starts.has(item.key) && item.at !== undefined ? [<DaySeparator key={`day-${item.key}`} at={item.at} />, row] : [row];
   });
 
