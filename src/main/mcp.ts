@@ -584,14 +584,15 @@ const TOOLS = {
     run: ({ backend, self }) => ({ note: CHECKLIST_NOTE, items: backend.listChecklist(self) }),
   }),
   edit_checklist: def({
-    description: "Track commitments until watched or linked, completed or dropped.",
+    description: "Track commitments until watched or linked, completed or dropped. Applies all or nothing. Returns only what changed and the total.",
     shape: {
       add: z.array(z.string().trim().min(1).max(MAX_CHECKLIST_TEXT)).max(20).optional().describe("New items, each one short line with the project."),
+      update: z.array(z.object({ id: z.number().int(), text: z.string().trim().min(1).max(MAX_CHECKLIST_TEXT) })).max(MAX_CHECKLIST).optional().describe("Items to reword in place, with their full new text."),
       remove: z.array(z.number().int()).max(MAX_CHECKLIST).optional().describe("Ids of items to remove, from list_checklist."),
     },
-    run: ({ backend, self }, { add, remove }) => {
-      if (!add?.length && !remove?.length) throw new Error("Give items to add or ids to remove.");
-      return { note: CHECKLIST_NOTE, items: backend.editChecklist(self, add ?? [], remove ?? []) };
+    run: ({ backend, self }, { add, update, remove }) => {
+      if (!add?.length && !update?.length && !remove?.length) throw new Error("Give items to add or update, or ids to remove.");
+      return backend.editChecklist(self, add ?? [], remove ?? [], update ?? []);
     },
   }),
   notify_user: def({

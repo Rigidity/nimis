@@ -5,6 +5,15 @@ export interface ChecklistItem {
   createdAt: number;
 }
 
+/** What one edit changed, without the rest of the list. */
+export interface ChecklistChange {
+  added: ChecklistItem[];
+  updated: ChecklistItem[];
+  removed: number[];
+  /** Items on the list now. */
+  total: number;
+}
+
 /**
  * What an assistant keeps track of beyond the threads it watches here, which are on its thread
  * (Thread.watchedThreadIds): its checklist, and the threads it watches on linked Macs, with each Mac's
