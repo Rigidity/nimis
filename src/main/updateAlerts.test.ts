@@ -11,6 +11,7 @@ import type { RunnerHooks } from "./runner";
 import { feedSdk } from "../test/sdkEvents";
 import { quietNow } from "./quietHours";
 
+const evening = new Date(2026, 0, 1, 21, 30).getTime();
 const morning = new Date(2026, 0, 2, 8, 1).getTime();
 
 /** A project and an assistant at night, with quiet hours on and phone notifications set up. */
@@ -27,6 +28,8 @@ type T = Awaited<ReturnType<typeof atNight>>;
 
 const alerts = (t: { events: BackendEvent[] }) => t.events.flatMap((e) => (e.type === "thread-attention" ? [`${e.threadId}:${e.reason}`] : []));
 const idle = (t: T, id: string, turns = 1) => waitFor(() => t.results(id).length === turns && t.statusOf(id) === "idle" && !!t.thread(id)!.attentionAt, "the turn to finish");
+/** Like idle, for a sleeping thread, which gets no unread mark. */
+const done = (t: T, id: string, turns = 1) => waitFor(() => t.results(id).length === turns && t.statusOf(id) === "idle", "the turn to finish");
 const messages = (t: T) => t.fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as { title?: string; message: string });
 /** A background command in the assistant's session, reported in a turn of its own (see backgroundTasks.test.ts). */
 function command(t: T, id = "b1", ambient = false) {
@@ -871,6 +874,254 @@ it("announces a proposal to the phone in the morning only while it's waiting", a
     const proposal = nimisMcp(t.backend, t.assistant).call("propose_worker_role", { role: { projectId: null, name: "Docs", text: "Review" } });
     await waitFor(() => t.backend.pendingApprovals().length === 1, "the proposal");
     await Promise.resolve();
+    expect(t.fetch).not.toHaveBeenCalled();
+    const [approval] = t.backend.pendingApprovals();
+    if (answered) t.backend.resolveApproval(approval!.id, false);
+    endQuietHours(t);
+    expect(t.fetch).toHaveBeenCalledTimes(answered ? 0 : 1);
+    if (!answered) t.backend.resolveApproval(approval!.id, false);
+    await proposal;
+    await t.backend.shutdown();
+  }
+});
+
+it("holds an urgent message put off before quiet hours by a snooze that ends during them", async () => {
+  const t = await atNight();
+  t.clock.now = evening;
+  sendUpdate(t, t.assistant, "hello");
+  const input = { projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" } as const;
+  const worker = await t.backend.createThread(input, t.assistant);
+  const mine = await t.backend.createThread({ ...input, fromUser: true });
+  const wake = (at: number) => {
+    t.clock.now = at;
+    t.backend.wakeSnoozed();
+    t.backend["phoneDigest"].refresh();
+  };
+  for (const [id, message] of [[worker.id, "CI is broken"], [mine.id, "Your deploy failed"]] as const) {
+    t.backend.snoozeThread(id, 60);
+    expect(await t.backend.notifyUser(id, { message, priority: "high" })).toMatch(/until unsnoozed/);
+    await done(t, id);
+  }
+  // Another update's turn follows on the worker, and the same wait survives it and a restart.
+  t.backend.sendAgentMessage(worker.id, "hello", t.assistant);
+  await done(t, worker.id, 2);
+  wake(night);
+  await waitFor(() => t.fetch.mock.calls.length > 0, "the user's own message");
+  expect(messages(t).map((m) => m.message)).toEqual(["Your deploy failed"]);
+  await new Promise((r) => setTimeout(r, 10));
+  t.backend["phoneDigest"].refresh();
+  expect(t.fetch).toHaveBeenCalledTimes(1);
+  await t.backend.shutdown();
+  const next = await makeBackend(t.dir, t.options);
+  next.backend.sendUserMessage(worker.id, "hello");
+  await waitFor(() => next.results(worker.id).length === 3 && next.statusOf(worker.id) === "idle", "the user's turn");
+  next.backend["phoneDigest"].refresh();
+  expect(t.fetch).toHaveBeenCalledTimes(1);
+  endQuietHours({ clock: t.clock, backend: next.backend });
+  expect(messages(t).map((m) => m.message)).toEqual(["Your deploy failed", "CI is broken"]);
+  await next.backend.shutdown();
+});
+
+it("sends it when the snooze ends before quiet hours, but doesn't retry a failed one during them", async () => {
+  for (const fails of [false, true]) {
+    const t = await atNight();
+    t.clock.now = evening;
+    sendUpdate(t, t.assistant, "hello");
+    t.backend.snoozeThread(t.assistant, 10);
+    await t.backend.notifyUser(t.assistant, { message: "CI is broken" });
+    await done(t, t.assistant);
+    if (fails) t.fetch.mockRejectedValueOnce(new Error("offline"));
+    t.clock.now += 11 * 60_000;
+    t.backend.wakeSnoozed();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(t.fetch).toHaveBeenCalledTimes(1);
+    t.clock.now = night;
+    t.backend["phoneDigest"].refresh();
+    expect(t.fetch).toHaveBeenCalledTimes(1);
+    // Neither a restart nor a later turn drops what's now held.
+    await t.backend.shutdown();
+    const next = await makeBackend(t.dir, t.options);
+    next.backend.sendUserMessage(t.assistant, "hello");
+    await waitFor(() => next.results(t.assistant).length === 2 && next.statusOf(t.assistant) === "idle", "the later turn");
+    endQuietHours({ clock: t.clock, backend: next.backend });
+    expect(t.fetch).toHaveBeenCalledTimes(fails ? 2 : 1);
+    await next.backend.shutdown();
+  }
+});
+
+it("never lets an update's message replace the user's own while their thread sleeps", async () => {
+  const t = await atNight();
+  t.clock.now = evening;
+  t.backend.sendUserMessage(t.assistant, "hello");
+  t.backend.snoozeThread(t.assistant, 60);
+  await t.backend.notifyUser(t.assistant, { message: "Your deploy failed", priority: "high" });
+  await done(t, t.assistant);
+  sendUpdate(t, t.assistant, "hello");
+  await t.backend.notifyUser(t.assistant, { message: "CI is broken", priority: "high" });
+  await done(t, t.assistant, 2);
+  t.clock.now = night;
+  t.backend.wakeSnoozed();
+  t.backend["phoneDigest"].refresh();
+  await new Promise((r) => setTimeout(r, 10));
+  expect(messages(t).map((m) => m.message)).toEqual(["Your deploy failed"]);
+  endQuietHours(t);
+  expect(messages(t).map((m) => m.message)).toEqual(["Your deploy failed", "CI is broken"]);
+  await t.backend.shutdown();
+});
+
+it("keeps an update's message sent before quiet hours beside a request, whenever that's answered", async () => {
+  for (const asleep of [false, true]) {
+    const t = await atNight("auto");
+    t.clock.now = evening;
+    sendUpdate(t, t.assistant, RESUME_NUDGE);
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
+    t.backend.snoozeThread(t.assistant, 60);
+    await t.backend.notifyUser(t.assistant, { message: "CI is broken", priority: "high" });
+    const answer = async () => {
+      t.backend.resolveApproval(t.backend.pendingApprovals()[0]!.id, true);
+      await done(t, t.assistant);
+      t.backend["phoneDigest"].refresh();
+    };
+    if (asleep) await answer();
+    t.clock.now = night;
+    t.backend.wakeSnoozed();
+    await new Promise((r) => setTimeout(r, 10));
+    if (!asleep) await answer();
+    expect(t.fetch).not.toHaveBeenCalled();
+    endQuietHours(t);
+    expect(messages(t).map((m) => m.message)).toEqual(["CI is broken"]);
+    await t.backend.shutdown();
+  }
+});
+
+it("keeps an update's message when another turn starts as its thread wakes at night", async () => {
+  for (const how of ["queued", "sent"]) {
+    const t = await atNight();
+    t.clock.now = evening;
+    sendUpdate(t, t.assistant, "hello");
+    t.backend.snoozeThread(t.assistant, 60);
+    await t.backend.notifyUser(t.assistant, { message: "CI is broken", priority: "high" });
+    await t.backend.notifyUser(t.assistant, { message: "A new issue" }, true);
+    await done(t, t.assistant);
+    if (how === "queued") t.backend["deliverMessage"](t.assistant, "hello", { fromUser: true, unsnooze: false, enqueue: true });
+    t.clock.now = night;
+    if (how === "queued") t.backend.wakeSnoozed();
+    else t.backend.sendUserMessage(t.assistant, "hello");
+    await done(t, t.assistant, 2);
+    t.backend["phoneDigest"].refresh();
+    expect(t.fetch, how).not.toHaveBeenCalled();
+    endQuietHours(t);
+    expect(messages(t).map((m) => m.message), how).toEqual(["CI is broken\nA new issue"]);
+    await t.backend.shutdown();
+  }
+});
+
+it("keeps an update's evening message when its sleeping thread has other work at night, or is settled", async () => {
+  for (const how of ["schedule", "settled"]) {
+    const t = await atNight();
+    t.clock.now = evening;
+    sendUpdate(t, t.assistant, "hello");
+    const { id } = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local", permissionMode: "bypassPermissions" }, t.assistant);
+    t.backend.snoozeThread(id, 24 * 60);
+    await t.backend.notifyUser(id, { message: "CI is broken", priority: "high" });
+    await done(t, id);
+    t.clock.now = night;
+    t.backend["phoneDigest"].refresh();
+    if (how === "settled") {
+      // What the user asked for goes out, now that nothing would wake the thread.
+      await t.backend.notifyUser(id, { message: "As you asked" }, false, true);
+      t.backend.settleThread(id);
+      t.backend["phoneDigest"].refresh();
+      await waitFor(() => t.fetch.mock.calls.length === 1, "the requested message");
+      expect(messages(t)[0]!.message).toBe("As you asked");
+      await new Promise((r) => setTimeout(r, 10));
+      t.fetch.mockClear();
+    } else {
+      t.backend["deliverMessage"](id, "hello", { scheduled: { id: "s", name: "Nightly" } as never, unsnooze: false });
+      await done(t, id, 2);
+      t.backend.unsnoozeThread(id);
+    }
+    t.backend["phoneDigest"].refresh();
+    expect(t.fetch, how).not.toHaveBeenCalled();
+    endQuietHours(t);
+    expect(messages(t).map((m) => m.message), how).toEqual(["CI is broken"]);
+    await t.backend.shutdown();
+  }
+});
+
+it("sends everything the user asked for once the thread wakes, whatever runs in it first", async () => {
+  for (const how of ["queued", "schedule", "written"]) {
+    const t = await atNight();
+    sendUpdate(t, t.assistant, "hello");
+    t.backend.snoozeThread(t.assistant, 60);
+    await t.backend.notifyUser(t.assistant, { message: "As you asked" }, false, true);
+    await t.backend.notifyUser(t.assistant, { message: "Also asked" }, false, true);
+    await done(t, t.assistant);
+    if (how === "queued") t.backend["deliverMessage"](t.assistant, "hello", { fromUser: true, unsnooze: false, enqueue: true });
+    if (how === "schedule") {
+      t.backend["deliverMessage"](t.assistant, "hello", { scheduled: { id: "s", name: "Nightly" } as never, unsnooze: false });
+      await done(t, t.assistant, 2);
+    }
+    t.clock.now += 61 * 60_000;
+    if (how === "written") t.backend.sendUserMessage(t.assistant, "hello");
+    else t.backend.wakeSnoozed();
+    await done(t, t.assistant, 2);
+    t.backend["phoneDigest"].refresh();
+    expect(messages(t).map((m) => m.message), how).toEqual(["As you asked\nAlso asked"]);
+    await t.backend.shutdown();
+  }
+});
+
+it("sends what the user asked for though a request beside it was answered first", async () => {
+  const t = await atNight("auto");
+  sendUpdate(t, t.assistant, RESUME_NUDGE);
+  await waitFor(() => t.backend.pendingApprovals().length === 1, "the approval");
+  t.backend.snoozeThread(t.assistant, 60);
+  await t.backend.notifyUser(t.assistant, { message: "As you asked" }, false, true);
+  t.backend.resolveApproval(t.backend.pendingApprovals()[0]!.id, true);
+  await done(t, t.assistant);
+  t.clock.now += 61 * 60_000;
+  t.backend.wakeSnoozed();
+  await waitFor(() => t.fetch.mock.calls.length === 1, "the message");
+  expect(messages(t).map((m) => m.message)).toEqual(["As you asked"]);
+  await t.backend.shutdown();
+});
+
+it("sends what the user asked for when a snooze ends at night, even with an update's same words before it", async () => {
+  for (const at of [evening, night]) {
+    const t = await atNight();
+    await t.backend.updateSettings({ alertPreview: false });
+    t.clock.now = at;
+    sendUpdate(t, t.assistant, "hello");
+    t.backend.snoozeThread(t.assistant, 60);
+    await t.backend.notifyUser(t.assistant, { message: "CI is broken", priority: "high" });
+    await done(t, t.assistant);
+    sendUpdate(t, t.assistant, "hello again");
+    await t.backend.notifyUser(t.assistant, { message: "As you asked", priority: "high" }, false, true);
+    await done(t, t.assistant, 2);
+    t.clock.now = night + 61 * 60_000;
+    t.backend.wakeSnoozed();
+    await new Promise((r) => setTimeout(r, 10));
+    t.backend["phoneDigest"].refresh();
+    expect(t.fetch).toHaveBeenCalledTimes(1);
+    endQuietHours(t);
+    expect(t.fetch).toHaveBeenCalledTimes(2);
+    await t.backend.shutdown();
+  }
+});
+
+it("holds a proposal put off by a snooze that ends at night, only while it's waiting", async () => {
+  for (const answered of [false, true]) {
+    const t = await atNight("auto");
+    t.clock.now = evening;
+    sendUpdate(t, t.assistant, "hello");
+    t.backend.snoozeThread(t.assistant, 60);
+    const proposal = nimisMcp(t.backend, t.assistant).call("propose_worker_role", { role: { projectId: null, name: "Docs", text: "Review" } });
+    await waitFor(() => t.backend.pendingApprovals().length === 1, "the proposal");
+    await Promise.resolve();
+    t.clock.now = night;
+    t.backend.wakeSnoozed();
+    t.backend["phoneDigest"].refresh();
     expect(t.fetch).not.toHaveBeenCalled();
     const [approval] = t.backend.pendingApprovals();
     if (answered) t.backend.resolveApproval(approval!.id, false);

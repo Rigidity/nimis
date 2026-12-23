@@ -2855,7 +2855,7 @@ export class Backend {
     const title = this.store.getThread(threadId)?.title || "Nimis";
     const where = phone ? "on your Mac or paired phone" : "on your Mac";
     void this.phoneUpdate(threadId, { title, message: `${what} waiting. Review it in Nimis ${where}.` }, false,
-      { quiet: this.quietTurn(threadId) && "request" })
+      { hold: "request" })
       .catch((err: unknown) => console.warn(`[nimis] Couldn't tell the phone about a proposal: ${errorMessage(err)}`));
   }
 
@@ -3870,11 +3870,11 @@ export class Backend {
    */
   async notifyUser(fromThread: string, n: Notification, routine = false, userRequested = false): Promise<string> {
     this.activeCaller(fromThread, true);
-    return this.phoneUpdate(fromThread, n, routine, { userRequested, quiet: this.quietTurn(fromThread) && "message" });
+    return this.phoneUpdate(fromThread, n, routine, { userRequested, hold: "message" });
   }
 
-  /** `quiet` holds even an urgent one until quiet hours end: a "request" only while it's still waiting for the user. */
-  private async phoneUpdate(fromThread: string, n: Notification, routine: boolean, { userRequested = false, quiet = false }: { userRequested?: boolean; quiet?: QuietHold } = {}): Promise<string> {
+  /** With `hold`, quiet hours hold even an urgent one that only GitHub updates led to: a "request" only while it's still waiting for the user. */
+  private async phoneUpdate(fromThread: string, n: Notification, routine: boolean, { userRequested = false, hold }: { userRequested?: boolean; hold?: QuietHold } = {}): Promise<string> {
     const settings = this.getSettings();
     const { ntfyTopic, ntfyToken, attentionMode } = settings;
     const thread = this.store.getThread(fromThread);
@@ -3888,7 +3888,8 @@ export class Backend {
     if (!settings.alertPreview) n = { message: hiddenPreview, priority: n.priority };
     if (!ntfyTopic) throw new Error("The user hasn't set up phone notifications (an ntfy topic in Settings → Notifications), so this can't reach them. Say it in your reply instead.");
     const unfinished = this.inTurn(fromThread) || this.hasActiveTasks(fromThread);
-    if (!immediate && this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished, quiet)) {
+    if (!immediate && this.phoneDigest.defer(n, fromThread, routine, delivery === "digest" ? attentionMode : undefined, unfinished,
+      !userRequested && this.fromUpdates(fromThread) ? hold : undefined, userRequested)) {
       if (delivery === "digest") return "Queued for the mode catch-up. Do not resend.";
       return thread.snoozedUntil === null ? "Queued for the quiet hours recap. Do not resend." : "Queued until unsnoozed. Do not resend.";
     }
@@ -7966,6 +7967,7 @@ export class Backend {
     }
     if (finished && attentionAt != null) this.phoneDigest.bindResult(id, attentionAt);
     this.update(id, { snoozedUntil: null, ...(attentionAt !== undefined && { attentionAt }), updatedAt: thread.updatedAt });
+    this.phoneDigest.woke(id);
     // The snooze doesn't decide about a result that came during it.
     if (finished && this.store.getValue(SNOOZED_BY_UPDATES + id) && !this.quietTurn(id, "finished")) this.store.setSetting(SNOOZED_BY_UPDATES + id, null);
     const resumed = !writing && !approval && !finished && this.attention.postponed(thread, timeUp && !this.quietTurn(id, "snooze-ended"));

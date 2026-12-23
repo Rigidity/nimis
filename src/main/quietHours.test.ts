@@ -92,14 +92,16 @@ it("keeps an urgent message for when its thread wakes, through an update's turn"
   queue.close();
 });
 
-it("limits how many held messages a sleeping thread keeps", () => {
-  const { start } = setup();
-  const queue = start();
-  const { store } = queue as unknown as { store: Store };
-  store.updateThread("worker", { snoozedUntil: at(23) });
-  for (let i = 0; i < 100; i++) queue.defer({ message: `Update ${i}` }, "worker", true, undefined, false, "message");
-  expect(() => queue.defer({ message: "One more" }, "worker", true, undefined, false, "message")).toThrow(/recap full/);
-  queue.close();
+it("limits how many held or requested messages a sleeping thread keeps", () => {
+  for (const [updates, asked] of [["message", false], [undefined, true]] as const) {
+    const { start } = setup();
+    const queue = start();
+    const { store } = queue as unknown as { store: Store };
+    store.updateThread("worker", { snoozedUntil: at(23) });
+    for (let i = 0; i < 100; i++) queue.defer({ message: `Update ${i}` }, "worker", true, undefined, false, updates, asked);
+    expect(() => queue.defer({ message: "One more" }, "worker", true, undefined, false, updates, asked)).toThrow(/recap full/);
+    queue.close();
+  }
 });
 
 it("persists the recap and retry delay across restarts, then clears acknowledged updates", async () => {
