@@ -53,7 +53,7 @@ describe("the UI's colors", () => {
     expect(theirs.filter((name) => !covered(name))).toEqual([]);
     // A row being dragged may be half see-through: `cn(…, dragging === id && "opacity-50")`, only while the drag's condition holds.
     const whileDragged = ({ input, index }: RegExpMatchArray) =>
-      /,\s*(?:drag\?\.dragging|dragging(?:\?\.\w+)? === (?!null|undefined)[\w."]+)(?: && [\w.]+ === [\w."]+)* && "$/.test(input!.slice(0, index)) && input!.startsWith('opacity-50"', index);
+      /,\s*(?:drag\?\.dragging|dragging\?\.kind === "\w+" && dragging\.id === [\w.]+|dragging === \w+\.id) && "$/.test(input!.slice(0, index)) && input!.startsWith('opacity-50"', index);
     const seeThrough = found(/(?<![\w-])(?:[^\s"'`:]+:)*opacity-(\d+)\b/g).filter(({ match }) => !["0", "100"].includes(match[1]) && !/disabled/.test(match[0]) && !covered(match[0]) && !whileDragged(match));
     expect(seeThrough.map((f) => f.where).sort()).toEqual([
       // Icons that only repeat what's beside them.
