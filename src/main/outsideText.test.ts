@@ -3,6 +3,8 @@ import type { CreateThreadInput } from "@shared/types";
 import { referenceText, replyBlock } from "@shared/messageRefs";
 import { parsePrReport, prActivityMessage } from "@shared/notices";
 import { withSenderNote } from "@shared/threadRefs";
+import { joinMessage } from "@shared/plainNames";
+import { codexInput } from "./codex/events";
 import { FakeRunner } from "../sandbox/fakeRunner";
 import { makeProject, waitFor } from "../test/helpers";
 import type { Backend } from "./backend";
@@ -45,7 +47,9 @@ async function fixture() {
   };
   const stored = (id: string) => t.backend.getEvents(id).flatMap(({ event }) => event.kind === "user" ? [event.text] : []);
   const compacted = (id: string) => t.backend.getEvents(id).some(({ event }) => event.kind === "compacted");
-  return { ...t, sent, idle, start, stored, compacted };
+  const parts = (id: string, index = -1) => codexInput(inputs.get(id)!.at(index)!).map(p => String(p.text));
+  const names = (id: string, index = -1) => parts(id, index).flatMap(part => part.match(/\$[\w:-]+/g) ?? []);
+  return { ...t, sent, idle, start, stored, compacted, parts, names };
 }
 
 it("keeps the user's @-mentions, now and from the queue", async () => {
@@ -335,4 +339,91 @@ it("starts a thread with a thread-written role as plain text, and with the user'
   expect(await first("Theirs")).toBe(" /review\n\nthis branch");
   expect(await first("Indented")).toBe(" /review\n\nthis branch");
   expect(await first("Mine")).toBe("/review\n\nthis branch");
+});
+
+const codex = { model: "gpt-6-luna" } as const;
+
+it("sends names as plain text across messages, assignments, schedules and PR updates", async () => {
+  const t = await fixture();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const id = await t.start("$first", { ...codex, workspace: "worktree" });
+  expect(t.names(id)).toEqual(["$first"]);
+  const other = await t.start("hello");
+  const text = "See $docs, $HOME, $5 and `a=$pkg:task`";
+  t.backend.sendMessage(id, text, other);
+  await t.idle(id);
+  expect(t.names(id)).toEqual([]);
+  expect(t.parts(id).join("")).toContain(text);
+  expect(t.stored(id)[1]).toContain(text);
+  const made = await t.backend.createThread({ ...codex, projectId: t.project.id, prompt: text, workspace: "local" }, other);
+  await t.idle(made.id);
+  expect(t.names(made.id)).toEqual([]);
+  const schedule = t.backend.createSchedule({
+    projectId: t.project.id, name: "", prompt: text, when: { kind: "cron", cron: "0 * * * *" }, threadId: id,
+    workspace: "local", ...codex, permissionMode: "auto", effort: "low",
+  });
+  await t.backend.runScheduleNow(schedule.id);
+  await t.idle(id);
+  expect(t.names(id)).toEqual([]);
+  expect(t.parts(id).join("")).toContain(text);
+  const note = prActivityMessage("acme/app", 1, { failed: [{ name: "$check", summary: text, url: null }], newThreads: 1, changesRequested: true, conflicts: false });
+  t.backend["sendNow"](id, note, [], { note: true });
+  expect(t.names(id)).toEqual([]);
+  expect(t.parts(id).join("")).toContain(note);
+});
+
+it("keeps the user's names beside a handoff, reply, quoted text and file paths", async () => {
+  const t = await fixture();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const id = await t.start("previous $history");
+  await t.backend.switchProvider(id, { provider: "codex", ...codex });
+  const ref = { threadId: id, seq: 1, title: "$title", author: "Claude", sent: "now", text: "$quoted" };
+  const mixed = joinMessage([replyBlock(ref), "quote $other", { text: "Use $mine with " + referenceText(ref) }]);
+  t.backend.sendUserMessage(id, mixed.text, [{ kind: "upload", name: "$file.txt", mediaType: "text/plain", data: "aGk=" }], false, mixed.plainNames);
+  await t.idle(id);
+  const delivered = t.parts(id).join("");
+  expect(delivered).toContain("previous $history");
+  expect(delivered).toContain(mixed.text);
+  expect(delivered).toContain("$file.txt");
+  expect(t.names(id)).toEqual(["$mine"]);
+  expect(t.stored(id).at(-1)).toBe(mixed.text);
+});
+
+it("keeps plain names through queue edits and steering", async () => {
+  const t = await fixture();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const id = await t.start("hello", codex);
+  const self = await t.start("hello");
+  t.backend.sendUserMessage(self, "slow");
+  t.backend.sendUserMessage(id, "slow");
+  const mixed = joinMessage(["$title — $choice", { text: "Use $mine" }]);
+  t.backend.sendUserMessage(id, mixed.text, [], false, mixed.plainNames);
+  const [item] = t.backend.getQueue(id).items;
+  t.backend.updateQueuedMessage(item.id, { editor: "w", text: "$also " + mixed.text });
+  await t.backend.sendQueuedMessage(item.id, "steer");
+  expect(t.names(id)).toEqual(["$also", "$mine"]);
+  t.backend.sendUserMessage(id, "$old");
+  const call = toolsOf(t.backend, self);
+  const queue = JSON.parse(await call("get_queue", { threadId: id }));
+  await call("edit_queued", { threadId: id, revision: queue.revision, messageId: queue.items[0].id, text: "Read $docs", userRequested: true });
+  t.backend.updateQueuedMessage(queue.items[0].id, { editor: "w", text: "Read $docs and $mine" });
+  await waitFor(() => t.sent(id).length === 4, "the edit");
+  expect(t.names(id)).toEqual(["$mine"]);
+  expect(t.stored(id).at(-1)).toBe("Read $docs and $mine");
+});
+
+it("keeps the names the user supplies in a role and in the assignment", async () => {
+  const t = await fixture();
+  await t.backend.updateSettings({ providers: ["claude", "codex"] });
+  const self = await t.start("hello", { permissionMode: "bypassPermissions" });
+  t.backend.sendUserMessage(self, "slow");
+  const role = { kind: "role" as const, text: "$docs", projectId: t.project.id, workspace: null, model: null, effort: null, permissionMode: null };
+  await t.backend.proposeWorkerRole(self, { ...role, name: "Theirs" });
+  t.backend.createTemplate({ ...role, name: "Mine" });
+  for (const { id, name } of t.backend.listTemplates()) {
+    const workerRole = t.backend.updateTemplate(id, { text: "\n$docs and $extra" });
+    const made = await t.start("$mine", { ...codex, workerRole });
+    expect(t.stored(made)[0]).toBe("$docs and $extra\n\n$mine");
+    expect(t.names(made)).toEqual(name === "Mine" ? ["$docs", "$extra", "$mine"] : ["$extra", "$mine"]);
+  }
 });

@@ -175,6 +175,8 @@ export interface RunnerHooks {
 
 /** A message as a session is sent it: its text (with any attached files' paths listed), and its images. */
 export interface AgentInput {
+  /** Positions of plain names in a message that also has the user's own words. */
+  plainNames?: number[];
   /** Ephemeral dispatch provenance. Never reconstructed from message text. */
   origin?: string;
   /** When it was sent (see sentNote), so the agent can tell when it was asked. */

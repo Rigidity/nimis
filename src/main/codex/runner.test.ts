@@ -61,12 +61,13 @@ function tool(name: string, extras: Partial<AgentTool> = {}): AgentTool {
 
 function setup(
   options: {
-    thread?: Partial<Thread>;
+    thread?: Partial<Thread> & { assistantInstructions?: string };
     linked?: RunnerHooks["linked"];
     nimis?: NimisMcp;
     approve?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<ApprovalDecision>;
     gitDirs?: (cwd: string) => Promise<string[]>;
     instructions?: RunnerHooks["sessionInstructions"];
+    sessionTools?: RunnerHooks["sessionTools"];
     elicit?: RunnerHooks["elicit"];
     freshSession?: boolean;
   } = {},
@@ -89,6 +90,7 @@ function setup(
     linked: options.linked,
     nimis: options.nimis ?? nimis,
     sessionInstructions: options.instructions,
+    sessionTools: options.sessionTools,
   };
   // No git to ask by default, so a test's ticks don't race a git process.
   const runner = new CodexRunner({ ...thread, ...options.thread }, hooks, () => server, options.gitDirs ?? (async () => []));
@@ -1032,6 +1034,24 @@ describe("CodexRunner", () => {
     await runner.stop();
   });
 
+  it("keeps the user's choice alongside plain names in context and steers", async () => {
+    const { server, runner } = setup({
+      thread: { sessionId: "earlier", assistant: true, assistantInstructions: "Read $guide" },
+      instructions: { given: null, record: vi.fn() },
+      sessionTools: { given: null, deferRefresh: () => true, started: vi.fn(), history: () => "Earlier $history", delivered: vi.fn() },
+    });
+    runner.send({ origin: "From $other", preferences: "See $notes", text: "$mine", fromUser: true, images: [] }, "m1");
+    await tick();
+    const parts = (method: string) => (server.last(method)!.input as { text: string }[]).map(p => p.text);
+    expect(parts("turn/start").join("")).toContain("Read $guide");
+    expect(parts("turn/start").flatMap(text => text.match(/\$\w+/g) ?? [])).toEqual(["$mine"]);
+    server.notify("turn/started", { threadId: "codex-thread", turn: { id: "turn-a" } });
+    runner.send({ text: "see $guide", images: [] }, "m2", "next");
+    await tick();
+    expect(parts("turn/steer")).toEqual(["see $", "guide"]);
+    await runner.stop();
+  });
+
   it("lists enabled skills from this thread and sends the selected mention with its instructions", async () => {
     const { server, runner } = setup();
     await tick();
@@ -1041,7 +1061,7 @@ describe("CodexRunner", () => {
     ] }] }));
     expect(await runner.composerCommands()).toEqual([{ name: "docs", description: "Find docs", skill: true }]);
     expect(server.last("skills/list")).toEqual({ cwds: [thread.cwd] });
-    runner.send({ text: "Use $docs here", images: [] }, "s1");
+    runner.send({ text: "Use $docs here", fromUser: true, images: [] }, "s1");
     await tick();
     expect(server.last("turn/start")).toMatchObject({ input: expect.arrayContaining([{ type: "text", text: "Use $docs here", text_elements: [] }]) });
     await runner.stop();
@@ -1884,9 +1904,9 @@ describe("a Codex thread in the backend", () => {
       t.backend.resolveApproval(request.id, false, reason);
       return (await answer).result;
     };
-    expect(await deny("commandExecution", "  use rg instead  ")).toEqual({ decision: "decline" });
+    expect(await deny("commandExecution", "  use $docs instead  ")).toEqual({ decision: "decline" });
     expect(server.last("turn/steer")).toEqual({
-      threadId, expectedTurnId: "turn-a", input: codexInput({ text: "Denied Bash: use rg instead", images: [] }),
+      threadId, expectedTurnId: "turn-a", input: codexInput({ text: "Denied Bash: use $docs instead", images: [], fromUser: true }),
     });
     server.handle("turn/steer", () => { throw new Error("turn closed"); });
     expect(await deny("fileChange", "leave the file alone")).toEqual({ decision: "decline" });

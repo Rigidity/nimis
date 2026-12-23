@@ -2,6 +2,7 @@
 // with. Both are ordinary message text, so they last through drafts, the queue, edits and new sessions,
 // read well anywhere, and tell the agent which message is meant. The renderer shows them as chips and quotes.
 
+import { namePrefix } from "./plainNames";
 import { withoutMentions } from "./mentions";
 
 export interface MessageRef {
@@ -58,7 +59,7 @@ function clip(quoted: string, max: number): string {
  * it's inside a word.
  */
 export const plain = (text: string) =>
-  withoutMentions(text).replace(/(?:\$|(?<=\[)@)(?=[\w:-])/g, "$& ").replace(/ultra(?=think)/gi, "$& ");
+  withoutMentions(text).replace(namePrefix, "$& ").replace(/(?<=\[)@(?=[\w:-])/g, "$& ").replace(/ultra(?=think)/gi, "$& ");
 
 /** On one line, without the quotation marks that end a title or an excerpt. */
 const oneLine = (text: string) => text.replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();

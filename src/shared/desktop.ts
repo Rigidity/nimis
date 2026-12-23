@@ -177,7 +177,7 @@ export type DesktopRequest =
   | ({ operation: string; revision: string; id: string } & (
       | { kind: "sidebar"; command: SidebarAction }
       | { kind: "create"; text: string; workspace: "worktree" | "local" }
-      | { kind: "send" | "queue" | "steer"; text: string }
+      | { kind: "send" | "queue" | "steer"; text: string; plainNames?: number[] }
       | { kind: "interrupt" | "resume" }
     ));
 

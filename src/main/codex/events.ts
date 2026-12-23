@@ -3,6 +3,7 @@
 // first when it starts and again when it completes; nimis stores a tool call when it starts, so an
 // approval can show it, and its result when it completes.
 
+import { plainNames } from "@shared/plainNames";
 import { QUESTION_TOOL } from "@shared/questions";
 import { blockingQuestions, inputTool, optionalQuestions } from "./questions";
 import { PATCH_TOOL } from "@shared/tools";
@@ -26,14 +27,25 @@ export function shellCommand(command: string): string {
   return double ? double[1].replace(/\\(.)/g, "$1") : command;
 }
 
+/** Keep the text verbatim across adjacent input parts, with a boundary after each plain name's prefix. */
+export function codexText(text: string, names = plainNames(text)): Json[] {
+  const parts: Json[] = [];
+  let start = 0;
+  const add = (end: number) => {
+    parts.push({ type: "text", text: text.slice(start, end), text_elements: [] });
+    start = end;
+  };
+  for (const pos of names) if (pos >= start && text[pos] === "$" && pos + 1 < text.length) add(pos + 1);
+  add(text.length);
+  return parts;
+}
+
 /** A message as Codex's input: its images as data URLs, then its text. */
 export function codexInput(input: AgentInput): Json[] {
   return [
     ...input.images.map((image) => ({ type: "image", url: `data:${image.mediaType};base64,${image.data}` })),
-    ...(input.origin ? [{ type: "text", text: input.origin, text_elements: [] }] : []),
-    ...(input.sent ? [{ type: "text", text: input.sent, text_elements: [] }] : []),
-    ...(input.preferences ? [{ type: "text", text: input.preferences, text_elements: [] }] : []),
-    ...(input.text || !input.images.length ? [{ type: "text", text: input.text, text_elements: [] }] : []),
+    ...[input.origin, input.sent, input.preferences].flatMap(text => text ? codexText(text) : []),
+    ...(input.text || !input.images.length ? codexText(input.text, input.plainNames ?? (input.fromUser ? [] : undefined)) : []),
   ];
 }
 

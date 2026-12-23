@@ -320,14 +320,14 @@ export function PairedConversation({
   const [draft, write] = useDraft(key, drafts);
   const composer = useRef<HTMLTextAreaElement>(null);
   const draftReply = useCallback((text: string) => {
-    const next = [drafts.get(key), text].filter(Boolean).join("\n");
-    if (next.length > 32000) {
+    const next = drafts.withAnswer(key, text);
+    if (next.text.length > 32000) {
       toast.error("Shorten the draft before adding this answer.");
       return;
     }
-    write(next);
+    drafts.save(key, next);
     composer.current?.focus();
-  }, [drafts, key, write]);
+  }, [drafts, key]);
   const [changes, toggle] = useState(false);
   const [turn, pickTurn] = useState("");
   const openTurn = useCallback((seq: number) => {
@@ -433,7 +433,7 @@ export function PairedConversation({
           ? { ...op, kind, workspace, text: draft }
           : kind === "interrupt" || kind === "resume"
             ? { ...op, kind }
-            : { ...op, kind, text: draft },
+            : { ...op, kind, ...drafts.trimmed(key) },
       );
       if (create && !result.created) throw new Error("No thread ID received.");
       if (kind !== "interrupt" && kind !== "resume") write("");

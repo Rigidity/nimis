@@ -24,7 +24,7 @@ const request = z.discriminatedUnion("kind", [
     z.strictObject({ action: z.enum(["unsnooze", "settle", "unsettle", "regenerate"]) }),
   ]) }),
   z.strictObject({ kind: z.literal("create"), ...change, text, workspace: z.enum(["local", "worktree"]) }),
-  z.strictObject({ kind: z.enum(["send", "queue", "steer"]), ...change, text }),
+  z.strictObject({ kind: z.enum(["send", "queue", "steer"]), ...change, text, plainNames: z.array(z.int().nonnegative()).max(32000).optional() }),
   z.strictObject({ kind: z.enum(["interrupt", "resume"]), ...change }),
 ]);
 const revision = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
@@ -204,12 +204,12 @@ export class PairedThreads {
         b.resumeQueue(id);
         break;
       case "steer":
-        b.steerDesktopUser(thread, a.text);
+        b.steerDesktopUser(thread, a.text, a.plainNames);
         break;
       case "queue":
       case "send": {
         if (delivery !== a.kind) throw new Error(changed);
-        b.sendUserMessage(id, a.text);
+        b.sendUserMessage(id, a.text, undefined, false, a.plainNames);
         break;
       }
     }

@@ -767,13 +767,14 @@ it("pages history and streams in the other direction, steering, queuing and refu
   expect(rest.conversation?.more).toBe(false);
   expect([...first.events!, ...rest.events!]).toEqual(a.backend.getEvents(id));
   const revision = rest.conversation!.revision;
-  await call({ kind: "steer", id, revision, operation: randomUUID(), text: "course correction" });
-  expect(a.backend.getEvents(id).at(-1)!.event).toMatchObject({ kind: "user", fromUser: true, text: "course correction" });
+  await call({ kind: "steer", id, revision, operation: randomUUID(), text: "$docs — $mine", plainNames: [0] });
+  expect(a.backend.getEvents(id).at(-1)!.event).toMatchObject({ kind: "user", fromUser: true, text: "$docs — $mine", plainNames: [0] });
   await expect(call({ kind: "interrupt", id, revision, operation: randomUUID() })).rejects.toThrow(/changed/);
-  const add = { kind: "queue", id, operation: randomUUID(), revision: (await read(id)).revision, text: "later" } as const;
+  const add = { kind: "queue", id, operation: randomUUID(), revision: (await read(id)).revision, text: "later $docs", plainNames: [6] as number[] } as const;
   await call(add);
+  expect(a.store.listQueue(id)[0]?.origin?.plainNames).toEqual([6]);
   await expect(call(add)).rejects.toThrow(/Already attempted/);
-  expect(a.queued(id)).toEqual(["later"]);
+  expect(a.queued(id)).toEqual(["later $docs"]);
   expect(b.backend.listThreads()).toEqual([]);
   const now = await read(id);
   await call({ kind: "interrupt", id, revision: now.revision, operation: randomUUID() });

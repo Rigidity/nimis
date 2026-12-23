@@ -4,6 +4,7 @@ import { scheduleRequestSchema } from "../scheduleTools";
 // per thread, signed in the way the user's Codex CLI is.
 
 import { answers, parseForm } from "@shared/elicitation";
+import { plainNames } from "@shared/plainNames";
 import { isOrdinary } from "@shared/privacy";
 import { BackgroundTerminals } from "./terminals";
 import { createHash } from "node:crypto";
@@ -17,7 +18,7 @@ import { git } from "../git";
 import { NIMIS_NOTE } from "../prActivity";
 import type { Transcript } from "../resume";
 import { type AgentEvent, type AgentInput, type AgentRunner, type AgentToolResult, type ApprovalDecision, type RunnerHooks, sessionServers, type ToolServer, sessionPrompt, needsCurrentTurn } from "../runner";
-import { CodexEvents, codexItemKey, codexInput, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
+import { CodexEvents, codexItemKey, codexInput, codexText, isObj, type Json, mcpName, initialLimitReport, shellCommand, toolBlock } from "./events";
 import { CodexConnection, CodexRpcError, processTransport, type TransportFactory } from "./rpc";
 
 /**
@@ -329,12 +330,12 @@ export class CodexRunner implements AgentRunner {
     // Compaction accepts no turn settings. Don't claim it uses the next turn's choices.
     if (compact) this.events.compactRequested = item.uuid;
     else this.activeSettings = { model: this.model, effort: this.effort, permissionMode: this.mode };
-    const reminder = !compact && this.restate ? [{ type: "text", text: restatement(this.restate.text), text_elements: [] }] : [];
+    const reminder = !compact && this.restate ? codexText(restatement(this.restate.text)) : [];
     const history = compact ? null : this.hooks.sessionTools?.history();
     const start = () => conn.request<Json>("turn/start", {
       threadId,
       clientUserMessageId: item.uuid,
-      input: [...reminder, ...(history ? [{ type: "text", text: history, text_elements: [] }] : []), ...codexInput(item.input)],
+      input: [...reminder, ...(history ? codexText(history) : []), ...codexInput(item.input)],
       ...(this.model && { model: this.model }),
       effort: this.effort,
       approvalPolicy: policy.approvalPolicy,
@@ -719,8 +720,8 @@ export class CodexRunner implements AgentRunner {
             this.turnId && p.turnId === this.turnId && p.threadId === this.threadId && !this.held) {
           // @prompt Codex denial with a reason
           const text = decision.userReason ? `Denied ${name}: ${decision.userReason}` : decision.message;
-          const input = codexInput({ text, images: [] });
           // @endprompt
+          const input = codexInput({ text, images: [], plainNames: decision.userReason ? plainNames(name).map(pos => pos + "Denied ".length) : undefined });
           void this.conn?.request("turn/steer", { threadId: this.threadId, expectedTurnId: this.turnId, input }).catch(() => {});
         }
         return decision;

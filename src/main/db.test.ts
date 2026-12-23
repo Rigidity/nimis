@@ -1029,17 +1029,17 @@ it("keeps where an automated message came from when an interrupted turn puts it 
   const origin = { scheduled: { id: "s", name: "Nightly" }, fromNimis: true as const };
   const scheduled = store.appendEvent("t", { kind: "user", text: "scheduled" });
   const typed = store.appendEvent("t", { kind: "user", text: "typed" });
-  const waited = store.appendEvent("t", { kind: "user", text: "waited", sentAt: 5 });
+  const waited = store.appendEvent("t", { kind: "user", text: "$docs and $mine", sentAt: 5, plainNames: [0] });
   store.holdInterrupted("t", "Review the queue", [], [
     { seq: scheduled.seq, direct: false, report: false, text: "scheduled", origin },
     { seq: typed.seq, direct: true, report: false, text: "typed", origin },
-    { seq: waited.seq, direct: true, report: false, text: "waited" },
+    { seq: waited.seq, direct: true, report: false, text: "$docs and $mine", origin: { plainNames: [0] } },
   ]);
-  // A direct message keeps only when it was first sent (a queued one, when it was queued), never an automated origin.
+  // Direct messages keep their time and plain names without an automated origin.
   expect(store.listQueue("t").map(m => [m.text, m.origin])).toEqual([
     ["scheduled", { ...origin, sentAt: scheduled.at }],
     ["typed", { sentAt: typed.at }],
-    ["waited", { sentAt: 5 }],
+    ["$docs and $mine", { sentAt: 5, plainNames: [0] }],
   ]);
   store["db"].close();
   rmSync(dir, { recursive: true, force: true });

@@ -1,6 +1,7 @@
 import { isOrdinary } from "@shared/privacy";
 import { NO_PROJECT, turnSource } from "@shared/types";
 import { cleanProjectDefaults } from "@shared/projectDefaults";
+import { plainNames } from "@shared/plainNames";
 import { ownWords } from "@shared/messageRefs";
 import { parseSenderNote } from "@shared/threadRefs";
 import { prIdentity } from "@shared/workDecision";
@@ -1061,6 +1062,8 @@ export const MIGRATIONS = [
    END;`,
   // What a thread was before its last rollback, for undoing it (see Store.rollBack). Never NULL again after the first (see wasRolledBack).
   `ALTER TABLE threads ADD COLUMN rolled_back_from TEXT;`,
+  // Keep the wording of shared roles intact. Older roles have no record of which names the user typed.
+  `ALTER TABLE templates ADD COLUMN plain_names TEXT;`,
 ];
 
 /**
@@ -1280,6 +1283,7 @@ const HITS_PER_THREAD = 3;
 
 /** Where an automated queued message came from, for its turn's card (see ThreadEvent "user"). */
 export interface QueuedOrigin {
+  plainNames?: number[];
   waitForWake?: boolean;
   targetPr?: string;
   scheduled?: ScheduledInput;
@@ -2252,7 +2256,7 @@ export class Store {
         AND json_extract(json, '$.requeued') IS NULL ORDER BY seq`).all(id, from.seq) as Row[]).flatMap((row) => {
         const { seq, event } = storedEvent(id, row);
         return event.kind === "user" ? [{ ...event, seq, report: !!event.watchUpdates?.length,
-          origin: { ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
+          origin: { ...(event.plainNames && { plainNames: event.plainNames }), ...(event.scheduled && { scheduled: event.scheduled }), ...(event.fromNimis && { fromNimis: true as const }),
             ...(event.fromUpdates && { fromUpdates: true as const }) } }] : [];
       });
       const restored = this.requeue(id, sent);
@@ -3097,7 +3101,7 @@ export class Store {
   holdInterrupted(threadId: string, text: string, closes: string[], messages: { seq: number; direct: boolean; report: boolean; text: string; attachments?: MessageAttachment[]; origin?: QueuedOrigin }[]): StoredEvent {
     this.db.exec("BEGIN");
     try {
-      const restored = this.requeue(threadId, messages.map(m => ({ ...m, directEdit: m.direct, origin: m.direct ? undefined : m.origin })));
+      const restored = this.requeue(threadId, messages.map(m => ({ ...m, directEdit: m.direct, origin: m.direct ? { plainNames: m.origin?.plainNames } : m.origin })));
       const restoredSeqs = restored.map(m => m.seq);
       const event = this.appendEvent(threadId, { kind: "error", text, closes, restoredSeqs });
       this.db.exec("COMMIT");
@@ -3145,8 +3149,11 @@ export class Store {
     this.db.prepare("UPDATE queued_messages SET origin = ? WHERE id = ?").run(origin && JSON.stringify(origin), id);
   }
 
-  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[], directEdit = false): void {
-    this.db.prepare("UPDATE queued_messages SET text = ?, attachments = ?, direct_edit = max(direct_edit, ?) WHERE id = ?").run(text, JSON.stringify(attachments), Number(directEdit), id);
+  updateQueuedMessage(id: string, text: string, attachments: MessageAttachment[], directEdit = false, origin?: QueuedOrigin | null): void {
+    // An edit and its plain names belong to the same revision, including across a restart.
+    const extra = origin === undefined ? [] : [origin && JSON.stringify(origin)];
+    this.db.prepare(`UPDATE queued_messages SET text = ?, attachments = ?, direct_edit = max(direct_edit, ?)${extra.length ? ", origin = ?" : ""} WHERE id = ?`)
+      .run(text, JSON.stringify(attachments), Number(directEdit), ...extra, id);
   }
 
   dequeue(id: string): void {
@@ -3169,17 +3176,22 @@ export class Store {
     return r ? toTemplate(r as Row) : undefined;
   }
 
+  roleNames(role: PromptTemplate): number[] {
+    const names = this.db.prepare("SELECT plain_names FROM templates WHERE id = ?").get(role.id)?.plain_names;
+    return typeof names === "string" ? JSON.parse(names) : plainNames(role.text);
+  }
+
   /** Adds the template, or replaces the one with its id (keeping when it was made). */
-  saveTemplate(t: PromptTemplate): void {
+  saveTemplate(t: PromptTemplate, names: number[] = []): void {
     this.db
       .prepare(
-        `INSERT INTO templates (id, kind, project_id, name, text, workspace, permission_mode, model, effort, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO templates (id, kind, project_id, name, text, workspace, permission_mode, model, effort, created_at, updated_at, plain_names)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, project_id = excluded.project_id, name = excluded.name, text = excluded.text,
-           workspace = excluded.workspace, permission_mode = excluded.permission_mode, model = excluded.model, effort = excluded.effort,
+           workspace = excluded.workspace, permission_mode = excluded.permission_mode, model = excluded.model, effort = excluded.effort, plain_names = excluded.plain_names,
            updated_at = excluded.updated_at`,
       )
-      .run(t.id, t.kind, t.projectId, t.name, t.text, t.workspace, t.permissionMode, t.model, t.effort, t.createdAt, t.updatedAt);
+      .run(t.id, t.kind, t.projectId, t.name, t.text, t.workspace, t.permissionMode, t.model, t.effort, t.createdAt, t.updatedAt, JSON.stringify(names));
   }
 
   deleteTemplate(id: string): void {
@@ -3311,12 +3323,12 @@ export class Store {
   }
 
   /** A message in the thread's log by its uuid: the user's own when `fromUser`. */
-  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
+  userMessage(threadId: string, uuid: string): { seq: number; sentAt: number; text: string; plainNames?: number[]; fromUser: boolean; welcome: boolean; directEdit?: boolean } | undefined {
     const row = this.db.prepare(`SELECT seq, at, json FROM events WHERE thread_id = ? AND json_extract(json, '$.kind') = 'user'
       AND json_extract(json, '$.uuid') = ?`).get(threadId, uuid) as Row | undefined;
     if (!row) return undefined;
     const event = JSON.parse(row.json as string) as Extract<ThreadEvent, { kind: "user" }>;
-    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
+    return { seq: row.seq as number, sentAt: eventSentAt({ at: row.at as number, event }), text: event.text, ...(event.plainNames && { plainNames: event.plainNames }), fromUser: event.fromUser === true, directEdit: event.directEdit, welcome: event.welcome === true };
   }
 
   /** Soonest next run first; paused and finished ones (no next run) last, newest first. */

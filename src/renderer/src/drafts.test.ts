@@ -200,3 +200,18 @@ describe("DraftStore", () => {
     expect(store.get(threadDraftKey("t1"))).toBe("");
   });
 });
+
+it("keeps names plain in suggested answers through edits and a restart", () => {
+  const storage = memoryStorage();
+  const key = threadDraftKey("t");
+  const store = new DraftStore(() => storage);
+  store.set(key, "  $first");
+  store.save(key, store.withAnswer(key, "Which $docs? — $choice"));
+  store.save(key, store.withAnswer(key, "Write $other — "));
+  const text = "  $first\nWhich $docs? — $choice\nWrite $other — ";
+  expect(store.get(key)).toBe(text);
+  store.set(key, text + "$last");
+  const restored = new DraftStore(() => storage).trimmed(key);
+  expect(restored.text).toBe(text.trimStart() + "$last");
+  expect(restored.plainNames).toEqual(["$docs", "$choice", "$other"].map(name => restored.text.indexOf(name)));
+});

@@ -4,6 +4,7 @@
 // reads. That's a permission profile of the copy's own, whatever the thread, the user or the repository
 // has set, and nothing is asked unless Codex confirms it.
 
+import { plainNames } from "@shared/plainNames";
 import { randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -132,7 +133,8 @@ export async function askCodexSide(request: SideRequest, hooks: SideHooks, trans
     events.setThread(thread.id);
     threadId = thread.id;
     // No policy here: one would replace the profile.
-    await conn.request("turn/start", { threadId, input: codexInput({ text: request.prompt, images: [] }), effort: request.effort });
+    const names = plainNames(request.prompt.slice(0, request.prompt.length - (request.questionLength ?? 0)));
+    await conn.request("turn/start", { threadId, input: codexInput({ text: request.prompt, plainNames: names, images: [] }), effort: request.effort });
   };
   try {
     // Whichever fails first (starting, the turn, a stop) is the error.

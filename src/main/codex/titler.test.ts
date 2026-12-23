@@ -46,6 +46,12 @@ describe("CodexTitler", () => {
     expect(server.closed).toBe(true);
   });
 
+  it("sends names in utility prompts as plain text", async () => {
+    const server = answering("Done");
+    await new CodexTitler(() => server).complete("Summarize", "Check $docs", new AbortController().signal, { model: "gpt-6-luna" });
+    expect(server.last("turn/start")?.input).toMatchObject([{ text: "Check $" }, { text: "docs" }]);
+  });
+
   it("fails with Codex's error when the turn fails", async () => {
     const server = answering("", "failed");
     await expect(new CodexTitler(() => server).generate(context, new AbortController().signal, { model: "gpt-6-luna" })).rejects.toThrow("Quota exceeded.");

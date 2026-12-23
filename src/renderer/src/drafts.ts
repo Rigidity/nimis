@@ -1,3 +1,4 @@
+import { editedNames, joinMessage, type MessageText } from "@shared/plainNames";
 import { applyPresets, type PromptTemplate, type ComposerChoices } from "@shared/templates";
 import { EFFORT_LEVELS, NO_PROJECT, upgradePermissionMode, PERMISSION_MODES } from "@shared/types";
 import { useCallback, useSyncExternalStore } from "react";
@@ -77,19 +78,38 @@ export function draftChoices(
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 
 export class DraftStore {
-  private readonly memory = new Map<string, string>();
+  private readonly memory = new Map<string, MessageText>();
   private readonly listeners = new Map<string, Set<() => void>>();
 
   constructor(private readonly storage: () => DraftStorage | undefined) {}
 
   get(key: string): string {
+    return this.message(key).text;
+  }
+
+  message(key: string): MessageText {
     const kept = this.memory.get(key);
     if (kept !== undefined) return kept;
     try {
-      return this.storage()?.getItem(DRAFT_PREFIX + key) ?? "";
+      const text = this.storage()?.getItem(DRAFT_PREFIX + key) ?? "";
+      // Store marks with the draft in one write. Ordinary drafts stay plain strings.
+      if (text.startsWith("\0")) return JSON.parse(text.slice(1));
+      return { text };
     } catch {
-      return "";
+      return { text: "" };
     }
+  }
+
+  /** An answer from the timeline or side chat, ready to add to the editable draft. */
+  withAnswer(key: string, answer: string): MessageText {
+    return joinMessage([this.message(key), answer], "\n");
+  }
+
+  trimmed(key: string): MessageText {
+    const message = this.message(key);
+    const text = message.text.trim();
+    const offset = message.text.length - message.text.trimStart().length;
+    return { text, plainNames: message.plainNames?.map(pos => pos - offset) };
   }
 
   /** Calls `listener` whenever the draft under `key` is saved; returns the unsubscribe. */
@@ -105,12 +125,17 @@ export class DraftStore {
 
   /** Saves the draft; an empty one is removed rather than kept. */
   set(key: string, text: string): boolean {
+    return this.save(key, { text, plainNames: editedNames(this.message(key), text) });
+  }
+
+  save(key: string, message: MessageText): boolean {
     // Kept in memory even when empty, so a draft storage couldn't drop doesn't come back from it.
-    this.memory.set(key, text);
+    this.memory.set(key, message);
+    const { text, plainNames } = message;
     let persisted = false;
     try {
       const storage = this.storage();
-      if (text) storage?.setItem(DRAFT_PREFIX + key, text);
+      if (text) storage?.setItem(DRAFT_PREFIX + key, plainNames?.length || text.startsWith("\0") ? "\0" + JSON.stringify(message) : text);
       else storage?.removeItem(DRAFT_PREFIX + key);
       persisted = !!storage;
     } catch {
