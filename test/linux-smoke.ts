@@ -4,13 +4,14 @@
 //   xvfb-run -a node_modules/.bin/tsx test/linux-smoke.ts
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { databaseOwners, electronBinary, launchWhenExited, processesUsing, readPidFile } from "../src/main/relaunch";
 
 const smoke = mkdtempSync(join(tmpdir(), "nimis-linux-smoke-"));
 process.env.NIMIS_SMOKE_DIR = smoke;
+process.once("exit", () => rmSync(smoke, { recursive: true, force: true, maxRetries: 3 }));
 const run = join(smoke, "run");
 const database = join(smoke, "profile", "nimis.db");
 const checkout = process.cwd();

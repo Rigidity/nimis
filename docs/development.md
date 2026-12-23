@@ -8,7 +8,7 @@ Commands, layout and tooling for working on Nimis itself.
 | `npm run sandbox` | Run the browser sandbox with real agent sessions. |
 | `npm run typecheck` | Check TypeScript across the app. |
 | `npm run test:all` | Run the macOS and Linux packaging tests and, if they pass, the Vitest suite. Exits non-zero if either fails. Cases for another platform are skipped. Extra arguments go to Vitest, e.g. `-- --maxWorkers=4`. |
-| `npm test` | Run the Vitest suite. |
+| `npm test` | Run the Vitest suite. Each run keeps its temporary files in one `nimis-run-<pid>-*` folder and deletes it at the end. If a run is killed, a later run deletes its folder after an hour. |
 | `node --test test/mac*.test.mjs` | Exercise macOS signing, replacement and rollback in temporary directories with mocked launches. |
 | `node --test test/linux*.test.mjs` | Exercise the Linux package's checksum, replacement and recovery in temporary directories. CI also installs, updates and rolls back a real AppImage. |
 | `npm run package:linux` | Build the AppImage and its checksum in `dist/linux/app` without installing it. |
