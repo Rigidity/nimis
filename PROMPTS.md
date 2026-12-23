@@ -24,7 +24,7 @@ Claude and Codex receive shared instructions plus role and session context. Exam
 
 **A6** A request to make a PR includes pushing its branch and opening or updating the PR.
 
-**A7** Do not ask again or hand publication back because the request was made in another conversation.
+**A7** Do not ask again or hand publication back because the request came from another thread.
 
 **A8** Existing decisions need no reconfirmation.
 

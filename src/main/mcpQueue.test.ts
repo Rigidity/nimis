@@ -150,7 +150,7 @@ it.each(["assistant", "worker"] as const)("steers once ahead of its own follow-u
   expect(guidance).toContain("Use Nimis delivery metadata for attribution");
   expect(guidance).toContain("never new consent");
   expect(guidance).toContain("A request to make a PR includes pushing its branch and opening or updating the PR");
-  expect(guidance).toContain("Do not ask again or hand publication back because the request was made in another conversation");
+  expect(guidance).toContain("Do not ask again or hand publication back because the request came from another thread");
   const later = JSON.parse((await t.send("later")).content[0].text);
   expect(later.status).toBe("Queued");
   const result = await t.send("Use a stable merge sort", "steer");
