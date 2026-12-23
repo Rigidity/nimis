@@ -67,7 +67,10 @@ export class SessionImports {
       const history = await readClaudeSession(sessionId, folder);
       const fits = fitTitle(session.title);
       const title = fits ?? promptTitle(session.title);
-      const copy = await copyClaudeSession(sessionId, folder, history.last, `${title} (Nimis)`);
+      const copy = await copyClaudeSession(sessionId, folder, history.last, `${title} (Nimis)`).catch((err) => {
+        console.error("[import] copying a session failed", err);
+        throw new Error("This session couldn't be copied. Its file may be damaged.");
+      });
       this.store.ownSession(copy);
 
       // Any of this can have changed while the session was copied.

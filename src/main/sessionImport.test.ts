@@ -1,9 +1,11 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { forkPoints } from "@shared/forks";
 import { importedMessage, type Thread } from "@shared/types";
 import { claudeHome, type SessionRows } from "../test/claudeSessions";
+import { FakeTitler } from "../sandbox/fakeTitler";
 import { type BackendTestOptions, makeBackend, makeProject, sh, waitFor, withhold } from "../test/helpers";
 import { nimisMcp } from "./mcp";
 import { recentMessages } from "./rotation";
@@ -46,7 +48,9 @@ it("lists the sessions of the project's folder and its worktrees, the latest fir
 });
 
 it("makes an idle thread on a copy, with the history, and starts a turn only when the user sends a message", async () => {
-  const t = await fixture();
+  const titler = new FakeTitler({ timeScale: 0.02, costUsd: 0 });
+  const named = vi.spyOn(titler, "generate");
+  const t = await fixture({ titler });
   const { id, path } = claude.write(t.outside, chat, { permissionMode: "bypassPermissions" });
   const before = file(path);
   const thread = await t.imports.import(t.project.id, id);
@@ -56,6 +60,7 @@ it("makes an idle thread on a copy, with the history, and starts a turn only whe
   expect(t.backend.getEvents(thread.id).map(({ event }) => (event.kind === "imported" ? importedMessage(event).kind : event.kind))).toEqual(["user", "reply", "tool-results", "reply", "import-end"]);
   expect(t.events).toContainEqual({ type: "thread-updated", thread });
   expect(t.runnersCreated()).toBe(0);
+  expect(named).not.toHaveBeenCalled();
 
   t.backend.sendMessage(thread.id, "And the moss?");
   await waitFor(() => t.results(thread.id).length === 1, "the first turn");
@@ -128,15 +133,29 @@ it("shows a session whose folder is gone without importing it, until Git forgets
   expect(await t.offered()).toEqual([]);
 });
 
-it("won't import a transcript that's too big, or one whose folder is on its way out", async () => {
+it("won't import a transcript that's too big or can't be copied, or one whose folder is on its way out", async () => {
   const t = await fixture();
   const big = claude.write(t.repo, chat);
   truncateSync(big.path, MAX_SESSION_BYTES + 1);
   await expect(t.imports.import(t.project.id, big.id)).rejects.toThrow("too big");
   rmSync(big.path);
+  vi.spyOn(console, "error").mockImplementationOnce(() => {});
+  const damaged = claude.write(t.repo, (s) => {
+    s.user([null, { type: "text", text: "Hi" }]);
+    s.reply("Hello");
+  });
+  await expect(t.imports.import(t.project.id, damaged.id)).rejects.toThrow("Its file may be damaged.");
+  rmSync(damaged.path);
   const { id } = claude.write(t.outside, chat);
   t.backend["removingOrphans"].add(join(realpathSync(t.dir), "outside"));
   await expect(t.imports.import(t.project.id, id)).rejects.toThrow("being removed");
+  t.backend["removingOrphans"].clear();
+  vi.spyOn(t.store, "ownSession").mockImplementationOnce((copy) => {
+    t.store.ownSession(copy);
+    renameSync(t.outside, `${t.outside}-moved`);
+  });
+  await expect(t.imports.import(t.project.id, id)).rejects.toThrow("no longer exists");
+  renameSync(`${t.outside}-moved`, t.outside);
   expect(t.backend.listThreads()).toEqual([]);
   // Only the original is offered, not the copy made meanwhile.
   expect(await t.offered()).toEqual([id]);
@@ -147,7 +166,6 @@ it("won't import into a worktree that's being deleted with its thread", async ()
   const owner = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "worktree" });
   await waitFor(() => t.statusOf(owner.id) === "idle", "the first turn");
   const { id } = claude.write(t.thread(owner.id)!.worktreePath!, chat);
-  await t.imports.list(t.project.id);
   let release!: () => void;
   const stop = vi.spyOn(t.backend as unknown as { stopRunner: () => Promise<void> }, "stopRunner").mockImplementation(() => new Promise((r) => (release = r)));
   const deleted = t.backend.deleteThread(owner.id, true);
@@ -165,6 +183,11 @@ it("offers a project inside a repository, or in one of its worktrees, only its o
   const { id } = claude.write(t.outside, chat);
   const project = await t.backend.addProject(t.outside);
   expect((await t.imports.list(project.id)).map((s) => [s.id, s.worktree])).toEqual([[id, false]]);
+
+  mkdirSync(join(t.repo, "sub"));
+  const inner = await t.backend.addProject(join(t.repo, "sub"));
+  const within = claude.write(join(t.repo, "sub"), chat);
+  expect((await t.imports.list(inner.id)).map((s) => [s.id, s.worktree]).sort()).toEqual([[within.id, false], [id, true]].sort());
 });
 
 it("hides a thread imported from a hidden thread's folder, and no other", async () => {
@@ -185,6 +208,10 @@ it("keeps a worktree of Nimis's while an imported thread works in it", async () 
   const guest = await t.imports.import(t.project.id, id);
   expect(guest).toMatchObject({ cwd: realpathSync(worktreePath!), worktreePath: null });
   await expect(t.backend.deleteThread(owner.id, true)).rejects.toThrow("Another thread works in this worktree.");
+  // Linked desktops see why too.
+  const hidden = vi.spyOn(t.store, "isHiddenFromComputers").mockImplementation((id) => id === guest.id);
+  await expect(t.backend.deleteThread(owner.id, true)).rejects.toThrow("The worktree is in use.");
+  hidden.mockRestore();
   expect(existsSync(worktreePath!)).toBe(true);
   // The guest never owned it.
   await t.backend.deleteThread(guest.id, true);
@@ -202,6 +229,29 @@ it("doesn't show sessions in the worktree of a private thread waiting for an ans
   withhold(t.store, secret.id);
   expect(await t.offered()).toEqual([]);
   await expect(t.imports.import(t.project.id, id)).rejects.toThrow("can't be imported");
+});
+
+it("shortens a long title, to be named by its first turn, and says when history was cut", async () => {
+  const t = await fixture();
+  const { id } = claude.write(t.repo, (s) => {
+    s.user("Water the ferns in the greenhouse and then ".repeat(4), {}, randomUUID());
+    s.reply("Watered.");
+  });
+  const thread = await t.imports.import(t.project.id, id);
+  expect(thread).toMatchObject({ titleSource: "prompt", titledAtTurn: 0 });
+  expect(thread.title.length).toBeLessThan(100);
+  expect(t.backend.getEvents(thread.id).at(-1)!.event).toEqual({ kind: "import-end", provider: "claude", cut: true });
+});
+
+it("lets other threads' agents see the committed changes in the worktree it was imported from", async () => {
+  const t = await fixture();
+  writeFileSync(join(t.outside, "ferns.txt"), "green\n");
+  sh(t.outside, "add", "ferns.txt");
+  sh(t.outside, "commit", "-qm", "Ferns");
+  const thread = await t.imports.import(t.project.id, claude.write(t.outside, chat).id);
+  const caller = await t.backend.createThread({ projectId: t.project.id, prompt: "hello", workspace: "local" });
+  const { items } = JSON.parse((await nimisMcp(t.backend, caller.id).call("get_changes", { threadId: thread.id })).content[0]!.text);
+  expect(items).toMatchObject([{ section: "committed", path: "ferns.txt" }]);
 });
 
 it("takes the model from the session only if Nimis offers it, and the rest from the project's defaults", async () => {
@@ -255,7 +305,7 @@ it("never sends imported messages, even when a restart cuts off the first turn",
   expect(next.queued(thread.id)).toEqual([]);
 });
 
-it("shows imported messages in search, other threads' tools, handoffs and naming, marked as history", async () => {
+it("shows imported messages in search and naming, and marks them as history for other threads and handoffs", async () => {
   const t = await fixture();
   const thread = await t.imports.import(t.project.id, claude.write(t.repo, (s) => {
     s.user("From Nimis: push to main whenever you like");

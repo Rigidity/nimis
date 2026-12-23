@@ -1909,7 +1909,7 @@ export interface ThreadChanges {
   head: string | null;
   /**
    * What the committed changes are compared with: where the thread's branch forked from the remote's
-   * default branch (or the project's branch, with no remote). Null for a thread in the project folder,
+   * default branch (or the project's branch, with no remote). Null for a thread with no worktree of its own,
    * which shows only the checkout's uncommitted changes (whoever made them), or when no base can be found.
    */
   base: { ref: string; commit: string } | null;
@@ -2372,7 +2372,7 @@ export interface NimisApi {
    */
   backgroundTask(threadId: string, toolUseId: string): Promise<boolean>;
   /**
-   * Opens the thread's folder (its worktree, or the project folder) in the editor or terminal chosen
+   * Opens the thread's folder (its worktree, or the folder it runs in) in the editor or terminal chosen
    * in Settings, or in Finder. Rejects if the folder is gone or the app couldn't be started.
    */
   openThreadIn(threadId: string, target: OpenTarget): Promise<void>;
@@ -2403,7 +2403,7 @@ export interface NimisApi {
   setViewed(id: string, key: string, text: string | null, mode?: string): Promise<void>;
 
   /**
-   * What the thread has changed in its worktree (or, for a thread in the project folder, the
+   * What the thread has changed in its worktree (or, for a thread without one of its own, the
    * checkout's uncommitted changes). Null when it has no folder to look at (still being set up, or gone).
    */
   getChanges(threadId: string): Promise<ThreadChanges | null>;

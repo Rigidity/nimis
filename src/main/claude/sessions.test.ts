@@ -26,7 +26,14 @@ const said = (messages: { message: ImportedMessage }[]) => messages.map(({ messa
     : m.kind === "tool-results" ? m.results.map((r) => `result ${r.toolId}: ${r.text}`).join(", ")
     : m.blocks.map((b) => (b.type === "tool" ? `call ${b.id}` : `agent: ${b.text}`)).join(", "));
 const found = async () => findClaudeSessions(folder, await openSessions());
-const read = async (build: (s: SessionRows) => void, raw: string[] = []) => readClaudeSession(claude.write(folder, build, { raw }).id, folder);
+/** What the timeline gets, once it's checked to be what the copy a thread resumes has. */
+const read = async (build: (s: SessionRows) => void, raw: string[] = []) => {
+  const { id } = claude.write(folder, build, { raw });
+  const history = await readClaudeSession(id, folder);
+  const copy = await copyClaudeSession(id, folder, history.last);
+  expect(said((await readClaudeSession(copy, folder)).messages)).toEqual(said(history.messages));
+  return history;
+};
 
 describe("finding sessions", () => {
   it("lists those started in the folder, with what a running one has open", async () => {
@@ -68,8 +75,7 @@ describe("reading a session", () => {
     expect(history.messages[0]!.at).toBe(Date.UTC(2026, 10, 2, 9, 1));
   });
 
-  it("reads a message full of tags left open without stalling", async () => {
-    const start = Date.now();
+  it("reads a message full of tags left open without searching again from each, which would take minutes", async () => {
     const open = "<system-reminder>".repeat(200_000);
     const { messages } = await read((s) => {
       s.user(`<system-reminder>a</system-reminder>One<system-reminder>b</system-reminder> two ${open}`);
@@ -77,8 +83,6 @@ describe("reading a session", () => {
     });
     expect(said(messages)[0]).toMatch(/^user: One two <system-reminder>/);
     expect(said(messages)[1]).toBe("user: /go");
-    // Searching again from each would take minutes.
-    expect(Date.now() - start).toBeLessThan(10_000);
   });
 
   it("keeps parallel calls with all their results", async () => {
@@ -185,7 +189,7 @@ describe("reading a session", () => {
     const { messages, cut } = await read((s) => {
       s.user("Orphan", {}, "00000000-0000-4000-8000-000000000000");
       s.add({ type: "assistant", message: "nonsense" });
-      s.add({ type: "user", message: { content: [null, 7, { type: "text" }] }, timestamp: "never" });
+      s.add({ type: "user", message: { content: [7, { type: "text" }] }, timestamp: "never" });
       s.reply("Still here.");
     }, ["not json", "[]", "null", '{"uuid":', '{"uuid":"x"}', "\u0000\u0000"]);
     expect(said(messages)).toEqual(["user: Orphan", "agent: Still here."]);

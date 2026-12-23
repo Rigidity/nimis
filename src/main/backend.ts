@@ -8413,8 +8413,11 @@ export class Backend {
     if (removeWorktreeToo && thread.worktreePath) {
       if (usedByOthers(thread.worktreePath, null, this.protectedPaths(thread.id))) throw new ThreadKeptError("The worktree is in use.");
       // An imported session's thread can work in another thread's worktree (see sessionImport.ts).
-      if (usedByOthers(thread.worktreePath, thread, this.usedPaths().filter((u) => u.threadId))) {
-        throw new ThreadKeptError("Another thread works in this worktree. Delete that thread first.");
+      const guests = this.usedPaths().filter((u) => u.threadId);
+      if (usedByOthers(thread.worktreePath, thread, guests)) {
+        // Linked desktops see this too, and mustn't learn of a hidden thread from it.
+        const shown = usedByOthers(thread.worktreePath, thread, guests.filter((u) => !this.store.isHiddenFromComputers(u.threadId!)));
+        throw new ThreadKeptError(shown ? "Another thread works in this worktree. Delete that thread first." : "The worktree is in use.");
       }
     }
     const worktreePath = removeWorktreeToo && project && thread.worktreePath && existsSync(thread.worktreePath) ? thread.worktreePath : null;

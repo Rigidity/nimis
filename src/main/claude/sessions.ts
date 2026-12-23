@@ -95,7 +95,7 @@ interface Row {
   model: string | null;
 }
 
-/** The conversation as the session has it now, including what came before any compaction. */
+/** The conversation as the session has it now, including what came before any compaction, which the SDK's getSessionMessages leaves out. */
 export async function readClaudeSession(id: string, folder: string): Promise<SessionHistory> {
   const rows = new Map<string, Row>();
   let last: string | null = null;

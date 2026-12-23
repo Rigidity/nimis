@@ -1054,7 +1054,7 @@ it("keeps where an automated message came from when an interrupted turn puts it 
   rmSync(dir, { recursive: true, force: true });
 });
 
-it("counts every session a thread had before importing came as Nimis's own", () => {
+it("counts the session each thread has when importing comes, and any it gets later, as Nimis's own", () => {
   const dir = mkdtempSync(join(tmpdir(), "nimis-db-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "nimis.db");

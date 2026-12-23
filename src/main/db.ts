@@ -1064,8 +1064,9 @@ export const MIGRATIONS = [
   `ALTER TABLE threads ADD COLUMN rolled_back_from TEXT;`,
   // Keep the wording of shared roles intact. Older roles have no record of which names the user typed.
   `ALTER TABLE templates ADD COLUMN plain_names TEXT;`,
-  // The session a thread was imported from (see sessionImport.ts), once each. own_sessions has every session
-  // Nimis's threads have run, which outlive them on disk, so none is offered as one to import.
+  // The session a thread was imported from (see sessionImport.ts), once each. own_sessions has the
+  // sessions threads have now or get later, and copies made for them, which all outlive the threads on disk,
+  // so none is offered as one to import. The SDK's own filter leaves out those threads had moved on from before.
   `ALTER TABLE threads ADD COLUMN imported_session TEXT;
    CREATE UNIQUE INDEX threads_imported_session ON threads(imported_session) WHERE imported_session IS NOT NULL;
    CREATE TABLE own_sessions (id TEXT PRIMARY KEY) WITHOUT ROWID;
