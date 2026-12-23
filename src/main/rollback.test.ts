@@ -503,6 +503,20 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(t.sessions.at(-1)).toBe(before.sessionId);
   });
 
+  it("tells a session on another provider what was left on the branch and in the folder", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, (cwd) => void commit(cwd, "b.txt", "b\n", "Add b"));
+    await t.rollBack(id, t.points(id)[0].seq);
+    await t.backend.switchProvider(id, { provider: "codex", model: MODELS.codex });
+    await t.turn(id, undefined, "go on");
+    expect(t.sent.at(-1)).toMatch(/rolled this thread back to here[\s\S]*Add b[\s\S]*moved from Claude[\s\S]*go on$/);
+    // Once: the fake's reply quotes it from then on.
+    await t.backend.switchProvider(id, { provider: "claude", model: MODELS.claude });
+    await t.turn(id, undefined, "and back");
+    expect(t.sent.at(-1)).toMatch(/^From Nimis: Provider switch/);
+  });
+
   it("can still be undone after a notice from Nimis", async () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));
@@ -750,7 +764,7 @@ describe("around a rollback", { timeout: 90_000 }, () => {
       t.backend.sendMessage(id, "sent meanwhile");
       return forkFakeSession();
     });
-    await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow(/stopped partway.*The disk is full. You can undo it/);
+    await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow(/You can undo this from the timeline. Rolling back stopped partway.*The disk is full/);
     expect(t.rolledBack(id)).toMatchObject([{ cutShort: expect.stringContaining("The disk is full.") }]);
     expect(t.thread(id)?.sessionId).toBe(sessionId);
     // It would run on half-restored files.
@@ -785,8 +799,10 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     const t = await setup();
     const id = await t.start(write("a.txt", "one\n"));
     await t.turn(id, write("a.txt", "two\n"));
+    write("mine.txt", "before\n")(t.cwd(id));
     vi.spyOn(t.store, "rollBack").mockImplementationOnce(() => {
       write("a.txt", "half wri")(t.cwd(id));
+      write("mine.txt", "before\n")(t.cwd(id));
       throw new Error("The disk is full.");
     });
     await expect(t.rollBack(id, t.points(id)[0].seq)).rejects.toThrow(/stopped partway/);
@@ -797,7 +813,8 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     await t.idle(id, 4);
     expect(t.sent.slice(-2)).toEqual(["go on", "and then this"]);
     await expect(t.preview(id, t.rolledBack(id)[0].seq)).resolves.toMatchObject({ blocked: expect.stringMatching(/moved on/) });
-    expect((await t.preview(id, t.points(id)[0].seq)).blocked).toBeNull();
+    // The half-written one isn't as Nimis or the thread left it either.
+    expect(await t.preview(id, t.points(id)[0].seq)).toMatchObject({ blocked: null, between: ["a.txt", "mine.txt"] });
   });
 
   it("is done, and can be undone, though git couldn't keep a record of what it changed", async () => {
@@ -958,6 +975,20 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     await u.undo(id);
     expect(read(u.cwd(id), "a.txt")).toBe("two\n");
     expect(u.thread(id)?.sessionId).toBe(sessionId);
+  });
+
+  it("still knows whose edits those made while Nimis was closed are, once the thread went on", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    vi.spyOn(t.backend["turns"], "rolledBack").mockResolvedValue();
+    await t.rollBack(id, t.points(id)[0].seq);
+    write("mine.txt", "mine\n")(t.cwd(id));
+    await t.backend.shutdown();
+    const u = await setup({ dir: t.dir });
+    await u.backend.turnsRecorded();
+    await u.turn(id, write("a.txt", "three\n"));
+    expect(await u.preview(id, u.points(id)[0].seq)).toMatchObject({ files: [{ path: "a.txt" }, { path: "mine.txt" }], between: ["mine.txt"] });
   });
 
   it("can still be undone after git has cleaned up", async () => {

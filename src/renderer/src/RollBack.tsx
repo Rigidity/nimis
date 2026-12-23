@@ -78,7 +78,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
         {!preview && <p className="text-sm text-muted-foreground">Checking the files…</p>}
         {ready && (
           <div className="flex min-w-0 flex-col gap-3 text-sm">
-            <Files files={ready.files} between={ready.between} />
+            <Files files={ready.files} between={ready.between} undo={undo} />
             <ul className="flex list-disc flex-col gap-1.5 pl-4 marker:text-muted-foreground">
               {ready.commits.length > 0 && (
                 <li>
@@ -111,7 +111,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
   );
 }
 
-function Files({ files, between }: { files: FileChange[]; between: string[] }) {
+function Files({ files, between, undo }: { files: FileChange[]; between: string[]; undo: boolean }) {
   const outside = new Set(between);
   if (!files.length) return <p>No files change.</p>;
   return (
@@ -130,7 +130,7 @@ function Files({ files, between }: { files: FileChange[]; between: string[] }) {
       </ul>
       {between.length > 0 && (
         <SettingWarning>
-          {count(between.length, "file")} also changed outside this thread’s turns, probably by you. {between.length === 1 ? "That edit is" : "Those edits are"} undone too.
+          {count(between.length, "file")} also changed outside this thread’s turns, probably by you. {between.length === 1 ? "That edit is" : "Those edits are"} undone too{undo && ", for good"}.
         </SettingWarning>
       )}
     </div>
@@ -152,7 +152,7 @@ export function RolledBackRow({ item, link, onUndo }: { item: Extract<Item, { ki
     return (
       <div className="flex flex-col items-start gap-1">
         <div role="alert" className="flex items-start gap-2 text-sm text-destructive">
-          <CircleStop className="mt-0.5 size-3.5 shrink-0" /> <span>{item.cutShort}{onUndo && " Undo puts the files back."}</span>
+          <CircleStop className="mt-0.5 size-3.5 shrink-0" /> <span>{onUndo && "Undo puts the files back. "}{item.cutShort}</span>
         </div>
         <div className="flex items-center gap-1">{undo}{link}<Timestamp at={item.at} /></div>
       </div>

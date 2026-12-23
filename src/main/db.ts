@@ -2221,8 +2221,8 @@ export class Store {
     return row?.provider ? (row as { provider: ProviderId; model: string | null }) : null;
   }
 
-  /** Gives the thread back the session it had before the rollback at `seq`. Null if that isn't its last one. */
-  undoRollback(id: string, seq: number): StoredEvent | null {
+  /** Gives the thread back the session it had before the rollback at `seq`. Throws if that isn't its last one. */
+  undoRollback(id: string, seq: number): StoredEvent {
     const undone = this.getEvent(id, seq)?.event;
     // Its session never changed.
     if (undone?.kind === "rolled-back" && undone.cutShort) return this.appendEvent(id, { kind: "rolled-back", to: seq - 1, prompt: null, undo: true });
@@ -2232,8 +2232,9 @@ export class Store {
       const { changes } = this.db.prepare(`UPDATE threads SET ${SESSION_COLUMNS.map((c) => `${c} = rolled_back_from ->> '$.${c}'`).join(", ")}, rolled_back_from = '{}', updated_at = ?
         WHERE id = ? AND rolled_back_from ->> '$.seq' = ?`).run(Date.now(), id, seq);
       const now = this.getThread(id);
-      const event = changes && was && now ? this.appendEvent(id, { kind: "rolled-back", to: seq - 1, prompt: null, undo: true,
-        ...(was.provider !== now.provider && { from: { provider: was.provider, model: was.model }, provider: now.provider, model: now.model }) }) : null;
+      if (!changes || !was || !now) throw new Error("The thread changed meanwhile.");
+      const event = this.appendEvent(id, { kind: "rolled-back", to: seq - 1, prompt: null, undo: true,
+        ...(was.provider !== now.provider && { from: { provider: was.provider, model: was.model }, provider: now.provider, model: now.model }) });
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
       return event;

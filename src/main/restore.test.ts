@@ -433,6 +433,18 @@ describe("refusing", { timeout: 60_000 }, () => {
     expect((await t.restore(now)).left).toEqual([".gitignore"]);
   });
 
+  it("names a file that can't come back since a folder there stays", async () => {
+    const t = checkout();
+    sh(t.path, "config", "filter.strip.clean", "grep -v OUTPUT || true");
+    commit(t.path, ".gitattributes", "*.nb filter=strip\n");
+    t.write("thing", "file\n");
+    const then = await t.snapshot();
+    rmSync(t.at("thing"));
+    t.write("thing/a.nb", "code\nOUTPUT\n");
+    expect((await t.restore(then)).left).toEqual(["thing", "thing/a.nb"]);
+    expect(t.read("thing/a.nb")).toBe("code\nOUTPUT\n");
+  });
+
   it("doesn't tell of files that are ignored again once a rollback is undone", async () => {
     const t = checkout();
     t.write("out/a.js", "x\n");
@@ -601,6 +613,22 @@ describe("after writing the files failed partway", { timeout: 60_000 }, () => {
     expect(t.whole).toBe(true);
     expect([t.read("a.txt"), t.read("b.txt"), t.read("staged.txt")]).toEqual(["later\n", "later\n", "staged\n"]);
     expect(sh(t.path, "diff", "--cached", "--name-only")).toBe("staged.txt");
+  });
+
+  it("also puts back a file it wrote that's ignored", async () => {
+    const t = checkout();
+    t.write("conf.json", "then\n");
+    const then = await t.snapshot();
+    rmSync(t.at("conf.json"));
+    // Its rules stay, since they hide something new.
+    t.write(".gitignore", "conf.json\nkeys\n");
+    t.write("keys", "secret\n");
+    await t.plan(then, async (p, env) => {
+      await apply(t.path, env, p);
+      expect(t.read("conf.json")).toBe("then\n");
+      expect(await putBack(t.path, env, p)).toBe(true);
+    });
+    expect(existsSync(t.at("conf.json"))).toBe(false);
   });
 
   it("touches nothing if a file is neither as it was nor as it would become", async () => {

@@ -56,6 +56,8 @@ describe("the rollback confirmation", () => {
     const said = text(view({ undo: true, preview: { ...plain, files: [], left: ["big.bin"], returnsTo: "codex" } }));
     expect(said).toContain("The thread goes back to Codex.");
     expect(said).toContain("Undo the rollback");
+    // An Undo can't be undone.
+    expect(text(view({ undo: true, preview: { ...plain, between: ["a.txt"] } }))).toContain("That edit is undone too, for good.");
     expect(said).toContain("1 file can’t be put back");
     expect(said).toContain("No files change.");
     // It does change those the rollback wrote.
@@ -73,7 +75,7 @@ describe("the timeline's row", () => {
     expect(row({ undo: true, prompt: null })).toContain("Rollback undone");
   });
   it("says what happened to one that stopped partway", () => {
-    expect(row({ cutShort: "Rolling back stopped partway." }, vi.fn())).toMatch(/Rolling back stopped partway\. Undo puts the files back\./);
+    expect(row({ cutShort: "Rolling back stopped partway." }, vi.fn())).toMatch(/Undo puts the files back\. Rolling back stopped partway\./);
     expect(row({ cutShort: "Rolling back stopped partway." })).not.toContain("Undo");
   });
 });

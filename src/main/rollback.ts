@@ -207,7 +207,7 @@ export class Rollbacks {
     const index = plan.staged && (await commitTree(repo, plan.staged, [head], `${message} (staged)`));
     const after = await commitTree(repo, plan.after, [head], `${message} (what it was rolled back to)`);
     const start = await commitTree(repo, plan.before, [head, index, after], message);
-    let event: StoredEvent | null;
+    let event: StoredEvent;
     try {
       await this.turns.hold(id, { repo, head, start, skipped: plan.skipped, index, after });
       // Another thread may have started here while the files were read.
@@ -223,7 +223,6 @@ export class Rollbacks {
           note: rollbackNote(commits, plan.left) + this.host.compactionNote(id, point),
         });
       }
-      if (!event) throw new Error("The thread changed meanwhile.");
     } catch (err) {
       await keepFolders().catch(() => {});
       // Git checks every file before it writes any.
@@ -233,7 +232,7 @@ export class Rollbacks {
       }
       const why = `${STUCK} ${err instanceof Error ? err.message : err}`;
       await this.turns.rolledBack(id, this.cutShort(id, why).seq);
-      throw new Error(`${why} You can undo it from the timeline.`);
+      throw new Error(`You can undo this from the timeline. ${why}`);
     }
     this.host.published(id, event, point ? "The thread was rolled back. Resume to send these." : "The rollback was undone. Resume to send these.", point?.seq);
     await this.turns.rolledBack(id, event.seq);
@@ -261,7 +260,7 @@ export class Rollbacks {
     const later = this.store.turnSnapshots(id).filter((t) => t.at > target.turn.at && !isUndone(undone, t.seq)).reverse();
     const paths = new Set<string>();
     let from = target.turn.end;
-    for (const { seq, start, end, since } of [...later, { seq: 0, start: plan.before, end: null, since: null }]) {
+    for (const { seq, start, end, since, rollback } of [...later, { seq: 0, start: plan.before, end: null, since: null, rollback: undefined }]) {
       let then = start;
       if (since === "rollback") {
         const event = this.store.getEvent(id, seq)?.event;
@@ -271,6 +270,11 @@ export class Rollbacks {
       // A gap in what was recorded says nothing about whose changes those are.
       if (from && then) for (const path of await changedPaths(cwd, from, then)) paths.add(path);
       from = end;
+      // What a rollback's end has that it neither found nor wrote came from somebody else, perhaps while Nimis was closed.
+      if (rollback && start && end) {
+        const unwritten = new Set(await changedPaths(cwd, rollback.after, end));
+        for (const path of await changedPaths(cwd, start, end)) if (unwritten.has(path)) paths.add(path);
+      }
     }
     return plan.files.flatMap((f) => (paths.has(f.path) || (f.oldPath && paths.has(f.oldPath)) ? [f.path] : []));
   }

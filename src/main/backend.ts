@@ -99,7 +99,7 @@ import { type UpdateItem, updateRef, AssistantUpdater, checkAssistantUpdates, DE
 import { reviewKey, type ReviewRequest, type ReviewList, turnOf } from "@shared/types";
 import { READING_TOOLS, TurnSnapshots } from "./turnSnapshots";
 import { HALF_ROLLED_BACK, type RollbackHost, Rollbacks, UNDO_FIRST } from "./rollback";
-import { liveEvents } from "@shared/rollback";
+import { liveEvents, undoableRollback } from "@shared/rollback";
 import type { PullReview } from "./github";
 import { checkWorkerModels, chooseWorkerModel, DEFAULT_WORKER_MODELS, outsideWorkerRules, providerUnavailable, type WorkerDecision, type WorkerRequest } from "@shared/workerModels";
 import { GhCli, type GitHub, type GitHubAnswer, GitHubAsker, isIssueNumber } from "./github";
@@ -4524,7 +4524,11 @@ export class Backend {
       if (from?.provider === target.provider && !this.store.workedSince(threadId, from.seq)) this.returnTo(threadId, "", target);
       else {
         const { recent, earlier } = this.handoffHistory(threadId, this.store.lastEventSequence(threadId));
-        const event = this.store.switchProvider(threadId, target, providerSeed(old.provider, target.provider, workState(old, changes, commits.map(c => c.title)), recent, earlier));
+        const seed = providerSeed(old.provider, target.provider, workState(old, changes, commits.map(c => c.title)), recent, earlier);
+        // What a rollback left for the next message to say, which the new session needs as much.
+        const pending = this.store.continuity(threadId);
+        const note = pending?.pending && undoableRollback(this.store.listEvents(threadId)) !== null ? `${pending.summary}\n\n` : "";
+        const event = this.store.switchProvider(threadId, target, note + seed);
         this.publishEvent(event);
       }
       // The old provider's limit no longer explains it, and the user decides when these go to the new one.
