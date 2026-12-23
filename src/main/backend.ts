@@ -4465,11 +4465,10 @@ export class Backend {
       compactionNote: (id, at) => {
         const events = liveEvents(this.store.listEvents(id).filter((e) => e.seq <= at.resultSeq));
         const last = events.findLast(({ event }) => event.kind === "user" || (event.kind === "compacted" && !event.agent));
-        const history = last?.event.kind === "compacted" && this.assignmentHistory(id, this.store.lastAssistantReset(id, 0), last.seq);
+        const history = last?.event.kind === "compacted" && this.assignmentHistory(id, 0, last.seq);
         return history ? "\n" + compactionSeed(history) : "";
       },
-      holdQueue: (id, why) => this.repauseQueue(id, why),
-      published: (id, stored, headline) => {
+      published: (id, stored, why, headline) => {
         this.publishEvent(stored);
         const reply = headline === undefined ? undefined : this.store.getEvent(id, headline);
         if (reply?.event.kind === "reply") {
@@ -4477,6 +4476,7 @@ export class Backend {
         }
         const stopped = stored.event.kind === "rolled-back" && stored.event.cutShort;
         this.update(id, stopped ? { status: "error", error: stopped } : { status: "idle", error: null });
+        this.repauseQueue(id, why);
         this.changes.schedule(id);
       },
     };
@@ -5242,6 +5242,11 @@ export class Backend {
 
   inspectionWindow(threadId: string, beforeSeq: number) {
     return this.store.inspectionWindow(threadId, beforeSeq);
+  }
+
+  /** See Store.undone. */
+  undoneEvents(threadId: string) {
+    return this.store.undone(threadId);
   }
 
   inspectQueue(threadId: string, limit: number, offset: number) {

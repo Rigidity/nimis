@@ -2,7 +2,7 @@
 // the session message to cut it at, and the timeline, which offers Fork on those replies.
 
 import type { ProviderId } from "./providers";
-import { liveEvents } from "./rollback";
+import { isUndone, undoneIn } from "./rollback";
 import { replyText, type StoredEvent } from "./types";
 
 /** The end of a turn a thread can be forked from. */
@@ -18,25 +18,27 @@ export interface ForkPoint {
   resultSeq: number;
 }
 
+/** The end of a turn, and the provider that ran it. */
+export type FinishedTurn = ForkPoint & { provider: ProviderId };
+
 /**
  * The turns a thread can be forked from, oldest first (see finishedTurns). Not one before the last
  * provider switch, unless the thread went back, nor one that was rolled back.
  */
 export function forkPoints(events: readonly StoredEvent[], provider: ProviderId = "claude"): ForkPoint[] {
-  const live = liveEvents(events);
+  const undone = undoneIn(events);
   /** Where each provider switch that still stands was. */
   const switches: number[] = [];
-  for (const { seq, event } of live) {
-    if (event.kind !== "provider-switched") continue;
+  for (const { seq, event } of events) {
+    if (event.kind !== "provider-switched" || isUndone(undone, seq)) continue;
     // Back on the session it had, whose replies can be forked again.
     if (event.resumed) switches.pop();
     else switches.push(seq);
   }
   // The earlier replies are in the other provider's sessions, which this one can't fork.
   const since = switches.at(-1) ?? 0;
-  const standing = new Set(live.map((e) => e.seq));
   // From all the events: an undone switch still tells which provider ran what.
-  return finishedTurns(events, provider).flatMap(({ provider: _, ...point }) => (point.seq > since && standing.has(point.seq) ? [point] : []));
+  return finishedTurns(events, provider).flatMap(({ provider: _, ...point }) => (point.seq > since && !isUndone(undone, point.seq) ? [point] : []));
 }
 
 /**
@@ -46,8 +48,8 @@ export function forkPoints(events: readonly StoredEvent[], provider: ProviderId 
  * off by a restart isn't one, nor one whose last message is a tool call, since cutting there would
  * leave the call without its result. `current` is the provider the thread runs on now.
  */
-export function finishedTurns(events: readonly StoredEvent[], current: ProviderId): (ForkPoint & { provider: ProviderId })[] {
-  const points: (ForkPoint & { provider: ProviderId })[] = [];
+export function finishedTurns(events: readonly StoredEvent[], current: ProviderId): FinishedTurn[] {
+  const points: FinishedTurn[] = [];
   let provider = current;
   for (const { event } of events) {
     if ((event.kind !== "provider-switched" && event.kind !== "rolled-back") || !event.from) continue;

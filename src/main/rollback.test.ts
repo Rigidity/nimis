@@ -8,6 +8,7 @@ import { FakeRunner, type FakeRunnerOptions, forkFakeSession } from "../sandbox/
 import { commit, makeBackend, makeProject, sh, waitFor } from "../test/helpers";
 import type { BackendOptions } from "./backend";
 import { realPath } from "./git";
+import { LIMITS, MAX_FILE_BYTES } from "./turnSnapshots";
 import type { AgentInput, RunnerHooks } from "./runner";
 
 const MODELS: Record<ProviderId, string> = { claude: "claude-sonnet-5-6", codex: "gpt-6-luna" };
@@ -53,10 +54,10 @@ async function setup({ dir, fake: fakeOptions, backend: over }: { dir?: string; 
   return {
     ...t, edits, sent, sessions, forkSession, idle, cwd, rolledBack,
     /** Starts a thread whose first turn makes `edit`. */
-    async start(edit: (cwd: string) => void = () => {}, { workspace = "local", provider = "claude", prompt = "first" }: { workspace?: "local" | "worktree"; provider?: ProviderId; prompt?: string } = {}) {
+    async start(edit: (cwd: string) => void = () => {}, { workspace = "local", provider = "claude", prompt = "first", projectId = project.id }: { workspace?: "local" | "worktree"; provider?: ProviderId; prompt?: string; projectId?: string } = {}) {
       let id = "";
       edits.push(() => edit(cwd(id)));
-      ({ id } = await backend.createThread({ projectId: project.id, prompt, workspace, provider, model: MODELS[provider], permissionMode: "bypassPermissions", fromUser: true }));
+      ({ id } = await backend.createThread({ projectId, prompt, workspace, provider, model: MODELS[provider], permissionMode: "bypassPermissions", fromUser: true }));
       await idle(id, 1);
       // The fake reports its own name as the model.
       store.updateThread(id, { model: MODELS[provider] });
@@ -93,6 +94,17 @@ async function refused(t: Test, id: string, seq: number, reason: RegExp) {
   expect((await t.preview(id, seq)).blocked).toMatch(reason);
   await expect(t.rollBack(id, seq)).rejects.toThrow(reason);
   expect(t.state(id)).toEqual(before);
+}
+
+/** Runs `then` right after the nth time a rollback finds the folder free. */
+function afterCheck(t: Test, nth: number, then: () => void) {
+  const rollbacks = t.backend.rollbacks as unknown as { checkFree(...args: unknown[]): void };
+  const check = rollbacks.checkFree.bind(rollbacks);
+  let calls = 0;
+  vi.spyOn(rollbacks, "checkFree").mockImplementation((...args) => {
+    check(...args);
+    if (++calls === nth) then();
+  });
 }
 
 describe("rolling a thread back", { timeout: 90_000 }, () => {
@@ -216,10 +228,10 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     const now = await t.preview(id, point.seq);
     if (now.blocked !== null) throw new Error(now.blocked);
     // Sent while the files are being read: its turn isn't stopped for the rollback.
-    const running = t.backend.rollbacks.run(id, point.seq, now.state);
     let finish: (() => void) | undefined;
     t.edits.push(() => new Promise((resolve) => (finish = resolve)));
-    t.backend.sendMessage(id, "go on");
+    afterCheck(t, 1, () => t.backend.sendMessage(id, "go on"));
+    const running = t.backend.rollbacks.run(id, point.seq, now.state);
     await expect(running).rejects.toThrow(/Wait for the turn to finish/);
     await waitFor(() => !!finish, "the turn");
     finish!();
@@ -284,6 +296,63 @@ describe("rolling a thread back", { timeout: 90_000 }, () => {
     expect(JSON.stringify([...t.store.recentEvents(id, t.store.lastEventSequence(id))])).not.toContain("blue");
     await t.undo(id);
     expect(latest()).toEqual([blue, blue]);
+  });
+
+  it("takes what was undone out of the thread's headline and state", async () => {
+    const t = await setup();
+    const id = await t.start(undefined, { prompt: "Build the red one" });
+    const [first] = t.backend.getEvents(id).filter((e) => e.event.kind === "reply").slice(-1);
+    await t.turn(id, undefined, "Make it blue instead");
+    t.store.appendEvent(id, { kind: "user", text: "never mind" });
+    t.store.appendEvent(id, { kind: "interrupted" });
+    expect(t.store.stoppedSinceMessage(id)).toBe(true);
+    await t.rollBack(id, t.points(id)[0].seq);
+    expect(t.store.stoppedSinceMessage(id)).toBe(false);
+    expect(t.thread(id)!.headline).toMatchObject({ seq: first.seq });
+  });
+
+  it("keeps the folder of a project inside the repository, though its files all go", async () => {
+    const t = await setup();
+    const folder = join(t.backend.listProjects()[0].path, "pkg");
+    mkdirSync(folder);
+    const { id: projectId } = await t.backend.addProject(folder);
+    const id = await t.start(undefined, { projectId });
+    expect(realPath(t.cwd(id))).toBe(realPath(folder));
+    await t.turn(id, write("a.txt", "one\n"));
+    const [point] = t.points(id);
+    await t.rollBack(id, point.seq);
+    expect([existsSync(folder), read(folder, "a.txt")]).toEqual([true, null]);
+    await t.undo(id);
+    expect(read(folder, "a.txt")).toBe("one\n");
+    // Also if Nimis closed just after they were deleted.
+    vi.spyOn(t.store, "rollBack").mockImplementationOnce(() => {
+      throw new Error("Killed.");
+    });
+    vi.spyOn(t.backend["turns"], "release").mockResolvedValue();
+    await expect(t.rollBack(id, point.seq)).rejects.toThrow("Killed.");
+    rmSync(folder, { recursive: true });
+    await t.backend.shutdown();
+    const u = await setup({ dir: t.dir });
+    await u.backend.turnsRecorded();
+    await u.undo(id);
+    expect(read(folder, "a.txt")).toBe("one\n");
+  });
+
+  it("leaves a file alone that was too large then, and tells the agent, and keeps a model picked meanwhile", async () => {
+    const t = await setup();
+    const id = await t.start(write("big.bin", "x".repeat(MAX_FILE_BYTES + 1)));
+    await t.turn(id, write("big.bin", "small now"));
+    const [point] = t.points(id);
+    expect(await t.preview(id, point.seq)).toMatchObject({ files: [], left: ["big.bin"] });
+    t.forkSession.mockImplementationOnce(async () => {
+      await t.backend.setModel(id, "claude-opus-5-6");
+      return "copy";
+    });
+    await t.rollBack(id, point.seq);
+    expect(read(t.cwd(id), "big.bin")).toBe("small now");
+    expect(t.thread(id)).toMatchObject({ model: "claude-opus-5-6", sessionId: "copy" });
+    await t.turn(id, undefined, "go on");
+    expect(t.sent.at(-1)).toMatch(/big\.bin[\s\S]*go on$/);
   });
 
   it("goes back over a provider switch, to the session of the provider that ran the turn", async () => {
@@ -410,7 +479,34 @@ describe("a rollback is refused", { timeout: 90_000 }, () => {
     expect(read(t.cwd(elsewhere), "w.txt")).toBeNull();
   });
 
-  it("if another thread starts in the folder while the session is copied", async () => {
+  it("if another thread has background work running there", async () => {
+    let finish = () => {};
+    const t = await setup({ fake: { backgroundRuns: () => new Promise((resolve) => (finish = resolve)) } });
+    const other = await t.start(undefined, { prompt: "background" });
+    const id = await t.start(write("a.txt", "one\n"));
+    await t.turn(id, write("a.txt", "two\n"));
+    expect(t.statusOf(other)).toBe("idle");
+    await refused(t, id, t.points(id)[0].seq, /is working in this folder/);
+    finish();
+  });
+
+  it("if it couldn't be undone, since too much was committed", async () => {
+    const t = await setup();
+    const files = ["a.txt", "b.txt", "c.txt"];
+    const id = await t.start((cwd) => files.forEach((file) => commit(cwd, file, "one\n")));
+    await t.turn(id, (cwd) => {
+      sh(cwd, "rm", "-q", ...files);
+      sh(cwd, "commit", "-qm", "Remove them");
+    });
+    const limit = LIMITS.files;
+    onTestFinished(() => void (LIMITS.files = limit));
+    LIMITS.files = 2;
+    await refused(t, id, t.points(id)[0].seq, /Too much has been committed since then.*Fork from here/);
+    LIMITS.files = 3;
+    expect((await t.preview(id, t.points(id)[0].seq)).blocked).toBeNull();
+  });
+
+  it.each([["while the session is copied", 0], ["just before the files are written", 2]] as const)("if another thread starts in the folder %s", async (_, check) => {
     const t = await setup();
     const other = await t.start();
     const id = await t.start(write("a.txt", "one\n"));
@@ -420,7 +516,8 @@ describe("a rollback is refused", { timeout: 90_000 }, () => {
       t.edits.push(() => new Promise((resolve) => (release = resolve)));
       t.backend.sendMessage(other, "more");
     };
-    t.forkSession.mockImplementationOnce(async () => {
+    if (check) afterCheck(t, check + 1, start); // The preview checks too.
+    else t.forkSession.mockImplementationOnce(async () => {
       start();
       return "copy";
     });
@@ -429,7 +526,7 @@ describe("a rollback is refused", { timeout: 90_000 }, () => {
     release!();
     await t.idle(other, 2);
     expect(read(t.cwd(id), "a.txt")).toBe("two\n");
-    expect(t.rolledBack(id)).toEqual([]);
+    expect([t.rolledBack(id), t.store.brokenRollbacks()]).toEqual([[], []]);
   });
 
   it("if the branch moved elsewhere, a merge is unfinished, or the thread is on another desktop", async () => {
@@ -607,6 +704,11 @@ describe("around a rollback", { timeout: 90_000 }, () => {
         throw new Error("Killed.");
       });
       vi.spyOn(turns, "release").mockResolvedValue();
+      vi.spyOn(t.backend as unknown as { drainQueue(): void }, "drainQueue").mockReturnValue();
+      t.forkSession.mockImplementationOnce(() => {
+        t.backend.sendMessage(id, "sent meanwhile");
+        return forkFakeSession();
+      });
       await expect(t.rollBack(id, point.seq)).rejects.toThrow("Killed.");
       write("a.txt", "one\n")(t.cwd(id));
     } else {
@@ -624,9 +726,29 @@ describe("around a rollback", { timeout: 90_000 }, () => {
     expect(u.store.brokenRollbacks()).toEqual([]);
     expect(u.rolledBack(id)).toHaveLength(1);
     expect(u.rolledBack(id)[0].cutShort ?? "").toMatch(when === "partway" ? /Nimis closed while/ : /^$/);
+    if (when === "partway") {
+      u.backend.sendMessage(id, "sent after");
+      expect([u.queued(id), u.sent]).toEqual([["sent meanwhile", "sent after"], []]);
+      expect(u.backend.getQueue(id).paused).toMatch(/Undo it first/);
+    }
     await u.undo(id);
     expect(read(u.cwd(id), "a.txt")).toBe("two\n");
     expect(u.thread(id)?.sessionId).toBe(sessionId);
+  });
+
+  it("can still be undone after git has cleaned up", async () => {
+    const t = await setup();
+    const id = await t.start(write("a.txt", "one\n"));
+    const cwd = t.cwd(id);
+    await t.turn(id, write("a.txt", "two\n"));
+    write("staged.txt", "staged\n")(cwd);
+    sh(cwd, "add", "staged.txt");
+    write("staged.txt", "and edited\n")(cwd);
+    await t.rollBack(id, t.points(id)[0].seq);
+    sh(cwd, "reflog", "expire", "--expire=now", "--all");
+    sh(cwd, "gc", "-q", "--prune=now");
+    await t.undo(id);
+    expect([read(cwd, "a.txt"), read(cwd, "staged.txt"), sh(cwd, "show", ":staged.txt")]).toEqual(["two\n", "and edited\n", "staged"]);
   });
 
   it("removes what it kept when the thread is deleted", async () => {

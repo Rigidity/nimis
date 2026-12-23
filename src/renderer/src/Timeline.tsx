@@ -884,7 +884,7 @@ const ItemList = memo(function ItemList({
   const starts = useMemo(() => (days ? dayStarts(items, from) : new Set<string>()), [days, items, from]);
   return timelineRows(items, from, liveAfter, ctx.intermediateText, starts).flatMap((item) => {
     let row = item.kind === "activity" ? <ToolRow key={item.key} row={item} ctx={ctx} renderText={renderItem} /> : renderItem(item);
-    if (isUndone(ctx.undone, Number.parseInt(item.key, 10))) row = <div key={item.key} data-undone className="flex min-w-0 flex-col opacity-50 transition-opacity focus-within:opacity-100 hover:opacity-100">{row}</div>;
+    if (isUndone(ctx.undone, Number.parseInt(item.key, 10))) row = <div key={item.key} data-undone className="flex min-w-0 flex-col border-l-2 pl-3 opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100">{row}</div>;
     return starts.has(item.key) && item.at !== undefined ? [<DaySeparator key={`day-${item.key}`} at={item.at} />, row] : [row];
   });
 

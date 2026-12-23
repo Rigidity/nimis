@@ -93,7 +93,7 @@ export async function commitsSince(cwd: string, head: string | null, snapshot: S
   }
   const since = [head, ...(then ? [`^${then}`] : [])];
   const count = async (...args: string[]) => Number(await run(cwd, ["rev-list", "--count", ...args]));
-  const titles = (await run(cwd, ["log", "--format=%s", ...since])).split("\n").slice(0, -1);
+  const titles = (await run(cwd, ["log", "--no-show-signature", "--format=%s", ...since])).split("\n").slice(0, -1);
   const remote = await defaultRemote(cwd);
   const main = remote && (await remoteDefaultRef(cwd, remote));
   if ((await count("--merges", ...since)) > 0) throw new Refused("Other work was merged in since then, and this would undo it too.");
@@ -135,6 +135,10 @@ async function ignoresToKeep(cwd: string, env: Record<string, string>, commit: s
 
 const FILE_MODES = new Set(["100644", "100755"]);
 
+/** The tree of `head`, or the empty one without a commit. */
+const headTree = async (cwd: string, head: string | null) =>
+  (await run(cwd, head ? ["rev-parse", `${head}^{tree}`] : ["hash-object", "-t", "tree", "/dev/null"])).trim();
+
 /** The size of each of these blobs, by id. */
 async function sizes(cwd: string, ids: string[]): Promise<Map<string, number>> {
   const out = ids.length ? await run(cwd, ["cat-file", "--batch-check=%(objectsize)"], undefined, ids.map((id) => `${id}\n`).join("")) : "";
@@ -147,8 +151,7 @@ async function sizes(cwd: string, ids: string[]): Promise<Map<string, number>> {
  * Files committed since `tree` count too then, since they'd be uncommitted changes.
  */
 export async function checkRecordable(cwd: string, head: string | null, tree: string): Promise<void> {
-  const committed = head ?? (await run(cwd, ["hash-object", "-t", "tree", "/dev/null"])).trim();
-  const changed = (await differences(cwd, committed, tree)).filter((d) => d.status !== "D");
+  const changed = (await differences(cwd, await headTree(cwd, head), tree)).filter((d) => d.status !== "D");
   const ids = changed.flatMap((d) => (FILE_MODES.has(d.newMode) ? [d.newId] : []));
   const size = await sizes(cwd, ids);
   const bytes = ids.map((id) => size.get(id)!).reduce((sum, n) => sum + (n <= MAX_FILE_BYTES ? n : 0), 0);
@@ -192,7 +195,11 @@ async function inTheWay(cwd: string, { path, newId, newMode }: Difference, repla
     const info = await lstat(join(cwd, at)).catch(() => null);
     if (!info) return null;
     if (info.isDirectory()) {
-      if (i < parts.length) continue;
+      if (i < parts.length) {
+        // A repository of its own by now, whose files aren't in snapshots.
+        if (existsSync(join(cwd, at, ".git"))) return "other";
+        continue;
+      }
       return (await run(cwd, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", path], env)) === "" ? null : "other";
     }
     const going = replaced.get(at) ?? replaced.get(folded(at));
@@ -213,8 +220,7 @@ async function inTheWay(cwd: string, { path, newId, newMode }: Difference, repla
  */
 export async function planRestore(cwd: string, env: Record<string, string>, snapshot: Snapshot, head: string | null): Promise<RestorePlan> {
   const index = (await run(cwd, ["write-tree"], env)).trim();
-  const committed = head ? (await run(cwd, ["rev-parse", `${head}^{tree}`])).trim() : null;
-  const staged = committed ? index !== committed : (await run(cwd, ["ls-files", "-z"], env)) !== "";
+  const staged = index !== (await headTree(cwd, head));
   const { tree: before, skipped } = await fillIndex(cwd, env);
   const differs = await differences(cwd, before, snapshot.commit);
   /** Entries to leave as they are, and whether that's worth telling. */
@@ -244,7 +250,7 @@ export async function planRestore(cwd: string, env: Record<string, string>, snap
   const left = new Set([...keep].flatMap(([path, tell]) => (tell ? [path] : [])));
   let after = (await run(cwd, ["rev-parse", `${snapshot.commit}^{tree}`])).trim();
   if (kept.length) {
-    const entries = [...kept].sort((a, b) => Number(b.status === "A") - Number(a.status === "A"))
+    const entries = kept.sort((a, b) => Number(b.status === "A") - Number(a.status === "A"))
       .map((d) => (d.status === "A" ? `0 ${"0".repeat(d.newId.length)}\t${d.path}\0` : `${d.oldMode} ${d.oldId}\t${d.path}\0`));
     after = await privateIndex(cwd, async (other) => {
       await run(cwd, ["read-tree", snapshot.commit], other);

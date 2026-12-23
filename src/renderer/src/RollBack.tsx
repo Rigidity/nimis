@@ -28,7 +28,7 @@ export function RollBackDialog({ thread, seq, undo, onClose }: { thread: Thread;
     let live = true;
     window.nimis.previewRollback(thread.id, seq).then(
       (p) => live && setPreview(p),
-      (err) => live && setError(errorText(err)),
+      (err) => live && setPreview({ blocked: errorText(err) }),
     );
     return () => {
       live = false;
@@ -73,7 +73,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
         <DialogDescription>
           {undo
             ? "Puts the files and the conversation back to how they were just before the rollback."
-            : `Puts the files in ${local ? "the project folder" : "this thread's worktree"} and the conversation back to how they were after this reply. Later turns stay in the timeline, dimmed. You can undo this until the thread's next turn.`}
+            : `Puts the files in ${local ? "the project folder" : "this thread's worktree"} and the conversation back to how they were after this reply. Later turns stay in the timeline, marked by a line beside them. You can undo this until the thread's next turn.`}
         </DialogDescription>
         {!preview && <p className="text-sm text-muted-foreground">Checking the files…</p>}
         {ready && (
@@ -113,7 +113,7 @@ export function RollBackView({ undo, local, preview, ports, queued, error, worki
 
 function Files({ files, between }: { files: FileChange[]; between: string[] }) {
   const outside = new Set(between);
-  if (!files.length) return <p>The files are already as they were. Only the conversation goes back.</p>;
+  if (!files.length) return <p>No files change.</p>;
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <div className="flex items-center gap-2">

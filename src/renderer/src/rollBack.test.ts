@@ -57,7 +57,7 @@ describe("the rollback confirmation", () => {
     expect(said).toContain("The thread goes back to Codex.");
     expect(said).toContain("Undo the rollback");
     expect(said).toContain("1 file can’t be put back");
-    expect(said).toContain("Only the conversation goes back");
+    expect(said).toContain("No files change.");
   });
 });
 

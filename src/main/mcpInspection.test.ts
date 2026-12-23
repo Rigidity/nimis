@@ -88,6 +88,18 @@ it("gives each event's send time as agents read it", async () => {
   expect((await call("search_thread", { query: "waited" })).items[0].at).toBe(agentTime(5));
 });
 
+it("marks what the user rolled the thread back past", async () => {
+  const { store, id, call } = await fixture();
+  const kept = store.appendEvent(id, { kind: "user", text: "build it" });
+  store.appendEvent(id, { kind: "reply", blocks: [{ type: "text", text: "built it in blue" }] });
+  store.rollBack(id, { to: kept.seq, prompt: null }, { provider: "claude", model: null, sessionId: "copy", from: "s", note: "" });
+  store.appendEvent(id, { kind: "user", text: "build it in green" });
+  const [after, undone, before] = (await call("get_events")).items;
+  expect(undone).toMatchObject({ text: "built it in blue", undone: true });
+  expect([after.undone, before.undone]).toEqual([undefined, undefined]);
+  expect((await call("search_thread", { query: "blue" })).items).toMatchObject([{ undone: true }]);
+});
+
 it("pages by exclusive sequence and only matches visible text before clipping", async () => {
   const { store, id, call } = await fixture();
   store.appendEvent(id, { kind: "user", text: withSenderNote("handoff", id) });

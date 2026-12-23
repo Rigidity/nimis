@@ -2,6 +2,7 @@ import { agentTime, eventSentAt } from "./agentTime";
 import { hasCredentialMarker, hasOpaqueValue } from "@shared/credentialMarkers";
 import { replyCursor, replyPage } from "./replyPage";
 import { z } from "zod";
+import { isUndone } from "@shared/rollback";
 import { parseSenderNote } from "@shared/threadRefs";
 import { replyText, type ThreadEvent } from "@shared/types";
 import type { Backend } from "./backend";
@@ -51,6 +52,8 @@ function visibleText(payload: string, shared?: Shared) {
 
 function messages(backend: Backend, shared: Shared, id: string, before = Number.MAX_SAFE_INTEGER, limit = 10, query?: string) {
   const rows = backend.inspectionWindow(id, before);
+  // The user rolled the thread back past these, so they're no longer part of its work.
+  const undone = backend.undoneEvents(id);
   const items = [];
   let scanned = 0;
   let lastSeq = null;
@@ -64,7 +67,7 @@ function messages(backend: Backend, shared: Shared, id: string, before = Number.
     const match = query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;
     if (match < 0) continue;
     const start = text.length <= 600 ? 0 : Math.max(0, match - 120);
-    items.push({ seq, at: agentTime(eventSentAt({ at, event })), from, text: text.slice(start, start + 600), truncated: start > 0 || text.length > 600,
+    items.push({ seq, at: agentTime(eventSentAt({ at, event })), from, text: text.slice(start, start + 600), truncated: start > 0 || text.length > 600, ...(isUndone(undone, seq) && { undone: true }),
       ...(from === "assistant" && text.length > 600 && { read_message: replyCursor(id, seq, 0) }) });
   }
   return { items, nextBeforeSeq: null };

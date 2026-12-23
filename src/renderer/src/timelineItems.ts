@@ -56,7 +56,7 @@ export type Item = { at?: number } & (
   | { kind: "new-session"; key: string; toolsRefreshed?: boolean; provider: ProviderId; model: string | null }
   /** The thread continues on this provider from here. `back`: on the session it had there before. */
   | { kind: "provider-switched"; key: string; provider: ProviderId; model: string | null; back: boolean }
-  /** The thread went back to an earlier turn, and what's above, down from that turn, is undone (see @shared/rollback). */
+  /** The thread went back to an earlier turn, and everything between that and here is undone (see @shared/rollback). */
   | { kind: "rolled-back"; key: string; prompt: string | null; undo: boolean; cutShort?: string; provider?: ProviderId }
   /**
    * Something that isn't a message but changes what the agent works from: an automatic handoff to a

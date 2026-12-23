@@ -1,7 +1,7 @@
 // What rolling a thread back leaves of its conversation. The timeline keeps every event: a
 // "rolled-back" event says where the conversation carries on from, and what came between is undone.
 
-import { finishedTurns, type ForkPoint } from "./forks";
+import { type FinishedTurn, finishedTurns } from "./forks";
 import type { ProviderId } from "./providers";
 import type { StoredEvent, ThreadEvent } from "./types";
 
@@ -36,14 +36,11 @@ export function liveEvents<T extends StoredEvent>(events: readonly T[]): readonl
 /** Events that mean the conversation went on: a message, or a turn that ran or was cut off. */
 const PROGRESS = new Set<ThreadEvent["kind"]>(["user", "user-answer", "reply", "tool-results", "turn-end", "error", "interrupted", "resumed", "provider-switched", "new-session", "handoff"]);
 
-/** A turn the thread can go back to, and the provider that ran it. */
-export type RollbackPoint = ForkPoint & { provider: ProviderId };
-
 /**
  * The turns a thread can go back to, oldest first: any that finished with a reply (see finishedTurns),
  * whichever provider ran it, and undone ones too. Not the one the conversation is at the end of.
  */
-export function rollbackPoints(events: readonly StoredEvent[], provider: ProviderId): RollbackPoint[] {
+export function rollbackPoints(events: readonly StoredEvent[], provider: ProviderId): FinishedTurn[] {
   const live = liveEvents(events);
   const last = live.findLast(({ event }) => PROGRESS.has(event.kind));
   return finishedTurns(events, provider).filter((p) => p.resultSeq !== last?.seq);

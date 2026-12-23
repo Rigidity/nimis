@@ -113,6 +113,18 @@ describe("putting a checkout back", { timeout: 60_000 }, () => {
     await checkRecordable(t.path, t.head(), tree);
   });
 
+  it("writes nothing into a folder that became a repository of its own", async () => {
+    const t = checkout();
+    t.write("lib/old.txt", "old\n");
+    t.write("lib/kept.txt", "kept\n");
+    const then = await t.snapshot();
+    sh(t.path, "init", "-q", "lib");
+    rmSync(t.at("lib/old.txt"));
+    const plan = await t.restore(then);
+    expect([names(plan), plan.left]).toEqual([[], ["lib/kept.txt", "lib/old.txt"]]);
+    expect(existsSync(t.at("lib/old.txt"))).toBe(false);
+  });
+
   it("copes with names that end in a carriage return, as a folder's icon has on macOS", async () => {
     const t = checkout();
     t.write("Icon\r", "then");

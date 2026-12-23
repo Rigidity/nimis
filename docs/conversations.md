@@ -14,7 +14,7 @@ A thread can't switch while a turn, approval, question or background task is ope
 
 ## Rolling back to an earlier turn
 
-**Roll back to here** under an earlier reply puts the thread's files and conversation back to how they were after it. The later turns stay in the timeline, dimmed, and the agent no longer knows about them. Your next message continues from that reply. It works with Claude Code and Codex, on this Mac and from a paired phone.
+**Roll back to here** under an earlier reply puts the thread's files and conversation back to how they were after it. The later turns stay in the timeline, marked by a line beside them, and the agent no longer knows about them. Your next message continues from that reply. It works with Claude Code and Codex, on this Mac and from a paired phone.
 
 The confirmation lists every file that would change. It marks those that also changed outside this thread's turns, which are probably your own edits, because they are undone too.
 
@@ -24,7 +24,7 @@ The confirmation lists every file that would change. It marks those that also ch
 
 - **The branch and its commits.** Files changed by later commits show as uncommitted changes. Pushes, PRs and anything else outside the folder aren't undone.
 - **Ignored files.** Nimis doesn't record them, so it can't tell you if they changed.
-- **Files that couldn't be given back exactly.** These are files over 10 MB, unreadable files, submodules, files whose content a Git filter would drop or alter (a notebook's output, say), and files Git was told to assume unchanged or skip. An ignored file that's now where a recorded one was stays too. The confirmation names those that changed. A file that has to be brought back comes back as Git stores it, so without what a filter dropped then, and with ordinary permissions.
+- **Files that couldn't be given back exactly:** those over 10 MB, unreadable, altered by a Git filter (a notebook's output, say) or that Git was told to assume unchanged or skip, submodules, and ignored files now in a recorded one's place. The confirmation names those that changed. Files that are brought back have ordinary permissions and lack anything a filter removed.
 - **A `.gitignore` that still hides files.** If going back to the earlier one would stop ignoring something that's there now, such as a `.env`, every changed `.gitignore` stays, and the confirmation names it.
 - **The queue.** Its messages are kept, and wait until you resume it.
 

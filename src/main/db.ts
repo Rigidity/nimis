@@ -987,7 +987,7 @@ export const MIGRATIONS = [
    BEGIN
      INSERT OR IGNORE INTO hidden_deleted_threads (id) VALUES (OLD.id);
    END;`,
-  // What a thread was before its last rollback, for undoing it (see Store.rollBack). Set for good on one that ever was.
+  // What a thread was before its last rollback, for undoing it (see Store.rollBack). Never NULL again after the first (see wasRolledBack).
   `ALTER TABLE threads ADD COLUMN rolled_back_from TEXT;`,
 ];
 
@@ -2190,12 +2190,12 @@ export class Store {
     try {
       const event = this.appendEvent(id, { kind: "rolled-back", ...rolled });
       if (!to) this.db.prepare("UPDATE threads SET rolled_back_from = COALESCE(rolled_back_from, '{}') WHERE id = ?").run(id);
-      else this.db.prepare(`UPDATE threads SET rolled_back_from = json_object('seq', ?, ${SESSION_COLUMNS.map((c) => `'${c}', ${c}`).join(", ")}) WHERE id = ?`).run(event.seq, id);
       // A Codex session keeps the tools it was started with, so the copy has those of the one it's from. What
       // it was last told of Nimis's instructions isn't known, so it's told them again.
-      if (to) this.db.prepare(`UPDATE threads SET provider = ?1, model = ?2, session_id = ?3, cost_usd = 0, assistant_continuity = ?4, switched_from = NULL, session_instructions = NULL, headline = NULL,
-        codex_tools = CASE WHEN codex_tools ->> '$.sessionId' = ?5 THEN json_remove(json_set(codex_tools, '$.sessionId', ?3), '$.end') END, updated_at = ?6 WHERE id = ?7`)
-        .run(to.provider, to.model, to.sessionId, JSON.stringify({ seq: event.seq, summary: to.note, pending: true }), to.from, Date.now(), id);
+      else this.db.prepare(`UPDATE threads SET rolled_back_from = json_object('seq', ?1, ${SESSION_COLUMNS.map((c) => `'${c}', ${c}`).join(", ")}),
+        provider = ?2, model = ?3, session_id = ?4, cost_usd = 0, assistant_continuity = ?5, switched_from = NULL, session_instructions = NULL, headline = NULL,
+        codex_tools = CASE WHEN codex_tools ->> '$.sessionId' = ?6 THEN json_remove(json_set(codex_tools, '$.sessionId', ?4), '$.end') END, updated_at = ?7 WHERE id = ?8`)
+        .run(event.seq, to.provider, to.model, to.sessionId, JSON.stringify({ seq: event.seq, summary: to.note, pending: true }), to.from, Date.now(), id);
       this.db.exec("COMMIT");
       this.invalidateProposals(id);
       return event;
@@ -2231,10 +2231,15 @@ export class Store {
    * SQL leaving out the events a rollback undid (see undoneRanges), for a query of the thread's events up
    * to `end`. Rollbacks after that don't count, so a fork keeps what its source had when it was made.
    */
-  private notUndone(id: string, end = Number.MAX_SAFE_INTEGER): string {
-    if (!this.wasRolledBack(id)) return "";
+  private notUndone(id: string, end?: number): string {
+    return this.undone(id, end).map((r) => ` AND NOT (seq > ${r.after} AND seq < ${r.before})`).join("");
+  }
+
+  /** undoneRanges for the thread's events up to `end`. */
+  undone(id: string, end = Number.MAX_SAFE_INTEGER) {
+    if (!this.wasRolledBack(id)) return [];
     const rows = this.db.prepare("SELECT seq, json_extract(json, '$.to') AS target FROM events WHERE thread_id = ? AND seq <= ? AND json_extract(json, '$.kind') = 'rolled-back'").all(id, end) as Row[];
-    return undoneRanges(rows.map((r) => ({ seq: Number(r.seq), to: Number(r.target) }))).map((r) => ` AND NOT (seq > ${r.after} AND seq < ${r.before})`).join("");
+    return undoneRanges(rows.map((r) => ({ seq: Number(r.seq), to: Number(r.target) })));
   }
 
   /** Whether the thread ever was. Few are, and finding out from the events means reading them all. */
@@ -2701,7 +2706,7 @@ export class Store {
 
   lastAssistantReset(threadId: string, since: number): number {
     const row = this.db.prepare(`SELECT MAX(seq) AS seq FROM events WHERE thread_id = ?
-      AND seq >= ? AND json_extract(json,'$.kind') = 'new-session'${this.notUndone(threadId)}`).get(threadId, since);
+      AND seq >= ? AND json_extract(json,'$.kind') = 'new-session'`).get(threadId, since);
     return Number(row?.seq ?? 0);
   }
 
